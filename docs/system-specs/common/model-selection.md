@@ -929,7 +929,10 @@ its own once the cache refreshes with a list that carries it.
   pushes a kiro-family workspace default, or writes the harness's own clear value
   (`effort_config_option_clear_value`; claude's `default`) when the session
   advertised it and no crew/role/chat level is inherited (the factory's
-  `inherited_effort`). Otherwise, or when that write is refused, it returns False and
+  `inherited_effort`). A claude session that started on a level Claude Code's own
+  settings chose for its model is written that level instead
+  (`AcpProvider.harness_default_effort`; claude-code-provider.md, "Clearing effort
+  live"). Otherwise, or when that write is refused, it returns False and
   the dashboard resets the session so a cold start runs the inherited level or none.
   The dashboard's clear passes `every_model=True`, so a live clear also drops the
   levels stored for models the session ran before, as the reset would.
@@ -963,6 +966,19 @@ its own once the cache refreshes with a list that carries it.
   A session start that drops a stored level logs `ACP stored effort not applied`.
   Where the level rides the model (kiro-cli, claude, codex) none of these fields
   is reported: a kiro-cli refusal keeps the slot's level as before.
+- A live claude session that started on a level Claude Code's own settings chose,
+  with no level inherited, answers `effort_harness_default` with it while it runs
+  the model it started on (`AcpProvider.harness_default_effort`). With no
+  Settings > Default Reasoning Effort, the composer and split-pane pickers take it
+  as the default: the chip and the picker name it (`Default · Low`), and turning
+  "Use default effort" off keeps it. A configured Default Reasoning Effort still
+  comes first. Absent the field, a session with no level of its own shows
+  `Model decides`. Both pickers read the answer again, rather than wait for the
+  30 second poll, when it predates the slot's session or none is cached, and
+  when the session is not the one a picker last saw (another model or
+  incarnation, as after a switch or a reopen in another dashboard); a read on
+  its way is left to answer and read once more if it answered without the
+  session (`useRereadCapabilitiesWhenServed`).
 - The chat composer reads `GET /api/chat/slots/{slot}/selection-capabilities` for
   the active ACP session's backend, effort support, and ordered effort levels. A
   missing session answers `known: false`. Where the level rides the model
@@ -1171,7 +1187,16 @@ its own once the cache refreshes with a list that carries it.
   spec is written with (`_background_agent_model`, `resolve_model("background")` of
   the settings in force), Auto included. The skill judges run on `_bg`, which the
   shared start path (`_ensure_background`) builds from the spec before their claim,
-  so the model they name reaches `_bg` only when that path did not start it. An app's
+  so the model they name reaches `_bg` only when that path did not start it. On the
+  `claude_code` namespace, which cannot resolve `"auto"`, a background worker
+  (`BACKGROUND_WORKER_AGENTS`: `kirocrew-lite`, `kirocrew-heartbeat`) whose spec pins
+  nothing starts on `background_cc_model` (`config/sections_agent_fields.py`): the
+  Background pin when it names a model, else `sonnet`. The provider factory
+  (`acp_model_selection`) puts that tier after `templates.<name>.model` and reads a
+  background caller's `"auto"` as no pin, and the session ladder (`_session_model`)
+  answers it for such a worker with no crew and no `templates.<name>.model`, so the
+  heartbeat does not inherit the chat model there. Both compute it from the settings
+  in memory, never from the agent-state sidecar. On other namespaces an app's
   `run_oneshot` and the heartbeat's start
   (`slack/gateway_runtime/heartbeat_turns.py`) do not yet, and the prompt optimizer
   keeps the ladder on purpose
@@ -1403,7 +1428,7 @@ select is not the account's list" above.
 
 ## The one allowed concrete fallback
 
-The `claude_code` seam's `cc_model` (`_BACKGROUND_CC_MODEL` in `agent_parts/spec_build.py`) is the one
+The `claude_code` seam's `cc_model` (`BACKGROUND_CC_MODEL` in `config/sections_agent_fields.py`, `sonnet`) is the one
 allowed concrete fallback, because that backend cannot resolve `"auto"`. Keep it off
 the default path.
 

@@ -117,3 +117,10 @@ def test_the_recovery_of_the_error_above_a_sub_agent_card_stands():
     assert session_start_failure_streak([_USER, failed_start, failed_start, _CARD]) == 2
     assert usage_limit_row([_USER, limit, _CARD]) == limit["meta"]
     assert unsent_resend([_USER, unsent, _CARD], (unsent, "the prompt", {})) == ("the prompt", {})
+
+
+def test_a_reply_worded_like_the_card_ends_the_usage_limit_wait():
+    limit = {"role": "error", "content": "limit", "meta": {"kind": USAGE_LIMIT_KIND}}
+    reply = {"role": "assistant", "content": _CARD_TEXT, "meta": {}}
+
+    assert usage_limit_row([_USER, limit, reply]) is None

@@ -1021,7 +1021,7 @@ _GOLDEN_DIGESTS: dict[str, str] = {
     "error_timeout": "608f9764fe3ed40a4e758a69d881f2c829e08a6aa89302e9f007a1c1b463db44",
     "error_unexpected": "ae7bc265f3ffd8441f818df443f1586b1e0f3c6d2009d7b707220f0b6e92829a",
     "hook_auto_reply": "f976c5ff2c752a2259381bcfd9fbf6e2fb72ca95fcdb1bbfa53c5ddf98f68f53",
-    "hook_deny_and_flag": "882553ffcaecb21f1375d93a054b178825b46a26f60a1efbc21eaa32115d4e71",
+    "hook_deny_and_flag": "a7fe686f5dddf1be5ea1ab1becc2080c96e1df729c1d6eb46997f30d3725899a",
     "interaction_edges": "80e9ab4e4ba623f57a0360df952f7d6c787348fc81ff69368bbfcfb2ce22bc8f",
     "interactive_approve": "1719eb774b0679c56ae269e587bd1992da0cbbcc61b5fae140907c81d33cd8a3",
     "interactive_approve_answered": "8943de2367f44eb30d20ab2fe5e739da3f69b5bc3825971538bab49700fd9d47",

@@ -1,6 +1,6 @@
 import { sliceCodePoints } from '../utils/codePoints'
 import { safeSetItem } from '../utils/safeStorage'
-import { useState, useEffect, useCallback, useRef, useMemo, Fragment, type RefObject } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo, Fragment, type MutableRefObject, type RefObject } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Trans } from 'react-i18next'
 import { useImeGuard } from '../hooks/useImeGuard'
@@ -31,6 +31,7 @@ import type { CronJob } from '../types'
 import { usePageIntro } from '../hooks/usePageIntro'
 import { useAgents } from '../hooks/useAgents'
 import { useCronActions } from '../hooks/useCronActions'
+import RoutineStart from '../components/RoutineStart'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { useTableColumnWidths, type TableColumnSpec } from '../hooks/useTableColumnWidths'
 import { useAppSelector, useAppDispatch } from '../store'
@@ -59,6 +60,7 @@ import { JobRunText } from './SchedulePageJobRunText'
 import { JobWhenCell, PausedOneShotNote, jobStatePill } from './ScheduleJobWhen'
 import CronRowActions from '../components/CronRowActions'
 import { useConfirm } from '../components/ConfirmDialog'
+import DiscardJobDraftDialog from '../components/DiscardJobDraftDialog'
 import AddJobSplitButton from '../components/AddJobSplitButton'
 import ScheduleDenyRules from './ScheduleDenyRules'
 import RunBackgroundJobs from '../components/RunBackgroundJobs'
@@ -383,6 +385,8 @@ export default function SchedulePage() {
   // browser's Back cannot unmount it: the leave is refused, and the draft stays
   // in the dialog already on screen until the user closes it.
   const [draftDirty, setDraftDirty] = useState(false)
+  // The job dialog's own way out: it asks before typed work goes.
+  const leaveDetailRef = useRef<(() => void) | null>(null)
   useRegisterNavigationLeaveGuard(() => !draftDirty)
   usePublishNavigationStake(draftDirty)
   const [jobsView, setJobsView] = useState<'list' | 'calendar' | 'executions'>('list')
@@ -1234,13 +1238,14 @@ export default function SchedulePage() {
                       left-aligned pair puts each row's ⋯ at a different x.
                       Pinned to the right edge, every ⋯ lines up with the
                       others and with the folder header's ⋯ above them. */}
-                  <div className="flex items-center justify-end gap-1.5">
+                  <RoutineStart job={j}>{startHeld => <div className="flex items-center justify-end gap-1.5">
                     {j.is_running
                       ? <span title={runWaitingUntil(j) !== null ? i18nT('pages.schedulePage.cancel_waiting_run') : i18nT('pages.schedulePage.cancel_running_execution')}><Btn danger onClick={() => { if (!cancelling.has(j.id)) cancelRun(j.id) }} aria-disabled={cancelling.has(j.id) || undefined} aria-busy={cancelling.has(j.id) || undefined} className="relative aria-disabled:cursor-progress">{cancelling.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={cancelling.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.cancel')}</span></Btn></span>
-                      : isAutoPaused(j) && !isPausedOneShot(j) ? <span><Btn onClick={() => void toggleEnabled(j.id, true)} data-testid="schedule-row-resume">{i18nT('pages.schedulePage.resume')}</Btn></span>
-                      : <span title={j.enabled || isPausedOneShot(j) ? i18nT('pages.schedulePage.run_now_2') : i18nT('pages.schedulePage.resume_to_run')}><Btn onClick={() => { if (!running.has(j.id)) runNow(j.id) }} disabled={!j.enabled && !isPausedOneShot(j)} aria-disabled={running.has(j.id) || undefined} aria-busy={running.has(j.id) || undefined} className="relative aria-disabled:cursor-progress" {...uiLocation('schedule.row-run')}>{running.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={running.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.run')}</span></Btn></span>}
+                      : isAutoPaused(j) && !isPausedOneShot(j) ? <span><Btn onClick={() => void toggleEnabled(j.id, true)} disabled={startHeld} data-testid="schedule-row-resume">{i18nT('pages.schedulePage.resume')}</Btn></span>
+                      : <span title={j.enabled || isPausedOneShot(j) ? i18nT('pages.schedulePage.run_now_2') : i18nT('pages.schedulePage.resume_to_run')}><Btn onClick={() => { if (!running.has(j.id)) runNow(j.id) }} disabled={startHeld || (!j.enabled && !isPausedOneShot(j))} aria-disabled={running.has(j.id) || undefined} aria-busy={running.has(j.id) || undefined} className="relative aria-disabled:cursor-progress" {...uiLocation('schedule.row-run')}>{running.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={running.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.run')}</span></Btn></span>}
                     <CronRowActions
                       job={j}
+                      startHeld={startHeld}
                       folders={cronFolders}
                       running={running.has(j.id)}
                       cancelling={cancelling.has(j.id)}
@@ -1254,7 +1259,7 @@ export default function SchedulePage() {
                       deleting={deletingIds.has(j.id)}
                       onDelete={opener => void askDelete(j, opener)}
                     />
-                  </div>
+                  </div>}</RoutineStart>
                 </TableCell>
               </TableRow>
               {isMobile && <ScheduleHostSignInHeld job={j} onChanged={load} colSpan={SCHEDULE_COLUMNS} pill={jobStatePill(j) && <>{jobStatePill(j)}<PausedOneShotNote job={j} /></>} />}
@@ -1292,7 +1297,7 @@ export default function SchedulePage() {
         </div>
       </div>
 
-      <Dialog open={detailDialogOpen} onOpenChange={next => { if (!next) closeDetail() }}>
+      <Dialog open={detailDialogOpen} onOpenChange={next => { if (!next) leaveDetailRef.current?.() }}>
         {detailDialogOpen && (
           <JobDetailDialog
             key={creating ? (prefill ? `preset#${prefillNonce}` : 'new') : selected?.id}
@@ -1304,6 +1309,7 @@ export default function SchedulePage() {
             defaultAgent={defaultAgent}
             rosterFailure={rosterFailure}
             onClose={closeDetail}
+            leaveRef={leaveDetailRef}
             onChanged={load}
             onDirtyChange={setDraftDirty}
             onLateFailure={f => setLateFailures(prev => [...prev, { ...f, id: ++lateFailureSeq.current }])}
@@ -1769,8 +1775,8 @@ function TemplateUpdatedNotice({ job }: { job: CronJob }) {
 /** `confirmed`: the server refused the save, so it was not saved. */
 type LateSaveFailure = { name: string; message: string; confirmed: boolean; report?: ErrorReport }
 
-export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, onChanged, onDirtyChange, onLateFailure, denyOffer = null, onDismissDenyOffer = () => {} }: {
-  job?: CronJob; initialTab?: 'details' | 'logs'; prefill?: CronPrefill; prefillWrites?: boolean; agents: KiroCrewAgent[]; defaultAgent: string; rosterFailure?: { reloading: boolean; onReload: () => void }; onClose: () => void; onChanged: () => void; onDirtyChange: (dirty: boolean) => void; onLateFailure: (f: LateSaveFailure) => void; denyOffer?: string | null; onDismissDenyOffer?: () => void
+export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, leaveRef, onChanged, onDirtyChange, onLateFailure, denyOffer = null, onDismissDenyOffer = () => {} }: {
+  job?: CronJob; initialTab?: 'details' | 'logs'; prefill?: CronPrefill; prefillWrites?: boolean; agents: KiroCrewAgent[]; defaultAgent: string; rosterFailure?: { reloading: boolean; onReload: () => void }; onClose: () => void; leaveRef?: MutableRefObject<(() => void) | null>; onChanged: () => void; onDirtyChange: (dirty: boolean) => void; onLateFailure: (f: LateSaveFailure) => void; denyOffer?: string | null; onDismissDenyOffer?: () => void
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -1785,6 +1791,12 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
   const live = useRef(true)
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
   const onSaved = () => { onChanged(); if (live.current) onClose() }
+  const dirty = useRef(false)
+  const [askDiscard, setAskDiscard] = useState(false)
+  // Escape, a press outside, the X and Cancel. During a save the strip above the
+  // footer says what closing means, so nothing is asked then.
+  const leave = () => { if (dirty.current && !saving) setAskDiscard(true); else onClose() }
+  if (leaveRef) leaveRef.current = leave
   // A live form shows its own error; a closed one hands it to the page.
   const onSubmitError = (message: string, confirmed: boolean, name = '', report?: ErrorReport) => { if (!live.current) onLateFailure({ name, message, confirmed, report }) }
 
@@ -1807,12 +1819,12 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
               onChange={setDetailTab}
               layoutId="panel-tab"
             />
-            <div className="flex gap-2">
-              <Btn {...uiLocation('schedule.pause')} onClick={async () => { try { if ((await api.toggleCron(job.id, !job.enabled))?.ok === false) setPanelError(job.enabled ? i18nT('hooks.useCronActions.failed_to_pause_job') : i18nT('hooks.useCronActions.failed_to_resume_job')); else onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{job.enabled ? i18nT('pages.schedulePage.pause') : i18nT('pages.schedulePage.resume')}</Btn>
+            <RoutineStart job={job}>{startHeld => <div className="flex gap-2">
+              <Btn {...uiLocation('schedule.pause')} disabled={startHeld && !job.enabled} onClick={async () => { try { if ((await api.toggleCron(job.id, !job.enabled))?.ok === false) setPanelError(job.enabled ? i18nT('hooks.useCronActions.failed_to_pause_job') : i18nT('hooks.useCronActions.failed_to_resume_job')); else onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{job.enabled ? i18nT('pages.schedulePage.pause') : i18nT('pages.schedulePage.resume')}</Btn>
               {job.is_running
                 ? <Btn danger {...uiLocation('schedule.cancel-run')} onClick={async () => { try { await api.cancelCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{i18nT('pages.schedulePage.cancel_run')}</Btn>
-                : <SendBtn {...uiLocation('schedule.run-now')} onClick={async () => { try { await api.runCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{i18nT('pages.schedulePage.run_now')}</SendBtn>}
-            </div>
+                : <SendBtn {...uiLocation('schedule.run-now')} disabled={startHeld} onClick={async () => { try { await api.runCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{i18nT('pages.schedulePage.run_now')}</SendBtn>}
+            </div>}</RoutineStart>
           </div>
         )}
         {!job && (
@@ -1835,7 +1847,7 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
                 <span>{i18nT('pages.schedulePage.writes_notice')}</span>
               </div>
             )}
-            <JobForm job={job} prefill={prefill} agents={agents} defaultAgent={defaultAgent} rosterFailure={rosterFailure} onSaved={onSaved} layout="vertical" externalSubmit submitRef={submitRef} onSavingChange={setSaving} onSubmitError={onSubmitError} onDirtyChange={onDirtyChange} />
+            <JobForm job={job} prefill={prefill} agents={agents} defaultAgent={defaultAgent} rosterFailure={rosterFailure} onSaved={onSaved} layout="vertical" externalSubmit submitRef={submitRef} onSavingChange={setSaving} onSubmitError={onSubmitError} onDirtyChange={d => { dirty.current = d; onDirtyChange(d) }} />
             {/* No hand-off: JobForm draft */}
             <ErrorNotice message={panelError} testId="schedule-job-panel-error" />
             {job?.script && <ScriptSourcePanel jobId={job.id} />}
@@ -1886,12 +1898,13 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
           </Btn>
         ) : <div />}
         <div className="flex items-center gap-2">
-          <Btn onClick={onClose}>{saving ? i18nT('app.close') : i18nT('pages.schedulePage.cancel')}</Btn>
+          <Btn onClick={leave}>{saving ? i18nT('app.close') : i18nT('pages.schedulePage.cancel')}</Btn>
           <SendBtn onClick={() => submitRef.current?.()} disabled={saving || detailTab === 'logs'}>
             <SaveCreateLabel isEdit={!!job} saving={saving} />
           </SendBtn>
         </div>
       </DialogFooter>
+      <DiscardJobDraftDialog open={askDiscard} isEdit={!!job} onKeep={() => setAskDiscard(false)} onDiscard={onClose} />
       {/* Nested confirm. `z-[110]` clears the parent dialog's z-[101] — the same
           stacking the Crews page uses for its create-dialog-over-detail case. */}
       {job && (

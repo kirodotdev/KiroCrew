@@ -36,7 +36,7 @@ import { i18nT } from '../../i18n/t'
 import { OUT_OF_VIEW, type DesktopAgentPanel } from './useDesktopAgentPanel'
 import { HideButton } from './DesktopAgentHide'
 import { VoiceStop } from './DesktopAgentSlot'
-import { LevelBars, VoiceFailedWords, VoiceWords } from './DesktopAgentVoiceRow'
+import { LevelBars, SendingWord, VoiceFailedWords, VoiceWords } from './DesktopAgentVoiceRow'
 import { buttonIn, faceRuling, faceState } from './faceRuling'
 import { actAs } from './desktopAgentActs'
 import { carryAs } from './useFocusCarry'
@@ -97,7 +97,7 @@ export function RequestField({ panel, className, fieldRef, hidden = false }: Req
       }}
       onBeforeInput={() => panel.voice.noteUserInput()}
       {...ime.bindEnter<HTMLInputElement>({
-        onEnter: () => { if (panel.fieldInView()) void panel.submit() },
+        onEnter: () => { if (panel.fieldInView() && !panel.wordsWait) void panel.submit() },
       })}
       {...(hidden ? OUT_OF_VIEW : undefined)}
       tabIndex={hidden ? -1 : undefined}
@@ -214,11 +214,14 @@ export function FieldRow({ panel, foot = false, failed = false, fieldRef, orbRef
         </SendBtn>
       )}
       {buttonIn(row, 'new') && <NewButton onNew={panel.startNew} />}
+      {/* The words are on their way: that stands in the place of Send and the switch, as wide as
+          both, so the field and the face keep their width. The status line says it too. */}
+      {typing && panel.wordsWait && <SendingWord />}
       {/* The native tooltip, drawn outside the panel's small window, not the
           in-page hint, which the window's edge would cut. */}
       {typing && (voiceStop ? (
         <span className="inline-flex h-7 min-w-7 shrink-0 items-center justify-center"><VoiceStop panel={panel} /></span>
-      ) : (
+      ) : !panel.wordsWait && (
         <IconButton
           aria-label={switchLabel}
           title={switchLabel}

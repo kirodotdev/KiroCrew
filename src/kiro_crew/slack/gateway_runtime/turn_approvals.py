@@ -197,6 +197,8 @@ def _interactive_approval(
             if approved and not by and (session_yes or said_here) and _mode_slot is not None:
                 session_approvals.remember(_mode_slot, _kinds)
             person_ask.answered_by_mode(event, by)
+            if approved and not by:
+                note_persons_yes()
             return approved
 
         # Low-fidelity CHILD request: the structured security context is
@@ -240,6 +242,7 @@ def _interactive_approval(
             ANSWERED_BY_YOLO,
             on_trust,
         )
+        from kiro_crew.late_approvals import note_persons_yes
         from kiro_crew.messaging import owner_grants
         from kiro_crew.subagent_backend_guards import BackendGuardHold
 
@@ -377,6 +380,7 @@ def _interactive_approval(
             )
 
         from kiro_crew.subagent_backend_guards import guard_hold_in
+        from kiro_crew.subagent_manager.admission.spawn_preview import whole_text
 
         # A start held for a backend guard: a bulk Trust or YOLO change is not a
         # person's answer to it, and its card offers a one-time answer only.
@@ -837,7 +841,7 @@ def _interactive_approval(
                             approval_id,
                             source,
                             event.title,
-                            tool_input=event.tool_input,
+                            tool_input=event.tool_input or whole_text(),
                             tool_purpose=stated_reason(event),
                             slot=prompt_slot,
                             is_background=is_background,
@@ -939,7 +943,7 @@ def _interactive_approval(
                     approval_id,
                     source,
                     event.title,
-                    tool_input=event.tool_input,
+                    tool_input=event.tool_input or whole_text(),
                     tool_purpose=stated_reason(event),
                     slot=prompt_slot,
                     is_background=is_background,

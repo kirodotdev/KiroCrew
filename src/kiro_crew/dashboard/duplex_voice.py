@@ -25,6 +25,9 @@ from aiohttp import WSMsgType, web
 from kiro_crew.dashboard.stt_stream_endpointer import _VadEndpointer
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.platform.interfaces import (
+    DUPLEX_NO_ANSWER,
+    DUPLEX_NO_PERMISSION,
+    DUPLEX_NOT_READY,
     DuplexSession,
     Ended,
     Speech,
@@ -46,8 +49,9 @@ STALL_SECS = 5.0
 CALL_SECS = 3.0
 START_SECS = 10.0
 MAX_SESSION_SECS = 300.0
-#: How long the last transcripts may take once the microphone ended.
-DRAIN_SECS = 3.0
+#: How long the last transcripts may take once the microphone ended. The slowest measured came
+#: after 2.2 s, and a provider listens on for a while after it.
+DRAIN_SECS = 5.0
 
 MAX_SAY_CHARS = 2000
 MAX_QUEUED = 64
@@ -61,6 +65,8 @@ CODE_CAP = "duplex_max_duration"
 CODE_REVOKED = "duplex_provider_changed"
 #: What listening itself needs is off.
 CODE_OFF = "duplex_off"
+#: Why a provider did not start, where the page has words for it.
+START_CODES = frozenset({DUPLEX_NOT_READY, DUPLEX_NO_PERMISSION, DUPLEX_NO_ANSWER})
 
 SAID_DONE = "done"
 SAID_INTERRUPTED = "interrupted"
@@ -288,8 +294,13 @@ async def run_session(
             return "revoked"
         if gone.done():
             return "ok"
-        if not starting.done() or starting.result():
+        if not starting.done():
             raise ProviderFailed("start")
+        if problem := starting.result():
+            if problem not in START_CODES:
+                raise ProviderFailed("start")
+            code = problem
+            return "error"
         await _settle([gone])
         await ws.send_json({"type": "ready", "max_duration_ms": int(MAX_SESSION_SECS * 1000)})
         reader = asyncio.ensure_future(_read_page(ws, session, speaker, endpointer))

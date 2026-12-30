@@ -389,7 +389,7 @@ def _targets_own_child(state: Any, slot: Any, event: Any, verbs: frozenset[str])
     return _vouched_creator_of(target, slots) == slot.key
 
 
-def _conductor_own_child_call(state: Any, slot: Any, event: Any) -> bool:
+async def _conductor_own_child_call(state: Any, slot: Any, event: Any) -> bool:
     """A conductor's OWN ``session_send`` / ``session_close`` into a session it created.
 
     The caller's agent must be ``kirocrew-conductor`` or ``kirocrew-team-lead``
@@ -407,14 +407,19 @@ def _conductor_own_child_call(state: Any, slot: Any, event: Any) -> bool:
     """
     from kiro_crew.mate_worker_conducts import holds_conducting_kit
 
-    agent = getattr(slot, "agent", "") or ""
-    if agent not in _CONDUCTOR_OWN_CHILD_AGENTS and not holds_conducting_kit(state, slot):
+    def own_child() -> bool:
+        agent = getattr(slot, "agent", "") or ""
+        if agent not in _CONDUCTOR_OWN_CHILD_AGENTS and not holds_conducting_kit(state, slot):
+            return False
+        return _targets_own_child(state, slot, event, _CONDUCTOR_OWN_CHILD_VERBS)
+
+    if not own_child():
         return False
-    if not _targets_own_child(state, slot, event, _CONDUCTOR_OWN_CHILD_VERBS):
+    # Off the loop: after a degraded config load it reads the config files on every call.
+    if await asyncio.to_thread(_operator_confirms_call, state, event):
         return False
-    if _operator_confirms_call(state, event):
-        return False
-    return _conductor_own_child_verbs_enabled()
+    # Again: the child may have been released, or the caller changed, meanwhile.
+    return _conductor_own_child_verbs_enabled() and own_child()
 
 
 def _operator_confirms_call(state: Any, event: Any) -> bool:
@@ -456,7 +461,7 @@ def _operator_confirms_call(state: Any, event: Any) -> bool:
     return confirm_tools_unknown_now()
 
 
-def _approve_for_me_allows(state: Any, session_key: str, event: Any) -> bool:
+async def _approve_for_me_allows(state: Any, session_key: str, event: Any) -> bool:
     """Whether KAS's approve-for-me verdict may approve *event* after Crew's checks.
 
     The engine must be one known to send its verdict to Crew, the session's owner
@@ -468,10 +473,19 @@ def _approve_for_me_allows(state: Any, session_key: str, event: Any) -> bool:
     try:
         from kiro_crew.agent_sdk.kas_approve_for_me import engine_supported
         from kiro_crew.dashboard.approve_for_me import owner_allows
+        from kiro_crew.platform.governance_profiles import pinned_profile_snapshot, profile_pin
 
-        if not engine_supported() or not owner_allows(state, session_key):
+        if not engine_supported():
             return False
-        return not _operator_confirms_call(state, event)
+        confirms, pin = await asyncio.to_thread(
+            lambda: (_operator_confirms_call(state, event), profile_pin())
+        )
+        if confirms:
+            return False
+        # Asked once, after the await, so nothing it reads is from before it. The profiles
+        # are as the thread read them.
+        with pinned_profile_snapshot(pin):
+            return owner_allows(state, session_key)
     except Exception:
         import logging
 
@@ -550,10 +564,12 @@ def _audit_card_turn_decline(
     tier: str,
     held: bool = False,
     web_term: str = "",
+    wake: str = "",
 ) -> None:
     """Record that an auto-approve was withheld because the turn is a Dashboard card's,
-    the call is under a held Bot limit, or an organisation's ``ask`` rule names its web
-    term (*web_term*, ``web_ask_rule.needs_person``).
+    the call is under a held Bot limit, an organisation's ``ask`` rule names its web
+    term (*web_term*, ``web_ask_rule.needs_person``), or the turn is a job's wake that
+    does not follow the chat's mode (*wake*, ``background_tasks.wake_hold_reason``).
 
     Written only for the tiers that decide without asking anyone (the hook
     auto-approve list and session trust or YOLO), where the grant WOULD have applied.
@@ -569,6 +585,9 @@ def _audit_card_turn_decline(
         from kiro_crew.person_ask import decline_audit
 
         error, reason = decline_audit(web_term)
+    elif wake:
+        error = "a background job's end started the turn, which does not take the chat's mode"
+        reason = wake
     else:
         error = "the turn was started by a Dashboard card, which never inherits an auto-approval"
         reason = "card_origin_turn"
@@ -583,6 +602,30 @@ def _audit_card_turn_decline(
         error=error,
         metadata={"reason": reason, "tier": tier},
     )
+
+
+def _note_wake_hold(turn: _ChatTurn, event: Any) -> None:
+    """Say why a job's wake that takes no grant did not take the chat's Trust or YOLO.
+
+    Only where the mode is on and would otherwise have answered: an audit row, and
+    the reason on the call's card (``turn._mode_set_aside``, ``mode_set_aside`` in its
+    permission row). It reads the hold and changes nothing the gate decides. Never raises.
+    """
+    try:
+        from kiro_crew.dashboard import answering_mode
+
+        slot = turn.slot
+        reason = _bg().wake_hold_reason(slot)
+        if not reason or not answering_mode.chat_mode(
+            turn.state, slot, channel_origin=turn._directive_channel_origin, granted=True
+        ):
+            return
+        _audit_card_turn_decline(
+            session_key=turn.session_key, slot=slot, event=event, tier="trust", wake=reason
+        )
+        turn._mode_set_aside = reason
+    except Exception:  # noqa: BLE001 -- the card asks either way; only its reason is lost
+        logger.debug("Could not explain a job wake's held mode", exc_info=True)
 
 
 async def _on_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CONTINUE] | None:
@@ -641,6 +684,9 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # Set only by a deny-rules refusal this request may override (below), and read
     # by _on_permission_prompt's card; every request starts with none.
     turn._deny_override = None
+    # Which rule kept the chat's Trust or YOLO off this request (``_note_wake_hold``),
+    # read by the same card; every request starts with none.
+    turn._mode_set_aside = ""
     # Set once the gate below has fired this request's PreToolUse hooks and they
     # passed. The trust arm and _on_permission_prompt's approved answer read it so
     # the hooks run once per call; every request starts unfired.
@@ -1157,6 +1203,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                         refusal_reasons=_refusal_reasons,
                         refusal_notices=_refusal_notices,
                         refusal_causes=turn._refusal_causes,
+                        turn=turn,
                     )
                     return _Flow.CONTINUE
                 await _lesson_triggers_advise(turn, event)
@@ -1251,6 +1298,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 refusal_reasons=_refusal_reasons,
                 refusal_notices=_refusal_notices,
                 refusal_causes=turn._refusal_causes,
+                turn=turn,
             )
             return _Flow.CONTINUE
         turn._pre_tool_hooks_fired = True
@@ -1292,7 +1340,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     _own_child_call = (
         not _claude_backend
         and not _own_worker_call
-        and _conductor_own_child_call(state, slot, event)
+        and await _conductor_own_child_call(state, slot, event)
     )
     # The rule is for a CHILD's call, so it reads who made this one: a request the
     # transport marks as a sub-agent's (its own ``sub_session_id``, or
@@ -1628,6 +1676,14 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # key of ANY tool's JSON, so a delete, edit or MCP call carrying a decoy
     # ``"command": "ls"`` would otherwise be classified read-only and approved.
     cmd = _extract_bash_command(event.tool_input) if event.is_shell and event.tool_input else ""
+    # Approve for me: KAS's own verdict that it would run this call. It approves
+    # the call below, where Trust and YOLO do, so every check above has already run
+    # on it, and only while the owner check holds for this session and turn. Asked
+    # before the two are read: it awaits, and either may be turned on meanwhile.
+    _afm_by = str(getattr(event, "kas_auto_approval", "") or "")
+    afm_allows = bool(
+        _afm_by and not _card_turn and await _approve_for_me_allows(state, session_key, event)
+    )
     yolo_active = state.is_yolo_active() and state.yolo_reaches(
         slot, channel_origin=turn._directive_channel_origin
     )
@@ -1650,18 +1706,11 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         slot_trusted = False
         yolo_active = False
     if _bg().wake_takes_no_grant(turn, slot):
+        if not _card_turn:
+            # A held call or a card's turn names its own reason (above).
+            _note_wake_hold(turn, event)
         slot_trusted = yolo_active = False  # a job's wake a teammate may be behind
-    # Approve for me: KAS's own verdict that it would run this call. It approves
-    # the call here, where Trust and YOLO do, so every check above has already run
-    # on it, and only while the owner check holds for this session and turn.
-    _afm_by = str(getattr(event, "kas_auto_approval", "") or "")
-    afm_allows = bool(
-        _afm_by
-        and not _card_turn
-        and not slot_trusted
-        and not yolo_active
-        and _approve_for_me_allows(state, session_key, event)
-    )
+    afm_allows = afm_allows and not slot_trusted and not yolo_active
     if (
         slot._trust_reads
         and not slot_trusted

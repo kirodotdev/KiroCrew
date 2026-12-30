@@ -290,7 +290,12 @@ export function useCommandBarOverlayRootRows({
         // in the mutation's `onSuccess`; it belongs to the row either way. A user who
         // moved to another session or page while the create ran stays there.
         run: async () => {
-          showCreatedChat(await createChatForView(dispatch, store.getState, { crewModeDefault: true, previousProject: true }), navigate)
+          // Read before the create: a text field the user goes to meanwhile is not the bar's.
+          const field = document.activeElement
+          const view = await createChatForView(dispatch, store.getState, { crewModeDefault: true, previousProject: true })
+          // The bar's field still has focus when the new session becomes the active one,
+          // so the composer's own autofocus declines and does not try again.
+          if (showCreatedChat(view, navigate)) focusComposerForOpenedSession(Promise.resolve(), view.slot.key, store, field)
         },
         keywords: ['chat', 'start', 'blank'],
       },

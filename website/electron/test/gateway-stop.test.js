@@ -12,9 +12,11 @@ const {
   forceStopPort,
   classifyPortOwner,
   isKirocrewCommand,
+  isKirocrewGatewayCommand,
   markUserStop,
 } = require("../gateway-stop");
 const { listenerSecretPath } = require("../local-token");
+const { windowsGatewayExecutablePaths } = require("../windows-port");
 
 // The gateway supervisor's source: the runtime/gateway/ owners that define code
 // these pins read, then the facade, as one text because the pins hold over all of
@@ -1361,4 +1363,23 @@ test("isKirocrewCommand: a composed edition's `-m kirocrew_<edition>` gateway is
   assert.ok(!isKirocrewCommand("python -m kirocrew_enterprise --port 5476 gateway"));
   assert.ok(!isKirocrewCommand("python -m kiro_crew"));
   assert.ok(!isKirocrewCommand("python -m kiro_crew run /tmp/spec.md"));
+});
+
+// The Windows bundle's `bin\kirocrew.exe` and `bin\kirocrew.cmd` start a gateway
+// with this command line; test/test_build_desktop_windows_launcher.py holds both
+// launchers to it.
+test("a gateway started by either Windows bundle launcher is ours", () => {
+  const backend = "C:\\Program Files\\Kiro Crew\\resources\\backend";
+  // The app resolves the bundle's `.cmd` and trusts the interpreter it names.
+  const trustedExecutablePaths = windowsGatewayExecutablePaths(`${backend}\\bin\\kirocrew.cmd`, {
+    accessSync: () => {},
+    realpathSync: (candidate) => candidate,
+  });
+  // The `.cmd` spells the interpreter through `bin\..`; Python may resolve it.
+  for (const python of [`${backend}\\bin\\..\\python.exe`, `${backend}\\python.exe`]) {
+    for (const name of ["kiro_crew", "kirocrew_amazon"]) {
+      const line = `"${python}" -s -P -m ${name} gateway`;
+      assert.strictEqual(isKirocrewGatewayCommand(line, { trustedExecutablePaths }), true, line);
+    }
+  }
 });

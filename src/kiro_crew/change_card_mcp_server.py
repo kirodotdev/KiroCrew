@@ -15,8 +15,8 @@ the page's kiro-cli toggle on (``kiroGlobal``), and the card names that file. An
 (``POST /api/mcp/project-file``), and the card names that file. With **Use in open chats now** checked
 (``use_now``, the default), ``POST /api/sessions/restart`` follows, so open chats
 load the change now; unchecked, new chats get it and open chats keep what they
-started with unless Apply restarts the broker or removes a served target. Those
-changes reset open chats when idle because subscribed stubs cannot reconnect.
+started with unless Apply shares the server or stops sharing it, which resets the open
+chats that need that change when idle.
 
 This module is pure: it validates the card's parameters and builds its preview
 from the snapshot the dashboard reader takes. It has no Undo

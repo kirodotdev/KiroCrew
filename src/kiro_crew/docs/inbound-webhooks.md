@@ -39,7 +39,8 @@ chat, and the agent answers it there, as if you had come back and told it.
    ```
 
 4. Look at the chat. The message appears under the connection's name, and the
-   agent starts on it.
+   agent starts on it. A Bot's chat shows only what the Bot says to you, so there
+   you see its answer and not the message.
 
 `"started"` means the agent is working on it now. `"queued"` means the chat was
 busy and your message is next in line. The HTTP answer never carries what the
@@ -337,7 +338,8 @@ plain text: neither is loaded.
 the chat has the message, not that the agent has finished. A queued message is
 held in memory: if Kiro Crew restarts before its turn starts, it is lost, so send
 again anything that must arrive. To keep it across a restart, turn on the webhook
-inbox and restart Kiro Crew:
+inbox and restart Kiro Crew. The switch is "Messages from other programs wait safely for a busy chat" in Settings > Developer >
+Feature previews > Chats that act on their own, or run:
 
 ```bash
 kirocrew config set channel_servers.webhook_inbox true

@@ -38,6 +38,8 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_WORKFLOWS_HELP,
     OPTIMIZER_INSTRUCTIONS_HELP,
     PROVIDER_LIST_META,
+    REQUEST_LIMIT_GATE_HELP,
+    REQUEST_LIMIT_WAIT_HELP,
     YOLO_UNTIL_SHUTDOWN,
     _chat_runtime_sharing_harness_defaults,
     coerce_model_context_tokens,
@@ -736,7 +738,9 @@ class AgentConfig:
             "state directories read-only breaks the agent there. Not enforced where "
             "Kiro Crew applies no sandbox of its own: agent.sandbox 'off', a macOS "
             "spawn delegated to kiro-cli's internal sandbox, and Windows, which logs "
-            "a SECURITY warning. A change applies to sessions started after it.",
+            "a SECURITY warning. Under WSL 2 it binds Linux programs only: a Windows "
+            "program started from an agent shell runs outside the sandbox. A change "
+            "applies to sessions started after it.",
         ),
     )
     sandbox_readonly_exceptions: list[str] = field(
@@ -1132,6 +1136,12 @@ class AgentConfig:
     dependency_wake_spacing_secs: float = field(
         default=1.0,
         metadata=CAPACITY_META["dependency_wake_spacing_secs"],
+    )
+    request_limit_gate: bool = field(
+        default=True, metadata=_meta("Kiro Request Limit Gate", REQUEST_LIMIT_GATE_HELP)
+    )
+    request_limit_wait_secs: float = field(
+        default=900.0, metadata=_meta("Kiro Request Limit Wait (seconds)", REQUEST_LIMIT_WAIT_HELP)
     )
     interactive_command_policy: str = field(
         default="cancel",

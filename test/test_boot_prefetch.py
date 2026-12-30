@@ -97,6 +97,30 @@ def test_an_unpacked_update_has_its_list_read_to_the_end(listed) -> None:
     assert boot_prefetch.started is False, "no thread is left behind"
 
 
+def test_an_unpacked_update_has_its_module_archives_scanned(listed, monkeypatch) -> None:
+    """The first open of one waits for its scan. Reading it whole would cost more than that."""
+    archives = [str(listed / "one.zip"), str(listed / "missing.zip"), str(listed / "two.zip")]
+    for archive in archives[::2]:
+        Path(archive).write_bytes(b"x" * 100)
+    monkeypatch.setattr("kiro_crew.packed_modules.archive_paths", lambda _packages: archives)
+    read: list[tuple[str, int]] = []
+
+    class Counting(io.FileIO):
+        def read(self, size=-1):  # type: ignore[no-untyped-def]
+            read.append((str(self.name), size))
+            return super().read(size)
+
+    real = open
+    monkeypatch.setattr(
+        "builtins.open",
+        lambda path, mode="r", *args, **kwargs: (
+            Counting(path) if str(path) in archives else real(path, mode, *args, **kwargs)
+        ),
+    )
+    boot_prefetch.read_all()
+    assert read == [(archives[0], 1), (archives[2], 1)]
+
+
 def test_the_installer_runs_the_reader_by_its_name() -> None:
     switch = Path(__file__).resolve().parents[1] / "website/electron/build/installer-switch.nsh"
     call = '-I -B -c "from kiro_crew.boot_prefetch import read_all; read_all()"'

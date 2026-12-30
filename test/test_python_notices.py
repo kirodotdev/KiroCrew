@@ -176,11 +176,11 @@ def test_every_native_library_the_table_names_has_a_kept_license_text() -> None:
 
 
 def test_both_bundle_writers_write_the_notices_after_the_prune() -> None:
-    script = SCRIPT.read_text(encoding="utf-8")
-    for function, python in (
-        ("build_backend", '"$out/bin/python3.12"'),
-        ("build_backend_windows", '"$out/python.exe"'),
+    for file, function, python in (
+        (SCRIPT, "build_backend", '"$out/bin/python3.12"'),
+        (SCRIPT.with_name("desktop-bytecode.sh"), "finish_windows_backend", '"$out/python.exe"'),
     ):
+        script = file.read_text(encoding="utf-8")
         start = script.index(f"\n{function}() {{")
         body = script[start : script.index("\n}\n", start)]
         call = (

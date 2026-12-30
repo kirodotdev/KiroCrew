@@ -3,6 +3,8 @@ import { APPROVAL_SEGMENTS } from './ApprovalModePicker'
 import { useAppSelector } from '../store'
 import { i18nT } from '../i18n/t'
 import { GuideTrustRootRegion } from '../guide/trustRoot'
+import { OwnerOnlyNotice } from './OwnerOnly'
+import RoutineStart from './RoutineStart'
 
 /** A job's approval modes, as the chat picker names them, in its order.
  *
@@ -46,11 +48,24 @@ function segmentIcon(segment: (typeof JOB_MODES)[number]['segment']) {
   return found ? <span className={found.color || undefined}>{found.icon}</span> : undefined
 }
 
-export default function JobApprovalSelect({ value, onChange, style }: {
+interface Props {
   value: string
+  /** The job works in the owner's apps: it cannot be saved on Reads, and only the owner
+   *  sets it on Trust. */
+  routine?: boolean
   onChange: (value: string) => void
   style?: React.CSSProperties
-}) {
+}
+
+export default function JobApprovalSelect(props: Props) {
+  return (
+    <RoutineStart job={{ works_in_apps: props.routine }}>
+      {held => <>{held && <OwnerOnlyNotice />}<Select {...props} trustHeld={held} /></>}
+    </RoutineStart>
+  )
+}
+
+function Select({ value, onChange, routine, style, trustHeld = false }: Props & { trustHeld?: boolean }) {
   // The modes the `approval_modes` policy refuses, read as the chat picker reads
   // them, and treated the same way: hidden, except the job's own current mode,
   // which stays as a disabled row saying why. The server refuses a new pick of a
@@ -59,7 +74,7 @@ export default function JobApprovalSelect({ value, onChange, style }: {
   const refused = (m: (typeof JOB_MODES)[number]) =>
     m.value !== 'normal' && m.value !== 'approve_for_me' && policyDisabled.includes(m.policy)
   const shown = value === '' ? 'normal' : value
-  const rows = JOB_MODES.filter(m => !refused(m) || m.value === shown)
+  const rows = JOB_MODES.filter(m => (!refused(m) || m.value === shown) && !(routine && m.value === 'trust_reads'))
   const selected = rows.find(m => m.value === shown)
   // A trust root, as the chat picker is: no guide resolves or points at a grant.
   return (
@@ -71,7 +86,7 @@ export default function JobApprovalSelect({ value, onChange, style }: {
         optionIcons={rows.map(m => segmentIcon(m.segment))}
         optionSublines={rows.map(m =>
           refused(m) ? i18nT('components.approvalModePicker.mode_disabled_by_policy') : modeDesc(m.segment))}
-        optionDisabled={rows.map(m => m.value === 'approve_for_me' || refused(m))}
+        optionDisabled={rows.map(m => m.value === 'approve_for_me' || refused(m) || (trustHeld && m.value === 'auto'))}
         wrapSublines
         // The closed field names the mode on one line; the list carries the descriptions.
         triggerContent={selected && (

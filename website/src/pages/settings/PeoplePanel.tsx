@@ -105,11 +105,11 @@ function PeopleContent({ capabilities, data, modeData }: {
         <EmptyState
           icon={<Users size={20} />}
           title={i18nT(unnamed ? 'sharedCrew.people_unnamed_title' : 'sharedCrew.people_unavailable_title')}
-          subtitle={i18nT(
-            attributionReason === 'daemon_same_user' ? 'sharedCrew.people_unnamed_same_user_body'
-              : unnamed ? 'sharedCrew.people_unnamed_platform_body'
-                : 'sharedCrew.people_unavailable_body',
-          )}
+          subtitle={
+            attributionReason === 'daemon_same_user' ? i18nT('sharedCrew.people_unnamed_same_user_body')
+              : unnamed ? i18nT('sharedCrew.people_unnamed_platform_body')
+                : undefined
+          }
           testId={unnamed ? 'people-unnamed' : 'people-unavailable'}
         />
         {viewerOwns && <PeopleAdvanced />}

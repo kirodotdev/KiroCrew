@@ -940,6 +940,7 @@ class TestSetupChannelGating:
         argv=None,
         install_wrote: bool = True,
         sandbox_blocks: bool = False,
+        stale_mcp=lambda: [],
         **kwargs,
     ):
         import kiro_crew.cli_setup as cs
@@ -958,7 +959,7 @@ class TestSetupChannelGating:
         # passes claim_existing=True, and a stub that refused it would fail here
         # for a reason that has nothing to do with channel gating.
         monkeypatch.setattr("kiro_crew.agent.ensure_kirocrew_on_path", lambda *a, **k: None)
-        monkeypatch.setattr("kiro_crew.mcp_cleanup.clean_stale_managed_mcp", lambda: [])
+        monkeypatch.setattr("kiro_crew.mcp_cleanup.clean_stale_managed_mcp", stale_mcp)
         # Neutralize every unrelated wizard step so only the gating is under test.
         for name in (
             "_ensure_prerequisites",
@@ -989,6 +990,19 @@ class TestSetupChannelGating:
             monkeypatch.setattr("sys.argv", argv)
             main()
         return calls
+
+    @pytest.mark.parametrize("kind", ["locked folder", "unfinished save"])
+    def test_setup_goes_on_when_the_stale_mcp_check_cannot_run(
+        self, tmp_path, monkeypatch, capsys, kind
+    ):
+        from kiro_crew.mcp_file_save import HalfSaved
+
+        path = tmp_path / "mcp.json"
+        error = HalfSaved(path) if kind == "unfinished save" else PermissionError(13, "denied")
+        self._run_setup(monkeypatch, tmp_path, stale_mcp=MagicMock(side_effect=error))
+        out = capsys.readouterr().out
+        assert f"Skipped the check for stale MCP entries: {error}" in out
+        assert "Messaging Channels" in out
 
     def test_default_setup_skips_slack_steps(self, tmp_path, monkeypatch, capsys):
         """Default wizard: no Slack prompts, prints the channels pointer instead."""
@@ -1045,6 +1059,20 @@ class TestSetupChannelGating:
         assert "Agent installed" not in out
         self._run_setup(monkeypatch, tmp_path, agent_only=True)
         assert "✅ Agent installed" in capsys.readouterr().out
+
+    def test_agents_kept_on_old_settings_are_named_with_the_file(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """The default agent was written; the ones built with ``agent.json`` were not."""
+        from kiro_crew import agent
+
+        overrides = tmp_path / "agent.json"
+        overrides.write_text("", encoding="utf-8")
+        monkeypatch.setattr(agent, "_user_overrides_path", lambda: overrides)
+        self._run_setup(monkeypatch, tmp_path, agent_only=True)
+        out = capsys.readouterr().out
+        assert "✅ Agent installed" in out
+        assert f"Some agents keep their last settings: Kiro Crew cannot read {overrides}" in out
 
     def test_slack_flag_opts_into_slack_steps(self, tmp_path, monkeypatch):
         """--slack runs the guided Slack credential + slash-command steps in order."""
@@ -1149,6 +1177,20 @@ class TestSetupAbortNamesUnfinishedSteps:
             cs._setup(**kwargs)
         # A script reading the exit code must not see success for a setup that stopped.
         assert exc.value.code == 1
+
+    def test_a_record_file_it_may_not_open_ends_setup_with_the_repair(self, monkeypatch):
+        import kiro_crew.cli_setup as cs
+        from kiro_crew.host_import_ledger import RecordFilesBlocked
+
+        def _blocked(**_):
+            raise RecordFilesBlocked("this account cannot open a file. Run `chown` in a terminal")
+
+        monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
+        monkeypatch.setattr("kiro_crew.agent.install_agent", _blocked)
+        monkeypatch.setattr(cs, "_ensure_prerequisites", lambda *a, **k: None)
+        with pytest.raises(SystemExit) as exc:
+            cs._setup(agent_only=True)
+        assert "Run `chown` in a terminal, then run this command again." in str(exc.value.code)
 
     def test_an_abort_at_the_timezone_names_the_steps_after_it(self, tmp_path, monkeypatch, capsys):
         self._abort_at(monkeypatch, tmp_path, "_setup_timezone")

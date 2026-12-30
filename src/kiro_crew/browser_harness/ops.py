@@ -287,6 +287,8 @@ class OpContext:
     #: sends exactly these and never expands the entries again, so a file added to a
     #: folder after the card is never sent.
     upload_groups: tuple[list[Any], int] | None = None
+    #: The token of the copy the chat made of an ``upload``'s files (``upload_copy``).
+    upload_copy: str = ""
     #: Whether the governance ceiling lets this caller read a path (``filesystem.read``).
     #: ``upload`` asks it for every file a folder or glob expands to: the tool gate
     #: judged only the entries as written.

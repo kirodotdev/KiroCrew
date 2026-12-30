@@ -34,7 +34,8 @@ _GATE_ONLY = (
     "only to the agent a chat runs"
 )
 _OWN_HOOKS = (
-    "'mine' of 'kirocrew' is not registered: its preToolUse hooks aren't in kirocrew's file"
+    "'mine' of 'kirocrew' is not registered: kirocrew's turn is not known to run all of "
+    "its preToolUse hooks"
 )
 
 
@@ -336,6 +337,36 @@ async def test_only_the_first_agents_in_name_order_are_tried_and_the_rest_counte
     ) in caplog.text
     assert "it names are tried" not in caplog.text
     assert names[-1] not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_agents_past_the_first_are_denied_for_the_folder_count(
+    agents_dir, setting, monkeypatch
+):
+    """The default agent reads no pattern, so the security event's reason for the
+    agents past the first is the count of its own, not a pattern's."""
+    from types import SimpleNamespace
+
+    from kiro_crew.acp import kas_subagent_targets as targets
+
+    events: list[dict] = []
+    log = SimpleNamespace(log_api_access=lambda **kw: events.append(kw))
+    monkeypatch.setattr(targets, "sel", lambda: log)
+    _write(agents_dir, _default_spec())
+    names = [f"own-{i:02d}" for i in range(MAX_SUBAGENT_TARGETS + 2)]
+    for name in names:
+        _write(agents_dir, _own(name))
+    setting("on")
+
+    await _extras()
+
+    reasons: dict[str, str] = {}
+    for event in events:
+        reasons.update((event.get("metadata") or {}).get("reasons") or {})
+    why = f"only the first {MAX_SUBAGENT_TARGETS} own agents in name order are tried"
+    assert {n: reasons.get(n) for n in names[MAX_SUBAGENT_TARGETS:]} == dict.fromkeys(
+        names[MAX_SUBAGENT_TARGETS:], why
+    )
 
 
 @pytest.mark.asyncio

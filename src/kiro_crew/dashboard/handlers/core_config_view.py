@@ -331,6 +331,38 @@ def _changed_paths_need_restart(changed: Iterable[str]) -> bool:
     return any(requires_restart(p) for p in changed)
 
 
+def _persisted_subagent_cap(agent: dict) -> int:
+    """The cap on ``max_subagents`` that the stored *agent* section sets."""
+    # Imported here, not at module top: this module is mirrored by the
+    # ``core`` facade, and a new top-level name would have to join it.
+    from kiro_crew.config.fields import field_default
+    from kiro_crew.config.loader import AgentConfig
+
+    default_hard_cap = field_default(AgentConfig, "subagent_auto_max")
+    persisted_hard_cap = agent.get("subagent_auto_max", default_hard_cap)
+    if (
+        not isinstance(persisted_hard_cap, int)
+        or isinstance(persisted_hard_cap, bool)
+        or persisted_hard_cap < 3
+    ):
+        persisted_hard_cap = default_hard_cap
+    return min(persisted_hard_cap, SUBAGENT_AUTO_MAX_CEILING)
+
+
+def _max_subagents_problem(val: object, hard_cap: int) -> str:
+    """Why *val* cannot be ``agent.max_subagents`` under *hard_cap*, or ``""``."""
+    if (
+        isinstance(val, bool)
+        or not isinstance(val, int)
+        or (val != 0 and not (MAX_SUBAGENTS_FIXED_FLOOR <= val <= hard_cap))
+    ):
+        return (
+            f"max_subagents must be 0 (auto) or an integer between "
+            f"{MAX_SUBAGENTS_FIXED_FLOOR} and {hard_cap}"
+        )
+    return ""
+
+
 async def _hot_apply_after_write() -> None:
     """Run one watcher cycle so the handler answers after the cycle has dispatched.
 
@@ -426,20 +458,7 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
             # subagent_auto_max from this request — deny-by-default prevents a
             # same-request ceiling-raise+spend. An unset value is the loader's own
             # default, the cap the gateway really runs under and the page shows.
-            # Imported here, not at module top: this module is mirrored by the
-            # ``core`` facade, and a new top-level name would have to join it.
-            from kiro_crew.config.fields import field_default
-            from kiro_crew.config.loader import AgentConfig
-
-            default_hard_cap = field_default(AgentConfig, "subagent_auto_max")
-            persisted_hard_cap = agent.get("subagent_auto_max", default_hard_cap)
-            if (
-                not isinstance(persisted_hard_cap, int)
-                or isinstance(persisted_hard_cap, bool)
-                or persisted_hard_cap < 3
-            ):
-                persisted_hard_cap = default_hard_cap
-            persisted_hard_cap = min(persisted_hard_cap, SUBAGENT_AUTO_MAX_CEILING)
+            persisted_hard_cap = _persisted_subagent_cap(agent)
 
             if "subagent_auto_max" in agent_settings:
                 val = agent_settings["subagent_auto_max"]
@@ -462,19 +481,9 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
 
             if "max_subagents" in agent_settings:
                 val = agent_settings["max_subagents"]
-                hard_cap = persisted_hard_cap
-                if (
-                    isinstance(val, bool)
-                    or not isinstance(val, int)
-                    or (val != 0 and not (MAX_SUBAGENTS_FIXED_FLOOR <= val <= hard_cap))
-                ):
-                    _validation_error.append(
-                        (
-                            f"max_subagents must be 0 (auto) or an integer between "
-                            f"{MAX_SUBAGENTS_FIXED_FLOOR} and {hard_cap}",
-                            400,
-                        )
-                    )
+                problem = _max_subagents_problem(val, persisted_hard_cap)
+                if problem:
+                    _validation_error.append((problem, 400))
                     return None
                 agent["max_subagents"] = val
                 applied.append("max_subagents")

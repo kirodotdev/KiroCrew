@@ -219,6 +219,7 @@ class TaskRunner:
     cancel_paused = _run_lifecycle.cancel_paused
     pause = _run_lifecycle.pause
     _ensure_resumable_workspace = _run_lifecycle._ensure_resumable_workspace
+    _finalize_git = _run_lifecycle._finalize_git
 
     def __init__(
         self,
@@ -381,6 +382,7 @@ class TaskRunner:
         workspace_dir: str = "",
         auto_approve: bool = False,
         adopting: bool = False,
+        app_agent: str = "",
     ) -> str:
         self._require_workflow_ready()
         run = self._runs.get(task_id)
@@ -400,7 +402,7 @@ class TaskRunner:
         if prior is not None and not prior.done():
             raise ValueError("Cannot restart while the previous run is still finishing")
 
-        await self._reserve_start(task_id)
+        await self._reserve_start(task_id, run)
 
         try:
             # Sized here, ahead of the checks below, so the hop adds no yield
@@ -426,6 +428,14 @@ class TaskRunner:
             # Resume too) or adopting it after a restart cannot switch it.
             if agent and run.status == "planned":
                 run.agent = agent
+            # *app_agent* is the one agent an app's execute may run. Compared here, under the
+            # reservation: no cancel or other start can change the run's status or agent now.
+            if app_agent and run.agent != app_agent:
+                from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
+
+                raise AgentTurnRefused(
+                    f"run {task_id} keeps agent {run.agent!r}, not {app_agent!r}"
+                )
 
             # Guard: limit concurrent running tasks — check BEFORE mutating state.
             # With the task queue attached the cap is the lane's: excess steps
@@ -454,7 +464,7 @@ class TaskRunner:
             await self._grant_run_trust(run, bool(auto_approve))
             await self._apersist_runs()
 
-            history_key = await self._bound_history_key(run, f"taskrunner:run:{task_id}")
+            history_key = await self._bound_history_key(run)
         except BaseException:
             self._release_start(task_id)
             raise
@@ -474,6 +484,7 @@ class TaskRunner:
             workspace_lost = bool(run.branch_name)
             try:
                 run.status = "running"
+                run.finished_at = 0.0
                 run.started_at = run.last_task_time = time.time()
                 # The global timeout counts from here; the watchdog and the executor
                 # both read this one age of it, so they cannot disagree after a step.
@@ -567,10 +578,7 @@ class TaskRunner:
                         await self._apersist_runs()
                         await self._taskq_end_run(run)
                         if run.branch_name and not workspace_lost:
-                            try:
-                                await git_coord.finalize(run)
-                            except Exception:
-                                logger.debug("Git finalize failed", exc_info=True)
+                            await self._finalize_git(run)
                         await self._workflow_finalize(run)
                         if self._consolidator:
                             self._consolidator.maybe_consolidate(history_key)
@@ -617,13 +625,11 @@ class TaskRunner:
         if prior is not None and not prior.done():
             raise ValueError("Cannot retry while the previous run is still finishing")
 
-        await self._reserve_start(task_id)
+        await self._reserve_start(task_id, run)
         try:
             # Resolve fallible prerequisites before resetting results. After the
             # acknowledged snapshot there must be no await before task handoff.
-            history_key = await self._bound_history_key(
-                run, f"taskrunner:run:{Path(run.spec_path).stem}"
-            )
+            history_key = await self._bound_history_key(run)
             previous_run = (
                 run.status,
                 run.error,
@@ -744,10 +750,7 @@ class TaskRunner:
                         await self._apersist_runs()
                         await self._taskq_end_run(run)
                         if run.branch_name and not workspace_lost:
-                            try:
-                                await git_coord.finalize(run)
-                            except Exception:
-                                logger.debug("Git finalize failed", exc_info=True)
+                            await self._finalize_git(run)
                         await self._workflow_finalize(run)
                         if self._consolidator:
                             self._consolidator.maybe_consolidate(history_key)

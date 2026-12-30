@@ -14,7 +14,8 @@ route's own row, then by the Bot or other thing the route had asked for beyond i
 (:func:`refused_now`), once it holds its key and before the work; one sent without a
 key is judged there too. Such a
 refusal keeps nothing and lets the key go, so once the owner gives the access back a
-retry with the same key runs.
+retry with the same key runs. A kept result is judged the same way as it leaves, and a
+stream by its credential before each write: a refusal leaves it kept, for a retry once the access is back.
 
 Whose a key is: a verified app credential's keys are its grant's
 (``grant:<grant id>``); every other caller's are that person's
@@ -113,6 +114,9 @@ _SUFFIX: Final = ".json"
 _HEX64_LEN: Final = 64
 _AUDIT_KEY_CHARS: Final = 12
 _CLAIM_KEY: Final = "crew_api_idempotency_claim"
+
+#: Set on a replayed stream that ended on its caller's refusal, which has its own ``denied`` row.
+CUT_SHORT_KEY: Final = "crew_api_idempotency_cut_short"
 _FIELDS: Final = (
     "fingerprint",
     "created_at",
@@ -530,14 +534,15 @@ def _kept_body(response: web.StreamResponse) -> tuple[str, str] | None:
         return None
 
 
-async def refused_now(request: web.Request) -> web.Response | None:
+async def refused_now(request: web.Request, *, expired_ok: bool = False) -> web.Response | None:
     """The refusal of an app's request whose access the owner took away while it waited
-    here, or ``None``: by its route's own row, then by what the route needs beyond it."""
+    here, or ``None``: by its route's own row, then by what the route needs beyond it.
+    With *expired_ok*, for work already done, the token's own expiry refuses nothing."""
     denied: web.Response | None = None
-    for left in (JUDGE_AGAIN_KEY, LAST_CHECK_KEY):
-        judge = request.get(left)
-        if judge is not None and denied is None:
-            denied = await judge()
+    if (judge := request.get(JUDGE_AGAIN_KEY)) is not None:
+        denied = await (judge(expired_ok=True) if expired_ok else judge())
+    if denied is None and (last := request.get(LAST_CHECK_KEY)) is not None:
+        denied = await last()
     return denied
 
 
@@ -739,7 +744,8 @@ async def _keep(
 async def _replayed(
     request: web.Request, kept: dict[str, Any], resources: str, replay: Replay | None
 ) -> web.StreamResponse:
-    """The first result of a key, again, or ``404 idempotency_result_gone``."""
+    """The first result of a key, again, or ``404 idempotency_result_gone``. An app is
+    judged last, once the row is written: a refusal leaves the result kept."""
     where = f"{resources} first_request={kept['request_id']}"
     if kept["kind"] in (TURN, UNFINISHED):
         response = None
@@ -758,9 +764,12 @@ async def _replayed(
                 )
         if response is not None:
             # A credential refused after the read has its own ``denied`` row.
-            if response.status < 400:
-                await _audit(request, where)
-            return response
+            if response.status >= 400 or response.get(CUT_SHORT_KEY):
+                return response
+            await _audit(request, where)
+            # A stream was judged before each of its writes.
+            denied = None if response.prepared else await refused_now(request, expired_ok=True)
+            return response if denied is None else denied
         return await _refused(
             request,
             where,
@@ -776,6 +785,9 @@ async def _replayed(
             "idempotency-result-gone",
         )
     await _audit(request, where)
+    denied = await refused_now(request, expired_ok=True)
+    if denied is not None:
+        return denied
     return web.Response(
         body=str(kept["body"]).encode("utf-8"),
         status=int(kept["status"]),

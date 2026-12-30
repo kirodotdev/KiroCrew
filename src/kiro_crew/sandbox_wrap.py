@@ -44,6 +44,7 @@ from kiro_crew.sandbox_probe import (
     _WARM_JOIN_TIMEOUT_SECS,
     REMEDY_MOUNT_DENIED,
     REMEDY_USERNS_CAP_ZERO,
+    REMEDY_WSL_NO_USER_NS,
     _inside_kirocrew_sandbox,
     _inside_macos_sandbox,
     _linux_remedy_guidance,
@@ -74,6 +75,7 @@ from kiro_crew.sandbox_unavailable import (
     _allow_unsandboxed_exec,
     _classify_unavailable,
     _config_not_read,
+    _config_unread_cause,
     _first_party_no_backend_passthrough,
     _forward_for_effective_tier,
     _no_backend_guidance,
@@ -1412,6 +1414,8 @@ def wrap_argv(
                 # Ubuntu, or the generic "install a backend" step) -- the floor
                 # forbids unsandboxed exec, not a working sandbox.
                 guidance = _no_backend_guidance(include_optout=not floor_mandates_sandbox)
+                if probe_remedy == REMEDY_WSL_NO_USER_NS:
+                    guidance = _linux_remedy_guidance(probe_remedy) + guidance
             # When a mandating floor is what refused, the guidance above may point
             # at a lever the floor makes powerless: agent.sandbox_allow_unsandboxed_exec
             # cannot relax the floor whatever its value, so the config-key options
@@ -1482,8 +1486,10 @@ def wrap_argv(
                     refusal = (
                         "Sandbox backend unavailable and Kiro Crew could not read "
                         f"{config_file} (or config.local.json), so it refuses "
-                        "unsandboxed execution (agent.sandbox_allow_unsandboxed_exec). Make "
-                        "the file readable, valid JSON (the gateway log says why after "
+                        "unsandboxed execution (agent.sandbox_allow_unsandboxed_exec). "
+                    ) + (
+                        _config_unread_cause()
+                        or "Make the file readable, valid JSON (the gateway log says why after "
                         "'Failed to load config' or 'Config is not a JSON object'). "
                     )
                     if sys.platform == "win32":

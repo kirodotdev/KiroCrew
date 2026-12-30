@@ -18,7 +18,8 @@ The fix keeps every writer working and changes what a fire trusts:
 * Every write made OUTSIDE a sandbox (the gateway, the owner's ``kirocrew cron``
   CLI, the start-time store migrations) goes through :func:`publish_store`. It
   records a MAC of each job record that carries a grant (``auto``, ``trust_reads``,
-  or a Bot owner grant) in ``cron-history/auto-approval/`` (:data:`VOUCH_PARTS`). ``cron-history``
+  a Bot owner grant, or the mark of a routine that works in apps) in
+  ``cron-history/auto-approval/`` (:data:`VOUCH_PARTS`). ``cron-history``
   is a HIDDEN leaf of every sandbox, made when the cron service starts, so no
   sandboxed process can read or write the record, whichever build started it.
 * Every load outside a sandbox runs :func:`strip_unvouched_jobs` (or
@@ -224,13 +225,14 @@ def _mac_key() -> bytes:
 
 
 def _granted(record: Any) -> bool:
-    """Whether *record* carries a grant a fire could auto-approve with."""
+    """Whether *record* carries a grant a fire could auto-approve with, or is a routine."""
     if not isinstance(record, dict):
         return False
     return bool(
         is_grant(record.get("approval_mode"))
         or record.get("owner_member_id")
         or record.get("owner_approval_mode")
+        or record.get("works_in_apps")
     )
 
 
@@ -289,6 +291,10 @@ def _withhold() -> None:
     _auto_withheld = True
 
 
+def _holds_grant(job: Any) -> bool:
+    return bool(is_grant(job.approval_mode) or job.owner_member_id or job.works_in_apps)
+
+
 def unchecked_job_ids(store_dir: Path, jobs: Iterable[Any]) -> set[str]:
     """Ids of the job objects in *jobs* (by identity) that a load of *store_dir* could not
     check: what a save of *jobs* passes to :func:`publish_store` as ``unchecked``."""
@@ -301,7 +307,7 @@ def unchecked_job_ids(store_dir: Path, jobs: Iterable[Any]) -> set[str]:
 
 def hold_unchecked(store_dir: Path, jobs: Iterable[Any]) -> None:
     """Hold each granted job object in *jobs* as unchecked (:data:`_unchecked_jobs`)."""
-    granted = [j for j in jobs if is_grant(j.approval_mode) or j.owner_member_id]
+    granted = [j for j in jobs if _holds_grant(j)]
     with _unchecked_guard:
         held = _unchecked_jobs.setdefault(str(store_dir), weakref.WeakValueDictionary())
         held.update((id(j), j) for j in granted)
@@ -514,12 +520,14 @@ def unvouched_ids(store_dir: Path, records: list[Any], document: Any) -> set[str
                 if vouched is None:
                     if (vouch_dir(store_dir) / _BASELINE_FILE).exists():
                         return granted
-                    # No build before this record could store Reads, so the one-time
-                    # upgrade never vouches it: the owner turns it on again.
+                    # No build before this record could store Reads or a routine, so the
+                    # one-time upgrade never vouches one: the owner turns Reads on again,
+                    # and asks the panel again for the routine.
                     unearned = {
                         str(r.get("id"))
                         for r in records
-                        if isinstance(r, dict) and r.get("approval_mode") == READS
+                        if isinstance(r, dict)
+                        and (r.get("approval_mode") == READS or r.get("works_in_apps"))
                     }
                     kept = [
                         r
@@ -578,7 +586,7 @@ def strip_unvouched_jobs(store_dir: Path, raw: bytes, jobs: list[Any]) -> list[s
     """Drop the grant of each loaded job whose record in *raw* is unvouched."""
     data = _document_of(raw)
     ids = unvouched_ids(store_dir, _jobs_of(data), data)
-    granted = [j for j in jobs if is_grant(j.approval_mode) or j.owner_member_id]
+    granted = [j for j in jobs if _holds_grant(j)]
     if ids is None:
         # Kept as loaded and withheld while these job objects live (_unchecked_jobs).
         _warn_withheld()
@@ -592,6 +600,8 @@ def strip_unvouched_jobs(store_dir: Path, raw: bytes, jobs: list[Any]) -> list[s
             job.owner_member_id = ""
             job.owner_approval_mode = ""
             job.last_error = STRIPPED_NOTE
+            if job.works_in_apps:
+                job.end_routine()
             stripped.append(job.id)
     _log_stripped(stripped)
     return stripped
@@ -691,6 +701,8 @@ def strip_unvouched_records(
             record["approval_mode"] = ""
             record.pop("owner_member_id", None)
             record.pop("owner_approval_mode", None)
+            if record.pop("works_in_apps", None):
+                record.update(enabled=False, user_paused=True, user_pause_requested=True)
             stripped.append(str(record.get("id")))
     _log_stripped(stripped)
     return stripped

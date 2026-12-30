@@ -410,7 +410,9 @@ class TestCronServiceBridge:
 
         assert disarmed == ["test-app"]
         mock_service.list_jobs_async.assert_awaited_once_with(include_disabled=True)
-        mock_service.remove_jobs_by_owner.assert_awaited_once_with("app:test-app")
+        mock_service.remove_jobs_by_owner.assert_awaited_once_with(
+            "app:test-app", delete_history=True
+        )
 
     @pytest.mark.asyncio
     async def test_boot_asks_only_about_apps_that_own_a_job(self, app_env, monkeypatch):
@@ -426,7 +428,7 @@ class TestCronServiceBridge:
         service.remove_jobs_by_owner = AsyncMock(return_value=["job-id"])
 
         assert await bridges_mod.reconcile_app_crons_for_execution(service) == ["with-job"]
-        service.remove_jobs_by_owner.assert_awaited_once_with("app:with-job")
+        service.remove_jobs_by_owner.assert_awaited_once_with("app:with-job", delete_history=True)
 
     @pytest.mark.asyncio
     async def test_boot_with_an_unreadable_store_still_refuses_to_go_on(self, app_env, monkeypatch):
@@ -473,7 +475,9 @@ class TestCronServiceBridge:
 
         assert disarmed == ["ghost-app"]
         mock_service.list_jobs_async.assert_awaited_once_with(include_disabled=True)
-        mock_service.remove_jobs_by_owner.assert_awaited_once_with("app:ghost-app")
+        mock_service.remove_jobs_by_owner.assert_awaited_once_with(
+            "app:ghost-app", delete_history=True
+        )
         denial = [event for event in events if event.get("outcome") == "denied"]
         assert denial == [
             {
@@ -673,7 +677,9 @@ class TestCronServiceBridge:
         disarmed = await bridges_mod.reconcile_app_crons_for_execution(mock_service)
 
         assert disarmed == ["nameless-app"]
-        mock_service.remove_jobs_by_owner.assert_awaited_once_with("app:nameless-app")
+        mock_service.remove_jobs_by_owner.assert_awaited_once_with(
+            "app:nameless-app", delete_history=True
+        )
 
     @pytest.mark.asyncio
     async def test_boot_keeps_shipped_builtin_app_cron_armed(self, tmp_path, app_env, monkeypatch):

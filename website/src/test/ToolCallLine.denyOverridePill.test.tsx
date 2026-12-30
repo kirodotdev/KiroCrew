@@ -47,4 +47,11 @@ describe('ToolCallLine under a security-rule override card', () => {
     // The pill's own label, not the "Waiting for approval" tag an ordinary card shows.
     expect(screen.queryByText(/^Waiting for approval: /)).not.toBeInTheDocument()
   })
+
+  it('stands still in the warn tone while its card waits, and shimmers only while it runs', () => {
+    renderPill(permission({}))
+    const label = screen.getByTestId('tool-pill-label').className
+    expect(label).toContain('text-warn-text')
+    expect(label).not.toContain('bg-clip-text')
+  })
 })

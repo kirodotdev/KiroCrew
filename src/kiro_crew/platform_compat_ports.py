@@ -728,7 +728,7 @@ def probe_port_listeners(
 
 
 def _linux_loopback_listener_inodes(
-    port: int, proc_root: Path, *, any_address: bool = False
+    port: int, proc_root: Path, *, any_address: bool = False, ipv4_only: bool = False
 ) -> set[str] | None:
     """LISTEN socket inodes on *port* that can answer IPv4 loopback.
 
@@ -736,7 +736,8 @@ def _linux_loopback_listener_inodes(
     32-bit word little-endian. The browser child is asked to bind 127.0.0.1, but
     wildcard and IPv4-mapped wildcard-compatible rows are included because a
     successful loopback health probe can reach them too. *any_address* keeps
-    every LISTEN socket on *port*, whatever address it is bound to.
+    every LISTEN socket on *port*, whatever address it is bound to. *ipv4_only*
+    leaves out ``::``, which may be ``IPV6_V6ONLY``: the tables do not say.
     """
     if proc_root == Path("/proc"):
         # This process's own table: ask the kernel over netlink, which answers in
@@ -749,13 +750,17 @@ def _linux_loopback_listener_inodes(
             return {
                 str(inode)
                 for address, inode in listeners
-                if any_address or address in ("0.0.0.0", "127.0.0.1", "::", "::ffff:127.0.0.1")
+                if any_address
+                or address in ("0.0.0.0", "127.0.0.1", "::ffff:127.0.0.1")
+                or (address == "::" and not ipv4_only)
             }
     v4_addresses = {"00000000", "0100007F"}
     v6_addresses = {
         "0" * 32,
         "0000000000000000FFFF00000100007F",
     }
+    if ipv4_only:
+        v6_addresses.remove("0" * 32)
     inodes: set[str] = set()
     completed = False
     for name, accepted_addresses in (("tcp", v4_addresses), ("tcp6", v6_addresses)):
@@ -823,7 +828,12 @@ def process_owns_port_listener(
 
 
 def process_owns_loopback_listener(
-    pid: int, port: int, *, proc_root: Path | None = None, any_address: bool = False
+    pid: int,
+    port: int,
+    *,
+    proc_root: Path | None = None,
+    any_address: bool = False,
+    ipv4_only: bool = False,
 ) -> bool | None:
     """Whether *pid* owns a LISTEN socket that can answer 127.0.0.1:*port*.
 
@@ -838,7 +848,8 @@ def process_owns_loopback_listener(
     ``netstat`` for this per-process decision.
 
     *any_address* drops the loopback filter: any LISTEN socket *pid* holds on
-    *port* counts (:func:`process_owns_port_listener`).
+    *port* counts (:func:`process_owns_port_listener`). *ipv4_only* (Linux alone
+    reads it) does not count a ``::`` socket, which may not take IPv4 at all.
     """
     if type(pid) is not int or pid <= 0 or type(port) is not int or not 1 <= port <= 65535:
         return None
@@ -854,7 +865,9 @@ def process_owns_loopback_listener(
         # One pass can skip a live row (``_PROC_NET_TCP_PASSES``): a pass that finds no
         # LISTEN socket *pid* holds reads the table again.
         for _pass in range(_PROC_NET_TCP_PASSES):
-            listener_inodes = _linux_loopback_listener_inodes(port, root, any_address=any_address)
+            listener_inodes = _linux_loopback_listener_inodes(
+                port, root, any_address=any_address, ipv4_only=ipv4_only
+            )
             if listener_inodes is None:
                 return None
             if not listener_inodes:

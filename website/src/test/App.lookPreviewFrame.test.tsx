@@ -24,6 +24,7 @@ const themeState = {
   importOnboarded: true,
   themeBootReady: true,
   themeBootRead: true,
+  firstRunCards: false,
   themes: [],
   // What the Pick your look step itself reads once it opens (the control case).
   allThemes: [{ value: 'kiro', label: 'Kiro' }],
@@ -70,7 +71,7 @@ beforeEach(() => {
   vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
 })
 
-afterEach(() => { frame.on = false; vi.restoreAllMocks() })
+afterEach(() => { frame.on = false; themeState.firstRunCards = false; vi.restoreAllMocks() })
 
 describe('App inside the look-preview frame', () => {
   it('mounts no launch dialog, even with first run still owed', async () => {
@@ -96,6 +97,23 @@ describe('App inside the look-preview frame', () => {
     act(() => { showPreviewList(store.dispatch) })
     expect(shown()).toEqual([[LOOK_PREVIEW_SLOT_KEY], false])
     expect(selectSlotListComplete(store.getState())).toBe(true)
+  })
+
+  it('with the first_run_cards preview on, only the page outside the frame ends first run', async () => {
+    themeState.firstRunCards = true
+    const save = vi.spyOn(api, 'updateThemeConfig').mockResolvedValue({ onboarded: true, import_onboarded: true, first_run_cards: true } as never)
+    frame.on = true
+    const { queryClient, unmount } = renderWithProviders(<App />, { route: '/chat' })
+    await screen.findByTestId('chat-page')
+    await waitFor(() => expect(queryClient.getQueryData(['shared-crew', 'viewer', 'owner-ok'])).toBe(true))
+    await act(async () => {})
+    expect(save).not.toHaveBeenCalled()
+    unmount()
+
+    frame.on = false
+    renderWithProviders(<App />, { route: '/chat' })
+    // Chain: the owner check -> the save.
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ onboarded: true, import_onboarded: true }), { timeout: 5000 })
   })
 
   it('outside the frame the same boot opens the first-run chapter (the control)', async () => {
