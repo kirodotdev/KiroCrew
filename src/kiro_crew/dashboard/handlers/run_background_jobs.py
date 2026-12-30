@@ -36,9 +36,6 @@ from kiro_crew.dashboard.handlers.cron import (
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
-#: How long a person's Stop waits for KAS's answer before it answers anyway.
-_STOP_TIMEOUT_SECS = 30.0
-
 
 def _error(message: str, status: int, code: str) -> web.Response:
     return web.json_response({"error": message, "code": code}, status=status)
@@ -122,9 +119,7 @@ async def _stop(
             return _error("That job is not running.", 409, "task_not_running")
         if not bt.BACKEND_ACTIONS.get(task.backend, bt.NO_ACTIONS).cancel:
             return _error("This run's engine cannot stop a job.", 409, "action_unsupported")
-        results = await stop_for_person(
-            provider, only=task_id, timeout=_STOP_TIMEOUT_SECS, person=person
-        )
+        results = await stop_for_person(provider, only=task_id, person=person)
         ended = results.get(task_id)
         if ended == "refused":
             return _error("The engine refused to stop the job.", 502, "stop_refused")
