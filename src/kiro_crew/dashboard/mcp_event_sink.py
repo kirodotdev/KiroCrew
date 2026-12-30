@@ -256,7 +256,11 @@ async def start_mcp_events(
     # the one observer pair the process keeps: bound first, as a start sends the wakes
     # its outbox kept.
     try:
-        await mcp_watch_turns.bind(source)
+        await mcp_watch_turns.bind(
+            source,
+            store_path(home).parent / mcp_watch_turns.ENDS_FILE,
+            mcp_watch_turns.held_notice(orch),
+        )
         await source.start()
         await bots.start()
     except BaseException:

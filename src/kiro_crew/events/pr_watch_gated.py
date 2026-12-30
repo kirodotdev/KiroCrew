@@ -21,13 +21,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from kiro_crew import irq
-from kiro_crew.events.pr_watch import FLIGHT, STATE, Step, watch_of
+from kiro_crew import irq, platform_compat
+from kiro_crew.events.pr_watch import FLIGHT, PROCESS, STATE, Step, watch_of
 from kiro_crew.monitoring import gated_rules as rules
 from kiro_crew.monitoring import gated_tick
 from kiro_crew.monitoring.models import (
@@ -54,6 +53,12 @@ PROBE = "probe"
 LAST_TICK = "last_tick"
 #: The row state's key for the time the last wake's turn ended, in this process or not.
 TURN_END = "turn_end"
+#: The row state's key for its approval hold, ``{"at": wall time}``: a tool approval in
+#: its chat went unanswered (:func:`hold`) and nobody has come back yet (:func:`unhold`).
+HELD = "held"
+#: How often a held row reads its pull request, as a held loop's tick does
+#: (``autonudge_service.model.SUBJECT_READ_SECS``).
+HELD_READ_SECS = 300.0
 #: The tool whose ceiling a gated row is judged by (``mcp_owned_watch``).
 TOOL = "kirocrew-core/monitor_start"
 #: How soon after a turn a row at its cycle cap settles, as the loop's
@@ -182,7 +187,11 @@ _ANCHOR_KEY = "_runtime_anchor"
 _REREADS: dict[str, int] = {}
 #: This gateway process, as a turn's flight records it: a turn started under another
 #: value ran in a process that is gone, so nothing will ever report its end.
-_PROCESS = uuid.uuid4().hex
+_PROCESS = PROCESS
+#: Each held row's hold start, by loop id: the wall stamp stored in :data:`HELD` and the
+#: awake clock then, so a release hands back the awake span. Per process, as the loop's
+#: ``note_hold_start`` is; a hold from before a restart is measured on the wall clock.
+_HOLD_STARTS: dict[str, tuple[float, float]] = {}
 
 
 def _loop_of(state: Mapping[str, Any]) -> GatedLoop | None:
@@ -218,6 +227,7 @@ def release(state: Mapping[str, Any]) -> None:
     if isinstance(raw, dict):
         _ANCHORS.pop(str(raw.get("id") or ""), None)
         _REREADS.pop(str(raw.get("id") or ""), None)
+        _HOLD_STARTS.pop(str(raw.get("id") or ""), None)
 
 
 def _dumped(monitor: MonitorState) -> dict[str, Any]:
@@ -408,7 +418,7 @@ async def on_page(
         # watch carries on, counting the lost end neither way.
         state = {k: v for k, v in state.items() if k != FLIGHT}
     elif flight is not None:
-        if loop.max_runtime_secs and _elapsed(loop) >= loop.max_runtime_secs:
+        if not is_held(state) and loop.max_runtime_secs and _elapsed(loop) >= loop.max_runtime_secs:
             # No turn took the wake yet, so none runs: a spent budget stops the watch
             # now, as the loop's next tick stops it before a retried fire.
             return _stopped(state, loop, RUNTIME_BUDGET_REASON, MonitorOutcome.BUDGET)
@@ -423,6 +433,8 @@ async def on_page(
         # A tick stored ahead of this clock (the wall clock stepped back): due now, so no
         # page waits for wall time to catch up before it reads or checks a bound.
         last = 0.0
+    if is_held(state):
+        return await _held_tick(state, loop, events, target=target, now=now, last=last, fetch=fetch)
     bound = ""
     if loop.max_cycles and loop.cycle_count >= loop.max_cycles:
         bound = CYCLE_CAP_REASON
@@ -538,9 +550,10 @@ async def on_page(
 def settles_after(state: Mapping[str, Any]) -> float | None:
     """How soon after its turn ended a live gated row settles: at once when that was the
     final turn (its ending is read again, as the loop reads it when the turn lands), after
-    :data:`CAP_STOP_GRACE_SECS` when its cycle cap is spent, else ``None``."""
+    :data:`CAP_STOP_GRACE_SECS` when its cycle cap is spent, else ``None``. A held row
+    spends no bound and settles only at its own reads, so ``None``."""
     loop = _loop_of(state) if is_gated(state) else None
-    if loop is None or loop.monitor.outcome is not None:
+    if loop is None or loop.monitor.outcome is not None or is_held(state):
         return None
     if _rereads_owed(loop):
         return 0.0
@@ -564,7 +577,7 @@ def runtime_spent(state: Mapping[str, Any]) -> Step | None:
     loop = _loop_of(state) if is_gated(state) else None
     if loop is None or loop.monitor.outcome is not None or not loop.max_runtime_secs:
         return None
-    if _elapsed(loop) < loop.max_runtime_secs:
+    if is_held(state) or _elapsed(loop) < loop.max_runtime_secs:
         return None
     return _stopped(state, loop, RUNTIME_BUDGET_REASON, MonitorOutcome.BUDGET)
 
@@ -665,17 +678,20 @@ async def probe_admission() -> bool:
 read_admission = probe_admission
 
 
-def started_here(state: Mapping[str, Any], occurrence: str, chat: str) -> bool:
-    """Whether *chat* already started the wake *occurrence* of this gated row in this
-    process: a start told again (its first telling was cut off after the write) is the same
-    start, so it is answered as taken and charges nothing twice."""
-    flight = state.get(FLIGHT) if is_gated(state) else None
-    return (
-        isinstance(flight, dict)
-        and flight.get("occurrence") == occurrence
-        and flight.get("chat") == chat
-        and flight.get("process") == _PROCESS
-    )
+def turn_reowned(state: Mapping[str, Any], occurrence: str, chat: str) -> Step:
+    """*chat* started the wake *occurrence* again in this process, after a process that is
+    gone started it (the inbox delivered it again, its receipt not saved): it was charged
+    when it first started, so this start charges nothing and only makes the flight this
+    process's, so the turn's end is waited for and counted."""
+    flight = state.get(FLIGHT)
+    if (
+        not isinstance(flight, dict)
+        or flight.get("occurrence") != occurrence
+        or flight.get("chat") != chat
+        or flight.get("process") == _PROCESS
+    ):
+        return Step(dict(state))
+    return Step({**state, FLIGHT: {**flight, "process": _PROCESS}})
 
 
 def turn_started(state: Mapping[str, Any], occurrence: str, chat: str, *, now: float) -> Step:
@@ -722,8 +738,9 @@ def turn_ended(
     occurrence: str,
     now: float,
 ) -> Step:
-    """The wake's turn ended: a failed one counts toward the stand-down, an approval
-    left unanswered stops the watch, as each stops a loop."""
+    """The wake's turn ended: a failed one counts toward the stand-down, as it stops a
+    loop. One whose approval went unanswered counts neither way: the row is held for it
+    (:func:`hold`), as the loop is, not stopped."""
     loop = _loop_of(state)
     flight = state.get(FLIGHT)
     if (
@@ -736,8 +753,6 @@ def turn_ended(
     kept = _kept(state, loop)
     kept.pop(FLIGHT, None)
     kept[TURN_END] = now
-    if disposition is MonitorActionDisposition.APPROVAL_STALL:
-        return _stopped(kept, loop, APPROVAL_STALL_REASON, MonitorOutcome.BLOCKED)
     if disposition is MonitorActionDisposition.SUCCESS:
         loop.consecutive_failed_cycles = 0
     elif disposition is MonitorActionDisposition.FAILURE:
@@ -747,6 +762,91 @@ def turn_ended(
         if loop.consecutive_failed_cycles >= FAILED_TURNS_STANDDOWN:
             return _stopped(kept, loop, CONSECUTIVE_FAILURE_REASON, MonitorOutcome.BLOCKED)
     return Step(_kept(kept, loop))
+
+
+def is_held(state: Mapping[str, Any]) -> bool:
+    """Whether a gated row is held for an approval nobody answered."""
+    return is_gated(state) and isinstance(state.get(HELD), dict)
+
+
+def slot_of(state: Mapping[str, Any]) -> str:
+    """The chat a gated row wakes, by its slot key, else ""."""
+    raw = state.get(LOOP) if is_gated(state) else None
+    return str(raw.get("slot_key") or "") if isinstance(raw, dict) else ""
+
+
+def hold(state: Mapping[str, Any], *, now: float) -> Step | None:
+    """A tool approval in the row's chat went unanswered: hold the row, as
+    ``timers.notify_approval_stalled`` holds a loop. Held, it fires nothing and spends
+    neither its cycle cap nor its runtime budget; a due read still settles a merged or
+    closed pull request. ``None`` when nothing changes (not live, or held already)."""
+    loop = _loop_of(state)
+    if loop is None or loop.monitor.outcome is not None or is_held(state):
+        return None
+    _HOLD_STARTS[loop.id] = (now, platform_compat.awake_now())
+    return Step({**_kept(state, loop), HELD: {"at": now}})
+
+
+def unhold(state: Mapping[str, Any], *, now: float) -> Step | None:
+    """Someone came back to the row's chat (an approval answered, a new turn): release the
+    hold, as ``timers.release_approval_hold`` does. The held time goes back to the runtime
+    budget, and the next page ticks. ``None`` when the row is not held."""
+    loop = _loop_of(state)
+    if loop is None or not is_held(state):
+        return None
+    _credit_hold(loop, state, now)
+    kept = {k: v for k, v in _kept(state, loop).items() if k != HELD}
+    kept[LAST_TICK] = 0.0
+    return Step(kept)
+
+
+def _credit_hold(loop: GatedLoop, state: Mapping[str, Any], now: float) -> None:
+    """Hand the hold's span back to the budget, as the loop's release does: the wall span
+    on ``created_ts``, which a restart reads, and the awake span on the anchor."""
+    from kiro_crew.autonudge_service.model import credit_held_runtime
+
+    raw = state.get(HELD)
+    since = raw.get("at") if isinstance(raw, dict) else None
+    started = _HOLD_STARTS.pop(loop.id, None)
+    if isinstance(since, bool) or not isinstance(since, (int, float)) or not 0 < since <= now:
+        return
+    span = (
+        max(0.0, platform_compat.awake_now() - started[1])
+        if started is not None and started[0] == since
+        else now - since
+    )
+    previous = loop.created_ts
+    if previous > 0:
+        loop.created_ts = previous + (now - since)
+    view: Any = loop  # The helper reads plain fields, as of a NudgeLoop.
+    credit_held_runtime(view, previous, span)
+    if _ANCHOR_KEY in loop.__dict__:
+        _ANCHORS[loop.id] = loop.__dict__[_ANCHOR_KEY]
+
+
+async def _held_tick(
+    state: Mapping[str, Any],
+    loop: GatedLoop,
+    events: list[dict[str, Any]],
+    *,
+    target: str,
+    now: float,
+    last: float,
+    fetch: Callable[[str], Awaitable[Any]],
+) -> Step:
+    """One page of a held row: no wake and no bound. Every :data:`HELD_READ_SECS`, or at
+    a page that names a change, the pull request is read, and a merged or closed one
+    settles the row, as a held loop's tick (``subject_reads.hold_tick``) settles it."""
+    if not _changed(events, target) and now - last < HELD_READ_SECS:
+        return Step(dict(state))
+    kept = {**state, LAST_TICK: now}
+    observation = await fetch(str(kept.get(PROBE) or ""))
+    if observation is None or not observation.reached or not observation.is_terminal:
+        return Step(kept)
+    _credit_hold(loop, kept, now)
+    kept.pop(HELD, None)
+    outcome = MonitorOutcome.SUCCESS if observation.merged else MonitorOutcome.BLOCKED
+    return _stopped(kept, loop, MONITOR_TERMINAL_REASON, outcome)
 
 
 async def fetch_reading(probe: str) -> Any:

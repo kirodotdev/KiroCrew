@@ -125,9 +125,9 @@ def _forget_chat_list_event_books():
 
 @per_test_guard
 def _forget_pr_watch_turns():
-    """Start and end each test with no watch turn, kept turn fact, stalled slot or bound
-    source (``dashboard.mcp_watch_turns``), and no awake-time anchor
-    (``events.pr_watch``). Read from ``sys.modules``, so the floor does not import them.
+    """Start and end each test with no watch turn, kept turn fact or its file, stalled or
+    held slot or bound source (``dashboard.mcp_watch_turns``), and no awake-time anchor or
+    hold start (``events.pr_watch``). Read from ``sys.modules``, so the floor does not import them.
     """
 
     def clear():
@@ -136,9 +136,16 @@ def _forget_pr_watch_turns():
             ("kiro_crew.dashboard.mcp_watch_turns", "_KEPT"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_STALLED"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_SOURCE"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_HELD"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_HOLDING"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_HELD_NOTICE"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_ENDS"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_ENDS_READ"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_ENDS_WRITER"),
             ("kiro_crew.events.pr_watch", "_ANCHORS"),
             ("kiro_crew.events.pr_watch_gated", "_ANCHORS"),
             ("kiro_crew.events.pr_watch_gated", "_REREADS"),
+            ("kiro_crew.events.pr_watch_gated", "_HOLD_STARTS"),
         ):
             module = _if_loaded(name)
             if module is not None:

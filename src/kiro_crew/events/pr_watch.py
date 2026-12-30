@@ -23,6 +23,7 @@ and answers a :class:`Step`.
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -54,6 +55,10 @@ STATE = "watch"
 OBSERVED = "observed"
 #: The row state's key for the wake in flight: its occurrence and the chat that took it.
 FLIGHT = "flight"
+#: This gateway process, as a turn's flight records it: a flight started under another
+#: value ran in a process that is gone, so a start told under this one takes it over
+#: (:func:`turn_reowned`).
+PROCESS = uuid.uuid4().hex
 
 
 @dataclass
@@ -254,8 +259,32 @@ def turn_started(
     ):
         return Step(kept)
     transitions.mark_dispatched(monitor, now=now)
-    kept[FLIGHT] = {**flight, "chat": chat, "billed": list(billed)}
+    kept[FLIGHT] = {**flight, "chat": chat, "billed": list(billed), "process": PROCESS}
     kept[STATE] = _dumped(monitor)
+    return Step(kept)
+
+
+def turn_reowned(
+    state: Mapping[str, Any],
+    occurrence: str,
+    chat: str,
+    *,
+    billed: tuple[int | None, int | None] = (None, None),
+) -> Step:
+    """*chat* started the wake *occurrence* again in this process, after a process that is
+    gone started it (the inbox delivered it again, its receipt not saved): the dispatch
+    stays counted once, and this turn's end is charged from *billed*, this process's
+    totals, as the first turn's end will never be told."""
+    kept = dict(state)
+    flight = kept.get(FLIGHT)
+    if (
+        not isinstance(flight, dict)
+        or flight.get("occurrence") != occurrence
+        or flight.get("chat") != chat
+        or flight.get("process") == PROCESS
+    ):
+        return Step(kept)
+    kept[FLIGHT] = {**flight, "billed": list(billed), "process": PROCESS}
     return Step(kept)
 
 
