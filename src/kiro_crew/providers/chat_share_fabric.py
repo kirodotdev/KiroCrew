@@ -1228,11 +1228,19 @@ async def resolve_chat_share(
     per_session = per_session_fields(backend)
     live_surfaces = _live_surfaces()
 
-    def _read_placement_inputs() -> (
-        tuple[
-            str, str, bool, dict[str, str], bool, bool, str | None, bool, tuple[str, ...], bool, int
-        ]
-    ):
+    def _read_placement_inputs() -> tuple[
+        str,
+        str,
+        bool,
+        dict[str, str],
+        bool,
+        bool,
+        str | None,
+        bool,
+        tuple[str, ...],
+        tuple[bool, bool],
+        int,
+    ]:
         configured_env = agent_env_overlay()
         telemetry = _kas_telemetry_for(backend, work_dir, configured_env, extra_env)
         pinned = keys_tool_surface(backend) and agent_pins_tool_surface(
