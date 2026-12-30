@@ -383,7 +383,7 @@ class RequestLimitGate:
         if not self._enabled():
             # Switched off, the gate only counts the throttle. It learns no cap and
             # opens no cool-down. A gate turned on again keeps only what it learned
-            # while it was on, and that ends by itself: the cool-down within 120 s,
+            # while it was on, and that ends by itself: the cool-down at its own end,
             # the soft cap after it has held a prompt for 180 s.
             with self._lock:
                 self.throttles_total += 1
@@ -795,10 +795,10 @@ def recovery_open(
     goes before :func:`wait_secs` has passed since the ladder's first retry
     (*ladder_started_at*, ``time.monotonic()``; ``0.0`` is a ladder this throttle
     starts). Every re-send waits at the gate, so this sets how long the turn keeps
-    its place, never how fast it sends. The chat binds the rest of the same budget
-    as the re-send's wait expiry (:func:`bind`), so the gate never holds the re-send
-    past the budget's end. A re-send that the gate does not hold goes when the ladder
-    chose to send it.
+    its place, never how fast it sends. For a message that Resume can send again, the
+    chat binds the rest of the same budget as the re-send's wait expiry (:func:`bind`),
+    so the gate never holds that re-send past the budget's end. A re-send that the gate
+    does not hold goes when the ladder chose to send it.
     """
     if not paces(exc):
         return False

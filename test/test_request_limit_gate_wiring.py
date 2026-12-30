@@ -9,6 +9,7 @@ session handle's prompt, and the chat row a held turn shows.
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 from types import SimpleNamespace
 from typing import Any
@@ -599,12 +600,14 @@ async def test_a_gate_hold_holds_back_the_first_event_notice(gate):
         lambda: turn._first_event_wait is None, describe=lambda: "the hold disarms the notice"
     )
     assert armed.cancelled(), "a prompt the gate holds is not sent yet"
+    assert turn.slot._retry_wait_until == math.inf, "a scheduled wait, not a stalled chat"
     clock.t = gate.cool_until + 1.0
     gate.poke()
     await await_until(task, what="the gate admits the prompt")
     try:
         rearmed = turn._first_event_wait
         assert rearmed is not None and not rearmed.cancelled(), "the send arms it again"
+        assert math.isfinite(turn.slot._retry_wait_until), "the stall window starts at the send"
         clock.t += 2.0
         turn._first_event.mark("event")
         assert turn._first_event.ms == 2000, "first_event_ms starts at the send"
@@ -901,6 +904,31 @@ async def test_two_turns_that_kiro_throttles_keep_the_conversation(gate, tmp_pat
     assert slot._prestream_exhausted_cycles == 0
 
 
+def _held_resend(gate, step: float):
+    """A re-send that waits at the gate for 600 s, until the clock moves *step* seconds."""
+    owner = object()
+
+    async def _move_the_clock() -> None:
+        await async_wait_until(
+            lambda: gate.is_waiting(owner), describe=lambda: "the re-send waits at the gate"
+        )
+        gate.test_clock.t += step
+        gate.poke()
+
+    async def _resend() -> bool:
+        # A prompt of another session is throttled after the ladder queued the re-send.
+        gate.cool_until = gate.test_clock.t + 600.0
+        stepper = asyncio.create_task(_move_the_clock())
+        try:
+            ticket = await rlg.admit(owner, "kas")
+        finally:
+            stepper.cancel()
+        ticket.release()
+        return not ticket.aborted
+
+    return _resend
+
+
 @pytest.mark.asyncio
 async def test_a_re_send_that_the_gate_holds_past_the_wait_ends_unsent(gate, tmp_path, monkeypatch):
     """The wait bounds the re-send's hold too, and Resume then sends the person's own words.
@@ -926,28 +954,8 @@ async def test_a_re_send_that_the_gate_holds_past_the_wait_ends_unsent(gate, tmp
     slot = state.get_or_create_slot("s1")
     slot._titled = True
     slot.append("user", "hello", "msg msg-u")
-    owner = object()
-
-    async def _past_the_wait() -> None:
-        await async_wait_until(
-            lambda: gate.is_waiting(owner), describe=lambda: "the re-send waits at the gate"
-        )
-        gate.test_clock.t += 301.0
-        gate.poke()
-
-    async def _resend() -> bool:
-        # A prompt of another session is throttled after the ladder queued the re-send.
-        gate.cool_until = gate.test_clock.t + 600.0
-        stepper = asyncio.create_task(_past_the_wait())
-        try:
-            ticket = await rlg.admit(owner, "kas")
-        finally:
-            stepper.cancel()
-        ticket.release()
-        return not ticket.aborted
-
     with patch.object(chat_runner, "_notify_turn_died") as bell:
-        sent = await _throttled_once(state, slot, resend=_resend, typed=True)
+        sent = await _throttled_once(state, slot, resend=_held_resend(gate, 301.0), typed=True)
     assert sent == ["hello"]
     # As after a Stop in the hold: the ladder's throttle give-up row is last.
     last = [row for row in slot.messages if row.get("role") != "done"][-1]
@@ -968,6 +976,30 @@ async def test_a_re_send_that_the_gate_holds_past_the_wait_ends_unsent(gate, tmp
         assert await _press_resume(slot) == 200
     assert slot._queue[0]["content"] == "hello"
     assert slot._queue[0]["payload"] == RecoveryPayload.ORIGINAL
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_nobody_typed_waits_past_the_wait_and_is_sent(
+    gate, tmp_path, monkeypatch
+):
+    """Resume could not send it again, and the engine does not hold it, so it never ends unsent."""
+    from test_chat_requeue_resolved_stop import _state
+
+    from kiro_crew.dashboard import chat_runner
+
+    state = _state(tmp_path, monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    monkeypatch.setattr(rlg, "wait_secs", lambda: 300.0)  # flake-ok: a test clock, no real wait
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+    slot.append("user", "hello", "msg msg-u")
+    # The clock passes the wait and the cool-down in one step: a wait limit would win.
+    sent = await _throttled_once(state, slot, resend=_held_resend(gate, 601.0))
+    assert sent == ["hello", "hello"]
+    assert [row["content"] for row in slot.messages if row.get("role") == "assistant"] == [
+        "answered"
+    ]
+    assert slot._unsent_resends is None
 
 
 @pytest.mark.asyncio
@@ -1022,8 +1054,11 @@ async def test_a_re_send_goes_in_the_last_second_of_the_wait_once_the_cool_down_
 
 
 @pytest.mark.asyncio
-async def test_only_a_paced_ladder_s_re_send_has_a_wait_expiry(gate, tmp_path, monkeypatch):
-    """A 5xx ladder's re-send waits at the gate as before: the per-user wait is not its budget."""
+async def test_only_a_paced_ladder_s_typed_re_send_has_a_wait_expiry(gate, tmp_path, monkeypatch):
+    """A 5xx ladder's re-send waits at the gate as before: the per-user wait is not its budget.
+
+    A message that nobody typed has none either: Resume could not send it again.
+    """
     from test_chat_requeue_resolved_stop import _state
 
     from kiro_crew.dashboard import chat_runner
@@ -1036,13 +1071,18 @@ async def test_only_a_paced_ladder_s_re_send_has_a_wait_expiry(gate, tmp_path, m
         seen.append(rlg._current_expiry())
         return True
 
-    for error in (AcpError("InternalServerError: backend hiccup", transient=True), None):
-        slot = state.get_or_create_slot("s5xx" if error is not None else "suser")
+    hiccup = AcpError("InternalServerError: backend hiccup", transient=True)
+    for key, error, typed in (
+        ("s5xx", hiccup, True),
+        ("sdelivered", None, False),
+        ("styped", None, True),
+    ):
+        slot = state.get_or_create_slot(key)
         slot._titled = True
-        sent = await _throttled_once(state, slot, error=error, resend=_resend)
+        slot.append("user", "hello", "msg msg-u")
+        sent = await _throttled_once(state, slot, error=error, resend=_resend, typed=typed)
         assert sent == ["hello", "hello"]
-    assert seen[0] is None
-    assert seen[1] is not None
+    assert [expiry is not None for expiry in seen] == [False, False, True]
 
 
 @pytest.mark.asyncio

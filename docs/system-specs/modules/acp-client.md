@@ -6397,20 +6397,24 @@ flight. The rules below apply while it is on.
   rewinds the failed prompt, so a turn that ends there leaves the engine the request that
   Resume names. The wait also bounds the re-send's hold at the gate. A ladder that the
   gate paced sets `_transient_ladder_paced`, and `_bind_request_limit` binds the rest of
-  the wait as the re-send's expiry (`request_limit_gate.bind(expiry=)`). When a cool-down
+  the wait as the re-send's expiry (`request_limit_gate.bind(expiry=)`), but only for a
+  message that Resume can send again (`_unsent_resend`). When a cool-down
   that another throttle extends, or the cap, holds the re-send past it, the gate ends the
   wait with nothing sent, and the turn ends on the throttle give-up row with a bell entry.
-  The rewind already took that prompt out of the engine's history, so for a message a
-  person typed in the dashboard the row records it (`slot._unsent_resends`) and Resume
-  sends it again as typed. A re-send that
-  reaches the gate with none of the wait left is not sent either, whether or not the gate
-  would hold it. A 5xx or
-  connection ladder binds no expiry, so its re-send waits at the gate as before. The
+  The rewind already took that prompt out of the engine's history, so the row records
+  the message (`slot._unsent_resends`) and Resume sends it again as typed. Such a re-send
+  that reaches the gate with none of the wait left is not sent either, whether or not the
+  gate would hold it. Resume can record only a message a person typed in the dashboard.
+  A message from another session, a wake, a webhook, an app or a linked channel binds no
+  expiry, so its re-send waits until the gate lets it go, and no request is lost. A 5xx or
+  connection ladder binds no expiry either, so its re-send waits at the gate as before. The
   throttle row does not count toward the poisoned-conversation streak
   (`_on_acp_error_card`), because the limit is the account's, not the conversation's.
 - **Waits.** A wait at the gate is the gateway's own, and the clocks that time a sent
   prompt skip it. A chat turn's 60 s first-event notice is disarmed while its prompt
-  waits, then armed again with `first_event_ms` restarted when the gate admits it. A
+  waits, then armed again with `first_event_ms` restarted when the gate admits it. The
+  session health view reads the wait as a scheduled retry (`slot._retry_wait_until`), so
+  a chat that waits long is not shown as stalled. A
   sub-agent's wait pauses its start clock and is skipped by the idle-stall check
   (`_request_limit_waiting`), and the admission restarts its activity clock.
 - **Dependency scope.** While a gate is installed and on (`active`), a per-user throttle

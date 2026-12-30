@@ -1176,7 +1176,8 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     _delay = _shared_dependency_delay(exc, _base_delay, slot_key=slot.key)
     # With the request limit gate active, the backoff before a per-user re-send never
     # runs past the turn's wait. A re-send it chose then waits at the gate for no
-    # more than the rest of the wait (_bind_request_limit reads the paced flag).
+    # more than the rest of the wait, when Resume could send its message again
+    # (_bind_request_limit reads the paced flag).
     _paced = request_limit_gate.paces(exc)
     if _paced:
         slot._transient_ladder_paced = True

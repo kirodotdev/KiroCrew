@@ -512,7 +512,10 @@ without a restart.
    one time (`dashboard/chat_turn/request_limit_notice.py`). A chat turn that
    Kiro throttled before its first token keeps re-sending through the gate for
    up to `agent.request_limit_wait_secs`. Then it ends on the throttle row with
-   Resume. A throttle after the first token keeps today's single continue.
+   Resume. Resume can send again only a message that a person typed in the
+   dashboard, so any other message that already waits at the gate then stays
+   there until it is sent. A throttle after the first token keeps today's single
+   continue.
 8. Sub-agents. A per-user throttle takes one dependency scope,
    `provider:kiro-user`, whatever model it names (`scope_for` in
    `taskq/adapters/acp_provider.py`). Its `retry_at` is never earlier than the
@@ -540,11 +543,12 @@ turn on a model that is not throttled. The per-user limit holds every Kiro model
 at once. A Kiro turn that took a released admission or permit would only wait
 at the same gate. A turn on another backend can still wait behind them. A typed
 turn can also wait for an admission that a turn held by the cap keeps. Each
-cool-down is at most 120 s, and a prompt that only the cap holds starts after
-180 s. A chat turn's re-sends through the gate end after
-`agent.request_limit_wait_secs`, 900 s by default. An unattended turn waits up
-to 1800 s for a permit, as on main. Fair admission is off by default. Releasing
-what a waiting turn holds is open question 5.
+cool-down is at most 120 s, or the wait that Kiro states when that is longer, and
+a prompt that only the cap holds starts after 180 s. A chat turn's re-sends
+through the gate end after `agent.request_limit_wait_secs`, 900 s by default,
+except for a last one that Resume could not send again (item 7). An unattended
+turn waits up to 1800 s for a permit, as on main. Fair admission is off by
+default. Releasing what a waiting turn holds is open question 5.
 
 The gate is in memory and in one process. A pod or a second gateway on the host
 has its own gate, and a restart empties it. When the per-model queue of §4.1 is

@@ -17,7 +17,7 @@ exception while the request limit gate is active (``acp.request_limit_gate``):
 every model counts toward it, so its throttle takes the one scope
 ``provider:kiro-user``, and its ``retry_at`` is no earlier than the end of the
 gate's cool-down, so a parked task wakes when the gate would admit its prompt.
-With the gate off, the default, it takes the scope above.
+With the gate off, it takes the scope above.
 """
 
 from __future__ import annotations

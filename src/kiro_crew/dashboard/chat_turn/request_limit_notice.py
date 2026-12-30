@@ -17,7 +17,9 @@ of ``agent.request_limit_wait_secs`` as its wait expiry. When the hold reaches i
 gate ends the prompt with nothing sent, and the turn's give-up row settles the pending
 one. The ladder took the failed prompt out of the engine's history before that re-send,
 so the row carries the unsent message for Resume (``slot._unsent_resends``), and the
-notification bell rings, because the person did not end this turn.
+notification bell rings, because the person did not end this turn. Resume can carry only
+a message that a person typed in the dashboard. The re-send of any other message, such as
+a fleet wake, binds no expiry and waits until the gate lets it go.
 
 A prompt that Kiro limits can also wait inside the engine, with the gate on or off. The
 engine says so (``acp.kas_wait_notices``), and the turn shows that as a notice row of its
@@ -26,6 +28,8 @@ own, unless it would add nothing (:func:`_on_engine_wait`).
 
 from __future__ import annotations
 
+import math
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -214,7 +218,8 @@ def _wait_expiry(binding: _RequestLimitBinding) -> tuple[Any, Any] | None:
     """The ``(left, expired)`` pair for a paced ladder's re-send, else None.
 
     Only a top-level re-send of a ladder that the gate paced gets one, and only while
-    the gate is active. Every other turn waits at the gate as before.
+    the gate is active and the give-up row can record the message for Resume. Every
+    other turn waits at the gate as before.
     """
     turn = binding.turn
     slot = turn.slot
@@ -222,6 +227,10 @@ def _wait_expiry(binding: _RequestLimitBinding) -> tuple[Any, Any] | None:
     if turn._prompt_depth or started <= 0.0 or not slot._transient_ladder_paced:
         return None
     if not request_limit_gate.active():
+        return None
+    if _unsent_resend(turn, refused=True) is None:
+        # The rewind took the prompt out of the engine's history, so ending it unsent
+        # would lose it: Resume has no text to send, and the engine holds no request.
         return None
 
     def _expired() -> None:
@@ -255,10 +264,12 @@ def _wait_started(binding: _RequestLimitBinding) -> None:
     A re-send can wait less than ``NOTICE_AFTER_SECS``, so its hold shows no row of
     its own. The ladder's pending throttle row is then the row a Stop settles. The
     call appends nothing, and it runs only when a prompt waits, so a gate that is
-    off never reaches it.
+    off never reaches it. The session health view reads the wait as a scheduled one,
+    not as silence, until :func:`_admitted` ends it.
     """
     _pause_first_event(binding)
     turn = binding.turn
+    turn.slot._retry_wait_until = math.inf
     if binding.row is None and not turn._prompt_depth:
         binding.row = _pending_notice_tail(turn.slot, TRANSIENT_NOTICE_THROTTLE_RETRYING)
 
@@ -271,6 +282,7 @@ def _admitted(binding: _RequestLimitBinding, waited_ms: float) -> None:
     notice too, and the stream's end disarms it again before the turn goes on.
     """
     turn = binding.turn
+    turn.slot._retry_wait_until = time.monotonic()
     binding.waited_ms += waited_ms
     turn_timing.note(request_limit_wait_ms=round(binding.waited_ms, 1))
     turn._first_event.restart()
