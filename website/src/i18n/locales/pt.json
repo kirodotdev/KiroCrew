@@ -1554,6 +1554,7 @@
       "account_details_unavailable": "Os detalhes da conta não estão disponíveis",
       "credit_usage_sign_in_to_see": "Nenhum login ativo do Kiro. Entre para ver sua conta e seus créditos.",
       "credit_usage_sign_in_lapsed": "Seu login no Kiro não é mais válido. Entre novamente para ver sua conta e seus créditos.",
+      "load_failed": "Não foi possível carregar os detalhes da conta Kiro. Verifique a conexão com o gateway e tente novamente.",
       "sign_in_in_settings": "Entrar no Kiro nas Configurações",
       "balance_checked_at": "Verificado às {{time}}",
       "forecast_lasts": "No ritmo deste ciclo, seus créditos devem durar até a redefinição.",
@@ -3228,6 +3229,7 @@
       "inherit_named": "Herdar ({{agent}})",
       "inherited_dir": "Deixe vazio para herdar o diretório da pasta superior mais próxima.",
       "inherited_placeholder": "Herdado: {{path}}",
+      "load_failed": "Não foi possível carregar as configurações da pasta. Verifique a conexão com o gateway e tente novamente.",
       "name": "Nome",
       "name_placeholder": "ex. Reescrita de pagamentos",
       "new_folder": "Nova pasta",
@@ -5365,6 +5367,7 @@
       "close_cell": "Fechar célula",
       "fork": "Fork",
       "fork_child_session": "Bifurcar {{name}} (sessão filha)",
+      "load_failed": "Não foi possível carregar a visualização dividida. Verifique a conexão com o gateway e tente novamente.",
       "loading": "Carregando…",
       "msgs": "msgs",
       "new_session": "Nova sessão",
@@ -9514,6 +9517,11 @@
       "loss_image_one": "{{count}} imagem de contêiner",
       "loss_image_other": "{{count}} imagens de contêiner",
       "loss_image_many": "{{count}} imagens de contêiner"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} campo",
+      "heading_many": "Frontmatter · {{count}} campos",
+      "heading_other": "Frontmatter · {{count}} campos"
     }
   },
   "hooks": {
@@ -12032,6 +12040,7 @@
         "program_wake_failed": "Este bot não conseguiu concluir a solicitação do seu programa (ref: {{ref}}) e não vai tentar de novo. Verifique o que ele já fez e faça seu programa enviá-la novamente.",
         "decision_card_save_failed": "Sua resposta a “{{title}}” não chegou a este bot e não foi possível salvar este chat. Confira se há espaço livre em disco em Configurações > Desenvolvedor > Sistema e responda de novo quando o cartão voltar.",
         "background_job_memory_stopped": "A memória está criticamente baixa, então o {{productName}} está interrompendo a tarefa em segundo plano \"{{description}}\" neste chat. Era uma das tarefas em segundo plano que mais usavam memória ({{mb}} MB).",
+        "worker_stop_unsaved": "Um worker foi parado, mas isso ainda não foi salvo. Se o trabalho dele recomeçar após uma reinicialização, pare-o.",
         "queue_removal_unsaved": "Uma mensagem na fila foi removida, mas isso ainda não foi salvo. Se ela for executada após uma reinicialização, pare-a.",
         "webhook_message_waiting": "Uma mensagem de webhook está esperando porque não é possível ler as configurações de webhooks. Ela será executada quando puderem ser lidas de novo."
       },

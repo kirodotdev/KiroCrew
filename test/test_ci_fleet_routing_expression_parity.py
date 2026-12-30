@@ -516,6 +516,8 @@ _EXPECTED_RESOLVER_CONSUMER_JOBS = {
     ("ci.yml", "real-adapter-contract"): _CANONICAL_CONSUMER_EXPR,
     # Default Linux: `pip download` only, so neither tier binds.
     ("ci.yml", "wheel-closure"): _CANONICAL_CONSUMER_EXPR,
+    # Default Linux, as in crew-sdk.yml: one cargo install, then short generators.
+    ("ci.yml", "crew-sdk-drift"): _CANONICAL_CONSUMER_EXPR,
     ("ci.yml", "new-test-stability"): _CANONICAL_NEW_TEST_STABILITY_EXPR,
     ("ci.yml", "wheel-engine-real-venv"): _CANONICAL_HOSTED_ONLY_CONSUMER_EXPR,
 }

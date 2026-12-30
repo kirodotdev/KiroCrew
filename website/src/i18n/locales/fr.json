@@ -1554,6 +1554,7 @@
       "account_details_unavailable": "Les détails du compte ne sont pas disponibles",
       "credit_usage_sign_in_to_see": "Aucune connexion Kiro active. Connecte-toi pour voir ton compte et tes crédits.",
       "credit_usage_sign_in_lapsed": "Ta connexion Kiro n’est plus valide. Reconnecte-toi pour voir ton compte et tes crédits.",
+      "load_failed": "Impossible de charger les détails du compte Kiro. Vérifie la connexion à la passerelle, puis réessaie.",
       "sign_in_in_settings": "Se connecter à Kiro dans les Paramètres",
       "balance_checked_at": "Vérifié à {{time}}",
       "forecast_lasts": "Au rythme de ce cycle, tes crédits devraient tenir jusqu’à la réinitialisation.",
@@ -3228,6 +3229,7 @@
       "inherit_named": "Hériter ({{agent}})",
       "inherited_dir": "Laissez vide pour hériter du répertoire du dossier parent le plus proche.",
       "inherited_placeholder": "Hérité : {{path}}",
+      "load_failed": "Impossible de charger les paramètres du dossier. Vérifie la connexion à la passerelle, puis réessaie.",
       "name": "Nom",
       "name_placeholder": "ex. Refonte des paiements",
       "new_folder": "Nouveau dossier",
@@ -4464,13 +4466,13 @@
         "cron_deny_allow_once_action": "Autoriser une fois et relancer",
         "cron_deny_review_action": "Examiner dans la tâche",
         "wake_waits_title": "Un réveil attend dans une conversation fermée",
-        "wake_waits_named_title": "Un réveil attend dans « {{chat}} »",
-        "wake_waits_body": "« {{text}} » était prévu le {{due}}. Il arrivera quand tu ouvriras la conversation.",
+        "wake_waits_named_title": "Un réveil attend dans «\u00a0{{chat}}\u00a0»",
+        "wake_waits_body": "«\u00a0{{text}}\u00a0» était prévu le {{due}}. Il arrivera quand tu ouvriras la conversation.",
         "wake_waits_event_body": "Il était prévu le {{due}}. Il arrivera quand tu ouvriras la conversation.",
         "wake_chat_deleted_title": "Réveil d’une conversation supprimée",
-        "wake_chat_deleted_body": "« {{text}} » était prévu le {{due}}. Sa conversation est supprimée, il ne peut donc pas arriver.",
+        "wake_chat_deleted_body": "«\u00a0{{text}}\u00a0» était prévu le {{due}}. Sa conversation est supprimée, il ne peut donc pas arriver.",
         "wake_bot_deleted_title": "Réveil d’un Bot supprimé",
-        "wake_bot_deleted_body": "« {{text}} » était prévu le {{due}}. Son Bot est supprimé, il ne peut donc pas arriver."
+        "wake_bot_deleted_body": "«\u00a0{{text}}\u00a0» était prévu le {{due}}. Son Bot est supprimé, il ne peut donc pas arriver."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",
@@ -5365,6 +5367,7 @@
       "close_cell": "Fermer la cellule",
       "fork": "Fork",
       "fork_child_session": "Bifurquer {{name}} (session enfant)",
+      "load_failed": "Impossible de charger la vue divisée. Vérifie la connexion à la passerelle, puis réessaie.",
       "loading": "Chargement…",
       "msgs": "msgs",
       "new_session": "Nouvelle session",
@@ -9514,6 +9517,11 @@
       "loss_image_one": "{{count}} image de conteneur",
       "loss_image_other": "{{count}} images de conteneur",
       "loss_image_many": "{{count}} images de conteneur"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} champ",
+      "heading_many": "Frontmatter · {{count}} champs",
+      "heading_other": "Frontmatter · {{count}} champs"
     }
   },
   "hooks": {
@@ -12032,6 +12040,7 @@
         "program_wake_failed": "Ce bot a échoué sur la demande de ton programme (ref : {{ref}}) et ne réessaiera pas. Vérifie ce qu'il a déjà fait, puis demande à ton programme de la renvoyer.",
         "decision_card_save_failed": "Ta réponse à « {{title}} » n'est pas parvenue à ce bot et ce chat n'a pas pu être enregistré. Vérifie l'espace disque libre dans Paramètres > Développeur > Système, puis réponds de nouveau quand la carte est revenue.",
         "background_job_memory_stopped": "La mémoire est presque épuisée, donc {{productName}} arrête la tâche en arrière-plan « {{description}} » de ce chat. C’était l’une des tâches en arrière-plan qui utilisaient le plus de mémoire ({{mb}} Mo).",
+        "worker_stop_unsaved": "Un worker a été arrêté, mais ce n’est pas encore enregistré. Si son travail reprend après un redémarrage, arrête-le.",
         "queue_removal_unsaved": "Un message en file d’attente a été retiré, mais ce n’est pas encore enregistré. S’il s’exécute après un redémarrage, arrête-le.",
         "webhook_message_waiting": "Un message de webhook attend, car les réglages des webhooks sont illisibles. Il sera exécuté dès qu'ils seront de nouveau lisibles."
       },

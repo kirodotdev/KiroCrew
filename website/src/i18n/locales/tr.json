@@ -3976,6 +3976,7 @@
       "inherit_named": "Devral ({{agent}})",
       "inherited_dir": "En yakın üst klasörün dizinini devralmak için boş bırakın.",
       "inherited_placeholder": "Devralınan: {{path}}",
+      "load_failed": "Klasör ayarları yüklenemedi. Ağ geçidi bağlantısını denetleyin, ardından yeniden deneyin.",
       "name": "Ad",
       "name_placeholder": "ör. Ödeme sistemini yeniden yazma",
       "new_folder": "Yeni klasör",
@@ -4760,6 +4761,7 @@
       "credit_usage_config_unreadable": "Ayarlar yüklenemedi. Tekrar denemek için Yenile'ye basın.",
       "credit_usage_no_limit": "Kiro'nun kullanım hizmeti, oturum açılmış hesap için kullanılan kredileri bildiriyor ancak kredi sınırı bildirmiyor. Gösterilecek bakiye yok.",
       "credits_used_label": "kredi kullanıldı",
+      "load_failed": "Kiro hesap ayrıntıları yüklenemedi. Ağ geçidi bağlantısını denetleyin, ardından yeniden deneyin.",
       "shared_pool_note": "Kişisel kredi sınırı yok: kuruluşunuzun paylaşılan kredi havuzunu kullanırsınız.",
       "additional_credits": "Ek krediler",
       "additional_credits_value": "{{total}} krediden {{left}} kaldı",
@@ -6955,6 +6957,7 @@
       "close_cell": "Hücreyi kapat",
       "fork": "Çatalla",
       "fork_child_session": "{{name}} oturumunu çatalla (alt oturum)",
+      "load_failed": "Bölünmüş görünüm yüklenemedi. Ağ geçidi bağlantısını denetleyin, ardından yeniden deneyin.",
       "loading": "Yükleniyor…",
       "msgs": "mesaj",
       "new_session": "Yeni oturum",
@@ -9316,6 +9319,10 @@
       "loss_any_image": "Kapsayıcı görüntülerini",
       "loss_image_one": "{{count}} kapsayıcı görüntüsünü",
       "loss_image_other": "{{count}} kapsayıcı görüntüsünü"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} alan",
+      "heading_other": "Frontmatter · {{count}} alan"
     }
   },
   "connectedComputers": {
@@ -12491,6 +12498,7 @@
         "program_wake_failed": "Bu bot, programınızın isteğinde (ref: {{ref}}) başarısız oldu ve yeniden denemeyecek. Botun şimdiye kadar ne yaptığını kontrol edin, ardından programınızın isteği yeniden göndermesini sağlayın.",
         "decision_card_save_failed": "“{{title}}” kartına verdiğiniz cevap bu bota ulaşmadı ve bu sohbet kaydedilemedi. Ayarlar > Geliştirici > Sistem bölümünde diskte boş alan olup olmadığını kontrol edin ve kart geri gelince yeniden cevaplayın.",
         "background_job_memory_stopped": "Bellek kritik düzeyde az olduğu için {{productName}} bu sohbetteki “{{description}}” arka plan görevini durduruyor. Bu, en çok belleği kullanan arka plan görevlerinden biriydi ({{mb}} MB).",
+        "worker_stop_unsaved": "Bir çalışan durduruldu, ancak bu henüz kaydedilmedi. İşi yeniden başlatmadan sonra tekrar başlarsa durdurun.",
         "queue_removal_unsaved": "Kuyruktaki bir mesaj kaldırıldı, ancak bu henüz kaydedilmedi. Yeniden başlatmadan sonra çalışırsa durdurun.",
         "webhook_message_waiting": "Webhook ayarları okunamadığı için bir webhook mesajı bekliyor. Ayarlar yeniden okunabildiğinde çalışır."
       },

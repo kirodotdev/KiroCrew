@@ -534,6 +534,7 @@
   "pages.mcpServers.own_add_many",
   "pages.mcpServers.own_ignored",
   "pages.connectionsPage.copy_addresses",
+  "components.frontmatterCard.heading",
   "components.approvalReading.loss_server",
   "components.approvalReading.loss_firewall_group",
   "components.approvalReading.loss_disk",

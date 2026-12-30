@@ -837,11 +837,13 @@ async def test_the_route_checks_a_learn_add_for_a_reteach(
 async def test_the_route_reads_its_memory_flags_off_the_event_loop(tmp_path, monkeypatch) -> None:
     """Each flag loads the config file; on the loop that holds every other request."""
     import threading
+    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from body_stream_helpers import attach_body
 
-    from kiro_crew import memory_shadow_trace
+    from kiro_crew import memory_origin_gate, memory_shadow_trace
+    from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.handlers import cron, cron_lessons
     from kiro_crew.shared_crew import memory_changes
 
@@ -856,8 +858,17 @@ async def test_the_route_reads_its_memory_flags_off_the_event_loop(tmp_path, mon
         read_on["observing"] = threading.get_ident()
         return False
 
+    def origin_mode() -> str:
+        read_on["origin"] = threading.get_ident()
+        return memory_origin_gate.MODE_OFF
+
+    def load() -> KiroCrewConfig:
+        read_on["writes_switch"] = threading.get_ident()
+        return KiroCrewConfig.load()
+
     monkeypatch.setattr(mtp, "configured_mode", mode)
     monkeypatch.setattr(memory_shadow_trace, "observing", observing)
+    monkeypatch.setattr(memory_origin_gate, "configured_mode", origin_mode)
     monkeypatch.setattr(mtp._kind_log, "_utcnow", lambda: _T0)
     store = _seeded(tmp_path)
     state = MagicMock()
@@ -881,6 +892,7 @@ async def test_the_route_reads_its_memory_flags_off_the_event_loop(tmp_path, mon
         patch.object(cron, "_surface_lesson_saved", new=AsyncMock()),
         patch.object(memory_changes, "crew_is_shared", return_value=False),
         patch.object(cron_lessons, "_embed_lesson_bounded", return_value=[0.99, 0.05, 0, 0]),
+        patch.object(cron, "KiroCrewConfig", SimpleNamespace(load=load)),
     ]
     for p in patches:
         p.start()
@@ -891,7 +903,7 @@ async def test_the_route_reads_its_memory_flags_off_the_event_loop(tmp_path, mon
         for p in reversed(patches):
             p.stop()
         store.close()
-    assert set(read_on) == {"mode", "observing"}
+    assert set(read_on) == {"mode", "observing", "origin", "writes_switch"}
     assert loop_thread not in read_on.values()
 
 

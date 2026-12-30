@@ -622,7 +622,9 @@ frame. It is not retried: the frame does not say that nothing was done.
 A **network-path drop** is the one transient class that waits by time rather
 than by count. `AcpError.connection_failure` is set from the raw frame when the
 verdict is transient and `classify_provider_error` names the frame
-`PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`), a
+`PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`, including
+the connect code `ENETUNREACH` alongside `EAI_AGAIN` and `EHOSTUNREACH`, so a
+retry hint on such a frame does not read as a 5xx), a
 connector dispatch failure, or KAS's `data.errorType` `ClientNetworkError`,
 `NetworkUnreachableError` or `ServerConnectionResetError` (`_RE_KAS_NETWORK_ERROR` in
 `acp/structured_error_data.py`), with no throttle, usage limit, auth or
