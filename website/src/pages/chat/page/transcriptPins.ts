@@ -19,18 +19,8 @@ import { userResendText } from '../userMessageText'
 import { findQuotedReply } from '../quotedReply'
 import { mayEdit } from '../../../api/editRule'
 import { answersDecisionCard } from '../../../utils/decisionCardAnswer'
+import { pinNoticeText } from '../pinNotices'
 import { useEditRuleViewer } from '../../../hooks/sharedCrew/useSharedCrew'
-
-/** The words for `useChatPins`' `error`, split by kind: `pinError` is a pin or
- *  unpin request that FAILED, `pinStatus` an answer (the pin limit is reached). */
-export function pinNoticeText(error: 'pin' | 'pin_limit' | 'unpin' | null): { pinError: string | null; pinStatus: string | null } {
-  return {
-    pinError: error && error !== 'pin_limit'
-      ? i18nT(error === 'pin' ? 'pages.chat.pins.pin_failed' : 'pages.chat.pins.unpin_failed')
-      : null,
-    pinStatus: error === 'pin_limit' ? i18nT('pages.chat.pins.pin_limit_reached') : null,
-  }
-}
 
 /**
  * The row a jump to `messages[idx]` should land on. A superseded steer is not

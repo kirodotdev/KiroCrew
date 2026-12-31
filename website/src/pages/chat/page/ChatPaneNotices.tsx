@@ -3,6 +3,7 @@ import { useOutageFailure } from '../../../hooks/useOutageFailure'
 import { X } from 'lucide-react'
 
 import ErrorNotice from '../../../components/ErrorNotice'
+import { PinNotices } from '../pinNotices'
 import { lazyRetry } from '../../../components/lazyRetry'
 import VoicePlaybackNotice from '../../../components/VoicePlaybackNotice'
 import { Btn } from '../../../components/ui'
@@ -19,28 +20,6 @@ import { sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import { historyDeleteRefusalMessage } from '../../../utils/historyDeleteRefusal'
 import type { ShortNameMatch } from '../../../utils/sessionKeys'
 import type { ErrorReport } from '../../../utils/errorReport'
-
-/** A chat's pin notices: the failure through ErrorNotice, the answer as a
- *  status line. The Sessions chat and a Bot's chat both draw this. */
-export function PinNotices({ pinError, pinStatus, onDismiss }: { pinError: string | null; pinStatus: string | null; onDismiss: () => void }) {
-  return (
-    <>
-      <ErrorNotice
-        message={pinError}
-        onDismiss={onDismiss}
-        askAgent
-        className="mx-4 mt-2 mb-0 animate-rise"
-        testId="pin-error"
-      />
-      {pinStatus && (
-        <div role="status" className="mx-4 mt-2 mb-0 bg-bg-elevated border rounded-lg pl-rail-offset-3 pr-rail-offset-3 py-3 flex items-center gap-3 animate-rise" style={{ borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}>
-          <span className="text-sm text-text flex-1">{pinStatus}</span>
-          <button onClick={onDismiss} aria-label={i18nT('app.dismiss')} className="text-muted hover:text-text leading-none p-0.5"><X className="w-4 h-4" /></button>
-        </div>
-      )}
-    </>
-  )
-}
 
 // Lazy so the notice's code AND its fetch/poll (useUnrestoredTabs) stay out of the
 // always-loaded chat-route chunk. The notice renders nothing in the common case

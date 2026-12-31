@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { createTranscriptRenderers, type CrewmateRowActions, type TranscriptRendererOptions } from '../pages/chat/transcriptRenderers'
 import { useChatPins } from '../hooks/useChatPins'
-import { useReplyUnreadMark } from '../pages/chat/page/replyUnreadMark'
+import { useReplyUnreadMark } from '../pages/chat/replyUnreadMark'
 import { clearMessageJump, composerRowFor, usePendingMessageJump } from '../lib/pendingMessageJump'
 import { stageToMainComposer } from '../store/chatSlice'
 import { userResendText } from '../pages/chat/userMessageText'
