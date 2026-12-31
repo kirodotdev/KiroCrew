@@ -2398,12 +2398,63 @@ text turn) and emits an inline `[STEERING steer-<id>: <ack summary>]` marker in
 the text stream at the exact fold point. The summary is the model's own words and
 can hold a markdown link, so the frame ends at the `]` that balances its own `[`,
 or at the first `]` when the summary's brackets never balance
-(`messaging/steer_ack.py`). The stream filter, `strip_steering_markers`, the
+(`find_steering_acks` in `terminal_safe.py`, a leaf the credential pass reads too; the
+readers here take it through `messaging/steer_ack.py`). The stream filter, `strip_steering_markers`, the
 Discord and Telegram renderers and the sidebar preview all take the frame's end
 from there. The dashboard's `extractSteeringAcks` (`app-sdk/protocol/steering.ts`)
 reads the same grammar: a `steer-<hex>` id in any case, then `]` at once, or blanks and a `:`. The stream filter holds a frame whose first `]` has arrived but whose
 balancing one has not, and ends it at that first `]` at flush or past
-`_MAX_STEER_MARKER_CHARS`. Every reader of the stream filter flushes it: `TurnDriver`
+`_MAX_STEER_MARKER_CHARS`. A finished text can end inside a frame, when the turn was
+stopped there: the whole-text strip and `extractSteeringAcks` drop it to the end of its
+line, once its `steer-` is there and only a `:` or the end follows the id. A shorter
+`[STEER…` tail is prose, and so is one whose id is followed by words, so a sentence about
+the marker keeps the rest of its line. A person can paste such an open frame, so a reader of
+both sides' rows drops it from the agent's alone: the sidebar and crew list lines
+(`speech_preview`) go by the row's role. While a reply streams, a page view passes
+`hidePartial`, which leaves the frame, and all that follows an open one, out from its `[` on.
+It is for the text that still grows, not for one that a later entry has settled.
+
+The page's parser keeps the words of a frame the turn was stopped in, so the "Steered" chip
+draws them and a reply that is only such a frame is no empty bubble. A crew team's open
+question passes over a reply that is only a frame, as the chat's own choices do, but not
+over a posted note with newer choices. That question, the needs-me card,
+the one-line previews and the page's search take out the choices before the frame, in the
+chat's order, so they keep every marker the chat keeps.
+
+The dashboard's reply row keeps the frame, since the chat draws its summary as the
+"Steered" chip. So each other reader of that row or of its stream takes the frame out
+with one of these parsers: everything read aloud (`voice_reply.strip_markdown`, and
+`speechOf` in `voicePlayback.ts` before a streamed reply is cut into sentences), the
+desktop agent panel, the needs-me card's text, the reply an inbox choice is drawn under
+(`prompt_preview`), a crew team's open question, a thread's parent and replies, a subagent's
+output, a workflow step's transcript, and the search in a chat and in the history. These
+still read the stored text: the Command Bar's session search, the Mochi panel, the choices
+the gateway, the chat's chips and a crew team's open question read out of a reply, and the
+`options` event of `kirocrew chat --headless`. Any other `kirocrew chat` and a task's refine turn wrap their
+stream in `driver.drop_steering_acks`, so the CLI's Stop hook and `--json` get the
+text it prints. Text it still holds at a tool call, an approval prompt, a model fallback, a
+failure, the CLI's notice of an interrupted tool or the end is read as finished text, and so
+is what a cancelled turn still holds. `stream_and_collect`
+closes an open frame at the same events (`ends_text`), so it takes in nothing that follows
+them, and a workflow step's transcript starts a new entry after a fallback or a completion and
+for that notice. A thread's turn (`chat_threads.py`) puts its live stream through the same filter, so the text of a reply that a gateway restart cut is stored
+without its notes: an open one would take in the `]` of the interruption marker.
+
+A credential that a frame stands inside is two harmless halves until the frame is taken out.
+So the gateway's credential pass reads a text without its frames too (`_without_notes` in
+`security/redaction.py`), and covers from the first half to the last, the frame between them
+included. The page takes the frame out of text that is still arriving, which the gateway saw
+in pieces, so `extractSteeringAcks` covers each credential that lies across a cut
+(`coverJoinedCredentials`), of the kinds `sanitize.ts` knows, and nothing else: with the
+owner's redaction setting off, the rest of the reply stays as written.
+
+A reply's credential records are numbered by the tags of its stored text, and the renderer
+numbers the tags of the text it is given. So a view that takes a note, or a reasoning block,
+out of a reply hands on the records of `shownRedactions` (`utils/shownRedactions.ts`): the
+record of a tag that left the text is dropped, and the later ones move up, each with its own
+reveal handle.
+
+Every reader of the stream filter flushes it: `TurnDriver`
 at the turn's end, and the native Slack turn (`_AnswerStream.release_quoted_hold`) at
 each tool call, approval prompt and the turn's end, so the text after such a frame is
 delivered.

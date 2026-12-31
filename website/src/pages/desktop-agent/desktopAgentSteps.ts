@@ -263,7 +263,7 @@ function replyWords(content: string, streaming: boolean): string {
   const prose = extractInlineThinking(content, { hidePartial: true }).cleaned
   const { text } = parseOptions(parseGrill(prose).text)
   const shown = streaming ? stripPartialOptionMarker(stripPartialGrillMarker(text)) : text
-  return extractSteeringAcks(shown).cleaned.trim()
+  return extractSteeringAcks(shown, { hidePartial: streaming }).cleaned.trim()
 }
 
 /** Whether *row* starts a request: the person's words, apart from a steer,
