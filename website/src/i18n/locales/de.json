@@ -20040,7 +20040,7 @@
         "identity_unknown_chosen": "Die Kiro-Anmeldung dieses Computers konnte nicht gelesen werden. Die neue Crew meldet sich mit der Option an, die du unten gewählt hast.",
         "identity_unknown_no_answer": "Die Kiro-Anmeldung dieses Computers konnte nicht gelesen werden (kiro-cli whoami hat nicht geantwortet), daher ist keine Identität vorausgewählt. Wähle unten eine aus, um Starten zu aktivieren.",
         "identity_unknown_no_portal": "Dieser Computer meldet sich über Identity Center an, aber seine Portaladresse konnte nicht gelesen werden. Wähle unten „Identity Center“ und gib deine Start-URL und Region ein, oder wähle Builder ID.",
-        "identity_work_account": "Dieser Computer verwendet ein Arbeitskonto, aber eine neue Crew kann sich damit nicht anmelden. Wähle unten eine andere Anmeldeart.",
+        "identity_work_account": "Dieser Computer verwendet ein Arbeitskonto, aber eine neue Crew kann sich damit nicht anmelden. Wähle Firmen-SSO nur, wenn deine Firma auch IAM Identity Center verwendet. Builder ID ist ein persönliches Konto.",
         "keep_setting_up": "Einrichtung fortsetzen",
         "keeps_running": "Läuft weiter, wenn du diese Seite verlässt.",
         "launch": "Starten",

@@ -4,6 +4,10 @@
     "label": "pages.settings.remoteCrewPanel.identity_builder_id"
   },
   {
+    "message": "pages.settings.remoteCrewPanel.identity_work_account",
+    "label": "pages.settings.remoteCrewPanel.identity_builder_id"
+  },
+  {
     "message": "pages.settings.securityPanel.configPending.invalid_json",
     "label": "pages.settings.securityPanel.configPending.discard"
   },

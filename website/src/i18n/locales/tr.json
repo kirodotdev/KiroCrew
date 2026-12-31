@@ -20203,7 +20203,7 @@
         "identity_unknown_chosen": "Bu bilgisayardaki Kiro oturumu okunamadı. Yeni ekip, aşağıda seçtiğiniz seçenekle oturum açacak.",
         "identity_unknown_no_answer": "Bu bilgisayardaki Kiro oturumu okunamadı (kiro-cli whoami yanıt vermedi), bu yüzden önceden bir kimlik seçilmedi. Başlat'ı etkinleştirmek için aşağıdan birini seçin.",
         "identity_unknown_no_portal": "Bu bilgisayar Identity Center üzerinden oturum açıyor ancak portal adresi okunamadı. Aşağıdan Identity Center'ı seçip başlangıç URL'nizi ve bölgenizi girin veya Builder ID'yi seçin.",
-        "identity_work_account": "Bu bilgisayar bir iş hesabı kullanıyor ancak yeni bir Crew bu hesapla oturum açamaz. Aşağıdan başka bir oturum açma yolu seçin.",
+        "identity_work_account": "Bu bilgisayar bir iş hesabı kullanıyor ancak yeni bir Crew bu hesapla oturum açamaz. Şirket SSO'su seçeneğini yalnızca şirketiniz IAM Identity Center da kullanıyorsa seçin. Builder ID kişisel bir hesaptır.",
         "keep_setting_up": "Kuruluma devam et",
         "keeps_running": "Bu sayfadan ayrılsanız da çalışmaya devam eder.",
         "launch": "Başlat",

@@ -269,7 +269,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     retry: false,
   })
   useEffect(() => {
-    // Seed ONCE from the inherited identity; never overwrite a user's edits.
+    // Follow the inherited identity until the user makes a choice.
     if (identityTouched.current) return
     const suggested = identityQuery.data?.suggested_target
     if (suggested?.start_url) {
@@ -279,6 +279,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       // computer names a different portal, that region would be a guess, so
       // the field goes back to empty and Launch waits for the right one.
       if (!sameCompanyPortal(suggested.start_url, readCompanySignIn().startUrl)) setIdentityRegion('')
+    } else if (suggested) {
+      setIdentityMode('builder_id')
     }
   }, [identityQuery.data])
   // Mirrors normalize_start_url on the backend, which is the authority: the

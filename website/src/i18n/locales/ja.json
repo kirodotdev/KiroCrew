@@ -19571,7 +19571,7 @@
         "identity_unknown_chosen": "このコンピューターの Kiro サインインを読み取れませんでした。新しいクルーは、下で選んだ方法でサインインします。",
         "identity_unknown_no_answer": "このコンピューターの Kiro サインインを読み取れなかった（kiro-cli whoami が応答しなかった）ため、アイデンティティは事前選択されていません。起動を有効にするには下から選択してください。",
         "identity_unknown_no_portal": "このコンピューターは Identity Center でサインインしますが、ポータルのアドレスを読み取れませんでした。下で Identity Center を選んで開始 URL とリージョンを入力するか、Builder ID を選んでください。",
-        "identity_work_account": "このコンピューターは職場アカウントを使っていますが、新しい Crew は職場アカウントでサインインできません。下で別のサインイン方法を選んでください。",
+        "identity_work_account": "このコンピューターは職場アカウントを使っていますが、新しい Crew は職場アカウントでサインインできません。会社の SSO は、会社が IAM Identity Center も使っている場合だけ選んでください。Builder ID は個人アカウントです。",
         "keep_setting_up": "セットアップを続ける",
         "keeps_running": "このページを離れても動作し続けます。",
         "launch": "起動",

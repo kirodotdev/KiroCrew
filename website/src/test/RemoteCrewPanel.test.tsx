@@ -1345,6 +1345,40 @@ describe('RemoteCrewPanel', () => {
     expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
   })
 
+  it('switches an untouched Company SSO suggestion to Builder ID after a personal-account refetch', async () => {
+    localStorage.setItem('mc-company-sign-in-url', 'https://example.awsapps.com/start')
+    localStorage.setItem('mc-company-sign-in-region', 'us-west-2')
+    vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [] })
+    vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
+    vi.mocked(api.cloudPreflight).mockResolvedValue(PREFLIGHT_OK)
+    vi.mocked(api.cloudLaunch).mockResolvedValue(RUNNING_JOB)
+    vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB)
+    vi.mocked(api.cloudIdentity).mockResolvedValue({
+      identity: { account_type: 'IamIdentityCenter', start_url: 'https://example.awsapps.com/start' },
+      suggested_target: { license: 'pro', start_url: 'https://example.awsapps.com/start', region: '' }, discovery: 'read',
+    })
+    const u = userEvent.setup()
+    const { queryClient } = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+    await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Company SSO/i })).toBeChecked())
+    expect(screen.getByRole('textbox', { name: /Identity Center start URL/i })).toHaveValue('https://example.awsapps.com/start')
+    expect(screen.getByRole('textbox', { name: /Identity Center region/i })).toHaveValue('us-west-2')
+    const launch = screen.getByRole('button', { name: /^Launch$/ })
+    await waitFor(() => expect(launch).toBeEnabled())
+
+    vi.mocked(api.cloudIdentity).mockResolvedValue({
+      identity: { account_type: 'BuilderId' }, suggested_target: { license: '', start_url: '', region: '' }, discovery: 'read',
+    })
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['cloud-identity'] }) })
+    await waitFor(() => expect(screen.getByRole('radio', { name: /^Builder ID$/i })).toBeChecked())
+    expect(screen.getByRole('radio', { name: /Company SSO/i })).not.toBeChecked()
+    await waitFor(() => expect(launch).toBeEnabled())
+    await u.click(launch)
+    await waitFor(() =>
+      expect(api.cloudLaunch).toHaveBeenCalledWith({ provider_id: 'aws_ec2', profile: '', region: 'us-east-1', size_key: 'balanced' }),
+    )
+  })
+
   describe('the chained-crew announce and a crew with no dashboard', () => {
     // A fargate crew serves a turn API on its forwarded port and nothing else -- no
     // dashboard, no token -- so announcing it to a host makes that host persist a row
