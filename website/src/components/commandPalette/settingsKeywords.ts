@@ -344,6 +344,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.tell-a-chat-when-a-file-or-page-it-follows-changes': ['mcp resource subscriptions', 'watch a file for changes', 'resource updates wake a chat', 'follow a page'],
   'developer.file-and-page-updates-wait-safely-for-a-busy-chat': ['durable resource wakes', 'event service inbox', 'keep updates after restart'],
   'developer.messages-from-other-programs-wait-safely-for-a-busy-chat': ['webhook inbox', 'durable webhook messages', 'keep webhook messages after restart', 'queued webhook messages'],
+  'developer.keep-a-chat-s-loop-check-ins-running-through-a-restart': ['loops on schedule', 'nudge loop survives restart', 'monitor loop quiet time', 'autonudge schedule'],
 
   // General: the agent import and the Back up & restore configuration card.
   'general.back-up-restore-configuration': ['import', 'import configuration', 'import settings', 'import config', 'restore', 'restore settings', 'backup', 'export', 'export settings', 'snapshot', 'config snapshot', 'settings snapshot'],

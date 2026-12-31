@@ -822,6 +822,48 @@ What follows for this spec is that the substrate is not a new subsystem to build
 beside the loop. It is a change to what that one field holds and to which
 readers may look inside it.
 
+### A plain dashboard loop runs on the quiet-time schedule
+
+With `channel_servers.loops_on_schedule` on (off by default; Settings > Developer > Feature
+previews; read as the gateway started, `dev_switches_at_start.started_on`), a plain prompt loop
+(no `monitor`, `gate=False`, no judge, no watch, no default patrol) on a
+dashboard tab whose transcript is saved runs on the quiet-time schedule while it runs, not on
+the timers above: `AutoNudgeService.add` sends it there (`autonudge_service/schedule_bridge.route`),
+as a loop job (`scheduling/loops.py`, the "Loop jobs" bullet of `channel-host.md`), and every
+reader and writer of the service answers for it (the `schedule_bridge` row of
+`learn-cron-dashboard.md`). Its right is who armed it: the popover's Start, the owner's route,
+follows the chat's mode; `monitor_start` takes the right of its turn,
+read when the directive reaches the authorizer (`wake_rights.setter_follows`: the chat's mode,
+a listed sender's own right, or none); a workflow's `ctx.nudge` takes whether its run's start
+still follows the chat (`RunLaunch.follows_now`). Each is asked again once the grant is
+signed, and a right lost meanwhile stores the loop with none. The quiet time is clamped to
+15 s to 86400 s, as the timers' own arm and edit clamp it. One loop per chat holds across
+both engines, for the old engine's prompt and structured arms too
+(`schedule_bridge.occupant`): a loop job holds the chat, and a row this build hides holds
+none and goes in the next arm's save. At start, each running
+plain dashboard loop of `autonudge.json` with a saved transcript is carried there, with its
+id, text, quiet time, caps, count, start and deadline; its row stays, stopped
+`moved_to_schedule`, which an older build shows as paused and this build reads around; it
+goes when its job is removed. A carried loop keeps `self_armed` only when its trust record
+confirms it, as the old fire reads both. A row a person, a fire or a bound watch changes while it is
+copied keeps that change and stays (the copy goes, the row's trust record with it stays), and
+a loop waking at start moves at the next one. A row whose stop did not land wakes nothing
+beside its job (`carried_own`); the next start stops it, and copies nothing of it over the
+job unless it ran or was edited again since it was carried (`LoopRow.legacy_mark`, so a
+Resume on an older build gives the job that build's count, zero included, once: the copy
+writes the row's new mark in the same write). Clearing such a
+loop, or closing its tab, removes the row first. A loop job's removal revokes its self-arm
+record, as the old engine's removal does. A loop its stop file ended resumes once the file is
+gone. The approval-hold, release and turn hooks (`timers.py`) read the slot's own shown loop (`schedule_bridge.own_by_slot`), so a moved or replaced row never shadows its job. `monitor_armed.py` (the prepare-pr skill) reads the loop jobs as well as `autonudge.json`. A
+channel loop, a gated, judged, watched or patrol loop, a tab with no saved transcript, and
+every arm while schedules are off stay on the timers above. With the switch off, every new arm
+stays on the timers with the rights it has there, and a start carries nothing; it only
+finishes a row carried already whose stop did not land. A loop job already on the schedule
+runs, shows and edits there until it ends or is cleared, with the right it was armed with, and
+still holds its chat's one loop: a new arm in that chat replaces it on the timers or, create-only,
+is refused. Tests: `test/test_quiet_loops_switch.py` (on) and
+`test/test_quiet_loops_switch_off.py` (off, and on to off to on across restarts).
+
 ## The seven layers
 
 A monitoring loop is seven concerns, and each one has exactly one owner. The

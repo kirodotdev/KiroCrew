@@ -1115,8 +1115,9 @@ next turn into the same slot:
   next idle tick schedules again.
 - An unattended nudge turn refuses to run without a hook manager, so it can never
   bypass the PreToolUse governance gate. Same fail-closed posture as cron.
-- Loops persist to `autonudge.json` under the data home and are re-armed on gateway
-  restart. A slot that is unreachable (no history, deleted, or closed) has its loop
+- Loops persist under the data home and are re-armed on gateway restart: a plain
+  dashboard loop as a loop job of the quiet-time schedule (`channel-host/scheduling-store/`),
+  every other one in `autonudge.json`. A slot that is unreachable (no history, deleted, or closed) has its loop
   removed.
 - **A loop stranded with no live timer is rescued by a periodic reconciler.** A
   dashboard-bound loop's only re-arm path after a delivered fire is the slot's

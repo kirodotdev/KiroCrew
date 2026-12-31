@@ -18,7 +18,7 @@ pytestmark = pytest.mark.integration
 
 #: The switches that wait for a gateway restart. The three ``mcp_gateway`` switches
 #: apply on the running gateway, so the status reports none of them.
-_KEYS = ("channel_servers.webhook_inbox",)
+_KEYS = ("channel_servers.webhook_inbox", "channel_servers.loops_on_schedule")
 
 
 async def _status(gw) -> dict:
@@ -56,5 +56,8 @@ async def test_status_reports_the_switches_and_the_inbox_the_boot_started_with(
     _save(integration_home)
     async with gateway_boot() as gw:
         about = await _status(gw)
-        assert about["dev_switches_at_start"] == {"channel_servers.webhook_inbox": True}
+        assert about["dev_switches_at_start"] == {
+            **{key: False for key in _KEYS},
+            "channel_servers.webhook_inbox": True,
+        }
         assert about["dev_switches_wake_inbox"] is True

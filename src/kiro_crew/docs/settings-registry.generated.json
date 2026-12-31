@@ -2361,6 +2361,16 @@
       "guidable": false
     },
     {
+      "id": "developer.keep-a-chat-s-loop-check-ins-running-through-a-restart",
+      "label": "Keep a chat's Loop check-ins running through a restart",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.loops_on_schedule",
+      "hint": "Running ones move at the next restart. Only plain check-ins move, not PR, gated, judged, work-ledger, patrol or channel loops.",
+      "configKey": "channel_servers.loops_on_schedule",
+      "searchWords": "loops on schedule, nudge loop survives restart, monitor loop quiet time, autonudge schedule",
+      "guidable": true
+    },
+    {
       "id": "developer.kiro-agent-sub-agents",
       "label": "Kiro Agent sub-agents",
       "tab": "developer",

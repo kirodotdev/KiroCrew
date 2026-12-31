@@ -3152,6 +3152,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it."
   },
   {
+    "id": "developer.keep-a-chat-s-loop-check-ins-running-through-a-restart",
+    "label": "Keep a chat's Loop check-ins running through a restart",
+    "labelKey": "pages.settings.devSwitchesSection.loops_on_schedule",
+    "hint": "Running ones move at the next restart. Only plain check-ins move, not PR, gated, judged, work-ledger, patrol or channel loops.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.loops_on_schedule"
+  },
+  {
     "id": "developer.kiro-agent-sub-agents",
     "label": "Kiro Agent sub-agents",
     "labelKey": "pages.developer.featurePreviewsTab.kas_subagents",
