@@ -398,6 +398,7 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._deferred_approvals = {}
     self._late_answers = {}
     self._card_answers_out = 0  # answers the agent is still to be told
+    self._cards_refused = 0  # those cards that ended with no yes, ever
     self._trust = False  # auto-approve tools for this slot
     # True when ``_trust`` came from a Crew Mode conductor's approval card
     # ("Trust this crew member"). It covers what any Trust does, the sessions this slot

@@ -10295,10 +10295,23 @@ for each further step. The job's history, the chat and the panel say "Not done: 
 keystroke, since a late yes would press whatever the screen shows by then, that of a connector's tool, that of a
 command on the Claude engine, whose requests do not name the folder the command runs in, and each card of an
 engine that does not mark a sub-agent's calls (`deferred_approvals.deferral_key`). After any other, such as a command's, the turn goes on and ends, and the card stays open with its
-run, as in any chat and with no other routine held back by it: the scheduler's part is over then, once no helper works and no report of one is owed, as the job's failure, with "A step needed your OK. Answer in the Ask Kiro Crew panel and it goes on."
+run, as in any chat and with no other routine held back by it: the scheduler's part is over then, once no helper works and no report of one is owed, as the job's failure, with "A step needed your OK. While its card is in the Ask Kiro Crew panel, answer there and it goes on."
 (`CARD_WAITS`,
 `desktop_run_end.only_a_card_waits`). A yes hours later lets it go on, on Normal, as a request of the person's; Stop
-ends it. A sub-agent's card has the sub-agent's own time. While only sub-agents still work the person can ask for something else in the field, which joins the
+ends it. **The history then says what came of it** (`_goes_on_later`, which files on the same run with
+`CronService.file_later_end`). Once every card is allowed the line is "A step needed an OK and got it later. Its
+chat says how it went.", and at a further card that outlives its turn it is the first one again. At the run's end the row
+has how it ended: done with the agent's last words, stopped, or the error. Of a host that starts no chat it has the text
+that a teammate gets of that row (`host_sandbox_refusal.NON_OWNER_TEXT`), since the history is theirs to read, too, and
+why stays in the chat for the owner. A card that got a No, also by
+the chat page's Stop, which answers it so, or that something closed, the open one or a further one, leaves the run failed with "A step was not
+allowed. Its chat says how it went from there." (`deferred_approvals.let_go` counts it on the chat, so none is missed
+between two looks). A step refused while its turn waits is as in any run: the agent's last words say so. While the card still waits in the chat of a run that ended, because
+Computer Use was turned off, the line stays; when the run ended because its helpers could not be read, the row says that
+instead. A line that a full disk kept from being written is tried again every 30 s (`_RETRY_SECS`), and the end of the run keeps the time it had at the first try, so the list has it before a run that ended in between. A gateway that ends meanwhile takes the card and the run with it and files
+nothing more (`interrupted_job_turns._stop_began`), so the two lines before the end are worded to be true then, too. Only the history says so: the job keeps the
+failure that the open card counted until its next run, with an auto-pause that it brought, and a one-time routine stays
+paused. A sub-agent's card has the sub-agent's own time. While only sub-agents still work the person can ask for something else in the field, which joins the
 run. From then on it is theirs (`run_mode.taken_over`): off the routine's Trust. A failure is as any other: it counts toward the job's auto-pause
 and tells the person as any job's does. The job's `timeout_secs` ends the run as a Stop does.
 
