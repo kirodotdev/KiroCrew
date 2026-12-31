@@ -6940,8 +6940,8 @@ that fills the window) the pill stands in the tray's own slot (`data-place="page
 dialogs, 6 px under the first of these on screen (`pageTitle`) and on its centre line: the Bot's name chip, the chat's title row, the
 page's title (`PageHeader`), the top bar, the window's top. Where a field or a button stands right under a page's title and none
 beside it, the pill stands beside the title, under the bar. It follows a title that moves or scrolls away, and never goes above the bar.
-What a minimized tray has to say (a list that could not be read, a refused answer) stands under the top bar too, and a pill that
-hangs stands under that.
+What a minimized tray has to say (a list that could not be read) stands under the top bar too, as a refused answer's line
+always does, and a pill that hangs stands under that.
 
 On a phone's Bots page the pill hangs under the Bot's name chip (`data-bar-hangs`) at every width, with all its
 faces. A chat's bar has little room (`fitIcon`): there the pill drops faces, the last one first, until the
@@ -7096,7 +7096,7 @@ eight days after the last change, when no card that old is open. They go out as 
 answer does, under the answer id `_typed`, which no Bot's answer can have: the send's `message`
 is then the answer, sent on exactly as typed after the card's tag (`decision_cards_gate.turn_text`).
 In the chat the answered card then marks none of its answers and shows the words as "Your reply"
-(`AnsweredCard`). A row whose pick is none of its answers, as a Later pressed while cards had one, shows its text. It is drawn from the row's
+(`AnsweredCard`). An answered card marks the picked answer "Chosen" and no answer "Recommended". A row whose pick is none of its answers, as a Later pressed while cards had one, shows its text. It is drawn from the row's
 `meta.decisionCardFace` (`decision_card_face.answered_face`): every part of the card's record but
 those `NOT_SHOWN` names and the answers' `send` texts, so a part a card gains later is kept with no
 change there. The same marks ride the `steer_push` and `queue_pop` frames (`frame_card_meta`), so a
@@ -7133,8 +7133,11 @@ card stays in its place and says so at once: the pressed button reads "Sendingâ€
 takes a press, and a card closed meanwhile (another card opened, Escape) says "Sendingâ€¦" in
 its subtitle's place. It stays there while a newer gateway list no longer holds it. The tray
 says "Sent" only once the gateway took that card's answer. A refused card never moved: it is
-answerable again with its pick kept, and a line says why, inside the card while it stands
-open (it covers the line over the tray), else over the tray; when a newer list had
+answerable again with its pick kept, and a line says why: inside the card while it stands
+open, else under the top bar with the card's title, until it is closed or an answer is pressed.
+A tall card open beside it makes room for that line (`readPage`). In a short window the line scrolls
+inside itself, and on a phone on its side it stands over the top bar, so the card's answers stay in
+reach (`refusedBox`). When a newer list had
 dropped it, it keeps its place until the list read after the refusal says whether it is still
 open. One refused as withdrawn or already answered leaves as such a card does. The open is
 matched by `card_id` and `open_id`, so a new open of the same card shows, ready to answer.

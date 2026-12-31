@@ -30,6 +30,8 @@ export interface PageRead {
   faceH: number
   /** Where the chat's title row and pinned prompt end over the page. */
   titleBottom?: number | null
+  /** Where the tray's line about another card's refused answer ends, while it shows. */
+  noticeBottom?: number
   /** Whether the open cards take the page's whole width (`OPEN_ROW_MAX`), and the window's width. */
   narrow: boolean
   viewW: number
@@ -65,8 +67,8 @@ export function trayArea(tray: HTMLElement): HTMLElement | null {
   return tray.closest<HTMLElement>('[data-testid=decision-tray-area]')
 }
 
-/** The page as the geometry needs it, read once. */
-export function readPage(tray: HTMLElement, narrow: boolean, face?: HTMLElement | null): PageRead {
+/** The page as the geometry needs it, read once. *notice* is the tray's own line about a refused answer. */
+export function readPage(tray: HTMLElement, narrow: boolean, face?: HTMLElement | null, notice?: HTMLElement | null): PageRead {
   const area = trayArea(tray)?.getBoundingClientRect(), T = tray.getBoundingClientRect()
   const main = document.getElementById('main-content')
   return {
@@ -81,6 +83,7 @@ export function readPage(tray: HTMLElement, narrow: boolean, face?: HTMLElement 
     viewH: window.innerHeight,
     faceH: face?.offsetHeight ?? 0,
     titleBottom: overlayBottom(),
+    noticeBottom: notice?.getBoundingClientRect().bottom,
     narrow,
     viewW: window.innerWidth,
   }
@@ -107,14 +110,16 @@ export function openGeometry(page: PageRead, opened: Opened | null): OpenGeometr
   // A window so short that this share of it hides the answers: the card takes what they need, up to the window's top.
   const short = page.viewH * OPEN_MAX_VH < OPEN_ANSWERS_H ? Math.min(OPEN_ANSWERS_H, page.trayBottom - TRAY_PAD.bottom - OPEN_TOP_ROOM + RIDER.openTop) : 0
   const room = Math.max(160, short, Math.min(OPEN_MAX_H, page.viewH * OPEN_MAX_VH, page.trayBottom - TRAY_PAD.bottom - top, clear))
+  // The line about a refused answer stands over the card, so the card stays under it in a short window too.
+  const fits = page.noticeBottom === undefined ? room : Math.max(160, Math.min(room, page.trayBottom - TRAY_PAD.bottom - (page.noticeBottom + OPEN_TOP_ROOM - RIDER.openTop)))
   // The tray's place with no pin, and the offsets that keep it inside the area.
   const natural = page.trayLeft - page.pin
   return {
     trayMax,
     most,
     W,
-    H: Math.min(page.faceH, room),
-    room,
+    H: Math.min(page.faceH, fits),
+    room: fits,
     pinLo: page.areaLeft + TRAY_SIDE - natural,
     pinHi: page.areaRight - TRAY_SIDE - page.trayWidth - natural,
     // The row has what the count (`FRONT_W`) and the end controls (48 with their gaps) leave, less the part of a card it does not start.
@@ -122,6 +127,15 @@ export function openGeometry(page: PageRead, opened: Opened | null): OpenGeometr
     full: page.trayWidth >= trayMax - 1,
     phoneLeft: (page.viewW - W) / 2,
   }
+}
+
+/**
+ * The box of the line about a refused answer in a window *viewH* high. What it has no room for scrolls, so an open
+ * card keeps some 260 px, which a long question and its answers need. A phone on its side has too little under the
+ * top bar: there it stands over the bar, and wide.
+ */
+export function refusedBox(viewH: number): { top: number; width: number; maxHeight: number } {
+  return viewH < 480 ? { top: 8, width: 560, maxHeight: Math.max(48, viewH - 326) } : { top: 52, width: 320, maxHeight: viewH - 390 }
 }
 
 /** A phone's row while a card is open, for a screen *viewW* wide. */
