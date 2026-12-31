@@ -1827,8 +1827,10 @@ imported Bot the checks run in this order:
    Bot, else `binding_exists_unusable`, and is never overwritten. The write creates
    the file only where no entry is at its path (`write_dm_binding` with
    `only_if_absent`), so a binding that another writer, such as a thread open,
-   publishes after that check stays byte for byte and is judged the same way. After
-   the write `read_dm_binding_for_slot(slot_key)` must name the Bot.
+   publishes after that check stays byte for byte and is judged the same way. The
+   written binding is read back through `read_dm_binding_for_slot(slot_key)`: one that
+   does not name the Bot then is `binding_exists_unusable` and stays, so it is in force
+   as soon as it resolves. The import removes no binding.
 
 A failed check writes nothing, the binding part's status is `not_rebuilt`, and the
 reason lands in the Bot's `summary.bots` row (see

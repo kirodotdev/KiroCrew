@@ -728,13 +728,15 @@ def _stores_named_in(config: Any) -> set[str]:
     return set(config.memory_stores) | {a.memory_store for a in config.agents.values()}
 
 
-def _set_store_aside(aside: Path, store_dir: Path) -> None:
-    """Rename *store_dir* to *aside*; a store that will not move stays where it is."""
+def _set_store_aside(aside: Path, store_dir: Path) -> bool:
+    """Rename *store_dir* to *aside*, True when it went; one that will not move stays."""
     try:
         platform_compat.make_owner_only_dir(aside.parent)
         rename_with_retry(store_dir, aside)
     except OSError:
         logger.warning("memory store %s was not moved aside", store_dir.name, exc_info=True)
+        return False
+    return True
 
 
 def _set_aside_unless_named(store: str, aside: Path) -> bool:
@@ -762,9 +764,7 @@ def _set_aside_unless_named(store: str, aside: Path) -> bool:
         update_config_locked(mutate=inspect)
         if named:
             return False
-        folder = _named_store_dir(store)
-        _set_store_aside(aside, folder)
-        return not folder.exists()
+        return _set_store_aside(aside, _named_store_dir(store))
 
 
 def _put_store_back(aside: Path, root: Path, store: str) -> None:
@@ -818,8 +818,8 @@ def _withdraw_skipped_stores(
     ``memory_stores/.member-backups/skipped-<id>/``. The config view is then read
     once more; a store it names now, or one that cannot be checked, is moved back,
     or, when something is at its name by then, stays aside. Returns the names
-    withdrawn, sorted; *notes* gets a line for each store left aside. Never raises:
-    a store that stays is logged.
+    withdrawn, sorted, with one that another import took out first; *notes* gets a line
+    for each store left aside here. Never raises: a store that stays is logged.
     """
     from kiro_crew.memory_stores import (
         DEFAULT_MEMORY_STORE,
@@ -856,7 +856,11 @@ def _withdraw_skipped_stores(
             logger.warning("Could not withdraw a skipped Bot's store", exc_info=True)
             removed = False
         if not removed:
-            logger.warning("import: a skipped Bot's store %r stayed installed", store)
+            if os.path.lexists(root / store):
+                logger.warning("import: a skipped Bot's store %r stayed installed", store)
+            else:
+                # Another import took it out first, and its own note names the place.
+                withdrawn.append(store)
             continue
         line = f"{MEMORY_STORES_DIR_NAME}/{_clip(store)}"
         kept = f"{MEMORY_STORES_DIR_NAME}/{aside.relative_to(root).as_posix()}"

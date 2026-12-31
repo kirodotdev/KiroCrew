@@ -753,6 +753,33 @@ class TestSkippedBotStores:
         [aside] = (store.parent / ".member-backups").glob("skipped-*/atlas-store")
         assert (aside / "memory" / "preferences.md").is_file()
 
+    def test_a_store_another_import_took_out_first_is_named_at_no_place(self, store, monkeypatch):
+        # Two imports skip the same Bot. The other one moves the store right before this one.
+        real, theirs = portability_bots.rename_with_retry, store.with_name("moved-by-the-other")
+
+        def second(src, dst, **kwargs):
+            os.rename(src, theirs)  # rename-ok: the other import's own move, planted
+            real(src, dst, **kwargs)
+
+        monkeypatch.setattr(portability_bots, "rename_with_retry", second)
+        notes: list[str] = []
+        out = portability_bots._withdraw_skipped_stores(
+            self.ARCHIVE, self._step(), self.ADDED, notes=notes
+        )
+        assert out == ["atlas-store"] and notes == []
+        assert (theirs / "memory" / "preferences.md").is_file()
+
+    def test_a_store_that_will_not_move_stays_and_is_not_reported(self, store, monkeypatch):
+        def held(src, dst, **kwargs):
+            raise PermissionError(13, "Access is denied", os.fspath(src))
+
+        monkeypatch.setattr(portability_bots, "rename_with_retry", held)
+        notes: list[str] = []
+        out = portability_bots._withdraw_skipped_stores(
+            self.ARCHIVE, self._step(), self.ADDED, notes=notes
+        )
+        assert out == [] and notes == [] and store.is_dir()
+
     def test_a_store_an_overlay_names_after_the_move_goes_back(self, store, dest, monkeypatch):
         self._overlay_names_it_after_the_move(dest, monkeypatch)
         out = portability_bots._withdraw_skipped_stores(self.ARCHIVE, self._step(), self.ADDED)

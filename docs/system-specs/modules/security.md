@@ -2339,8 +2339,7 @@ file is published by `os.rename`, which refuses a taken name there and leaves no
 second one; the crewmate file and the thread binding are published the same way there.
 There each by-name open, rename and unlink of a store file waits about
 half a second for a program that holds the file (a scanner, an indexer); one held
-longer makes the part `write_failed`. The removal of a binding that does not read back
-asks at each try whether the file is still the one the import wrote. A crewmate
+longer makes the part `write_failed`. A binding that does not read back stays. A crewmate
 name must pass `safe_path_component`, which also refuses `:`, `<`, `>`, `"`, `|`,
 `?`, `*`, control characters and the Windows reserved device names. Every bounded
 read of an archive or Bot file (the stores, the export's

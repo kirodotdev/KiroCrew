@@ -31,8 +31,6 @@ from types import ModuleType
 from typing import Any
 
 from kiro_crew import members as members_mod
-from kiro_crew import pinned_fs
-from kiro_crew.atomic_write import read_bytes_with_retry, retry_read_sharing_window
 from kiro_crew.history import SESSIONS_DIR_NAME
 from kiro_crew.history_files import transcript_stem
 from kiro_crew.member_records import MEMBER_RECORDS_LEAF
@@ -195,32 +193,6 @@ def _derived_slot(config: Any, bot: ImportedBot) -> tuple[str, str]:
     from kiro_crew.dashboard.handlers.members import _member_thread_slot
 
     return _member_thread_slot(config, bot.name, bot.slug)
-
-
-def _remove_if_unchanged(path: Path, written: dict) -> None:
-    """Remove the binding this rebuild wrote while the file there is still that one.
-
-    Windows refuses the unlink while another program holds the file, and the retry waits.
-    A thread open can publish its own binding in that time. So each attempt asks again,
-    by identity, whether the name still holds the file that was read, and leaves any other
-    file. On Windows that question and the unlink are two calls, one right after the other.
-    """
-    expected = json.dumps(written, ensure_ascii=False).encode("utf-8")
-
-    def refused(exc: OSError) -> None:
-        raise exc
-
-    try:
-        st = os.stat(path, follow_symlinks=False)
-        if read_bytes_with_retry(path, max_bytes=len(expected) + 1) == expected:
-            retry_read_sharing_window(
-                lambda: pinned_fs.unlink_verified_by_name(
-                    path.parent, path.name, (st.st_dev, st.st_ino), on_error=refused
-                ),
-                path,
-            )
-    except OSError:
-        logger.debug("could not remove unverified binding %s", path, exc_info=True)
 
 
 def identity_refusal(config: Any, bot: ImportedBot) -> str:
@@ -443,7 +415,7 @@ def _rebuild_one(
     if present is not None:
         return present
     try:
-        written = members_mod.write_dm_binding(
+        members_mod.write_dm_binding(
             bot.slug,
             member=bot.name,
             slot_key=bot.slot_key,
@@ -458,11 +430,11 @@ def _rebuild_one(
     except (OSError, ValueError):
         logger.warning("binding for Bot %r could not be written", bot.name, exc_info=True)
         return PartOutcome(bot.name, _PART, "not_rebuilt", "write_failed")
-    resolved = members_mod.read_dm_binding_for_slot(bot.slot_key)
-    if resolved is None or resolved.get("member") != bot.name:
-        _remove_if_unchanged(members_mod.dm_binding_path(bot.slug), written)
-        return PartOutcome(bot.name, _PART, "not_rebuilt", "unreadable_record")
-    return PartOutcome(bot.name, _PART, REBUILD)
+    # A binding that does not resolve now (the config could not be read for a moment)
+    # stays. It holds what a thread open would write, and every reader resolves it again.
+    # A removal by name could take one that a thread open published meanwhile.
+    read_back = _existing_binding(bot)
+    return PartOutcome(bot.name, _PART, REBUILD) if read_back.whole else read_back
 
 
 def rebuild_bindings(
@@ -505,9 +477,9 @@ def rebuild_bindings(
        ``member_id``, ``member``, ``slug``, ``slot_key`` and ``memory_store``, and no
        claim file the cap left unread may name the slug
        (:meth:`BindingClaims.may_be_unread`: ``unreadable_record``)
-       (:func:`identity_refusal` decides (a) and (b)). The written binding must then
-       resolve to the Bot through ``read_dm_binding_for_slot``, else it is removed
-       again.
+       (:func:`identity_refusal` decides (a) and (b)). The written binding is then
+       read back and judged as step 1 judges one: when it does not resolve to the Bot
+       it is ``binding_exists_unusable`` and stays.
 
     *config* is the destination's config, which the import loads once after its mode
     branch; ``None`` (unreadable) rebuilds none, and the default reads the import's
