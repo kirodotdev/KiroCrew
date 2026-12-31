@@ -1,0 +1,2 @@
+#62762
+permissions.browserReadOnly: an app's own agent may open and read pages on its browserSites and act on none; every other op answers read_only_app for every caller, its chats browse in a bare context, and takeover and media actions are refused.

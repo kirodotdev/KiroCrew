@@ -319,6 +319,7 @@ _FACADE_DEFS = (
     # The ``app-browser-sites`` gate row: a thin row whose body is imported at call time
     # from ``apps.browser_sites``. It stays here because ``gate_tiers`` was at its line
     # cap then and a new owner module would add one to every MCP listing's import count.
+    "_tier_app_browser_read_only",
     "_tier_app_browser_sites",
     # The ``app-own-tools`` gate row, kept here for the same two reasons: its body is
     # imported at call time from ``apps.own_agent_tools``.
