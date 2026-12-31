@@ -1503,6 +1503,14 @@
       "guidable": true
     },
     {
+      "id": "chat.show-folder-name-on-session-cards",
+      "label": "Show Folder Name on Session Cards",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=chat.show-folder-name-on-session-cards",
+      "hint": "In List view, which has no folder headers",
+      "guidable": true
+    },
+    {
       "id": "chat.show-full-titles-while-scrolling",
       "label": "Show Full Titles While Scrolling",
       "tab": "chat",

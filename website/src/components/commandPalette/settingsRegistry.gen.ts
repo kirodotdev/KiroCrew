@@ -2266,6 +2266,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.show_bot_sessions_in_list"
   },
   {
+    "id": "chat.show-folder-name-on-session-cards",
+    "label": "Show Folder Name on Session Cards",
+    "labelKey": "pages.settings.chatPanel.session_card_folder_name",
+    "hint": "In List view, which has no folder headers",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    }
+  },
+  {
     "id": "chat.show-full-titles-while-scrolling",
     "label": "Show Full Titles While Scrolling",
     "labelKey": "pages.settings.chatPanel.full_titles_on_scroll",

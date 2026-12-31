@@ -183,10 +183,21 @@ describe('flat view inside the board', () => {
     const { container } = renderSidebar()
     // Pinned unfoldered first, then date-desc — same order the flat lane uses.
     expect(slotKeysIn(container, 'col-all')).toEqual(['k-mid-root', 'k-new-beta', 'k-old-alpha'])
-    // No folder blocks inside the column.
+    // No folder blocks inside the column. Matched by the folder block's own test id:
+    // a flat-view row names its folder in its meta line, so the bare folder name is
+    // on screen even with no folder block.
     const col = columnEl(container, 'col-all')
-    expect(within(col).queryByText('Alpha')).toBeNull()
-    expect(within(col).queryByText('Beta')).toBeNull()
+    expect(within(col).queryByTestId('col-col-all-folder-f1')).toBeNull()
+    expect(within(col).queryByTestId('col-col-all-folder-f2')).toBeNull()
+  })
+
+  it('names each filed card\'s folder beside its agent, and nothing on an unfiled card', () => {
+    safeSetItem('mc-sidebar-flat-view', '1')
+    const { container } = renderSidebar()
+    const card = (key: string) => columnEl(container, 'col-all').querySelector(`[data-slot-key="${key}"]`) as HTMLElement
+    expect(within(card('k-new-beta')).getByTestId('slot-folder-k-new-beta').textContent).toContain('Beta')
+    expect(within(card('k-old-alpha')).getByTestId('slot-folder-k-old-alpha').textContent).toContain('Alpha')
+    expect(within(card('k-mid-root')).queryByTestId('slot-folder-k-mid-root')).toBeNull()
   })
 
   it('says "No sessions" in an empty lane even though folders exist', () => {
@@ -238,7 +249,7 @@ describe('flat view inside the board', () => {
     safeSetItem('mc-sidebar-flat-view', '1')
     const { container, findByTestId } = renderSidebar()
     // Flat view active: no folder blocks inside the lane.
-    expect(within(columnEl(container, 'col-all')).queryByText('Alpha')).toBeNull()
+    expect(within(columnEl(container, 'col-all')).queryByTestId('col-col-all-folder-f1')).toBeNull()
     fireEvent.click(within(columnEl(container, 'col-all')).getByTestId('column-new-folder-col-all'))
     // FolderConfigModal is a lazy import (folderModal.tsx): wait past the
     // default 1 s for its chunk on a loaded worker.

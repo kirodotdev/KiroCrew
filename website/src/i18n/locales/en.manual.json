@@ -7427,6 +7427,7 @@
       "loop_waiting_title_cycle_2": "Paused at cycle {{count}} — the last reply asked you to choose. Open the session to answer.",
       "not_open_here_yet": "On {{name}} — click to open here",
       "on_instance": "On {{name}}",
+      "in_folder": "In folder {{path}}",
       "opens_here_runs_on_instance": "Opens this session here — its turns keep running on {{name}}",
       "opens_on_members_page": "A bot's own thread — opens on the Bots page",
       "members_page_chip": "Bots page",

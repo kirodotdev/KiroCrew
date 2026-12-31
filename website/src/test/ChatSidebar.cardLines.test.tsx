@@ -186,4 +186,9 @@ describe('session card agent name', () => {
     localStorage.setItem('mc-chat-config', JSON.stringify({ showAgentNameOnCards: bad }))
     expect(loadChatConfig().showAgentNameOnCards).toBe(true)
   })
+
+  it.each([['no'], [0], [null]])('keeps the folder name for a stored %p', (bad) => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ showFolderNameOnCards: bad }))
+    expect(loadChatConfig().showFolderNameOnCards).toBe(true)
+  })
 })

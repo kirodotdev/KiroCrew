@@ -14,11 +14,15 @@ import { isCardLineCount, type CardLineCount } from '../chat/cardLineCount'
  * default) keeps the agent name as the card's first line. Off drops the name
  * and floats the rest of that line onto the title row (see AGENT_LINE_INLINE_CLS).
  *
+ * Settings → Chat → Sessions → "Show Folder Name on Session Cards". On (the
+ * default) names a filed session's folder on that same line in the flat lanes,
+ * which draw no folder rows. Independent of the agent name switch.
+ *
  * One snapshot is shared by every row: a sidebar can hold hundreds of cards,
  * and each one subscribing to `mc-config-changed` on its own would re-read
  * localStorage once per row on every settings change.
  */
-export interface CardLines { title: CardLineCount; preview: CardLineCount; agent: boolean }
+export interface CardLines { title: CardLineCount; preview: CardLineCount; agent: boolean; folder: boolean }
 
 let snapshot: CardLines | null = null
 const listeners = new Set<() => void>()
@@ -26,12 +30,12 @@ const listeners = new Set<() => void>()
 function read(): CardLines {
   const cfg = loadChatConfig()
   const one = (v: unknown): CardLineCount => (isCardLineCount(v) ? v : 1)
-  return { title: one(cfg.sessionTitleLines), preview: one(cfg.sessionPreviewLines), agent: cfg.showAgentNameOnCards !== false }
+  return { title: one(cfg.sessionTitleLines), preview: one(cfg.sessionPreviewLines), agent: cfg.showAgentNameOnCards !== false, folder: cfg.showFolderNameOnCards !== false }
 }
 
 function onConfigChanged() {
   const next = read()
-  if (snapshot && next.title === snapshot.title && next.preview === snapshot.preview && next.agent === snapshot.agent) return
+  if (snapshot && next.title === snapshot.title && next.preview === snapshot.preview && next.agent === snapshot.agent && next.folder === snapshot.folder) return
   snapshot = next
   for (const l of listeners) l()
 }

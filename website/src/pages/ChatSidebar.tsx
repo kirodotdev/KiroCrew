@@ -66,7 +66,7 @@ import { makeSidebarSearchView, SearchFailedNotice, SearchFolderHits, SearchPend
 import { openCrewWindow, useCrewWindow } from './chat/crew-window/crewWindowStore'
 import { useStableCallbackProps } from './chat/useStableCallbackProps'
 import { isPeerRow, sessionRowIdentity } from './chat-sidebar/rowIdentity'
-import { buildSidebarRows, guideStepOnRowControl, OPEN_CHAT_CHIPS, type RowScene, type RowShell, type SidebarRows } from './chat-sidebar/rows'
+import { buildFolderLabels, buildSidebarRows, guideStepOnRowControl, OPEN_CHAT_CHIPS, type RowScene, type RowShell, type SidebarRows } from './chat-sidebar/rows'
 export { opensElsewhereOf } from './chat-sidebar/rows'
 import { useSessionSources } from './chat-sidebar/sessionSources'
 import { crewSpaceChain, useCollapsedCrews, useCollapsedCrewSpaces, useCrewEnable } from './chat-sidebar/CrewGroups'
@@ -1076,11 +1076,17 @@ function ChatSidebarBody({
     isMobile, isTouchDevice, dragInFlight, activeDraggedKey, activeDraggedPinnedIndex, activeDraggedDrawnIndex,
     manualSort, manualReorderOff, guideOnRowControl,
   ])
+  // The flat lanes (list and flat board) draw no folder rows, so each row names its
+  // folder instead. Built from every folder so a nested path is never cut short;
+  // null where a folder row already says it, and in the search lane, whose rows
+  // print their folder under the snippet.
+  const folderLabelsShown = !searchLaneActive && (flatLaneActive || shownLane === 'board-flat')
+  const folderLabels = useMemo(() => (folderLabelsShown ? buildFolderLabels(allFolders) : null), [folderLabelsShown, allFolders])
   // What this render shows rows with. The row model reads the local-only members
   // for a local row alone. The open row's highlight, its dividers and its
   // never-stub hold are the rows' own reads of the row-status store.
   const rowScene: RowScene = {
-    crewWindow, shell: rowShell,
+    crewWindow, shell: rowShell, folderLabels,
     local: {
       recentRank, subagentCounts, subagentApprovalCounts, poppedOut,
       digits: digitModifierHeld ? shortcutDigitByKey : null,

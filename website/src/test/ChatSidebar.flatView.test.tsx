@@ -8,7 +8,8 @@
  *  (2) The flat lane contains foldered AND unfoldered sessions, ordered by
  *      the user's active sort (default: recency desc), respecting pin
  *      priority, filters, and search — same as the tree view.
- *  (3) Foldered rows carry a folder-name annotation.
+ *  (3) Foldered rows name their folder in the meta line (flat view only), unless
+ *      a tag on the row already spells the folder's name.
  *  (4) The choice persists to localStorage and is restored on mount.
  *  (5) Toggling back restores the folder tree (view-only — no data change).
  */
@@ -21,7 +22,7 @@ import { OPEN_DELAY_MS } from '../components/InstantTip'
 import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 import { safeSetItem } from '../utils/safeStorage'
-import type { ChatFolder, ChatSlot } from '../types'
+import type { ChatFolder, ChatSlot, ChatTag } from '../types'
 
 // Render framer-motion elements as plain DOM (jsdom can't run projection).
 vi.mock('framer-motion', async () => {
@@ -60,7 +61,7 @@ vi.mock('framer-motion', async () => {
 vi.mock('../components/ProjectPicker', () => ({ default: () => null }))
 // Legacy single-lane list (no tag columns) keeps the rows flat + easy to query.
 vi.mock('../pages/chat/ChatSettings', () => ({
-  loadChatConfig: () => ({ tagColumnsEnabled: false, confirmCloseSession: false }),
+  loadChatConfig: () => ({ tagColumnsEnabled: false, confirmCloseSession: false, ...mocks.chatConfig }),
   saveChatConfig: vi.fn(),
 }))
 
@@ -70,7 +71,7 @@ const FOLDERS: ChatFolder[] = [
 ]
 
 // Mutable so individual tests can render with zero folders.
-const mocks = vi.hoisted(() => ({ folders: [] as unknown[], config: undefined as unknown }))
+const mocks = vi.hoisted(() => ({ folders: [] as unknown[], config: undefined as unknown, chatConfig: {} as Record<string, unknown> }))
 
 vi.mock('../api/client', () => ({
   SEARCH_MIN_CHARS: 2,
@@ -103,7 +104,7 @@ const SLOTS: ChatSlot[] = [
   { key: 'k-mid-root', title: 'Middle unfoldered', messages: 1, running: false, modified: 2000, pinned: true },
 ] as unknown as ChatSlot[]
 
-function renderSidebar(slots: ChatSlot[] = SLOTS, folders: ChatFolder[] = FOLDERS, open: { activeSlot: string | null; unread: string[] } = { activeSlot: null, unread: [] }) {
+function renderSidebar(slots: ChatSlot[] = SLOTS, folders: ChatFolder[] = FOLDERS, open: { activeSlot: string | null; unread: string[] } = { activeSlot: null, unread: [] }, tags: ChatTag[] = []) {
   mocks.folders = folders
   const store = createTestStore({
     dashboard: {
@@ -117,6 +118,7 @@ function renderSidebar(slots: ChatSlot[] = SLOTS, folders: ChatFolder[] = FOLDER
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   qc.setQueryData(['chat-folders'], folders)
+  qc.setQueryData(['chat-tags'], tags)
   // The session sort is read from the gateway config (dashboard.session_sort).
   if (mocks.config !== undefined) qc.setQueryData(['kirocrewConfig'], mocks.config)
   const tree = (o: typeof open) => (
@@ -145,6 +147,7 @@ function renderSidebar(slots: ChatSlot[] = SLOTS, folders: ChatFolder[] = FOLDER
 beforeEach(() => {
   localStorage.clear()
   mocks.config = undefined
+  mocks.chatConfig = {}
   localStorage.setItem('mc-session-stale-collapse-ms', '0')
 })
 afterEach(() => {
@@ -237,18 +240,102 @@ describe('chat sidebar — flat view (explode chats out of folders)', () => {
     expect(rows).toEqual(['k-mid-root', 'k-new-beta', 'k-old-alpha'])
   })
 
-  it('does not annotate rows with their folder name in flat view', () => {
-    // The folder-name chip was removed from the row. Flat view therefore carries
-    // no folder annotation; ordering (asserted above) is the only thing the
-    // folder data still drives. (Untagged rows lose on-row location context in
-    // flat view as a result — a known trade-off, tracked separately.)
+  it('names each filed row\'s folder in its meta line, and nothing on an unfiled row', () => {
+    // The flat view drops the folder headers, so a filed row says where it lives
+    // beside its agent: `agent · <glyph> Folder`.
     const { getByTestId } = renderSidebar()
     fireEvent.click(getByTestId('flat-view-toggle'))
     const lane = getByTestId('flat-view-lane')
     const rowOf = (key: string) => lane.querySelector(`[data-slot-key="${key}"]`) as HTMLElement
-    for (const key of ['k-new-beta', 'k-old-alpha', 'k-mid-root']) {
-      expect(within(rowOf(key)).queryByTitle(/In folder:/)).toBeNull()
-    }
+    const beta = within(rowOf('k-new-beta')).getByTestId('slot-folder-k-new-beta')
+    expect(beta.textContent).toContain('Beta')
+    expect(beta.getAttribute('title')).toBe('In folder Beta')
+    expect(within(rowOf('k-old-alpha')).getByTestId('slot-folder-k-old-alpha').textContent).toContain('Alpha')
+    expect(within(rowOf('k-mid-root')).queryByTestId('slot-folder-k-mid-root')).toBeNull()
+  })
+
+  it('shows the folder\'s own name and puts the full nested path in the hover title', () => {
+    safeSetItem('mc-sidebar-flat-view', '1')
+    const folders: ChatFolder[] = [
+      { id: 'w', name: 'Work', order: 0 },
+      { id: 'o', name: 'Kiro Crew Ops', order: 0, parent_id: 'w' },
+    ]
+    const slots = [{ key: 'k-nested', title: 'Nested one', messages: 1, running: false, folder_id: 'o', modified: 1000 }] as unknown as ChatSlot[]
+    const { getByTestId } = renderSidebar(slots, folders)
+    const label = getByTestId('slot-folder-k-nested')
+    expect(label.textContent).toContain('Kiro Crew Ops')
+    expect(label.textContent).not.toContain('Work')
+    expect(label.getAttribute('title')).toBe('In folder Work › Kiro Crew Ops')
+  })
+
+  it('leaves the folder out when one of the row\'s tags already spells its name', () => {
+    safeSetItem('mc-sidebar-flat-view', '1')
+    const tags = [{ id: 't1', name: 'alpha', color: '#00f', order: 0 }] as unknown as ChatTag[]
+    const slots = [
+      { key: 'k-dup', title: 'Tagged like its folder', messages: 1, running: false, folder_id: 'f1', modified: 2000, tags: ['t1'] },
+      { key: 'k-other', title: 'Other folder', messages: 1, running: false, folder_id: 'f2', modified: 1000, tags: ['t1'] },
+    ] as unknown as ChatSlot[]
+    const { getByTestId, getAllByTestId, queryByTestId } = renderSidebar(slots, FOLDERS, undefined, tags)
+    expect(getAllByTestId('slot-tag-t1')).toHaveLength(2)
+    expect(queryByTestId('slot-folder-k-dup')).toBeNull()
+    expect(getByTestId('slot-folder-k-other').textContent).toContain('Beta')
+  })
+
+  it('keeps a nested folder\'s label when a tag has its name, so same-named folders stay apart', () => {
+    safeSetItem('mc-sidebar-flat-view', '1')
+    const folders: ChatFolder[] = [
+      { id: 'w', name: 'Work', order: 0 }, { id: 'p', name: 'Personal', order: 1 },
+      { id: 'wd', name: 'Drafts', order: 0, parent_id: 'w' }, { id: 'pd', name: 'Drafts', order: 0, parent_id: 'p' },
+    ]
+    const tags = [{ id: 't1', name: 'Drafts', color: '#00f', order: 0 }] as unknown as ChatTag[]
+    const slots = [
+      { key: 'k-wd', title: 'Work draft', messages: 1, running: false, folder_id: 'wd', modified: 2000, tags: ['t1'] },
+      { key: 'k-pd', title: 'Personal draft', messages: 1, running: false, folder_id: 'pd', modified: 1000, tags: ['t1'] },
+    ] as unknown as ChatSlot[]
+    const { getByTestId } = renderSidebar(slots, folders, undefined, tags)
+    expect(getByTestId('slot-folder-k-wd').getAttribute('title')).toBe('In folder Work › Drafts')
+    expect(getByTestId('slot-folder-k-pd').getAttribute('title')).toBe('In folder Personal › Drafts')
+  })
+
+  it('names no folder while "Show Folder Name on Session Cards" is off, and keeps the agent', () => {
+    safeSetItem('mc-sidebar-flat-view', '1')
+    mocks.chatConfig = { showFolderNameOnCards: false }
+    const { container, getAllByTestId } = renderSidebar()
+    expect(container.querySelector('[data-testid^="slot-folder-"]')).toBeNull()
+    expect(getAllByTestId('session-row-agent').length).toBeGreaterThan(0)
+  })
+
+  it('names the folder with the agent name hidden, as a separate switch', () => {
+    safeSetItem('mc-sidebar-flat-view', '1')
+    mocks.chatConfig = { showAgentNameOnCards: false }
+    const { getByTestId, queryAllByTestId } = renderSidebar()
+    expect(queryAllByTestId('session-row-agent')).toHaveLength(0)
+    expect(getByTestId('slot-folder-k-new-beta').textContent).toContain('Beta')
+  })
+
+  it('applies the folder switch to rows already on screen, without a reload', () => {
+    safeSetItem('mc-sidebar-flat-view', '1')
+    const { queryByTestId } = renderSidebar()
+    expect(queryByTestId('slot-folder-k-new-beta')).not.toBeNull()
+    act(() => { mocks.chatConfig = { showFolderNameOnCards: false }; window.dispatchEvent(new Event('mc-config-changed')) })
+    expect(queryByTestId('slot-folder-k-new-beta')).toBeNull()
+    act(() => { mocks.chatConfig = {}; window.dispatchEvent(new Event('mc-config-changed')) })
+    expect(queryByTestId('slot-folder-k-new-beta')).not.toBeNull()
+  })
+
+  it('still names the folder when a row carries a tag whose stored name is not text', () => {
+    safeSetItem('mc-sidebar-flat-view', '1')
+    const tags = [{ id: 't1', name: 7, color: '#00f', order: 0 }] as unknown as ChatTag[]
+    const slots = [
+      { key: 'k-odd', title: 'Odd tag', messages: 1, running: false, folder_id: 'f2', modified: 1000, tags: ['t1'] },
+    ] as unknown as ChatSlot[]
+    const { getByTestId } = renderSidebar(slots, FOLDERS, undefined, tags)
+    expect(getByTestId('slot-folder-k-odd').textContent).toContain('Beta')
+  })
+
+  it('names no folder on any row in the folder tree, where the header already says it', () => {
+    const { container } = renderSidebar()
+    expect(container.querySelector('[data-testid^="slot-folder-"]')).toBeNull()
   })
 
   it('respects active session filters inside the flat lane', () => {
