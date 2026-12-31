@@ -120,7 +120,9 @@ async def _slash_command_backend(state: DashboardState, session_key: str) -> str
     from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, crewmate_backend_pin
     from kiro_crew.members import session_backend_pick
 
-    cfg = KiroCrewConfig.load()
+    # The load reads and validates config.json: off the loop, for the turn's
+    # gate and for the routes that ask the same question.
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     agent_cfg = cfg.agent
     pick = session_backend_pick(session_key)
     try:
@@ -137,6 +139,43 @@ async def _slash_command_backend(state: DashboardState, session_key: str) -> str
         # the unstartable pin inside the turn's error handling, with its reason.
         return ACP_BACKEND_KIRO
     return backend if isinstance(backend, str) else ACP_BACKEND_KIRO
+
+
+async def _manual_compact_unsupported_backend(
+    state: DashboardState, session_key: str
+) -> str | None:
+    """Backend id when a manual ``/compact`` on *session_key* is refused, else ``None``.
+
+    One decision with two readers: the turn's gate, which answers the command,
+    and the context popover, which leaves its Compact control out. Every input
+    is read here, so the two cannot differ. The live session's provider is
+    authoritative when one exists (peeked, never created); otherwise the
+    factory's member-aware backend selection answers, so a dead row cannot
+    answer for its successor.
+    """
+    live_provider = state.sessions.get_provider(session_key)
+    live_provider_alive = (
+        await state.sessions.is_provider_alive(session_key) if live_provider is not None else None
+    )
+    if live_provider is not None and live_provider_alive is True:
+        # The same predicate every channel's /compact gate asks.
+        return compact_unsupported_backend(live_provider)
+    from kiro_crew.config import load_memo
+
+    # Off the loop: a cold memo reads and validates config.json.
+    provider_kind = await asyncio.to_thread(
+        load_memo.memoized, "agent.provider", KiroCrewConfig.load, lambda cfg: cfg.agent.provider
+    )
+    if is_claude_code(provider_kind):
+        # Claude Code compacts natively in-prompt (cc_managed).
+        return None
+    # A dead registry row is not the harness dispatch would reach: get_or_create
+    # evicts it and starts on the backend a slash command resolves. Kiro, that
+    # lookup's answer for a start it cannot resolve, takes ``/compact``.
+    backend = await _slash_command_backend(state, session_key)
+    if backend not in ACP_BACKENDS_COMPACT:
+        return backend
+    return None
 
 
 #: How :func:`_harness_forward` forwards a word: by a command rule, or because the live
@@ -965,47 +1004,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # never created); otherwise use the factory's member-aware backend
     # selection, so a dead row cannot answer for its successor.
     if first_word == "/compact":
-        _live_provider = state.sessions.get_provider(session_key)
-        _live_provider_alive = (
-            await state.sessions.is_provider_alive(session_key)
-            if _live_provider is not None
-            else None
-        )
-        if _live_provider is not None and _live_provider_alive is True:
-            # The same predicate every channel's /compact gate asks.
-            _compact_unsupported = compact_unsupported_backend(_live_provider)
-        elif _is_cc_provider:
-            # Claude Code compacts natively in-prompt (cc_managed).
-            _compact_unsupported = None
-        else:
-            # A dead registry row is not the harness dispatch would reach:
-            # get_or_create evicts it and uses this same member-aware selector.
-            from kiro_crew.crewmate_harness import (
-                CrewmateHarnessUnavailable,
-                crewmate_backend_pin,
-            )
-            from kiro_crew.members import session_backend_pick
-
-            _cfg = KiroCrewConfig.load()
-            _agent_cfg = _cfg.agent
-            _pick = session_backend_pick(session_key)
-            try:
-                _cfg_backend = select_provider_backend(
-                    session_key,
-                    getattr(_agent_cfg, "member_acp_backend", ""),
-                    getattr(_agent_cfg, "acp_backend", ""),
-                    backend_override=_pick,
-                    crew_backend=crewmate_backend_pin(_cfg, session_key) if _pick is None else None,
-                    required_pick=None,
-                )
-            except CrewmateHarnessUnavailable:
-                # As in _slash_command_backend: the session start reports it.
-                _cfg_backend = None
-            _compact_unsupported = (
-                _cfg_backend
-                if isinstance(_cfg_backend, str) and _cfg_backend not in ACP_BACKENDS_COMPACT
-                else None
-            )
+        _compact_unsupported = await _manual_compact_unsupported_backend(state, session_key)
         # The isinstance guard means only a positively named unsupported
         # backend id is refused — a mocked provider's truthy attribute never
         # reads as one.

@@ -12,7 +12,6 @@ import { Download, Loader2 } from 'lucide-react'
 
 import type { BrowserStatusData } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
-import InfoTip from '../../components/InfoTip'
 import { Btn } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import { needsInstall } from './browserStatus'
@@ -42,7 +41,6 @@ export function BrowserEngineRow({ status, installing, installError, onInstall, 
         <div className="flex-1 min-w-0 flex flex-col gap-0.5">
           <div className="flex items-center gap-1.5">
             <span className="text-[13px] font-semibold text-text">{label}</span>
-            <InfoTip text={i18nT('pages.settings.browserPanel.engine_hint')} placement="top" />
           </div>
           <span className="font-mono text-[12px] text-muted break-words" data-testid="browser-engine-versions">{versions}</span>
         </div>

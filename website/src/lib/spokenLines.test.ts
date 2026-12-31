@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  KEEP_AUDIBLE_MS,
   PERSON_WAIT_MS,
   _resetSpoken,
   noteAudible,
@@ -47,6 +48,17 @@ describe('spokenLines: what plays', () => {
     noteAudible('Line 2.', 3_000)
     expect(playedSince(3_000)).toEqual(['Line 1.', 'Line 2.'])
     expect(playedSince(3_001)).toEqual(['Line 2.'])
+  })
+
+  it('keeps every line for as long as a phrase over it can last, however many there are', () => {
+    for (let i = 0; i < 40; i++) noteAudible(`Line ${i}.`, i * 3_000)
+    expect(playedSince(0)).toHaveLength(40)
+    // Line 0 stopped at 3 s: it goes once that is longer ago than the limit.
+    noteAudible('A later one.', 3_000 + KEEP_AUDIBLE_MS)
+    expect(playedSince(0)).toHaveLength(41)
+    noteAudible('And the next.', 3_001 + KEEP_AUDIBLE_MS)
+    expect(playedSince(0)).not.toContain('Line 0.')
+    expect(playedSince(0)).toContain('Line 1.')
   })
 
   it('the same line noted again while it plays is one stretch', () => {

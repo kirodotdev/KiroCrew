@@ -57,6 +57,8 @@ const fx = vi.hoisted(() => ({
   forwardToMain: vi.fn(),
   /** A release waits for its transcript, to send it (`sendWaits`). */
   sendWaits: false,
+  /** The panel opens its chat in the store, as it does in the app; else the chat is there. */
+  opensChat: false,
 }))
 
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('./__mocks__/@radix-ui/react-dropdown-menu'))
@@ -141,9 +143,10 @@ vi.mock('../chat-core/transport/sendTurn', () => ({
   abortPendingSends: () => false,
   mintSendId: () => 'send-1',
 }))
-vi.mock('../hooks/useOwnSlotChat', () => ({
-  useOwnSlotChat: () => ({ showChat: true, failure: null, retry: () => {} }),
-}))
+vi.mock('../hooks/useOwnSlotChat', async importOriginal => {
+  const own = await importOriginal<typeof import('../hooks/useOwnSlotChat')>()
+  return { useOwnSlotChat: (opts: Parameters<typeof own.useOwnSlotChat>[0]) => (fx.opensChat ? own.useOwnSlotChat(opts) : { showChat: true, failure: null, retry: () => {} }) }
+})
 vi.mock('../components/chat-input/approval', async () => {
   const { useAppSelector } = await import('../store')
   const { selectSlotPendingApproval } = await import('../store/chatSlice')
@@ -263,6 +266,7 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
     // The page and its panel hook each listen.
     onPanelHidden: vi.fn((cb: () => void) => { const before = panelHidden; panelHidden = () => { before(); cb() }; return () => { panelHidden = before } }),
     onPanelShown: vi.fn((cb: () => void) => { const before = panelShown; panelShown = () => { before(); cb() }; return () => { panelShown = before } }),
+    isPanelShown: vi.fn(async () => true),
     // The page marks it as input, and the surface finds what it is on.
     onFirstClick: vi.fn((cb: FirstClick) => { const before = firstClick; firstClick = at => { before(at); cb(at) }; return () => { firstClick = before } }),
     onStopOtherVoice: vi.fn(() => () => {}),
@@ -327,6 +331,7 @@ export function resetDesktopAgentPageCase() {
   fx.sttReady = true
   fx.sttKnown = true
   fx.streaming = true
+  fx.opensChat = false
   _resetSpoken()
   fx.sttReason = 'disabled'
   fx.sttNotice = null

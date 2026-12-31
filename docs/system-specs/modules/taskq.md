@@ -286,7 +286,7 @@ that walks that path, so no caller can hold the guarantee while another does not
 recovery ladder's DEFAULT schedule from `recovery/policy.py`, bound at import:
 deterministic because `next_run_at` orders rows (the dispatcher jitters on
 wake), and pure, so it is the one wait that does NOT follow the
-`agent.recovery_backoff_*` snapshot the process ladder takes at boot
+`agent.recovery_backoff_*` schedule the process ladder follows
 ([session.md](session.md) § Recovery ladder)), at most `model.RECOVERY_MAX_ATTEMPTS`
 (3) times per row, after which the next lost owner ends the row `failed`
 (§ Reconcile-first boot); `unknown`
@@ -2186,10 +2186,10 @@ flag reverts:
 | Key | Default | Live? | Meaning |
 |---|---|---|---|
 | `agent.task_queue_enabled` | `true` | restart* | `false` keeps the in-memory queue for one release; `tasks.db` stays in place, unread |
-| `agent.task_dispatch_window` | `64` (1..4096) | restart | bound on in-memory queued entries |
+| `agent.task_dispatch_window` | `64` (1..4096) | yes | bound on in-memory queued entries; `SubagentManager.apply_limits` sets the open store's window (`TaskStore.set_window`) for its next refill, and a smaller one drops no row |
 | `agent.task_store_journal_mode` | `auto` (`auto` \| `wal` \| `delete`) | restart | SQLite journal for `tasks.db`: `auto` = WAL only on a volume DETECTED local, DELETE on a detected network filesystem AND on an undecidable one (WAL's shared memory is what SMB/NFS lacks, so unknown takes the slower correct mode); the other two force one and skip detection. Unknown values read as `auto` |
-| `agent.admit_wait_secs` | `30` (1..3600) | restart | admitted → queued after this; also the deferral re-check interval |
-| `agent.start_collect_timeout_secs` | `300` (10..3600) | restart | reserved for the session-start gate's start collector |
+| `agent.admit_wait_secs` | `30` (1..3600) | yes | admitted → queued after this; also the deferral re-check interval. The subagent pump and the runner admission (`RunnerAdmission.admit_wait_secs`, from the manager's copy) read it at each wait |
+| `agent.start_collect_timeout_secs` | `300` (10..3600) | yes | the session-start gate's start collector; each runtime reads it at its first session start (`runtime_start._resolve_start_collect_timeout`), so a saved change reaches the next runtime started |
 | `agent.dependency_max_attempts` | `20` (1..1000) | restart | coordinated probes a scope gets before its waiters fail |
 | `agent.dependency_wait_deadline_secs` | `3600` (0..86400) | restart | wall-clock ceiling on one dependency wait; 0 = attempts cap only |
 | `agent.dependency_wake_per_tick` | `0` (0..4096) | restart | waiters released per wake tick after the probe; 0 = current effective admission capacity |
@@ -2202,7 +2202,9 @@ its scheduled retry, so disabling the queue can take effect there without anothe
 restart. An attached store is not detached live, and enabling a storeless manager
 has no retry driver; those changes require restart. Dependency coordinator values
 are snapshotted when its one process-wide instance is first built (normally during
-startup), so later edits require restart. Fairness settings (`lane_weights`,
+startup), so later edits require restart; its retry schedule
+(`agent.recovery_backoff_*`) is the exception and follows a saved change
+(`DependencyCoordinator.set_backoff` from `SubagentManager.apply_limits`). Fairness settings (`lane_weights`,
 `child_reserve`) are re-read through the manager's two-second cache.
 
 ## Invariants (pinned by tests)

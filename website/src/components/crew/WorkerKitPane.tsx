@@ -20,6 +20,7 @@ import { templateDisplayName } from './builtFromName'
 import { changeLabel } from './workerKitLabels'
 import { refusedWriteFallback, workerKitErrorText } from './workerKitErrors'
 import { groupWorkerKitChanges } from './workerKitGroups'
+import { PartRestartNote, partRestartFromRows } from '../settingRef/RestartRequiredBadge'
 import { apiErrorCode } from '../../api/apiError'
 import {
   crewCapabilitiesKey,
@@ -262,6 +263,7 @@ export default function WorkerKitPane({
   const adds = preview ? preview.changes.filter(c => c.change === 'added') : []
   const replaces = preview ? preview.changes.some(isReplacement) : false
   const templateName = preview ? templateDisplayName(preview.template) : ''
+  const restart = partRestartFromRows(preview?.restarts)
   // A refusal the owner can answer by adding the agent without that one setting.
   const fallbackField = refusedWriteFallback(err)
   const heading = replaces
@@ -475,6 +477,7 @@ export default function WorkerKitPane({
                   detail={i18nT('crewWorkerKit.conditional_shapes')}
                 />
               )}
+              {restart && <PartRestartNote words={restart.words} wide={restart.wide} testId="worker-kit-restart" />}
               {leftOut(preview) && (
                 <p className="m-0 text-[12px] text-text" data-testid="worker-kit-left-out">
                   {i18nT('crewWorkerKit.without_write_fallback_effect')}

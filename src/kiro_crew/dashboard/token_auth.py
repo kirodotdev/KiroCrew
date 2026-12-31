@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 from aiohttp import web
 
 from kiro_crew import _facade_mirror
-from kiro_crew.dashboard import tailnet_owner, tailnet_serve_owner
+from kiro_crew.dashboard import tailnet_live, tailnet_owner, tailnet_serve_owner
 from kiro_crew.dashboard.agent_ipc import GRANT_KEY as AGENT_IPC_GRANT_KEY
 from kiro_crew.dashboard.agent_ipc import Binding as AgentIpcBinding
 from kiro_crew.dashboard.agent_ipc import agent_socket_gate, request_on_agent_socket
@@ -65,10 +65,10 @@ from kiro_crew.dashboard.revocation_gen import (  # noqa: F401  # re-exports
     current_revocation_gen,
     current_revocation_gen_or_none,
 )
+from kiro_crew.dashboard.tailnet import TailnetTrust  # noqa: F401  # a public name of this module
 from kiro_crew.dashboard.tailnet import (
     REFUSE_NOT_ALLOWED,
     ForwardedPeer,
-    TailnetTrust,
     forwarded_peer_refusal,
     is_forwarded_tailnet_request,
     login_allowed,
@@ -187,7 +187,7 @@ def token_auth_middleware(
     port: int = 5476,
     local_only: bool = True,
     spa_shell_handler: Callable[..., Any] | None = None,
-    tailnet_trust: TailnetTrust | None = None,
+    tailnet_trust: tailnet_live.TrustSource = None,
     tailnet_direct: tailnet_direct_types.DirectGate | tailnet_direct_types.GateRef | None = None,
     ssm_gate: ssm_gate_types.GateRef | None = None,
     trusted_front: trusted_front_types.GateRef | None = None,
@@ -211,7 +211,9 @@ def token_auth_middleware(
     banners.  Use this for any internal-path that the browser polls.
 
     *tailnet_trust* is the operator's identity-trust opt-in (RFC §2–§3.1,
-    validated at config load). When set and enabled, a request arriving from
+    validated at config load), or the holder that keeps it current
+    (:mod:`kiro_crew.dashboard.tailnet_live`), which pins one value to each request
+    for its life. When set and enabled, a request arriving from
     the local ``tailscale serve`` proxy is attributed to the daemon-verified
     tailnet peer: the session pin binds to a ``ts:``-prefixed peer key instead of
     the proxy's loopback address, the allowlist is enforced, and audit records
@@ -250,6 +252,7 @@ def token_auth_middleware(
     # `await warm_auth_singletons()` (which offloads to a worker thread) BEFORE
     # constructing this middleware chain, so the first auth op still hits the
     # already-built singletons without any blocking I/O landing on the loop.
+    _trust_source = tailnet_trust
 
     async def _extract_and_validate_token(
         request: web.Request, _port: int
@@ -332,6 +335,7 @@ def token_auth_middleware(
         from kiro_crew.dashboard.tailnet_direct import refusal_response as tailnet_direct_refusal
         from kiro_crew.dashboard.tailnet_direct import run_with_reverify
 
+        tailnet_trust = tailnet_live.request_trust(request, _trust_source)
         path = request.path
         is_ws = (request.headers.get("Upgrade") or "").lower() == "websocket"
         direct_peer, refusal = await gate.verify(request, fresh=is_ws)
@@ -390,6 +394,7 @@ def token_auth_middleware(
         with the token flow, which exchanges the link and bounds what the session may
         mint; only an absent or stale cookie gets the token-free path.
         """
+        tailnet_trust = tailnet_live.request_trust(request, _trust_source)
         served, response = await tailnet_serve_owner.admit(
             request,
             peer,
@@ -404,6 +409,7 @@ def token_auth_middleware(
             _log_auth(request, served.login, "denied", "tailnet serve owner: confirm required")
             return response
         tailnet_owner.mark_token_free(request, tailnet_owner.owner_subject(request))
+        tailnet_live.note_peer(request, served)
         _log_auth(request, served.login, "granted", "tailnet serve owner whois")
         await publish_actor(request, trust=tailnet_trust, serve_peer=served)
         gate = _current_direct_gate()
@@ -415,6 +421,11 @@ def token_auth_middleware(
 
     @web.middleware
     async def middleware(request: web.Request, handler: object) -> web.StreamResponse:
+        with tailnet_live.held_open(request, _trust_source):
+            return await _dispatch(request, handler)
+
+    async def _dispatch(request: web.Request, handler: object) -> web.StreamResponse:
+        tailnet_trust = tailnet_live.request_trust(request, _trust_source)
         front = trusted_front.gate if trusted_front is not None else None
         if is_trusted_front_request(request) or (front is not None and front.owns(request)):
             # By the mark the outer layer set, and by the socket again, so a chain
@@ -448,6 +459,7 @@ def token_auth_middleware(
         return await _token_flow(request, handler)
 
     async def _token_flow(request: web.Request, handler: object) -> web.StreamResponse:
+        tailnet_trust = tailnet_live.request_trust(request, _trust_source)
         # Function-local, as in ``_deny``: not part of the token_auth facade's surface.
         from kiro_crew.dashboard import crew_api_auth
         from kiro_crew.dashboard.crew_api_errors import is_crew_api_path
@@ -505,6 +517,7 @@ def token_auth_middleware(
             )
         ):
             peer = await resolve_forwarded_peer(request, tailnet_trust)
+            tailnet_live.note_peer(request, peer)
             if peer is not None and not login_allowed(peer.login, tailnet_trust.allowed_logins):
                 # The allowlist is mandatory (RFC §3): a daemon-verified login
                 # that the operator did not allowlist is denied outright — a

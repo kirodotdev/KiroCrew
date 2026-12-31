@@ -1537,7 +1537,10 @@ Bot session -> harness has events? --no--> kit server has events? --yes--> liste
   never delivered twice.
 - **Subscriptions** come from `channel_servers.auto_event_subscriptions`
   (`{<kit server name>: [{name, arguments}]}`); a name the server does not list is
-  skipped with a log line.
+  skipped with a log line. A saved change to it or to `auto_event_sessions` reaches the
+  running supervisor (`auto_boot.apply_auto_events`, `AutoEvents.reconfigure`), whose
+  next pass stops each shim the lists leave out and starts each new one; with the preview
+  off at start nothing runs to take it.
 - **Shim.** One per (session, server, subscription, launch entry), so a changed
   entry replaces it. `shim.SpecEventsShim`, a subclass of the channel shim: it polls the
   `events/poll` method itself with the subscription's `name` and `arguments`, a
@@ -1618,7 +1621,10 @@ sender -> inbox (SQLite file, or HTTP service) -> channel_host/inbox_worker.py -
 
 Off by default: with `channel_servers.inboxes` empty the gateway imports neither
 `inbox_worker` nor `kiro_crew.portable_events`, and writes nothing. An LTS build ignores
-the setting. It is read at gateway start.
+the setting. A saved change takes effect while the gateway runs
+(`inbox_worker.apply_inboxes`): every pump stops and the saved entries start, as a gateway
+start does. A message leaves its inbox only once its turn holds it, so one a stopped pump
+was handing over waits for its lease to run out and comes again to the pump that follows.
 
 **Set one up.** `python -m kiro_crew.portable_events --db "<data home>/channel-host/<file name>"
 --account NAME create KEY` prints the address. Give `path` the same plain file name: it is
@@ -2058,6 +2064,7 @@ that was busy through many changes of one resource gets one wake, the newest.
 |---|---|
 | already ran | an id a chat row carries, alone or among a turn's ids, is acknowledged with no turn: the same check `deliver_to_session` makes (`deliver._holds_delivery`, `_row_on_disk`) |
 | stale | a resource wake (signed type `kiro.event.match`, subscription from its signed id `evt_rsub_..._<n>`) whose subscription the session does not hold, or holds paused, is acknowledged with no turn; asked on the tab that takes it, and again right before the turn starts (`dashboard/resource_wake_held.py`, which the chat's queue asks too). Until the subscription service has loaded a readable store, the wake waits |
+| stale watch wake | a pull request watch's wake on MCP events (signed type `kiro.event.match`, id `evt_<row>_<occurrence>` and payload `watch` naming that row) that is not its row's wake in flight now, because the row ended or was cancelled, its budget stopped it, or a newer wake replaced it, is acknowledged with no turn; asked on the tab that takes it and again right before the turn starts (`dashboard/mcp_wake_held.py`, which reads the bound source's flights, `WatchRows.wake_live`). While the source is starting, away or has not read its rows yet, or the question fails, the wake waits; with MCP event subscriptions off it runs as before |
 | `coalesce` | of the waiting events with one key and one trust class whose text is the setter's own (`own`), only the newest is kept; one with a server's words is never replaced |
 | batch | one turn takes the rest, oldest first: at most 20 events and 32 KiB (UTF-8) of the text the model reads |
 | trust | a turn holds one trust class (the chat's own, a listed sender's, untrusted; above); untrusted turns go last |
@@ -2375,7 +2382,22 @@ without that mark is hand-written, listed read-only, and never edited or removed
 from the page. A write from anywhere but the gateway's own machine is refused
 (`403 local_only`), as every channel settings save is.
 
-While a host runs, a save or a remove is applied at once (`boot.apply_config`):
+While a host runs, a save or a remove is applied at once (`boot.apply_config`). A
+change saved any other way (a hand edit, an agent's settings change) is applied the
+same way by the gateway's config applier (`boot.apply_saved_servers`), on a task of
+its own so a slow server start never holds the config watcher; a second apply of a
+save the page already applied finds every entry running and touches nothing. That
+task failing (the config cannot be read, a start raises) has the watcher deliver the
+same paths again on its next tick (`live.redeliver`, under the subscription name
+the gateway registers the applier with and hands its callback,
+`channel_boot._CHANNEL_SERVERS_SUBSCRIPTION`), since the document is the one it
+adopted and diffs empty. With
+Slack over the relay a running host applies nothing live, so a changed entry still
+waits for a restart there: the log says so, the Bots page says so (`live` false),
+and `kirocrew config set channel_servers.servers…` prints a line naming the gateway
+restart (`live_apply.servers_wait_for_a_restart`, read by
+`cli_config_restart_hint.waits_over_relay`). A `setting.change` card cannot target
+the key, which is not in the card's editable set. In each apply
 the config is read again, the tables each message is judged by (the sender and
 conversation lists, `CHANNEL_REAL`, the policy member) and the grants a Bot chat
 mounts are rebuilt in one step, and only each server whose spec changed is
@@ -2569,18 +2591,18 @@ the base on.
   for a busy chat" (`mcp_gateway.resource_subscriptions.event_service`, which needs the
   switch above) and "Messages from other programs wait safely for a busy chat"
   (`channel_servers.webhook_inbox`, whose tip says a webhook is a message another program
-  sends). No name says "restart", and rows 3 and 4 differ in their first words. The
-  group says once "A tag on a switch says how it changes at the next restart. Restart in
-  Settings › About.", the last two words a link to About, whose restart re-executes the
+  sends). No name says "restart", and rows 3 and 4 differ in their first words. While a
+  switch shows a tag, the group says once "A tag on a switch says how it changes at the
+  next restart. Restart in Settings › About.", the last two words a link to About, whose restart re-executes the
   gateway in place, one started from a terminal included; a changed row's tag says
   "turns on at restart" or "turns off at restart", by the value it will run with.
   Under its name each row says, in this order, what the person gets while on ("On, a
   chat finds out as soon as ..., without you checking."; rows 3 and 4: what a restart
   no longer loses), the consequence ("... acts on it with no one watching."), and last
-  what stops when off: row 1, after the next restart no tool can message a chat; its tip
+  what stops when off: row 1, no tool can message a chat; its tip
   adds that what chats asked for is kept for when it is back on (the Event service's
-  rows and cursors stay on disk); row 2, no new follow, and the follows chats have stop at the
-  next restart (stored subscriptions are not resumed); rows 3 and 4, a restart loses
+  rows and cursors stay on disk); row 2, no new follow, and the follows chats have stop
+  (stored subscriptions are not resumed); rows 3 and 4, a restart loses
   the updates or messages that wait for a busy chat (they wait in memory either way).
   A row something holds back drops that line and says why under the row, outside the
   part that fades with the locked switch, at full `text-muted` (the page's "Needs MCP
@@ -2604,10 +2626,10 @@ the base on.
   `PATCH /api/config/kirocrew` (curated `resettable` bool rules, so `unset` still
   restores the default) and shows the restart pill alone while its saved value
   differs from `dev_switches_at_start` on `/api/status`: the values the orchestrator's
-  boot config held, with the `mcp_gateway` keys replaced on each broker start and the
-  resource keys on a remote-only start (`dashboard/dev_switches_at_start.py`); the
-  third row compares one effective value, `resource_subscriptions.enabled` AND its
-  own key. A failed status or config read says so with a Retry and shows nothing it
+  boot config held, for the switches that wait for a gateway restart only
+  (`config.schema.requires_restart`: the webhook inbox; `dashboard/dev_switches_at_start.py`).
+  The three `mcp_gateway` switches apply on the running gateway, so they never take a
+  tag. A failed status or config read says so with a Retry and shows nothing it
   would have to take from the answer before it. A refusal reads the stored value
   back and says whether the switch is still on or off; a save whose answer was lost
   reads the config again: a saved value clears the notice, an unsaved one says the
@@ -2622,10 +2644,22 @@ the base on.
 
 ## Settings
 
-The on/off switch is the Feature Preview above (default off). Inside it,
-`channel_servers.join_waiting_messages` (off) and `channel_servers.join_waiting_max_messages`
-(5, 1 to 50) join waiting Slack messages into one turn (Shim, above); both are read live. The config section keeps the name `channel_servers`: it
-predates the preview's rename to `slack_v2`, and live configs already carry it. `channel_servers.servers` is `restart=True`. An entry is `{command, env, account, bots, channel_type}`; `command[0]`
+The on/off switch is the Feature Preview above (default off); the section has no
+switch of its own. Inside it, `channel_servers.join_waiting_messages` (off) and
+`channel_servers.join_waiting_max_messages` (5, 1 to 50) join waiting Slack messages
+into one turn (Shim, above); both are read live. The config section keeps the name
+`channel_servers`: it predates the preview's rename to `slack_v2`, and live configs
+already carry it.
+`channel_servers.servers`, `auto_event_subscriptions`, `auto_event_sessions` and
+`inboxes` take effect while the gateway runs: the gateway's config applier
+(`channel_host/live_apply.py`, subscribed by `_register_config_appliers`) hands each
+saved change to what runs, and defers one saved before the boot started them
+(`_channel_servers_started`, set right after the inboxes start) or while the section
+reads discarded, so the watcher retries it then. `wakes` and `webhook_inbox` stay
+`restart=True`: the webhook inbox's promise is per gateway life (a message kept under it
+is settled by the settler that answered it, and the stop, rewind and drop paths read the
+inbox the process started with), so turning it on or off live would need a hand-over of
+the waiting rows. An entry is `{command, env, account, bots, channel_type}`; `command[0]`
 must be an absolute path, names are plain (`[A-Za-z0-9._-]`, at most 64), and a
 bad entry is skipped with a warning that names the field, never a value.
 
@@ -2662,7 +2696,8 @@ decides trust, starting from now), `test/test_channel_host_grouping.py` (which
 entries form one server, the refusals, no token in a log, the stale state, what
 the Bots page reads) and `test/test_channel_host_auto_events.py` (the
 auto events shim: both detections, the decision table, the spec shim's cursor, the
-supervisor); `test/channel_slack/` for the Slack server
+supervisor), `test/test_config_live_channel_servers.py` (the four settings applied while
+the gateway runs, deferred before the boot starts them); `test/channel_slack/` for the Slack server
 (`test_channel_slack_reconnect.py` also the minute without a hello and the
 `status.json` it writes; `test_channel_slack_launcher.py` the delete before the Rust
 build), and the crate's own `cargo test` for its Rust build. `test/channel_wecom/test_channel_wecom_states.py`
