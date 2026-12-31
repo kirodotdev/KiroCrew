@@ -397,9 +397,7 @@ async def _answer_permission_request(
     _yolo_now = not _shared and _yolo_for(turn, session_key)
     _trust_held = left_to_person(
         _held,
-        owners_mode=bool(_held)
-        and not _shared
-        and (_yolo_now or is_session_trusted(session_key)),
+        owners_mode=bool(_held) and not _shared and (_yolo_now or is_session_trusted(session_key)),
     )
     # A job-end turn takes the thread's own Trust or YOLO below, never the install default.
     if approval_mode == APPROVAL_AUTO and not _trust_held and not _wake_ask:
