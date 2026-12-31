@@ -460,6 +460,8 @@ export function buildThemeFontCss(slug: string, theme: CustomThemeData): string 
 const _ALLOWED_ELEMENTS = new Set(['', 'body', 'button']) // blocks iframe/script/div/…
 const _ALLOWED_CLASSES = new Set([
   'topbar',
+  'rail',
+  'chat-box',
   'chat-container',
   'sidebar',
   'message-bubble',

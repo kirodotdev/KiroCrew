@@ -56,7 +56,7 @@ const SHARED = ['LIST_SHELL_CLS', 'LIST_HEADER_CLS', 'LIST_TITLE_CLS', 'LIST_BOD
  *  page is the drift this file exists to catch. */
 const FORBIDDEN_LITERALS = [
   shell.LIST_SHELL_CLS,
-  'bg-bg-elevated border border-border rounded-xl shadow-sm',
+  'bg-card border border-border rounded-[var(--container-radius)]',
   shell.LIST_HEADER_CLS,
   'sessions-panel-title text-sm',
   shell.LIST_BODY_CLS,
@@ -100,7 +100,7 @@ describe('list shell parity — sessions sidebar and members roster share one re
     // Values, not just names: a recipe that quietly changed would pass the
     // structural pins above while moving both pages together off the sidebar's
     // documented look. These are the sidebar's own classes as of extraction.
-    expect(shell.LIST_SHELL_CLS).toBe('sidebar sidebar-inner bg-bg-elevated border border-border rounded-xl shadow-sm')
+    expect(shell.LIST_SHELL_CLS).toBe('sidebar sidebar-inner bg-card border border-border rounded-[var(--container-radius)]')
     expect(shell.LIST_HEADER_CLS).toBe('flex justify-between items-center pl-rail-offset-2 pr-rail-offset-2 mt-0.5 h-10')
     expect(shell.LIST_TITLE_CLS).toBe('sessions-panel-title text-sm font-semibold text-text-strong tracking-[.04em] truncate')
     expect(shell.LIST_BODY_CLS).toBe('flex-1 min-h-0 overflow-y-auto scrollbar-none isolate p-2 pt-[var(--list-dock-h,0.5rem)] scroll-pt-[var(--list-dock-h,0.5rem)]')

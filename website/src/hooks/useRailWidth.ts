@@ -9,7 +9,7 @@ import { registerModuleStateReset } from '../lib/moduleStateReset'
  * activity panel's beside-vs-fill decision against the space actually left for
  * the chat, and the rail is the first thing subtracted from it.
  *
- * Published as the resolved TRACK value (0 / 74 / 236) rather than measured
+ * Published as the resolved TRACK value (0 / 54 / 216) rather than measured
  * from the DOM on purpose. The rail's collapse is a 150ms grid-template
  * transition, so `getBoundingClientRect()` reports intermediate widths mid
  * animation — enough to flip a width gate twice per toggle. The track value
@@ -18,8 +18,8 @@ import { registerModuleStateReset } from '../lib/moduleStateReset'
  * Module-level (same shape as usePanelTabs) so the value survives consumer
  * remounts and needs no context provider.
  */
-const RAIL_W_EXPANDED = 236
-const RAIL_W_COLLAPSED = 74
+const RAIL_W_EXPANDED = 216
+const RAIL_W_COLLAPSED = 54
 
 /**
  * Duration of the shell's `grid-template-columns` transition (App.tsx), plus a
@@ -41,7 +41,17 @@ export function railWidthFor({ isMobile, collapsed }: { isMobile: boolean; colla
   return collapsed ? RAIL_W_COLLAPSED : RAIL_W_EXPANDED
 }
 
-let railWidth = RAIL_W_EXPANDED
+/**
+ * The track the shell will publish on its first commit, read from the same key (`mc-nav`, collapsed
+ * unless '0') so a consumer's FIRST render already sees the real rail. Starting from the expanded
+ * default and correcting in an effect made the first paint of the chat page decide the list fold and
+ * the panel width against a rail that was 162px too wide, then redo both a frame later.
+ */
+function initialRailWidth(): number {
+  try { return localStorage.getItem('mc-nav') === '0' ? RAIL_W_EXPANDED : RAIL_W_COLLAPSED } catch { return RAIL_W_EXPANDED }
+}
+
+let railWidth = initialRailWidth()
 const listeners = new Set<() => void>()
 
 /**

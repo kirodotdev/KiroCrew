@@ -152,7 +152,7 @@ const SelectContent = React.forwardRef<
         onEscapeKeyDown?.(e)
       }}
       className={cn(
-        'z-[9999] max-h-[240px] overflow-hidden rounded-lg border border-border bg-bg-elevated p-1 text-text shadow-lg',
+        'z-[9999] max-h-[240px] overflow-hidden rounded-md border border-border bg-bg-elevated p-1 text-text shadow-md',
         // Entry animation only. Radix suspends unmount until an exit animation
         // finishes, and the still-mounted dismissable layer consumes the next
         // pointer-down — so an exit animation makes a re-click on the trigger a

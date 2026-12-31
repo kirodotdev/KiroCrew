@@ -31,6 +31,7 @@ import { RAIL_SCROLLER_TOUCH_CLS, keepRailScrollLeftAtZero } from './railScrolle
 import { useState } from 'react'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { AccountAvatar, ACCOUNT_AVATAR_RAIL_PX, ACCOUNT_AVATAR_TOUCH_PX } from '../../components/AccountAvatar'
+import { useRailEmptyClick } from './useRailEmptyClick'
 
 /** Whether the expanded rail's Apps section shows its rows. Absent reads as
  *  open, so nothing changes for a person who never clicks the header. */
@@ -136,6 +137,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
     ) : renderNavRow(n)
   )
 
+  const railClick = useRailEmptyClick({ collapsed: effectiveCollapsed, toggleNav })
   const rowLayoutKey = `${effectiveCollapsed}|${discoverInRail}|${advertisedNavItems.map(n => n.id).join(',')}|${sortedAppGroup.map(n => n.id).join(',')}`
 
   return (
@@ -190,7 +192,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
         <div ref={attachRailContent} className="flex flex-col">
         {/* Menu row + primary destinations. The sidebar toggle lives HERE
             (menu row), not in the topbar. */}
-        <div className="shrink-0 flex flex-col gap-0.5 px-2 pt-2">
+        <div className="shrink-0 flex flex-col gap-0.5 pl-2 pr-1 pt-2">
           <RailBrandToggle effectiveCollapsed={effectiveCollapsed} toggleNav={toggleNav} avatar={avatar} branding={branding} botName={botName} />
           {/* Hairline under the expanded header (collapsed rail has none —
               the big logo alone separates well). */}
@@ -198,7 +200,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
           {advertisedNavItems.filter(n => n.group === 'Main').map(n => <div key={n.id}>{renderNavRow(n)}</div>)}
         </div>
         <DockMatesSection collapsed={effectiveCollapsed} isMobile={isMobile} sectionOpen={matesSectionOpen} onToggleSection={toggleMatesSection} onNavigate={closeMobileNav} onDragActiveChange={setMateDragActive} />
-        <div className="shrink-0 flex flex-col gap-0.5 px-2">
+        <div className="shrink-0 flex flex-col gap-0.5 pl-2 pr-1">
           {/* Apps section: the old single "Explore" header link split into two
               nav rows — Discover (the storefront, /apps) and Library
               (installed-app management, /apps/library). Expanded draws the
@@ -286,7 +288,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
         </div>
 
         {/* Apps list: the last part of the rail's scroll region. */}
-        <div className="shrink-0 px-2">
+        <div className="shrink-0 pl-2 pr-1">
           <RailSectionRows open={!appsRowsHidden} className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
             {(() => {
               const fullList = sortedAppGroup
@@ -371,7 +373,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
           const s = NAV_ITEMS.find(n => n.id === 'settings')!
           const cap = NAV_ITEMS.find(n => n.id === 'capabilities')!
           return (
-            <div className="shrink-0 grid grid-cols-[minmax(0,1fr)] gap-0.5 px-2 pt-1 pb-2">
+            <div className="shrink-0 grid grid-cols-[minmax(0,1fr)] gap-0.5 pl-2 pr-1 pt-1 pb-2">
               {terminalEnabled && (
                 <NavItem
                   path="#"
@@ -497,29 +499,30 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
             )}
           </>
         ) : (
+          <>
           <nav
             ref={railPeekSurface}
-            className="focus-chrome-rail bg-bg-elevated border border-border rounded-xl flex flex-col mx-2 mt-0 mb-2 shadow-sm z-50 overflow-hidden"
-            // Focus mode: same overlay treatment as the header. The rail's own
-            // `mx-2` means translateX(-100%) would leave its 8px left margin
-            // showing as a sliver, hence the extra 12px of travel. Width has to
+            {...railClick.navProps}
+            className="rail focus-chrome-rail bg-app-bg flex flex-col z-50 overflow-hidden"
+            // Focus mode: same overlay treatment as the header. Width has to
             // become explicit — out of the grid there is no track to fill — and
-            // it is the rail TRACK minus the 16px of horizontal margin, so the
-            // overlay is exactly as wide as the docked rail would have been at
-            // the user's current collapse state.
+            // it is the rail TRACK, so the overlay is exactly as wide as the
+            // docked rail would have been at the user's current collapse state.
             style={focusActive
               ? {
                 position: 'absolute',
-                left: 0,
-                top: FOCUS_INSET,
-                bottom: 0,
-                width: railWidthFor({ isMobile: false, collapsed: effectiveCollapsed }) - 16,
+                left: 8,
+                top: FOCUS_INSET + 8,
+                bottom: 8,
+                width: railWidthFor({ isMobile: false, collapsed: effectiveCollapsed }) - 8,
                 zIndex: 62,
-                transform: railPeek.open ? 'translateX(0)' : 'translateX(calc(-100% - 12px))',
+                border: '1px solid var(--border)',
+                borderRadius: 12,
+                transform: railPeek.open ? 'translateX(0)' : 'translateX(calc(-100% - 8px))',
                 transition: 'transform 200ms cubic-bezier(0.2, 0, 0, 1)',
                 pointerEvents: railPeek.open ? 'auto' : 'none',
               }
-              : { gridArea: 'nav', width: 'auto' }}
+              : { gridArea: 'nav', width: 'auto', ...railClick.navStyle }}
             role="navigation"
             aria-label={i18nT('app.main_navigation')}
             {...hiddenChromeProps(focusActive && !railPeek.open && focusChromeInert)}
@@ -527,6 +530,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
           >
             {navBody}
           </nav>
+          {railClick.tipNode}
+          </>
         )
       })()}
     </NavRowLayoutKey.Provider>

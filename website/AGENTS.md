@@ -8,7 +8,7 @@ open before touching that area. The backend router is [`../AGENTS.md`](../AGENTS
 
 | If you are touching… | Read first |
 |---|---|
-| layout of a page, panels, headers | [page-layout](docs/page-layout.md) |
+| layout of a page, panels, headers, any box with an edge, fill or shadow | [page-layout](docs/page-layout.md) (use a type from the container types table; a new type needs an RFC or an issue the design team approves) |
 | narrow screens, gutters, page zoom, touch gestures | [narrow-viewport](docs/narrow-viewport.md) |
 | themes, colors, CSS vars, stable class hooks | [theming-contract](docs/theming-contract.md) |
 | Tailwind: a new utility for a token, `src/tailwind-theme.css`, `src/index.css`'s Tailwind header, safe-area utilities | [frontend-conventions § Styling](docs/frontend-conventions.md#styling) |

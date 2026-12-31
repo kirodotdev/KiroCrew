@@ -213,7 +213,7 @@ function ComposerActionPopover({ item, anchor, phase, frameHeight, containerRef,
         role="dialog"
         aria-label={title}
         data-composer-action={item.key}
-        className="fixed rounded-xl bg-bg-elevated border border-border shadow-xl z-[60] flex flex-col overflow-y-auto animate-slide-up"
+        className="fixed rounded-xl bg-bg-elevated border border-border shadow-md z-[60] flex flex-col overflow-y-auto animate-slide-up"
         style={{ left, bottom, width, maxHeight }}
       >
         <div className="flex items-center gap-2 px-3 py-2 border-b border-border">

@@ -40,15 +40,15 @@ async function appSource(): Promise<string> {
 /** Tailwind spacing step: `-1` = 0.25rem = 4px. */
 const STEP_PX = 4
 /** `rounded-xl` = 0.75rem = 12px (the rail card's border-box corner radius). */
-const ROUNDED_XL_PX = 12
+const ROUNDED_XL_PX = 0
 /** The rail card's 1px border, which the content sits inside. */
-const RAIL_BORDER_PX = 1
+const RAIL_BORDER_PX = 0
 /** Rail hover tilt: `group-hover:rotate-[-8deg]` on the glyph (RailHeaderGlyph). */
 const HOVER_ROTATE_DEG = -8
 /** Collapsed rail TRACK width, from useRailWidth (RAIL_W_COLLAPSED). */
-const RAIL_TRACK_COLLAPSED = 74
+const RAIL_TRACK_COLLAPSED = 54
 /** The rail card's horizontal margin: `mx-2` = 8px on EACH side. */
-const RAIL_MX_EACH_PX = 2 * STEP_PX
+const RAIL_MX_EACH_PX = 0
 
 /** Rail content width inside the card margin and the 1px border, both sides. */
 const RAIL_INNER_WIDTH = RAIL_TRACK_COLLAPSED - 2 * RAIL_MX_EACH_PX - 2 * RAIL_BORDER_PX
@@ -74,7 +74,9 @@ function collapsedBoxClass(src: string): string {
   return m![1]
 }
 
-const HEADER_PX_EACH = 2 * STEP_PX
+/** The header's side padding: 8px left, 4px right (the rail draws no line, and the gap to the next box is 4px). */
+const HEADER_PL_PX = 2 * STEP_PX
+const HEADER_PR_PX = STEP_PX
 
 function collapsedLeftNudgePx(src: string): number | null {
   const m = src.match(/min-w-0[^`]*\$\{effectiveCollapsed \? '[^']*\bml-(\d+(?:\.\d+)?)\b[^']*' : ''\}/)
@@ -83,7 +85,7 @@ function collapsedLeftNudgePx(src: string): number | null {
 
 function collapsedCentresLogo(src: string, box: number): boolean {
   const ml = collapsedLeftNudgePx(src)
-  return ml !== null && ml === (RAIL_INNER_WIDTH - 2 * HEADER_PX_EACH - box) / 2
+  return ml !== null && ml === (RAIL_INNER_WIDTH - HEADER_PL_PX - HEADER_PR_PX - box) / 2
 }
 
 /** The collapsed top nudge on the glyph wrapper: `mt-<n>` px, or 0 when absent.

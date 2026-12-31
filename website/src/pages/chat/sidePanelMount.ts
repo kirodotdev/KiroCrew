@@ -138,3 +138,37 @@ export function sidePanelDockMotion(dock: 'right' | 'bottom'): SidePanelDockMoti
       exit: { width: 0, height: '100%', opacity: 0 },
     }
 }
+
+/**
+ * Whether the person has pressed or typed anything since the page loaded. A side panel that mounts
+ * before that is a RESTORED one (a stored open panel arriving with the slot list), not one they
+ * asked for, so it stands at its final width at once instead of sliding in under a chat that was
+ * already painted full width.
+ */
+let touched = false
+if (typeof window !== 'undefined') {
+  const mark = () => { touched = true }
+  window.addEventListener('pointerdown', mark, { capture: true, once: true })
+  window.addEventListener('keydown', mark, { capture: true, once: true })
+}
+export function personHasInteracted(): boolean { return touched }
+
+/**
+ * A hint of the right-docked panel the last visit left open: its column width, in px (0 = none).
+ * The panel itself returns with the slot list, a moment after the chat first paints; without a hint
+ * the chat paints full width and then jumps narrower. The hint reserves that column while the slot
+ * list loads, so the chat box is already at its final size on the first paint.
+ */
+const PANEL_HINT_KEY = 'mc-side-panel-hint'
+export function readPanelHint(): number {
+  try {
+    const n = Number(localStorage.getItem(PANEL_HINT_KEY))
+    return Number.isFinite(n) && n > 0 ? Math.min(n, 4000) : 0
+  } catch { return 0 }
+}
+export function writePanelHint(widthPx: number): void {
+  try {
+    if (widthPx > 0) localStorage.setItem(PANEL_HINT_KEY, String(Math.round(widthPx)))
+    else localStorage.removeItem(PANEL_HINT_KEY)
+  } catch { /* storage may be unavailable; the hint is only a nicety */ }
+}

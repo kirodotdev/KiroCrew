@@ -9,6 +9,41 @@ Components come from [`src/components/ui.tsx`](../src/components/ui.tsx); the
 conventions around them (a11y, data fetching, typography) live in
 [frontend-conventions](frontend-conventions.md).
 
+## Container types
+
+Every box on a page is one of these types. Use a type from the table; a new type needs an
+RFC or an issue the design team approves. The decision and its reasons are in the container
+types RFC (PR #63434).
+
+Fills are tokens, so the theme decides the color: a container fills with the theme's card
+color (`--card`, white in Kiro light) and the canvas uses the theme's app background
+(`--app-bg`, `#f2f1f4` in Kiro light, the existing `--bg` in other themes). Inside any
+container `--bg` reads as `--card`. The gap between boxes is one token, `--g` (4px), and
+containers use `--container-radius` (10px); menus and popovers use 6px.
+
+| Type | Holds | Fill | Edge | Corner | Shadow |
+|---|---|---|---|---|---|
+| Canvas | Everything below | `--app-bg` | none | 0 | none |
+| Chrome (flat) | Top header, nav rail | `--app-bg` | none, no lines | 0 | none |
+| Fixed nav (flat) | A page's own section list | `--app-bg` | none | 0 | none |
+| Work container | One thing you work on: a session with its header, transcript, composer and side panel | `--card` | 1px `--border` | 10px | none |
+| Pane (child of Work) | The side panel | inherits | one 1px line to the chat | 0 | none |
+| List container | A standalone list: the sessions list | `--card` | 1px | 10px | none |
+| Dock | A tool for the whole window: the bottom terminal | own fill or `--card` | 1px, four sides | 10px | none |
+| Floating | Menus, popovers, tooltips, dialogs, toasts, flyouts, drawers | `--card` | 1px | 6px menus, 10px dialogs | level 2 or 3 |
+| App surface | A full-page app | the app's own | none from the host | 0 | none |
+| Page (flat) | A shell page's content area | `--app-bg` | none | 0 | none |
+| Card (on a Page) | One group of controls on a flat Page | `--card` | 1px | 10px | none |
+
+- A shadow means the thing floats: level 2 (`--shadow-md`) for menus, popovers, selects, tooltips
+  and the folded-list flyout; level 3 (`--shadow-float`) for dialogs, sheets, drawers, toasts and the
+  focus-mode rail peek. Docked containers have a border and no shadow. Do not use `shadow-xl`,
+  `shadow-2xl` or a bare `shadow` for elevation.
+- Only a Pane joins another container. Nothing nests a container in a container; inside one, group
+  with lines and spacing. Cards live only on a flat Page.
+- Narrowing keeps the chat the main view (see [narrow-viewport](narrow-viewport.md#container-narrowing)).
+- An app page opts into the work container frame with `ui.pages[].frame: "container"`.
+
 ## Page skeleton
 
 ### Dashboard in chat and Crew

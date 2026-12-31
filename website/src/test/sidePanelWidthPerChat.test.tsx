@@ -60,7 +60,7 @@ import { BOTS_SIDE_PANEL_WIDTH_KEY, SIDE_PANEL_HEIGHT_KEY, SIDE_PANEL_WIDTH_KEY,
 import { SIDE_PANEL_MOTION_MS, sidePanelDimTransition } from '../pages/chat/sidePanelMount'
 
 /** Default width and height when nothing is stored (SidePanel's own). */
-const DEFAULT_W = 460
+const DEFAULT_W = 560
 const DEFAULT_H = 360
 
 const A = 'chat-a'
@@ -220,7 +220,7 @@ describe('SidePanel size per chat', () => {
     ctl = null
     // Wide and tall enough that the responsive clamps never bite at the sizes
     // under test.
-    window.innerWidth = 1600
+    window.innerWidth = 2000
     window.innerHeight = 1000
   })
 
@@ -233,12 +233,12 @@ describe('SidePanel size per chat', () => {
   })
 
   it('rests narrower on a laptop-sized window, beside the session sidebar', () => {
-    // A 1440 window, the expanded 236 rail and a 260 sidebar: the row is 944,
-    // 40% of it is 378, which leaves the chat 566.
+    // A 1440 window, the expanded 216 rail, 4px gaps and a 260 list: C is 952,
+    // 40% of it is 381, which leaves the chat 571.
     window.innerWidth = 1440
     renderPanel({ extraReserveW: 260 })
     act(() => { ctl!.openView('git') })
-    expect(renderedWidth()).toBe('378px')
+    expect(renderedWidth()).toBe('381px')
   })
 
   it('opens a chat at the width last dragged, not the resting width', () => {
@@ -246,7 +246,8 @@ describe('SidePanel size per chat', () => {
     localStorage.setItem(SIDE_PANEL_WIDTH_KEY, '500')
     renderPanel({ extraReserveW: 260 })
     act(() => { ctl!.openView('git') })
-    expect(renderedWidth()).toBe('500px')
+    // A stored 500 would leave the chat under 480 here (C is 952), so the panel gives way to 472.
+    expect(renderedWidth()).toBe('472px')
   })
 
   it('lets a host choose the resting width without changing the chat default', () => {

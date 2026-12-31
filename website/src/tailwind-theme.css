@@ -50,6 +50,7 @@
  * the phone form is drawn; these four keep Tailwind's own widths and order. */
 @custom-variant md {
   @media (width >= 768px) { &:where(:root:not([data-layout-form="phone"]) *) { @slot; } }
+  @media (width >= 480px) and (width < 768px) { &:where(:root[data-fine-pointer-desktop] *) { @slot; } }
 }
 @custom-variant lg {
   @media (width >= 1024px) { &:where(:root:not([data-layout-form="phone"]) *) { @slot; } }
@@ -82,6 +83,7 @@
      `-subtle` companion, so the wash is derived here — `mcpAppTheme.ts` derives
      the MCP-app info wash from the same 12% and a test pins the two equal. */
   --color-bg: var(--bg);
+  --color-app-bg: var(--app-bg);
   --color-bg-accent: var(--bg-accent);
   --color-bg-elevated: var(--bg-elevated);
   --color-bg-hover: var(--bg-hover);
@@ -222,6 +224,9 @@
   --shadow-sm: var(--shadow-sm);
   --shadow-md: var(--shadow-md);
   --shadow-lg: var(--shadow-lg);
+  /* E3 (detached floats): shadow-xl and shadow-2xl read the themed float token, so packs and dark mode reach them. */
+  --shadow-xl: var(--shadow-float);
+  --shadow-2xl: var(--shadow-float);
   --shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
   --blur: 8px;
   --drop-shadow: 0 1px 2px rgb(0 0 0 / 0.1), 0 1px 1px rgb(0 0 0 / 0.06);

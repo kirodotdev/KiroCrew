@@ -253,8 +253,10 @@ html[data-font-family="mono"] [data-lexical-composer],html:not([data-font-family
    card on --bg draws a border/ring/shadow; the surfaces that deliberately do not are the hooks
    below, and src/test/kiroLightShellHooks.test.ts pins that list.
    Scoped to kiro-light: in every other theme --panel is the page colour, not a shell colour. */
-[data-theme="kiro-light"] .focus-chrome-rail,[data-theme="kiro-light"] .sidebar-inner{background-color:var(--panel)}
+[data-theme="kiro-light"] .sidebar-inner{background-color:var(--card)}
 [data-theme="kiro-light"] .user-bubble{background-color:var(--bg-hover)}
+/* The user's own bubble reads from --bubble (design-tokens.css) so it never matches the container. */
+.message-bubble.user-bubble:not([class*="user-bubble-"]){background-color:var(--bubble)}
 /* Amethyst OLED gives --card the page colour too (#000000 in dark, a near-match in light), so its
    borderless user bubble takes the same --bg-hover step as kiro-light's. */
 [data-theme="amethyst-oled-dark"] .user-bubble,[data-theme="amethyst-oled-light"] .user-bubble{background-color:var(--bg-hover)}

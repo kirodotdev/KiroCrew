@@ -405,6 +405,8 @@ export default [
           // Selector hooks with no CSS by design: Playwright specs, tests and
           // hooks/useMessageSearch.ts locate these elements by class.
           'message-bubble', 'input-area', 'chat-container', 'session-agent-label', 'primary',
+          // Theme-pack style hooks (docs/theming-contract.md): the rail and the chat card.
+          'rail', 'chat-box',
           'pierre-editor-fallback',
           // styles/message-font-size.css (imported in main.tsx, outside index.css's
           // @source graph): the bubble scope, the chip/text size classes, and the

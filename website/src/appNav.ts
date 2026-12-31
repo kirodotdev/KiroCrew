@@ -27,6 +27,8 @@ export interface AppNavPage {
   label?: string
   /** The query parameter the page reads a file path from (`apps/pathOpener.ts`). */
   opensPathParam?: string
+  /** `container`: the host draws the work-container frame around the page. */
+  frame?: 'container' | 'none'
 }
 
 /**
