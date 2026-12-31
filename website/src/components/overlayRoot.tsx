@@ -146,6 +146,18 @@ export function GlobalOverlayScope({ children }: { children: ReactNode }) {
   return <OverlayRootContext.Provider value={value}><OffScreenContext.Provider value={null}>{children}</OffScreenContext.Provider></OverlayRootContext.Provider>
 }
 
+/** Portals a subtree's layers into *container* instead of its pane's root, for
+ *  a layer drawn at a level of the page's own (the guide an app's page holds,
+ *  `guide/pageAreaLayer.tsx`). Null keeps the pane's root. Hiding is the
+ *  pane's, as before. */
+export function OverlayContainerScope({ container, children }: { container: HTMLElement | null; children: ReactNode }) {
+  const parent = useContext(OverlayRootContext)
+  const hidden = parent?.hidden ?? false
+  const inDialog = parent?.inDialog
+  const value = useMemo(() => (container ? { container, hidden, inDialog } : parent), [container, hidden, inDialog, parent])
+  return <OverlayRootContext.Provider value={value}>{children}</OverlayRootContext.Provider>
+}
+
 /** Takes a subtree's layers off screen while `offScreen`, for content its host
  *  keeps mounted but takes off screen (the closed sessions sidebar,
  *  SessionsSidebarChrome). Its menus, context menus and selects close

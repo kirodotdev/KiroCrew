@@ -32,7 +32,7 @@ Only the owner (set via `KIROCREW_OWNER_ID`) can use these:
 
 | Command | Description |
 |---------|-------------|
-| `!yolo` / `!yolo on/off/renew` | Show, toggle, or renew auto-approve for all tool calls |
+| `!yolo` / `!yolo on/off/renew` | Show, toggle, or renew auto-approve for tool calls. `on` is refused while the dashboard shows YOLO as off; with YOLO set to per chat in Settings > Security it covers this channel only. See "Tool Approval Flow" below |
 | `!trust` / `!trust off` / `!trust status` | Put this thread's session on Trust (it stops asking), take it off, or show it. A shared user's covers their own messages only. See "Trust one thread" below |
 | `!agent <name>` | Switch to a different agent globally |
 | `!agent off` | Switch back to default kirocrew agent |
@@ -105,7 +105,7 @@ Available to all allowed users (no `!` prefix needed):
 | `/kirocrew bot` | List Crew Bots, each by the key you type and the name the dashboard's Bots page shows (the first Bot reads `` `mate` (Bot) `` until you rename it); either one names it. The reserved `default` agent is not in the list. Slack runs no slash command in a thread, so send `!bot <name>` as a thread's first message to run that thread as a Bot |
 | `/kirocrew conductor <goal>` | The owner, or a shared user (`slack.shared_access`). Post the goal as a new message here and make its thread a Conductor thread: one way, only the owner's and shared users' messages reach it, workers show as status. In an existing thread, send `!conductor [goal]` instead. Off until Conductor threads are turned on. With the `canvases:write` scope granted, a channel's Conductor threads also keep their work in progress in one canvas, **Conductor work board**, a tab of the channel that each thread's board links |
 | `/kirocrew voice` | Configure TTS voice settings |
-| `/kirocrew yolo` | Toggle auto-approve for all tool calls |
+| `/kirocrew yolo` | Same as `!yolo` |
 | `/kirocrew config` | Edit the tracked-channel list (owner only); its user half is inert |
 | `/kirocrew users` | One line that says where the owner adds people: the dashboard's sharing page (see "Access control") |
 | `/kirocrew channels` | Manage tracked channels |
@@ -119,10 +119,16 @@ When Kiro Crew needs to run a tool (file write, bash command, etc.):
 
 1. **Auto mode** (default, `agent.approval_mode: "auto"`): approves every tool
    call the tool gate allows, with no buttons. `!yolo on` switches a gateway
-   set to interactive to it, and `!yolo off` switches back.
-2. **Interactive mode** (opt in with `agent.approval_mode: "interactive"` or
-   `kirocrew gateway --approval interactive`, then restart the gateway): posts
-   Approve / Trust session / Reject buttons
+   set to interactive to it, and `!yolo off` switches back. While YOLO is off
+   in the dashboard, as it is by default, `!yolo on` is refused; turn YOLO on in
+   Settings > Security first. A `--slack-only` gateway has no Settings page and takes `!yolo on`.
+2. **Interactive mode** (opt in with `agent.approval_mode: "interactive"`, which
+   applies with no restart, or start with `kirocrew gateway --approval interactive`): posts
+   Approve / Trust session / Deny buttons. For a request that takes a reason,
+   socket mode adds **Deny with reason**, which opens a box for one; relay mode
+   cannot open it, so it shows Deny alone. A channel in `review` mode, or a
+   gateway with `messaging.use_transport` off, uses the older card instead:
+   Approve / Trust session (DMs only) / Reject, with no reason button
 3. In interactive mode, a prompt nobody clicks is auto-rejected after
    `agent.tool_approval_timeout_secs` (default 600 seconds). Discord reads the
    same setting; the other four channels that prompt at all wait five minutes,
@@ -489,7 +495,7 @@ confirmed by Slack: remove them, or fix what their row says, first.
   included; Trust and worker cards there stay the owner's; their turns in it
   follow the approval setting you gave that thread), answer
   question cards, answer the tool-approval
-  prompts their own turns post (Approve, Reject, and **Trust session** where
+  prompts their own turns post (Approve, Deny or Reject, and **Trust session** where
   the card offers it; the audit log names who clicked), and send or edit the review-mode draft of their own
   turn. That button covers only their own messages in that thread, exactly as
   the `!trust` command above does for them: your messages, other people's and

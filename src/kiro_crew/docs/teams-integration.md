@@ -251,7 +251,9 @@ So treat it accordingly. Only the owner can arm or change it; see
 [Access control](#access-control).
 
 `/yolo` reports the state and how long is left, `/yolo on` and `/yolo renew` arm or
-extend it, and `/yolo off` turns it off everywhere.
+extend it, and `/yolo off` turns it off everywhere. While YOLO is off in the
+dashboard, as it is by default, `/yolo on` is refused and **Approve + auto-approve**
+approves only that one call. Turn YOLO on in Settings > Security first.
 
 None of this disables the security gate: the sensitive-path keystone, the
 enterprise governance ceiling, and the destructive-command deny-list all run ahead
@@ -279,6 +281,9 @@ of auto-approval, so anything denied by policy stays denied.
   reached directly**; the throttle is skipped for a proxied request (it would
   otherwise key on the proxy), so the JWKS refetch an unknown signing key triggers
   is rate-limited separately, next to the fetch itself.
+  A `401` for a request with no bearer token, as the route reads one
+  (`crew_api_auth.bearer_credential`), is not counted toward this throttle. The
+  route reads the body of such a request, under the size cap, before that `401`.
 - Authorization is **deny-by-default** on both the allow-list and the conversation
   scope (personal only). All denials are recorded in the security event log.
 - **`allowed_emails` lets people run their own turns; the owner holds the

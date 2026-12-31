@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         _arm_secondary_listener_guard,
         _dispatch_healthy_boot_marker,
         _export_bound_port,
+        _export_reserved_bind_evidence,
         _install_api_middlewares,
         _kick_config_watch,
         _kick_connections_warm_scavenge,
@@ -84,6 +85,7 @@ if TYPE_CHECKING:
         set_global_hook_store,
         subprocess_executor,
         tailnet,
+        tailnet_live,
         warm_auth_singletons,
         warm_sel_singleton,
         wire_session_subagent_probe,
@@ -107,7 +109,8 @@ async def start_api_server(
     conversation_log: Any = None,
     schedule_memory_preparation: "Callable[[], asyncio.Task[None] | None] | None" = None,
     context_builder: ContextBuilder | None = None,
-    gateway_approval_mode: str = "",  # --approval, else agent.approval_mode
+    gateway_approval_mode: str = "",  # --approval; empty follows agent.approval_mode live
+    builtin_skills_sync_task: "asyncio.Future[Any] | None" = None,
     on_serving: "Callable[[web.AppRunner, DashboardState, int], None] | None" = None,
 ) -> tuple[web.AppRunner, DashboardState]:
     """Start a minimal API-only server for MCP tool transport (no UI).
@@ -144,7 +147,8 @@ async def start_api_server(
         # Off-loop: a file no trim has reached can be far past its cap.
         notifications=await asyncio.to_thread(_load_notifications),
     )
-    # Before the runner serves a request: a workflow start the model asks for reads it.
+    # Before the runner serves a request: portability and workflow starts read these.
+    state.builtin_skills_sync_task = builtin_skills_sync_task
     state.gateway_approval_mode = gateway_approval_mode
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)
@@ -296,10 +300,10 @@ async def start_api_server(
     # surface later would silently read "" as "nothing was trusted".
     app["tailnet_host"] = _tailnet_host
     app["tailnet_resolved_at"] = int(time.time()) if _tailnet_host else 0
-    # The governance-filtered identity-trust value the middleware was built
-    # with, for handlers the middleware bypasses (POST /api/auth/refresh must
-    # re-bind a rotated access token to the same verified peer identity).
-    app["tailnet_trust"] = _tailnet_trust
+    # The governance-filtered identity trust, held for the middleware and for the
+    # handlers it lets through (POST /api/auth/refresh must re-bind a rotated
+    # access token to the same verified peer identity), and followed live.
+    _held_trust = tailnet_live.install(app, _tailnet_trust, resolve=_resolve_tailnet_trust)
     app["local_only"] = local_only
     # Parity with the full dashboard: headless gateways have the same live
     # Origin/Host boundary and must recover the same boot race without restart.
@@ -354,7 +358,7 @@ async def start_api_server(
         internal_secret=_internal_secret,
         port=port,
         local_only=local_only,
-        tailnet_trust=_tailnet_trust,
+        tailnet_trust=_held_trust,
     )
 
     # Shared Crew is preview-only: without KIROCREW_SHARED_CREW_PREVIEW=1 none of
@@ -376,6 +380,11 @@ async def start_api_server(
     from kiro_crew.shared_crew import teammate_gate
 
     teammate_gate.install(app)
+    # The scope refusals it is still counting are written on every planned exit, as on
+    # the dashboard, whose ``routes.system`` installs it beside the token exchange.
+    from kiro_crew.dashboard import app_token_denials
+
+    app_token_denials.install(app)
     _register_mcp_routes(app)
 
     # Probe parity with the full dashboard server. Headless gateways are often
@@ -439,6 +448,9 @@ async def start_api_server(
     # exclusively, so no other process can bind 127.0.0.1 on it beside a
     # widened bind.
     _api_sock = await _reserve_dashboard_port(bind_addr, port)
+    # Same bind evidence as start_dashboard: a `::1` bind exports
+    # KIROCREW_BOUND_HOST, which children need to dial the family this socket holds.
+    _export_reserved_bind_evidence(_api_sock)
     try:
         site = web.SockSite(runner, _api_sock)
         await site.start()
@@ -552,6 +564,10 @@ async def start_api_server(
     _engine_task = asyncio.create_task(asyncio.to_thread(_kas_bundle.ensure_engine_at_startup))
     state._background_tasks.add(_engine_task)
     _engine_task.add_done_callback(state._background_tasks.discard)
+    # Parity with start_dashboard: learned Bot note rules are read post-bind, while on.
+    from kiro_crew.dashboard.notification_coordinator import load_rules_soon
+
+    load_rules_soon(state)
     # Parity with start_dashboard's post-bind restore: build fair admission's
     # service (and probe containment) before any channel turn can arrive, so a
     # headless gateway enforces the configured limits too. Never raises.

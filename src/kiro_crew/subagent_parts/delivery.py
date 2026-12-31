@@ -46,6 +46,10 @@ def _injection_notice_outcome(info: "SubagentInfo") -> str:
 
     Pure function of the record, unit-tested per branch.
     """
+    from kiro_crew.subagent_ending import START_REJECTED_NOTE
+
+    if getattr(info, "start_rejected", False) is True:
+        return START_REJECTED_NOTE
     never_ran = info._exec_started is None and not info.result and not info.result_path
     outcome = info.outcome
     if outcome == "stopped":

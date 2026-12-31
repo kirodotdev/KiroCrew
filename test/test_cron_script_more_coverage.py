@@ -1258,9 +1258,18 @@ class TestRunScriptSandboxed:
         assert result["status"] == "error"
         assert result["error"].startswith("Bad output:")
 
-    def test_cancellation_wins_over_the_exit_status(self, script_run):
+    def test_cancellation_wins_over_the_exit_status(self, script_run, monkeypatch):
+        # The cancel lands DURING the spawn, as in the command sibling below: a cancel
+        # recorded before the spawn now returns without launching, so a flag seeded
+        # ahead of the call would never reach the kill-and-drain at _finish_spawn.
         script_run.proc = _FakeProc(comm_results=[("", "")], returncode=-15)
-        cron_script._CANCELLED_PROC_JOBS.add("job-c")
+        fixture_popen = cron_script.popen_limited
+
+        def _popen_then_cancel(argv, **kw):
+            cron_script._CANCELLED_PROC_JOBS.add("job-c")
+            return fixture_popen(argv, **kw)
+
+        monkeypatch.setattr(cron_script, "popen_limited", _popen_then_cancel)
 
         assert run_script_sandboxed("spec:run", "job-c") == {
             "status": "cancelled",

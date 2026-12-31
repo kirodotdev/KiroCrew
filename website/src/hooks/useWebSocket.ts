@@ -6,7 +6,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useAppDispatch } from '../store'
 import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
-import { addInboxDismissed, addNotification, ackNotificationByTs, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications, refetchFullRing } from '../store/notificationsSlice'
+import { addInboxDismissed, addNotification, ackNotificationByTs, setNotificationFeedback, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications, refetchFullRing } from '../store/notificationsSlice'
+import { NOTIFICATION_BOT_RULES_KEY } from '../api/noteFeedback'
+import { refreshDashboardReads } from '../api/dashboardRefresh'
 import { dispatchLiveNotification } from './notificationEvent'
 import { ringNote } from './smartSound'
 import { NOTIFICATION_DND_KEY, notificationDndQueryOptions, parseNotificationDnd } from './useNotificationDnd'
@@ -28,6 +30,7 @@ import { promptHistoryQueryKey } from '../components/useSentPromptHistory'
 import { handleGuideObserveFrame } from '../guide/liveObservation'
 import { applyCardUpdate } from '../api/cards'
 import { coordinatorDenyOverrideMeta } from '../api/client/approvals'
+import { applyDecisionCardsFrame, decisionCardsSocket, DECISION_CARDS_WS_EVENT } from '../api/decisionCards'
 import type { Notification, TodoList, McpSessionReport, SubagentToolCallRecord } from '../types'
 import { i18nT } from '../i18n/t'
 import { BOTS_MISSING_QUERY_KEY } from '../pages/settings/botsMissingQuery'
@@ -241,11 +244,14 @@ export function useWebSocket() {
   const connect = useCallback(() => {
     const ws = socket.open()
     if (!ws) return
+    // This socket's decision cards read, started by its first frame (see `decisionCardsSocket`).
+    let decisionCardsFrame = (): void => {}
 
     ws.onopen = () => {
       // Not a backoff reset: a socket that drops before it proves healthy keeps
       // the backoff growing (see `RECONNECT_HEALTHY_MS`).
       socket.noteOpen()
+      decisionCardsFrame = decisionCardsSocket(queryClient)
       silenceRef.current?.markOpen()
       slotList.resetForConnection()
       // A new socket starts unwatched; the gateway's hello re-sends the set.
@@ -320,6 +326,7 @@ export function useWebSocket() {
       if (socket.wsRef.current === ws) {
         silenceRef.current?.markFrame()
         if (socket.noteFrame()) markGatewayConnected(dispatch)
+        decisionCardsFrame()
       }
       // The look-preview frame (utils/lookPreview.ts) is a still picture of the
       // product drawn from fixtures: no live frame may repaint it with the
@@ -411,6 +418,13 @@ export function useWebSocket() {
             // Owner-only frame naming ONE tab; that tab answers with ids and
             // enum states only, every other tab ignores it.
             handleGuideObserveFrame(data)
+            break
+          }
+          case DECISION_CARDS_WS_EVENT: {
+            // Owner-only frame carrying the whole open list; the dock also reads it
+            // again on each socket's first frame (frames are one-shot). Sent only with
+            // the preview on.
+            applyDecisionCardsFrame(queryClient, data)
             break
           }
           case 'card_update': {
@@ -555,6 +569,14 @@ export function useWebSocket() {
           case 'notification_ack':
             dispatch(ackNotificationByTs(data.ts))
             dispatch(refetchFullRing())
+            break
+          case 'notification_feedback':
+            // The machine owner's or an admitted teammate's answer was stored: {ts, feedback}.
+            dispatch(setNotificationFeedback({ ts: data?.ts, feedback: data?.feedback }))
+            break
+          case 'notification_bot_rules':
+            // A learned rule was made, replaced or undone; the frame is empty.
+            refreshDashboardReads(queryClient, NOTIFICATION_BOT_RULES_KEY)
             break
           case 'notification_unack':
             dispatch(unackNotificationByTs(data.ts))
@@ -1417,7 +1439,11 @@ export function useWebSocket() {
 
   useEffect(() => {
     socket.resume()
-    const foldWatch = createFoldWatch(queryClient, (payload) => socket.sendIfOpen(payload))
+    const foldWatch = createFoldWatch(
+      queryClient,
+      (payload) => socket.sendIfOpen(payload),
+      () => store.getState().dashboard.slots.map(s => s.key),
+    )
     foldWatchRef.current = foldWatch
     const chunkWatch = createChunkWatch({
       queryClient,
@@ -1427,7 +1453,14 @@ export function useWebSocket() {
     }, (payload) => socket.sendIfOpen(payload))
     chunkWatchRef.current = chunkWatch
     let watchedActive = store.getState().chat.activeSlot
+    let watchedSlots = store.getState().dashboard.slots
     const detachActiveWatch = store.subscribe(() => {
+      // A Bot page's roots are its thread's slot keys, read from the slot list.
+      const slots = store.getState().dashboard.slots
+      if (slots !== watchedSlots) {
+        watchedSlots = slots
+        foldWatch.sync()
+      }
       const active = store.getState().chat.activeSlot
       if (active === watchedActive) return
       watchedActive = active

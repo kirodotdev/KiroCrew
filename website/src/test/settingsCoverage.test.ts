@@ -114,7 +114,7 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'SlackUnsavedMark.tsx': 'the two status marks the Slack panel draws at a control ("Not saved yet" at an edited field, "Saved." at a flipped switch); text only, no setting',
   'SlackManifestUpdate.tsx': "the Slack Code section's update-your-Slack-app panel (install status, copy manifest, App Manifest link, Check again); it reports and acts on the installed app and holds no setting",
   'SlackOwnerClaim.tsx': "the Slack Identity & access card's Claim in Slack block (open window, candidates, This is me, Clear owner); it acts on the owner the Owner Slack member ID setting beside it already indexes, and holds no setting of its own",
-  'SttRetentionNote.tsx': "read-only \"Is my audio kept?\" line under SttSettings' provider picker; an info tip and a docs link, zero controls",
+  'SttRetentionNote.tsx': "read-only line under SttSettings' provider picker on where the audio goes; a docs link, zero controls",
   'ThemeDroppedRulesNotice.tsx': 'informational notice, zero controls',
   'WatchesSection.tsx': "the Webhooks tab's list of watches, each a record with its own switch, Test and Delete; no control writes a config path",
   'NewWatchDialog.tsx': 'the New watch form the Webhooks tab opens; it creates one watch record and holds no setting',
@@ -258,6 +258,10 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
   'PromptInstructionsEditor.tsx': {
     counts: { textarea: 1 },
     reason: "PromptInstructionsEditor's text box — part of a composite the extractor indexes whole from each use (chat.optimize-prompt-instructions, chat.title-instructions)",
+  },
+  'ChatPanelSessionFavoritesEditor.tsx': {
+    counts: { Input: 1, SearchableSelect: 2, SimpleSelect: 2 },
+    reason: "SessionFavoritesEditor's draft form (label, agent, model, effort, memory mode) — part of a composite the extractor indexes whole (chat.favorite-sessions); nothing is written until the form's Save",
   },
   'DecisionsCard.tsx': {
     counts: { input: 1 },

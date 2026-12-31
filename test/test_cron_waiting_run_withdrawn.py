@@ -20,11 +20,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from cron_gate_pool_stub import run_gate_inline
@@ -32,8 +33,10 @@ from cron_gateway_integration_helpers import _make_gw
 
 from kiro_crew import cron as cron_module
 from kiro_crew.cron import CronService
+from kiro_crew.cron_service.service import run_execution
 from kiro_crew.cron_service.service.run_execution import WITHDRAWN_PAUSED_NOTE
 from kiro_crew.cron_service.store_location import store_path
+from kiro_crew.executors import CronQueueTimeout
 from kiro_crew.slack import gateway
 from kiro_crew.testing.clock import ManualClock
 
@@ -216,7 +219,7 @@ async def test_a_job_paused_or_removed_before_a_cron_worker_takes_its_run(
             assert await other.remove_job_async(job.id, actor="test", source="test") is True
         return verdict
 
-    def run_command(*args: Any) -> dict[str, Any]:
+    def run_command(*args: Any, **_kwargs: Any) -> dict[str, Any]:
         started.append(args)
         return {"status": "ok", "output": ""}
 
@@ -238,3 +241,87 @@ async def test_a_job_paused_or_removed_before_a_cron_worker_takes_its_run(
     ]
     # No time of a run either: it would put off the next run of a job that is resumed.
     assert kept == ([(False, None, None)] if (trigger, act) == ("scheduled", "pause") else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "act", "alerts", "filed"),
+    [
+        ("command", "pause", 0, [("cancelled", WITHDRAWN_PAUSED_NOTE)]),
+        ("script", "pause", 0, [("cancelled", WITHDRAWN_PAUSED_NOTE)]),
+        ("script", "remove", 0, []),
+        ("command", "pause, seen too late", 1, [("failure", "queued 900s, never ran")]),
+        ("script", "pause, seen too late", 1, [("failure", "queued 900s, never ran")]),
+    ],
+)
+async def test_what_is_told_of_a_run_that_no_cron_worker_took(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    act: str,
+    alerts: int,
+    filed: list[tuple[str, str]],
+) -> None:
+    gw = _make_gw()
+    alert = AsyncMock()
+    monkeypatch.setattr(gw, "_alert_cron_failure", alert)
+    on_job = gw._cron_run_script if kind == "script" else gw._cron_run_command
+    svc = await CronService.create(base_dir=tmp_path, on_job=on_job)
+    job = await svc.add_job_async(name="sync", message="", every_secs=300, **{kind: "sync.py:run"})
+
+    async def act_then_starve(*_args: Any, **_kwargs: Any) -> None:
+        # `kirocrew cron pause` or `remove` from a shell, and every worker stays busy.
+        other = await CronService.create(base_dir=tmp_path, on_job=None)
+        if act == "remove":
+            assert await other.remove_job_async(job.id, actor="test", source="test") is True
+        else:
+            assert await other.enable_job_async(job.id, enabled=False) is True
+        raise CronQueueTimeout(900.0)
+
+    claim = svc._runs.claim(job.id, "scheduled")
+    told, loop = threading.Event(), asyncio.get_running_loop()
+    held, answered = asyncio.Event(), asyncio.Event()
+    if act == "pause, seen too late":
+        # This run's look has found the pause and is held with its answer until the run is told
+        # as starved. The answer then comes before the scheduler files the run.
+        look = run_execution._withdraw_at_worker
+
+        def held_look(service: Any, its_job: Any, its_claim: Any) -> Any:
+            answer = look(service, its_job, its_claim)
+            if its_claim is claim:
+                loop.call_soon_threadsafe(held.set)
+                told.wait(_HANDOFF_SECS)
+                loop.call_soon_threadsafe(answered.set)
+            return answer
+
+        async def time_out_once_held(awaitable: Any, _bound: float) -> Any:
+            # The gateway's wait for the look runs out when the look is held, not by a clock.
+            waited = asyncio.ensure_future(awaitable)
+            await asyncio.wait_for(held.wait(), _HANDOFF_SECS)
+            waited.cancel()
+            raise asyncio.TimeoutError
+
+        async def answer_after_alert(*_args: Any, **_kwargs: Any) -> None:
+            told.set()
+            await asyncio.wait_for(answered.wait(), _HANDOFF_SECS)
+
+        gateway_asyncio = SimpleNamespace(**{**vars(asyncio), "wait_for": time_out_once_held})
+        monkeypatch.setattr(gateway, "asyncio", gateway_asyncio)
+        monkeypatch.setattr(run_execution, "_withdraw_at_worker", held_look)
+        alert.side_effect = answer_after_alert
+
+    monkeypatch.setattr(gateway, "run_in_cron_gate_pool", run_gate_inline)
+    monkeypatch.setattr(gateway, "vet_job_at_fire_time", lambda _job: None)
+    monkeypatch.setattr(gateway, "run_in_cron_pool", act_then_starve)
+    monkeypatch.setattr(gateway, "sel", MagicMock())
+
+    try:
+        await svc._run_job_isolated(job, claim)
+    finally:
+        told.set()
+        if held.is_set():
+            await asyncio.wait_for(answered.wait(), _HANDOFF_SECS)
+
+    assert alert.await_count == alerts
+    rows, _total = await svc._history.get_job_history(job.id)
+    assert [(row["status"], row["error"]) for row in rows] == filed

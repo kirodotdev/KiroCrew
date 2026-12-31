@@ -20,11 +20,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE
-from kiro_crew.deny_notice import DENY_CAUSE_APPROVAL_DEFERRED, host_reject_kwargs
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_APPROVAL_DEFERRED,
+    DENY_CAUSE_BOT_WAKE_NO_ASKER,
+    decider_reject_kwargs,
+    host_reject_kwargs,
+)
 from kiro_crew.late_approvals import (
     _LOOK_SECS,
     ApprovalDeferred,
@@ -56,6 +61,8 @@ class CardAnswer:
     cause: str = ""
     #: The mode that approved the call instead of a person, as ``auto_reason`` names it.
     mode: str = ""
+    #: What the person typed with a no given after the turn went on, or "".
+    reason: str = ""
 
     def __bool__(self) -> bool:
         return self.approved
@@ -124,6 +131,10 @@ class TurnCards(LateApprovals):
             if went_on:
                 # The turn has the call as declined for now: this is the answer's own record.
                 _audit_late(self._driver, event, answer)
+                if not answer:
+                    # Its reject went out already: the agent reads the reason with the no.
+                    reason = decider_reject_kwargs(event, self._driver.decider).get("reason", "")
+                    answer = replace(answer, reason=reason)
             return answer
 
         kind = asked_for("card", *sorted(held))
@@ -183,6 +194,10 @@ async def answer(driver: TurnDriver, event: Any, *, held: list[str], purpose: st
 
     Raises :class:`ApprovalDeferred` when its card stays open and the turn goes on.
     """
+    # Nobody's message asked for the call: no mode's default and no prompt answers it.
+    if driver.nobody_to_ask is not None and driver.nobody_to_ask(event):
+        return CardAnswer(False, DENY_CAUSE_BOT_WAKE_NO_ASKER)
+
     # The prompt is answerable from its dispatch: its wait starts there.
     asked: list[trace_steps.Asked | None] = []
 
@@ -274,6 +289,7 @@ async def _dispatch_prompt(driver: TurnDriver, event: Any, held: list[str], purp
             tool_name=_redact(mcp_tool),
             # A held irreversible cloud command's high-risk line.
             notice=await soft_card_line(held, event),
+            takes_reason=getattr(event, "takes_rejection_reason", False) is True,
         )
     )
 

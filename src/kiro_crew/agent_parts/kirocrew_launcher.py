@@ -144,6 +144,23 @@ def _launcher_works(path: Path) -> bool:
     return path.is_file() and os.access(path, os.X_OK) and _bin_is_usable(path)
 
 
+def _is_bundle_launcher(path: str) -> bool:
+    """Whether *path* is the Windows bundle's ``bin\\kirocrew.cmd`` or ``.exe``.
+
+    The ``.exe`` is told from a pip console script by sitting in ``bin\\`` beside
+    the bundle's ``kirocrew.cmd``.
+    """
+    # Windows names ignore case, and ``shutil.which`` spells the suffix as PATHEXT does.
+    if path.lower().endswith(".cmd"):
+        return True
+    launcher = Path(path)
+    return (
+        launcher.name.lower() == "kirocrew.exe"
+        and launcher.parent.name.lower() == "bin"
+        and launcher.with_name("kirocrew.cmd").is_file()
+    )
+
+
 def _kirocrew_bin_subpath(root: Path) -> Path:
     """The console-script path under an install ``root`` for this OS.
 
@@ -154,7 +171,11 @@ def _kirocrew_bin_subpath(root: Path) -> Path:
     ``kirocrew-cron`` / ``kirocrew-core`` MCP servers (``command not found:
     .../bin/kirocrew``). Branch on the platform so both layouts resolve.
 
-    On Windows a relocatable ``bin\\kirocrew.cmd`` shim is preferred over the
+    The bundle's ``bin\\kirocrew.exe`` comes first: callers pass free text to
+    what this returns, and cmd.exe cuts a ``.cmd``'s command line at the first
+    line break.
+
+    Next, a relocatable ``bin\\kirocrew.cmd`` shim is preferred over the
     pip-generated ``Scripts\\kirocrew.exe`` when it exists. pip drops a
     console-script ``.exe`` in ``Scripts\\``, but distlib embeds the ABSOLUTE
     interpreter path of the machine that built it, so inside a shipped bundle
@@ -164,11 +185,14 @@ def _kirocrew_bin_subpath(root: Path) -> Path:
     (``packaging/build-desktop.sh``) deletes that ``.exe`` and writes a
     ``Scripts\\kirocrew.cmd`` copy of the shim instead; a bundle built
     without that step still carries it. The Electron resolver
-    (``website/electron/find-bin.js``) ranks them the same way — keep the two
-    in sync. Plain pip installs ship no ``bin\\kirocrew.cmd``, so they keep
+    (``website/electron/find-bin.js``) ranks the ``.cmd`` and ``Scripts\\`` the
+    same way, and unwraps the ``.cmd`` to ``python.exe`` before it runs it. Plain pip installs ship no ``bin\\kirocrew.cmd``, so they keep
     resolving ``Scripts\\kirocrew.exe`` via the fallback.
     """
     if platform_compat.IS_WINDOWS:
+        launcher = root / "bin" / "kirocrew.exe"
+        if launcher.is_file() and _is_bundle_launcher(str(launcher)):
+            return launcher
         cmd_shim = root / "bin" / "kirocrew.cmd"
         if cmd_shim.is_file():
             return cmd_shim
@@ -367,8 +391,8 @@ def _resolve_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
     kiro_crew`` dispatches the same CLI as the ``kirocrew`` console script
     while keeping the spawn CWD off ``sys.path``.
 
-    A resolved ``bin\\kirocrew.cmd`` (the Windows bundle's relocatable shim,
-    see :func:`_kirocrew_bin_subpath`) is unwrapped to the sibling
+    A resolved bundle launcher (``bin\\kirocrew.exe`` or ``.cmd``, see
+    :func:`_kirocrew_bin_subpath`) is unwrapped to the sibling
     interpreter — ``<root>\\python.exe -s -P -m kiro_crew <sub>`` — instead of
     being emitted verbatim. This mirrors ``website/electron/main.js``, which
     refuses to spawn the shim it resolved (Node's ``spawn()`` rejects
@@ -392,7 +416,7 @@ def _resolve_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
     if bin_path == "kirocrew":  # unresolved sentinel from _resolve_kirocrew_bin
         argv = platform_compat.isolated_python_argv("-P", "-m", "kiro_crew", subcommand)
         return argv[0], argv[1:]
-    if bin_path.endswith(".cmd"):
+    if _is_bundle_launcher(bin_path):
         interpreter = Path(bin_path).parent.parent / "python.exe"
         if _interpreter_runnable(interpreter):
             # ``-P`` keeps the spawn CWD off ``sys.path`` on every supported
@@ -763,6 +787,10 @@ def _refresh_windows_forwarder(directory: Path, target: str | None) -> str | Non
         remove_set_aside(directory)
     body = None
     payload = None
+    if target is not None and target.lower().endswith(".exe") and _is_bundle_launcher(target):
+        # The batch entry stands in while no new .exe is run, or where one is
+        # blocked, so it never runs the bundle's.
+        target = str(Path(target).with_name("kirocrew.cmd"))
     if target is not None:
         inside = os.path.normcase(os.path.dirname(os.path.abspath(target))) == os.path.normcase(
             os.path.abspath(directory)

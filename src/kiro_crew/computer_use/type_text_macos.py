@@ -20,7 +20,8 @@ every app, with no list of names:
    used up or the keys would go elsewhere. What an app reads after that is lost, and an app answers
    accessibility between two keys, so a quick answer does not mean that it is done:
    PowerPoint lost the last letters of a title that way. A text that cannot be read back
-   whole adds :data:`NOTE_NOT_VERIFIED`.
+   whole adds :data:`NOTE_NOT_VERIFIED`, and one that the app gave other capitals or
+   quotes :data:`NOTE_OTHER_LETTERS`.
 3. **The result is read** and compared with the reading from before: the element's own
    value, or the text of its whole window for an element that has none, such as a slide or
    a sheet. Nothing different adds :data:`NOTE_NOTHING_CHANGED`. A difference claims
@@ -84,7 +85,7 @@ PART_CHARS: Final = 200
 #: after 90 s, and an answer it does not get invites a second try.
 TYPING_BUDGET_SECS: Final = 45.0
 #: Elements whose missing value is an empty text and not a value they do not have.
-_TEXT_ROLES: Final = ("AXTextField", "AXTextArea", "AXComboBox")
+TEXT_ROLES: Final = ("AXTextField", "AXTextArea", "AXComboBox")
 #: How long the window stays borrowed after a key.
 KEY_WAIT_SECS: Final = 0.5
 _POLL_SECS: Final = 0.05
@@ -111,8 +112,9 @@ _ERR_ONE_PIECE: Final = (
 ERR_KEYS_ELSEWHERE: Final = (
     "nothing was sent: it is not confirmed that the keys of '{app}' go to the window this call "
     "names. Another window or a dialog can have them, or its title can be one that computer use "
-    "may not drive. Name an element_index of the window you mean, from a new "
-    "computer_get_state. If that is refused too, ask the user to click in that window first"
+    "may not drive. To put text in a field of that window, use computer_set_value, which needs "
+    "no keys. For other keys, name an element_index of it from a new computer_get_state. If that "
+    "is refused too, ask the user to click in that window first"
 )
 _KEYS_NOT_CONFIRMED: Final = (
     "it is not confirmed that the keys still go to the window this call names"
@@ -120,6 +122,14 @@ _KEYS_NOT_CONFIRMED: Final = (
 _READ_FIRST: Final = "Read the field before you go on."
 NOTE_NOT_VERIFIED: Final = (
     ", but the whole text could not be read back there, so check that all of it is there"
+)
+NOTE_OTHER_LETTERS: Final = (
+    ", and they are all there: the app itself changed capitals or quotes in them, so do not "
+    "type them again"
+)
+#: What a Mac app puts for a typed quote by itself, in one language or another.
+_CURLY: Final = str.maketrans(
+    "\u2018\u2019\u201a\u2039\u203a\u201c\u201d\u201e\u00ab\u00bb", "'" * 5 + '"' * 5
 )
 _REST: Final = "so the rest was NOT sent: check what is there, then type from character {next} on"
 NOTE_REST_TIME: Final = f". The time of this call was used up, {_REST}"
@@ -147,11 +157,13 @@ class Reading(NamedTuple):
     length: int
     #: How often the typed text stands in it.
     shown: int
+    #: The same, whatever the capitals and the kind of the quotes (:func:`_plain`).
+    alike: int
 
 
 #: What a read answers for an element or a window that is gone or refuses, unlike ``None``
 #: for one that did not answer in time.
-_GONE: Final = Reading(b"", 0, 0)
+_GONE: Final = Reading(b"", 0, 0, 0)
 
 
 class Look(NamedTuple):
@@ -254,7 +266,9 @@ def type_unaddressed(app: AppRef, text: str) -> None:
     macos_ffi.post_text(app.pid, text, why_stop=_until(app, ends))
 
 
-def type_into(app: AppRef, text: str, seen: "Look | None", borrowed: bool) -> "tuple[int, str]":
+def type_into(
+    app: AppRef, text: str, seen: "Look | None", borrowed: bool, *, soft_breaks: bool = False
+) -> "tuple[int, str]":
     """Type *text* where *app*'s focus is: how many characters went out, and a note or ``""``.
 
     *seen* is what :func:`look` answered for the element that has the focus, ``None`` for
@@ -263,9 +277,9 @@ def type_into(app: AppRef, text: str, seen: "Look | None", borrowed: bool) -> "t
     macos_ffi.typable(text)
     check_keys(app)
     if borrowed and seen is not None:
-        return _type_in_parts(app, text, seen)
+        return _type_in_parts(app, text, seen, soft_breaks)
     ends = time.monotonic() + TYPING_BUDGET_SECS
-    macos_ffi.post_text(app.pid, text, why_stop=_until(app, ends))
+    macos_ffi.post_text(app.pid, text, why_stop=_until(app, ends), soft_breaks=soft_breaks)
     note = ""
     if seen is not None and seen.before is not None:
         same = effect.reread(lambda: seen.read(""), lambda now: not _same(now, seen.before))
@@ -276,7 +290,9 @@ def type_into(app: AppRef, text: str, seen: "Look | None", borrowed: bool) -> "t
     return len(text), note
 
 
-def _type_in_parts(app: AppRef, text: str, seen: Look) -> "tuple[int, str]":
+def _type_in_parts(
+    app: AppRef, text: str, seen: Look, soft_breaks: bool = False
+) -> "tuple[int, str]":
     """:func:`type_into` inside a borrow, which must last until the app has the text.
 
     Each part is waited for before the next, so that the typing ends between two parts,
@@ -289,15 +305,17 @@ def _type_in_parts(app: AppRef, text: str, seen: Look) -> "tuple[int, str]":
     try:
         if not _hold_focused(app, held):
             raise ComputerUseError(_ERR_FOCUS_UNKNOWN.format(app=app.name))
-        return _send_parts(app, text, seen, held)
+        return _send_parts(app, text, seen, held, soft_breaks)
     finally:
         if held:
             macos_ffi.release_all(held)
 
 
-def _send_parts(app: AppRef, text: str, seen: Look, held: "list[object]") -> "tuple[int, str]":
+def _send_parts(
+    app: AppRef, text: str, seen: Look, held: "list[object]", soft_breaks: bool
+) -> "tuple[int, str]":
     ends, total, sent = time.monotonic() + TYPING_BUDGET_SECS, len(text), 0
-    whole, changed, before, rest, last = True, False, seen.before, "", ""
+    whole, exact, changed, before, rest, last = True, True, False, seen.before, "", ""
     for part in parts(text):
         if sent:
             before = seen.read(part)
@@ -315,6 +333,7 @@ def _send_parts(app: AppRef, text: str, seen: Look, held: "list[object]") -> "tu
                 done=sent,
                 total=total,
                 why_stop=_until(app, ends),
+                soft_breaks=soft_breaks,
             )
         except macos_ffi.TextCutShort as cut_short:
             if not sent + cut_short.sent:
@@ -330,9 +349,10 @@ def _send_parts(app: AppRef, text: str, seen: Look, held: "list[object]") -> "tu
         sent, last = sent + len(part), part
         after, took_all = _await_taken(seen, before, part)
         whole = whole and took_all
+        exact = exact and _once_more(after, before)
         changed = changed or after is None or not _same(after, before)
     if whole:
-        note = ""
+        note = "" if exact else NOTE_OTHER_LETTERS
     else:
         note = NOTE_NOT_VERIFIED if changed else NOTE_NOTHING_CHANGED.format(app=app.name)
     return sent, note + rest.format(next=sent + 1)
@@ -388,9 +408,12 @@ def is_native(element: object) -> bool:
     Asked once for each keyboard call. One whose surface cannot be told takes the plain
     route, as a web page does.
     """
-    deadline = time.monotonic() + _SURFACE_WAIT_SECS
-    surface = set_value_macos.surface_of(element, deadline)
-    return surface in (SURFACE_NATIVE, SURFACE_DOCUMENT)
+    return surface(element) in (SURFACE_NATIVE, SURFACE_DOCUMENT)
+
+
+def surface(element: object) -> "str | None":
+    """The ``SURFACE_*`` that *element* sits on, or ``None`` when it cannot be told in time."""
+    return set_value_macos.surface_of(element, time.monotonic() + _SURFACE_WAIT_SECS)
 
 
 def focus(app: AppRef, element: object) -> "tuple[int, bool]":
@@ -426,11 +449,11 @@ def press(app: AppRef, keycode: int, flags: int, key: str, borrowed: bool) -> No
 def _await_taken(seen: Look, before: "Reading | None", part: str) -> "tuple[Reading | None, bool]":
     """Wait until the app has *part*: the last reading, and whether all of it was seen.
 
-    Seen means that the part stands there once more than *before*, that the reading grew by
-    all of its characters, and that it then stood still for :data:`QUIET_SECS`: an editor
-    that closes a bracket or indents a line by itself shows a text before it has the last
-    key. Anything else is no proof, however still: the wait ends after the time the part
-    needs, and says so.
+    Seen means that the part stands there once more than *before*, in the capitals and the
+    quotes that the app gives it, that the reading grew by all of its characters, and that
+    it then stood still for :data:`QUIET_SECS`: an editor that closes a bracket or indents
+    a line by itself shows a text before it has the last key. Anything else is no proof,
+    however still: the wait ends after the time the part needs, and says so.
     """
     last, after, started = before, None, time.monotonic()
     changed_at = started
@@ -441,7 +464,7 @@ def _await_taken(seen: Look, before: "Reading | None", part: str) -> "tuple[Read
         whole = (
             now is not None
             and before is not None
-            and now.shown > before.shown
+            and (now.alike > before.alike or _once_more(now, before))
             and now.length - before.length >= len(part)
         )
         if now is not None:
@@ -456,14 +479,29 @@ def _await_taken(seen: Look, before: "Reading | None", part: str) -> "tuple[Read
         time.sleep(_POLL_SECS)
 
 
+def _once_more(now: "Reading | None", before: "Reading | None") -> bool:
+    """Does the typed text stand in *now* once more than in *before*, letter by letter?"""
+    return now is not None and before is not None and now.shown > before.shown
+
+
+def _plain(text: str) -> str:
+    """*text* without what an app changes in it by itself: TextEdit makes a capital of the
+    first letter of a sentence, and a curly quote of a straight one. Two letters for one, as
+    "ss" for a sharp s, are another spelling."""
+    return text.translate(_CURLY).lower()
+
+
 def _measure(parts: "Iterable[str]", typed: str) -> Reading:
     """The :class:`Reading` of *parts*, with *typed* looked for in them."""
-    mark, length, shown = hashlib.blake2b(digest_size=16), 0, 0
+    mark, length, shown, alike = hashlib.blake2b(digest_size=16), 0, 0, 0
+    plain = _plain(typed)
     for part in parts:
         mark.update(f"{len(part)}:{part}".encode("utf-8", "surrogatepass"))
         length += len(part)
-        shown += part.count(typed) if typed else 0
-    return Reading(mark.digest(), length, shown)
+        if typed:
+            shown += part.count(typed)
+            alike += _plain(part).count(plain)
+    return Reading(mark.digest(), length, shown, alike)
 
 
 def _read_own(element: object, typed: str) -> "Reading | None":
@@ -482,7 +520,7 @@ def _read_own(element: object, typed: str) -> "Reading | None":
             role = macos_ffi.ax_str(element, AX_ROLE)
             if scope.timed_out:
                 return None
-            if role in _TEXT_ROLES:
+            if role in TEXT_ROLES:
                 return _measure(("",), typed)  # how some fields say that they are empty
         if err != macos_ffi.AX_ERR_SUCCESS or not macos_ffi.cf_is(raw, macos_ffi.type_ids().string):
             return _GONE
@@ -499,7 +537,7 @@ def _read_window(app: AppRef, budget: "SnapshotRequest | None", typed: str) -> "
     req = replace(budget or SnapshotRequest(), want_image=False)
     with macos_ffi.ax_read_scope() as scope, macos_ffi.ax_application(app.pid) as app_elem:
         window, _err = snapshot_macos._frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
         )
         if window is None:
             return None if scope.timed_out else _GONE
@@ -561,6 +599,7 @@ __all__ = [
     "look",
     "parts",
     "press",
+    "surface",
     "type_unaddressed",
     "type_into",
 ]

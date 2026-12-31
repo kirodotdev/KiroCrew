@@ -34,6 +34,9 @@ def _forget_cron_turn_agents():
         if module is not None:
             module._RUNS.clear()
             getattr(module, "_JOBS", {}).clear()
+            getattr(module, "_ROUTINES", {}).clear()
+            getattr(module, "_LENT", {}).clear()
+            getattr(module, "_OWN", {}).clear()
 
     clear()
     try:

@@ -46,6 +46,8 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     STOP_REASON_TIMEOUT,
     classify_stop_reason,
 )
+from kiro_crew.llm_helpers import usage_has_billing
+from kiro_crew.model_registry import CLAUDE_CODE_PASSTHROUGH_ALIASES, catalog_key
 from kiro_crew.session import process_shutdown_requested
 
 if TYPE_CHECKING:
@@ -93,19 +95,50 @@ def ran_result(stop_reason: str, *, terminal: bool) -> str:
     return RESULT_COMPLETED if stop_class.is_success else RESULT_FAILED
 
 
-def _engine_ended(turn: _ChatTurn) -> bool:
-    """Whether the engine itself ended the prompt, so its figures and model are whole.
+def _engine_ended(event: Any) -> bool:
+    """Whether the engine itself ended the prompt with *event*, the turn's terminal, so its
+    figures and model are whole.
 
     The gateway ends one it gave up on with a stop reason of its own, with none, or with
-    ``end_turn`` marked synthetic. The terminal's own reason is read: a cancel that lands
-    while the turn settles overwrites ``_stop_reason``.
+    ``end_turn`` marked synthetic.
     """
-    if turn._crew_log_terminal is None or turn._terminal_synthetic:
+    if event.synthetic_completion:
         return False
-    reason = str(turn._crew_log_terminal.get("stop_reason") or "")
+    reason = str(event.stop_reason or "")
     if reason in ("", STOP_REASON_STALE_RECOVER, STOP_REASON_TIMEOUT):
         return False
     return not reason.startswith("error:")
+
+
+def _one_claude_model(a: str, b: str) -> bool:
+    """Whether the ``catalog_key`` forms *a* and *b* name one model: they are equal, or one adds
+    only a release date or a revision, which the other leaves open."""
+    short, long = sorted((a, b), key=len)
+    if not long.startswith(short):
+        return False
+    glue, *tail = long[len(short) :].split("-")
+    return not glue and all(
+        (len(part) == 8 and part.isdigit())
+        or (part[:1] == "v" and part[1:].replace(":", "").isdigit())
+        for part in tail
+    )
+
+
+def _claude_model(setting: str | None, answered: object) -> str | None:
+    """The model of a Claude Code turn: *setting* while it names the model that
+    *answered*, else the one that answered. *setting* alone when none was told,
+    and None when what was told is no usable name."""
+    if not isinstance(answered, str):
+        return setting
+    if not answered:
+        return None
+    if setting:
+        wanted, got = catalog_key(setting), catalog_key(answered)
+        if _one_claude_model(wanted, got) or (
+            wanted in CLAUDE_CODE_PASSTHROUGH_ALIASES and wanted in got.split("-")
+        ):
+            return setting
+    return answered
 
 
 def served_by(client: object) -> dict[str, str]:
@@ -113,8 +146,9 @@ def served_by(client: object) -> dict[str, str]:
     left out when it is not known. Never raises.
 
     The model is one the engine confirmed: the one it moved the prompt onto, else the one
-    its session serves. Never the one that was only asked for, and not ``auto``. A name the
-    redactor changed, or one too long to be real, is left out whole: part of it is not a name.
+    its session serves (for Claude Code, see ``_claude_model``). Never the one that was only
+    asked for, and not ``auto``. A name the redactor changed, or one too long to be real, is
+    left out whole: part of it is not a name.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, config_option_value
     from kiro_crew.agent_sdk.kas_engine import reported_version
@@ -146,6 +180,9 @@ def served_by(client: object) -> dict[str, str]:
             # Its name for "no model was set", which says as little as ``auto``.
             if model and model.lower() == "default":
                 model = None
+            told = client if hasattr(client, "last_prompt_stats") else held
+            stats = getattr(told, "last_prompt_stats", None)
+            model = _claude_model(model, getattr(stats, "answered_by", None))
         found = {
             "model": model,
             "engine": "" if harness in (HARNESS_UNKNOWN, HARNESS_OTHER) else harness,
@@ -163,6 +200,20 @@ def served_by(client: object) -> dict[str, str]:
         return {}
 
 
+def note_engine_end(turn: _ChatTurn, event: Any) -> None:
+    """Keep what *event*, the turn's terminal, says the prompt used and what served it, when
+    the engine itself ended it.
+
+    The turn's stream loop calls it as *event* arrives, before any await: a cancel that lands
+    while the turn's usage is saved then loses neither.
+    """
+    if not _engine_ended(event):
+        return
+    turn.turn_exit.engine_ended = True
+    turn.turn_exit.billed = event.usage if usage_has_billing(event.usage) else None
+    turn.turn_exit.ran_on = served_by(turn.client)
+
+
 def note_turn_closed(turn: _ChatTurn) -> None:
     """Record how a turn that ran ended and what served it; a turn that never opened
     records nothing.
@@ -175,12 +226,13 @@ def note_turn_closed(turn: _ChatTurn) -> None:
         return
     reason = turn._stop_reason or str((terminal or {}).get("stop_reason") or "")
     turn.turn_exit.ended = ran_result(reason, terminal=terminal is not None)
+    if turn.turn_exit.engine_ended:
+        # ``note_engine_end`` read it as the prompt ended.
+        return
     ran_on = served_by(getattr(turn, "client", None))
-    turn.turn_exit.engine_ended = _engine_ended(turn)
-    if not turn.turn_exit.engine_ended:
-        # What then recovers the session may have put it on another model already: that
-        # one did not serve this turn.
-        ran_on.pop("model", None)
+    # What then recovers the session may have put it on another model already: that one did
+    # not serve this turn.
+    ran_on.pop("model", None)
     turn.turn_exit.ran_on = ran_on
 
 

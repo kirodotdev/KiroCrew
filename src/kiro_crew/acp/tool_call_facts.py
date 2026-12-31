@@ -49,15 +49,24 @@ class ToolCallFacts:
     output_bytes: int | None = None
 
     def with_output(
-        self, update: dict[str, Any], output: str, redacted: str, limit: int
+        self,
+        update: dict[str, Any],
+        output: str,
+        redacted: str,
+        limit: int,
+        *,
+        full_bytes: int | None = None,
     ) -> ToolCallFacts:
         """These facts for a frame whose whole *output* the parser gave as *redacted*,
-        shown up to *limit* characters."""
+        shown up to *limit* characters. *full_bytes* is ``_full_bytes(output, redacted)``
+        when the caller already has it."""
         cut_before_us = _engine_cut(update)
+        if not cut_before_us and full_bytes is None:
+            full_bytes = _full_bytes(output, redacted)
         return replace(
             self,
             output_truncated=cut_before_us or len(redacted) > limit,
-            output_bytes=None if cut_before_us else _full_bytes(output, redacted),
+            output_bytes=None if cut_before_us else full_bytes,
         )
 
     @property

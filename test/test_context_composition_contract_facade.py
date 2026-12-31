@@ -312,7 +312,7 @@ FACADE_LOGGER = "kiro_crew.context"
 #: composition, so the set is spelled out rather than globbed.
 OWNER_MODULES = frozenset(
     """agent_spec aws_access budget cancelled_turn_rows delivery_records inclusion markers
-    mcp_servers member member_gates output_contract replay sections session_start
+    mcp_servers member member_gates output_contract replay scratch_moved sections session_start
     store_admission tool_names turn turn_message turn_message_skills worker_mcp""".split()
 )
 
@@ -935,11 +935,11 @@ class TestPatchReach:
 
     def test_dashboard_surface_and_crew_context_gates(self, monkeypatch) -> None:
         monkeypatch.setattr(ctx, "has_dashboard_surface", lambda key: False)
-        assert len(_guidance("dashboard:x")) == 1
+        assert len(_guidance("dashboard:x")) == 2
         monkeypatch.setattr(ctx, "has_dashboard_surface", lambda key: True)
-        assert len(_guidance("dashboard:x")) == 3
+        assert len(_guidance("dashboard:x")) == 4
         monkeypatch.setattr(ctx, "_agent_includes_crew_context", lambda agent: False)
-        assert len(_guidance("dashboard:x")) == 1
+        assert len(_guidance("dashboard:x")) == 2
 
     def test_post_compaction_caps(self, rig: _Rig, monkeypatch) -> None:
         rig.seed_skill("alpha")

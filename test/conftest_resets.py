@@ -15,6 +15,7 @@ import warnings
 import pytest
 from conftest_guards import per_test_guard
 from conftest_opt_in import drain_breadcrumb_writes
+from conftest_resets_app_boot import _forget_app_boot_latch  # noqa: F401
 from conftest_resets_resource_subs import _reset_resource_subscription_state  # noqa: F401
 
 
@@ -178,10 +179,9 @@ def _approve_every_mcp_launch(request, _floor_monkeypatch):
     gatewayd refuses a target command or declared env the operator has not
     approved (``mcp_gateway.launch_approval``), and a hermetic home has no
     approval store, so every resolver and forwarding test would otherwise
-    exercise the refusal instead of the behaviour it pins. The stub toggle and
-    seeding resolve the launch they approve from the agent specs, which a
-    hermetic home does not carry either, so each name resolves to one stand-in
-    launch. A module that tests the approval itself sets
+    exercise the refusal instead of the behaviour it pins. The stub toggle and seeding
+    resolve what they approve from the agent specs, which it does not carry either, so
+    each name resolves to one stand-in launch. A module that tests the approval itself sets
     ``ENFORCE_LAUNCH_APPROVAL = True``.
     """
     if getattr(request.module, "ENFORCE_LAUNCH_APPROVAL", False):
@@ -191,7 +191,8 @@ def _approve_every_mcp_launch(request, _floor_monkeypatch):
     except ImportError:
         return
     monkeypatch = _floor_monkeypatch
-    monkeypatch.setattr(launch_approval, "launch_approved", lambda *_a, **_k: True)
+    for check in ("launch_approved", "edited_launch_has_no_env"):
+        monkeypatch.setattr(launch_approval, check, lambda *_a, **_k: True)
 
     def _stand_in_launches(names, **_kwargs):
         env_hash = launch_approval.env_fingerprint({})
@@ -623,7 +624,7 @@ def _forget_enterprise_profile_pin():
 
 @per_test_guard
 def _forget_pinned_gateway_spec_path():
-    """Forget the gateway ``PATH`` part a broker start or gatewayd pins for its life."""
+    """Forget the gateway ``PATH`` part a broker start or gatewayd pins, and found Node trees."""
     import sys
 
     def forget() -> None:
@@ -631,6 +632,7 @@ def _forget_pinned_gateway_spec_path():
         if module is not None:
             module._PINNED_GATEWAY_SPEC_PATH = None
             module._RESCANNED_NODE_DIRS = ()
+            module._NODE_TREES_FOUND = {}
 
     forget()
     yield
@@ -1238,6 +1240,10 @@ def _reset_live_execution_records():
         # Guard lines on runs not yet reported; read softly, so prove.py's revert runs.
         guards = sys.modules.get("kiro_crew.subagent_backend_guards")
         getattr(guards, "_unreached", set()).clear()
+        # And the tasks still working out a checkout agent's line, whose loop is gone.
+        getattr(guards, "_telling", set()).clear()
+        getattr(guards, "_telling_for", {}).clear()
+        getattr(guards, "_told_at", {}).clear()
         # The overflow throttle is scalar process state, not a container, so it
         # needs its own reset. A test that leaves the flag ARMED makes the next
         # test's first episode silent, which reads as a missing log line rather
@@ -1357,6 +1363,7 @@ def _reset_waiting_sends():
             "_WAITING_CHANNEL_TURNS",
             "_PENDING_SLOTS",
             "_PENDING_QUEUE_IDS",
+            "_PENDING_ROW_MIDS",
             "_RUNNING_SLOTS",
         ):
             getattr(module, name, {}).clear()
@@ -1946,6 +1953,27 @@ def _reset_materialized_agents_snapshot():
         for name in ("_MATERIALIZED_SEEN", "_MATERIALIZED_STEMS"):
             if hasattr(loader_mod, name):
                 setattr(loader_mod, name, {})
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _no_mcp_server_check_left_running():
+    """No test inherits another test's running MCP server checks, or their shutdown.
+
+    The gateway's exit sets ``_CHECKS_CLOSED``; left set, every later check on the worker
+    would end the server it had just started.
+    """
+
+    def clear() -> None:
+        probe = sys.modules.get("kiro_crew.mcp_discovery_probe")
+        for name in ("_CHECKS_CLOSED", "_RUNNING_CHECKS"):
+            if hasattr(probe, name):
+                getattr(probe, name).clear()
 
     clear()
     try:

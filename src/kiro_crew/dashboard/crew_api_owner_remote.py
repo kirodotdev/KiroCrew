@@ -20,7 +20,7 @@ owner check refuses it unless that check asks :func:`admitted`.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
@@ -131,6 +131,23 @@ def yes_holds(credential: Any, grants: Any) -> YesHolds:
         return not stopped(credential, grants)
 
     return YesHolds(lambda: grants.works_now(credential.grant_id) and now(), now)
+
+
+def turn_standing(credential: Any, grants: Any) -> Callable[[], bool] | None:
+    """``None`` when a turn *credential* started may not run on now, else a check that
+    answers from memory alone whether it still may. Raises what reading the record raises.
+
+    A renewal ends the credential, not the turn, which runs to the grant's new end
+    (``crew_api_responses._stop_when_expired``). So the grant is asked here, not the
+    credential's own end and renewals, as :func:`stopped` asks them."""
+    grant_id = credential.grant_id
+
+    def now() -> bool:
+        given = grants.given_in_memory(grant_id)
+        ends = 0.0 if given is None else given[0]
+        return ends > grants._clock() and not grants.stopped_in_memory(grant_id)
+
+    return now if grants.active_now(grant_id) and now() else None
 
 
 async def stopped_meanwhile(request: web.Request) -> bool:

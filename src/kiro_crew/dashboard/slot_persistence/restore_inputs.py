@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import history_patience, mcp_apps_render
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.dashboard.chat_utils import effective_session_key
+from kiro_crew.dashboard.chat_utils import _history_key_for, effective_session_key
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.session_agent_selection import session_agent_selection_name
@@ -670,6 +670,26 @@ def _is_app_owned_channel_row(meta: dict, history_key: str) -> bool:
     return False
 
 
+def reopened_link(log: ConversationLog | None, slot_key: str, history_key: str) -> tuple[str, str]:
+    """The link *history_key*'s line names, and the one its reopen as *slot_key* takes. Blocking.
+
+    The second is ``""`` where either side has a sandbox floor
+    (``chat_sandbox_floor.link_refused``): the chat then opens on its own session, as a
+    restart opens it. Where that cannot be told, the ``OSError`` fails the reopen: the chat
+    stays closed and keeps its link. The caller compares the first with the line it opens.
+    Both are ``""`` with no *log*, for a caller that restores no link.
+    """
+    from kiro_crew.chat_sandbox_floor import link_refused
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    line = log.get_metadata(history_key) if log is not None else {}
+    link = str(line.get("linked_session_key") or "")
+    if link and link_refused(link, _history_key_for(slot_key), history_key):
+        cp._refuse_foreign_link(history_key, link)
+        return link, ""
+    return link, link
+
+
 def is_cron_link(link: str) -> bool:
     """Whether a tab's own *link* is a ``cron:`` key: a job's tab, never a channel's.
 
@@ -707,13 +727,22 @@ def marks_channel(meta: dict[str, Any], slot_key: str, link: str) -> bool:
 def _recent_session_slot_name(key: str) -> str | None:
     """Map a ``list_sessions()`` key to its dashboard slot name, or skip it.
 
+    The name is the one the slot gets (``_normalize_slot_key``). A file stored under an old
+    name (``dashboard_dashboard_<name>``, ``dashboard_café``) shares it with the tab it would
+    open as, so a caller that asks whether that tab is open finds it.
+
     Returns ``None`` for a key this restore path does not own. Channel-born
     sessions are restored by ``channel_slot_reconciler``, which reads their
     transcripts in an executor — pulling them in here would put a large
-    transcript's read in front of the whole gateway at startup.
+    transcript's read in front of the whole gateway at startup. Nor does it own an old copy
+    of a Bot's thread: that thread opens from its own file only.
     """
-    if key.startswith("dashboard:"):
-        return key.removeprefix("dashboard:")
-    if key.startswith("dashboard_"):
-        return key.removeprefix("dashboard_")
-    return None
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+    from kiro_crew.members import DM_SLOT_KEY_PREFIX
+
+    if not key.startswith(("dashboard:", "dashboard_")):
+        return None
+    name = cp._normalize_slot_key(key)
+    if name.startswith(DM_SLOT_KEY_PREFIX) and name != key[len("dashboard_") :]:
+        return None
+    return name

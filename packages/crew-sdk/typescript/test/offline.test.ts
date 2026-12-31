@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import * as sdk from '../src/index.js';
-import { createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, getConversation, getOwnerBotHealth, listModels, StreamClosedError, unwrap } from '../src/index.js';
+import { cancelChatTurn, createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, deleteQueuedChatMessage, getConversation, getOwnerBotHealth, listModels, listOwnerBotMcpServers, StreamClosedError, unwrap } from '../src/index.js';
 import type { Error as CrewErrorBody, OwnerQuestion } from '../src/index.js';
 
 // Compiled to dist/test/, so the spec is three levels up.
@@ -123,6 +123,39 @@ test('createChatMessage sends the text and the key and reads the 202', async () 
   assert.deepEqual(await request.json(), { text: 'hello' });
 });
 
+test('cancelChatTurn names the turn and reads the 200', async () => {
+  const sent = { object: 'chat.cancel', chat: 'chat_1', response_id: 'resp_1', status: 'cancelling' };
+  const { seen, fetch } = fake(() => json(200, sent));
+  const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  const stopped = unwrap(
+    await cancelChatTurn({
+      client: crew.client,
+      path: { chat_id: 'chat_1' },
+      body: { response_id: 'resp_1' },
+    }),
+  );
+  assert.equal(stopped.status, 'cancelling');
+  const request = seen[0]!;
+  assert.equal(request.method, 'POST');
+  assert.equal(new URL(request.url).pathname, '/v1/crew/chats/chat_1/cancel');
+  assert.deepEqual(await request.json(), { response_id: 'resp_1' });
+});
+
+test('a message can wait and be taken back', async () => {
+  const answers = [
+    json(202, { id: 'msg_1', object: 'chat.message', chat: 'chat_1', status: 'queued', response_id: null }),
+    json(200, { id: 'msg_1', object: 'chat.queued_message', deleted: true }),
+  ];
+  const { seen, fetch } = fake(() => answers.shift()!);
+  const { client } = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  unwrap(await createChatMessage({ client, path: { chat_id: 'chat_1' }, body: { text: 'hello', when_busy: 'queue' } }));
+  const gone = unwrap(await deleteQueuedChatMessage({ client, path: { chat_id: 'chat_1', message_id: 'msg_1' } }));
+  assert.equal(gone.deleted, true);
+  assert.deepEqual(await seen[0]!.json(), { text: 'hello', when_busy: 'queue' });
+  assert.equal(seen[1]!.method, 'DELETE');
+  assert.equal(new URL(seen[1]!.url).pathname, '/v1/crew/chats/chat_1/queue/msg_1');
+});
+
 test('a refusal is typed, and unwrap throws it', async () => {
   const body = { error: { type: 'authentication_error', code: 'invalid_token', message: 'no', param: null, request_id: 'req_1' } };
   const { fetch } = fake(() => json(401, body));
@@ -138,6 +171,29 @@ test('a refusal is typed, and unwrap throws it', async () => {
       error.type === 'authentication_error' &&
       error.requestId === 'req_1',
   );
+});
+
+test('a refusal whose error is text gives its code and message', async () => {
+  const cases = [
+    [{ error: 'The door is closed.', code: 'door_closed' }, 'door_closed', undefined, '403 door_closed: The door is closed.'],
+    [{ error: 'invalid_grant', code: 'invalid_grant', error_description: 'used' }, 'invalid_grant', 'oauth_error', '403 invalid_grant: used'],
+    [{ error: 'invalid_grant' }, 'invalid_grant', 'oauth_error', '403 invalid_grant'],
+  ] as const;
+  for (const [body, code, type, message] of cases) {
+    const { fetch } = fake(() => json(403, body));
+    const crew = createCrew({ baseUrl: 'http://crew.test', fetch });
+    const read = async () => unwrap(await listModels({ client: crew.client }));
+    const stream = async () => {
+      for await (const event of crew.streamResponse({ model: 'agent', input: 'hi' })) assert.fail(event.type);
+    };
+    for (const call of [read, stream]) {
+      await assert.rejects(call, (error: unknown) => {
+        assert.ok(error instanceof CrewApiError);
+        assert.deepEqual([error.status, error.code, error.type, error.message], [403, code, type, message]);
+        return true;
+      });
+    }
+  }
 });
 
 test('streamResponse asks for a stream once and yields each event', async () => {
@@ -600,4 +656,26 @@ test('the capabilities say whether questions can be answered', async () => {
 test('openaiOptions change only the address and the key', async () => {
   const crew = createCrew({ baseUrl: 'http://127.0.0.1:5476/', token: 'tok-1' });
   assert.deepEqual(await crew.openaiOptions(), { baseURL: 'http://127.0.0.1:5476/v1', apiKey: 'tok-1' });
+});
+
+test("a Bot's servers decode whatever an app registered", async () => {
+  const row = { object: 'crew.bot_mcp_server', revision: 'r1', status: { state: 'not_checked' } };
+  const data = [
+    { ...row, name: 'notes:args', command: '/n', args: [], env: {} },
+    { ...row, name: 'notes:text', command: '/n', args: ['80'], env: { PORT: { set: true, stored_in: 'app_registration' } } },
+    { ...row, name: 'notes:none' },
+    { ...row, name: 'later', url: 'https://a.example.com/', headers: { A: { set: true, stored_in: 'somewhere_new' } } },
+  ];
+  const { fetch } = fake(() => json(200, { object: 'list', revision: 'r1', data }));
+  const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  const listed = unwrap(await listOwnerBotMcpServers({ client: crew.client, path: { slug: 'desk' } }));
+  assert.deepEqual(
+    listed.data.map((server) => server.args),
+    [[], ['80'], undefined, undefined],
+  );
+  // Assigned to a string: a closed union would not compile with the last one.
+  const later: string | undefined = listed.data[3]?.headers?.['A']?.stored_in;
+  assert.equal(later, 'somewhere_new');
+  assert.equal(listed.data[1]?.env?.['PORT']?.stored_in, 'app_registration');
+  assert.equal(listed.data[2]?.command, undefined);
 });

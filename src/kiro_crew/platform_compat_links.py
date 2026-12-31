@@ -20,6 +20,7 @@ import os
 import pathlib
 import stat
 import sys
+import time
 from ctypes import wintypes
 from pathlib import Path
 from typing import TypeVar
@@ -734,6 +735,34 @@ class PinnedDirectory:
             return
         os.rmdir(os.path.join(self._path, name))
 
+    def create_file(self, name: str, mode: int = 0o600) -> int:
+        """Create the new file *name* in this directory: a write descriptor.
+
+        Any entry already at the name, a link included, raises ``FileExistsError``. On
+        Windows the name is reached through this directory's NAME, which a junction set
+        in place can redirect while the directory is empty, so the file must really sit
+        in the directory pinned here. One that does not is removed and refused before
+        a byte is written. Release with ``os.close``.
+        """
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        if IS_POSIX:
+            return os.open(name, flags, mode, dir_fd=self._fd)
+        path = os.path.join(self._path, name)
+        fd = os.open(path, flags, mode)
+        if os.name == "nt":
+            try:
+                _win_check_within(self._fd, fd, path)
+            except BaseException:
+                try:
+                    created = _windows_file_identity(fd)
+                finally:
+                    os.close(fd)
+                if created is not None:
+                    unlink_path_if_identity(path, created, directory=False)
+                raise
+        return fd
+
     def child(self, name: str) -> PinnedDirectory:
         """Pin the child directory *name*, reached through this pin.
 
@@ -1235,7 +1264,16 @@ def open_file_no_reparse(
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         if nonblocking:
             flags |= getattr(os, "O_NONBLOCK", 0)
-        return os.open(os.fspath(path), flags)
+        deadline = time.monotonic() + 1
+        while True:
+            try:
+                return os.open(os.fspath(path), flags)
+            except BlockingIOError:
+                from kiro_crew.atomic_write import on_event_loop
+
+                if on_event_loop() or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.001)
 
     fd = _win_open_without_following(path, deny_write=deny_write)
     try:

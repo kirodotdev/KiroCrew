@@ -49,17 +49,13 @@ from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequence
 
 from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
-from kiro_crew.acp.mcp_relay_note import NOTES_ENV
+from kiro_crew.acp.mcp_relay_note import NOTES_ENV, STAND_IN_BACKENDS
 from kiro_crew.acp.npm_windows_shim import _npm_windows_shim_target  # noqa: F401
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
 from kiro_crew.acp.spawn_env_record import log_spawn_env
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import _STDOUT_BUFFER_LIMIT
-from kiro_crew.agent_sdk.backends import (
-    ACP_BACKENDS_MCP_FAILURE_ENDS_START,
-    ACP_BACKENDS_MCP_SILENCE_HOLDS_START,
-    launch_for,
-)
+from kiro_crew.agent_sdk.backends import launch_for
 from kiro_crew.constants import (
     KIROCREW_SPAWN_INSTANCE_ENV,
     KIROCREW_SPAWNED_ENV,
@@ -1125,8 +1121,9 @@ async def resolve_self_served_launch(backend: str) -> tuple[str, list[str], str,
 
     Off-loop, like the per-harness resolutions it replaces: the ladder reads the
     environment and stats candidate paths. Cached per backend until the cached file
-    is gone (:func:`resolution_gone`). A cached miss stays for the gateway's life,
-    which is what the install probe's ``restart_required`` answer reports on.
+    is gone (:func:`resolution_gone`) or OpenCode's version is refused. A cached miss
+    stays for the gateway's life, which is what the install probe's ``restart_required``
+    answer reports on.
 
     Kiro-cli does not reach here and neither do the three Node adapters, so this
     adds no step and no conditional to their construction paths (harness-parity
@@ -1176,7 +1173,9 @@ class LaunchHost(Protocol):
     _sandbox_cleanup: str | None
     _sandbox_wrapped_by_crew: bool
     _sandbox_hidden_dirs: tuple[str, ...]
+    _spawn_write_dirs: tuple[str, ...]
     _spawn_sandbox_tier: str
+    _applied_sandbox_tier: str
     _ssh_auth_sock_forwarded: bool
     _child_env_names: frozenset[str]
     _spawn_work_dir: str
@@ -1676,6 +1675,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # floor change racing the wrap cannot record a tier looser than the one it
     # applied.
     tier_before = await asyncio.to_thread(tools.effective_sandbox_tier, request.sandbox_mode)
+    applied: list[str] = []
     argv, host._sandbox_cleanup = await request.wrap_child(
         tools.wrap_argv_async,
         argv,
@@ -1683,6 +1683,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         strip_python_env=True,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         forward_ssh_auth_sock_out=forward_applied,
+        applied_tier_out=applied,
         # Credential homes the standard tier exposes for kiro-cli's sake and that
         # an enforced host has no claim on. Empty for every harness this core does
         # not enforce, so their spawn arguments are unchanged.
@@ -1718,8 +1719,15 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         tools.effective_sandbox_tier, request.sandbox_mode
     )
     host._spawn_sandbox_tier = stricter_tier(tier_before, tier_after)
+    host._applied_sandbox_tier = applied[-1] if applied else ""
     sandbox_wrapped_argv = tuple(argv)
     host._sandbox_hidden_dirs = tuple(request.extra_hidden_dirs)
+    # The folders this spawn handed the wrap as its own: the ones the Windows
+    # harness mask labels writable, once (``wrap_harness_session``). A session
+    # opened later on this process in another folder cannot write there, so the
+    # sub-agent placement reads this before it shares the process.
+    spawn_project = str(getattr(host, "_spawn_work_dir", "") or "")
+    host._spawn_write_dirs = tuple(p for p in (spawn_project, *scratch_window) if p)
     # The verdict this child's environment is built with -- the wrap's own, so a
     # socket the wrap dropped stays dropped -- so a server the engine starts later
     # is judged on it, not on a later config or floor.
@@ -1843,8 +1851,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         # Own allocation failed (inherited temp) but the tree's work directory is
         # mounted: the prompt-visible name still points there.
         env["KIROCREW_SCRATCH"] = str(host._shared_scratch)
-    stood_in_for = ACP_BACKENDS_MCP_FAILURE_ENDS_START | ACP_BACKENDS_MCP_SILENCE_HOLDS_START
-    if request.backend in stood_in_for:
+    if request.backend in STAND_IN_BACKENDS:
         # Where a relay in front of one of its servers says why it stood in for it.
         env[NOTES_ENV] = str(host._scratch_dir or "")
     request.env_after_scratch(env)

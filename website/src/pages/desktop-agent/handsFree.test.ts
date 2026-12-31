@@ -1,10 +1,9 @@
 /**
- * The hands-free session's rules (`handsFree.ts`): who an utterance is for, the
+ * The hands-free session's rules (`handsFree.ts`): the name said first, the
  * self-echo guard and barge-in. Every time is passed in, so nothing here waits.
  */
 import { describe, expect, it } from 'vitest'
 import {
-  addressee,
   asksQuestion,
   BARGE_IN_LEVEL,
   BARGE_IN_QUIET_MS,
@@ -13,27 +12,23 @@ import {
   BargeIn,
   casefold,
   ECHO_STRIKES,
-  ECHO_TAIL_MS,
   echoShare,
-  FOLLOW_UP_MS,
   isEcho,
-  leadingAddress,
+  LATE_WORDS_MS,
   SESSION_IDLE_MS,
   SOUND_WITHOUT_WORDS_MS,
   SPEECH_ONSET_LEVEL,
   SpeechStart,
   tokens,
-  type Heard,
-  voiceAt,
+  withoutAddress,
 } from './handsFree'
 
 const NAME = 'Kiro Crew'
-const quiet: Heard = { voice: 'clear', followUp: false, spoken: [], productName: NAME }
 
 describe('the constants the RFC names', () => {
-  it('holds the session for 5 minutes, a follow-up for 8 s, and barge-in to 300 ms within 150 ms', () => {
+  it('holds the session for 5 minutes, late words for 8 s, and barge-in to 300 ms within 150 ms', () => {
     expect(SESSION_IDLE_MS).toBe(5 * 60_000)
-    expect(FOLLOW_UP_MS).toBe(8_000)
+    expect(LATE_WORDS_MS).toBe(8_000)
     expect(BARGE_IN_SPEECH_MS).toBe(300)
     expect(BARGE_IN_STOP_MS).toBe(150)
     expect(ECHO_STRIKES).toBe(3)
@@ -48,54 +43,54 @@ describe('tokens', () => {
   })
 })
 
-describe('leadingAddress: the name said first, as whole casefolded tokens', () => {
+describe('withoutAddress: the name said first, as whole casefolded tokens', () => {
   it('takes the full name or its first word at the start, and its mark', () => {
-    expect(leadingAddress('Kiro Crew, open Notes', NAME)).toEqual({ named: true, rest: 'open Notes' })
-    expect(leadingAddress('kiro: open Notes', NAME)).toEqual({ named: true, rest: 'open Notes' })
-    expect(leadingAddress('KIRO open Notes', NAME)).toEqual({ named: true, rest: 'open Notes' })
+    expect(withoutAddress('Kiro Crew, open Notes', NAME)).toBe('open Notes')
+    expect(withoutAddress('kiro: open Notes', NAME)).toBe('open Notes')
+    expect(withoutAddress('KIRO open Notes', NAME)).toBe('open Notes')
   })
 
   it('takes it after one greeting word, the greeting with it', () => {
-    expect(leadingAddress('Hey Kiro Crew, open Mail', NAME)).toEqual({ named: true, rest: 'open Mail' })
-    expect(leadingAddress('hi kiro open mail', NAME)).toEqual({ named: true, rest: 'open mail' })
-    expect(leadingAddress('Hello, Kiro. Open Mail', NAME)).toEqual({ named: true, rest: 'Open Mail' })
-    expect(leadingAddress('OK Kiro, open Mail', NAME)).toEqual({ named: true, rest: 'open Mail' })
-    expect(leadingAddress('Okay Kiro Crew: open Mail', NAME)).toEqual({ named: true, rest: 'open Mail' })
+    expect(withoutAddress('Hey Kiro Crew, open Mail', NAME)).toBe('open Mail')
+    expect(withoutAddress('hi kiro open mail', NAME)).toBe('open mail')
+    expect(withoutAddress('Hello, Kiro. Open Mail', NAME)).toBe('Open Mail')
+    expect(withoutAddress('OK Kiro, open Mail', NAME)).toBe('open Mail')
+    expect(withoutAddress('Okay Kiro Crew: open Mail', NAME)).toBe('open Mail')
   })
 
   it('a greeting alone, two of them, or another word first is no address', () => {
-    expect(leadingAddress('Hey, open Mail', NAME)).toEqual({ named: false, rest: 'Hey, open Mail' })
-    expect(leadingAddress('hey hey Kiro open Mail', NAME).named).toBe(false)
-    expect(leadingAddress('please kiro crew open mail', NAME).named).toBe(false) // brand-ok: a transcript in lowercase
-    expect(leadingAddress('so Kiro, open Mail', NAME).named).toBe(false)
+    expect(withoutAddress('Hey, open Mail', NAME)).toBe('Hey, open Mail')
+    expect(withoutAddress('hey hey Kiro open Mail', NAME)).toBe('hey hey Kiro open Mail')
+    expect(withoutAddress('please kiro crew open mail', NAME)).toBe('please kiro crew open mail') // brand-ok: a transcript in lowercase
+    expect(withoutAddress('so Kiro, open Mail', NAME)).toBe('so Kiro, open Mail')
   })
 
   it('the name anywhere but first is a mention: nothing is taken out', () => {
     const room = 'Tell Kiro Crew to open Mail when you get back'
-    expect(leadingAddress(room, NAME)).toEqual({ named: false, rest: room })
-    expect(leadingAddress('open Mail, Kiro', NAME)).toEqual({ named: false, rest: 'open Mail, Kiro' })
-    expect(leadingAddress('what is Kiro Crew?', NAME)).toEqual({ named: false, rest: 'what is Kiro Crew?' })
+    expect(withoutAddress(room, NAME)).toBe(room)
+    expect(withoutAddress('open Mail, Kiro', NAME)).toBe('open Mail, Kiro')
+    expect(withoutAddress('what is Kiro Crew?', NAME)).toBe('what is Kiro Crew?')
   })
 
   it('never matches inside a word or the second word alone', () => {
-    expect(leadingAddress('Kirov is a city', NAME).named).toBe(false)
-    expect(leadingAddress('crew, open Mail', NAME).named).toBe(false)
-    expect(leadingAddress('kirocrew open Mail', NAME).named).toBe(false)
+    expect(withoutAddress('Kirov is a city', NAME)).toBe('Kirov is a city')
+    expect(withoutAddress('crew, open Mail', NAME)).toBe('crew, open Mail')
+    expect(withoutAddress('kirocrew open Mail', NAME)).toBe('kirocrew open Mail')
   })
 
   it('follows the name the edition gives, not a fixed one', () => {
-    expect(leadingAddress('Nova, open Mail', 'Nova Desk')).toEqual({ named: true, rest: 'open Mail' })
-    expect(leadingAddress('Kiro, open Mail', 'Nova Desk').named).toBe(false)
+    expect(withoutAddress('Nova, open Mail', 'Nova Desk')).toBe('open Mail')
+    expect(withoutAddress('Kiro, open Mail', 'Nova Desk')).toBe('Kiro, open Mail')
   })
 
   it('a bare name, greeted or not, leaves nothing', () => {
-    expect(leadingAddress('Kiro.', NAME)).toEqual({ named: true, rest: '' })
-    expect(leadingAddress('Hey Kiro Crew!', NAME)).toEqual({ named: true, rest: '' })
+    expect(withoutAddress('Kiro.', NAME)).toBe('')
+    expect(withoutAddress('Hey Kiro Crew!', NAME)).toBe('')
   })
 
   it('a later mention of the name stays in the request', () => {
-    expect(leadingAddress('Kiro, what is Kiro Crew?', NAME)).toEqual({ named: true, rest: 'what is Kiro Crew?' })
-    expect(leadingAddress('Kiro Crew, what is Kiro?', NAME)).toEqual({ named: true, rest: 'what is Kiro?' })
+    expect(withoutAddress('Kiro, what is Kiro Crew?', NAME)).toBe('what is Kiro Crew?')
+    expect(withoutAddress('Kiro Crew, what is Kiro?', NAME)).toBe('what is Kiro?')
   })
 })
 
@@ -122,87 +117,6 @@ describe('asksQuestion', () => {
     expect(asksQuestion('Which file should I open?')).toBe(true)
     expect(asksQuestion('要打开哪个文件？  ')).toBe(true)
     expect(asksQuestion('I opened it.')).toBe(false)
-  })
-})
-
-describe('voiceAt', () => {
-  it('is over while the voice plays, tail for a short while after it, clear otherwise', () => {
-    expect(voiceAt(1_000, [])).toBe('clear')
-    expect(voiceAt(1_000, [{ since: 500, ended: null }])).toBe('over')
-    expect(voiceAt(400, [{ since: 500, ended: null }])).toBe('clear')
-    expect(voiceAt(2_000, [{ since: 500, ended: 2_000 }])).toBe('over')
-    expect(voiceAt(2_001, [{ since: 500, ended: 2_000 }])).toBe('tail')
-    expect(voiceAt(2_000 + ECHO_TAIL_MS, [{ since: 500, ended: 2_000 }])).toBe('tail')
-    expect(voiceAt(2_001 + ECHO_TAIL_MS, [{ since: 500, ended: 2_000 }])).toBe('clear')
-  })
-
-  it('counts every stretch of a reply, not only the latest', () => {
-    // The echo began in the first stretch's tail; a second stretch began after it.
-    const spans = [
-      { since: 500, ended: 2_000 },
-      { since: 3_000, ended: null },
-    ]
-    expect(voiceAt(1_200, spans)).toBe('over')
-    expect(voiceAt(2_200, spans)).toBe('tail')
-    expect(voiceAt(2_800, spans)).toBe('clear')
-    expect(voiceAt(3_100, spans)).toBe('over')
-  })
-})
-
-describe('addressee: the core rules, in order', () => {
-  it('no words is empty', () => {
-    expect(addressee('  ', quiet)).toEqual({ to: 'empty' })
-  })
-
-  it('the agent\'s own voice is echo, even with the name in it', () => {
-    const heard: Heard = { ...quiet, voice: 'over', spoken: ['Kiro Crew opened Notes for you.'] }
-    expect(addressee('Kiro Crew opened Notes', heard)).toEqual({ to: 'echo' })
-  })
-
-  it('begun while the voice played, it is echo even in a follow-up window', () => {
-    const heard: Heard = { ...quiet, voice: 'over', followUp: true, spoken: ['Which should I open, Notes or Mail?'] }
-    expect(addressee('Notes or Mail', heard)).toEqual({ to: 'echo' })
-  })
-
-  it('begun just after the voice, a follow-up window takes it before the echo rule', () => {
-    const heard: Heard = { ...quiet, voice: 'tail', followUp: true, spoken: ['Which should I open, Notes or Mail?'] }
-    expect(addressee('Mail', heard)).toEqual({ to: 'agent', words: 'Mail' })
-  })
-
-  it('begun just after the voice with no window open, words that repeat it are echo', () => {
-    const heard: Heard = { ...quiet, voice: 'tail', spoken: ['Kiro Crew opened Notes for you.'] }
-    expect(addressee('opened Notes', heard)).toEqual({ to: 'echo' })
-  })
-
-  it('the same words, begun after the voice, are not echo', () => {
-    const heard = { ...quiet, spoken: ['Kiro Crew opened Notes for you.'] }
-    expect(addressee('Kiro Crew opened Notes', heard)).toEqual({ to: 'agent', words: 'opened Notes' })
-  })
-
-  it('the name said first makes it meant for the agent, and the address is taken out', () => {
-    expect(addressee('Kiro, open Notes', quiet)).toEqual({ to: 'agent', words: 'open Notes' })
-    expect(addressee('Hey Kiro Crew, open Mail', quiet)).toEqual({ to: 'agent', words: 'open Mail' })
-    expect(addressee('Kiro, what is Kiro Crew?', quiet)).toEqual({ to: 'agent', words: 'what is Kiro Crew?' })
-  })
-
-  it('the name said anywhere else is for the decision model, with every word kept', () => {
-    const room = 'Tell Kiro Crew to open Mail when you get back'
-    expect(addressee(room, quiet)).toEqual({ to: 'open', words: room })
-    expect(addressee('open Mail, Kiro', quiet)).toEqual({ to: 'open', words: 'open Mail, Kiro' })
-  })
-
-  it('a bare name opens a follow-up and sends nothing', () => {
-    expect(addressee('Kiro', quiet)).toEqual({ to: 'name' })
-    expect(addressee('Hey Kiro', quiet)).toEqual({ to: 'name' })
-  })
-
-  it('a follow-up is meant for the agent as it is, a mention of the name included', () => {
-    expect(addressee('the second one', { ...quiet, followUp: true })).toEqual({ to: 'agent', words: 'the second one' })
-    expect(addressee('ask Kiro Crew later', { ...quiet, followUp: true })).toEqual({ to: 'agent', words: 'ask Kiro Crew later' })
-  })
-
-  it('anything else is for the decision model to judge', () => {
-    expect(addressee('did you see the game', quiet)).toEqual({ to: 'open', words: 'did you see the game' })
   })
 })
 

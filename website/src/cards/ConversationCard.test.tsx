@@ -731,8 +731,8 @@ describe('change card', () => {
   // wait that spans both gets this ceiling instead of Testing Library's 1 s.
   const CARD_THEN_STATUS_MS = 5000
   const ROW_KEY = ['connections-status', 'crew-sign-in-row', 'gmail']
-  const KAS = 'Gmail did not ask for a sign-in, so nothing was connected. Turn on MCP sign-in by Kiro Crew to connect it.'
-  const OTHER = "Gmail did not ask for a sign-in, so nothing was connected. Connecting again won't change that here."
+  const KAS = 'Turn on MCP sign-in by Kiro Crew, then connect Gmail again.'
+  const OTHER = 'Gmail did not ask for a sign-in. Connecting again here ends the same way.'
   const RECORDED = 'not completed'
   const gmail = (over: Record<string, unknown>) => ({ slug: 'gmail', status: 'not_connected', grantPresent: false, ...over })
 

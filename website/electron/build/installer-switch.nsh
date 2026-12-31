@@ -41,12 +41,16 @@
 ; An empty file in an install for all users. It tells the app that runs there which install
 ; its update is for (runtime/update/win-prepare.js): the person's own can be there as well.
 !define KIRO_ALL_USERS_MARKER "resources\INSTALLED-FOR-ALL-USERS"
+; A progress bar that runs without an end (KiroToDisk).
+!define KIRO_GWL_STYLE -16
+!define KIRO_PBS_MARQUEE 0x08
+!define KIRO_PBM_SETMARQUEE 0x40A
 Var KiroNew       ; the folder with the complete new version, "" when there is none
 Var KiroOld       ; the folder the replaced version moves to
 Var KiroWhy       ; why there is no new version ("space", "path" or "files"), or the file that blocked the switch
 Var KiroHas       ; free megabytes at the last look
 Var KiroFiles
-Var KiroFlush     ; 1: KiroCount also has each file written to the disk (KiroNote)
+Var KiroFlush     ; 1: KiroCount also has each file written to the disk (KiroToDisk)
 Var KiroFrom
 Var KiroTo
 Var KiroInside
@@ -56,12 +60,13 @@ Var KiroGone      ; 1: that folder had to make room (KiroNotInstalled), and no w
 Var KiroWaited    ; 1: another run had the turn when this one asked for it (KiroTakeTurn)
 Var KiroStarted   ; when this installer was started (KiroNoteStart)
 Var KiroOpened    ; 1: at the last look the app itself ran, started after this installer: a person opened it
-Var KiroReopen    ; 1: the app starts at the end. A restart was asked for, or this installer ended an app a person had just opened
+Var KiroReopen    ; 1: the app starts at the end. The quit asked for that, or this installer ended an app a person had just opened
 !endif
 
 !macro KiroProgramFunctions UN
 ; Count the programs that run from a folder, this program not included. Push the
-; folder and 0 (count) or 1 (end them too), Pop the count.
+; folder and what else to do with them, Pop the count. 0: nothing. 1: end them.
+; 0x400: let them finish soon (KiroHurry), those too that have ended and are still there.
 Function ${UN}KiroPrograms
   Exch $R1
   Exch
@@ -105,7 +110,7 @@ Function ${UN}KiroPrograms
     System::Call '*$R4(i, i, i.R6)'
     ; The program that this handle names is looked at and ended. Its number alone would
     ; not do: once it has ended, Windows can give that to another one.
-    IntOp $1 $R1 | 0x1000 ; $R1 = 1 is the right to end it
+    IntOp $1 $R1 | 0x1000 ; $R1 is also the right that it takes
     System::Call 'kernel32::OpenProcess(i r1, i 0, i R6)p.R7'
     ${If} $R7 = 0
       System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i R6)p.R7'
@@ -113,12 +118,6 @@ Function ${UN}KiroPrograms
     ${If} $R7 <> 0
       StrCpy $0 ""
       System::Call 'kernel32::QueryFullProcessImageNameW(p R7, i 0, w.r0, *i ${NSIS_MAX_STRLEN})'
-      System::Call 'kernel32::GetProcessTimes(p R7, *l .r2, *l .r1, *l .r1, *l .r1)'
-      ; One that has been ended can stay on the list for seconds. 259: it still runs.
-      System::Call 'kernel32::GetExitCodeProcess(p R7, *i .r1)'
-      ${If} $1 <> 259
-        StrCpy $0 ""
-      ${EndIf}
       StrLen $1 "$R0\"
       StrCpy $1 "$0\" $1
       ${If} $1 != "$R0\"
@@ -128,19 +127,30 @@ Function ${UN}KiroPrograms
       ${If} $R6 <> $R8
         ${If} $1 == "$R0\"
         ${OrIf} $1 == "$R3\"
-          IntOp $R9 $R9 + 1
           !ifndef BUILD_UNINSTALLER
-            System::Int64Op $2 > $KiroStarted
-            Pop $2
-            ${If} $2 = 1
-              ${If} $0 == "$R0\${APP_EXECUTABLE_FILENAME}"
-              ${OrIf} $0 == "$R3\${APP_EXECUTABLE_FILENAME}"
-                StrCpy $KiroOpened 1
-              ${EndIf}
+            ${If} $R1 = 0x400
+              Push $R7
+              Call KiroHurry
             ${EndIf}
           !endif
-          ${If} $R1 = 1
-            System::Call 'kernel32::TerminateProcess(p R7, i 1)'
+          ; One that has been ended can stay on the list for seconds. 259: it still runs.
+          System::Call 'kernel32::GetExitCodeProcess(p R7, *i .r1)'
+          ${If} $1 = 259
+            IntOp $R9 $R9 + 1
+            !ifndef BUILD_UNINSTALLER
+              System::Call 'kernel32::GetProcessTimes(p R7, *l .r2, *l .r1, *l .r1, *l .r1)'
+              System::Int64Op $2 > $KiroStarted
+              Pop $2
+              ${If} $2 = 1
+                ${If} $0 == "$R0\${APP_EXECUTABLE_FILENAME}"
+                ${OrIf} $0 == "$R3\${APP_EXECUTABLE_FILENAME}"
+                  StrCpy $KiroOpened 1
+                ${EndIf}
+              ${EndIf}
+            !endif
+            ${If} $R1 = 1
+              System::Call 'kernel32::TerminateProcess(p R7, i 1)'
+            ${EndIf}
           ${EndIf}
         ${EndIf}
       ${EndIf}
@@ -175,18 +185,22 @@ Function ${UN}KiroPrograms
 FunctionEnd
 
 ; Push how many looks, 150 ms apart, to give what runs from $INSTDIR to end by
-; itself; what is left then is ended. Pop how many that were. Outside an update,
-; wait up to 7 s for them to be gone and pop how many still are not: an update goes
-; on at once, because a program that runs does not block the renames.
+; itself; what is left then is ended. Looks and no clock: with many programs on the
+; computer a look takes longer, and so does the end of a program that still saves.
+; Pop how many that were. Outside an update, wait up to 7 s for them to be gone and
+; pop how many still are not: an update goes on at once, because a program that runs
+; does not block the renames.
 Function ${UN}KiroEndPrograms
   Exch $R0
   Push $R1
   ${Do}
     Push $INSTDIR
-    ${If} $R0 > 0
-      Push 0
-    ${Else}
+    ${If} $R0 <= 0
       Push 1
+    ${ElseIf} $R0 = 17 ; half a second was not enough
+      Push 0x400
+    ${Else}
+      Push 0
     ${EndIf}
     Call ${UN}KiroPrograms
     Pop $R1
@@ -353,6 +367,37 @@ Function KiroNoteStart
   Pop $0
 FunctionEnd
 
+; Let a program of the app finish soon on a computer whose processors are all busy. One
+; that has ended keeps its files open until each of its threads has run once more. Some of
+; the app's have the lowest priority, and behind other programs' work each of them waits
+; about 4 s for its turn: together longer than KiroSwitch tries. Push the program's handle,
+; opened with 0x400. A list of all threads of the computer would do as well, but with ten
+; thousand of them it takes seconds to go through.
+Function KiroHurry
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  StrCpy $1 0
+  ${Do}
+    ; The thread that follows $1. No error (0) until there is none.
+    System::Call 'ntdll::NtGetNextThread(p r0, p r1, i 0x60, i 0, i 0, *p .r2)i.r3'
+    System::Call 'kernel32::CloseHandle(p r1)'
+    ${If} $3 <> 0
+      ${ExitDo}
+    ${EndIf}
+    System::Call 'kernel32::GetThreadPriority(p r2)i.r3'
+    ${If} $3 < 0
+      System::Call 'kernel32::SetThreadPriority(p r2, i 2)' ; just above a program at work
+    ${EndIf}
+    StrCpy $1 $2
+  ${Loop}
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
 ; Delete a folder of ours. Its programs go first: one that still runs cannot be
 ; deleted, and then the rest of what it runs from stays as well. Of a folder link, also
 ; of one on the way to a program, only the link goes, and nothing of what it leads to.
@@ -415,7 +460,7 @@ FunctionEnd
 
 ; Add the files below a folder to $KiroFiles. Names only, unless $KiroFlush is set:
 ; then Windows also writes out what it still holds of each file, without a wait for the
-; disk's own cache (2: FLUSH_FLAGS_NO_SYNC), which KiroNote empties once at the end.
+; disk's own cache (2: FLUSH_FLAGS_NO_SYNC), which KiroToDisk empties once at the end.
 Function KiroCount
   Exch $R0
   Push $R1
@@ -446,9 +491,14 @@ Function KiroCount
 FunctionEnd
 
 ; Set $KiroFiles to the number of files of the version unpacked in a folder, 0 when one is
-; missing that the app or its gateway starts with.
+; missing that the app or its gateway starts with, or that its payload-files.txt names below
+; the number. Asked again at each count: a virus scanner can take a file at any time, and
+; from the count that KiroNote notes it would be missing too. A file without names, or none,
+; changes nothing.
 Function KiroCountVersion
   Exch $0
+  Push $1
+  Push $2
   StrCpy $KiroFiles 0
   ${If} ${FileExists} "$0\${APP_EXECUTABLE_FILENAME}"
   ${AndIf} ${FileExists} "$0\resources\app.asar"
@@ -456,10 +506,28 @@ Function KiroCountVersion
   ${AndIf} ${FileExists} "$0\${KIRO_LAUNCHER}"
     Push "$0"
     Call KiroCount
+    ClearErrors
+    FileOpen $1 "$0\resources\payload-files.txt" r
+    FileRead $1 $2 ; the number
+    ${Do}
+      FileRead $1 $2
+      ${If} ${Errors}
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $2 $2 -1 ; the end of the line
+      ${IfNot} ${FileExists} "$0\$2"
+        Push "missing: $2"
+        Call KiroSay
+        StrCpy $KiroFiles 0
+      ${EndIf}
+    ${Loop}
+    FileClose $1
   ${Else}
     Push "a program is missing in $0"
     Call KiroSay
   ${EndIf}
+  Pop $2
+  Pop $1
   Pop $0
 FunctionEnd
 
@@ -539,12 +607,14 @@ Function KiroUnpack
       File "/oname=$2\${UNINSTALL_FILENAME}" "${UNINSTALLER_OUT_FILE}"
       SetOutPath "$TEMP"
       ; Count what arrived. payload-files.js wrote the number of packed files; one in
-      ; a thousand may be missing (a virus scanner took it), but no program.
+      ; a thousand may be missing (a virus scanner took it), but none that KiroCountVersion
+      ; asks for.
       Push "$2"
       Call KiroCountVersion
       ClearErrors
       FileOpen $0 "$2\resources\payload-files.txt" r
       FileRead $0 $1
+      StrCpy $1 $1 -1 ; the end of the line
       FileClose $0
       IntOp $0 $1 / 1000
       IntOp $0 $1 - $0
@@ -574,22 +644,26 @@ Function KiroUnpack
 FunctionEnd
 
 ; Say why an update did not go in ($1), for half a minute at most, because the night's
-; restart waits for it. Only a restart without a window says nothing: it comes back to an
-; app that knows how to say it. After a plain quit nothing comes back.
+; restart waits for it. Only a run without a window says nothing, when it ends with the
+; start of the app: that knows how to say it.
 Function KiroSayWhy
   ${If} $KiroVisibleUpdate == 1
   ${AndIf} $KiroReopen != 1
   ${OrIfNot} ${Silent}
+  ${OrIf} "$KiroStuck$KiroGone" != "" ; there is no app to start (KiroNotInstalled)
     ; 0x50030: OK, an exclamation mark, in front of every other window.
     StrCpy $1 "$(KiroNotUpdated)$\r$\n$\r$\n$1"
     System::Call 'user32::MessageBoxTimeoutW(p $HWNDPARENT, w r1, w "$(^SetupCaption)", i 0x50030, i 0, i 30000)'
+  ${EndIf}
+  ${If} $KiroBehind != ""
+    StrCpy $KiroBehind " --open-behind=without-update"
   ${EndIf}
 FunctionEnd
 
 ; Wait until no other run of this kind unpacks beside the install, at most 5 minutes,
 ; and keep the others waiting until this one ends. While the other still unpacks after
-; that, this one ends without a change: the version that is there stays, and comes back
-; after a restart, and the next quit's update switches to what the other unpacked.
+; that, this one ends without a change: the version that is there stays, and comes back,
+; and the next quit's update switches to what the other unpacked.
 Function KiroTakeTurn
   Push $0
   Push $1
@@ -616,13 +690,25 @@ Function KiroTakeTurn
   Pop $0
 FunctionEnd
 
-; Note where the new version lies, for the update that a later quit starts. The note
-; outlives a restart of Windows and a power cut, so everything it names is written to the
-; disk first. Windows does that by itself within about half a minute; here it takes 8 s
-; in which nobody waits. An update that switches at once after unpacking does without:
-; the person waits for it, and a power cut in that half minute costs a run of Setup.
-Function KiroNote
+; Write every file of $KiroNew to the disk, and what NTFS notes about them. Windows does that by
+; itself within about half a minute, and a power cut before it leaves a version of files with
+; the right size and no content. So nothing takes a new version for complete before this: not
+; the note (KiroNote), and not the switch of a run that has just unpacked. It takes about 6 s.
+Function KiroToDisk
   Push $0
+  Push $1
+  Push $2
+  ${IfNot} ${Silent}
+    ; The unpacker has moved the bar. Nothing says how much of this is done, and a bar that
+    ; stands still looks like a hang, so it runs through again and again meanwhile. Without
+    ; a bar, or where Windows refuses the style, these calls change nothing.
+    FindWindow $1 "#32770" "" $HWNDPARENT
+    GetDlgItem $1 $1 1004
+    System::Call 'user32::GetWindowLongW(p r1, i ${KIRO_GWL_STYLE})i.r2'
+    IntOp $0 $2 | ${KIRO_PBS_MARQUEE}
+    System::Call 'user32::SetWindowLongW(p r1, i ${KIRO_GWL_STYLE}, i r0)'
+    SendMessage $1 ${KIRO_PBM_SETMARQUEE} 1 0
+  ${EndIf}
   StrCpy $KiroFlush 1
   Push "$KiroNew"
   Call KiroCountVersion
@@ -630,10 +716,22 @@ Function KiroNote
   System::Call 'kernel32::CreateFileW(w "$KiroNew\resources\payload-files.txt", i 0x40000000, i 7, p 0, i 3, i 0, p 0)p.r0'
   System::Call 'kernel32::FlushFileBuffers(p r0)'
   System::Call 'kernel32::CloseHandle(p r0)'
+  ${IfNot} ${Silent}
+    SendMessage $1 ${KIRO_PBM_SETMARQUEE} 0 0
+    System::Call 'user32::SetWindowLongW(p r1, i ${KIRO_GWL_STYLE}, i r2)'
+  ${EndIf}
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; Note where the new version lies, for the update that a later quit starts. The note
+; outlives a restart of Windows and a power cut, so what it names is on the disk first.
+Function KiroNote
+  Call KiroToDisk
   WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}\Prepared" Folder "$KiroNew"
   WriteRegDWORD HKCU "${INSTALL_REGISTRY_KEY}\Prepared" Files $KiroFiles
   WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}\Prepared" Build "${APP_64_HASH}"
-  Pop $0
 FunctionEnd
 
 ; Set $KiroNew when a version that KiroNote noted is this build and still complete.
@@ -805,18 +903,23 @@ FunctionEnd
 ; The install goes to $KiroOld and $KiroNew becomes the install. When anything is
 ; in the way, everything goes back at once and the next try comes 500 ms later,
 ; so the old version is whole while this waits. The error flag says that 10 s of
-; tries were not enough; $KiroWhy then names the file.
+; tries were not enough; $KiroWhy then names the file. The clock ends the tries, not their
+; number: one takes longer the more programs the computer runs (KiroPrograms).
 Function KiroSwitch
   Push $0
   Push $1
+  Push $2
   Call KiroFreshFolder
   Pop $KiroOld
   StrCpy $KiroInside 0
   StrCpy $KiroWhy "$INSTDIR"
-  ${For} $0 1 20
+  StrCpy $0 0
+  System::Call 'kernel32::GetTickCount()i.r2'
+  ${Do}
     ${If} $KiroOld == ""
-      ${ExitFor}
+      ${ExitDo}
     ${EndIf}
+    IntOp $0 $0 + 1
     ${If} $0 = 3
       StrCpy $KiroInside 1
     ${EndIf}
@@ -841,6 +944,10 @@ Function KiroSwitch
     ${If} $KiroBlocked == ""
       !insertmacro KiroMoveBack "$KiroOld" "$INSTDIR"
     ${EndIf}
+    Push $INSTDIR
+    Push 0x400 ; a program of the app that has ended can still hold the file
+    Call KiroPrograms
+    Pop $1
     ${If} $KiroBlocked != ""
       ; Not even the way back is free, so both versions are spread over two folders.
       ; $KiroWhy = $KiroBlocked tells KiroNotInstalled.
@@ -853,19 +960,25 @@ Function KiroSwitch
       Push "$KiroNew"
       Call KiroRemove
       StrCpy $KiroNew ""
-      ${ExitFor}
+      ${ExitDo}
+    ${EndIf}
+    System::Call 'kernel32::GetTickCount()i.r1'
+    IntOp $1 $1 - $2
+    ${If} $1 >= 10000
+      ${ExitDo}
     ${EndIf}
     Sleep 500
-  ${Next}
+  ${Loop}
   RMDir "$KiroOld"
   SetErrors
   switched:
+  Pop $2
   Pop $1
   Pop $0
 FunctionEnd
 
 ; The end of an update, without a finish page; the exit code is set. The app comes
-; back when a restart was asked for, or when this run ended one that a person had just
+; back when the quit asked for that, or when this run ended one that a person had just
 ; opened. It then deletes what is left over once its start is over (win-prepare.js). It cannot
 ; do that below Program Files, and nothing else can when it does not start.
 Function KiroEndUpdate
@@ -1084,6 +1197,7 @@ FunctionEnd
     Pop $0
     ${If} $KiroOpened = 1
       StrCpy $KiroReopen 1
+      StrCpy $KiroBehind "" ; the person looks for it
     ${EndIf}
   ${Else}
     ${If} $installMode != "all"
@@ -1096,6 +1210,12 @@ FunctionEnd
     ${EndIf}
     ${If} $KiroNew == ""
       Call KiroUnpack
+      ${If} $KiroNew != ""
+        ; Before the look at what runs, which has to be the last thing before the switch. A
+        ; version the app has prepared is on the disk already, so the person waits for this
+        ; only here: in a first install, a run by hand, and one update from before --prepare.
+        Call KiroToDisk
+      ${EndIf}
     ${EndIf}
     ${If} $KiroNew != ""
       ${If} $KiroVisibleUpdate == 1

@@ -1754,6 +1754,11 @@ def bind_session_execution(
             fields["created_at"] = created_at
         else:
             fields.pop("created_at", None)
+        # A line that names no store already says ``""``: writing the key, which the
+        # next slot save drops again, would copy the whole transcript every turn.
+        fields["memory_store"] = execution.store.legacy_name
+        if not (fields["memory_store"] or meta.get("memory_store")):
+            del fields["memory_store"]
         return _carrier_still(meta, current)
 
     if not log.update_metadata_if(session_key, fields, still):

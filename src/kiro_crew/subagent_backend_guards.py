@@ -27,8 +27,9 @@ import asyncio
 import json
 import logging
 import threading
+import time
 import weakref
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
@@ -104,11 +105,12 @@ def _declares_pre_tool_use(spec: dict) -> bool:
     return declares_pre_tool_use_hook(spec.get("hooks"))
 
 
-def _lost_limits(raw: Any, backend: str) -> list[str]:
+def _lost_limits(raw: Any, backend: str, *, handed: bool = True) -> list[str]:
     """The guard names of *raw* ``toolsSettings`` limits a session on *backend* runs without.
 
     Kiro CLI reads the field itself; KAS receives it translated
-    (``spec_limit_loss.kas_lost_names``); every other backend runs it as
+    (``spec_limit_loss.kas_lost_names``), or not at all when *handed* is false (a
+    checkout-only agent), so every limit is lost; every other backend runs it as
     ``tools_settings_unapplied`` says, with Crew's gate applying the shell and write
     allowlists where ``ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS`` holds.
     """
@@ -130,7 +132,7 @@ def _lost_limits(raw: Any, backend: str) -> list[str]:
     if not limits:
         return []
     if backend == ACP_BACKEND_KAS:
-        names = kas_lost_names(limits)
+        names = kas_lost_names(limits) if handed else ["toolsSettings"]
     else:
         enforced = backend in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
         names = tools_settings_unapplied(limits, gate_allowlists=enforced)
@@ -168,6 +170,40 @@ def lost_guards(agent: str, folder: str, backend: str, session_key: str = "") ->
     except Exception:  # noqa: BLE001 - an unreadable file is treated as a loss
         logger.warning("agent file of %r could not be read for its guards", agent, exc_info=True)
         return (GUARD_UNREADABLE,)
+    return tuple(g for g in _GUARD_ORDER if g in guards)
+
+
+def checkout_lost_limits(agent: str, folder: str, backend: str) -> tuple[str, ...]:
+    """The limit guards of *agent*'s checkout-only file a session on *backend* runs without.
+
+    For the line only (:func:`_tell_checkout_loss`): never part of :func:`lost_guards`,
+    so it never holds, refuses or narrows a start or a failover hop. A mirrored host
+    runs the checkout's ``toolsSettings``; KAS is handed none of it. Empty when the
+    user level or a Crew folder declares *agent*
+    (``checkout_agent_limits.checkout_only_tools_settings``). Blocking file reads.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+    from kiro_crew.agent_sdk.checkout_agent_limits import checkout_only_tools_settings
+    from kiro_crew.platform.tools_settings_aliases import canonical_tools_settings
+
+    if backend == ACP_BACKEND_KIRO or not folder:
+        return ()
+    raw = checkout_only_tools_settings(agent, folder, backend)
+    if not raw:
+        return ()
+    try:  # Crew's spawn gate applies subagent.availableAgents on every backend: not lost.
+        folded = dict(canonical_tools_settings(raw)[0])
+        spawn = {k: v for k, v in folded.pop("subagent", {}).items() if k != "availableAgents"}
+        raw = {**folded, "subagent": spawn} if spawn else folded
+    except Exception:  # noqa: BLE001 - unfiltered, the line is said as before
+        logger.debug("checkout agent %r: spawn allowlist not filtered", agent, exc_info=True)
+    try:
+        # Not handed: KAS gets none of a checkout-only spec, and the other backends'
+        # branch of _lost_limits never reads it.
+        guards = _lost_limits(raw, backend, handed=False)
+    except Exception:  # noqa: BLE001 - the line is left out, the start is not touched
+        logger.debug("checkout agent %r: lost limits not read", agent, exc_info=True)
+        return ()
     return tuple(g for g in _GUARD_ORDER if g in guards)
 
 
@@ -942,6 +978,10 @@ async def _judge_run(
 
     agent, lost, configured = await asyncio.to_thread(_read)
     if not lost:
+        if say:
+            _tell_checkout_loss(
+                agent, folder, backend, info.root_session_key or info.parent_session_key, info
+            )
         return
     if configured:
         if say:
@@ -1062,6 +1102,8 @@ async def judge_step_session(
         folder = (own_cwd if isinstance(own_cwd, str) else "") or cwd or ""
         named = launch_provider_backend(provider)
         backend, name, lost, configured = await asyncio.to_thread(_read, asked, folder, named)
+        if backend is not None and not lost:
+            _tell_checkout_loss(name, folder, backend, origin_key, on_notice=on_notice)
         if backend is None or not lost:
             return
         if configured:
@@ -1075,6 +1117,173 @@ async def judge_step_session(
     logger.warning("workflow agent step refused: its backend runs without its guards")
     await _end_step_session(sessions, key, opened)
     raise WorkflowSpawnRefused(guard_refusal(name, lost, backend))
+
+
+#: The checkout-agent lines being worked out (:func:`_tell_checkout_loss`), held so a
+#: pending one is not collected before it is said.
+_telling: set["asyncio.Task[None]"] = set()
+#: The (agent, backend, folder) each pending line is for: a start of one already
+#: pending adds no line task, so racing or repeated starts add no read and no probe.
+_telling_for: dict[tuple[str, str, str], "asyncio.Task[None]"] = {}
+#: How many line tasks may be pending at once, over every (agent, backend, folder);
+#: a start past it adds none, so its line is dropped.
+LINE_TASKS_MAX = 16
+#: How many of the lines' blocking reads (the checkout read, the said check, the
+#: harness probe) run at once, each on a daemon thread of its own and never on the
+#: event loop's default executor, which every start shares. A read past it is
+#: dropped, not queued.
+LINE_THREADS_MAX = 2
+#: How long a line task waits for one blocking read before it gives the line up. A
+#: read that never returns keeps its thread, one of :data:`LINE_THREADS_MAX`.
+LINE_READ_TIMEOUT_S = 30.0
+_line_threads = threading.BoundedSemaphore(LINE_THREADS_MAX)
+#: When each (agent, backend, folder) last had its line worked out to the end (said,
+#: already said, or nothing lost), on the monotonic clock: a start within
+#: :data:`LINE_REPEAT_S` of it adds no line task. At most :data:`LINE_PAIRS_MAX`
+#: pairs are kept, the oldest dropped first.
+_told_at: dict[tuple[str, str, str], float] = {}
+LINE_REPEAT_S = 60.0
+LINE_PAIRS_MAX = 256
+
+
+class _LineDropped(Exception):
+    """Every line thread is busy, so this read is not run."""
+
+
+async def _line_read(fn: Callable[..., Any], *args: Any) -> Any:
+    """*fn(*args)* on a line thread (:data:`LINE_THREADS_MAX`), awaited for at most
+    :data:`LINE_READ_TIMEOUT_S`. Raises :class:`_LineDropped` when every line thread is
+    busy and :class:`TimeoutError` when the read takes longer.
+
+    A daemon thread, so a read that never returns holds up no gateway exit.
+    """
+    if not _line_threads.acquire(blocking=False):
+        raise _LineDropped
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[Any] = loop.create_future()
+
+    def _settle(result: Any, error: BaseException | None) -> None:
+        if future.done():
+            return
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(result)
+
+    def _run() -> None:
+        try:
+            try:
+                result, error = fn(*args), None
+            except BaseException as exc:  # noqa: BLE001 - handed to the awaiting task
+                result, error = None, exc
+        finally:
+            _line_threads.release()
+        try:
+            loop.call_soon_threadsafe(_settle, result, error)
+        except RuntimeError:  # the loop closed meanwhile: nobody waits for it
+            pass
+
+    try:
+        threading.Thread(target=_run, name="checkout-line", daemon=True).start()
+    except BaseException:
+        _line_threads.release()
+        raise
+    return await asyncio.wait_for(future, LINE_READ_TIMEOUT_S)
+
+
+async def _said_read(fn: Callable[..., Any], *args: Any) -> Any:
+    """:func:`_line_read` for :func:`say_once`'s said check and mark; a mark that finds
+    every line thread busy runs on the default executor, so a written line is always
+    marked and never said twice."""
+    try:
+        return await _line_read(fn, *args)
+    except _LineDropped:
+        if fn is not mark_said:
+            raise
+        return await asyncio.to_thread(fn, *args)
+
+
+def _tell_checkout_loss(
+    agent: str,
+    folder: str,
+    backend: str,
+    origin_key: str,
+    info: Any = None,
+    *,
+    on_notice: Callable[[str], None] | None = None,
+) -> None:
+    """Say a checkout-only agent's lost limits (:func:`checkout_lost_limits`) once.
+
+    Beside the start, never in its way: the read and the line run as their own task,
+    so the start neither waits for them nor fails with them. One task per (agent,
+    backend, folder) is pending at a time and at most :data:`LINE_TASKS_MAX` in all; a
+    start past either adds none. The checkout read, the said check and the harness probe
+    run on the line threads (:func:`_line_read`) before :func:`say_once`'s lock,
+    which then covers only the said check and the write. When every line thread is
+    busy, or the checkout read or said check outlasts :data:`LINE_READ_TIMEOUT_S`, the
+    line is dropped; a probe that outlasts it leaves the line naming no harness.
+    """
+    pair = (agent, backend, folder)
+    if pair in _telling_for or len(_telling_for) >= LINE_TASKS_MAX:
+        return
+    told_at = _told_at.get(pair)
+    if told_at is not None and time.monotonic() - told_at < LINE_REPEAT_S:
+        return
+
+    def _worked_out() -> None:
+        _told_at.pop(pair, None)
+        _told_at[pair] = time.monotonic()
+        while len(_told_at) > LINE_PAIRS_MAX:
+            del _told_at[next(iter(_told_at))]
+
+    async def _tell() -> None:
+        try:
+            told = await _line_read(checkout_lost_limits, agent, folder, backend)
+            if not told:
+                _worked_out()
+                return
+            if getattr(info, "done", False):
+                return
+            place = _line_place(origin_key, info, on_notice)
+            if place is None:
+                return
+            if await _line_read(already_said, agent, backend, told, place[0]):
+                _worked_out()
+                return
+            try:
+                way = await _line_read(_way_forward, told, backend, origin_key)
+            except asyncio.TimeoutError:  # the loss is known; only the harness to name is not
+                way = (None, PLACE_SETTINGS)
+            # shortcut: a run that already ended has reported; one ending during
+            # say_once's own reads keeps the line off its report and unsaid until a
+            # restart. Upgrade by settling the line before the run's report if that shows.
+            if not getattr(info, "done", False):
+                await say_once(
+                    agent,
+                    backend,
+                    told,
+                    origin_key,
+                    info,
+                    on_notice=on_notice,
+                    way=way,
+                    off_loop=_said_read,
+                )
+                _worked_out()
+        except (_LineDropped, asyncio.TimeoutError):
+            logger.debug("checkout agent line for %r on %s dropped", agent, backend)
+        except Exception:  # noqa: BLE001 - the line never stops a start
+            logger.warning("checkout agent line could not be said", exc_info=True)
+
+    task = asyncio.get_running_loop().create_task(_tell())
+    _telling.add(task)
+    _telling_for[pair] = task
+
+    def _done(done: "asyncio.Task[None]") -> None:
+        _telling.discard(done)
+        if _telling_for.get(pair) is done:
+            del _telling_for[pair]
+
+    task.add_done_callback(_done)
 
 
 def failover_members(info: Any, members: list[str]) -> list[str]:
@@ -1215,12 +1424,19 @@ async def say_once(
     info: Any = None,
     *,
     on_notice: Callable[[str], None] | None = None,
+    way: tuple[str | None, str] | None = None,
+    off_loop: Callable[..., Awaitable[Any]] | None = None,
 ) -> None:
     """Write the line for (*agent*, *backend*, *lost*) unless it was said there before.
 
     Marked only after the line was really written, with where it was written and
-    one security-log entry.
+    one security-log entry. *way* is :func:`_way_forward`'s answer when the caller
+    worked it out before this lock, so its probe holds up no other line. *off_loop*
+    runs the said check and the mark instead of ``asyncio.to_thread`` (the checkout
+    line's own threads, :func:`_said_read`), so a lock it holds never waits behind
+    the default executor's queue.
     """
+    run_off_loop = off_loop if off_loop is not None else asyncio.to_thread
     loop = asyncio.get_running_loop()
     lock = _say_locks.setdefault(loop, asyncio.Lock())
     async with lock:
@@ -1236,9 +1452,11 @@ async def say_once(
         key = (agent, backend, tuple(sorted(lost)))
         if on_run and key in _unreached:
             return
-        if await asyncio.to_thread(already_said, agent, backend, lost, where):
+        if await run_off_loop(already_said, agent, backend, lost, where):
             return
-        other, switch = await asyncio.to_thread(_way_forward, lost, backend, origin_key)
+        if way is None:
+            way = await asyncio.to_thread(_way_forward, lost, backend, origin_key)
+        other, switch = way
         linked = where == SAID_IN_CHAT and switch == PLACE_SETTINGS
         try:
             write(
@@ -1264,7 +1482,7 @@ async def say_once(
             _unreached.add(key)
             info._guard_said = key
             return
-        await asyncio.to_thread(mark_said, agent, backend, lost, where)
+        await run_off_loop(mark_said, agent, backend, lost, where)
 
 
 def note_reached(info: Any) -> "asyncio.Future[None] | None":

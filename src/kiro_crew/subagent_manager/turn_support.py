@@ -83,6 +83,62 @@ async def counted(events: Any, seen: list[int], info: Any) -> AsyncIterator[Any]
         runs(False)
 
 
+class Parts:
+    """Where the parts of a run's reply end, so that its report sets them apart.
+
+    The run's own tool call, or a turn that a job's end starts, ends a part. A child's
+    call does not: it can land in the middle of a sentence.
+    """
+
+    def __init__(self) -> None:
+        self.ends: list[int] = []  # the length of the reply at each
+        self._child_call = ""  # a child's call, whose own frame names no child
+
+    def note(self, event: Any, length: int) -> None:
+        """End the part at *length* when *event* is the run's own call or request for one."""
+        from kiro_crew.llm_helpers import EVENT_PERMISSION_REQUEST, EVENT_TOOL_CALL
+
+        call = getattr(event, "tool_call_id", "") or ""
+        if getattr(event, "sub_session_id", ""):
+            self._child_call = call
+        elif getattr(event, "native_child_call", False) or (call and call == self._child_call):
+            return
+        elif event.kind in (EVENT_TOOL_CALL, EVENT_PERMISSION_REQUEST):
+            self.ends.append(length)
+
+    async def over_budget(
+        self, manager: Any, info: Any, usage: Any, text: str, bailed: list[bool]
+    ) -> bool:
+        """``limit_bail.over_budget``, whose report sets the parts of *text* apart."""
+        from kiro_crew.subagent_manager import limit_bail
+
+        return await limit_bail.over_budget(manager, info, usage, text, bailed, self.apart)
+
+    def cut(self, text: str, count: int) -> str:
+        """*text* without its last *count* characters, and without the ends in them."""
+        kept = text[:-count]
+        self.ends = [end for end in self.ends if end <= len(kept)]
+        return kept
+
+    def apart(self, text: str) -> str:
+        """The whole reply *text* with a blank line where two parts meet without a space.
+
+        *text* as it is when that would change what redaction hides in it: a value the
+        model wrote around a call must still be read whole.
+        """
+        from kiro_crew.security import redact
+
+        cuts = [0]
+        for end in sorted(set(self.ends)):
+            if 0 < end < len(text) and not (text[end - 1].isspace() or text[end].isspace()):
+                cuts.append(end)
+        if len(cuts) == 1:
+            return text
+        parted = "\n\n".join(text[a:b] for a, b in zip(cuts, [*cuts[1:], len(text)]))
+        same = redact(parted).replace("\n\n", "") == redact(text).replace("\n\n", "")
+        return parted if same else text
+
+
 def shows_something(event: Any) -> bool:
     """Whether *event* is this session's own and shows on the card.
 
@@ -161,20 +217,45 @@ async def jobs_wait(
         info._jobs_wait = False
 
 
+async def failed_wake(
+    ended: Any, may_continue: Callable[[], bool], separate: Callable[[], Awaitable[None]]
+) -> str | None:
+    """After a turn a job's end started, which *ended*: the prompt that goes on from it when
+    it failed, else None.
+
+    KAS starts no turn again for that end, and the run has no prompt of its own to send
+    again. A failure of the prompt this returns is retried as any other prompt's. *separate*
+    starts its answer apart from the text the failed turn streamed.
+    """
+    import asyncio
+
+    from kiro_crew.agent_sdk import background_settle
+    from kiro_crew.agent_sdk.held_job_notices import STOP_FAILED
+
+    if getattr(ended, "stop_reason", "") != STOP_FAILED:
+        return None
+    await asyncio.sleep(background_settle.FAILED_WAKE_SETTLE_SECS)
+    if not may_continue():
+        return None
+    await separate()
+    return background_settle.FAILED_WAKE_PROMPT
+
+
 async def late_answer(
     manager: Any,
     info: Any,
     usage: Any,
     ended: Any,
     record: Callable[[Any], None],
-    separate: Callable[[], Awaitable[None]],
+    separate: Callable[[str], Awaitable[None]],
 ) -> str | None:
     """After a prompt that *ended* well, the next one when an approval card of the run was
     answered since, waiting for the cards still open (``LateApprovals.next_prompt``).
 
     A run over its credit budget waits for none. *record* writes the ended prompt's usage
     row, before the wait, which a stop can cut and which is no part of the prompt's time.
-    *separate* starts the answer of the next prompt on its own.
+    *separate* starts the answer of the next prompt on its own, under a heading: the parent
+    reads both answers as one result.
     """
     from kiro_crew.agent_sdk.drivers.acp_vocab import classify_stop_reason
     from kiro_crew.subagent_manager import limit_bail
@@ -188,8 +269,15 @@ async def late_answer(
     record(ended)
     told = await late.next_prompt()
     if told is not None:
-        await separate()
+        await separate(late.heading)
     return told
 
 
-__all__ = ["counted", "jobs_wait", "late_answer", "publish_execution", "servers_reader"]
+__all__ = [
+    "counted",
+    "failed_wake",
+    "jobs_wait",
+    "late_answer",
+    "publish_execution",
+    "servers_reader",
+]

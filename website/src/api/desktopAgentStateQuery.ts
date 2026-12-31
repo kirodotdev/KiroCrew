@@ -52,5 +52,7 @@ export function readDesktopAgentState(value: unknown): DesktopAgentState | null 
     slot: text(raw.slot),
     session_key: text(raw.session_key),
     run,
+    ...(typeof raw.waiting === 'number' && raw.waiting > 0 ? { waiting: raw.waiting } : {}),
+    ...(typeof raw.cleared === 'number' && raw.cleared > 0 ? { cleared: raw.cleared } : {}),
   }
 }

@@ -244,6 +244,14 @@ def test_a_success_body_off_the_spec_is_reported_as_such() -> None:
         api.list_models(crew)
 
 
+def test_settings_from_a_gateway_without_the_change_route_still_read() -> None:
+    row = {"value": "auto", "saved": None, "source": "default", "restart_pending": False}
+    crew = _crew(lambda request: httpx.Response(200, json={"settings": {"agent.model": row}}))
+    read = api.get_owner_settings(crew)
+    assert read.version is None
+    assert read.settings["agent.model"].writable is None
+
+
 def test_stream_response_asks_for_a_stream_and_parses_each_event() -> None:
     sse = (
         ": keep-alive\n\n"
@@ -363,6 +371,26 @@ def test_a_chat_message_sends_the_text_and_the_key_and_reads_the_202() -> None:
     assert json.loads(request.content) == {"text": "hello"}
 
 
+def test_a_message_can_wait_and_be_taken_back() -> None:
+    seen: list[httpx.Request] = []
+    message = "msg_" + "0" * 32
+    queued = {"id": message, "chat": "chat_" + "0" * 32, "object": "chat.message"}
+    answers = [
+        httpx.Response(202, json={**queued, "status": "queued", "response_id": None}),
+        httpx.Response(200, json={"id": message, "object": "chat.queued_message", "deleted": True}),
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return answers[len(seen) - 1]
+
+    crew = _crew(handler, token="tok-1")
+    api.create_chat_message(crew, "chat_1", {"text": "hello", "when_busy": "queue"})
+    assert api.delete_queued_chat_message(crew, "chat_1", message).deleted is True
+    assert json.loads(seen[0].content) == {"text": "hello", "when_busy": "queue"}
+    assert (seen[1].method, seen[1].url.path) == ("DELETE", f"/v1/crew/chats/chat_1/queue/{message}")
+
+
 def test_an_inbound_webhook_is_created_and_rotated_and_the_secrets_are_read() -> None:
     seen: list[httpx.Request] = []
     webhook = {
@@ -400,6 +428,22 @@ def test_an_inbound_webhook_is_created_and_rotated_and_the_secrets_are_read() ->
     ]
     assert seen[0].headers["idempotency-key"] == "key-1"
     assert json.loads(seen[0].content) == sent
+
+
+def test_a_chat_cancel_names_the_turn_and_reads_the_200() -> None:
+    seen: list[httpx.Request] = []
+    turn = "resp_" + "0" * 32
+    answer = {"object": "chat.cancel", "chat": "chat_" + "0" * 32, "response_id": turn, "status": "cancelling"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=answer)
+
+    crew = _crew(handler, token="tok-1")
+    assert api.cancel_chat_turn(crew, "chat_1", {"response_id": turn}).status == "cancelling"
+    [request] = seen
+    assert (request.method, request.url.path) == ("POST", "/v1/crew/chats/chat_1/cancel")
+    assert json.loads(request.content) == {"response_id": turn}
 
 
 def test_a_file_upload_goes_out_as_multipart_with_its_name() -> None:
@@ -570,6 +614,23 @@ def test_an_enum_in_a_request_stays_strict() -> None:
         models.OwnerApprovalDecision(decision="maybe")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         models.OwnerApprovalDecision.model_validate({"decision": "allow_always"})
+
+
+def test_a_bots_servers_decode_whatever_an_app_registered() -> None:
+    """No launch line, empty arguments, and a place or state a later server names."""
+    row = {"object": "crew.bot_mcp_server", "revision": "r1", "status": {"state": "not_checked"}}
+    kept = {"set": True, "stored_in": "app_registration"}
+    data = [
+        {**row, "name": "notes:args", "command": "/n", "args": [], "env": {}},
+        {**row, "name": "notes:text", "command": "/n", "args": ["80"], "env": {"PORT": kept}},
+        {**row, "name": "notes:none"},
+        {**row, "name": "later", "url": "https://a.example.com/", "headers": {"A": {"set": True, "stored_in": "somewhere_new"}}},
+    ]
+    listed = models.OwnerBotMcpServerList.model_validate({"object": "list", "revision": "r1", "data": data})
+    assert [server.args for server in listed.data] == [[], ["80"], None, None]
+    assert listed.data[1].env and listed.data[1].env["PORT"].stored_in == "app_registration"
+    assert listed.data[2].command is None and listed.data[2].env is None
+    assert listed.data[3].headers and listed.data[3].headers["A"].stored_in == "somewhere_new"
 
 
 def _acrew(handler: Any, **kw: Any) -> AsyncCrew:
@@ -1240,3 +1301,16 @@ def test_a_schedule_update_offers_only_what_the_gateway_takes() -> None:
     assert models.CreateScheduleRequest.model_validate(
         {"name": "n", "model": "m", "message": "x", "schedule": {"at": 1_900_000_000}}
     ).schedule
+
+
+@pytest.mark.parametrize("crew_field", [None, models.CreateResponseCrew(max_credits=None)])
+def test_a_turn_cap_of_none_is_not_sent(crew_field: models.CreateResponseCrew | None) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(401, json={})
+
+    with pytest.raises(CrewApiError):
+        api.create_response(_crew(handler), models.CreateResponseRequest(model="kiro", input="hi", crew=crew_field))
+    assert sent == [{"model": "kiro", "input": "hi"}]

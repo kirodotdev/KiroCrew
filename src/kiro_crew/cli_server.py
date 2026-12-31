@@ -278,6 +278,16 @@ async def _gateway(
 
     path_resolve_executor()
 
+    # Nothing waits for this look, which a dead network home can hold up for good; so a
+    # daemon thread, which does not hold up the exit either. Deliberate: started here, not
+    # after ready, as the MCP broker fixes its search path during the start. ``start()``
+    # waits only until the thread runs, never for the disk.
+    import threading  # here, not at module level: this facade's runtime imports are frozen
+
+    from kiro_crew import env
+
+    threading.Thread(target=env.look_for_node_trees, name="kc-node-trees", daemon=True).start()
+
     # On the PATH mise just set. It takes a child, so it overlaps the config load and the
     # ``slack.gateway`` import; ``run_gateway`` waits for it.
     node_check = asyncio.create_task(_ensure_supported_node())
@@ -306,6 +316,11 @@ async def _gateway(
     from kiro_crew.config import loosening_provenance
 
     await asyncio.to_thread(loosening_provenance.adopt_interrupted_save)
+    # Not deferrable either: every session start reads these two files, and a sandbox holds
+    # only a note folder that exists. Bound: two folders; two small files, only after a stop.
+    from kiro_crew import mcp_file_save
+
+    await asyncio.to_thread(mcp_file_save.finish_interrupted)
     # A link whose target is gone reads as absent, but it is the owner's file: a
     # default saved through it would replace the owner's settings.
     cfg_file = config_path()
@@ -576,7 +591,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew import _process_group_supervisor, update_next_start  # noqa: F401
     from kiro_crew._bootstrap import _source_checkout_root  # noqa: F401
     from kiro_crew.cli_server_peer import (  # noqa: F401
-        _CLI_LOOPBACK,
         _PEER_RESOLVE_RETRY_INTERVAL,
         _PEER_RESOLVE_RETRY_SECONDS,
         _REPUBLISH_IDENTITY_HINT,
@@ -647,6 +661,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _print_still_starting,
         _print_token_url,
         _probe_gateway_ready,
+        _ran_as_module,
         _read_log_tail,
         _replacement_is_serving,
         _resolve_restart_ready_timeout,
@@ -729,4 +744,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS  # noqa: F401
     from kiro_crew.git_tmp_packs import UPDATE_FETCH_TIMEOUT_S, reap_stale_tmp_packs  # noqa: F401
     from kiro_crew.loopback_http import stale_socket_refused  # noqa: F401
+    from kiro_crew.loopback_http import loopback_dial_host, loopback_url_host  # noqa: F401
     from kiro_crew.platform import release_apply  # noqa: F401

@@ -636,7 +636,8 @@ def test_post_reads_a_bounded_answer_and_never_follows_a_redirect(monkeypatch):
         await server.start_server()
 
         async def _session(url):
-            return aiohttp.ClientSession(), str(server.make_url(urllib.parse.urlsplit(url).path))
+            target = str(server.make_url(urllib.parse.urlsplit(url).path))
+            return aiohttp.ClientSession(), target, {}
 
         monkeypatch.setattr(crew_oauth_dcr, "_session", _session)
         try:
@@ -685,7 +686,7 @@ def test_post_reads_an_answer_that_arrives_in_pieces(monkeypatch):
             return False
 
     async def _session(url):
-        return _Session(), url
+        return _Session(), url, {}
 
     monkeypatch.setattr(crew_oauth_dcr, "_session", _session)
     status, doc, _ = asyncio.run(crew_oauth_dcr._post("https://v.example/token", form={}))

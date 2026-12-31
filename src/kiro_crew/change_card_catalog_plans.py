@@ -55,6 +55,7 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_OWNER_ACTION_GRANT,
     KIND_OWNER_ACTION_REVOKE,
     KIND_PROJECT_MCP_SERVER,
+    KIND_RESTART_GATEWAY,
     KIND_SCHEDULE_CREATE,
     KIND_SCHEDULE_UPDATE,
     KIND_SECRET_SAVE,
@@ -171,6 +172,11 @@ def _order_risk(order: tuple[Any, ...], before: Any, after: Any) -> str:
 
 #: Listener ports where 0 is off and every other port opens a way in.
 _LISTENER_PORT_SETTINGS = frozenset({"dashboard.shared_crew.tailnet_direct_https_port"})
+#: Switches whose every change widens, each way for its own reason.
+#: ``channel_servers.loops_on_schedule``: on, Loop check-ins keep waking through
+#: restarts with no one watching; off, new ones arm on the old engine, whose wakes take
+#: the chat's mode whoever set them.
+_EITHER_WAY_WIDENS_SETTINGS = frozenset({"channel_servers.loops_on_schedule"})
 
 
 def _listener_port_risk(before: Any, after: Any) -> str:
@@ -194,6 +200,8 @@ def _setting_risk(path: str, before: Any, after: Any) -> str:
         return RISK_CODE_EXEC
     if path in _LISTENER_PORT_SETTINGS:
         return _listener_port_risk(before, after)
+    if path in _EITHER_WAY_WIDENS_SETTINGS:
+        return RISK_NORMAL if before == after else RISK_WIDEN
     order = _SETTING_ORDER.get(path)
     if path == "session.max_per_creator" and isinstance(after, float) and math.isfinite(after):
         # The route saves ``int(value)``, so a card for 449.5 writes 449: rank the
@@ -203,6 +211,9 @@ def _setting_risk(path: str, before: Any, after: Any) -> str:
         # The route takes any short string and the loader applies its
         # normalised form, so rank the values the gateway will apply.
         before, after = effective_pin_scope(before), effective_pin_scope(after)
+    if path == "computer_use.desktop_agent.start_mode" and after == "trust_reads" != before:
+        # Reads runs where Approve for me cannot and the chat starts on Normal: wider there.
+        return RISK_WIDEN
     if order is not None and before in order and after in order:
         return _order_risk(order, before, after)
     segments = set(guide_catalog._SEGMENT_SPLIT.split(path.lower()))
@@ -347,6 +358,8 @@ def _server_spec_rows(name: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
         launch = str(spec["url"])
     else:
         launch = shlex.join([str(spec.get("command"))] + [str(a) for a in spec.get("args") or []])
+    from kiro_crew.change_card_mcp_server import PAIR_NAMES_KEY, pair_names
+
     rows: list[dict[str, Any]] = [{"label": name, "after": _display(launch)}]
     for field, sep in (("env", "="), ("headers", ": ")):
         values = spec.get(field)
@@ -355,6 +368,7 @@ def _server_spec_rows(name: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
                 {
                     "label": f"{name} {field}",
                     "add": [f"{k}{sep}{_display(_plain(v))}" for k, v in sorted(values.items())],
+                    PAIR_NAMES_KEY: pair_names(values, ()),
                 }
             )
     for field in sorted(set(spec) - {"command", "args", "url", "env", "headers"}):
@@ -395,14 +409,20 @@ def _crewmate_put_body(fields: dict[str, Any], expected: dict[str, Any]) -> dict
 
 
 def build_preview(
-    kind: str, params: dict[str, Any], snapshot: dict[str, Any], context: dict[str, Any]
+    kind: str,
+    params: dict[str, Any],
+    snapshot: dict[str, Any],
+    context: dict[str, Any],
+    legacy: bool = False,
 ) -> dict[str, Any]:
     """Title, changes, risk, scope and the apply plan for one proposal.
 
     *snapshot* is the gateway's read of the state the change replaces; *context*
     carries read-only facts used only for display (references, install details,
     a next run time). Raises :class:`CardCatalogError` for a proposal that would
-    change nothing or cannot apply to the current state.
+    change nothing or cannot apply to the current state. *legacy* builds a project
+    server card the way a build whose launch rows did not name a ``headersHelper``
+    showed it (``change_card_project_mcp.legacy_changes``).
     """
     p = params
     # ``widen`` carries "this grants something the member runs without asking"
@@ -470,6 +490,8 @@ def build_preview(
         if before == p["value"]:
             raise _fail("no_change", f"'{label}' already has that value")
         out["title"] = f"Change {label}"
+        # The part a press restarts is added where the card is read
+        # (``CardStore.public``), not stored: a record keeps the rows it was built with.
         out["changes"] = [{"label": label, "before": before, "after": p["value"]}]
         out["risk"] = _setting_risk(_setting_risk_key(p, snapshot), before, p["value"])
         out["apply"] = [setting_write_step(p, snapshot, p["value"])]
@@ -696,11 +718,10 @@ def build_preview(
                     "per_day": _goals.wakes_per_day(every, offer["hours"]),
                 }
             )
-            goal_body["heartbeat_offer"] = (
-                _goals.HEARTBEAT_OFFER_ACCEPTED
-                if offer["checked"]
-                else _goals.HEARTBEAT_OFFER_DECLINED
-            )
+            if offer["checked"]:
+                goal_body["heartbeat_offer"] = _goals.HEARTBEAT_OFFER_ACCEPTED
+            elif context.get(HEARTBEAT_UNTOUCHED_KEY) is not True:
+                goal_body["heartbeat_offer"] = _goals.HEARTBEAT_OFFER_DECLINED
         out["scope"] = {"members": [label], "count": 1, "only_this_member": True}
         out["apply"] = [step("PUT", _goal_path(str(snapshot["slug"])), goal_body)]
         if offer is not None and offer["checked"]:
@@ -860,6 +881,11 @@ def build_preview(
                 row if _widening_row(row, impact) else {**row, "detail": True}
                 for row in out["changes"]
             ]
+        if context.get("broker_restart"):
+            # Shown in the main view: the press restarts the MCP servers every chat shares.
+            from kiro_crew.config.component_restart import part_rows
+
+            out["changes"] += part_rows("mcp_broker", gateway_wide=True)
         out["scope"] = {"members": [label], "count": 1, "only_this_member": True}
         # An auto-approval this draft grants widens what the member runs without
         # asking, and a launch line runs third-party code. Both can be true at
@@ -936,6 +962,12 @@ def build_preview(
                 if detail.get("repo_url")
                 else []
             ),
+            # This card's install lands switched off (``mcp_discover``), so the card says it.
+            *(
+                [{"field": "enabled", "label": "Enabled", "after": False}]
+                if p["provider"] != "capability"
+                else []
+            ),
         ]
         out["risk"] = RISK_CODE_EXEC
         out["apply"] = [step("POST", "/api/mcp/discover/install", dict(p))]
@@ -962,7 +994,11 @@ def build_preview(
     elif kind == KIND_PROJECT_MCP_SERVER:
         from kiro_crew.change_card_project_mcp import build_preview as _project_mcp_preview
 
-        _project_mcp_preview(p, snapshot, out)
+        _project_mcp_preview(p, snapshot, out, legacy)
+    elif kind == KIND_RESTART_GATEWAY:
+        from kiro_crew.change_card_restart import build_preview as _restart_preview
+
+        _restart_preview(p, snapshot, out)
     elif kind in (KIND_OWNER_ACTION, KIND_OWNER_ACTION_GRANT, KIND_OWNER_ACTION_REVOKE):
         from kiro_crew import change_card_owner_kinds
 
@@ -1338,6 +1374,8 @@ def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
         KIND_MCP_ADD_CUSTOM,
         KIND_MCP_SERVER,
         KIND_PROJECT_MCP_SERVER,
+        # Each joined setting goes back on its own card or in Settings.
+        KIND_RESTART_GATEWAY,
         KIND_OWNER_ACTION,
         KIND_OWNER_ACTION_GRANT,
         KIND_OWNER_ACTION_REVOKE,
@@ -1656,6 +1694,20 @@ def _create_schedule_index(evidence: list[dict[str, Any]]) -> int:
 
 #: The ``field`` of a ``crewmate.goal`` card's Heartbeat checkbox row.
 GOAL_HEARTBEAT_FIELD = "heartbeat_offer"
+#: The private context mark of a goal card whose Heartbeat checkbox the gateway unticked
+#: and nobody has touched since: applying it answers nothing about the Heartbeat.
+HEARTBEAT_UNTOUCHED_KEY = "heartbeat_untouched"
+
+
+def heartbeat_untouched(rec: dict[str, Any], params: dict[str, Any]) -> bool:
+    """Whether card *rec*, previewed again with *params*, keeps the mark.
+
+    A preview that flips the checkbox is the person's own answer and ends it for good,
+    so a box they tick and untick again is a no.
+    """
+    return (rec.get("context") or {}).get(HEARTBEAT_UNTOUCHED_KEY) is True and params.get(
+        "heartbeat"
+    ) is False
 
 
 def _goal_heartbeat_offer(p: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any] | None:

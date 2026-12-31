@@ -31,7 +31,9 @@ profile reviewer. Step 2 runs again on the final head before every push.
 - Push as soon as a pass ends with no open Critical/High. CI reads what the local
   lanes do not (the full suites, the lanes a local run skips, its own prompts), so a
   clean head that stays local is findings you have not seen yet.
-- Run the profile's `gates[]`, never a hand-picked list of test files. The gate's
+- Run the profile's `gates[]`, never a hand-picked list of test files, and fix every
+  failure it prints before you run it again: one fix per run is the loop this gate
+  ends. The gate's
   own selection (tests that reference a changed file, names a facade re-offers,
   and the tree-scan tier of whole-tree guards) is what reaches the inventory and
   contract tests that fail on a file they never name. A hand-picked list skipped

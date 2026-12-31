@@ -410,7 +410,27 @@ class _ClaimHandoff:
 
     def withdraw(self) -> bool:
         """Whether the run's job was paused or removed while the run waited for its worker."""
-        return self._run is not None and self._run.withdraw is not None and self._run.withdraw()
+        if self._run is None or self._run.withdraw is None:
+            return False
+        self._run.withdrawn = self._run.withdraw()
+        return bool(self._run.withdrawn)
+
+    async def withdraw_starved(self, job: CronJob) -> bool:
+        """:meth:`withdraw` for a run that no worker took.
+
+        It gets the time that the run's deadline holds for a worker's check, which is unspent
+        here. Without an answer by then (the store is locked) the run counts as starved: an
+        alert too many is better than a lost one. The answer is put on the claim here, not in
+        the thread, so one that comes after the wait ended counts for nothing.
+        """
+        if self._run is None or self._run.withdraw is None:
+            return False
+        look = asyncio.to_thread(self._run.withdraw)
+        try:
+            self._run.withdrawn = await asyncio.wait_for(look, claim_vet_bound(job))
+        except asyncio.TimeoutError:
+            return False
+        return bool(self._run.withdrawn)
 
     def abandon(self) -> bool:
         """Record that the awaiter gave up; True if the payload had already started.
@@ -474,6 +494,27 @@ def _claim_backstop(job: CronJob, subprocess_bound: int) -> float:
     it.
     """
     return subprocess_bound + _SUBPROC_CLEANUP_ALLOWANCE_SECS + claim_vet_bound(job)
+
+
+def _run_cancelled_reader() -> Callable[[], bool] | None:
+    """A reader of the flags ``cancel()`` and ``stop()`` set on this task's run.
+
+    The cron callbacks hand it to the runner (``run_cancelled``), which asks it
+    right before the spawn. ``cancel()`` flags the claim before its kill call, so
+    a cancel that landed while the job was in neither spawn registry (the checks
+    ahead of the slot, before the worker took its hand-off claim, between the two
+    attempts of the config-save rerun) is still honoured. ``stop()`` flags it
+    (``_RunClaim.stopped``) before it ends the children that run, so none starts
+    behind it. None outside a run's
+    callback, where ``RUN_CLAIM`` is unset.
+    """
+    from kiro_crew.cron_service.claims import RUN_CLAIM
+
+    own = RUN_CLAIM.get()
+    if own is None or own[1] is None:
+        return None
+    claim = own[1]
+    return lambda: claim.cancelled or claim.stopped
 
 
 def _vet_at_claim_then(
@@ -624,8 +665,12 @@ async def _cron_stream_with_posttoken_resume(
     session moves to that candidate through
     ``llm_helpers.advance_fallback_after_activity`` and the candidate gets its
     own continue; a spent chain raises the last continue's error with the
-    chain's story attached, and a plain 5xx, a dropped connection or Kiro's
-    per-user rate limit raise as before. The chain is the caller's
+    chain's story attached, and a plain 5xx or a dropped connection raises.
+    Kiro's per-user rate limit never moves the session. While the request limit
+    gate paces it (``request_limit_gate.paces``), Kiro can refuse any model call of
+    a long run, so each refusal after output continues the run again, and up to
+    ``TRANSIENT_RETRIES`` in a row may end a continue before its first output; with
+    the gate off it raises. The chain is the caller's
     ``fallback_models`` (the same one ``stream_and_collect`` walks before any
     text), and a candidate the turn already left, whether in that pre-token
     walk or on an earlier turn of this session (the provider's sticky marker
@@ -645,9 +690,9 @@ async def _cron_stream_with_posttoken_resume(
       On an ``approval_mode == "auto"`` job that re-issue meets no gate and no
       human. Accepted because the window is rare.
     - The resume adds one prompt plus one backoff sleep per model the turn runs
-      on (the primary, then each fallback candidate the chain reaches) inside
-      the same per-wake deadline (``_wait_awake``); ``CancelledError`` is
-      not caught.
+      on (the primary, then each fallback candidate the chain reaches), and per
+      refusal the request limit gate paces, inside the same per-wake deadline
+      (``_wait_awake``); ``CancelledError`` is not caught.
 
     ``parts`` spans stream_and_collect's internal attempts. That retry fires
     only before any text streams, and we ASSUME (not enforced) a prompt-busy
@@ -677,10 +722,12 @@ async def _cron_stream_with_posttoken_resume(
     """
     from copy import copy
 
+    from kiro_crew.agent_sdk import request_limit as request_limit_gate
     from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_TOOL_CALL
     from kiro_crew.cron_turn_agents import cron_turn_agent
     from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
+    from kiro_crew.llm_helpers import TRANSIENT_RETRIES, _discard_failed_prompt
     from kiro_crew.security import StreamRedactor
     from kiro_crew.session_directive import strip_quoted_markers
 
@@ -750,6 +797,7 @@ async def _cron_stream_with_posttoken_resume(
     # (no continuation sent yet): a caller's own usage read counts those already.
     pending_snapshot = 0.0
     _resume_used = False  # one-shot, same style as slot._posttoken_retry_used
+    _refused_in_a_row = 0  # continues Kiro's per-user limit ended before any output
     # Throttle-exhaustion fallback chain (agent.fallback_model) for the
     # post-token arm, from the same kwarg stream_and_collect walks before any
     # text, so one caller argument governs both arms. Per claim, like the
@@ -759,6 +807,9 @@ async def _cron_stream_with_posttoken_resume(
     _fb_state: FallbackState | None = None
     # A turn a background job's end started is read, not sent; its continue is a prompt.
     agent_started = bool(stream_kwargs.pop("agent_started", False))
+    # A turn of the run's wait for its jobs, read or sent: a cut one's text and credits
+    # are the caller's to keep.
+    in_wait = bool(stream_kwargs.pop("in_wait", False)) or agent_started
     msg = message
     try:
         while True:
@@ -792,7 +843,12 @@ async def _cron_stream_with_posttoken_resume(
                 return strip_quoted_markers(preserved + text), carried_credits
             except Exception as exc:
                 partial = "".join(parts)
+                # A fired tool call counts as output, as streamed text does.
+                emitted = bool(partial) or acp_error_after_tool_activity(exc)
                 if _resume_used:
+                    _paced = request_limit_gate.paces(exc)
+                    _refused_in_a_row = _refused_in_a_row + 1 if _paced and not emitted else 0
+                    _again = _paced and _refused_in_a_row <= TRANSIENT_RETRIES
                     # The continuation's own tag sees only the continuation. The
                     # first prompt already produced output and may have run tools,
                     # so a caller must never re-send the task after this.
@@ -806,14 +862,17 @@ async def _cron_stream_with_posttoken_resume(
                     # moves to the next agent.fallback_model candidate and that
                     # candidate gets its own continue -- never the task again. The
                     # shared helper answers None for any other error, an empty
-                    # chain or a spent one (its story then rides on *exc*).
-                    if _fb_state is None:
-                        _fb_state = _posttoken_fallback_state(client, _fb_chain)
-                    _candidate = await advance_fallback_after_activity(
-                        client, _fb_state, exc, surface="cron", log_suffix=f", job={job_name}"
-                    )
-                    if _candidate is None:
-                        raise
+                    # chain or a spent one (its story then rides on *exc*). A refusal
+                    # the request limit gate paces continues on the same model.
+                    _candidate: str | None = None
+                    if not _again:
+                        if _fb_state is None:
+                            _fb_state = _posttoken_fallback_state(client, _fb_chain)
+                        _candidate = await advance_fallback_after_activity(
+                            client, _fb_state, exc, surface="cron", log_suffix=f", job={job_name}"
+                        )
+                        if _candidate is None:
+                            raise
                     # What the spent continue delivered once a refusal hop's cut is
                     # applied, and what a hop nothing answered yet hands on to the
                     # next candidate's continue (the same fold as the first resume
@@ -828,25 +887,31 @@ async def _cron_stream_with_posttoken_resume(
                     # A wake's snapshot leaves the published total for the caller's read,
                     # which a cut before the next attempt still counts (``pending_snapshot``).
                     pending_snapshot = (
-                        provider_last_turn_usage(client, consume=not agent_started).credits or 0.0
+                        provider_last_turn_usage(client, consume=not in_wait).credits or 0.0
                     )
                     carried_credits = (carried_credits or 0.0) + pending_snapshot
                     _delay = transient_retry_delay(1)
                     logger.warning(
-                        "Cron '%s': capacity/throttle error after the continue — live session "
-                        "moved to fallback %s, CONTINUE re-prompt in %.1fs: %s",
+                        "Cron '%s': capacity/throttle error after the continue — %s, "
+                        "CONTINUE re-prompt in %.1fs: %s",
                         job_name,
-                        _candidate,
+                        (
+                            f"live session moved to fallback {_candidate}"
+                            if _candidate
+                            else "the request limit gate paces it"
+                        ),
                         _delay,
                         exc,
                     )
                     if on_resume is not None:
                         on_resume()
                     await asyncio.sleep(_delay)
+                    if not emitted:
+                        # The refused continue. One the backend still holds is only read
+                        # twice: it asks for nothing new.
+                        await _discard_failed_prompt(client, f"Cron '{job_name}'")
                     msg = _CRON_POSTTOKEN_CONTINUE_MSG
                     continue
-                # A fired tool call counts as output, as streamed text does.
-                emitted = bool(partial) or acp_error_after_tool_activity(exc)
                 if not emitted or not acp_error_is_transient(exc):
                     raise
                 _resume_used = True
@@ -868,9 +933,7 @@ async def _cron_stream_with_posttoken_resume(
                 # continuation runs AcpPromptStats.carry_over(), which zeroes the
                 # per-turn credit counter, and the caller's single post-turn read
                 # would otherwise bill only the continuation.
-                carried_credits = provider_last_turn_usage(
-                    client, consume=not agent_started
-                ).credits
+                carried_credits = provider_last_turn_usage(client, consume=not in_wait).credits
                 pending_snapshot = carried_credits or 0.0
                 _delay = transient_retry_delay(1)
                 logger.warning(
@@ -893,7 +956,7 @@ async def _cron_stream_with_posttoken_resume(
         # A wake read that ends any way but a reply (an engine exit, a cut at its
         # cutoff, even during a backoff) keeps what it delivered, folded as a reply
         # is, and the credits its earlier prompts carried, for the caller to keep.
-        if agent_started:
+        if in_wait:
             try:
                 exc.partial_output = strip_quoted_markers(  # type: ignore[attr-defined]
                     preserved + delivered

@@ -60,11 +60,12 @@ differs:
 computer_list_apps()
 ```
 
-Returns the open applications with their bundle ids (on Windows, image names),
-pids and window titles. Skip this if the user named an app you can pass straight
-through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle id
-(`"com.apple.finder"`) on macOS, and an app name (`"Notepad"`) or an image name
-(`"notepad.exe"`) on Windows, matched case-insensitively.
+Returns the open apps with bundle ids (on Windows, image names), pids and window
+titles. One marked hidden or minimized (macOS) works like any other: do not ask the
+user to open it. `app="TextEdit#4312"` there is one window of several. Skip this if the
+user named an app you can pass straight through: `app` accepts a display name
+(`"Finder"`, `"Preview"`) or a bundle id (`"com.apple.finder"`) on macOS, and an app name
+(`"Notepad"`) or an image name (`"notepad.exe"`) on Windows, in any case.
 
 **If the app you need is not running, open it:**
 
@@ -72,17 +73,14 @@ through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle i
 computer_launch_app(app="Paint")
 ```
 
-Give the app's NAME as the OS knows it — the name in the Start menu or the
-Applications folder. **A filesystem path, a command line and a document are all
-refused**, because this opens an application and nothing else: launch the app, then
-open the file from inside it with the tools below.
+Give the app's NAME, as in the Start menu or the Applications folder. **A filesystem
+path, a command line and a document are all refused**. On macOS open a document or web
+page with the shell's `open -g`, else inside the app.
 
-It returns the new window's element tree, so you can act immediately without a
-separate `computer_get_state`. Two things to remember:
+It returns the new window's element tree, so act without a `computer_get_state`:
 
-- **A cold start can take ten seconds.** The result says how long it took. Do NOT
-  call it twice for one app — a second call is how you end up with two copies and two
-  unsaved documents.
+- **A cold start can take ten seconds.** Do NOT call it twice for one app: that is
+  how you end up with two copies and two unsaved documents.
 - **If the app already has a window it is not launched again.** The refusal names
   that window and carries its tree: act on it.
 
@@ -124,6 +122,9 @@ every action. `[AXPress]` and friends are the actions that element advertises
 `computer_perform_action`; an element without it refuses). The indentation is
 containment, so you can tell a toolbar button from a table cell. Then, in order:
 
+- **`(on)`, `(off)`, `(mixed)`**: a switch, a check box or a radio button now. Read it
+  before you press: a press turns an on one off. On Windows and Linux on and off are `= "1"` and `= "0"`.
+  A box on a web page without any of these has not said it yet: Chrome does after the first press.
 - **`(editable)`, `(selected)`, `(expanded)`, `(disabled)`** — state the role
   cannot carry. `(editable)` is the one to check before typing: a read-only
   field looks identical to a writable one otherwise, and typing into it
@@ -149,7 +150,7 @@ that it exists.
 | Tool | Use it for |
 |---|---|
 | `computer_click(app, element_index)` | press a button, checkbox, menu item or link; select a row (`click_count: 2` opens it) |
-| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** (see the note below). A newline is the character U+000A, which each app handles its own way; for Enter, use `computer_press_key` with `"return"` |
+| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** (see the note below). Spaces and newlines at the start and end are typed too. Where a newline could count as Enter (a field of one line, a terminal, any field on Windows) one at the start or end is left out, and the result says so. In a terminal, and in a terminal panel inside another app, a newline inside the text can run the line before it: type one line at a time there. For Enter, use `computer_press_key` with `"return"` |
 | `computer_set_value(app, element_index, value)` | replace a field's whole contents in one step. Prefer it to typing whenever you mean the field's whole value: it sends no keys. Type instead into search boxes and autocompletes, which react to each key |
 | `computer_press_key(app, element_index, key)` | a key or chord — `"return"`, `"tab"`, `"escape"`, `"cmd+s"`, `"cmd+shift+a"`. Paste (`cmd+v`) is allowed, but you cannot see the clipboard — when you know the text, prefer `computer_type_text` with the literal text |
 | `computer_scroll(app, element_index, direction, pages?)` | scroll a scrollable area (`up`/`down`/`left`/`right`) |
@@ -222,7 +223,7 @@ single/double/triple), and `click_method`:
   reached the app but nothing happened. That is the signature of an app whose
   renderer does its own hit-testing and so ignores a posted click while another
   window is in front — browser-based and iPad-ported apps behave this way (Chrome,
-  VS Code, Slack, Freeform are the ones you will meet). It is the
+  VS Code, Slack, Freeform, Office pages). It is the
   one method built on a private Apple API, so it can stop working on a future macOS —
   when it is unavailable the refusal says so and names `app_post`. Do not reach for it
   first; reach for it when a covered window is the reason a click did nothing.
@@ -317,7 +318,7 @@ became disabled.
 ### What the Effect line means
 
 Every action that worked returns one `Effect:` line; a launch and a refusal have
-none. It says what the element read back, never more. Find the line, and where it
+none. It says what the element read back, or what is different in the window. Find the line, and where it
 sits in the reply, in `references/effect-line.md` (next to this file) before you act
 on it.
 
@@ -340,25 +341,8 @@ the path to render. Use `screenshot=false` only for unwatched, structure-only wo
 
 ## A request from the desktop agent panel
 
-A user message after a `[Desktop agent request]` context entry is from the panel the
-person opened over a Mac app. The entry is Kiro Crew's, not the person's.
-
-- **Act on its `Front app:`** unless the person names another; the window list
-  outranks the entry.
-- **Kiro Crew's sessions**: `sessions_overview`, `sessions_find`, `open_in_app`,
-  not `computer_*`; `search_chat_history` for a closed chat.
-- **You can draw on the screen**: `screen_draw` writes and draws over every app when the
-  person asks you to write, draw, mark or point, or where something is; not for other
-  answers. Say it in the reply too. Prefer `element` (an index of your last
-  `computer_get_state`) to points. An action clears the drawing: draw last. In System
-  Settings point, and leave the switch to the person.
-- **`Screen: on-screen text only`**: no screenshot comes; use the tree, never ask
-  for one again.
-- **The person is at the machine.** Pointer moves are refused while they type or use
-  the mouse; every acting call after Pause, Stop or taking any app back, and once
-  the request ended. Relay the refusal; never retry around it.
-- **A separate job** goes to a sub-agent: it can act until it is done.
-- **Reply in a sentence or two**: the panel is small.
+A user message after a `[Desktop agent request]` context entry is from the panel
+over a Mac app. Read `references/desktop-panel.md` before you answer or act on it.
 
 ## Reading the refusals correctly
 
@@ -417,29 +401,5 @@ this is what stops you clicking the same wrong index four times:
 
 ## Worked example
 
-> "Rename the top file in my Documents Finder window to notes-2026.md"
-
-```
-computer_get_state(app="Finder", screenshot=True)    # screenshot=True opens the live view
-  → 0 window "Documents"
-      12 row "draft.md"
-      ...
-computer_click(app="Finder", element_index=12)       # select the row
-computer_press_key(app="Finder", element_index=12, key="return")   # rename shortcut
-computer_get_state(app="Finder", screenshot=True)     # rename mode = a visible change
-  → 13 textfield "draft.md"
-computer_set_value(app="Finder", element_index=13, value="notes-2026.md")
-computer_press_key(app="Finder", element_index=13, key="return")   # commit
-computer_get_state(app="Finder", screenshot=True)     # show the user the renamed file
-```
-
-Two things to copy from this:
-
-- **Take the new index from the refreshed tree after the keypress**: entering rename
-  mode changed the tree, so the old index for the row is no longer the index of the
-  field. Never carry an index across a UI change. The `computer_get_state` call is
-  there for the screenshot (a visible change), not to re-read indices.
-- **Three screenshots, not seven.** One to open the live view, one when the row turned
-  into a field, one to show the result. The `click`, `set_value` and the first
-  `press_key` produced no separate frame — they are steps toward one visible change,
-  and their refreshed trees already told me what I needed.
+Read `references/worked-example.md` before your first multi-step task: a Finder
+rename showing when to take a new index and when to push a screenshot.

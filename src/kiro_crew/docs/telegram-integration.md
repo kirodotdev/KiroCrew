@@ -55,7 +55,7 @@ log.
   and OS sandbox still apply to them as they do to you. Only add people you would
   let run your tools. To have their calls that need approval denied, set
   `agent.approval_mode` to `interactive` and `telegram.owner_user_id` to your own
-  ID, then restart the gateway: you get the prompt for your own calls, and theirs
+  ID. Both apply with no restart: you get the prompt for your own calls, and theirs
   are denied (see [Approving a tool](#approving-a-tool)).
 - Direct messages always work. A **group** is served only when it is a supergroup
   with Topics on, `allow_forum` is `true`, AND its `chat_id` is in
@@ -84,7 +84,9 @@ At startup the bot publishes the menu commands from `COMMAND_SPEC` through `setM
   drive, so it expires on one clock everywhere. There is deliberately no
   `telegram.yolo` setting and no per-channel wrapper around it: an approval grant
   is global by nature, and an operator who turns auto-approve off expects it off
-  everywhere rather than off in whichever surface they happened to type it in. It
+  everywhere rather than off in whichever surface they happened to type it in.
+  While YOLO is off in the dashboard, as it is by default, `/yolo on` is refused:
+  turn YOLO on in Settings > Security first. It
   does not weaken the PreToolUse gate: sensitive-path, governance-ceiling and
   deny-list blocks still refuse a tool. Only the owner can change it: the ID in
   `telegram.owner_user_id`, or, when that is unset, the one ID in
