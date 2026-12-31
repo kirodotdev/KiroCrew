@@ -402,7 +402,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWri
       </div>
       <ApprovalSubagentTask task={approvalSubagentTask} />
       {safetyFlag
-        ? <SafetyFlagReason reason={approval.pendingApproval?.meta?.safety_flag_reason} className="px-3.5 pt-1.5 shrink-0" />
+        ? <SafetyFlagReason reason={approval.pendingApproval?.meta?.safety_flag_reason} flagged={approval.pendingApproval?.meta?.safety_flagged} className="px-3.5 pt-1.5 shrink-0" />
         : <SafetyFlagLine flagged={approval.pendingApproval?.meta?.safety_flagged} className="px-3.5 pt-1.5 shrink-0" />}
       <div
         // Per request, so the next one opens at its top with its edges measured afresh.

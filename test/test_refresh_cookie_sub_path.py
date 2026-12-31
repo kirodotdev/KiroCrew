@@ -128,7 +128,7 @@ async def test_token_exchange_mints_and_trims_refresh_cookies_at_the_sub_path() 
     req = _make_request(
         path="/api/auth/me",
         query={"token": generate_token("alice")},
-        cookies={"pad": "p" * 7000, "mc_token_9999": "t", "mc_refresh_9999": "r"},
+        cookies={f"mc_token_{PORT}": "p" * 7000, "mc_token_9999": "t", "mc_refresh_9999": "r"},
         headers={"Host": f"localhost:{PORT}"},
     )
     app_get = req.app.get
@@ -198,7 +198,7 @@ async def test_every_refresh_cookie_write_clear_and_trim_uses_one_path(
     signed_in = await _exchange(
         dashboard_url,
         generate_token("alice"),
-        {"pad": "p" * 7000, "mc_token_9999": "t", "mc_refresh_9999": "r"},
+        {f"mc_token_{PORT}": "p" * 7000, "mc_token_9999": "t", "mc_refresh_9999": "r"},
     )
     no_refresh = await _exchange(
         dashboard_url,

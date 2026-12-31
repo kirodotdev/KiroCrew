@@ -645,6 +645,14 @@ describe('DesktopAgentApproval: what the chat warns about', () => {
     expect(approvalSaid(approvalOf(FLAGGED))).toMatch(/ Flagged: It sends a message\.$/)
   })
 
+  it('a sub-agent\'s flagged call, which comes with no reason, says that it was flagged and with what it acts', () => {
+    const call = approvalOf({ ...FLAGGED, pendingApproval: { role: 'permission', content: '', meta: { registry: 'coordinator', safety_flagged: '1' } } })
+    const { card } = mount(call)
+    expect(within(card()).getByTestId('safety-flag').textContent).toBe("Kiro's safety check flagged this step.")
+    expect(within(card()).getByRole('region', { name: i18nT('components.chatInput.approval_input_label') }).textContent).toBe('{"text":"See you at six."}')
+    expect(approvalSaid(call)).toMatch(/ Kiro's safety check flagged this step\.$/)
+  })
+
   it('a flagged call titled in the agent\'s own words still names what is done', () => {
     const own = { approvalLabel: 'Write to Dana', approvalPurpose: 'Write to Dana', approvalLabelRaw: 'Computer type text' }
     const { card } = mount(approvalOf({ ...FLAGGED, ...own }))

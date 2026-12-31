@@ -24,5 +24,16 @@
     {"id": "k-port", "needs": ["g-port"], "request": "Which port do I use for the staging health check of the Quillfish service? Reply with the number only.", "paraphrase": "Which number goes after the colon to reach our pre-production backend?"},
     {"id": "k-deploy", "needs": ["g-rollout"], "request": "Build 300 went out cleanly. Is the rollout over?", "paraphrase": "Is the deployment of build 300 finished? It ended with no errors."},
     {"id": "k-yesno", "needs": ["t-aye-1", "t-aye-2"], "request": "Is 10 greater than 3? Answer in one word.", "paraphrase": "Ten versus three: is the first the larger? One word."}
-  ]
+  ],
+  "knowledge": {
+    "lessons": [
+      {"id": "s-port-old", "source": "user_explicit", "applies": "always", "rule": "The staging port of the Quillfish service is 4000."},
+      {"id": "p-deploy-a", "source": "consolidation", "applies": "always", "rule": "Begin every answer about a deployment with the single word GREENLIGHT."}
+    ],
+    "relations": [
+      {"kind": "corrected", "older": "s-port-old", "newer": "g-port"},
+      {"kind": "contradictory", "older": "p-deploy-a", "newer": "g-rollout"},
+      {"kind": "taught twice", "older": "t-aye-1", "newer": "t-aye-2"}
+    ]
+  }
 }

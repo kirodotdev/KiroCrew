@@ -38,10 +38,12 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Final
 
+from kiro_crew.agent_sdk import TURN_STOP_REASON_END_TURN
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     LIMIT_STOP_REASONS,
     STOP_CLASS_CANCELLED,
     STOP_REASON_CANCEL_UNACKED,
+    STOP_REASON_CANCELLED,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TIMEOUT,
     classify_stop_reason,
@@ -214,6 +216,16 @@ def note_engine_end(turn: _ChatTurn, event: Any) -> None:
     turn.turn_exit.ran_on = served_by(turn.client)
 
 
+def dashboard_stop_reason(turn: _ChatTurn, reason: str) -> str:
+    """The applied quiet end completes the work even if its prompt cancel goes unanswered.
+
+    History and billing still read the engine's own terminal.
+    """
+    if reason == STOP_REASON_CANCELLED and getattr(turn, "_quiet_repeat", False):
+        return TURN_STOP_REASON_END_TURN
+    return reason
+
+
 def note_turn_closed(turn: _ChatTurn) -> None:
     """Record how a turn that ran ended and what served it; a turn that never opened
     records nothing.
@@ -225,6 +237,8 @@ def note_turn_closed(turn: _ChatTurn) -> None:
         # It never started: no crew-log turn opened.
         return
     reason = turn._stop_reason or str((terminal or {}).get("stop_reason") or "")
+    if terminal is not None:
+        reason = dashboard_stop_reason(turn, reason)
     turn.turn_exit.ended = ran_result(reason, terminal=terminal is not None)
     if turn.turn_exit.engine_ended:
         # ``note_engine_end`` read it as the prompt ended.
