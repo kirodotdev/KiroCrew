@@ -80,9 +80,9 @@ src/kiro_crew/mcp_gateway/daemon/connection.py	_handle_connection
 src/kiro_crew/mcp_gateway/daemon/control.py	_apply_abort
 src/kiro_crew/mcp_gateway/daemon/control.py	_pong_payload
 src/kiro_crew/mcp_gateway/daemon/identity.py	_bind_agents
+src/kiro_crew/mcp_gateway/daemon/spawn.py	_acquire_backend
 src/kiro_crew/mcp_gateway/folder_scope.py	record_session_folder
 src/kiro_crew/mcp_gateway/footprint_probe.py	_stub_pid
-src/kiro_crew/mcp_gateway/gatewayd.py	_acquire_backend
 src/kiro_crew/mcp_gateway/gatewayd.py	_has_outstanding_work
 src/kiro_crew/mcp_gateway/manager.py	GatewayManager._code_drift
 src/kiro_crew/mcp_shared.py	run_mcp_stdio_loop
