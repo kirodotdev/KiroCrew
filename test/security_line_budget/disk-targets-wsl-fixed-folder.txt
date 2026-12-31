@@ -1,0 +1,2 @@
++23
+read_gate_disk_targets refuses when the fixed WSL users folder exists but cannot be listed, since the profile listing answers it with no profiles and no fence; a partial target set must not be judged.

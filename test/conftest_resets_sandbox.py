@@ -130,3 +130,22 @@ def _hide_host_session_bus_from_plans():
     finally:
         sandbox._session_service_endpoints = real_endpoints
         gh_keyring_handoff._keyring_token = real_keyring
+
+
+@per_test_guard
+def _forget_refused_folder_listings():
+    """Start and end each test with no refused-folder listing kept.
+
+    ``sandbox_aliases._LISTINGS`` and ``_NAME_LISTINGS`` keep the listings of refused folders by folder
+    identity. A later test can get a folder with the same identity once the earlier
+    one is deleted, so the table is emptied around each test.
+    """
+    import kiro_crew.sandbox_aliases as sandbox_aliases
+
+    sandbox_aliases._LISTINGS.clear()
+    sandbox_aliases._NAME_LISTINGS.clear()
+    try:
+        yield
+    finally:
+        sandbox_aliases._LISTINGS.clear()
+        sandbox_aliases._NAME_LISTINGS.clear()
