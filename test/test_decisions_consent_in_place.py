@@ -96,7 +96,7 @@ def test_a_name_lookup_that_reports_another_file_id_is_judged_by_the_handles(
     # An FSLogix profile disk: ``lstat`` of the name reports another ``st_ino`` than
     # ``fstat`` of a handle to the same file.
     import os
-    import stat
+    from types import SimpleNamespace
 
     from kiro_crew import platform_compat
 
@@ -108,9 +108,10 @@ def test_a_name_lookup_that_reports_another_file_id_is_judged_by_the_handles(
         got = real_lstat(target, *args, **kwargs)
         if target not in (path, str(path)):
             return got
-        fields = list(got)
-        fields[stat.ST_INO] = got.st_ino ^ (1 << 40)
-        return os.stat_result(fields)
+        # Only ``st_ino`` differs; every other field, Windows-only ones included,
+        # is the real lookup's.
+        fields = {k: getattr(got, k) for k in dir(got) if k.startswith("st_")}
+        return SimpleNamespace(**{**fields, "st_ino": got.st_ino ^ (1 << 40)})
 
     monkeypatch.setattr(os, "lstat", other_file_id)
     monkeypatch.setattr(

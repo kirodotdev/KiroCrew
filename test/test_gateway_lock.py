@@ -700,9 +700,10 @@ class TestLockFileIdentity:
             got = real_lstat(target, *args, **kwargs)
             if target not in (path, str(path)):
                 return got
-            fields = list(got)
-            fields[stat.ST_INO] = got.st_ino ^ (1 << 40)
-            return os.stat_result(fields)
+            # Only ``st_ino`` differs; every other field, Windows-only ones included,
+            # is the real lookup's.
+            fields = {k: getattr(got, k) for k in dir(got) if k.startswith("st_")}
+            return SimpleNamespace(**{**fields, "st_ino": got.st_ino ^ (1 << 40)})
 
         asked: list[object] = []
 
@@ -728,8 +729,17 @@ class TestLockFileIdentity:
         def never(fd, target):
             raise AssertionError("a matching lookup decides on its own, as on main")
 
+        real_lstat = os.lstat
         fd = os.open(path, os.O_RDONLY)
+
+        def same_file_id(target, *args, **kwargs):
+            # The lookup agrees with the handle here whatever the volume reports.
+            if target in (path, str(path)):
+                return os.fstat(fd)
+            return real_lstat(target, *args, **kwargs)
+
         try:
+            monkeypatch.setattr(os, "lstat", same_file_id)
             monkeypatch.setattr(platform_compat, "opened_path_identity_matches", never)
             assert _is_same_file(fd, path)
         finally:
