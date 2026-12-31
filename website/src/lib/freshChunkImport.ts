@@ -37,10 +37,13 @@ export function freshChunkImport<M>(
 ): () => Promise<M> {
   let failedUrl: string | null = null
   let attempt = 0
+  const freshUrl = (url: string): string => {
+    const fresh = new URL(url)
+    fresh.searchParams.set('retry', String(++attempt))
+    return fresh.href
+  }
   return () => {
-    const load = failedUrl
-      ? importUrl(`${failedUrl}${failedUrl.includes('?') ? '&' : '?'}retry=${++attempt}`)
-      : importChunk()
+    const load = failedUrl ? importUrl(freshUrl(failedUrl)) : importChunk()
     return load.catch((e: unknown) => {
       failedUrl = failedModuleUrl(e, window.location.href) ?? failedUrl
       throw e
