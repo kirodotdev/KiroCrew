@@ -732,6 +732,7 @@ function init({
       },
       giveKeys: () => panel.giveKeys(),
       pressAgain: () => panel.pressAgain(),
+      pointerAt: () => panel.pointerAt(),
       passClicks: (on) => panel.passClicks(on),
       // Settings' Open: only while the panel could show, as the button reads it.
       openAskApp: async () => {

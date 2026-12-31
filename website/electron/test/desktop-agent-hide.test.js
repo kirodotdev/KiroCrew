@@ -302,6 +302,7 @@ test("a page's read of the settings leaves the tray's menu as it is while nothin
 async function withoutKeys(t) {
   const clock = { now: 1_000 };
   t.mock.method(performance, "now", () => clock.now);
+  t.mock.method(Date, "now", () => 7_000);
   const { h, press, win, wc } = await onScreen();
   win.keys(false);
   clock.now += 10_000;
@@ -311,8 +312,11 @@ async function withoutKeys(t) {
     wc.emit("before-mouse-event", { preventDefault: () => { kept = false; } }, { type, button: "left", x: 52, y: 18, ...at });
     return kept;
   };
-  /** Where the page was told the activating click was. */
-  const told = () => wc.sent.filter(([channel]) => channel === "desktop-agent:first-click").map(([, at]) => at);
+  /** Where the page was told the activating click was, each with the time it was at. */
+  const told = () => wc.sent.filter(([channel]) => channel === "desktop-agent:first-click").map(([, { when, ...at }]) => {
+    assert.equal(when, 7_000);
+    return at;
+  });
   return { h, press, win, wc, clock, passes, told };
 }
 
@@ -489,6 +493,22 @@ test("no press goes on late, without the keys, for another page, or that activat
   await p.h.invoke("desktop-agent:press-again", p.wc);
   assert.deepEqual(p.wc.input, [], "the page had that one");
   p.h.agent.dispose();
+});
+
+test("the panel's page hears where the pointer is, in its own pixels, while the panel shows", BOUNDED, async () => {
+  const { h, win, wc } = await onScreen();
+  const at = (from = wc) => h.invoke("desktop-agent:pointer-at", from);
+  const { x, y } = win.getBounds();
+  h.screen.pointer = { x: x + 30, y: y + 12 };
+  assert.deepEqual(await at(), { x: 30, y: 12 });
+  wc.zoom = 1.5;
+  assert.deepEqual(await at(), { x: 20, y: 8 });
+  h.screen.pointer = { x: x - 15, y: y - 3 };
+  assert.deepEqual(await at(), { x: -10, y: -2 }, "outside the window too");
+  assert.equal(await at(h.dashboard()), null, "no other page hears it");
+  win.hide();
+  assert.equal(await at(), null);
+  h.agent.dispose();
 });
 
 test("an edited config file that turns the agent off is found by a read, with no shortcut held", BOUNDED, async () => {

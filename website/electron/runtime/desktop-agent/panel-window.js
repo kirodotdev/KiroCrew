@@ -332,7 +332,7 @@ function createPanelWindow({
     /** The activating press is held. */
     let first = false;
     activating = null;
-    const tell = (down, { x, y }) => notify("desktop-agent:first-click", { down, x: x / zoomNow(), y: y / zoomNow() });
+    const tell = (down, { x, y }) => notify("desktop-agent:first-click", { down, x: x / zoomNow(), y: y / zoomNow(), when: Date.now() });
     const recent = (at) => performance.now() - at < FIRST_CLICK_MS;
     const keysCame = () => {
       if (hasKeys) return;
@@ -627,6 +627,14 @@ function createPanelWindow({
         if (one) win.webContents.sendInputEvent({ type: one.type, button: "left", x: one.x, y: one.y, clickCount: one.clickCount ?? 1 });
       }
       return true;
+    },
+    /** Where the pointer is, in the page's CSS pixels from its corner, also outside the window.
+     *  Null while the panel does not show. */
+    pointerAt() {
+      if (!alive() || !win.isVisible()) return null;
+      const { x, y } = screen.getCursorScreenPoint();
+      const at = win.getBounds();
+      return { x: (x - at.x) / zoomNow(), y: (y - at.y) / zoomNow() };
     },
     /**
      * Take the size the page reported, in CSS pixels. Not two finite numbers: ignored.

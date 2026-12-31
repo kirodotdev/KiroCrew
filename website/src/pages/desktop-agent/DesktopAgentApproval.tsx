@@ -35,7 +35,8 @@
  * card that fits keeps the two side by side (`useTooTall`).
  *
  * Nothing in the card takes the focus when it comes, so a stray Enter allows
- * nothing. Allow, the two scopes and a rule's one answer take no press for `ARM_MS` after the
+ * nothing. The click that brings the panel its keys counts on the card once it was in sight for a
+ * second and the pointer came onto it since (`firstClickCounts`). Allow, the two scopes and a rule's one answer take no press for `ARM_MS` after the
  * control appears, moves or comes into view (`usePressArm`), so the scopes wait out
  * the time again once they show; Deny and Choose how to allow always take
  * one, but for Deny the rest of a double-click that began on Allow or a scope. From the person's Stop on, the card is locked
@@ -58,6 +59,7 @@ import { isToolPurposeKey } from '../../utils/toolPurpose'
 import { ArmFade, COMMITS, usePressArm, type PressArm } from '../../components/pressArm'
 import { CARD_BUTTON, CARD_BUTTON_SM, CARD_BUTTON_TONE, CARD_FOCUS, CARD_ROOT } from '../../components/compactCard'
 import { edgeAttrs, edgeMask } from '../../components/chat-input/CuedScrollBox'
+import { desktopAgentBridge } from '../../hooks/useDesktopAgent'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { i18nT } from '../../i18n/t'
 import type { DesktopAgentPanel } from './useDesktopAgentPanel'
@@ -295,7 +297,7 @@ export interface ApprovalCardProps {
  *  it (`edgeMask`): a cut never reads as the end of what the person is asked
  *  to allow. */
 export function ApprovalCard({ approval, panel, lead, quiet = false }: ApprovalCardProps) {
-  const arm = usePressArm()
+  const arm = usePressArm(0, desktopAgentBridge()?.pointerAt)
   const [scopes, setScopes] = useState(false)
   const { approvalDenyRule: denyRule, approvalDenyFamily: family, approvalDenyCommand: command, approvalDenyDetail: detail, approvalDenyOnly: only, approvalSessionAllow: sessionAllow } = approval
   const covers = sessionAllowLabel(sessionAllow)

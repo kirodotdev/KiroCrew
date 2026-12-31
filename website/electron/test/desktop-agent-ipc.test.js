@@ -30,6 +30,7 @@ const INVOKES = {
   "desktop-agent:state": { args: [{ live: true, listening: false }], refusal: false },
   "desktop-agent:is-panel-shown": { args: [], refusal: false },
   "desktop-agent:press-again": { args: [], refusal: false },
+  "desktop-agent:pointer-at": { args: [], refusal: null },
   "desktop-agent:open-in-app": { args: [{ route: "/chat?sid=login" }], refusal: null },
 };
 const SENDS = ["desktop-agent:hide", "desktop-agent:give-keys", "desktop-agent:pass-clicks", "desktop-agent:claim-mic"];
