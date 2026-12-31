@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -233,3 +234,62 @@ def test_not_windows_adds_no_root(homes, monkeypatch) -> None:
     monkeypatch.setattr(paths_resolver, "_ON_WINDOWS", False)
     monkeypatch.setenv("HOME", str(git_home))
     assert paths_resolver._git_home_root(str(Path.home())) is None
+
+
+def test_session_rules_name_where_a_linked_git_leaf_leads(homes, monkeypatch, tmp_path) -> None:
+    """A dotfile-managed ``.ssh`` link under Git's home: the rule set names its target too."""
+    _profile, git_home = homes
+    store = tmp_path / "dotfiles-ssh"
+    store.mkdir()
+    (git_home / ".ssh" / "id_ed25519").unlink()
+    (git_home / ".ssh").rmdir()
+    make_dir_link(git_home / ".ssh", store)
+    monkeypatch.setenv("HOME", str(git_home))
+    targets = {os.path.normcase(t) for t in paths.credential_rule_targets()}
+    assert os.path.normcase(os.path.realpath(store)) in targets
+
+
+def test_a_git_home_that_stalls_keeps_every_other_session_rule(homes, monkeypatch) -> None:
+    """A Git home on a share that does not answer costs only its own resolution."""
+    profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    from kiro_crew.security import paths_targets
+
+    def stall(_roots):
+        raise PathResolutionStalled(str(git_home), str(git_home), cause=StallCause.FILESYSTEM_STALL)
+
+    monkeypatch.setattr(paths_targets, "_git_home_anchored", stall)
+    targets = set(paths.credential_rule_targets())
+    assert str(profile / ".netrc") in targets
+    assert str(git_home / ".netrc") in targets
+
+
+def test_write_only_rules_never_resolve_git_home(homes, monkeypatch) -> None:
+    """No write row is anchored under Git's home, so its folder is never waited on."""
+    _profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    from kiro_crew.security import paths_targets
+
+    monkeypatch.setattr(
+        paths_targets, "_git_home_anchored", Mock(side_effect=AssertionError("resolved"))
+    )
+    assert paths.write_protected_home_targets()
+    assert paths.write_protected_home_target_split(())[0]
+
+
+def test_git_homes_known_hosts_is_re_exposed_under_its_masked_ssh(homes, monkeypatch) -> None:
+    """Git verifies a remote against the ``known_hosts`` in its own ``.ssh``; keys stay hidden."""
+    from kiro_crew.acp_backends import ACP_BACKEND_DEEPSEEK
+    from kiro_crew.agent_sdk import tool_gate
+
+    profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    monkeypatch.setattr(os.path, "expanduser", lambda p: str(profile) if p == "~" else p)
+    hidden = (str(profile / ".ssh"), str(git_home / ".ssh"))
+    assert tool_gate.adapter_expose_files(ACP_BACKEND_DEEPSEEK, hidden[:1]) == (
+        str(profile / ".ssh" / "known_hosts"),
+    )
+    exposed = tool_gate.adapter_expose_files(ACP_BACKEND_DEEPSEEK, hidden)
+    assert str(git_home / ".ssh" / "known_hosts") in exposed
+    assert str(profile / ".ssh" / "known_hosts") in exposed
+    assert not any(e.endswith("id_ed25519") for e in exposed)

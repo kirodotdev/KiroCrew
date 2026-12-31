@@ -1169,7 +1169,9 @@ def _held_roots(logical_home: str | None = None) -> dict[str, str]:
     return {env: r for env, r in named if r is not None and _held_off_drive(r, logical_home)}
 
 
-def _resolve_root_anchors(logical_home: str, *, profiles: bool = True) -> _ResolvedRoots:
+def _resolve_root_anchors(
+    logical_home: str, *, profiles: bool = True, git: bool = True
+) -> _ResolvedRoots:
     """Resolve every root the target set anchors on, in ONE child round trip.
 
     ``$HOME``, the override roots, every declared harness home and each profile-folder root as
@@ -1181,6 +1183,8 @@ def _resolve_root_anchors(logical_home: str, *, profiles: bool = True) -> _Resol
     mount every root ordinarily lives under, as the crash dumps named.  A named policy file is a
     second request, sent only while one is set (:func:`_realpaths_of_files_in_folders`).
     *profiles* also lists the WSL Windows profiles; the bounded gate lists them in its own hop.
+    *git* false leaves Git's home lexical: a caller that anchors none of its leaves, or that
+    resolves it under its own deadline (``paths.credential_rule_targets``), does not wait on it.
     """
     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
     configured = {env: _qualified_env_root(env) for env in _PROFILE_FOLDER_ENVS}
@@ -1222,7 +1226,8 @@ def _resolve_root_anchors(logical_home: str, *, profiles: bool = True) -> _Resol
     )
     # Off a bounded call nothing waits on the loop, so Git's home resolves here. Under
     # one, :func:`_resolved_root_key` resolves it in its own call instead.
-    return _git_home_anchored(roots) if git_home and _outside_bounded_call() else roots
+    resolve_git = git and git_home and _outside_bounded_call()
+    return _git_home_anchored(roots) if resolve_git else roots
 
 
 def _git_home_anchored(roots: _ResolvedRoots) -> _ResolvedRoots:
