@@ -795,7 +795,9 @@ class TestRunNight:
         )
         assert outcome == "restarted"
         assert events == ["admit force=True"]
-        night.restart.assert_awaited_once_with(state, force=True, admission_held=True)
+        night.restart.assert_awaited_once_with(
+            state, force=True, admission_held=True, overnight=True
+        )
 
     def test_the_restart_runs_on_the_admission_the_night_took(self, night):
         state = _state()
@@ -806,7 +808,9 @@ class TestRunNight:
         state._restart_admission = admit
         outcome = _run_until(_ts(2026, 12, 9, 6, 0, tz=TOKYO), unresumable=lambda: 0, state=state)
         assert outcome == "restarted"
-        night.restart.assert_awaited_once_with(state, force=True, admission_held=True)
+        night.restart.assert_awaited_once_with(
+            state, force=True, admission_held=True, overnight=True
+        )
 
     def test_an_admission_refused_spends_the_night_without_a_restart(self, night):
         state = _state()
@@ -979,6 +983,7 @@ class TestSettleLastNight:
         # The bell reads it in the dashboard's language: the copy's English is the stored note.
         _, title, body, kw = notes[0]
         assert kw["i18n"] == {"id": "overnight_update_not_installed", "params": {"version": "2.0"}}
+        assert kw["waits_on_person"] is True
         catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
         notes_copy = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
         for part, stored in (("title", title), ("body", body)):
@@ -1190,8 +1195,7 @@ def test_only_chat_turns_the_record_resumes_are_left_out():
 
     slots = {"open": _chat(key="open")}
     census = [
-        # The chat page's turn, counted by its provider and its task: resumed.
-        _turn("open"),
+        # The chat page's turn: resumed.
         _turn("open"),
         # A channel thread nobody opened here: no slot, no name.
         _turn(""),

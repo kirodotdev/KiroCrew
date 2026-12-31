@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
+import { $getRoot, CONTROLLED_TEXT_INSERTION_COMMAND, getNearestEditorFromDOMNode } from 'lexical'
 import type { RootState } from '../store'
 import { renderWithProviders, createTestStore } from './helpers'
 import dashboardReducer from '../store/dashboardSlice'
@@ -66,5 +67,11 @@ describe('SideChat seed focus with the Lexical composer', () => {
     const input = await screen.findByRole('textbox', { name: 'Ask a side question' }, LAZY_COMPOSER_MOUNT)
     expect(input).toHaveAttribute('data-lexical-composer')
     await waitFor(() => expect(document.activeElement).toBe(input))
+    // The caret is placed through the editor, so text typed next lands after
+    // the whole seeded quote, on its trailing blank line.
+    const editor = getNearestEditorFromDOMNode(input)!
+    const seeded = editor.getEditorState().read(() => $getRoot().getTextContent())
+    await act(async () => { editor.dispatchCommand(CONTROLLED_TEXT_INSERTION_COMMAND, 'XYZ') })
+    expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(`${seeded}XYZ`)
   })
 })

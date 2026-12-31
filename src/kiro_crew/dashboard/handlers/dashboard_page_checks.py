@@ -170,8 +170,8 @@ HOST_THEME_VARS: Final[frozenset[str]] = frozenset(
     {
         "--bg", "--bg-elevated", "--bg-hover", "--card", "--card-fg", "--text",
         "--text-strong", "--muted", "--muted-strong", "--border", "--border-strong",
-        "--accent", "--accent-hover", "--accent-subtle", "--ok", "--ok-subtle", "--warn",
-        "--warn-subtle", "--danger", "--danger-subtle", "--info",
+        "--accent", "--accent-fg", "--accent-hover", "--accent-subtle", "--ok", "--ok-subtle",
+        "--warn", "--warn-subtle", "--danger", "--danger-subtle", "--info",
     }
 )  # fmt: skip
 #: Selectors whose background is the whole page's, so every other rule sits on it.

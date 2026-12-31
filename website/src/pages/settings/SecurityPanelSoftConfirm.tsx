@@ -13,6 +13,8 @@
  *
  * Reads and writes the owner-gated `/api/security/soft-confirm`.
  */
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
 import { useMemo, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -97,7 +99,9 @@ function SoftConfirmCard() {
     mutationFn: ({ scope, rule, words }: SoftConfirmAllow) => api.removeSoftConfirmAllow({ scope, rule, words }),
     onSuccess: next => qc.setQueryData(QUERY_KEY, next),
   })
-  const busy = toggle.isPending || all.isPending || removeAllow.isPending
+  // A teammate still searches and unfolds the list.
+  const held = useOwnerOnlyAction('security_policy.write')
+  const busy = toggle.isPending || all.isPending || removeAllow.isPending || held
   const allOff = !isError && !!data?.all_off
   const rows = useMemo(() => (isError ? [] : data?.rows ?? []), [data, isError])
   const allows = isError ? [] : data?.allows ?? []
@@ -130,6 +134,7 @@ function SoftConfirmCard() {
       />
       {data && !isError && (
         <div className="flex flex-col gap-4">
+          {held && <OwnerOnlyNotice askAgent />}
           <div className="flex justify-end">
             {allOff
               ? <Btn disabled={busy} onClick={() => all.mutate(true)}>{i18nT('pages.settings.securityPanel.softConfirm.turn_all_on')}</Btn>

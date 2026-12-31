@@ -3,10 +3,6 @@
  * switcher chip and its unread column, the back control (the roster drawer on
  * a phone), the identity pill that opens the Profile card, and the side
  * panel's opener. On a phone it moves into the shell's single top bar.
- *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of the
- * Crewmates page in its "See what it looks like" dialog. A visible change here
- * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
  */
 import { useMemo, useRef } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
@@ -21,6 +17,7 @@ import Glass from '../../components/Glass'
 import HeaderControl from './HeaderControl'
 import BotLinkedChannels from './BotLinkedChannels'
 import CrewmateSwitcher, { CrewmateUnreadColumn, unreadOthers } from './CrewmateSwitcher'
+import { DecisionBarSlot } from '../../decisionCards/tray/barSlot'
 import { fmtList } from '../../i18n/format'
 import { createPortal } from 'react-dom'
 import { uiLocation } from '../../uiLocations/uiLocation'
@@ -115,7 +112,7 @@ export function MembersPageThreadHeader({
   navigate, location, setSearchParams, profile, openQuick, createHeld, importHeld, active, onOpenSearch,
 }: MembersPageThreadHeaderProps) {
   const { t } = useTranslation()
-  const { rosterPinned, switcherSlotRef, setRosterPin, keepRosterOpen, turnOnKeepRosterOpen, panelVisible, showOpener } = layout
+  const { rosterPinned, switcherSlotRef, setRosterPin, panelVisible, showOpener, isMobile } = layout
   const { pillFaceRef, openProfile, schedGuardRef, schedAtStakeRef, requestCloseProfile, togglePanel } = profileCard
   const { rosterDrawerOpen, rosterDrawerMounted, openRosterDrawer, rosterDrawerAvailable, sidePanelPhase } = drawers
   const { isRunning, orderedMembers, toggleStar, starPending } = rosterView
@@ -161,8 +158,9 @@ export function MembersPageThreadHeader({
       }}
       onCreate={createHeld ? undefined : openQuick}
       canImport={!importHeld}
-      onShowRoster={() => setRosterPin(true)}
-      onKeepRosterOpen={keepRosterOpen ? undefined : turnOnKeepRosterOpen}
+      // Desktop only: a phone has no roster column, so a tap on the switcher
+      // (a channel header hosts it there) opens its list instead.
+      onShowRoster={isMobile ? undefined : () => setRosterPin(true)}
       onToggleStar={toggleStar}
       starPending={starPending}
       openRequest={switcherOpenRequest}
@@ -179,7 +177,7 @@ export function MembersPageThreadHeader({
       // push the switcher and the panel opener down to its middle.
       className={headerInBar
         ? 'relative grid grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-1.5 w-full min-w-0 h-full'
-        : 'absolute top-0 inset-x-0 z-20 grid grid-cols-[1fr_minmax(0,auto)_1fr] items-start gap-2 px-3 py-2 pointer-events-none'}
+        : 'absolute top-0 inset-x-0 z-20 grid grid-cols-[1fr_minmax(0,auto)_1fr] items-start gap-2 pl-rail-offset-3 pr-rail-offset-3 py-2 pointer-events-none'}
       data-testid="member-thread-header"
       data-in-topbar={headerInBar ? '' : undefined}
     >
@@ -355,6 +353,8 @@ export function MembersPageThreadHeader({
           as="span"
           variant="chip"
           radius={headerInBar ? 11 : 13}
+          // In a phone's bar the waiting decisions' pill stands under it (`TrayBarIcon`).
+          data-bar-hangs=""
           className={`glass-shadow glass-hover relative flex items-center justify-center ${headerInBar ? 'min-w-[7rem] px-5 pt-1.5 pb-1' : 'min-w-[8.5rem] px-6 pt-2 pb-1.5'} max-w-full ${stackHit}`}
         >
         <div className="min-w-0 leading-tight text-center">
@@ -423,6 +423,7 @@ export function MembersPageThreadHeader({
         {/* Two peers at most (`max-two-buttons-per-row`): with the channel
             chip on screen, Search is the first row of its menu; without it,
             Search is a button of its own in the chip's place. */}
+        {headerInBar && <DecisionBarSlot place="phone-page" covered={stackStepsOut} />}
         <BotLinkedChannels slotKey={confirmedSlot} inBar={headerInBar} onOpenSearch={onOpenSearch} searchFallback={onOpenSearch && <SearchOpener inBar={headerInBar} onOpen={onOpenSearch} />} />
         {showOpener && <PanelOpener inBar={headerInBar} pressed={panelVisible} onToggle={togglePanel} />}
       </div>

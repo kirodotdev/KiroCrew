@@ -161,7 +161,7 @@ _ONE_STRING = {"type": "object", "properties": {"a": {"type": "string"}}}
             {"a": "x"}, {"type": "object", "properties": {"a": {"type": "text"}}}, id="unknown-type"
         ),
         pytest.param(
-            {}, {"type": "object", "oneOf": [{"type": "object"}]}, id="unenforced-keyword"
+            {}, {"type": "object", "allOf": [{"type": "object"}]}, id="unenforced-keyword"
         ),
         pytest.param({"a": 1}, {"type": "object", "properties": {"a": False}}, id="false-schema"),
         pytest.param(

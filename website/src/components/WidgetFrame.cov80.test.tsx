@@ -375,6 +375,20 @@ describe('WidgetFrame widget actions', () => {
     await post(container, { type: 'mc-widget-action', action: 'zzq-act', payload: { a: 1 } })
     expect(sent).toHaveLength(1)
     expect(sent[0].detail).toEqual({ text: '[UI] zzq-act: {"a":1}', action: 'zzq-act' })
+    expect(screen.getByRole('status')).toHaveTextContent("This button can't fill the message box here.")
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('shows an error for a payload JSON cannot hold, and sends nothing', async () => {
+    const { container } = wrap(<WidgetFrame html="<p>zzq</p>" title="zzq widget" />)
+    const payload: Record<string, unknown> = {}
+    payload.self = payload
+    await post(container, { type: 'mc-widget-action', action: 'zzq-act', payload })
+    expect(sent).toHaveLength(0)
+    expect(screen.getByRole('alert')).toHaveTextContent('Write to the agent in a chat instead.')
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('omits the payload segment when there is nothing to carry', async () => {

@@ -153,10 +153,48 @@ describe('DetailView — summary and source locations', () => {
     renderDetail()
     const card = (await screen.findByText('Summary')).parentElement as HTMLElement
     expect(card).toHaveTextContent('How the ledger records mandate changes.')
-    expect(card).toHaveTextContent('Overview')
-    expect(card).toHaveTextContent('(1-3)')
-    // No section title: the raw source id stands in for it.
-    expect(card).toHaveTextContent('raw-source-id')
+    // With no document name, the section title stands alone; the raw source id only stands in for both.
+    const cites = screen.getAllByTestId('knowledge-citation')
+    expect(cites.map(c => c.textContent?.trim())).toEqual(['Overview (1-3)', 'raw-source-id'])
+  })
+
+  it('names the cited file, not the source id, when the location has no section', async () => {
+    itemFixture = item({
+      summary: 'A walrus sings.',
+      source_locations: [
+        { item_id: 'i1', source_id: '35e4b52a-uuid', source_name: 'kb-docs', file_path: '/workspace/kb-docs/walrus.pdf', chunk_range: '1-1' },
+        { item_id: 'i1', source_id: 'bare-uuid', source_name: 'Uploads', section_title: 'Intro' },
+      ],
+    })
+    renderDetail()
+    const card = (await screen.findByText('Summary')).parentElement as HTMLElement
+    expect(card).toHaveTextContent('walrus.pdf (1-1)')
+    expect(card).toHaveTextContent('Uploads · Intro')
+    expect(card).not.toHaveTextContent('35e4b52a-uuid')
+    expect(card).not.toHaveTextContent('bare-uuid')
+  })
+
+  it('keeps each cited file path on its citation, so same-named files stay apart', async () => {
+    itemFixture = item({
+      summary: 'Two readmes.',
+      source_locations: [
+        { item_id: 'i1', source_id: 's1', file_path: '/workspace/a/readme.md' },
+        { item_id: 'i1', source_id: 's2', file_path: '/workspace/b/readme.md' },
+      ],
+    })
+    renderDetail()
+    const cites = await screen.findAllByTestId('knowledge-citation')
+    expect(cites.map(c => c.getAttribute('title'))).toEqual(['/workspace/a/readme.md', '/workspace/b/readme.md'])
+    expect(cites.map(c => c.textContent?.trim())).toEqual(['readme.md', 'readme.md'])
+  })
+
+  it('shows an artifact name whole when it holds a slash', async () => {
+    itemFixture = item({
+      summary: 'A forecast.',
+      source_locations: [{ item_id: 'i1', source_id: 's1', source_name: 'Artifacts', artifact_name: 'Q1/Q2 forecast' }],
+    })
+    renderDetail()
+    expect((await screen.findByTestId('knowledge-citation')).textContent?.trim()).toBe('Q1/Q2 forecast')
   })
 
   it('omits the summary card when the item has no summary', async () => {

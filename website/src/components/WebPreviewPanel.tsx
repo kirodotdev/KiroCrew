@@ -25,6 +25,8 @@ import { useWebPreviewPanelAnnotate } from './useWebPreviewPanelAnnotate'
 import { useFrameNavigationBlock } from './useFrameNavigationBlock'
 import WebPreviewPanelNativeSurface from './WebPreviewPanelNativeSurface'
 import { pollWhileVisible } from '../lib/pollWhileVisible'
+import { OwnerOnlyNotice } from './OwnerOnly'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 
 import { i18nT } from '../i18n/t'
 
@@ -38,7 +40,7 @@ export {
  * live preview of a dev server the user runs locally, in a sandboxed iframe.
  *
  * It opens ONLY the origins listed in `dashboard.browser_local_origins`
- * (Settings -> Browser -> Local preview). A loopback address outside the list is
+ * (Settings -> Browser -> More -> Local addresses). A loopback address outside the list is
  * answered with a one-click "Allow" that adds it; an outside URL is answered with
  * "Open this in your Chrome, or ask Kiro" — the agent's browser is the live card
  * in the chat (RFC browser-live-harness), and the agent never drives this tab.
@@ -303,6 +305,7 @@ export default function WebPreviewPanel({ sessionKey, active = true }: { session
   const canSnip = isScreenSnipSupported() && !isMobile
 
   const { origins, loaded: originsLoaded, loadError: originsError, allow } = usePreviewOrigins()
+  const allowHeld = useOwnerOnlyAction('config.security')
   const pickOrigins = useMemo(() => origins.filter(o => normalizeLocalOrigin(o) !== null), [origins])
 
   // ── Native surface (desktop app) ──
@@ -877,8 +880,9 @@ export default function WebPreviewPanel({ sessionKey, active = true }: { session
               <code className="text-[11px] font-mono px-2 py-1 rounded bg-bg-elevated text-text break-all max-w-[320px]">
                 {allowable}
               </code>
+              {allowHeld && <OwnerOnlyNotice />}
               <div className="flex flex-col items-center gap-2 pt-1">
-                <Btn primary onClick={() => allow.mutate(allowable)} disabled={allow.isPending || originsError} data-testid="web-preview-allow-origin" className="whitespace-nowrap">
+                <Btn primary onClick={() => allow.mutate(allowable)} disabled={allow.isPending || originsError || allowHeld} data-testid="web-preview-allow-origin" className="whitespace-nowrap">
                   <Check size={13} className="lucide-inline" aria-hidden />
                   {i18nT('components.webPreviewPanel.allow_origin', { origin: allowable })}
                 </Btn>

@@ -7,9 +7,6 @@ only where the record's backend has it (``agent_sdk.background_tasks.BACKEND_ACT
 Output lines pass the tool-output redactor and fail closed. The output read is a
 proxied poll of KAS's ``_kiro/job/output``, capped per slot (:data:`_OUTPUT_RATE`).
 
-While the ``kas_background_jobs`` Feature Preview is off, the list says
-``enabled: false`` with no task, and every action answers 409.
-
 Contract: ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision 2).
 """
 
@@ -24,6 +21,8 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.agent_sdk.background_job_contract import started_with_jobs
+from kiro_crew.dashboard import background_stop_notices as stop_notices
 from kiro_crew.dashboard import background_tasks as dash_bt
 
 logger = logging.getLogger(__name__)
@@ -113,8 +112,6 @@ async def _gets_jobs(request: web.Request, slot: Any) -> tuple[bool, web.Respons
     from kiro_crew.dashboard.chat_handlers import slot_not_found
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-    if not bt.preview_on():
-        return False, None
     key = effective_session_key(slot)
     gets = await asyncio.to_thread(bt.chat_gets_jobs, key, getattr(slot, "agent", "") or "")
     state = request.app["state"]
@@ -133,15 +130,13 @@ def _availability(
     *gets_jobs* is :func:`_gets_jobs`, read by the caller before this runs on the loop.
     """
     session_id, backend = bt.provider_session(provider)
-    if not bt.preview_on():
-        return False, None, backend or None, session_id
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     # A chat whose session start stated jobs on is one they are for: a Bot's thread
     # names its Bot on the slot, not the conductor agent its session runs.
     if (
         not gets_jobs
-        and bt.session_jobs_record(effective_session_key(slot)) is not True
+        and not started_with_jobs(effective_session_key(slot))
         and not (_bot_slot(slot) and bt.provider_jobs_on(provider))
     ):
         return False, _UNAVAILABLE_CHAT, backend or None, session_id
@@ -149,7 +144,7 @@ def _availability(
         return False, _UNAVAILABLE_FLOOR, backend, session_id
     if backend == bt.BACKEND_KAS and not bt.provider_jobs_on(provider):
         # The session's own start decided it (``acp.kas_background_jobs``), not the
-        # preview's value now: a chat started with jobs off keeps them off.
+        # config now: a chat started with jobs off keeps them off.
         return False, _UNAVAILABLE_SESSION, backend, session_id
     if backend not in bt.BACKEND_ACTIONS:
         return False, None, backend or None, session_id
@@ -174,26 +169,25 @@ async def api_background_tasks(request: web.Request) -> web.Response:
     tasks = [t.to_wire(slot.key) for t in bt.STORE.tasks(session_id)] if enabled else []
     listed = enabled
     omitted = 0
-    if bt.preview_on():
-        # The jobs a gateway stop interrupted: no session of this process holds them,
-        # so they are listed (ended, ``outcome_unknown``) whatever the chat runs now.
-        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    # The jobs a gateway stop interrupted: no session of this process holds them,
+    # so they are listed (ended, ``outcome_unknown``) whatever the chat runs now.
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-        shown = {t["id"] for t in tasks}
-        key = effective_session_key(slot)
-        # Their engine is gone, so nothing can stop them or read their output.
-        tasks += [
-            {**t.to_wire(slot.key), "can_cancel": False, "can_read_output": False}
-            for t in bt.STORE.interrupted(key)
-            if t.id not in shown
-        ]
-        # How many more of them the kept bound left out (the chat's restart notice
-        # counts them all).
-        omitted = bt.STORE.interrupted_omitted(key)
-        # The dashboard drops the whole list while ``enabled`` is false, so a chat
-        # with interrupted rows lists them before its next session; ``actions``
-        # stays the live session's, so nothing can act on them.
-        listed = listed or bool(tasks)
+    shown = {t["id"] for t in tasks}
+    key = effective_session_key(slot)
+    # Their engine is gone, so nothing can stop them or read their output.
+    tasks += [
+        {**t.to_wire(slot.key), "can_cancel": False, "can_read_output": False}
+        for t in bt.STORE.interrupted(key)
+        if t.id not in shown
+    ]
+    # How many more of them the kept bound left out (the chat's restart notice
+    # counts them all).
+    omitted = bt.STORE.interrupted_omitted(key)
+    # The dashboard drops the whole list while ``enabled`` is false, so a chat
+    # with interrupted rows lists them before its next session; ``actions``
+    # stays the live session's, so nothing can act on them.
+    listed = listed or bool(tasks)
     return web.json_response(
         {
             "slot": slot.key,
@@ -250,6 +244,33 @@ async def _live_task(
     return slot, provider, task, None
 
 
+async def _cancel_jobs(
+    request: web.Request, provider: Any, params: dict[str, Any], tasks: list[bt.BackgroundTask]
+) -> dict[str, Any] | None:
+    """KAS's answer to the cancel of *tasks* that *params* asks for, or None with no session.
+
+    The model is told first when a person asked, so the turn the job's end starts reads it,
+    and told again of a job the engine did not stop, or whose stop it did not confirm.
+    Raises :class:`bt.JobCallError`.
+    """
+    person = stop_notices.asked_by_person(request)
+    if person:
+        await stop_notices.tell_model_person_stop(provider, tasks)
+    answer = None
+    try:
+        answer = await bt.provider_job_call(
+            provider, bt.METHOD_JOB_CANCEL, params, _CANCEL_TIMEOUT_SECS
+        )
+    finally:
+        if person and answer is None:
+            await stop_notices.tell_model_still_runs(provider, [t.id for t in tasks])
+    if person and answer is not None:
+        # From the answer, not *tasks*: a job may have started since those were read.
+        unconfirmed = [r["job_id"] for r in _cancel_results(answer) if not r["confirmed"]]
+        await stop_notices.tell_model_still_runs(provider, unconfirmed, accepted=True)
+    return answer
+
+
 async def api_background_task_cancel(request: web.Request) -> web.Response:
     """POST: ask the engine to stop one task; the end arrives on the live channel."""
     _slot, provider, task, denied = await _live_task(request, "background_task_cancel", "cancel")
@@ -258,9 +279,7 @@ async def api_background_task_cancel(request: web.Request) -> web.Response:
     if task.status != bt.STATUS_RUNNING:
         return _error("That task is not running.", 409, "task_not_running")
     try:
-        answer = await bt.provider_job_call(
-            provider, bt.METHOD_JOB_CANCEL, {"jobId": task.id}, _CANCEL_TIMEOUT_SECS
-        )
+        answer = await _cancel_jobs(request, provider, {"jobId": task.id}, [task])
     except bt.JobCallError as exc:
         if exc.timed_out:
             # Named, so the dashboard can say the engine never confirmed the stop.
@@ -315,8 +334,8 @@ async def api_background_task_cancel_all(request: web.Request) -> web.Response:
     try:
         if can_cancel:
             try:
-                answer = await bt.provider_job_call(
-                    provider, bt.METHOD_JOB_CANCEL, {"all": True}, _CANCEL_TIMEOUT_SECS
+                answer = await _cancel_jobs(
+                    request, provider, {"all": True}, bt.STORE.running(session_id)
                 )
             except bt.JobCallError as exc:
                 if exc.timed_out:

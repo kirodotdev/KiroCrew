@@ -13,10 +13,6 @@
  * live readings, so `useMembersPageRosterSignals` (useMembersPageRoster.ts)
  * computes them.
  *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of the
- * Crewmates page in its "See what it looks like" dialog. A visible change here
- * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
- *
  * The `MembersPage` facade calls each hook here at the point its code sits in
  * the page's hook order, which `MembersPage.owners.test.tsx` pins: React runs
  * a component's effects in registration order, so moving one is a behaviour
@@ -198,9 +194,10 @@ export function useMembersPageRosterView({
   // change. A starter is one line, so a line break is a safe separator.
   const startersKey = (activeView?.starters ?? []).join('\n')
   const crewmateStarters = useMemo(() => (startersKey ? startersKey.split('\n') : undefined), [startersKey])
+  const crewmatePaused = activeView?.paused === true
   const crewmateIdentity = useMemo<CrewmateIdentity | undefined>(
-    () => (crewmateName ? { name: crewmateName, avatar: crewmateAvatar, label: crewmateLabel, starters: crewmateStarters } : undefined),
-    [crewmateName, crewmateAvatar, crewmateLabel, crewmateStarters],
+    () => (crewmateName ? { name: crewmateName, avatar: crewmateAvatar, label: crewmateLabel, starters: crewmateStarters, paused: crewmatePaused } : undefined),
+    [crewmateName, crewmateAvatar, crewmateLabel, crewmateStarters, crewmatePaused],
   )
   // Most-recently-active first (like any IM member list); never-talked
   // members fall to the bottom alphabetically. Sorted from the cached roster,
@@ -723,7 +720,7 @@ export function MembersPageRosterColumn({
                 count reads as a dash until the retry refreshes the list — the SAME
                 dash a failed arrival read shows: one treatment of "count unknown",
                 not a dash in one case and a vanished line in the other. */}
-            <div className={`px-4 pb-2 ${ROW_STATUS_CLS} text-muted flex items-center justify-between gap-2`} data-testid="member-count">
+            <div className={`${rosterDrawerAvailable ? 'px-4' : 'pl-rail-offset-4 pr-rail-offset-4'} pb-2 ${ROW_STATUS_CLS} text-muted flex items-center justify-between gap-2`} data-testid="member-count">
               {/* "N of M" while any filter (not the search) narrows the list, so
                   the header never contradicts a 1-row or empty view below it.
                   With no roster to count (the read failed, or the post-create
@@ -752,9 +749,10 @@ export function MembersPageRosterColumn({
                 drawer block; a read failure on a page holding no draft is safe
                 to hand to the agent. */}
             {patrol.failed && (
-              <div className="px-4 pb-2">
+              <div className="px-4 pb-2 empty:hidden">
                 <ErrorNotice
                   message={t('pages.membersPage.patrol_error_roster')}
+                  read
                   variant="inline"
                   askAgent
                   testId="member-roster-patrol-error"
@@ -768,9 +766,10 @@ export function MembersPageRosterColumn({
                 said here, where it would have been, not dropped. No draft on this
                 page, so the hand-off is safe. */}
             {ownerCheckFailed && (
-              <div className="px-4 pb-2">
+              <div className="px-4 pb-2 empty:hidden">
                 <ErrorNotice
                   message={t('pages.membersPage.owner_check_failed')}
+                  read
                   variant="inline"
                   askAgent
                   testId="member-roster-owner-check-error"
@@ -778,9 +777,10 @@ export function MembersPageRosterColumn({
               </div>
             )}
             {teamsNoticeShown && (
-              <div className="px-4 pb-2">
+              <div className="px-4 pb-2 empty:hidden">
                 <ErrorNotice
                   message={t('pages.membersPage.teams_load_failed')}
+                  read
                   variant="inline"
                   askAgent
                   onDismiss={dismissTeamsNotice}

@@ -30,7 +30,9 @@ from slack_sdk.errors import SlackApiError
 
 #: How long a looked-up answer is kept: a renamed person or channel shows within it.
 NAME_TTL_S = 3600.0
-#: How long a failed lookup (an error, a missing scope) is kept before it is asked again.
+#: How long a failed lookup is kept before it is asked again. A user lookup Slack
+#: refuses for a missing scope is kept :data:`NAME_TTL_S`: the app has no
+#: ``users:read`` until its owner adds it, so asking per minute only fills the log.
 ERROR_TTL_S = 60.0
 #: The longest a message waits for its names. Socket Mode wants its ack within 3 s.
 LOOKUP_WAIT_S = 1.5
@@ -114,8 +116,9 @@ class Names:
         try:
             info = dict(self.web().users_info(user=user).get("user") or {})
         except Exception as exc:  # noqa: BLE001 - any failure answers no name
-            self.log("user_lookup_failed", error=_error(exc))
-            self._users.put(user, None, ERROR_TTL_S)
+            error = _error(exc)
+            self.log("user_lookup_failed", error=error)
+            self._users.put(user, None, NAME_TTL_S if error == "missing_scope" else ERROR_TTL_S)
             return None
         self._users.put(user, info, NAME_TTL_S)
         return info

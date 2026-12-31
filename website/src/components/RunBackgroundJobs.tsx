@@ -4,8 +4,7 @@
  * Shown on the Schedule page's job panel and on a sub-agent's card in the Subagents
  * panel while the run goes (`/api/crons/{id}/background-jobs`,
  * `/api/spawn/{id}/background-jobs`). The list is read every few seconds while it is
- * mounted; it renders nothing until the run has a job. While this browser reads the
- * `kas_background_jobs` Feature Preview as off it reads nothing and renders nothing.
+ * mounted; it renders nothing until the run has a job.
  * A row is drawn with the chat panel's own task parts (`BackgroundTaskParts`), so a
  * job reads the same here as in a chat. A Stop asks the engine to stop that one job;
  * the next read shows how it ended. The server admits exactly who may stop the run
@@ -17,8 +16,6 @@ import { api } from '../api/client'
 import type { RunJobsSource } from '../api/client/runBackgroundJobs'
 import ErrorNotice from './ErrorNotice'
 import { i18nT } from '../i18n/t'
-import { usePreviewFlag } from '../hooks/usePreviewFlag'
-import { PREVIEW_KAS_BACKGROUND_JOBS } from '../utils/previewFlags'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { ApiError, apiErrorCode } from '../api/apiError'
 import { isRelayedPane } from '../lib/basePath'
@@ -40,7 +37,7 @@ type Props = {
 }
 
 export default function RunBackgroundJobs(props: Props) {
-  return usePreviewFlag(PREVIEW_KAS_BACKGROUND_JOBS) ? <RunJobsList {...props} /> : null
+  return <RunJobsList {...props} />
 }
 
 /** The run's owner alone may read this list: a teammate is refused, finally. */

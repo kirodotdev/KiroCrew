@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import types
 
 import pytest
@@ -19,7 +20,7 @@ from kiro_crew.connections import crew_oauth
 from kiro_crew.connections.crew_oauth import CrewOAuthError, Tokens, TokenStore
 from kiro_crew.dashboard import connect_card_raise as raise_mod
 from kiro_crew.secrets import SecretVault
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 def _slot(**over):
@@ -327,17 +328,159 @@ def test_only_the_refused_grant_reads_as_needing_a_sign_in(monkeypatch, tmp_path
     store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
     assert store.revision("slack") == store.read("slack")[1]
     assert not raise_mod.grant_needs_auth("slack")
-    assert raise_mod.note_dead_grant("slack")
+    assert raise_mod.note_dead_grant("slack", store.revision("slack"))
     assert raise_mod.grant_needs_auth("slack")
     store.replace("slack", Tokens("b", "r2", 2.0, "chat:read"))
     assert not raise_mod.grant_needs_auth("slack")
 
 
-def test_no_stored_grant_is_never_marked(monkeypatch, tmp_path):
-    _vault_store(monkeypatch, tmp_path)
-    assert not raise_mod.note_dead_grant("slack")
+def test_a_late_refusal_of_a_superseded_grant_marks_nothing(monkeypatch, tmp_path):
+    """The refused request carried revision A; the owner has stored B since."""
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    sent = store.revision("slack")
+    store.replace("slack", Tokens("b", "r2", 2.0, "chat:read"))
+    assert not raise_mod.note_dead_grant("slack", sent)
     assert raise_mod._dead == {}
     assert not raise_mod.grant_needs_auth("slack")
+
+
+def test_no_stored_grant_is_never_marked(monkeypatch, tmp_path):
+    _vault_store(monkeypatch, tmp_path)
+    assert not raise_mod.note_dead_grant("slack", None)
+    assert not raise_mod.note_dead_grant("slack", "rev-gone")
+    assert raise_mod._dead == {}
+    assert not raise_mod.grant_needs_auth("slack")
+
+
+@pytest.fixture
+def pushed(monkeypatch):
+    """The refresh kinds the gateway pushed to open dashboards."""
+    from kiro_crew import crewmate_harness_notice
+
+    kinds: list[str] = []
+    state = types.SimpleNamespace(push_refresh=kinds.append)
+    monkeypatch.setattr(crewmate_harness_notice, "_STATE", state)
+    monkeypatch.setattr(raise_mod, "_dead", {})
+    return kinds
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_refreshes_the_row_once_per_grant(monkeypatch, tmp_path, pushed):
+    store = _vault_store(monkeypatch, tmp_path)
+    assert not await raise_mod.mark_dead_grant("slack", None)
+    assert pushed == []
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    revision = store.revision("slack")
+    assert await raise_mod.mark_dead_grant("slack", revision)
+    assert await raise_mod.mark_dead_grant("slack", revision)
+    assert pushed == ["mcp_servers"]
+    # The renewal dropped the pair it could not renew: the row lost its grant.
+    store.delete("slack")
+    assert not await raise_mod.mark_dead_grant("slack", revision)
+    assert pushed == ["mcp_servers"] * 2
+
+
+@pytest.mark.asyncio
+async def test_the_mark_lock_is_never_taken_on_the_event_loop(monkeypatch, tmp_path, pushed):
+    takers: list[int] = []
+
+    class _Lock:
+        def __enter__(self):
+            takers.append(threading.get_ident())
+
+        def __exit__(self, *_exc):
+            return None
+
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    monkeypatch.setattr(raise_mod, "_dead_lock", _Lock())
+    assert await raise_mod.mark_dead_grant("slack", store.revision("slack"))
+    store.delete("slack")
+    await raise_mod.settle_dead_grant("slack")
+    assert pushed == ["mcp_servers"] * 2
+    assert takers and threading.get_ident() not in takers
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_refusals_of_one_grant_refresh_once(monkeypatch, tmp_path, pushed):
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    revision = store.revision("slack")
+    assert all(
+        await asyncio.gather(*(raise_mod.mark_dead_grant("slack", revision) for _ in range(8)))
+    )
+    assert pushed == ["mcp_servers"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["mark", "settle"])
+async def test_a_cancelled_caller_still_refreshes_the_row(monkeypatch, pushed, change):
+    loop = asyncio.get_running_loop()
+    reading, release = asyncio.Event(), threading.Event()
+
+    def revision(_slug):
+        loop.call_soon_threadsafe(reading.set)
+        assert release.wait(10)
+        return "rev-1" if change == "mark" else "rev-2"
+
+    monkeypatch.setattr(raise_mod, "grant_revision", revision)
+    if change == "mark":
+        task = asyncio.create_task(raise_mod.mark_dead_grant("slack", "rev-1"))
+    else:
+        raise_mod._dead["slack"] = "rev-1"
+        task = asyncio.create_task(raise_mod.settle_dead_grant("slack"))
+    try:
+        await await_until(reading)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert pushed == []
+    finally:
+        release.set()
+    await async_wait_until(lambda: pushed == ["mcp_servers"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["renewal", "disconnect", "shared-disconnect", "sign-in"])
+async def test_ending_a_refusal_refreshes_the_row(monkeypatch, tmp_path, pushed, end):
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("github", Tokens("a", "r", None, ""))
+    revision = crew_oauth.ensure_grant_id("github", store)[1]
+
+    async def _post(_slug, _data):
+        return {"access_token": "a2", "refresh_token": "r2", "expires_in": 3600}
+
+    async def _revoke(_slug, _tokens):
+        return True
+
+    client = types.SimpleNamespace(client_id="id", client_secret="sec")
+    monkeypatch.setattr(crew_oauth, "_post_token", _post)
+    monkeypatch.setattr(crew_oauth, "_client", lambda _slug: client)
+    monkeypatch.setattr(crew_oauth, "_revoke", _revoke)
+    monkeypatch.setattr(crew_oauth, "_shares_upstream_grant", lambda *_a: end[0] == "s")
+
+    async def _end(refused):
+        if end == "renewal":
+            await crew_oauth.usable_grant("github", refused=refused, store=store)
+        elif end == "sign-in":
+            sign_in = crew_oauth.SignIn("github")
+            sign_in._client = client
+            sign_in._redirect = "http://127.0.0.1:1/callback"
+            sign_in._done.set_result("code")
+            await sign_in.finish(store)
+        else:
+            await crew_oauth.disconnect("github", store)
+
+    assert await raise_mod.mark_dead_grant("github", revision)
+    pushed.clear()
+    await _end(revision)
+    assert not raise_mod.grant_needs_auth("github")
+    assert pushed == ["mcp_servers"]
+    # Nothing was refused this time, so nothing on the row changes.
+    store.replace("github", Tokens("b", "r", None, ""))
+    await _end(crew_oauth.ensure_grant_id("github", store)[1])
+    assert pushed == ["mcp_servers"]
 
 
 @pytest.mark.asyncio
@@ -357,7 +500,7 @@ async def test_the_card_reads_a_refused_grant_as_needing_a_sign_in(monkeypatch, 
         catalog.KIND_CONNECTION_CONNECT, {"slug": "slack"}, [], state=None, app=None
     )
     assert (await read())["needs_auth"] is False
-    raise_mod.note_dead_grant("slack")
+    raise_mod.note_dead_grant("slack", store.revision("slack"))
     dead = await read()
     assert dead["needs_auth"] is True
     # A Reconnect card waiting across a gateway restart, which forgets the mark,
@@ -412,7 +555,25 @@ def test_a_batch_carrying_a_tool_call_counts_as_one():
     assert not _calls_tool({"method": "initialize"})
 
 
-async def _proxy_refusal(monkeypatch, method, *, card=True, upstream_401=False):
+async def _proxy_refusal(
+    monkeypatch,
+    method,
+    *,
+    card=True,
+    upstream_401=False,
+    slug="slack",
+    stored=None,
+    retry_needs_auth=False,
+    retry_rejected=False,
+):
+    """Drive one proxied *method* to its ``needs_auth`` refusal.
+
+    *stored*, when given, is the real refused mark's vault: ``{"rev": ...}``, the
+    revision the vendor's answer may change while the request is in flight.
+    *retry_needs_auth* makes the forced retry read the grant stored since and fail
+    to renew it, as a fresh grant with no refresh token does; *retry_rejected* has
+    the provider's token endpoint reject that grant's refresh token instead.
+    """
     import kiro_crew.dashboard.origin as origin
     import kiro_crew.http_proxy as http_proxy
     import kiro_crew.mcp_gateway.socketsec as socketsec
@@ -426,19 +587,30 @@ async def _proxy_refusal(monkeypatch, method, *, card=True, upstream_401=False):
     # The approval gate has its own tests; here every call is taken as approved.
     monkeypatch.setattr(crew_oauth_proxy, "gate_calls", lambda bridge, msg: (False, []))
 
-    async def _token(slug, *, force=False, store=None):
+    async def _token(slug, *, force=False, refused=None, store=None):
+        force = force or refused is not None
+        if force and retry_needs_auth:
+            exc = CrewOAuthError("needs_auth")
+            exc.revision = stored["rev"]
+            exc.rejected = retry_rejected
+            raise exc
         if upstream_401:
-            return "tok"
-        raise CrewOAuthError("needs_auth")
+            return "tok", "rev-A"
+        exc = CrewOAuthError("needs_auth")
+        exc.revision = "rev-A"
+        raise exc
 
-    monkeypatch.setattr(crew_oauth, "access_token", _token)
+    monkeypatch.setattr(crew_oauth, "access_grant", _token)
     marked = []
+    real_mark = raise_mod.note_dead_grant
 
-    def _mark(slug):
-        marked.append(slug)
-        return True
+    def _mark(slug, revision, changed):
+        marked.append((slug, revision))
+        return True if stored is None else real_mark(slug, revision, changed)
 
     monkeypatch.setattr(raise_mod, "note_dead_grant", _mark)
+    if stored is not None:
+        monkeypatch.setattr(raise_mod, "grant_revision", lambda slug: stored["rev"])
     raised = []
 
     async def _raise(app, session_key, slug, *, dead=True):
@@ -448,6 +620,9 @@ async def _proxy_refusal(monkeypatch, method, *, card=True, upstream_401=False):
     monkeypatch.setattr(raise_mod, "raise_connect_card", _raise)
 
     async def _vendor(request):
+        if stored is not None and "B" in stored:
+            # The owner stores a fresh sign-in while revision A is being refused.
+            stored["rev"] = stored["B"]
         return web.Response(status=401)
 
     vendor = web.Application()
@@ -467,7 +642,7 @@ async def _proxy_refusal(monkeypatch, method, *, card=True, upstream_401=False):
             token="tok",
             session_key="chat-1",
             server="slack",
-            slug="slack",
+            slug=slug,
             mcp_url=str(vendor_server.make_url("/mcp")),
         )
         resp = await client.post(
@@ -486,7 +661,7 @@ async def _proxy_refusal(monkeypatch, method, *, card=True, upstream_401=False):
 @pytest.mark.asyncio
 async def test_a_refused_tool_call_tells_the_agent_a_card_is_shown(monkeypatch):
     error, raised, marked = await _proxy_refusal(monkeypatch, "tools/call")
-    assert marked == ["slack"]
+    assert marked == [("slack", "rev-A")]
     assert raised == [("chat-1", "slack", True)]
     assert error == (
         "not connected: reconnect it on the Connections page. " + raise_mod.CARD_SHOWN_LINE
@@ -496,9 +671,79 @@ async def test_a_refused_tool_call_tells_the_agent_a_card_is_shown(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_provider_refusing_the_stored_sign_in_raises_the_card_too(monkeypatch):
     error, raised, marked = await _proxy_refusal(monkeypatch, "tools/call", upstream_401=True)
-    assert marked == ["slack"] and raised == [("chat-1", "slack", True)]
+    assert marked == [("slack", "rev-A")] and raised == [("chat-1", "slack", True)]
     assert error.startswith("the provider refused the stored sign-in: reconnect it")
     assert error.endswith(raise_mod.CARD_SHOWN_LINE)
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_marks_the_revision_it_sent_not_the_one_stored_since(monkeypatch):
+    """Revision A is refused while the owner stores B: only A may read as refused."""
+    stored = {"rev": "rev-A", "B": "rev-B"}
+    _, raised, marked = await _proxy_refusal(
+        monkeypatch, "tools/call", upstream_401=True, stored=stored
+    )
+    assert stored["rev"] == "rev-B"
+    assert marked == [("slack", "rev-A")]
+    assert raise_mod._dead == {} and not raise_mod.grant_needs_auth("slack")
+    assert raised == [("chat-1", "slack", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_retry_on_a_grant_stored_since_marks_only_the_refused_one(monkeypatch):
+    """A gets the 401; the forced retry reads B (stored since) and cannot renew it."""
+    stored = {"rev": "rev-A", "B": "rev-B"}
+    await _proxy_refusal(
+        monkeypatch, "tools/call", upstream_401=True, stored=stored, retry_needs_auth=True
+    )
+    assert stored["rev"] == "rev-B"
+    assert raise_mod._dead == {} and not raise_mod.grant_needs_auth("slack")
+
+
+@pytest.mark.asyncio
+async def test_a_retry_whose_refresh_the_provider_rejected_marks_the_grant_stored_since(
+    monkeypatch,
+):
+    """A gets the 401; the forced retry reads B and the token endpoint rejects B's refresh."""
+    stored = {"rev": "rev-A", "B": "rev-B"}
+    _, _, marked = await _proxy_refusal(
+        monkeypatch,
+        "tools/call",
+        upstream_401=True,
+        stored=stored,
+        retry_needs_auth=True,
+        retry_rejected=True,
+    )
+    assert marked == [("slack", "rev-B")]
+    assert raise_mod.grant_needs_auth("slack")
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_of_the_still_stored_revision_marks_it(monkeypatch):
+    stored = {"rev": "rev-A"}
+    await _proxy_refusal(monkeypatch, "tools/call", upstream_401=True, stored=stored)
+    assert raise_mod.grant_needs_auth("slack")
+
+
+@pytest.mark.asyncio
+async def test_an_owner_server_names_sign_in_until_its_grant_is_refused(monkeypatch):
+    key = crew_oauth.custom_key("srv", "https://mcp.acme.example/mcp")
+    error, _, _ = await _proxy_refusal(
+        monkeypatch, "tools/list", upstream_401=True, slug=key, stored={"rev": "rev-A"}
+    )
+    assert error == "the provider refused the stored sign-in: sign in again on the MCP Servers page"
+    error, _, _ = await _proxy_refusal(monkeypatch, "tools/list", slug=key, stored={"rev": None})
+    assert error == "not connected: sign in on the MCP Servers page"
+
+
+def test_an_owner_server_refusal_names_the_rows_sign_in_again():
+    """An owner-added server's row offers Sign in again, not a Connections card."""
+    from kiro_crew.connections import crew_oauth, crew_oauth_proxy
+
+    key = crew_oauth.custom_key("srv", "https://mcp.acme.example/mcp")
+    assert crew_oauth_proxy._renew_step(key, True) == "sign in again on the MCP Servers page"
+    assert crew_oauth_proxy._renew_step(key, False) == "sign in on the MCP Servers page"
+    assert crew_oauth_proxy._renew_step("slack", True) == "reconnect it on the Connections page"
 
 
 @pytest.mark.asyncio
@@ -510,5 +755,5 @@ async def test_no_card_shown_keeps_the_refusal_text(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_refused_tool_list_raises_no_card(monkeypatch):
     error, raised, marked = await _proxy_refusal(monkeypatch, "tools/list")
-    assert marked == ["slack"] and raised == []
+    assert marked == [("slack", "rev-A")] and raised == []
     assert error == "not connected: reconnect it on the Connections page"

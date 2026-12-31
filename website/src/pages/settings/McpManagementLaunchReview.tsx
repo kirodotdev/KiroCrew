@@ -216,7 +216,9 @@ function ChangedLaunches({ label, launches }: { label: string; launches: DrawnLa
 
 /**
  * The launch of a row with no refusal, read when its Details opens from the
- * same display-safe route a press reads. Only a stdio server has one.
+ * same display-safe route a press reads. Only a stdio server the gateway may
+ * wrap has one: a credential vendor (`denylisted`) never resolves there, so
+ * `ServerDetailsBody` does not mount this for it.
  */
 function PreviewLaunch({ name }: { name: string }) {
   const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
@@ -267,7 +269,7 @@ export function ServerDetailsBody({
       )}
       {refusal ? (
         <RefusalLaunch refusal={refusal} />
-      ) : server.transport === 'stdio' ? (
+      ) : server.transport === 'stdio' && !server.denylisted ? (
         <PreviewLaunch name={server.name} />
       ) : null}
     </div>

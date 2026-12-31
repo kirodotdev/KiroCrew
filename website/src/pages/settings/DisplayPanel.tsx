@@ -1,3 +1,4 @@
+import OwnerOnly from '../../components/OwnerOnly'
 import { Loader2, PanelLeft, SquareTerminal, FileCode, Palette, Monitor, Sun, Moon, FolderOpen, Clock } from 'lucide-react'
 import { useState, useMemo, useEffect, useRef, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -7,7 +8,7 @@ import type { FontFamily } from '../../hooks/useZoom'
 import { useTheme } from '../../hooks/useTheme'
 import { useThemeSheetsPrewarm } from '../../hooks/themeSheetsPrewarm'
 import type { ColorTheme, ModePreference } from '../../hooks/useTheme'
-import { SettingsSection, SettingsCard, SettingsSelect, SettingsStepper, SettingsButtonGroup, SettingsInput, SettingsCombobox, SettingsToggle } from '../../components/settings'
+import { SettingsSection, SettingsCard, SettingsSelect, SettingsStepper, SettingsButtonGroup, SettingsInput, SettingsCombobox, SettingsToggle, SettingsLearnMore } from '../../components/settings'
 import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav'
 import SimpleSelect from '../../components/SimpleSelect'
 import InfoTip from '../../components/InfoTip'
@@ -43,7 +44,6 @@ import { ThemeExperienceSettings } from './ThemeExperienceSettings'
 import { TaskRunnerSetting } from './TaskRunnerSetting'
 import { ThemeScheduleMethodSetting } from './ThemeScheduleMethodSetting'
 import { ChannelsSetting } from './ChannelsSetting'
-import { KeepBotsRosterOpenSetting } from './KeepBotsRosterOpenSetting'
 import ErrorNotice from '../../components/ErrorNotice'
 import { REMOTE_EDITORS } from '../../utils/remoteEditorUrl'
 import { useImeGuard } from '../../hooks/useImeGuard'
@@ -57,11 +57,13 @@ import { SETTINGS_REGISTRY } from '../../components/commandPalette/settingsRegis
 import { settingsRoute } from '../../components/commandPalette/settingsRoute'
 import { toggleAppNavHidden, useAppNavHidden } from '../../lib/appNavHidden'
 import { BUILTIN_SURFACE_NAV } from '../../surfaces/surfaceData'
+import { CustomThemeRow } from './CustomThemeRow'
 import { canOpenExternalTerminal, detectExternalTerminals } from '../../lib/externalTerminal'
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
 import { LookPreview } from '../../components/LookPreview'
 import { canPickFolderNatively, hasNativeFolderPicker, pickFolderNatively } from '../../lib/electron'
 import { saveFailureText } from '../../api/apiError'
+import { VIEWPORT_SCALE_MAX, VIEWPORT_SCALE_MIN } from '../../utils/viewportScale'
 /**
  * Lightweight inline spinner (no modal / progress bar — matches the "status,
  * not ceremony" preference). Colors come from theme CSS vars via Tailwind
@@ -101,7 +103,7 @@ const CONTRAST_SETTING = SETTINGS_REGISTRY.find(e => e.id === 'display.contrast'
 export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
   const ime = useImeGuard()
   const { resolved: resolvedLanguage } = useLanguage()
-  const { zoom, zoomSupported, zoomIn, zoomOut, setZoom, family, setFontFamily, customFontFamily, setCustomFontFamily, customFontLigatures, setCustomFontLigatures } = useZoomCtx()
+  const { zoom, zoomSupported, pageZoom, zoomIn, zoomOut, setZoom, family, setFontFamily, customFontFamily, setCustomFontFamily, customFontLigatures, setCustomFontLigatures } = useZoomCtx()
   // Shortcut label for the zoom hint/description: ⌘ on macOS, Ctrl elsewhere.
   const modKey = /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl'
   const {
@@ -118,6 +120,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     themeSwitching,
     overridesDropReport,
     installedThemeLoadFailed,
+    installedThemeLoadReason,
     customThemesLoadError,
     customThemesLoaded,
     customThemeDataMap,
@@ -673,7 +676,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
                 onChange={v => setTheme(v as ModePreference)} />
               <SettingsToggle
                 label={i18nT('pages.settings.displayPanel.translucent_panels')}
-                description={i18nT('components.onboardingFlow.translucent_panels_short_desc')}
                 checked={liquidGlass}
                 onChange={setLiquidGlass}
               />
@@ -683,7 +685,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
                   hand the pick back when switched off. */}
               <SettingsButtonGroup
                 label={i18nT('pages.settings.displayPanel.contrast')}
-                hint={i18nT('pages.settings.displayPanel.contrast_desc')}
                 value={contrast}
                 options={[
                   { value: 'normal', label: i18nT('pages.settings.displayPanel.contrast_normal') },
@@ -746,7 +747,9 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
       <SettingsSection title={i18nT('pages.settings.displayPanel.zoom_font')}>
         <SettingsCard>
           {zoomSupported ? (
-            <SettingsStepper label={i18nT('pages.settings.displayPanel.zoom_level')} hint={i18nT('pages.settings.displayPanel.native_window_zoom_tip', { mod: modKey })} value={zoom} suffix="%" onIncrement={zoomIn} onDecrement={zoomOut} onSet={setZoom} min={50} max={300} />
+            // pageZoom is a touch browser's page scale (utils/viewportScale.ts):
+            // 100-200%, and no keyboard hint, since a phone has no Cmd/Ctrl +/-.
+            <SettingsStepper label={i18nT('pages.settings.displayPanel.zoom_level')} value={zoom} suffix="%" onIncrement={zoomIn} onDecrement={zoomOut} onSet={setZoom} min={pageZoom ? VIEWPORT_SCALE_MIN : 50} max={pageZoom ? VIEWPORT_SCALE_MAX : 300} decrementDisabled={pageZoom && zoom <= VIEWPORT_SCALE_MIN} incrementDisabled={pageZoom && zoom >= VIEWPORT_SCALE_MAX} />
           ) : (
             <div className="flex items-center justify-between gap-4 py-1.5">
               <div className="flex items-center gap-1.5">
@@ -775,7 +778,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               </span>
             </div>
           )}
-          <SettingsButtonGroup label={i18nT('pages.settings.displayPanel.font_family')} hint={i18nT('pages.settings.displayPanel.ui_font_family_for_the_dashboard_code_font_follo')} value={family}
+          <SettingsButtonGroup label={i18nT('pages.settings.displayPanel.font_family')} value={family}
             options={FONT_FAMILY_OPTIONS.map(o => ({ value: o.value, label: o.labelKey ? i18nT(o.labelKey) : o.label! }))}
             onChange={v => setFontFamily(v as FontFamily)} />
           {/* Only when "Custom" is picked above: choose ANY installed family for
@@ -787,7 +790,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             <>
             <SettingsCombobox
               label={i18nT('pages.settings.displayPanel.custom_font_family')}
-              hint={i18nT('pages.settings.displayPanel.custom_font_family_desc')}
               value={customFontFamily}
               options={customFontOptions}
               onChange={setCustomFontFamily}
@@ -818,7 +820,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
                 turns them off without leaving Custom. Only shown in Custom mode. */}
             <SettingsToggle
               label={i18nT('pages.settings.displayPanel.custom_font_ligatures')}
-              hint={i18nT('pages.settings.displayPanel.custom_font_ligatures_desc')}
               checked={customFontLigatures}
               onChange={setCustomFontLigatures}
             />
@@ -881,7 +882,8 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               the screen themed and gets no notice. Two copies: an installed pack
               can be reinstalled; an editor-created pack has no install source,
               so it is told to edit or pick another. The flag is the provider's
-              trigger only; the rejection is never shown. No hand-off:
+              trigger; the gateway's reason, when it gave one, goes in the
+              footer as the pack author's lead. No hand-off:
               the `shellDraft` and `installValue` fields further down this panel
               are unsaved local state, and the navigation unmounts the panel. */}
           {showThemeLoadError && (
@@ -889,17 +891,16 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               message={isInstalledTheme
                 ? i18nT('pages.settings.displayPanel.installed_theme_could_not_be_loaded')
                 : i18nT('pages.settings.displayPanel.custom_theme_could_not_be_loaded')}
+              footer={installedThemeLoadReason || undefined}
             />
           )}
           {preference === 'schedule' && (
             <>
               <ThemeScheduleMethodSetting />
               <SettingsInput type="time" label={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_light_from_fallback') : i18nT('pages.settings.displayPanel.theme_schedule_light_from')}
-                hint={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_fixed_fallback_hint') : i18nT('pages.settings.displayPanel.theme_schedule_light_from_hint')}
                 value={scheduleDraft.light ?? schedule.light}
                 onChange={light => setScheduleDraft(d => ({ ...d, light }))} onBlur={commitSchedule} configKey="dashboard.theme_schedule_light" />
               <SettingsInput type="time" label={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_dark_from_fallback') : i18nT('pages.settings.displayPanel.theme_schedule_dark_from')}
-                hint={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_fixed_fallback_hint') : i18nT('pages.settings.displayPanel.theme_schedule_dark_from_hint')}
                 value={scheduleDraft.dark ?? schedule.dark}
                 onChange={dark => setScheduleDraft(d => ({ ...d, dark }))} onBlur={commitSchedule} configKey="dashboard.theme_schedule_dark" />
               {/* No hand-off: navigating away would discard `scheduleDraft`,
@@ -914,19 +915,12 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             </>
           )}
 
-          {allThemes.filter(t => t.custom).length > 0 && (
+          {allThemes.filter(t => t.custom && !t.official).length > 0 && (
             <div className="flex flex-col gap-1.5 pt-2">
               <span className="text-[12px] text-muted font-medium uppercase tracking-[.04em]">{i18nT('pages.settings.displayPanel.custom_installed_themes')}</span>
-              {allThemes.filter(t => t.custom).map(t => (
-                <div key={t.value} className="flex items-center justify-between px-3 py-2 rounded-md bg-bg-elevated border border-border">
-                  <span className="text-[13px] text-text font-medium">{t.label}</span>
-                  <div className="flex items-center gap-2">
-                    {!t.installed && (
-                      <button className="text-[13px] text-muted hover:text-text cursor-pointer bg-transparent border-none transition-colors" onClick={() => editor.openEditTheme(t.value.replace('custom-', ''))}>{i18nT('pages.settings.displayPanel.edit')}</button>
-                    )}
-                    <button className="text-[13px] text-muted hover:text-danger cursor-pointer bg-transparent border-none transition-colors" onClick={() => editor.handleDelete(t.value.replace('custom-', ''))}>{i18nT('pages.settings.displayPanel.delete')}</button>
-                  </div>
-                </div>
+              {allThemes.filter(t => t.custom && !t.official).map(t => (
+                <CustomThemeRow key={t.value} theme={t} catalogUpdatedAt={customThemesUpdatedAt}
+                  onEdit={editor.openEditTheme} onDelete={editor.handleDelete} onRefreshed={loadCustomThemes} />
               ))}
             </div>
           )}
@@ -1050,11 +1044,9 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               off the rails, and Search Everywhere still lists Discover. */}
           <SettingsToggle
             label={i18nT('pages.settings.displayPanel.show_discover')}
-            hint={i18nT('pages.settings.displayPanel.show_discover_hint')}
             checked={!discoverHidden}
             onChange={on => { if (on === discoverHidden) toggleAppNavHidden(BUILTIN_SURFACE_NAV.apps.navId) }}
           />
-          <KeepBotsRosterOpenSetting />
           <ChannelsSetting />
         </SettingsCard>
       </SettingsSection>
@@ -1076,7 +1068,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               by CliPanel's font subscription. */}
           <SettingsCombobox
             label={i18nT('pages.settings.displayPanel.terminal_font_family')}
-            hint={i18nT('pages.settings.displayPanel.terminal_font_family_desc')}
             value={termFont.fontFamily}
             options={fontOptions}
             onChange={setTerminalFontFamily}
@@ -1104,7 +1095,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
           />
           <SettingsStepper
             label={i18nT('pages.settings.displayPanel.terminal_font_size')}
-            hint={i18nT('pages.settings.displayPanel.terminal_font_size_desc')}
             value={termFont.fontSize}
             onIncrement={() => setTerminalFontSize(termFont.fontSize + 1)}
             onDecrement={() => setTerminalFontSize(termFont.fontSize - 1)}
@@ -1120,7 +1110,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               reference scanner can see each. */}
           <SettingsButtonGroup
             label={i18nT('pages.settings.displayPanel.terminal_cursor_style')}
-            hint={i18nT('pages.settings.displayPanel.terminal_cursor_style_desc')}
             value={termFont.cursorStyle}
             options={TERMINAL_CURSOR_STYLES.map(style => ({
               value: style,
@@ -1135,7 +1124,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
           />
           <SettingsToggle
             label={i18nT('pages.settings.displayPanel.terminal_copy_on_select')}
-            hint={i18nT('pages.settings.displayPanel.terminal_copy_on_select_desc')}
             checked={termFont.copyOnSelect}
             onChange={setTerminalCopyOnSelect}
           />
@@ -1144,7 +1132,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
           {!isMac && (
             <SettingsToggle
               label={i18nT('pages.settings.displayPanel.terminal_ctrl_copy_paste')}
-              hint={i18nT('pages.settings.displayPanel.terminal_ctrl_copy_paste_desc')}
               checked={termFont.ctrlCopyPaste}
               onChange={setTerminalCtrlCopyPaste}
             />
@@ -1160,23 +1147,23 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               clears the draft, and text typed in the meantime would vanish
               with it. Locking the field for the round-trip makes that
               interleaving unrepresentable (same pattern as SttSettings). */}
-          <SettingsInput
-            label={i18nT('pages.settings.displayPanel.terminal_shell')}
-            hint={i18nT('pages.settings.displayPanel.terminal_shell_hint')}
-            value={shellDraft ?? shownShell}
-            onChange={setShellDraft}
-            onBlur={commitShell}
-            disabled={shellMut.isPending || !mcQ.isSuccess}
-            configKey="dashboard.terminal.shell"
-            aria-label={i18nT('pages.settings.displayPanel.terminal_shell')}
-          />
+          <OwnerOnly action="config.security">
+            <SettingsInput
+              label={i18nT('pages.settings.displayPanel.terminal_shell')}
+              value={shellDraft ?? shownShell}
+              onChange={setShellDraft}
+              onBlur={commitShell}
+              disabled={shellMut.isPending || !mcQ.isSuccess}
+              configKey="dashboard.terminal.shell"
+              aria-label={i18nT('pages.settings.displayPanel.terminal_shell')}
+            />
+          </OwnerOnly>
           {/* No hand-off: shellDraft (terminal shell path) is uncommitted —
               a rejected path stays in the field for the user to fix, and the
               hand-off would navigate away from it. */}
           <ErrorNotice message={shellError} variant="inline" />
           <SettingsToggle
             label={i18nT('pages.settings.displayPanel.terminal_completion')}
-            hint={i18nT('pages.settings.displayPanel.terminal_completion_desc')}
             description={completionUnavailable ? i18nT('pages.settings.displayPanel.terminal_completion_unavailable_windows') : undefined}
             checked={!completionUnavailable && shownCompletion}
             onChange={v => completionMut.mutate(v)}
@@ -1190,7 +1177,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
           <ErrorNotice message={completionError} variant="inline" />
           <SettingsToggle
             label={i18nT('pages.settings.displayPanel.terminal_reuse_current')}
-            hint={i18nT('pages.settings.displayPanel.terminal_reuse_current_desc')}
             checked={shownReuseCurrent}
             onChange={v => reuseCurrentMut.mutate(v)}
             disabled={reuseCurrentMut.isPending || !mcQ.isSuccess}
@@ -1209,7 +1195,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
                     ? i18nT('pages.settings.displayPanel.terminal_external_app_none_found')
                     : undefined
                 }
-                hint={i18nT('pages.settings.displayPanel.terminal_external_app_desc')}
                 value={pickedExternalApp}
                 options={['', ...externalApps.map(a => a.id)]}
                 optionLabels={[i18nT('pages.settings.displayPanel.terminal_external_app_none'), ...externalApps.map(a => a.label)]}
@@ -1257,7 +1242,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
         <SettingsCard>
           <SettingsSelect
             label={i18nT('pages.settings.displayPanel.remote_editor_editor')}
-            hint={i18nT('pages.settings.displayPanel.remote_editor_editor_desc')}
             value={shownRemoteEditor}
             options={['', ...Object.keys(REMOTE_EDITORS)]}
             optionLabels={[i18nT('pages.settings.displayPanel.remote_editor_off'), ...Object.values(REMOTE_EDITORS)]}
@@ -1270,7 +1254,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
           <ErrorNotice message={remoteEditorError} variant="inline" />
           <SettingsInput
             label={i18nT('pages.settings.displayPanel.remote_editor_host')}
-            hint={i18nT('pages.settings.displayPanel.remote_editor_host_desc')}
             value={remoteHostDraft ?? shownRemoteHost}
             placeholder={i18nT('pages.settings.displayPanel.remote_editor_host_placeholder')}
             onChange={v => {
@@ -1306,6 +1289,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
       railWidth={220}
       listLabel={i18nT('settings.tabs.display.label')}
       banner={configBanner}
+      footer={<SettingsLearnMore doc="dashboard.md#display" />}
     >
       {active => (active === null ? null : renderSection(active))}
     </SettingsSubNav>

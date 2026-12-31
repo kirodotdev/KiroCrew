@@ -22,7 +22,7 @@
 import { createSelector } from '@reduxjs/toolkit'
 import type { ChatMessage } from '../../types'
 import { errorNoticeRunKey } from './gatewayNotice'
-import { resolveInjectCard } from './RecoveryCard'
+import { isResumePress } from './RecoveryCard'
 
 export interface ErrorRunIndex {
   /** A run's first row → every row of the run, oldest first. Runs of two or more only. */
@@ -30,9 +30,6 @@ export interface ErrorRunIndex {
   /** The later rows of every run, and the Resume presses between its rows: they draw nothing. */
   folded: Set<ChatMessage>
 }
-
-/** The `inject` row a Resume press lands as (RecoveryCard's `manual` kind). */
-const isResumePress = (m: ChatMessage): boolean => m.role === 'inject' && resolveInjectCard(m)?.kind === 'manual'
 
 function buildErrorRuns(messages: readonly ChatMessage[]): ErrorRunIndex {
   const index: ErrorRunIndex = { attemptsByLead: new Map(), folded: new Set() }

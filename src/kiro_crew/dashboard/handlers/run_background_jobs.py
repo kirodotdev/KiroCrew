@@ -1,6 +1,6 @@
 """A cron run's and a ``spawn_run`` sub-agent's KAS background jobs, and a person's Stop.
 
-Four routes, each behind the ``kas_background_jobs`` Feature Preview:
+Four routes:
 
 * ``GET /api/crons/{job_id}/background-jobs`` and
   ``POST /api/crons/{job_id}/background-jobs/{task_id}/stop``: the jobs of the job's
@@ -10,13 +10,10 @@ Four routes, each behind the ``kas_background_jobs`` Feature Preview:
   sub-agent run, for its card in the Subagents panel.
 
 A run reads its own jobs (``agent_sdk.background_settle``), so these list what that
-run holds, and a Stop goes through ``background_settle.stop_running`` for the one job
-named. Each route admits exactly who may stop the run itself: the cron pair the gates of
+run holds, and a Stop goes through ``background_stop_notices.stop_for_person`` for the one
+job named. Each route admits exactly who may stop the run itself: the cron pair the gates of
 ``POST /api/crons/{id}/cancel``, the sub-agent pair those of ``DELETE /api/spawn/{id}``
 (``_spawn_scope_refusal``). Nobody who cannot stop the run can stop its jobs.
-
-While the preview is off the lists say ``enabled: false`` with no job and each Stop
-answers 409, so the dashboard shows nothing new.
 """
 
 from __future__ import annotations
@@ -27,6 +24,7 @@ from aiohttp import web
 
 from kiro_crew.agent_sdk import background_settle
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.dashboard.background_stop_notices import asked_by_person, stop_for_person
 from kiro_crew.dashboard.handlers._shared import (
     guard_owner_surface_routes,
     owner_surface_guard,
@@ -37,9 +35,6 @@ from kiro_crew.dashboard.handlers.cron import (
     _refuse_foreign_app_job,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-
-#: How long a person's Stop waits for KAS's answer before it answers anyway.
-_STOP_TIMEOUT_SECS = 30.0
 
 
 def _error(message: str, status: int, code: str) -> web.Response:
@@ -105,18 +100,16 @@ def _cron_resolver(state: Any) -> _Resolve:
 
 
 def _list(keys: list[str], resolve: _Resolve = background_settle.run_jobs) -> web.Response:
-    if not bt.preview_on():
-        return web.json_response({"enabled": False, "jobs": []})
     jobs = [_job_wire(t) for key in keys for t in resolve(key)[1]]
     return web.json_response({"enabled": True, "jobs": jobs})
 
 
 async def _stop(
-    keys: list[str], task_id: str, resolve: _Resolve = background_settle.run_jobs
+    request: web.Request, keys: list[str], resolve: _Resolve = background_settle.run_jobs
 ) -> web.Response:
-    """Stop *task_id* on the run of *keys* that holds it."""
-    if not bt.preview_on():
-        return _error("Background jobs are off.", 409, "background_jobs_off")
+    """Stop the job *request* names on the run of *keys* that holds it."""
+    task_id = request.match_info["task_id"]
+    person = asked_by_person(request)
     for key in keys:
         provider, jobs = resolve(key)
         task = next((t for t in jobs if t.id == task_id), None)
@@ -126,10 +119,7 @@ async def _stop(
             return _error("That job is not running.", 409, "task_not_running")
         if not bt.BACKEND_ACTIONS.get(task.backend, bt.NO_ACTIONS).cancel:
             return _error("This run's engine cannot stop a job.", 409, "action_unsupported")
-        results: dict[str, str] = {}
-        await background_settle.stop_running(
-            provider, "", reason=None, timeout=_STOP_TIMEOUT_SECS, only=task_id, results=results
-        )
+        results = await stop_for_person(provider, only=task_id, person=person)
         ended = results.get(task_id)
         if ended == "refused":
             return _error("The engine refused to stop the job.", 502, "stop_refused")
@@ -169,7 +159,7 @@ async def api_cron_background_job_stop(request: web.Request) -> web.Response:
     keys, denied = await _cron_keys(request, "crons.cancel")
     if denied is not None:
         return denied
-    return await _stop(keys, request.match_info["task_id"], _cron_resolver(request.app["state"]))
+    return await _stop(request, keys, _cron_resolver(request.app["state"]))
 
 
 def _spawn_key(request: web.Request) -> list[str]:
@@ -191,7 +181,7 @@ async def api_spawn_background_jobs(request: web.Request) -> web.Response:
 
 async def api_spawn_background_job_stop(request: web.Request) -> web.Response:
     """POST: stop one background job of a sub-agent run."""
-    return await _stop(_spawn_key(request), request.match_info["task_id"])
+    return await _stop(request, _spawn_key(request))
 
 
 def _spawn_scope(request: web.Request) -> Any:

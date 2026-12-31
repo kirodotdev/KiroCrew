@@ -661,7 +661,7 @@ class TestSanitizeInvariant:
 
         `origin == _ORIGIN` is positive evidence the gateway did NOT restart, so
         both restart causes are false there however `known` reads. Reachable
-        without a restart: `reconcile_all` runs after the app loop, while an app's
+        without a restart: the gateway reconciles once the app has loaded, while its
         `on_startup` hook can already have started a job in this same process, so
         a job whose terminal write is lost is reconciled by the process that
         minted it.

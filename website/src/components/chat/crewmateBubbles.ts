@@ -36,9 +36,10 @@
  */
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
-import { REASONING_ROLES } from '../../pages/chat/groupDisplayItems'
-import { isPendingTransientNotice } from '../../pages/chat/gatewayNotice'
+import { isRecoveryInjection, REASONING_ROLES } from '../../pages/chat/groupDisplayItems'
+import { isPendingTransientNotice, isProgramWakeFailed } from '../../pages/chat/gatewayNotice'
 import type { ChatMessage } from '../../types'
+import { isRetryNotice } from '../../lib/retryNotice'
 import { isStatusRow } from '../../app-sdk/protocol'
 import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 
@@ -135,10 +136,35 @@ export function isCrewmateChatRow(m: ChatMessage): boolean {
   return true
 }
 
+/** Drops each "retrying…" row (`isRetryNotice`) of a program wake that then failed: that
+ *  retry was taken off the queue, and the failure line below says so. Read upward from the
+ *  failure line over the unfiltered rows, to where the wake began: a reply, the person's
+ *  message, a stop card, another failure, or a wake of another kind. A retry above that is
+ *  another turn's and stays. Same array identity back when nothing was dropped. */
+export function withoutFailedWakeRetries(messages: ChatMessage[]): ChatMessage[] {
+  const ended = new Set<ChatMessage>()
+  messages.forEach((line, at) => {
+    if (!isProgramWakeFailed(line)) return
+    for (let i = at - 1; i >= 0; i -= 1) {
+      const m = messages[i]
+      if (isRetryNotice(m)) ended.add(m)
+      else if (bordersWake(m)) break
+    }
+  })
+  return ended.size ? messages.filter(m => !ended.has(m)) : messages
+}
+
+/** A row that is not part of the program wake that failed below it. */
+function bordersWake(m: ChatMessage): boolean {
+  if (m.role === 'assistant') return !isStatusRow(m)
+  if (m.role === 'inject') return !isRecoveryInjection(m)
+  return ['streaming', 'user', 'error', 'nudge', 'subagent', 'done'].includes(m.role) || isStopCard(m)
+}
+
 /** The rows a crewmate's chat draws, in transcript order. Same array identity
  *  back when nothing was dropped, so a memo on the result stays stable. */
 export function filterCrewmateChat(messages: ChatMessage[]): ChatMessage[] {
-  const kept = messages.filter(isCrewmateChatRow)
+  const kept = withoutFailedWakeRetries(messages).filter(isCrewmateChatRow)
   return kept.length === messages.length ? messages : kept
 }
 

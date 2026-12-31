@@ -20,7 +20,7 @@ import errno
 import os
 import tempfile
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 # The helpers read the platform flag (``IS_POSIX``), the lock modules (``fcntl``,
 # ``msvcrt``) and the clock (``time``) from ``kiro_crew.platform_compat``, imported
@@ -397,7 +397,8 @@ def open_lock_file(path: "str | os.PathLike[str]", *, create: bool = True) -> It
     ``FileNotFoundError`` and nothing is created. It is the form for a caller
     that must not bring a store into being just by locking it, such as a
     deleter racing another deleter. The parent directory is never created;
-    a caller that needs it runs its own ``mkdir``.
+    a caller that needs it runs its own ``mkdir``. Both forms wait out a short
+    Windows sharing hold (:func:`open_past_sharing_hold`).
 
     Yields the raw integer fd, ready for :func:`file_lock` /
     :func:`flock_exclusive`. The lock file's CONTENT is never meaningful to
@@ -408,11 +409,32 @@ def open_lock_file(path: "str | os.PathLike[str]", *, create: bool = True) -> It
         # the data home every file is owner-only (kiro_crew.owner_only_files).
         fd = open_create_or_existing(path, os.O_RDWR, 0o600)
     else:
-        fd = os.open(os.fspath(path), os.O_RDWR)
+        fd = open_past_sharing_hold(lambda: os.open(os.fspath(path), os.O_RDWR), path)
     try:
         yield fd
     finally:
         os.close(fd)
+
+
+def open_past_sharing_hold(open_once: Callable[[], int], path: "str | os.PathLike[str]") -> int:
+    """Call *open_once* for the lock sidecar at *path*, waiting out a short Windows hold.
+
+    On Windows any process that has the sidecar open without write sharing (a
+    scanner, an indexer, a backup client) makes a read-write open raise
+    ``PermissionError``, although the lock itself is free. The open is tried again
+    inside the budget every state-file read and rename uses
+    (:func:`kiro_crew.atomic_write.retry_read_sharing_window`); a refusal that
+    outlasts it raises the same ``PermissionError``. On the event-loop thread and
+    on POSIX it is one attempt.
+    """
+    from kiro_crew.platform_compat import IS_WINDOWS
+
+    if not IS_WINDOWS:
+        return open_once()
+    # Imported here because atomic_write imports the platform_compat facade at top level.
+    from kiro_crew.atomic_write import retry_read_sharing_window
+
+    return retry_read_sharing_window(open_once, os.fspath(path))
 
 
 def open_create_or_existing(
@@ -432,6 +454,10 @@ def open_create_or_existing(
     calls is a genuine ``ENOENT``, left to the caller: recreating it here would
     hand two writers two different inodes under one lock name.
 
+    A Windows ``PermissionError`` from either open is retried as a pair
+    (:func:`open_past_sharing_hold`): a refused pair opened nothing, so trying
+    again cannot split the lock.
+
     *flags* carries everything but the create bits (``O_RDWR``, ``O_NOFOLLOW``,
     ``O_APPEND``, ...). *dir_fd* makes the open descriptor-relative, so a caller
     that pinned the directory keeps its pin anchoring the open. Returns the raw
@@ -439,10 +465,14 @@ def open_create_or_existing(
     package goes through it, since each one can meet the same race.
     """
     name = os.fspath(path)
-    try:
-        return os.open(name, flags | os.O_CREAT | os.O_EXCL, mode, dir_fd=dir_fd)
-    except FileExistsError:
-        return os.open(name, flags, mode, dir_fd=dir_fd)
+
+    def _open_once() -> int:
+        try:
+            return os.open(name, flags | os.O_CREAT | os.O_EXCL, mode, dir_fd=dir_fd)
+        except FileExistsError:
+            return os.open(name, flags, mode, dir_fd=dir_fd)
+
+    return open_past_sharing_hold(_open_once, name)
 
 
 def acquire_lock(fd: int, *, exclusive: bool = True) -> None:

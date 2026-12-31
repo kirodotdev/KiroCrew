@@ -140,7 +140,9 @@ class TestResolveFenceShells:
         self._foreign_uid(monkeypatch)
         assert terminal._resolve_fence_shells(str(d / "bash")) == {"bash": str(d / "bash")}
 
-    def test_probes_the_directory_rather_than_the_search_path(self, tmp_path, monkeypatch, request):
+    def test_probes_the_directory_rather_than_the_search_path(
+        self, tmp_path, monkeypatch, request, umask_022
+    ):
         shims = self._sysdir(tmp_path / "s", ("fish",), request)
         d = self._sysdir(tmp_path / "r", ("bash", "fish"), request)
         monkeypatch.setenv("PATH", str(shims))
@@ -270,17 +272,17 @@ class TestResolveShell:
         assert shell.endswith("powershell.exe")
         assert rejected == "C:\\typo.exe"
 
-    def test_shell_hints_name_the_windows_default(self, monkeypatch):
-        # Windows ignores $SHELL, so both hints for an empty value name what it starts.
+    def test_shell_help_names_the_windows_default(self, monkeypatch):
+        # Windows ignores $SHELL, so the config help and the guide both name what an
+        # empty value starts.
         monkeypatch.setattr(terminal.platform_compat, "IS_WINDOWS", True)
         monkeypatch.setenv("SHELL", "C:\\Git\\bin\\bash.exe")
         self._pin_which(monkeypatch, {})
         assert terminal._resolve_shell({}) == ("powershell.exe", None)
         schema_help = next(e.help for e in SCHEMA_REGISTRY if e.path == "dashboard.terminal.shell")
-        catalog = Path(__file__).resolve().parents[1] / "website/src/i18n/locales/en.manual.json"
-        manual = json.loads(catalog.read_text(encoding="utf-8"))
-        ui_hint = manual["pages"]["settings"]["displayPanel"]["terminal_shell_hint"]
-        for hint in (schema_help, ui_hint):
+        guide = Path(__file__).resolve().parents[1] / "src/kiro_crew/docs/dashboard.md"
+        entry = guide.read_text(encoding="utf-8").partition("- **Default shell**: ")[2]
+        for hint in (schema_help, " ".join(entry.split("\n- ", 1)[0].split())):
             assert "$SHELL on macOS and Linux" in hint
             assert "Windows PowerShell on Windows" in hint
 

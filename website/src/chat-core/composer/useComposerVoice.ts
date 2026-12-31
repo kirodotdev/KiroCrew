@@ -40,6 +40,7 @@ import {
   joinTranscript, mapSelectionThroughWrite, spliceDictationText,
 } from '../../lib/dictationText'
 import type { DictationSplice, TranscriptParts } from '../../lib/dictationText'
+import { useDuplexListens } from '../../lib/duplexVoice'
 import {
   initialDictationSpanState,
   step as stepDictationSpan,
@@ -62,6 +63,7 @@ import { deliveringHeld, redeliverPending } from '../../hooks/voiceTranscriptInb
 import type { ShownSpan } from '../../hooks/voiceTranscriptInbox'
 import { haptic } from '../../lib/haptic'
 import { clearDictated, isDictated, markDictated } from './dictationProvenance'
+import type { OwnDraft } from './ownDraft'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** How long the "dictation added" cue stays after a held transcript lands. */
@@ -117,6 +119,8 @@ export interface DictationWriteRun {
   value: string
   from: string | null
   words: string
+  /** A model rewrote some of the words, so they are not all the person's. */
+  polished?: boolean
 }
 
 export interface ComposerVoiceHost {
@@ -125,6 +129,8 @@ export interface ComposerVoiceHost {
   /** Live composer text, fresh every render. */
   inputRef: React.MutableRefObject<string>
   setInput: (value: string) => void
+  /** Where the words are noted as the person's own, for a composer that sends them so. */
+  own?: OwnDraft
   /**
    * Is THIS host's composer the one on screen for `target`? Defaults to
    * `target === sessionId`, which is exact for a per-slot composer. ChatPage
@@ -209,18 +215,20 @@ interface ReleaseSubmit {
 }
 
 export function useComposerVoice(host: ComposerVoiceHost) {
-  const { sessionId, inputRef, setInput: hostSetInput } = host
+  const { sessionId, inputRef, setInput: hostSetInput, own } = host
   /** Dictation's run of writes into the composer this utterance
    *  (`DictationWriteRun`). Every dictation write goes through `setInput`
    *  below with the recognizer's *words* it carries, so a composer holding any
    *  other value than the run's last one was written by someone else since. */
   const writeRunRef = useRef<DictationWriteRun | null>(null)
-  const setInput = useCallback((value: string, words: string) => {
+  const setInput = useCallback((value: string, words: string, polished = false) => {
     const before = inputRef.current ?? ''
     const run = writeRunRef.current
-    writeRunRef.current = { value, from: run === null ? before : run.value === before ? run.from : null, words }
+    writeRunRef.current = { value, from: run === null ? before : run.value === before ? run.from : null, words, polished: polished || run?.polished }
+    if (polished) own?.drop()
+    else own?.edit(before, value)
     hostSetInput(value)
-  }, [hostSetInput, inputRef])
+  }, [hostSetInput, inputRef, own])
   const lastWrite = useCallback(() => writeRunRef.current, [])
   const instanceId = useId()
   /**
@@ -279,11 +287,15 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   const isComposerFor = useCallback((target: string | null) =>
     isComposerForRef.current ? isComposerForRef.current(target) : target === sessionIdRef.current, [])
 
-  const { data: sttCfg, refetch: refetchSttCfg } = useQuery({
+  const { data: sttCfg, isError: sttCfgFailed, refetch: refetchSttCfg } = useQuery({
     queryKey: ['sttConfig'],
     queryFn: () => api.sttConfig() as Promise<SttConfig>,
   })
-  const sttStreaming = sttCanStream(sttCfg)
+  // The desktop agent panel's duplex provider listens in speech-to-text's place, so a
+  // session over it needs neither that recognizer nor its streaming; true nowhere else.
+  // The provider `off` is no missing recognizer: it turns voice input off.
+  const duplexListens = useDuplexListens() && sttCfg?.provider !== 'off'
+  const sttStreaming = sttCanStream(sttCfg) || duplexListens
   const sttEnabled = !!sttCfg?.enabled
   // Whether a finished transcript is handed to a fast model for punctuation and
   // spacing. Read here rather than inside the replacement so the request is never
@@ -297,8 +309,8 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   const sttPolishRef = useRef(sttPolish)
   sttPolishRef.current = sttPolish
   // The current capture is a `duplex` one: the desktop agent's hands-free
-  // session, whose words must reach no model before its addressee check takes
-  // them. Nothing it delivers is polished, whatever the switch says, and typing
+  // session, whose words go to the agent as each phrase ends.
+  // Nothing it delivers is polished, whatever the switch says, and typing
   // beside its words leaves them the recognizer's to rewrite. Set at each
   // start; a capture's delivery always lands before the next start is allowed.
   const rawCaptureRef = useRef(false)
@@ -334,7 +346,7 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   // The backend probes for the provider's binary and reports `available`.
   // Default true so a not-yet-loaded config doesn't flash the modal; the
   // separate sttConfigLoaded guard already covers the pre-load case.
-  const sttAvailable = sttCfg?.available !== false
+  const sttAvailable = sttCfg?.available !== false || duplexListens
   // The LOCALISED provider name, not the wire id: the modal puts it in a
   // sentence, and a bare id reads as a typo there ("local is not installed").
   const sttProvider = providerLabel(sttCfg?.provider || '')
@@ -527,7 +539,7 @@ export function useComposerVoice(host: ComposerVoiceHost) {
           { caret: polishedEnd, replacementEnd: polishedEnd },
         )
         const caretTarget = mapped.start === mapped.end ? mapped.start : mapped
-        setInput(next, res.text)
+        setInput(next, res.text, true)
         voicePendingCaretRef.current = caretTarget
         voiceCaretRef.current = mapped
       })
@@ -1190,9 +1202,13 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     voiceClearError()
   }, [voiceClearError])
 
+  /** Whether a release waits for its transcript, to send it. */
+  const sendWaits = useCallback(() => releaseSubmitRef.current !== null, [])
+
   return {
     voice,
     voiceOwned,
+    sendWaits,
     /** A cleanup pass that failed, merged into the capture's error at the boundary. */
     polishError,
     clearVoiceError,
@@ -1219,6 +1235,8 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     pttBinding,
     /** STT is loaded, on and able to run, so a press of the mic would record. */
     sttReady,
+    /** The speech settings were read, or could not be. */
+    sttKnown: sttConfigLoaded || sttCfgFailed,
     /** `VoiceDisabledModal` state; the host renders the modal and routes its settings link. */
     setup: {
       open: voiceSetupOpen,

@@ -23,7 +23,7 @@ from acp_runtime_helpers import _feed, _make_runtime
 import kiro_crew.acp.runtime as runtime_mod
 from kiro_crew import agent as agent_mod
 from kiro_crew import platform_compat
-from kiro_crew.acp import runtime_session_create, skill_projection
+from kiro_crew.acp import runtime_session_create, session_mcp, skill_projection
 from kiro_crew.acp.harness.base import SpawnPlan
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime import AcpRuntime, AcpSessionHandle
@@ -205,7 +205,9 @@ async def _resume_with_frames(caplog, frames: list[dict], declared: tuple[str, .
     The frames are fed while ``session/load`` is in flight, so they are staged and
     folded once the session's report opens, as on a real resume. *declared* stands
     for the spec servers the start waits for (``record_declared``), set during the
-    readiness drain.
+    readiness drain. The agent's spec is not materialized, so the session is sent
+    no spec servers on any host: rebuilt, the default spec names Kiro Crew's own
+    servers wherever its launcher resolves, and ``crew=`` would follow the host.
     """
     rt, reader, _ = _make_runtime()
     rt._can_load_session = True
@@ -228,8 +230,11 @@ async def _resume_with_frames(caplog, frames: list[dict], declared: tuple[str, .
     try:
         with patch.object(rt, "_send_and_await", _fake_send):
             with patch.object(AcpSessionHandle, "drain_init", _drain):
-                with caplog.at_level("INFO", logger=_RUNTIME_LOGGER):
-                    await rt.load_session("/s/sid-mcp.json", "sid-mcp", cwd="/w", agent="kirocrew")
+                with patch.object(session_mcp, "ensure_agent_materialized", lambda _a: True):
+                    with caplog.at_level("INFO", logger=_RUNTIME_LOGGER):
+                        await rt.load_session(
+                            "/s/sid-mcp.json", "sid-mcp", cwd="/w", agent="kirocrew"
+                        )
     finally:
         task.cancel()
         try:
@@ -245,7 +250,8 @@ async def test_a_resumed_session_logs_the_same_mcp_line_as_a_new_one(caplog):
     lines = await _resume_with_frames(caplog, frames)
     assert len(lines) == 1, lines
     assert re.fullmatch(
-        rf"acp_session_mcp_init ready_ms=\d+ servers={len(frames)} starting=0 slowest=\S+",
+        rf"acp_session_mcp_init ready_ms=\d+ servers={len(frames)} starting=0 slowest=\S+"
+        r" crew= not_ready=",
         lines[0],
     ), lines[0]
     field = re.search(r"slowest=(\S+)", lines[0]).group(1)
@@ -259,6 +265,35 @@ async def test_a_resume_none_of_whose_servers_reported_says_so(caplog):
     lines = await _resume_with_frames(caplog, [], declared=declared)
     assert len(lines) == 1, lines
     assert f" servers=0 starting={len(declared)} slowest=" in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_a_resume_where_no_server_reported_still_logs_the_line(caplog):
+    lines = await _resume_with_frames(caplog, [])
+    assert len(lines) == 1, lines
+    assert " servers=0 starting=0 slowest= crew= not_ready=" in lines[0]
+
+
+def test_the_mcp_line_names_crew_servers_and_the_ones_not_ready(caplog):
+    report = McpSessionReport()
+    report.begin_session([{"name": "kirocrew-core"}, {"name": "kirocrew-work"}, {"name": "github"}])
+    report.declared = ("kirocrew-cron",)
+    for frame in (
+        _mcp_frame("kirocrew-core"),
+        _mcp_frame("kirocrew-work", failed=True),
+        _mcp_frame("github", failed=True),
+    ):
+        report.record_frame(JsonRpcMessage.from_dict(frame), owned=True)
+    runtime = SimpleNamespace(_mcp_reports=lambda: {"sid-mcp": report})
+    with caplog.at_level("INFO", logger=_RUNTIME_LOGGER):
+        runtime_session_create._log_mcp_settle_times(runtime, "sid-mcp", 0.0)
+    lines = _mcp_lines(caplog)
+    assert len(lines) == 1, lines
+    # Kiro Crew's own servers only, in its order; ``github`` failed but is not one.
+    assert lines[0].endswith(
+        " crew=kirocrew-cron,kirocrew-core,kirocrew-work"
+        " not_ready=kirocrew-cron:connecting,kirocrew-work:failed"
+    ), lines[0]
 
 
 def test_the_mcp_line_counts_the_declared_servers_still_starting(caplog):

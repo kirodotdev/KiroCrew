@@ -7,6 +7,7 @@ import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { markCompositeFieldsDirty } from '../../lib/uiPrefs'
 import { DEFAULT_MESSAGE_FONT_SIZE, MAX_MESSAGE_FONT_SIZE, MIN_MESSAGE_FONT_SIZE } from './contentWidth'
 import { isCardLineCount, type CardLineCount } from './cardLineCount'
+import type { SessionFavorite } from '../../lib/sessionFavoritesWire'
 
 export type ContentWidth = 'compact' | 'comfortable' | 'full'
 
@@ -450,8 +451,8 @@ export interface DashboardConfig {
   restore_window_minutes: number
   merge_queued_messages: boolean
   default_memory_mode: MemoryMode
-  /** The approval mode the owner's plain New chat opens on (`dashboard.default_approval_mode`). */
-  default_approval_mode?: 'normal' | 'trust_reads' | 'trust'
+  /** The All chats mode (`dashboard.default_approval_mode`); `off` opens new chats on Normal. */
+  default_approval_mode?: 'off' | 'normal' | 'trust_reads' | 'approve_for_me' | 'trust'
   /** New chats start in conductor mode where it is offered (`dashboard.new_chat_crew_mode`). */
   new_chat_crew_mode?: boolean
   /** New chats open in the previous chat's working directory (`dashboard.new_chat_previous_project`). */
@@ -466,6 +467,8 @@ export interface DashboardConfig {
   fork_inherits_pin: boolean
   link_previews: boolean
   link_patterns: { pattern: string; url: string }[]
+  /** Saved ways to start a chat (`dashboard.session_favorites`); absent on an older gateway. */
+  session_favorites?: SessionFavorite[]
   mcp_app_panel: boolean
   auto_open_git_panel: boolean
   side_panel_always_open?: boolean

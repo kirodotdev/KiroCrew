@@ -29,6 +29,7 @@ from kiro_crew.config.loader import (
     CRED_SLACK_BOT_TOKEN,
     ConfigReadError,
     EnvFileWideEncodingError,
+    _create_workspace_root,
     _default_workspace_base,
     _env_name_key,
     _read_saved_workspace_dir,
@@ -67,8 +68,13 @@ from kiro_crew.validation import USER_ID_RE
 
 
 def _get_alias() -> str:
-    """Return the user's login name (used to name the Slack app)."""
-    alias = os.environ.get("USER") or ""
+    """Return the user's login name, which names the Slack app.
+
+    A ``domain\\user`` ``USER`` (Win32-OpenSSH, domain account) gives ``user``.
+    """
+    from kiro_crew.snapshot import plain_account_name
+
+    alias = plain_account_name(os.environ.get("USER") or "")
     if not alias:
         try:
             alias = os.getlogin()
@@ -368,6 +374,9 @@ def _setup(
     whatsapp: bool = False,
 ) -> None:
     """Install agent config and optionally configure credentials."""
+    from kiro_crew.mcp_file_save import finish_interrupted
+
+    finish_interrupted()
     progress = SetupProgress()
     try:
         _setup_impl(
@@ -399,8 +408,13 @@ def _setup_impl(
     whatsapp: bool = False,
     _progress: SetupProgress | None = None,
 ) -> None:
-    from kiro_crew.agent import install_agent  # circular import: agent imports cli
+    from kiro_crew.agent import (  # circular import: agent imports cli
+        CrewConfigUnreadable,
+        install_agent,
+    )
     from kiro_crew.cli import _project_dir_file  # circular import: cli -> cli_setup -> cli
+    from kiro_crew.host_import_ledger import RecordFilesBlocked  # imports agent
+    from kiro_crew.unusable_agent_settings import unusable_settings_files
 
     if electron_only:
         print("── Desktop App ──\n")
@@ -446,7 +460,14 @@ def _setup_impl(
     progress.begin("agent config")
     print("Installing agent config...")
     wrote_out: list[bool] = []
-    agent_path = install_agent(clean=clean, _wrote_out=wrote_out)
+    try:
+        agent_path = install_agent(clean=clean, _wrote_out=wrote_out)
+    except RecordFilesBlocked as exc:
+        sys.exit(f"  ❌ Agent config not written: {exc}, then run this command again.")
+    except CrewConfigUnreadable as exc:
+        # No spec to keep: nothing is installed until the file is fixed.
+        print(f"  ❌ Agent config not installed: {exc}. Then run this command again.")
+        sys.exit(1)
     if wrote_out == [False]:
         # The rebuild left the spec as it was: this instance may not rewrite a
         # shared agent home, or the existing spec could not be read. The log
@@ -457,6 +478,10 @@ def _setup_impl(
         )
     else:
         print(f"  ✅ Agent installed: {agent_path}")
+    for problem in unusable_settings_files():
+        print(
+            f"  ⚠️  Some agents keep their last settings: {problem}. Then run this command again."
+        )
 
     # 2a. Ensure `kirocrew` is reachable on PATH (the packaged Electron app
     #     doesn't run install.sh) and purge stale predecessor MCP entries left
@@ -464,6 +489,7 @@ def _setup_impl(
     #     project. Both run only here, on the explicit setup/migration path.
     from kiro_crew.agent import ensure_kirocrew_on_path
     from kiro_crew.mcp_cleanup import clean_stale_managed_mcp
+    from kiro_crew.mcp_file_save import HalfSaved
 
     # `claim_existing`: this is the explicit setup path, so the user has named
     # THIS install as the one they want `kirocrew` to mean. Gateway startup
@@ -472,7 +498,11 @@ def _setup_impl(
     shim = ensure_kirocrew_on_path(claim_existing=True)
     if shim:
         print(f"  ✅ Linked kirocrew on PATH: {shim}")
-    removed_mcp = clean_stale_managed_mcp()
+    try:
+        removed_mcp = clean_stale_managed_mcp()
+    except (OSError, HalfSaved) as exc:
+        print(f"  ⚠️  Skipped the check for stale MCP entries: {exc}")
+        removed_mcp = []
     if removed_mcp:
         print(f"  ✅ Removed stale MCP entries: {', '.join(removed_mcp)}")
 
@@ -679,7 +709,7 @@ def _setup_workspace_dir() -> None:
         try:
             if not chosen.is_absolute():
                 raise OSError("not an absolute path")
-            chosen.mkdir(parents=True, exist_ok=True)
+            _create_workspace_root(chosen)
             _workspace_dir_file().parent.mkdir(parents=True, exist_ok=True)
             _workspace_dir_file().write_text(str(chosen) + "\n", encoding="utf-8")
             print(f"  ✅ Workspace: {chosen}\n")
@@ -1125,6 +1155,7 @@ def _setup_whatsapp() -> None:
     """
     from kiro_crew import extras
     from kiro_crew.config.paths import data_home
+    from kiro_crew.doctor_checks.render import _probe_file
     from kiro_crew.whatsapp.client import (
         default_db_path,
         neonize_available,
@@ -1151,9 +1182,34 @@ def _setup_whatsapp() -> None:
             print("     see Settings → Messaging Channels → WhatsApp")
 
     store = default_db_path(data_home())
+    # Doctor's WhatsApp row probes the store the same way, so the two cannot
+    # disagree about one store. ``_probe_file`` and not ``Path.exists()``, which
+    # raises a refused ``stat`` (the macOS agent sandbox's answer) on Python 3.12
+    # and 3.13. The Linux agent sandbox binds an empty stand-in over
+    # ``whatsapp/`` instead, so there an absent store proves nothing either.
+    present, refused = _probe_file(store)
+    masked = False
+    if not present and refused is None:
+        # Through the cron script facade, the import path its owner module names.
+        from kiro_crew.cron_script import _vault_is_masked
+
+        masked = _vault_is_masked(store.parent)
     # The gateway's own reading (`session_exists`): a store it cannot read counts.
-    if store.exists() and store_has_paired_device(store) is not False:
+    if present and store_has_paired_device(store) is not False:
         print(f"  ✅ A paired session store already exists: {store}")
+    elif refused is not None or masked:
+        reason = (
+            (refused.strerror or type(refused).__name__)
+            if refused is not None
+            else "hidden from this shell"
+        )
+        # Not "Not paired yet": that would send a paired operator to pair again.
+        print(f"  ⚠  Could not check the session store ({reason}): {store}")
+        print("     If this shell runs inside an agent sandbox, the sandbox hides it:")
+        print("     run 'kirocrew setup --whatsapp' from your own terminal to see")
+        print("     whether a device is paired.")
+        if refused is not None:
+            print("     Otherwise check the ownership and permissions of that folder.")
     else:
         print("  ℹ️  Not paired yet. Pairing is a QR scan from the dashboard:")
         print("     Settings → Messaging Channels → WhatsApp, with the gateway running.")
@@ -1881,7 +1937,8 @@ def _maybe_setup_custom_domain() -> None:
     """Inform user of the dashboard URL and clean up legacy mesh.claw from /etc/hosts."""
     port = _configured_port()
     print("\n── Dashboard URL ──\n")
-    print(f"  Dashboard available at http://localhost:{port}")
+    print(f"  The dashboard opens at http://localhost:{port} while Kiro Crew runs.")
+    print("  `kirocrew gateway` starts it and prints a sign-in link for your browser.")
     print(f"  Optional friendlier alias: http://{_CUSTOM_DOMAIN}:{port}")
     print(
         "  (the alias needs no /etc/hosts edit only on browsers that honor RFC 6761\n"

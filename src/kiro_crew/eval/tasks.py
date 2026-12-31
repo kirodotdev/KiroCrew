@@ -448,7 +448,7 @@ def _run_check(case: Case, origin: Path, pyc: str) -> dict[str, Any]:
         return {"pass": False, "parts": {}, "notes": ["hidden check timed out"]}
     finally:
         kill_group(proc.pid)
-    for line in reversed(stdout.splitlines()):
+    for line in reversed(stdout.split("\n")):
         try:
             verdict = json.loads(line)
         except ValueError:
@@ -1600,7 +1600,7 @@ def _jsonl_objects(path: Path) -> list[dict[str, Any]]:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
-    return [obj for obj in map(_json_line, text.splitlines()) if obj is not None]
+    return [obj for obj in map(_json_line, text.split("\n")) if obj is not None]
 
 
 def _served_models(out: Path) -> list[str]:
@@ -1609,13 +1609,15 @@ def _served_models(out: Path) -> list[str]:
     Read from the transcripts copied into *out*: the root chat and, for a conductor,
     each worker chat. A footer that names no model counts as ``""``.
     """
+    from kiro_crew.history_late_results import merged
+
     models: set[str] = set()
     paths = [out / "transcript.jsonl"]
     crew = out / "crew"
     if crew.is_dir() and not crew.is_symlink():
         paths += sorted(crew.rglob("*.jsonl"))
     for path in paths:
-        for row in _jsonl_objects(path):
+        for row in merged(_jsonl_objects(path)):
             meta = row.get("meta")
             stats = meta.get("turn_stats") if isinstance(meta, dict) else None
             if isinstance(stats, dict):

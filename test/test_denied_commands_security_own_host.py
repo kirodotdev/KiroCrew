@@ -1318,14 +1318,15 @@ class TestHostAddressesPlatformReaders:
             return ctypes.addressof(buf)
 
         # sockaddr_in: family + port(2..4) + v4 addr at 4..8; sockaddr_in6:
-        # family + port + flowinfo, v6 addr at 8..24.  An unknown family and
-        # a NULL lpSockaddr entry cover the walker's skip branches.
+        # family + port + flowinfo, v6 addr at 8..24, scope id at 24..28.  An
+        # unknown family and a NULL lpSockaddr entry cover the walker's skip branches.
         sa4 = sockaddr(socket.AF_INET, bytes([10, 11, 12, 13]), 4)
         sa6 = sockaddr(socket.AF_INET6, socket.inet_pton(socket.AF_INET6, "2001:db8::7"), 8)
+        ll6 = socket.inet_pton(socket.AF_INET6, "fe80::9") + (12).to_bytes(4, "little")
         sa_odd = sockaddr(99, bytes(4), 4)
         u_odd = unicast(sa_odd, 0)
         u_null = unicast(0, u_odd)
-        u6 = unicast(sa6, u_null)
+        u6 = unicast(sa6, unicast(sockaddr(socket.AF_INET6, ll6, 8), u_null))
         u4 = unicast(sa4, u6)
         adapter2 = adapter(0, 0)
 
@@ -1360,7 +1361,7 @@ class TestHostAddressesPlatformReaders:
         fake = self._fake_iphlpapi([111, 0], writer)
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setattr(ctypes, "WinDLL", lambda name: fake, raising=False)
-        assert ha._windows_interface_addresses() == {"10.11.12.13", "2001:db8::7"}
+        assert ha._windows_interface_addresses() == {"10.11.12.13", "2001:db8::7", "fe80::9%12"}
 
     def test_windows_reader_error_paths_are_empty(self, monkeypatch):
         import ctypes

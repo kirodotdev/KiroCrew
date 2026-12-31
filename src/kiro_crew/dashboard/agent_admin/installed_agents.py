@@ -89,7 +89,7 @@ async def api_agents_installed(request: web.Request) -> web.Response:
     # json.loads over ~/.kiro/agents — blocking filesystem work that, on a large
     # agents dir (network home, many project-registry agents), can stall the
     # event loop past the loop-stall watchdog when a browser loads the dashboard.
-    # Offload to the discovery pool, same as /api/skills.
+    # Offload to the discovery pool, same as /api/prompts.
     def _collect() -> list[Any]:
         agents = list(list_agents())
         agents.sort(key=lambda a: (0 if a.name == "kirocrew" else 1, a.name))
@@ -346,7 +346,10 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
                         stop_copies_of_deleted(store)
 
                 with memory_store_namespace_lock():
-                    update_config_locked(mutate=_mutate, after_write=_drop_pruned)
+                    # Uninstalling a package can take every Bot it brought at once.
+                    update_config_locked(
+                        mutate=_mutate, after_write=_drop_pruned, allow_bot_loss=True
+                    )
                 from kiro_crew.context import release_cached_memory_store
 
                 for store_name in retired_stores:

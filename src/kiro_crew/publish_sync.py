@@ -39,7 +39,6 @@ import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
-from pathlib import Path
 from typing import Any, AsyncIterator, Final
 
 # Concrete publish providers are NOT imported here. In the public edition no
@@ -48,7 +47,7 @@ from typing import Any, AsyncIterator, Final
 # boot via the platform CPP seam (PublishRegistry.register_publish_providers),
 # not by module-import side-effect. So this orchestration stays provider-agnostic
 # and imports only the neutral publish_provider registry + result/error types.
-from kiro_crew import dashboard_frame
+from kiro_crew import dashboard_frame, served_dist
 from kiro_crew.artifacts import (
     Artifact,
     ArtifactPublication,
@@ -104,6 +103,7 @@ _STANDALONE_THEME_VARS: dict[str, str] = {
     "--border": "#e5e7eb",
     "--border-strong": "#d1d5db",
     "--accent": "#d97706",
+    "--accent-fg": "#000000",
     "--accent-hover": "#b45309",
     "--accent-subtle": "#fef3c7",
     "--ok": "#16a34a",
@@ -116,9 +116,9 @@ _STANDALONE_THEME_VARS: dict[str, str] = {
 }
 
 # Monotonically increasing revision counter for the wrap_widget_html envelope.
-# Bump this whenever the wrapper's CSP, scripts, or structural HTML changes so
-# that already-published widgets are detected as stale and re-pushed.
-WRAPPER_REVISION: int = 3
+# Bump this whenever the wrapper's CSP, scripts, theme CSS, or structural HTML
+# changes so already-published widgets are detected as stale and re-pushed.
+WRAPPER_REVISION: int = 4
 
 # CSP for the published standalone widget document (wrap_widget_html).
 #
@@ -153,9 +153,7 @@ _CSP = (
 #: the URL-path source of truth for the dashboard's own consumers; this is the
 #: on-disk copy of the same asset, read at publish time because a published
 #: document is viewed outside the dashboard and cannot resolve its origin.
-_TAILWIND_RUNTIME_FILE = (
-    Path(__file__).resolve().parent / "static" / "dist" / "vendor" / "tailwindcss-browser.js"
-)
+_TAILWIND_RUNTIME_FILE = served_dist.dist_dir() / "vendor" / "tailwindcss-browser.js"
 
 #: Matches a raw-text script terminator in any ASCII casing, capturing the tag
 #: name so a substitution can preserve it. HTML tokenization compares

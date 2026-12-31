@@ -1,8 +1,10 @@
 """The backup process: a cycle every interval, and one more on the way out.
 
-Run as ``python -m container.sidecar``. The supervisor starts it after the front, and
-only when a bucket is configured: with no bucket there is nothing to write to, which is
-a crew running without durability rather than a fault.
+Run as ``python -m container.sidecar``. The supervisor starts it only when a bucket is
+configured: with no bucket there is nothing to write to, which is a crew running without
+durability rather than a fault. It is started before the backend and waits for the
+supervisor's go, sent after the front's once the backend is ready, so its first cycle
+still sees a task that is serving.
 
 ## A failed cycle does not end the process
 
@@ -58,6 +60,7 @@ from collections.abc import Callable, Sequence
 from .. import common
 from ..common import Settings
 from ..common.config import SIDECAR_DRAIN_SECS
+from ..common.dumpable import hold_until_started, make_non_dumpable
 from . import backup as backup_mod
 from . import generation
 from .store import ObjectStore, S3ObjectStore, StoreUnusable
@@ -241,6 +244,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
+    # Before the settings are read: this process holds the task role, which the backend's
+    # environment leaves out, and a same-uid worker could otherwise read it from
+    # `/proc/<pid>/environ` (see `container.common.dumpable`).
+    make_non_dumpable(process="sidecar")
+    if not hold_until_started():
+        # The supervisor is gone without sending the go: no cycle has run, so there is
+        # nothing to finish.
+        return 0
     settings = common.load()
     if not settings.backup_bucket:
         # The supervisor does not start this process without a bucket, so reaching here

@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from kiro_crew.discord import change_card_turns
 from kiro_crew.discord.transport_dispatch_origin import _CHANNEL, _inbound_origin
 from kiro_crew.messaging.link import DM_SCOPE_UNIFIED, channel_namespace_of
 from kiro_crew.messaging.queue_drain import drain_when_free
@@ -118,11 +119,12 @@ async def _handle_busy(
     assert self.client is not None
     channel_id = msg.conversation_id
     mode = override_mode or str(self._live_cfg().messaging.queue_mode)
-    if msg.thread_id and not self._is_owner(msg.user_id):
-        # A thread's running turn may be the owner's, which carries the owner's
-        # auto-approve grants; another member's words must not steer it. Queued,
-        # the message runs later as that sender's own turn, without them. A DM
-        # channel has one writer, so a turn it is running is the sender's own.
+    if not self._is_owner(msg.user_id):
+        # The running turn may be the owner's, which carries the owner's
+        # auto-approve grants: a shared thread's, or a DM session's driven from a
+        # dashboard tab bound to it. Another sender's words, an explicit `!steer`
+        # included, must not steer it. Queued, the message runs later as that
+        # sender's own turn, without them (as on Telegram, Teams and Webex).
         mode = "queue"
     if mode != "queue" and not msg.attachments:
         provider = self.sessions.get_provider(session_key)
@@ -160,7 +162,8 @@ async def _handle_busy(
                 and channel_namespace_of(session_key) != DM_SCOPE_UNIFIED
                 and self.sessions.has_queued(session_key)
             )
-            and await steer(text)
+            # Ends the owner record first: a steered turn raises no change card.
+            and await change_card_turns.steer(session_key, steer, text)
         )
         if steered:
             r = self._active_renderers.get(session_key)

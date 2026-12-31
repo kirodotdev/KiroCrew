@@ -192,6 +192,48 @@ class TestAdoptingAnOwnerlessStore:
         assert slot is not None and slot.agent == "scout"
 
     @pytest.mark.asyncio
+    async def test_an_adopt_after_a_delete_no_gateway_saw_gives_none_of_the_old_reports(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        # The CLI's delete runs with no gateway state; this gateway still holds a
+        # report for the deleted Bot's thread, and that Bot's worker is still open.
+        from chat_test_helpers import _make_state
+        from members_dm_thread_helpers import _make_members_app
+
+        from kiro_crew.dashboard import mate_thread_wakes as wakes
+        from kiro_crew.members import DM_SLOT_MODE, write_dm_binding
+        from kiro_crew.testing.wait import async_wait_until
+
+        state = _make_state(tmp_path)
+        gateway = _make_members_app(state)
+        for route in _app().router.routes():
+            gateway.router.add_route(route.method, route.resource.canonical, route.handler)
+        async with (
+            TestClient(TestServer(_app())) as no_gateway,
+            TestClient(TestServer(gateway)) as client,
+        ):
+            created = await _create(client, "reviewer")
+            body = await created.json()
+            store, slug = body["memory_store"], body["member_id"]
+            key = member_slot_key(slug, store)
+            write_dm_binding(slug, member="reviewer", slot_key=key, memory_store=store)
+            state.get_or_create_slot(key, agent="reviewer", mode=DM_SLOT_MODE)
+            # No hidden turn starts, so what is held stays held where the test reads it.
+            monkeypatch.setattr("kiro_crew.dashboard.mate_welcome.app_is_stopping", lambda s: True)
+            worker = state.get_or_create_slot("chat-worker-old", agent="reviewer")
+            worker._created_by = key
+            wakes._record_report(state, key, worker.key, "worker", "PR #12 is green")
+            assert (await no_gateway.delete("/api/agents/reviewer")).status == 200
+            assert key in wakes._pending(state)
+
+            assert (await _create(client, "scout", adopt_memory_store=store)).status == 200
+            assert key not in wakes._pending(state)
+            wakes._record_report(state, key, worker.key, "worker", "a later turn end")
+            wakes._record_report(state, key, "chat-worker-new", "worker", "scout's own")
+            await async_wait_until(lambda: key in wakes._pending(state))
+        assert list(wakes._pending(state)[key]) == ["chat-worker-new"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("close_fails", [False, True])
     async def test_a_same_named_adopt_does_not_keep_the_deleted_bots_grant(
         self, tmp_path, monkeypatch: pytest.MonkeyPatch, close_fails: bool

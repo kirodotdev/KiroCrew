@@ -300,6 +300,23 @@ class TestStarDefaultTemplateCarry:
         assert star_default_template_due("", "atlas", rows, writer_stamp="0.3.0") is None
         assert star_default_template_due("", "atlas", rows, writer_stamp=None) == "atlas"
 
+    @pytest.mark.parametrize(
+        "stored, rows, resolved",
+        [
+            ("b", {"a": {}, "b": {}}, "b"),
+            ("ghost", {"a": {}, "default": {}}, "default"),
+            (None, {"a": {}, "b": {}}, "a"),
+            ("", {"a": {}, "": {}}, "a"),
+            (7, {"a": {}}, "a"),
+            ("ghost", {}, "default"),
+            ("a", "not rows", "default"),
+        ],
+    )
+    def test_the_default_row_a_load_uses(self, stored, rows, resolved) -> None:
+        from kiro_crew.config.migration import resolved_default_row
+
+        assert resolved_default_row(stored, rows) == resolved
+
     def test_the_predicate_is_pure(self) -> None:
         import functools
 

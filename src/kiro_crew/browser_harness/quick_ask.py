@@ -713,13 +713,15 @@ class PageProbe:
             raise AskError("frame_transformed")
         return at
 
-    async def node_at(self, x: float, y: float) -> tuple[int, str]:
-        """``(backendNodeId, frameId)`` drawn topmost at (x, y), ``pointer-events: none``
+    async def node_at(self, x: float, y: float, ctx: int) -> tuple[int, str]:
+        """``(backendNodeId, frameId)`` drawn topmost at (x, y) of the view, ``pointer-events: none``
         included. A frame in this tab's own process is hit-tested through: the
         node is the one inside it, and ``frameId`` names that frame."""
+        # The hit test counts from the top of the document; *ctx* is a world of the page.
+        left, top = await self.evaluate(ctx, "[visualViewport.pageLeft, visualViewport.pageTop]")
         found = await self._send(
             "DOM.getNodeForLocation",
-            {"x": int(x), "y": int(y), "ignorePointerEventsNone": True},
+            {"x": int(x + left), "y": int(y + top), "ignorePointerEventsNone": True},
         )
         node, frame_id = found.get("backendNodeId"), found.get("frameId")
         return (node if isinstance(node, int) else 0, frame_id if isinstance(frame_id, str) else "")
@@ -985,7 +987,7 @@ async def _check_frame(
         # (same site, another origin: idmsa.apple.com in store.apple.com) answers
         # a node inside it, so the frame it names must be this one. A decoy in
         # the top document or in any other frame names another frame.
-        node, hit_frame = await top.node_at(px, py)
+        node, hit_frame = await top.node_at(px, py, top_ctx)
         if node != owner and not (node and frame_id and hit_frame == frame_id):
             raise AskError("covered")
     return at, float(info.get("vw") or 0), float(info.get("vh") or 0)

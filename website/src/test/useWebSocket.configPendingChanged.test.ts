@@ -2,7 +2,8 @@
  * `config_pending_changed` (owner sockets only): a settings file edited outside
  * the dashboard went pending or was resolved. The frame must mark the shared
  * config-pending read stale so the Settings nav dot and the Security cards
- * refresh without polling.
+ * refresh without polling. `bots_missing_changed` does the same for the card of
+ * Bots that went missing.
  */
 import { renderHook, act } from '@testing-library/react'
 import { createElement } from 'react'
@@ -11,6 +12,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createTestStore } from './helpers'
 import { useWebSocket } from '../hooks/useWebSocket'
+import { BOTS_MISSING_QUERY_KEY } from '../pages/settings/botsMissingQuery'
 import { CONFIG_PENDING_QUERY_KEY } from '../pages/settings/configPendingQuery'
 
 vi.mock('../api/client', async () => ({
@@ -40,7 +42,7 @@ class MockWebSocket {
   simulateMessage(data: object) { this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(data) })) }
 }
 
-describe('useWebSocket config_pending_changed frame', () => {
+describe('useWebSocket config_pending_changed and bots_missing_changed frames', () => {
   let qc: QueryClient
   beforeEach(() => {
     WS_INSTANCES.length = 0
@@ -49,7 +51,10 @@ describe('useWebSocket config_pending_changed frame', () => {
   })
   afterEach(() => { vi.unstubAllGlobals() })
 
-  it('marks the config-pending read stale', () => {
+  it.each([
+    ['config_pending_changed', CONFIG_PENDING_QUERY_KEY],
+    ['bots_missing_changed', BOTS_MISSING_QUERY_KEY],
+  ] as const)('%s marks its read stale', (type, queryKey) => {
     const store = createTestStore()
     renderHook(() => useWebSocket(), {
       wrapper: ({ children }: { children: React.ReactNode }) =>
@@ -58,9 +63,9 @@ describe('useWebSocket config_pending_changed frame', () => {
     const ws = WS_INSTANCES[0]
     act(() => { ws.simulateOpen() })
     // Seeded AFTER the open, so only the frame can invalidate it.
-    qc.setQueryData(CONFIG_PENDING_QUERY_KEY, { enforcing: true, count: 0, pending: [] })
-    expect(qc.getQueryState(CONFIG_PENDING_QUERY_KEY)?.isInvalidated).toBe(false)
-    act(() => { ws.simulateMessage({ type: 'config_pending_changed', data: { count: 1 } }) })
-    expect(qc.getQueryState(CONFIG_PENDING_QUERY_KEY)?.isInvalidated).toBe(true)
+    qc.setQueryData(queryKey, {})
+    expect(qc.getQueryState(queryKey)?.isInvalidated).toBe(false)
+    act(() => { ws.simulateMessage({ type, data: {} }) })
+    expect(qc.getQueryState(queryKey)?.isInvalidated).toBe(true)
   })
 })

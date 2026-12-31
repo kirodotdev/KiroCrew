@@ -207,7 +207,8 @@ class PrioritySemaphore:
     :meth:`drain` takes EVERY permit and outranks both priorities while it waits.
 
     ``_value`` is the free-permit count, spelled as :class:`asyncio.Semaphore` spells
-    it. Loop-agnostic until a waiter queues: a waiter's future is created on the
+    it; below zero while a cut (:meth:`resize`) waits for holders to leave.
+    Loop-agnostic until a waiter queues: a waiter's future is created on the
     running loop, which is why the gateway keys its admission registries by loop.
     """
 
@@ -221,6 +222,7 @@ class PrioritySemaphore:
             )
         self._limit = value
         self._value = value
+        self._foreground_reserve = foreground_reserve
         self._background_cap = value - foreground_reserve
         self._held = {StartPriority.FOREGROUND: 0, StartPriority.BACKGROUND: 0}
         self._order: StartOrder[asyncio.Future[None]] = StartOrder(asyncio.Future.done)
@@ -261,18 +263,34 @@ class PrioritySemaphore:
         """Grow to *value* total permits and hand the new ones on; never shrinks.
 
         For a bound whose width is only known after the semaphore was built (a
-        host reading taken off the boot path). Every added permit is one
-        ``BACKGROUND`` may hold: the foreground reserve stays the same size. A
-        pending :meth:`drain` takes the new permits like any freed ones, and it
-        now waits for the larger total. Call on the loop that owns the waiters.
+        host reading taken off the boot path). See :meth:`resize`.
         """
-        extra = int(value) - self._limit
-        if extra <= 0:
+        if int(value) > self._limit:
+            self.resize(value)
+
+    def resize(self, value: int) -> None:
+        """Make *value* the total permits, both priorities, the reserve included.
+
+        A larger total hands its new permits on at once: to a pending
+        :meth:`drain` like any freed ones, else to the waiters. A smaller one
+        takes free permits away; when fewer are free than the cut, the free count
+        goes below zero and no holder is admitted until enough holders release
+        theirs. Nothing that holds a permit is cancelled or loses it. The
+        foreground reserve keeps the size it was built with while that still
+        leaves ``BACKGROUND`` a permit, and is cut to leave it one otherwise.
+        Call on the loop that owns the waiters.
+        """
+        value = int(value)
+        if value < 1:
+            raise ValueError("PrioritySemaphore needs at least one permit")
+        delta = value - self._limit
+        if delta == 0:
             return
-        self._limit += extra
-        self._value += extra
-        self._background_cap += extra
-        self._dispatch()
+        self._limit = value
+        self._value += delta
+        self._background_cap = value - min(self._foreground_reserve, value - 1)
+        if delta > 0:
+            self._dispatch()
 
     def locked(self, priority: StartPriority = StartPriority.BACKGROUND) -> bool:
         """True when an ``acquire(priority)`` now would wait."""
@@ -333,10 +351,14 @@ class PrioritySemaphore:
         background release can make a cap-blocked waiter grantable as well.
         """
         if self._drain_held is not None:
-            self._drain_held += self._value
-            self._value = 0
+            # After a cut (:meth:`resize`) the free count can be below zero;
+            # only free permits move to the drain, and it is full once no one
+            # else holds a permit.
+            if self._value > 0:
+                self._drain_held += self._value
+                self._value = 0
             full = self._drain_full
-            if full is not None and not full.done() and self._drain_held >= self._limit:
+            if full is not None and not full.done() and self.held_count == 0:
                 full.set_result(None)
             return
         while self._value > 0:

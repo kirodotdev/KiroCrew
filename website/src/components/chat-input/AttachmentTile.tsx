@@ -101,16 +101,31 @@ export function FileTile({ name, label, meta, glyph, progress, corner, tileRef, 
  *  so a file looks the same before and after send. */
 export const FILE_TILE_BOX = `${TILE_BOX} w-[168px] flex items-center gap-2.5 px-3 text-[12px] text-text`
 
+/** The file-type glyph in its box: the one look a file has in the composer, in
+ *  a sent message and in a `file_send` card. The icon and its colour come from
+ *  `fileTypeIcon`, so a MIME the sender supplied wins over the extension.
+ *  `glyph` replaces the type icon (a folder, an upload in flight) and draws
+ *  muted. */
+export function FileGlyphBox({ name, contentType, glyph, testId }: { name: string; contentType?: string | null; glyph?: ReactNode; testId?: string }) {
+  const { Icon, tone, family } = fileTypeIcon(name, contentType)
+  return (
+    <span
+      data-testid={testId}
+      data-family={glyph ? undefined : family}
+      className={`grid place-items-center size-10 shrink-0 rounded-md bg-bg-hover ${glyph ? 'text-muted' : tone}`}
+    >
+      {glyph ?? <Icon size={18} aria-hidden="true" />}
+    </span>
+  )
+}
+
 /** What a non-image tile shows: the type glyph, the name and the muted second
  *  line. Shared with the sent message's attachment card. */
 export function FileTileFace({ name, label, meta, glyph }: { name: string; label: string; meta?: ReactNode; glyph?: ReactNode }) {
-  const { Icon, tone } = fileTypeIcon(name)
   const type = meta ?? fileTypeLabel(name)
   return (
     <>
-      <span className={`grid place-items-center size-10 shrink-0 rounded-md bg-bg-hover ${glyph ? 'text-muted' : tone}`}>
-        {glyph ?? <Icon size={18} aria-hidden="true" />}
-      </span>
+      <FileGlyphBox name={name} glyph={glyph} />
       <span className="flex flex-col min-w-0">
         <TileLabel label={label} />
         {type ? <span className="text-[11px] leading-4 text-muted truncate">{type}</span> : null}

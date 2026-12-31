@@ -155,6 +155,8 @@ export interface BotChannelSpec {
   /** Allowlist copy. */
   allowlistDescription: string
   allowlistPlaceholder: string
+  /** One line under the field: where a person finds the ID it takes. */
+  allowlistHelp?: ReactNode
   /**
    * Optional allow-list entry validator (default: digits only). WeCom userids
    * are alphanumeric with ``.-_@``, so the numeric default would reject them.
@@ -175,7 +177,7 @@ export interface BotChannelSpec {
    * Optional spoken-answer toggle. Present only for a channel that can upload
    * synthesized audio; a channel that omits it never sends the field.
    */
-  voiceReplies?: { label: string; description: string; summary?: string }
+  voiceReplies?: { label: string; description: string }
   /** Optional shared-thread allow-list rendered below user access controls. */
   threadAllowlist?: {
     label: string
@@ -703,7 +705,6 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
         <SettingsCard index={1}>
           <SettingsToggle
             label={i18nT('pages.settings.botChannelPanel.enable', { channel: spec.name })}
-            hint={i18nT('pages.settings.botChannelPanel.start_the_channel_at_gateway_startup', { channel: spec.name })}
             checked={draft.enabled}
             onChange={v => upd({ enabled: v })}
             disabled={ro}
@@ -762,16 +763,22 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
               <div className="border-t border-border mt-3 pt-3" />
             </>
           )}
-          <TagListEditor
-            label={i18nT('pages.settings.botChannelPanel.allowed_user_ids')}
-            hint={spec.allowlistDescription}
-            values={draft.allowed_user_ids}
-            placeholder={spec.allowlistPlaceholder}
-            onChange={v => upd({ allowed_user_ids: v })}
-            onPendingChange={tagPending('allowed_user_ids')}
-            validate={spec.allowlistValidate ?? (v => /^\d+$/.test(v))}
-            readOnly={ro}
-          />
+          {/* One child, so the card draws no divider between the field and its line. */}
+          <div>
+            <TagListEditor
+              label={i18nT('pages.settings.botChannelPanel.allowed_user_ids')}
+              hint={spec.allowlistDescription}
+              values={draft.allowed_user_ids}
+              placeholder={spec.allowlistPlaceholder}
+              onChange={v => upd({ allowed_user_ids: v })}
+              onPendingChange={tagPending('allowed_user_ids')}
+              validate={spec.allowlistValidate ?? (v => /^\d+$/.test(v))}
+              readOnly={ro}
+            />
+            {spec.allowlistHelp && (
+              <p className="text-[12px] text-muted mt-2 mb-0">{spec.allowlistHelp}</p>
+            )}
+          </div>
           {spec.allowAll && draft.allow_all_users && (
             <p className="text-[12px] text-muted mt-2 mb-0">{spec.allowAll.bypassNote}</p>
           )}
@@ -977,8 +984,7 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
             <div className="border-t border-border mt-3 pt-3">
               <SettingsToggle
                 label={spec.voiceReplies.label}
-                description={spec.voiceReplies.summary}
-                hint={spec.voiceReplies.description}
+                description={spec.voiceReplies.description}
                 checked={draft.voice_replies}
                 onChange={v => upd({ voice_replies: v })}
                 disabled={ro}
@@ -990,7 +996,6 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
           <div className="border-t border-border mt-3 pt-3">
             <SettingsToggle
               label={i18nT('pages.settings.botChannelPanel.file_sessions_in_folder')}
-              hint={i18nT('pages.settings.botChannelPanel.file_sessions_in_folder_desc', { channel: spec.name })}
               checked={draft.session_folder_on}
               onChange={v => upd({ session_folder_on: v })}
               disabled={ro}
@@ -999,7 +1004,6 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
               <div className="mt-4">
                 <SettingsInput
                   label={i18nT('pages.settings.botChannelPanel.session_folder_name')}
-                  hint={i18nT('pages.settings.botChannelPanel.session_folder_name_desc')}
                   value={draft.session_folder}
                   onChange={v => upd({ session_folder: v })}
                   placeholder={spec.name}

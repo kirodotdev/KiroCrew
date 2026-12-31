@@ -97,7 +97,7 @@ describe('the chat-folder picker', () => {
     await waitFor(() => expect(picker).toHaveTextContent('Home'))
   })
 
-  it('carries the unchanged placement through an unrelated edit', async () => {
+  it('leaves the unchanged placement alone on an unrelated edit', async () => {
     // Without the read side the picker would open empty and this save would
     // silently unfile the job.
     const onSaved = vi.fn()
@@ -108,10 +108,7 @@ describe('the chat-folder picker', () => {
     await userEvent.type(await screen.findByLabelText('Name'), ' v2')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
-    expect(api.updateCron).toHaveBeenCalledWith(
-      'cf1',
-      expect.objectContaining({ chat_folder_id: 'home' }),
-    )
+    expect(vi.mocked(api.updateCron).mock.lastCall).toEqual(['cf1', { name: 'standup brief v2' }])
   })
 
   it('sends the empty value when the reader clears it, so the clear lands', async () => {
@@ -149,12 +146,8 @@ describe('the chat-folder picker', () => {
     // A script cron takes no agent turn and creates no slot, so a folder it
     // named could never receive anything. Storing the setting anyway is how a
     // setting starts lying -- the same reason minimal_context is omitted there.
-    const body = buildBody(
-      { ...parseJobDefaults(makeJob({ script: 'a.py:run' })), chatFolderId: 'home' },
-      'UTC',
-      () => {},
-      true,
-    )
+    const opened = parseJobDefaults(makeJob({ script: 'a.py:run', chat_folder_id: 'home' }))
+    const body = buildBody(opened, 'UTC', () => {}, { ...opened, tz: null })
     expect(body?.chat_folder_id).toBe('')
   })
 
@@ -175,7 +168,7 @@ describe('the chat-folder picker', () => {
     expect(picker).toBeEnabled()
 
     await userEvent.click(screen.getByLabelText('Hide in chat'))
-    expect(await screen.findByText(/nothing to file/)).toBeVisible()
+    expect(await screen.findByText(/no chat session to file/)).toBeVisible()
     expect(screen.getByLabelText('Chat folder')).toBeDisabled()
   })
 
@@ -187,7 +180,7 @@ describe('the chat-folder picker', () => {
       <JobForm layout="vertical" agents={[]} onSaved={() => {}} job={makeJob({ persistent_session: false })} />,
     )
     expect(await screen.findByLabelText('Chat folder')).toBeDisabled()
-    const hint = screen.getByText(/opens no chat tab, so there is nothing to file/)
+    const hint = screen.getByText(/opens no chat tab to file/)
     expect(hint).toBeVisible()
     // It names what a job needs to be filed, without promising this job can get it.
     expect(hint).toHaveTextContent(/keeps one conversation, or starts each run in a new chat/)
@@ -268,9 +261,10 @@ describe('the chat-folder picker', () => {
       <JobForm layout="vertical" agents={[]} onSaved={onSaved} job={makeJob({ chat_folder_id: 'home' })} />,
     )
     expect(await screen.findByText(/Could not load your chat folders/)).toBeVisible()
+    await userEvent.type(screen.getByLabelText('Name'), ' v2')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
-    expect(api.updateCron).toHaveBeenCalledWith('cf1', expect.objectContaining({ chat_folder_id: 'home' }))
+    expect(vi.mocked(api.updateCron).mock.lastCall).toEqual(['cf1', { name: 'standup brief v2' }])
   })
 
   it('says where folders come from when there are none yet', async () => {

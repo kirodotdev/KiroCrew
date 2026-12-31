@@ -17,20 +17,25 @@ New rules about what a save keeps from the file it replaces belong here.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
-import marshal
 import os
 import re
 from collections import deque
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
+from kiro_crew import history_line_writes, history_state_line, history_turn_state
 from kiro_crew.chat_attachments import same_text_modulo_images
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.dashboard import display_verdicts
+from kiro_crew.dashboard import display_verdicts, late_results, streamed_prefix
+from kiro_crew.dashboard.row_digests import is_written, of_written_row, row_digests
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES, row_mid
-from kiro_crew.history import _archive_lines, latest_transcript_ts, transcript_sort_key
+from kiro_crew.history import (
+    _archive_lines,
+    _is_header,
+    latest_transcript_ts,
+    transcript_sort_key,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -38,6 +43,13 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 logger = logging.getLogger("kiro_crew.dashboard.chat_persistence")
+file_identity = history_line_writes.file_identity
+PREFIX_CHUNK = streamed_prefix.PREFIX_CHUNK
+PrefixSource = streamed_prefix.PrefixSource
+StreamedPayload = streamed_prefix.StreamedPayload
+streaming_supported = streamed_prefix.streaming_supported
+write_payload = streamed_prefix.write_payload
+written_size = streamed_prefix.written_size
 
 # ``omitted_reason`` of a file-change entry whose before/after copies the
 # transcript bound dropped. The dashboard card reads it to say why the row has no
@@ -165,6 +177,28 @@ def _file_changes_keep_turns() -> int:
     return value
 
 
+def rows_before_kept_file_changes(lines: list[str]) -> int:
+    """How many leading *lines* a size rotation may move out of a chat's live file.
+
+    All of them, unless ``session.file_changes_keep_turns`` is on: the oldest turn
+    still inside it that holds file copies stays, with every row after it. A segment
+    is never cut back to the limit, so a copy archived early would be kept for good.
+
+    shortcut: an append's rotation does not ask; do so if channel chats get the bound.
+    """
+    keep_turns = _file_changes_keep_turns()
+    first = len(lines)
+    seen = 0
+    for index in range(len(lines) - 1, -1, -1):
+        if seen >= keep_turns:
+            break
+        if _FILE_CHANGES_ROW.search(lines[index]):
+            seen += 1
+            if _FILE_CHANGE_COPY.search(lines[index]):
+                first = index
+    return first
+
+
 def _file_change_keep_rows(window_entries: list[dict[str, Any]]) -> int | None:
     """Prefix file-change rows the bound leaves whole, or None when it is off."""
     keep_turns = _file_changes_keep_turns()
@@ -234,32 +268,17 @@ def _diff_dropped_message_lines(old_lines: list[str], new_lines: list[str]) -> l
     Both inputs are full file-line lists (metadata line at index 0, which is
     skipped on both sides). Compares by normalized JSON (``sort_keys``, so a
     key-order change is not a spurious drop). Corrupted/unparseable old lines
-    are treated as dropped (archived). This is the same drop-detection rule
-    ``ConversationLog.rewrite_session`` applies; it is factored out here so the
-    dashboard rewrite path and ``rewrite_session`` share one definition.
+    are treated as dropped (archived). This is the drop-detection rule
+    ``ConversationLog.rewrite_session`` applies, except that a tool result which
+    only moves from a later row to its own drops neither row.
     """
-    if old_lines and '"_type"' in old_lines[0]:
+    # Function scope: an owner imports only what the facade imports.
+    from kiro_crew.history_late_results import comparable
+
+    if old_lines and _is_header(old_lines[0]):
         old_lines = old_lines[1:]
-    kept_serialized: set[str] = set()
-    for ln in new_lines[1:]:
-        if not ln.strip():
-            continue
-        try:
-            kept_serialized.add(json.dumps(json.loads(ln), sort_keys=True))
-        except ValueError:
-            continue
-    dropped: list[str] = []
-    for ln in old_lines:
-        if not ln.strip():
-            continue
-        try:
-            normalized = json.dumps(json.loads(ln), sort_keys=True)
-        except ValueError:
-            dropped.append(ln)  # corrupted line → archive it
-            continue
-        if normalized not in kept_serialized:
-            dropped.append(ln)
-    return dropped
+    kept = {text for _line, text in comparable(new_lines[1:])}
+    return [line for line, text in comparable(old_lines) if text is None or text not in kept]
 
 
 def _archive_dropped_lines(
@@ -411,15 +430,6 @@ def _drop_carried_foreign(foreign: list[str], entries: list[dict]) -> list[str]:
     return kept
 
 
-def _written_size(text: str) -> int:
-    """How many bytes ``atomic_write(path, text)`` puts on disk for *text*.
-
-    UTF-8, with each ``\\n`` written as ``os.linesep`` (its ``newline=None``).
-    """
-    size = len(text.encode("utf-8"))
-    return size + text.count("\n") if os.linesep == "\r\n" else size
-
-
 def prefix_range(meta_str: str, prefix: str) -> tuple[int, int]:
     """Where a save's frozen prefix sits in the file it writes: ``(offset, size)``.
 
@@ -427,7 +437,7 @@ def prefix_range(meta_str: str, prefix: str) -> tuple[int, int]:
     after the metadata line. Recorded in ``slot._frozen_prefix_cache`` instead of
     the prefix text.
     """
-    return _written_size(meta_str), _written_size(prefix)
+    return written_size(meta_str), written_size(prefix)
 
 
 def read_prefix_range(path: Path, where: str | tuple[int | None, ...]) -> str | None:
@@ -468,108 +478,11 @@ def read_prefix_range(path: Path, where: str | tuple[int | None, ...]) -> str | 
     return text.replace("\r\n", "\n") if "\r" in text else text
 
 
-#: Chunk size for reading a frozen prefix that is checked or copied in Python.
-_PREFIX_CHUNK = 1 << 20
-
-
 def _span(where: tuple) -> tuple[int, int, int | None, int | None]:
     """A cached range as ``(offset, size, crc, msgs)``; older 2-tuples carry neither."""
     if len(where) >= 4:
         return where[0], where[1], where[2], where[3]
     return where[0], where[1], None, None
-
-
-class PrefixSource:
-    """The frozen prefix as a byte range of the transcript, copied when the save writes.
-
-    *crc* is the CRC-32 of those bytes and *msgs* the number of message rows in
-    them, when known. A copy that has to read the bytes fills *crc* in, so the
-    next save can recognise the same prefix in a file another writer touched.
-    *identity* is the file's identity when the range was checked; the copy
-    refuses a file that changed since.
-    """
-
-    __slots__ = ("path", "offset", "size", "crc", "msgs", "identity")
-
-    def __init__(self, path: Path, offset: int, size: int, crc: int | None, msgs: int | None):
-        self.path, self.offset, self.size, self.crc, self.msgs = path, offset, size, crc, msgs
-        self.identity = file_identity(path)
-
-    def span(self) -> tuple[int, int, int | None, int | None]:
-        """Where these bytes sit in the file as it is now."""
-        return (self.offset, self.size, self.crc, self.msgs)
-
-    def span_after(self, meta_str: str) -> tuple[int, int, int | None, int | None]:
-        """Where these bytes sit in a file that starts with *meta_str*."""
-        return (_written_size(meta_str), self.size, self.crc, self.msgs)
-
-    def copy_to(self, fd: int) -> None:
-        """Append the range to *fd* in chunks, checking it against its CRC when known.
-
-        Plain reads and writes, not ``os.copy_file_range``: measured on ext4,
-        the kernel copy made the save's fsync grow from about 60 ms to 340 ms
-        over five saves.
-        """
-        import zlib
-
-        with open(self.path, "rb") as src:
-            done, crc = 0, 0
-            src.seek(self.offset)
-            while done < self.size:
-                chunk = src.read(min(_PREFIX_CHUNK, self.size - done))
-                if not chunk:
-                    raise OSError("transcript ended inside its frozen prefix")
-                crc = zlib.crc32(chunk, crc)
-                view = memoryview(chunk)
-                while view:
-                    view = view[os.write(fd, view) :]
-                done += len(chunk)
-            if self.crc is not None and crc != self.crc:
-                raise OSError("frozen prefix changed under the save")
-            self.crc = crc
-        if file_identity(self.path) != self.identity:
-            raise OSError("transcript changed while the save copied its frozen prefix")
-
-
-class StreamedPayload:
-    """``head + prefix bytes + tail``: a save whose frozen prefix is copied, not held."""
-
-    __slots__ = ("head", "prefix", "tail")
-
-    def __init__(self, head: str, prefix: PrefixSource, tail: str):
-        self.head, self.prefix, self.tail = head, prefix, tail
-
-
-def streaming_supported() -> bool:
-    """Whether a save may copy its prefix: text-mode writes add no ``\\r`` here."""
-    return os.linesep == "\n"
-
-
-def write_payload(
-    path: Path,
-    payload: str | StreamedPayload,
-    write: Callable[..., None],
-    *,
-    replace_budget_s: float | None,
-) -> None:
-    """Replace *path* with *payload* through *write* (``atomic_write``), synced."""
-    if isinstance(payload, str):
-        write(path, payload, fsync=True, replace_budget_s=replace_budget_s)
-        return
-
-    def finish(fd: int) -> None:
-        payload.prefix.copy_to(fd)
-        tail = memoryview(payload.tail.encode("utf-8"))
-        while tail:
-            tail = tail[os.write(fd, tail) :]
-        os.fsync(fd)
-
-    write(
-        path,
-        payload.head.encode("utf-8"),
-        replace_budget_s=replace_budget_s,
-        on_staged=finish,
-    )
 
 
 def _message_rows(lines: list[str]) -> int:
@@ -641,7 +554,7 @@ def _verified_prefix_source(path: Path, where: tuple, size: int) -> tuple[Prefix
                 return None
             got, left = 0, psize
             while left:
-                chunk = fh.read(min(_PREFIX_CHUNK, left))
+                chunk = fh.read(min(PREFIX_CHUNK, left))
                 if not chunk:
                     return None
                 got = zlib.crc32(chunk, got)
@@ -663,6 +576,29 @@ def _verified_prefix_source(path: Path, where: tuple, size: int) -> tuple[Prefix
     if msgs is None:
         msgs = _prefix_msgs(path, start + psize, text)
     return PrefixSource(path, start, psize, crc, msgs), text
+
+
+def _rows_end(buf: bytes, count: int) -> tuple[int, int, int]:
+    """``(end, rows, skip)``: where the first *count* rows of *buf* end, how many it has of
+    them, and the bytes of the state lines among them. *buf* begins a line."""
+    end = buf.rfind(b"\n") + 1
+    if history_state_line.MARK not in buf:
+        rows = buf.count(b"\n", 0, end)
+        if rows > count:
+            end = 0
+            for _ in range(count):
+                end = buf.index(b"\n", end) + 1
+            rows = count
+        return end, rows, 0
+    at = rows = skip = 0
+    while at < end and rows < count:
+        after = buf.index(b"\n", at) + 1
+        if history_state_line.is_line(buf[at:after]):
+            skip += after - at
+        else:
+            rows += 1
+        at = after
+    return at, rows, skip
 
 
 def _checked_prefix_rows(rows: bytes, copies: list[bool]) -> bool:
@@ -714,26 +650,21 @@ def _streamed_prefix_source(
             if not head.endswith(b"\n") or b'"_type"' not in head:
                 return None
             head.decode("utf-8")
-            start, psize, left = len(head), 0, disk_older
+            start, psize, skip, left = len(head), 0, 0, disk_older
             pending: list[bytes] = []  # an unfinished row, in pieces
             while left:
-                chunk = fh.read(_PREFIX_CHUNK)
+                chunk = fh.read(PREFIX_CHUNK)
                 if not chunk:
                     return None
                 if b"\n" not in chunk:
                     pending.append(chunk)
                     continue
                 buf = b"".join([*pending, chunk]) if pending else chunk
-                end = buf.rfind(b"\n") + 1
-                count = buf.count(b"\n", 0, end)
-                if count > left:
-                    end = 0
-                    for _ in range(left):
-                        end = buf.index(b"\n", end) + 1
-                    count = left
+                end, count, state_lines = _rows_end(buf, left)
                 if not _checked_prefix_rows(buf[:end], copies):
                     return None
-                psize += end
+                psize += end - state_lines
+                skip += state_lines
                 left -= count
                 pending = [buf[end:]] if end < len(buf) else []
             rest = b"".join([*pending, fh.read()])
@@ -751,7 +682,7 @@ def _streamed_prefix_source(
     # The copy computes the CRC as it reads, for the next save to find this range.
     # The prefix's row count stays unknown, as after the full read: counting it
     # here would parse every row after it once more.
-    return PrefixSource(path, start, psize, None, None), text
+    return PrefixSource(path, start, psize, None, None, skip), text
 
 
 def post_write_span(meta_str: str, frozen_prefix: str | tuple | PrefixSource) -> tuple:
@@ -848,8 +779,8 @@ def _frozen_prefix_and_foreign_appends(
     fold. Only an **id-less** disk line resolves
     through the legacy timestamp-first ladder, unchanged: it is treated as
     ours when
-    its ``ts`` matches a window entry (covers in-place edits, which keep ``ts``
-    but change content) OR — as a COUNT-BOUNDED tiebreak — its
+    its ``ts`` and role match an id-less window entry (covers in-place edits,
+    which keep ``ts`` but change content) OR — as a COUNT-BOUNDED tiebreak — its
     ``(role, content)`` matches an as-yet-unconsumed window entry (covers a
     same-process ``append_if_absent`` copy persisted with a FRESH ``ts``
     distinct from the window entry's in-memory ``ts``). The tiebreak is bounded
@@ -977,7 +908,8 @@ def _frozen_prefix_and_foreign_appends(
     # rows after it stay in the frozen prefix rather than being dropped.
     if not existing or ('"_type"' not in existing[0] and not head_undecodable):
         return ("", [], [])
-    body = existing[1:]  # message lines only (metadata excluded)
+    # Message lines only: not the metadata line, and no state line.
+    body = [line for line in existing[1:] if not history_state_line.is_line(line)]
     prefix_lines = body[:disk_older] if disk_older > 0 else []
     if bound_prefix is not None and prefix_lines:
         prefix_lines = bound_prefix(prefix_lines)
@@ -1054,10 +986,10 @@ def _scan_foreign(
     #   (b) ts only — an in-place edit (same ``ts``, changed content: window wins);
     #   (c) (role, content) only — a same-content copy persisted with a FRESH
     #       ``ts`` (the ``append_if_absent`` case), routed to the archive.
-    # Tiers (a)-(c) see only id-less disk lines, but every window entry stays
-    # indexed in all of them regardless of whether it carries an id: a legacy
-    # (pre-id) disk line must still fold into its window row even though the
-    # restore minted that row a fresh id.
+    # Tiers (a)-(c) see only id-less disk lines. (a) and (c) index every window
+    # entry, so a legacy (pre-id) line folds into its row even if it got an id.
+    # (b) indexes only id-less entries, by (ts, role): a saved row keeps its id
+    # on disk, so pass 0 folds its edit, and an id-less line is another row.
     # Keying every tier by COUNT (deques of entry indices guarded by a shared
     # ``consumed`` flag) — rather than a ``ts -> entry`` dict plus a per-``ts``
     # ``set`` — is what makes this correct when several messages share one ``ts``.
@@ -1073,7 +1005,7 @@ def _scan_foreign(
         window_entries = [*window_entries, *retired_entries]
     mid_idx: dict[str, "deque[int]"] = {}
     exact_idx: dict[tuple[object, object, object], "deque[int]"] = {}
-    ts_idx: dict[object, "deque[int]"] = {}
+    ts_idx: dict[tuple[object, object], "deque[int]"] = {}
     rc_idx: dict[tuple[object, object], "deque[int]"] = {}
     for _i, e in enumerate(window_entries):
         _ets = e.get("ts")
@@ -1084,7 +1016,8 @@ def _scan_foreign(
             mid_idx.setdefault(_emid, deque()).append(_i)
         if _ets:
             exact_idx.setdefault((_ets, _erole, _econtent), deque()).append(_i)
-            ts_idx.setdefault(_ets, deque()).append(_i)
+            if not _emid:
+                ts_idx.setdefault((_ets, _erole), deque()).append(_i)
         rc_idx.setdefault((_erole, _econtent), deque()).append(_i)
     consumed = [False] * len(window_entries)
 
@@ -1242,12 +1175,12 @@ def _scan_foreign(
         # ts-match: an in-place edit keeps the ``ts`` but changes content, so the
         # window's version wins and the disk line is dropped silently — but ONLY
         # when the ``ts`` group is an unambiguous 1:1 (else a colliding foreign
-        # append could be mistaken for the edit and lost).
+        # append could be mistaken for the edit and lost); ``ts_idx`` is above.
         if (
             ts
             and w_unmatched_ts.get(ts, 0) == 1
             and d_unmatched_ts.get(ts, 0) == 1
-            and _take(ts_idx.get(ts))
+            and _take(ts_idx.get((ts, role)))
         ):
             continue
         # content tiebreak (bounded): a window entry with this exact
@@ -1287,13 +1220,8 @@ def _scan_foreign(
     # on disk is unchanged, so a subsequent save that re-reads the same
     # (mtime, size) must re-emit these same preserved foreign lines rather than
     # drop them — hence they are cached here, not just at the post-write site.
-    slot._frozen_prefix_cache = (
-        mtime,
-        size,
-        disk_older,
-        prefix.span() if isinstance(prefix, PrefixSource) else prefix,
-        foreign,
-    )
+    where = prefix.span() if isinstance(prefix, PrefixSource) else prefix
+    slot._frozen_prefix_cache = None if where is None else (mtime, size, disk_older, where, foreign)
     # Kept lines never fold back into the window, so every re-scan finds them
     # again; warn only about lines not reported before for this slot. Keyed by
     # line hash, not count, so a rotation that swaps lines still reports.
@@ -1307,51 +1235,17 @@ def _scan_foreign(
             len(foreign),
         )
     slot._foreign_reported = seen
-    return (prefix, foreign, dedup_dropped)
-
-
-def _row_digest(m: dict) -> bytes:
-    """blake2b of *m*'s ``marshal`` bytes, or ``b""`` when it cannot be marshalled.
-
-    Version 0 writes no object references and no interning flags, so the bytes
-    depend only on the values, their types and the dicts' key order. A key-order
-    change reads as a change, which only costs a rebuild.
-    """
-    try:
-        # nosemgrep: python.lang.security.audit.marshal.marshal-usage -- dumps only, an in-process fingerprint; nothing is ever unmarshalled
-        raw = marshal.dumps(m, 0)
-    except ValueError:
-        return b""
-    return hashlib.blake2b(raw, digest_size=16).digest()
-
-
-def row_digests(window: list[dict]) -> list[bytes]:
-    """One digest per window message, over the raw message.
-
-    The next save compares these to tell an unchanged row apart without
-    rebuilding or redacting it, and the entry cache is keyed by them. Raw, not
-    the built entry: a message mutated in place changes its digest. A message
-    that cannot be marshalled gets ``b""``, which never matches or hits.
-    """
-    return [_row_digest(m) for m in window]
+    return (prefix, list(foreign), dedup_dropped)  # the cache keeps the file's own lines
 
 
 def first_file_change_row(window: list[dict]) -> int:
-    """Index of the first window message carrying file changes, or ``len(window)``.
+    """How many written rows precede the first one with file changes (all, when none has).
 
     A trim that moves such a row into the prefix must take the full path: only a
     prefix read applies the file-change bound (:func:`_file_change_prefix_bound`).
     """
-    return next((i for i, m in enumerate(window) if _is_file_change_row(m)), len(window))
-
-
-def file_identity(path: Path) -> tuple[int, int, int, int] | None:
-    """``(st_ino, st_dev, st_mtime_ns, st_size)`` of *path*, or None when it cannot be read."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    return (st.st_ino, st.st_dev, st.st_mtime_ns, st.st_size)
+    written = [m for m in window if is_written(m)]
+    return next((i for i, m in enumerate(written) if _is_file_change_row(m)), len(written))
 
 
 def appendable_tail(
@@ -1368,42 +1262,53 @@ def appendable_tail(
 ) -> list[str] | None:
     """The lines this save may append instead of rewriting the file, or None.
 
-    ``slot._append_basis`` records what the last committed save left on disk:
-    the file's identity, ``disk_older``, the metadata line and the window's
-    digests. When the file is still exactly that file (nobody else wrote it,
-    nothing tore it), the metadata line is unchanged, and every window row that
-    save wrote is still here unchanged -- a trim at the window cap only moves
-    rows without file changes into the prefix -- the file already holds this save's full payload
-    minus the new rows. Only those are built, redacted and serialized. Neither
-    the prefix nor the file is read. Any other case returns None and the save
-    takes the full rewrite, which also repairs a torn tail.
+    ``slot._append_basis`` records what the last committed save left on disk: the file's
+    identity, ``disk_older``, the metadata line and the window's digests. When the file is
+    still exactly that file (nobody else wrote it, nothing tore it), the metadata line is
+    unchanged (``same_line``), and every window row that save wrote is still here unchanged
+    -- a trim at the window cap only moves rows without file changes into the prefix -- only
+    the new rows are written, and the file is not read. A tool row that only gained its result
+    is unchanged too: ``late_results.ride`` puts the result on a new row, or sets *digests*
+    back for a later save. Rows no save writes are left out: a trim counts file lines. Any
+    other case takes the full rewrite, which also repairs a torn tail.
     """
     basis = slot._append_basis
     if basis is None or rewrite or retired_rows is not None:
         return None
-    where, identity, older, meta, old_digests, first_file_change = basis
+    where, identity, older, meta, saved, first_file_change = basis
+    if where == str(path) and (now_there := history_line_writes.since(path, identity)):
+        identity, meta = now_there  # only the line changed, and this process changed it
     trimmed = disk_older - older
-    kept = len(old_digests) - trimmed
+    # By the digest, not the row again: the event loop may change a row meanwhile.
+    held = [d for d in saved if of_written_row(d)]
+    now = [i for i, d in enumerate(digests) if of_written_row(d)]
+    kept = len(held) - trimmed
     if (
         where != str(path)
-        or meta != meta_str
-        or trimmed < 0
-        or trimmed > first_file_change
-        or kept < 0
-        or len(window) < kept
-        or digests[:kept] != old_digests[trimmed:]
-        or b"" in digests[:kept]
+        or not history_turn_state.same_line(meta, meta_str)
+        or not 0 <= trimmed <= first_file_change
+        or not 0 <= kept <= len(now)
+        or b"" in (digests[i] for i in now[:kept])
         or file_identity(path) != identity
     ):
         return None
+    changed = {i: h for i, h in zip(now, held[trimmed:]) if digests[i] != h}
+    ride = late_results.ride(
+        slot, path, identity[3], window, digests, changed, has_new_row=kept < len(now)
+    )
+    if ride is None:
+        return None
+    if (identity, meta) != (basis[1], basis[3]):
+        # The new line's length may have moved the older rows the cache places.
+        slot._append_basis = (where, identity, older, meta, saved, first_file_change)
+        slot._frozen_prefix_cache = None
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
 
     attachments = (path.parent, path.stem)
-    entries = [
-        e
-        for m in window[kept:]
-        if (e := cp._build_message_entry(m, attachments=attachments)) is not None
-    ]
+    new = (cp._build_message_entry(window[i], attachments=attachments) for i in now[kept:])
+    entries = late_results.settle(slot, ride, [e for e in new if e is not None], digests)
+    if entries is None:
+        return None
     lines = [json.dumps(e) + "\n" for e in entries]
     display_verdicts.note_written_lines(history_key, lines)
     if entries:
@@ -1416,7 +1321,9 @@ def append_tail(path: Path, lines: list[str]) -> None:
 
     Only after :func:`appendable_tail` proved the file is the one the last save
     wrote, so its tail is that save's newline and needs no read. A failed write
-    is truncated back, leaving the file as it was.
+    is truncated back, leaving the file as it was. With no lines the file is still
+    synced: a lease renewal may have put it in place unsynced, and the save is
+    about to report that its rows are stored.
     """
     from kiro_crew.atomic_write import append_line
     from kiro_crew.transcript_count import stamp_before_append, store_count
@@ -1427,6 +1334,9 @@ def append_tail(path: Path, lines: list[str]) -> None:
         append_line(path, "".join(lines)[:-1], fsync=True, check_tail=False)
         if before is not None:
             store_count(path, before[2] + _message_rows(lines))
+    else:
+        with open(path, "r+b") as handle:  # Windows syncs only a writable handle
+            os.fsync(handle.fileno())
 
 
 def compose_payload(
@@ -1555,6 +1465,9 @@ def compose_payload(
     # case (indistinguishable from a distinct same-content message without
     # a stable per-message id), so ``archive_dedup`` archives it before the
     # atomic replace, and keeps it in ``foreign_lines`` when that fails.
+    frozen_prefix = late_results.carry_over(
+        slot, path, frozen_prefix, window_entries, window_lines, foreign_lines
+    )
     tail = "".join(_interleave_foreign_lines(window_entries, window_lines, foreign_lines))
     payload: str | StreamedPayload = (
         StreamedPayload(meta_str, frozen_prefix, tail)
@@ -1590,7 +1503,8 @@ def compose_payload(
     if rewrite and path.exists():
         from kiro_crew.history_projection import _split_transcript_bytes
 
-        old_lines = _split_transcript_bytes(path.read_bytes())
+        # No archive holds a state line.
+        old_lines = _split_transcript_bytes(history_state_line.folded(path.read_bytes()))
         # A rewrite never streams its prefix (stream=not rewrite above).
         assert isinstance(payload, str)
         new_lines = payload.splitlines(keepends=True)

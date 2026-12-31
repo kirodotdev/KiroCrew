@@ -4,7 +4,10 @@
 import type React from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
-import FolderConfigModal from '../../components/FolderConfigModal'
+import type FolderConfigModalComponent from '../../components/FolderConfigModal'
+import { lazyRetry } from '../../components/lazyRetry'
+import LazyModalFrame from '../../components/LazyModalFrame'
+import { i18nT } from '../../i18n/t'
 import { foldByName } from '../../hooks/useAgents'
 import { requestFolderReveal } from '../../store/chatSlice'
 import { isInstancesDisabledError } from '../../utils/instancesDisabled'
@@ -22,7 +25,17 @@ const loadProjectAgents = async (projectDir: string) =>
  *  off) just leaves it empty, which hides the Default destination crew picker;
  *  any other failure reaches the modal, so the field says the list did not load
  *  instead of vanishing as if no crew were registered. */
-function FolderConfigModalWithCrews(props: React.ComponentProps<typeof FolderConfigModal>) {
+// The modal loads when a folder is first created or edited: the sidebar draws
+// none of it until then. A chunk that fails to load shows its notice at the top
+// of the page (LazyModalFrame). No hand-off: the composer may hold an unsent draft.
+const FolderConfigModal = lazyRetry(() => import('../../components/FolderConfigModal'), {
+  layout: 'block',
+  title: () => i18nT('components.folderConfigModal.load_failed'),
+  scope: 'folder-config-modal',
+  askAgent: false,
+})
+
+function FolderConfigModalWithCrews(props: React.ComponentProps<typeof FolderConfigModalComponent>) {
   const { data, error, refetch } = useQuery({
     queryKey: ['instances'],
     queryFn: () => api.listInstances(),
@@ -30,13 +43,15 @@ function FolderConfigModalWithCrews(props: React.ComponentProps<typeof FolderCon
     retry: false,
   })
   return (
-    <FolderConfigModal
-      {...props}
-      destinationCrews={data?.instances ?? []}
-      globalDestinationCrew={data?.default_destination ?? ''}
-      destinationCrewsFailed={!!error && !isInstancesDisabledError(error)}
-      onRetryDestinationCrews={() => { void refetch() }}
-    />
+    <LazyModalFrame open={props.open} onClose={props.onClose}>
+      <FolderConfigModal
+        {...props}
+        destinationCrews={data?.instances ?? []}
+        globalDestinationCrew={data?.default_destination ?? ''}
+        destinationCrewsFailed={!!error && !isInstancesDisabledError(error)}
+        onRetryDestinationCrews={() => { void refetch() }}
+      />
+    </LazyModalFrame>
   )
 }
 

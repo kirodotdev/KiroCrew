@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -28,7 +30,7 @@ from kiro_crew.acp.types import (
     EVENT_TOOL_RESULT,
     AcpEvent,
 )
-from kiro_crew.tracing import turn_anomalies
+from kiro_crew.tracing import surfaces, turn_anomalies
 
 PROMPT_TEXT = "please summarise my private notes"
 
@@ -444,6 +446,180 @@ def test_a_short_think_only_turn_writes_nothing(log):
     path, clock = log
     _run(_Source(), clock, [(2, _think()), (5, _done())])
     assert not path.exists()
+
+
+def _consolidation_turn(reply="{}"):
+    """The 12-22 sample: a thought at 4.8 s, the JSON reply at 97.7 s, no tool call."""
+    return [(4.8, _think()), *_thinking_for(90), (2.9, _text(reply)), (51.6, _done())]
+
+
+#: Turns that each trip one reason other than ``slow_first_visible``; the second
+#: one's text also comes after 30 s, so it would trip that reason as well.
+_OTHER_REASONS = [
+    ([(45, _text()), (1, _done())], ["slow_first_output"]),
+    ([(2, _think()), (70, _text()), (1, _done())], ["slow_model_gap"]),
+    ([(45, _done())], ["no_output"]),
+]
+
+
+class _Collected:
+    """A provider whose stream wraps its events as ``AcpSessionProvider.stream`` does."""
+
+    last_prompt_stats = None
+
+    def __init__(self, clock, turns):
+        self._session_key = ""
+        self._clock = clock
+        self._turns = list(turns)
+
+    def stream(self, _message, **_kw):
+        return turn_anomalies.watched(self, _timed(self._clock, self._turns.pop(0)))
+
+    def prompt(self, message, **kw):
+        return self.stream(message, **kw)
+
+    async def destroy(self):
+        pass
+
+
+class _Sessions:
+    """The session manager ``background_turn`` takes its one session from."""
+
+    def __init__(self, client):
+        self._client = client
+
+    async def get_or_create(self, key, **_kw):
+        self._client._session_key = key
+        return self._client, False, False
+
+    def release(self, key):
+        pass
+
+    async def recycle_background(self, **_kw):
+        pass
+
+    async def reset(self, key, **_kw):
+        pass
+
+
+@pytest.fixture
+def consolidator(monkeypatch, ample_host_free_memory):
+    """A real ``HistoryConsolidator`` whose session streams *turns* on the fake clock."""
+    from kiro_crew.dashboard.handlers import usage
+    from kiro_crew.history_consolidation import HistoryConsolidator
+
+    monkeypatch.setattr(usage, "persist_token_record_async", AsyncMock())
+
+    def build(clock, turns):
+        found = HistoryConsolidator.__new__(HistoryConsolidator)
+        found._sessions = _Sessions(_Collected(clock, turns))
+        return found
+
+    return build
+
+
+def _reasons(path):
+    return [line["reasons"] for line in _lines(path)]
+
+
+def test_a_memory_pass_turn_drops_only_slow_first_visible(log, consolidator):
+    from kiro_crew.history_consolidation import (
+        _ConsolidationNotDispatched,
+        _ConsolidationReplyUnusable,
+    )
+
+    path, clock = log
+    turns = [_consolidation_turn('{"history_entry": "x"}')] + [t for t, _ in _OTHER_REASONS]
+    found = consolidator(clock, turns)
+
+    async def go():
+        assert await found._call_llm("extract") == {"history_entry": "x"}
+        for _ in _OTHER_REASONS:
+            # Their prose or empty replies are unusable; the timings are the point.
+            with contextlib.suppress(_ConsolidationNotDispatched, _ConsolidationReplyUnusable):
+                await found._call_llm("extract")
+
+    asyncio.run(go())
+    assert _reasons(path) == [reasons for _, reasons in _OTHER_REASONS]
+    assert {line["session_key"] for line in _lines(path)} == {"_consolidate"}
+
+
+def test_a_consolidation_judge_drops_only_slow_first_visible(log, consolidator):
+    path, clock = log
+    turns = [_consolidation_turn("DUP")] + [t for t, _ in _OTHER_REASONS]
+    found = consolidator(clock, turns)
+
+    async def go():
+        for _ in turns:
+            await found._dedupe_judge("judge")
+
+    asyncio.run(go())
+    assert _reasons(path) == [reasons for _, reasons in _OTHER_REASONS]
+    assert {line["session_key"] for line in _lines(path)} == {"_bg"}
+
+
+@pytest.mark.usefixtures("ample_host_free_memory")
+def test_a_background_one_liner_keeps_slow_first_visible(log):
+    from kiro_crew.llm_helpers import run_bg_oneliner
+
+    path, clock = log
+    session = _Collected(clock, [_consolidation_turn("a title")])
+    session._session_key = "_bg"
+    sessions = MagicMock()
+    sessions.get_bg_session = AsyncMock(return_value=session)
+    assert asyncio.run(run_bg_oneliner(sessions, "summarise this session")) == "a title"
+    (line,) = _lines(path)
+    assert line["reasons"] == ["slow_first_visible"]
+    assert line["first_visible_s"] == 97.7
+
+
+def test_the_mark_holds_for_a_turn_that_ends_after_the_block(log, consolidator):
+    from kiro_crew.llm_helpers import background_turn
+
+    path, clock = log
+    found = consolidator(clock, [_consolidation_turn()])
+
+    async def go():
+        async with background_turn(found._sessions, task="consolidation") as client:
+            events = client.stream("extract")
+            await events.__anext__()
+        async for _ in events:
+            pass
+
+    asyncio.run(go())
+    assert not path.exists()
+
+
+def test_a_task_started_inside_the_block_keeps_slow_first_visible(log):
+    path, clock = log
+
+    async def stream():
+        async for _ in turn_anomalies.watched(_Source(), _timed(clock, _consolidation_turn())):
+            pass
+
+    async def go():
+        with turn_anomalies.nobody_waits():
+            await asyncio.create_task(stream())
+
+    asyncio.run(go())
+    (line,) = _lines(path)
+    assert line["reasons"] == ["slow_first_visible"]
+
+
+def test_a_channel_turn_still_reports_a_slow_first_visible(log):
+    path, clock = log
+
+    async def go():
+        with surfaces.root(surfaces.TRIGGER_CHANNEL, channel="slack"):
+            async for _ in turn_anomalies.watched(
+                _Source("slack:C1:1.2"), _timed(clock, _consolidation_turn())
+            ):
+                pass
+
+    asyncio.run(go())
+    (line,) = _lines(path)
+    assert line["reasons"] == ["slow_first_visible"]
+    assert line["first_visible_s"] == 97.7
 
 
 def test_slow_first_output_and_no_output_are_not_also_slow_first_visible(log):

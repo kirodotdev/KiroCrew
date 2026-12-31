@@ -8,7 +8,7 @@
 //
 
 const { execFile } = require("child_process");
-const { windowsSystemToolPaths } = require("./windows-port");
+const { defaultWindowsRoot, windowsSystemToolPaths } = require("./windows-port");
 
 /**
  * Strict regex for valid WSL distribution names.
@@ -17,6 +17,25 @@ const { windowsSystemToolPaths } = require("./windows-port");
  * Prevents command injection and flag injection (e.g. strings starting with '-').
  */
 const SAFE_DISTRO_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,254}$/;
+
+const WSL_HELPER_DISTRO_NAMES = new Set([
+  "docker-desktop",
+  "docker-desktop-data",
+  "rancher-desktop",
+  "rancher-desktop-data",
+  "podman-machine-default",
+  "podman-net-usermode",
+]);
+
+/**
+ * Container tools register internal distros that are not user environments.
+ *
+ * @param {string} name
+ * @returns {boolean}
+ */
+function isWslHelperDistroName(name) {
+  return WSL_HELPER_DISTRO_NAMES.has(name.toLowerCase());
+}
 
 /**
  * Validate that a distribution name conforms to safe identifier rules.
@@ -150,7 +169,7 @@ function parseWslListOutput(stdout) {
     }
 
     const name = tokens[0];
-    if (!isValidDistroName(name)) {
+    if (!isValidDistroName(name) || isWslHelperDistroName(name)) {
       continue;
     }
 
@@ -176,6 +195,7 @@ function parseWslListOutput(stdout) {
  * @param {NodeJS.ProcessEnv} [opts.env=process.env]
  * @param {(file: string, args: string[], options: object, callback: Function) => any} [opts.execFileFn=execFile]
  * @param {number} [opts.timeoutMs=5000]
+ * @param {typeof import("fs")} [opts.fsModule=require("fs")] reads the kernel's Windows directory
  * @returns {Promise<{
  *   available: boolean,
  *   distros: Array<{ name: string, state: string, stateLabel: string, version: number, isDefault: boolean }>,
@@ -189,6 +209,7 @@ function detectWsl2({
   env = process.env,
   execFileFn = execFile,
   timeoutMs = 5000,
+  fsModule = require("fs"),
 } = {}) {
   return new Promise((resolve) => {
     if (platform !== "win32") {
@@ -202,11 +223,10 @@ function detectWsl2({
 
     let wslBinary;
     try {
-      // Resolved through windows-port's System32 table (validated root shape)
-      // rather than PATH lookup, so a planted wsl.exe cannot be adopted.
-      wslBinary = windowsSystemToolPaths(
-        env.SystemRoot || env.WINDIR || "C:\\Windows"
-      ).wsl;
+      // Resolved through windows-port's System32 table (`defaultWindowsRoot`: the
+      // Windows directory the kernel names, else the variables as before), rather
+      // than PATH, so a wsl.exe planted on PATH cannot be adopted.
+      wslBinary = windowsSystemToolPaths(defaultWindowsRoot(platform, fsModule, env)).wsl;
     } catch (err) {
       return resolve({
         available: false,

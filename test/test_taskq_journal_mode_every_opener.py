@@ -184,6 +184,28 @@ def test_doctor_on_an_empty_tasks_db_takes_the_configured_mode(home, capsys, mod
     assert _file_mode(path) == mode and home.asked == []
 
 
+def test_doctor_with_the_key_back_at_auto_moves_nothing_into_wal_under_the_gateway(home, capsys):
+    """The gateway booted with ``delete``, the key is unset again and the detector now
+    says local: doctor detects, and the file stays in the mode the gateway holds it in."""
+    home.configure(None, False)
+    gateway = home.gateway("delete")
+    out = _doctor(capsys)
+    assert "cannot be opened" not in out and "(journal_mode=delete)" in out, out
+    assert home.asked, "doctor skipped the detection"
+    assert _file_mode(gateway.path) == "delete", "doctor flipped tasks.db to WAL under the gateway"
+
+
+def test_doctor_with_the_key_at_auto_takes_wal_on_an_empty_tasks_db(home, capsys):
+    """A zero-byte file reads as DELETE, yet has no mode a gateway could hold it in:
+    with the detector saying local, doctor still takes WAL."""
+    home.configure(None, False)
+    path = taskq.TaskStore.default_path(home.root)
+    path.parent.mkdir(parents=True)
+    path.touch()
+    assert "(journal_mode=wal)" in _doctor(capsys)
+    assert _file_mode(path) == "wal" and home.asked
+
+
 @pytest.mark.parametrize("detected", [False, None])
 def test_with_the_key_unset_every_opener_still_detects(home, capsys, detected):
     """``auto`` is what main does at all three opens: ask the detector, take WAL only

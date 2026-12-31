@@ -46,9 +46,9 @@ logger = logging.getLogger(__name__)
 # which resolves ``agent.role_models['background']`` -> ``"auto"`` and deliberately
 # does NOT inherit ``agent.model``
 # (docs/system-specs/common/model-selection.md). Pinning a concrete id here would both
-# duplicate that resolution and break accounts not entitled to the pinned model,
-# so an operator who wants this on a specific cheap model sets the background
-# role instead.
+# duplicate that resolution and break accounts not entitled to the pinned model.
+# An operator who wants this on a specific cheap model sets the background role.
+# KAS is not sent the spec's model, so the role does not reach this call there.
 
 # Serialized the way generate_emoji_for_name is: several tabs taking their first
 # turn at once must not interleave streams on the shared background session.
@@ -427,13 +427,19 @@ async def _file_into(
     return True
 
 
-async def maybe_suggest_folder(state: DashboardState, slot: _ChatSlot) -> None:
+async def maybe_suggest_folder(
+    state: DashboardState, slot: _ChatSlot, *, ask_model: bool = True
+) -> None:
     """Offer (or, in apply mode, file) one folder for an unfiled slot, at most once.
 
-    Fired from ``_maybe_auto_title`` once the slot has a title, because the title
+    Fired from ``chat_title`` once the slot has a title, because the title
     is the single best input to the decision — a distilled topic beats the raw
     transcript, and it is already computed by then. Every failure path is silent:
     the session simply stays where it is.
+
+    With *ask_model* false only the directory match runs, and with no match the one
+    suggestion stays unused. That is a chat with nothing but its first message for a
+    name: the refresh that names it asks the model.
     """
     # Cheapest guards first; the disk scan and model call are behind all of them.
     if slot.folder_id or slot._folder_suggested:
@@ -464,6 +470,9 @@ async def maybe_suggest_folder(state: DashboardState, slot: _ChatSlot) -> None:
     history_key = slot_history_key(slot)
 
     chosen = await _match_by_project_dir_off_loop(folders, slot.project)
+    if chosen is None and not ask_model:
+        slot._folder_suggested = False
+        return
     if chosen is None:
         chosen = await _pick_via_llm(state, slot, folders)
     if chosen is None:

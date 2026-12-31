@@ -80,7 +80,8 @@ and capture work, and all audit happen here. That split is not stylistic:
 8. the input-target policy (secure-field refusal + the sensitive-text scan);
 9. the driver call, made by ``service`` once it holds the pointer lane and has run step
    6c and the bounds floor again (``service._aimed``), so no wait splits check and send;
-10. the post-action re-walk;
+10. the post-action re-walk, made again for a moment while nothing shows yet
+   (:mod:`what_changed`), and what it shows in the Effect line;
 11. ``gate.apply_observation_ceiling`` + ``policy.redact_result`` on the way out.
 
 **Step 11 applies to REFUSALS too, not only to results.** A refusal is prose about
@@ -135,15 +136,16 @@ import importlib as _importlib
 import logging
 import sys as _sys
 import time
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 from kiro_crew import _facade_mirror
 from kiro_crew.computer_use import (
     app_identity,
     desktop_agent,
     display_awake,
+    effect,
     enable_state,
     gate,
     keymap,
@@ -152,12 +154,16 @@ from kiro_crew.computer_use import (
     policy,
     refresh_diff,
     render,
+    served_call,
     service,
+    structured,
+    what_changed,
     window_change,
 )
 from kiro_crew.computer_use.backend import AlreadyRunning
 from kiro_crew.computer_use.dispatch_pool import run_dispatch
 from kiro_crew.computer_use.index import ReadAgain
+from kiro_crew.computer_use.screencast import active_turn
 from kiro_crew.computer_use.tools_args import (
     ARG_ACTION,
     ARG_APP,
@@ -183,9 +189,12 @@ from kiro_crew.computer_use.tools_shape import (
 )
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
+    AX_PRESS_ACTION,
+    CLICK_METHOD_SKY_CLICK,
     DEFAULT_SCROLL_PAGES,
     ERR_UNKNOWN_KEY,
     ERROR_PREFIX,
+    MOUSE_BUTTON_LEFT,
     MUTATING_TOOLS,
     OBS_A11Y_TREE,
     OBS_SCREENSHOT,
@@ -212,6 +221,7 @@ from kiro_crew.computer_use.types import (
     LaunchIdentity,
     PolicyConfig,
     PolicyStateError,
+    Snapshot,
     SnapshotRequest,
     StaleIndex,
     with_resend_note,
@@ -532,6 +542,7 @@ def _dispatch(
     #      skips the fail-open hooks gate. Reads still answer.
     caller = desktop_agent.desktop_caller(session_key, attested=attested)
     desktop = tool_name in MUTATING_TOOLS and caller.desktop
+    run = desktop_agent.run_generation() if desktop else 0
     if desktop:
         held = desktop_agent.hold_refusal(tool_name, caller)
         if held:
@@ -541,16 +552,19 @@ def _dispatch(
     target: "AppRef | None" = None
     if tool_name in _APP_SCOPED_TOOLS:
         target = svc.resolve_app(str(clean.get(ARG_APP) or ""))
+        structured.require(target)
 
     # (3) CACHED ELEMENT LOOKUP — in-memory, so the gate can bound the addressed
     #     element's role and subrole. Its refusals are deferred (see below).
     rec: "ElementRec | None" = None
+    last: "Snapshot | None" = None
     deferred: "StaleIndex | None" = None
     if target is not None and tool_name in _ELEMENT_SCOPED_TOOLS:
         raw_index = clean.get(ARG_ELEMENT_INDEX)
         if isinstance(raw_index, int):
             try:
-                rec = svc.element(svc.cached(target, session_key=session_key), raw_index)
+                last = svc.cached(target, session_key=session_key)
+                rec = svc.element(last, raw_index)
             except StaleIndex as exc:
                 # DEFERRED, not raised: "no state for 'Finder'" would confirm the
                 # app exists and is reachable to a caller governance is about to
@@ -651,8 +665,46 @@ def _dispatch(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
 
+    # (5b) THE DESKTOP AGENT'S CLICK BEHIND: a single or double left click with the real
+    #      pointer on an app that is not known to be in front waits until the request has
+    #      tried ``sky_click`` on that window. Asked once the app is allowed, since the
+    #      answer says where it is.
+    #      ``sky_click`` has no other form, so no other one asks for it or counts as a try.
+    skyable = (
+        desktop
+        and isinstance(request, ClickRequest)
+        and request.button == MOUSE_BUTTON_LEFT
+        and request.count <= 2
+    )
+    if skyable and target is not None and request is not None and request.moves_pointer:
+        behind = desktop_agent.click_behind_refusal(
+            target.window_key, functools.partial(svc.frontmost, target)
+        )
+        if behind:
+            return _static_refusal(
+                behind, session_key=session_key, agent=agent, tool_name=tool_name
+            )
+
     # (6) DEFERRED SNAPSHOT-FRESHNESS REFUSAL — now that the call is authorized.
     #     A snapshot this session held that expired is read again, audited as a read.
+    key = str(clean.get(ARG_KEY) or "")
+    if tool_name == TOOL_PRESS_KEY and target is not None:
+        kept = what_changed.of_closed_list(key, rec, last)
+        was = kept or what_changed.was_item(key, clean.get(ARG_ELEMENT_INDEX), last)
+        if was and last is not None:
+            _audit_allowed(session_key, agent, tool_name, target)
+            if not kept:  # The same call after it means what has the number now.
+                svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
+            return _refusal_with_state(
+                ReadAgain(was, budget=last.walk_budget),
+                svc,
+                target,
+                session_key=session_key,
+                agent=agent,
+                app=app,
+                tool_name=tool_name,
+                answer=lambda _now: was,
+            )
     if deferred is not None:
         if isinstance(deferred, ReadAgain) and target is not None:
             _audit_allowed(session_key, agent, tool_name, target)
@@ -680,6 +732,10 @@ def _dispatch(
             agent=agent,
             app_label="" if target is None else target.label,
         )
+    if what_changed.confirms(key):
+        rec = what_changed.drawn(rec, last)
+    # A drift drops the state, and it tells which menus were open.
+    closed = functools.partial(what_changed.menu_closed, key, rec, last)
     if desktop and target is not None:
         # The takeover poll watches the app the run last acted on.
         desktop_agent.note_target(target.name, target.pid)
@@ -690,7 +746,13 @@ def _dispatch(
         # the events posted inside it: the person's own clicks while the call checks
         # its target or refreshes the window stay theirs.
         moving = request is not None and request.moves_pointer
-        with desktop_agent.own_input() if moving else nullcontext():
+        around: AbstractContextManager[None] = nullcontext()
+        if moving:
+            around = desktop_agent.own_input()
+        elif skyable and target is not None and request is not None:
+            if request.method == CLICK_METHOD_SKY_CLICK:
+                around = desktop_agent.sky_clicking(target.window_key, run)
+        with around:
             return _run(
                 tool_name,
                 clean,
@@ -705,13 +767,23 @@ def _dispatch(
                 verify_anchor,
                 keep_screen_awake=keep_screen_awake,
                 desktop=desktop,
+                held=lambda: (
+                    desktop_agent.admitted_refusal(tool_name, caller, run) if desktop else None
+                ),
             )
     except ReadAgain as exc:
         # A drift found before anything acted: refused, and the window read again.
         if target is None:
             raise
         return _refusal_with_state(
-            exc, svc, target, session_key=session_key, agent=agent, app=app, tool_name=tool_name
+            exc,
+            svc,
+            target,
+            session_key=session_key,
+            agent=agent,
+            app=app,
+            tool_name=tool_name,
+            answer=closed,
         )
 
 
@@ -730,21 +802,23 @@ def _run(
     *,
     keep_screen_awake: bool = False,
     desktop: bool = False,
+    held: "Callable[[], str | None]" = lambda: None,
 ) -> str:
     """Execute an authorized tool. Never reached before the gate has said yes.
 
     *desktop*: step 1c held this call as a desktop agent session's and let it through.
+    *held* asks step 1c again, for a driver about to reach the app.
     """
     if tool_name == TOOL_END_TURN:
         # Scoped to the calling session: a model ending ITS turn must not drop
         # another surface's live element indices.
         svc.end_turn(session_key=session_key)
-        display_awake.get_shared().release(session_key)
+        display_awake.get_shared().release(session_key, turn=active_turn())
         return END_TURN_TEXT.format(tool=TOOL_GET_STATE)
 
     if keep_screen_awake:
         # The owner asked for the screen to stay on while the agent drives it.
-        display_awake.get_shared().hold(session_key)
+        display_awake.get_shared().hold(session_key, turn=active_turn())
 
     if tool_name == TOOL_LAUNCH_APP:
         # (5) THE FULL TARGET POLICY, before the process is created — ``policy.check_app``
@@ -783,7 +857,10 @@ def _run(
         try:
             text, launched = svc.launch_app(
                 requested,
-                permit=lambda who: _launch_refusal(who, cfg, verify_anchor=verify_anchor),
+                permit=lambda who: (
+                    _launch_refusal(who, cfg, verify_anchor=verify_anchor)
+                    or structured.launch_refusal(who.display, who.key, requested)
+                ),
                 refuse_launched=lambda ref: policy.check_app(ref, cfg, verify_anchor=verify_anchor),
             )
         except AlreadyRunning as exc:
@@ -825,11 +902,16 @@ def _run(
         # Snapshotting here turns "it opened" into "here is what you can click".
         # Budgets come from config: this tool takes none of its own.
         launch_req = service.snapshot_request()
-        if launch_req.want_image and OBS_SCREENSHOT not in gate.permitted_observation_channels(
-            session_key=session_key, agent=agent, app=app
+        if launch_req.want_image and (
+            structured.guarded()
+            or OBS_SCREENSHOT
+            not in gate.permitted_observation_channels(
+                session_key=session_key, agent=agent, app=app
+            )
         ):
             launch_req = replace(launch_req, want_image=False)
         body = _refreshed(svc, launched, launch_req, session_key=session_key, agent=agent, app=app)
+        structured.note_said(text)
         detail = render.fit_ahead(policy.redact_result(text))
         return f"{ACTION_RESULT_HEADER.format(detail=detail)}\n{body}"
 
@@ -941,7 +1023,7 @@ def _run(
         # READABLE value, so ``ElementRec.secure`` is the only reliable signal)
         # plus the sensitive-text scan.
         refusal = policy.check_input_target(
-            target, rec, text, cfg, session_key=session_key, agent=agent, app_context=app
+            target, rec, text.strip(), cfg, session_key=session_key, agent=agent, app_context=app
         )
         if refusal:
             # Through ``_refusal``: the secure-target sentence names the app and the
@@ -951,11 +1033,26 @@ def _run(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
 
+    structured.confirm(
+        functools.partial(svc.backend.snapshot, target, req), rec, text_limit=req.text_limit
+    )
     front = svc.frontmost(target)
+    # What the model was last shown of the window, to say what is different after.
+    last = svc.index.get(target.window_key, session_key=session_key, turn=active_turn())
     # The app's windows now, so the reply can say the action closed or opened one.
     before = window_change.read(svc, target)
     perform = functools.partial(_perform, budget=req, session_key=session_key)
-    with svc.drift_refusal(target, rec, session_key=session_key):
+    served = served_call.ServedCall(
+        refusal=held,
+        borrowed=functools.partial(
+            gate.audit_focus_borrow,
+            tool_name,
+            session_key=session_key,
+            agent=agent,
+            app_label=target.label,
+        ),
+    )
+    with served_call.serving(served), svc.drift_refusal(target, rec, session_key=session_key):
         try:
             detail = perform(tool_name, clean, svc, target, rec, text, request)
         except ComputerUseError as exc:
@@ -972,21 +1069,46 @@ def _run(
     # implementation sleeps between an action and its refresh.
     time.sleep(POST_ACTION_SETTLE_SECS)
     detail = svc.front_take(target, front, detail)
+    structured.note_said(detail)
     _audit_focus_take(tool_name, detail, target, session_key=session_key, agent=agent)
     after = window_change.read(svc, target) if before is not None else None
     change = window_change.compare(target, before, after)
     if change.closed:
-        # Nothing to walk: the cached state of that window goes, as after a failed walk.
-        svc.index.invalidate(target.window_key, session_key=session_key)
-        closed = window_change.WINDOW_CLOSED
-        return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(detail))}\n{closed}"
-    detail = window_change.with_named(detail, change, svc, target, cfg, verify_anchor)
+        return _window_closed(svc, target, detail, session_key=session_key)
     # The action changed the UI, so every cached index is now suspect. Re-walking
     # here (rather than invalidating and making the model call get_state again)
     # keeps the cache authoritative and gives the model the post-action tree in the
     # same turn. A failed walk does not undo the action: ``_refreshed`` keeps
     # ``detail`` and says the tree is unavailable instead.
-    body = _refreshed(svc, target, req, session_key=session_key, agent=agent, app=app, diff=True)
+    watch = None
+    if last is not None:
+        # A fast run judges each step itself, and a new window is where to look.
+        waits = tool_name in what_changed.WAITING_TOOLS and not structured.guarded()
+        waits = waits and getattr(svc.backend, "ends_walk_in_time", False) is True
+        unread = getattr(detail, "effect_line", "") == effect.line(None)
+        waits = waits and unread and not change.opened
+        presses = {
+            TOOL_CLICK: isinstance(request, ClickRequest) and request.button == MOUSE_BUTTON_LEFT,
+            TOOL_PERFORM_ACTION: clean.get(ARG_ACTION) == AX_PRESS_ACTION,
+            TOOL_PRESS_KEY: what_changed.confirms(str(clean.get(ARG_KEY))),
+        }.get(tool_name, False)
+        watch = what_changed.Watch(last, rec, waits=waits, presses=presses)
+    body, walked = _refreshed_from(
+        svc, target, req, session_key=session_key, agent=agent, app=app, diff=True, watch=watch
+    )
+    if before is not None and watch is not None and watch.waits and watch.left():
+        # A window can close or come up while this one is read again. In the time of the wait:
+        # an app that hangs by now holds the reply for as long as one that answers.
+        now = window_change.read(svc, target, max_secs=watch.left())
+        since = window_change.compare(target, before, now)
+        if since.closed:
+            return _window_closed(svc, target, detail, session_key=session_key)
+        change = since if since.opened else change
+    if watch is not None and walked is not None and isinstance(detail, service.ActionDetail):
+        kept = svc.index.get(target.window_key, session_key=session_key, turn=active_turn())
+        numbers = None if kept is None else frozenset(rec.index for rec in kept.elements)
+        detail = _with_seen(detail, watch, walked, numbers, change)
+    detail = window_change.with_named(detail, change, svc, target, cfg, verify_anchor)
     # ``detail`` is redacted SEPARATELY, and it has to be. The body was already
     # redacted inside ``render_tree``, but the header was concatenated after that
     # pass — and ``detail`` is not our prose: every driver confirmation interpolates
@@ -1020,6 +1142,33 @@ def _audit_focus_take(
     )
 
 
+def _window_closed(
+    svc: service.ComputerUseService, target: AppRef, detail: str, *, session_key: str
+) -> str:
+    """The reply of an action that closed its window. There is nothing to walk, and the cached
+    state of that window goes, as after a failed walk."""
+    svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
+    head = render.fit_ahead(policy.redact_result(detail))
+    return f"{ACTION_RESULT_HEADER.format(detail=head)}\n{window_change.WINDOW_CLOSED}"
+
+
+def _with_seen(
+    detail: service.ActionDetail,
+    watch: what_changed.Watch,
+    after: Snapshot,
+    listed: "frozenset[int] | None",
+    change: window_change.WindowChange,
+) -> service.ActionDetail:
+    """*detail* with what *after* shows in its Effect line, where nothing was read back.
+
+    *listed*: the indices the reply shows of it, which are those the next call may name."""
+    changed, words = watch.words(after, listed)
+    if watch.unknown(after) or (not changed and (change.opened or watch.unsure(after))):
+        return detail  # not known, or said by the line that names a new window
+    whole = not any(one.truncated or one.depth_truncated for one in (watch.before, after))
+    return detail.with_effect(effect.seen(detail.effect_line, changed, words, whole=whole))
+
+
 def _refreshed(
     svc: service.ComputerUseService,
     target: AppRef,
@@ -1028,20 +1177,35 @@ def _refreshed(
     session_key: str,
     agent: str,
     app: str,
-    diff: bool = False,
 ) -> str:
-    """The rendered walk after a call that already acted, or why there is none.
+    """:func:`_refreshed_from` for a launch, whose window was not shown before."""
+    return _refreshed_from(svc, target, req, session_key=session_key, agent=agent, app=app)[0]
+
+
+def _refreshed_from(
+    svc: service.ComputerUseService,
+    target: AppRef,
+    req: SnapshotRequest,
+    *,
+    session_key: str,
+    agent: str,
+    app: str,
+    diff: bool = False,
+    watch: "what_changed.Watch | None" = None,
+) -> "tuple[str, Snapshot | None]":
+    """The rendered walk after a call that already acted, or why there is none, and that walk.
 
     The call happened, so a failed walk must not turn into a refusal: that would drop
     the call's own line and its pointer and focus notes, and tell the model to retry
     an action that landed (a window a ``global`` click closed has nothing left to
     walk). The pre-call cache is dropped instead, so the next indexed call has to
     follow a fresh ``computer_get_state``. The reason quotes the desktop, so it is
-    shaped as a refusal sentence is. With *diff* it may be the changed rows only.
+    shaped as a refusal sentence is. With *diff* it may be the changed rows only. With
+    *watch* the window is walked again until that has settled.
     """
     before = svc.index.shown(target.window_key, session_key=session_key) if diff else None
     try:
-        snap = svc.snapshot(target, req, session_key=session_key)
+        snap = svc.snapshot(target, req, session_key=session_key, watch=watch)
     except PlatformCompositionError:
         raise
     except ComputerUseError as exc:
@@ -1052,10 +1216,10 @@ def _refreshed(
         reason = ERR_INTERNAL
     else:
         full = _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
-        return refresh_diff.refreshed(svc, snap, full, before, session_key=session_key)
-    svc.index.invalidate(target.window_key, session_key=session_key)
+        return refresh_diff.refreshed(svc, snap, full, before, session_key=session_key), snap
+    svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
     shaped = _shape_desktop_sentence(reason, session_key=session_key, agent=agent, app=app)
-    return REFRESH_UNAVAILABLE.format(reason=shaped)
+    return REFRESH_UNAVAILABLE.format(reason=render.fit_ahead(shaped)), None
 
 
 def _perform(
@@ -1086,7 +1250,9 @@ def _perform(
         # and accessibility paths never move the physical cursor, so animating one
         # there would show a gesture that is not happening. Off by default, non-blocking,
         # and never a permit (both pointer permits were checked upstream).
-        if request.moves_pointer and request.point is not None:
+        # A window the person does not see refuses one, so none is shown over what is here.
+        seen = not (target.other_space or target.off_screen)
+        if request.moves_pointer and request.point is not None and seen:
             overlay.show_pointer_motion(
                 request.point[0], request.point[1], request.count, window_id=target.window_id
             )
@@ -1096,7 +1262,7 @@ def _perform(
         # The drag's START point: the glide shows the pointer arriving where the
         # sweep begins. The sweep itself is drawn by the real cursor the driver is
         # about to move, so animating the end point too would double it.
-        if request.moves_pointer:
+        if request.moves_pointer and not (target.other_space or target.off_screen):
             overlay.show_pointer_motion(
                 request.start[0], request.start[1], window_id=target.window_id
             )
@@ -1221,13 +1387,16 @@ def _refusal(
     "call get_state again" would only be noise (nothing in a refusal carries
     pixels or a tree in the first place).
 
+    A sentence quoting a very long title is cut to ``render.AHEAD_LIMIT``, so a reply
+    with a tree under it still fits.
+
     Fail-closed on a ceiling that cannot be evaluated: ``permitted_observation_
     channels`` already returns the empty set on an error, which lands on the
     detail-dropping branch below.
     """
     _audit_refused(session_key, agent, tool_name)
     shaped = _shape_desktop_sentence(detail, session_key=session_key, agent=agent, app=app)
-    return f"{ERROR_PREFIX}{shaped}"
+    return render.fit_ahead(f"{ERROR_PREFIX}{shaped}")
 
 
 def _already_running(
@@ -1267,6 +1436,7 @@ def _refusal_with_state(
     agent: str,
     app: str,
     tool_name: str,
+    answer: "Callable[[Snapshot], str]" = lambda _now: "",
 ) -> str:
     """Refuse a drift, an expired snapshot or a second launch, then show the window now.
 
@@ -1275,8 +1445,11 @@ def _refusal_with_state(
     as an action's refresh is, and cached for this session, so the model's next call can
     act on an index shown here. The tree goes through :func:`_render_snapshot` (the
     ceiling, the floors and the redaction of any tree), never through the sentence, which
-    takes :func:`_refusal`'s egress pass, then ``render.fit_ahead``. The caller ran the
+    takes :func:`_refusal`'s egress pass and length cut. The caller ran the
     target policy on *target* and audited the read. A failed walk leaves the plain refusal.
+
+    *answer* says of the window as it is now why this is no error: the call was to pick an item
+    of a menu that has closed by then.
     """
     budget = exc.budget if exc.budget is not None else service.snapshot_request()
     req = replace(budget, want_image=False)
@@ -1286,10 +1459,15 @@ def _refusal_with_state(
         return _refusal(
             str(exc), session_key=session_key, agent=agent, app=app, tool_name=tool_name
         )
+    picked = answer(snap)
+    if picked:
+        head = render.fit_ahead(policy.redact_result(picked))
+        tree = _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
+        return f"{ACTION_RESULT_HEADER.format(detail=head)}\n{tree}"
     sentence = f"{exc.fact} {REFUSAL_READ_AGAIN}"
     refusal = _refusal(sentence, session_key=session_key, agent=agent, app=app, tool_name=tool_name)
     tree = _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
-    return f"{REFUSAL_STATE_HEADER.format(refusal=render.fit_ahead(refusal))}\n{tree}"
+    return f"{REFUSAL_STATE_HEADER.format(refusal=refusal)}\n{tree}"
 
 
 def _declared_observations(tool_name: str) -> tuple[str, ...]:
@@ -1336,7 +1514,7 @@ def _mutation_walk_budget(
     snapshot a backend built directly, or an action on an app with no cached state —
     which the freshness check refuses moments later anyway).
     """
-    cached = svc.index.get(target.window_key, session_key=session_key)
+    cached = svc.index.get(target.window_key, session_key=session_key, turn=active_turn())
     if cached is not None and cached.walk_budget is not None:
         return cached.walk_budget
     return service.snapshot_request()

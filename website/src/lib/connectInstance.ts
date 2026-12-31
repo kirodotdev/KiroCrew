@@ -51,6 +51,17 @@ import { errMessage } from '../utils/thunkError'
  */
 export type ConnectVia = 'select' | 'auto-connect' | 'auto-warm' | 'retry' | 'link'
 
+// Connects whose credential has not landed yet, per crew, on every path that
+// connects (the card's Reconnect, a select, an auto-connect). A kept pane's
+// hold does not lapse while one is outstanding (KeptOfflinePane), since the
+// same-port credential can land after the grace.
+const inFlight: Record<string, number> = {}
+
+/** Whether a connect for `id` is still waiting on its result. */
+export function connectInFlight(id: string): boolean {
+  return (inFlight[id] ?? 0) > 0
+}
+
 /**
  * `rebuild` asks the gateway to tear the existing tunnel down and spawn a fresh
  * forwarder on a different local port (the freed one is excluded from the
@@ -76,6 +87,20 @@ export async function connectInstanceInto(
   id: string,
   via: ConnectVia = 'select',
   opts: { rebuild?: boolean; onlyIfConnected?: boolean; beforeWarm?: () => void } = {},
+) {
+  inFlight[id] = (inFlight[id] ?? 0) + 1
+  try {
+    return await connectAndWarm(dispatch, id, via, opts)
+  } finally {
+    if (--inFlight[id] <= 0) delete inFlight[id]
+  }
+}
+
+async function connectAndWarm(
+  dispatch: AppDispatch,
+  id: string,
+  via: ConnectVia,
+  opts: { rebuild?: boolean; onlyIfConnected?: boolean; beforeWarm?: () => void },
 ) {
   const rebuild = !!opts.rebuild
   const onlyIfConnected = !!opts.onlyIfConnected

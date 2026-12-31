@@ -383,7 +383,8 @@ class TestARefusedPickKeepsNoOwnPick:
         newer.release()
         older()  # the older one is refused as superseded
         assert slot._mode_own_pick is True
-        assert slot not in mode_scope.all_chats_targets(state)
+        # An own pick does not keep All chats away: a press reaches it too.
+        assert slot in mode_scope.all_chats_targets(state)
 
     def test_a_pick_marks_the_chat_while_it_writes_after_a_stale_holder(
         self, tmp_path: Path
@@ -392,7 +393,7 @@ class TestARefusedPickKeepsNoOwnPick:
         mode_scope.begin_pick(state, slot, own=True)  # a card Trust: never undone
         slot._mode_own_pick = False  # the mark reset outside a pick
         pick = mode_scope.begin_pick(state, slot, own=True)
-        assert slot._mode_own_pick is True  # All chats leaves it alone while it writes
+        assert slot._mode_own_pick is True  # provisional while it writes
         pick()
         assert slot._mode_own_pick is False
 

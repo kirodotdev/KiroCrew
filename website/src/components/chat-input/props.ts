@@ -128,6 +128,8 @@ export interface ChatInputProps {
    *  message fired now would leave without the file, which would then land in
    *  the emptied composer as a stray attachment. */
   holdSend?: boolean
+  /** What `holdSend` waits for, in words, when it is not an attachment. */
+  holdSendReason?: string
   /** The slot this composer's uploads run in: each one in flight shows as a
    *  chip above the composer with its own status and cancel. */
   uploadSlot?: string | null
@@ -375,6 +377,10 @@ export interface ChatInputProps {
    *  "compacting" state instead of Send: a Stop here would cancel the
    *  compaction, not a turn, and the backend declines it. */
   compacting?: boolean
+  /** Sends this chat's own `/compact` for the context popover's Compact control,
+   *  leaving the draft, the staged files and the quote in the composer. Without
+   *  it the popover offers no manual compaction. */
+  onCompact?: () => void
   /** A cooperative Stop was declined moments ago because the session was
    *  compacting; the next press is the force stop and the armed Stop says so. */
   stopDeclined?: boolean
@@ -491,6 +497,8 @@ export interface ChatInputProps {
   onAutomationChange?: (automation: AutomationRecord | null) => void
   automationCreationReady?: boolean
   automationSnapshotFailed?: boolean
+  /** No loop is known and the per-slot read has not proven there is none. */
+  automationAbsenceUnproven?: boolean
   /** Session routing mode; crew/member cannot host direct monitor turns. */
   sessionMode?: string
   /** Send-key mode. Omitted means the user's stored Settings -> Chat ->
@@ -609,6 +617,12 @@ export interface ChatInputProps {
    * composer's shape itself.
    */
   inlineToolbarWhileFits?: boolean
+  /**
+   * This chat's transcript draws the row that says why Kiro's safety check left a
+   * call to the person, so while that row is loaded the approval card says only that
+   * the check flagged it. Only the main chat draws it: in any other the card says why.
+   */
+  safetyReasonAbove?: boolean
   /**
    * Persisted prompt stash. Defaults on for ordinary on-record composers.
    * Off-record composers whose drafts intentionally live only in memory must

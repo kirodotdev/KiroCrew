@@ -61,8 +61,8 @@ def still_sending(cfg: object) -> dict | None:
     """``capability.still_sending`` for the configured model, ``None`` when nothing sends.
 
     Nothing is sent from any surface without the recorded consent for the configured
-    endpoint, or to a preset-shaped address the runtime does not serve, or to a
-    SageMaker address that names no host (the send path's own answers).
+    endpoint, or at a sampled share of 0, or to a preset-shaped address the runtime does
+    not serve, or to a SageMaker address that names no host (the send path's own answers).
     """
     from kiro_crew import decision_models
     from kiro_crew.decisions import capability, consent, gate, impl_sagemaker
@@ -72,6 +72,8 @@ def still_sending(cfg: object) -> dict | None:
     # An edition's entry the gate does not send to (``decision_models.blocks``)
     # sends from no surface.
     if decision_models.blocks(endpoint) or not consent.permits(endpoint, consent.load_state()):
+        return None
+    if getattr(getattr(cfg, "decisions", None), "bucket", None) == 0:
         return None
     local = capability.is_local_preset(endpoint, model)
     if not local and capability.names_local_preset(endpoint, model):

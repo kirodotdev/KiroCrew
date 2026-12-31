@@ -76,7 +76,8 @@ def kickoff_prompt(
     Names the goal *goal_id* that was just added or changed (``None`` when it is
     gone by the time the turn would run) and shows the whole list. Without the
     ``kirocrew-mate`` tools (*has_mate_tools*) the milestones are written in
-    the chat for the user to add on the Goals tab. *dashboard_line* is
+    the chat with the KAS pointer, since the Goals tab cannot add a first
+    milestone. *dashboard_line* is
     ``goal_reminder.dashboard_line`` (the build line on an empty tab, or the one-time
     page offer on a template page), added last. *ledger*
     (:func:`kiro_crew.member_mate_tools.member_has_ledger_tools`) tracks the
@@ -112,6 +113,14 @@ def kickoff_prompt(
             if has_mate_tools
             else "goal_setup.kickoff_heartbeat_no_tools"
         )
+    # Without the tools the Bot offers the reminders itself, but a switch turned
+    # on in the Schedules tab posts nothing in the chat, so the record decides.
+    if has_mate_tools:
+        step4 = "goal_setup.kickoff_step4_tools"
+    elif any((rec.get("schedules") or {}).get(c) for c in _REMINDERS):
+        step4 = "goal_setup.kickoff_step4_no_tools_running"
+    else:
+        step4 = "goal_setup.kickoff_step4_no_tools"
     lines = [
         crewmate_prompts.fill(
             "goal_setup.kickoff_head",
@@ -125,11 +134,7 @@ def kickoff_prompt(
             "goal_setup.kickoff_step2_ledger" if ledger else "goal_setup.kickoff_step2", n=n
         ),
         step3 + T("goal_setup.kickoff_unmeasured"),
-        T(
-            "goal_setup.kickoff_step4_tools"
-            if has_mate_tools
-            else "goal_setup.kickoff_step4_no_tools"
-        ),
+        T(step4),
         T("goal_setup.kickoff_small_set"),
         T("goal_setup.one_thing"),
     ]

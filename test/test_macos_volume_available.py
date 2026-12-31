@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import shutil
+import subprocess
 import sys
 from typing import Any, Callable
 from unittest.mock import patch
@@ -10,6 +11,7 @@ import pytest
 
 from kiro_crew import platform_compat, platform_compat_metrics
 from kiro_crew.dashboard import handlers_system as hs
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _GIB = 1024**3
 
@@ -136,11 +138,20 @@ def test_volume_available_is_none_without_core_foundation(
     assert platform_compat_metrics.macos_volume_available_bytes("/") is None
 
 
+def _is_a_virtual_machine() -> bool:
+    asked = ["/usr/sbin/sysctl", "-n", "kern.hv_vmm_present"]
+    done = subprocess.run(asked, capture_output=True, check=True, timeout=FALLBACK_TIMEOUT_SECS)
+    return done.stdout.strip() == b"1"
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="reads the real macOS volume")
 def test_volume_available_reads_the_real_volume(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    reading = platform_compat_metrics.macos_volume_available_bytes(str(tmp_path))
-    assert reading is not None and reading >= shutil.disk_usage(tmp_path).free // 2
     assert platform_compat_metrics.macos_volume_available_bytes(str(tmp_path / "gone")) is None
+    reading = platform_compat_metrics.macos_volume_available_bytes(str(tmp_path))
+    if reading == 0:
+        assert _is_a_virtual_machine(), "0 bytes available on a real disk"
+        return  # macOS has no such number for a virtual machine's disk
+    assert reading is not None and reading >= shutil.disk_usage(tmp_path).free // 2
 
 
 def _disk_fields(volume_free: int | None) -> tuple[object, object]:

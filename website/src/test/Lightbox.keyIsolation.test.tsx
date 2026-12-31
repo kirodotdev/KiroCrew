@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Lightbox } from '../components/markdown/Lightbox'
 
 // The viewer takes focus when it opens, outside the Modal that may hold the
-// image (McpBrowserModal, SkillBrowserModal). A key typed there must not reach
+// image (McpAddServerDialog, SkillBrowserModal). A key typed there must not reach
 // the app's window shortcuts (`useKeyboardShortcuts`, bubble phase), or a
 // navigating chord unmounts the Modal's host and drops its unsaved state.
 

@@ -217,7 +217,6 @@ _SPLIT_HELPERS: dict[str, str] = {
     "_bang_channel": "commands",
     "_bang_dashboard": "commands",
     "_bang_jobs": "commands",
-    "_jobs_command_on": "commands",
     "_is_jobs_command": "commands",
     "_bang_link_to_dashboard": "commands",
     "_bang_project": "commands",
@@ -268,8 +267,14 @@ _SPLIT_HELPERS: dict[str, str] = {
 #: ``notice`` on ``_request_approval`` and keyword-only on ``_build_approval_blocks``
 #: (a held irreversible cloud command's card shows its high-risk line), and
 #: ``team_id`` on ``maybe_route_linked_thread`` (the workspace id the linked route
-#: stores with the sender's id on the row).
-_BASE_SHAPE_DIGEST = "5400a1131acaf41a13bc1d420c46e91ed39b099c854835a01be3223113b3a1d3"
+#: stores with the sender's id on the row), and ``bool`` from ``_safe_update`` (a
+#: stopped wake turn's posted reply stays at the last edit that reached Slack), and the
+#: keyword-only ``offer_trust`` on ``post_linked_approval`` and ``_build_approval_blocks``
+#: (a card whose Approve covers the session has no Trust button), and the keyword-only
+#: ``withdrawn`` on ``post_linked_approval`` (a card that waits out a 429 is not posted
+#: once its thread is not to be asked any more), and ``stopped`` on ``_request_approval``
+#: (the native turn's same wait ends at a Stop).
+_BASE_SHAPE_DIGEST = "ae056be456ef8aded473039d7b0334a15ff4b413d5820a3bb32f7de7796758d6"
 
 #: Definitions that stay in the facade file, each because a repository guard, a
 #: contract or the import-time body reads it there. The reason per entry is in
@@ -603,11 +608,11 @@ def test_a_patch_of_the_facade_reaches_an_owner_function() -> None:
         mp.setattr(handler, "_owner_id", "UPATCHED")
         assert handler.is_allowed_user("UPATCHED") is True
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(handler, "redact_credentials", lambda text: ("<scrubbed>", []))
+        mp.setattr(handler, "redact_credentials", lambda text: ("[scrubbed]", []))
         blocks = handler._build_approval_blocks(
             SimpleNamespace(request_id=1, title="t", tool_input="", tool_purpose="")
         )
-        assert "<scrubbed>" in json.dumps(blocks)
+        assert "[scrubbed]" in json.dumps(blocks)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(handler, "is_yolo_mode", lambda: True)
         assert handler.is_yolo_mode() is True

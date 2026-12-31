@@ -1,0 +1,16 @@
+kiro-crew
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+This product includes software developed at
+Amazon.com, Inc.
+
+Licensed under the Apache License, Version 2.0. The license text is in the
+LICENSE file of the published package and at
+https://www.apache.org/licenses/LICENSE-2.0
+
+------------------------------------------------------------------------
+
+The `error` module in src/generated/types.rs is code that cargo-typify
+(https://github.com/oxidecomputer/typify) writes into its output.
+Copyright Oxide Computer Company. Licensed under the Apache License,
+Version 2.0, the text in the LICENSE file of this package.

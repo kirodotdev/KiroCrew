@@ -43,7 +43,9 @@ def migrate_legacy_store(store_dir: Path) -> None:
     move fails quietly, because the gateway has already done it.
 
     A build from before this move reads only the old location and finds no jobs.
-    To go back, copy ``cron-store/crons.json`` to ``crons.json``.
+    To go back, copy ``cron-store/crons.json`` to ``crons.json``. Coming forward again,
+    a ``crons.json`` that older build wrote is kept under ``cron-history/migrated`` and
+    its jobs are not merged into the store.
     """
     try:
         _move_legacy_store(store_dir)

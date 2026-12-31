@@ -11,6 +11,7 @@ import { CornerDownRight, Eye, FileText, Hand } from 'lucide-react'
 import type { BackgroundTask } from '../../../api/client/backgroundTasks'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { closeActivityPanel, openActivityToTool, selectSlotMessages } from '../../../store/chatSlice'
+import { COMMAND_WRAP, CommandText, CuedScrollBox } from '../../../components/chat-input/CuedScrollBox'
 import ErrorNotice from '../../../components/ErrorNotice'
 import InfoTip from '../../../components/InfoTip'
 import { Btn, PanelSectionHeader } from '../../../components/ui'
@@ -21,7 +22,7 @@ import { useFocusMode, useFocusModeOffered } from '../../../hooks/useFocusMode'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import type { ChatMessage } from '../../../types'
 import { isEndUnknown, isTaskRunning, useBackgroundTaskOutput, useBackgroundTasks, useBackgroundTasksRead, useBgQueryClient, useLiveWakeTurn } from './backgroundTasksData'
-import { StopTaskBtn, TaskKindIcon, TaskStatusBadge, WakePausedNotice, smallBtn, stopAllTasks, taskLabel, taskRunMs, taskStopCause, useStopTask, useTick, useWakeRunning } from './BackgroundTaskParts'
+import { StopTaskBtn, TaskKindIcon, TaskStatusBadge, WakePausedNotice, smallBtn, stopAllTasks, taskLabel, taskRunMs, taskStopCause, useStopTask, useTaskCommands, useTick, useWakeRunning } from './BackgroundTaskParts'
 import { pendingWakeApproval, promptBeforeTool } from './wakeTurns'
 import { clearTaskFocus, useTaskFocus } from './taskFocus'
 import { useDockRestore } from './dockHidden'
@@ -92,10 +93,12 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   )
 }
 
-const TaskCard = memo(function TaskCard({ slot, task, now, prompt, approvalToolCallId, outputOpen, onToggleOutput, onStop, onJump, cardLoaded, reveal, stopping }: {
+const TaskCard = memo(function TaskCard({ slot, task, now, command, prompt, approvalToolCallId, outputOpen, onToggleOutput, onStop, onJump, cardLoaded, reveal, stopping }: {
   slot: string
   task: BackgroundTask
   now: number
+  /** The whole command a shell task runs, when the chat holds it (`taskCommand`). */
+  command: string | null
   prompt: string | null
   approvalToolCallId: string | null
   outputOpen: boolean
@@ -132,6 +135,11 @@ const TaskCard = memo(function TaskCard({ slot, task, now, prompt, approvalToolC
           </Btn>
         )}
       </div>
+      {command && (
+        <CuedScrollBox testId="background-task-command" label={i18nT('pages.chat.backgroundTasks.kind_shell')} className={`max-h-56 rounded-md bg-bg-hover px-2 py-1.5 font-mono text-[11px] leading-4 text-text whitespace-pre-wrap ${COMMAND_WRAP}`}>
+          <CommandText text={command} />
+        </CuedScrollBox>
+      )}
       <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px]">
         {ms !== null && <Field label={i18nT('pages.chat.backgroundTasks.run_time')}><span className="font-mono tabular-nums">{fmtElapsed(ms, { wholeSeconds: true })}</span></Field>}
         {task.exit_code !== null && (
@@ -163,8 +171,11 @@ const TaskCard = memo(function TaskCard({ slot, task, now, prompt, approvalToolC
 })
 
 /** `coversChat`: the panel fills the chat column (a phone or a narrow window,
- *  not docked at the bottom), so a jump closes it first or the card stays hidden. */
-export default function BackgroundTasksPanel({ slot, coversChat = false }: { slot: string | null; coversChat?: boolean }) {
+ *  not docked at the bottom), so a jump closes it first or the card stays hidden.
+ *  `onClose`: the host's own panel close, used by Show in chat in place of the
+ *  store's `closeActivityPanel`, which the Members page's overlay does not follow
+ *  (and the chat page's own close toggles, so the two together reopen it). */
+export default function BackgroundTasksPanel({ slot, coversChat = false, onClose }: { slot: string | null; coversChat?: boolean; onClose?: () => void }) {
   void useLanguageGeneration()
   const dispatch = useAppDispatch()
   const jump = useCallback((toolCallId: string) => {
@@ -190,8 +201,11 @@ export default function BackgroundTasksPanel({ slot, coversChat = false }: { slo
   const wakeRunning = useWakeRunning(slot ?? '', messages)
   const client = useBgQueryClient()
   // Never held for a reconnect, as the dock's Stop all (`networkMode: 'always'`).
-  const stopAll = useMutation({ mutationFn: () => stopAllTasks(slot ?? '', wakeRunning), networkMode: 'always' }, client)
+  // Always asks for the wake turn too: one the panel has not seen yet is still
+  // stopped, and the gateway stops only a turn the agent started for a job.
+  const stopAll = useMutation({ mutationFn: () => stopAllTasks(slot ?? '', true), networkMode: 'always' }, client)
   const tasks = useMemo(() => list?.tasks ?? [], [list])
+  const commands = useTaskCommands(slot, tasks)
   const running = tasks.filter(isTaskRunning)
   const ended = tasks.filter(t => !isTaskRunning(t))
   const now = useTick(running.some(t => !isEndUnknown(t)))
@@ -248,6 +262,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false }: { slo
       slot={slot}
       task={t}
       now={now}
+      command={commands.get(t.id) ?? null}
       prompt={promptBeforeTool(messages, t.tool_call_id)}
       approvalToolCallId={approval?.taskId === t.id ? approval.toolCallId : null}
       outputOpen={openOutput === t.id}
@@ -268,7 +283,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false }: { slo
           <div className="flex justify-end">
             {/* Closes this panel too: while it shows Background tasks the
                 composer leaves the bar to it, so the bar could not appear. */}
-            <Btn className={smallBtn} onClick={() => { dockRestore.show(); dispatch(closeActivityPanel()) }} title={i18nT('pages.chat.backgroundTasks.show_in_chat_hint')} data-testid="background-tasks-show-in-chat">
+            <Btn className={smallBtn} onClick={() => { dockRestore.show(); if (onClose) onClose(); else dispatch(closeActivityPanel()) }} title={i18nT('pages.chat.backgroundTasks.show_in_chat_hint')} data-testid="background-tasks-show-in-chat">
               <Eye size={11} aria-hidden="true" /> {i18nT('pages.chat.backgroundTasks.show_in_chat')}
             </Btn>
           </div>

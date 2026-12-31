@@ -568,7 +568,7 @@ def cgroup_scope_argv(argv: list[str]) -> list[str]:
     Prepends ``systemd-run --user --scope`` with ``TasksMax`` (pids.max, the
     fork-bomb ceiling), ``MemoryMax`` + ``MemorySwapMax=0`` (memory.max, the
     RSS balloon ceiling), ``MemoryHigh`` (memory.high, a soft ceiling at
-    ``resource_limits.scope_memory_high_pct`` of MemoryMax, default 90%, so a
+    ``resource_limits.scope_memory_high_pct`` of MemoryMax, default 99%, so a
     runtime that fills page cache reclaims and is throttled on its own before
     the shared slice ceiling slows every runtime; see
     :func:`_scope_memory_high_mb`), and — when the cpu controller is delegated —

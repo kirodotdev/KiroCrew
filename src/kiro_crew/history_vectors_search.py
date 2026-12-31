@@ -31,6 +31,9 @@ from collections import OrderedDict
 from collections.abc import Callable, Container, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew.search_fold import letter_start
+from kiro_crew.search_shown_text import WITHHELD, installed_text, rules_added, shown_text
+
 if TYPE_CHECKING:
     from kiro_crew.history_vectors import SessionVectorStore
 
@@ -474,6 +477,8 @@ def chunk_snippet(
         centre = (start + end) // 2
         start = max(start, centre - width // 2)
         end = min(end, start + width)
+    # A chunk is cut by length, so its own ends can part a letter from its marks too.
+    start, end = letter_start(text, start), letter_start(text, end)
     frag = " ".join(text[start:end].split())
     prefix = "…" if start > 0 else ""
     suffix = "…" if end < len(text) else ""
@@ -495,7 +500,7 @@ def meaning_snippet(log: Any, key: str, hit: MeaningHit) -> str | None:
     try:
         with log._locked(key):
             log._withhold_if_restricted(key)
-            texts = list(log._iter_message_texts(key, roles=CHUNK_ROLES))
+            texts = list(log._iter_message_texts(key, roles=CHUNK_ROLES, raw=rules_added()))
     except TranscriptWithheld:
         return None
     except _history_lock_timeout():
@@ -504,6 +509,13 @@ def meaning_snippet(log: Any, key: str, hit: MeaningHit) -> str | None:
         return ""
     from kiro_crew.security import redact
 
+    if rules_added() and 0 <= hit.message_index < len(texts):
+        # The chunk's offsets are in the core-redacted message.
+        message = texts[hit.message_index]
+        core = texts[hit.message_index] = shown_text(message)
+        chunk = core[max(0, hit.char_start) : hit.char_end]
+        if installed_text(message) != core or installed_text(chunk) != shown_text(chunk):
+            return WITHHELD
     return chunk_snippet(texts, hit, log._SNIPPET_MAX, redact)
 
 

@@ -278,6 +278,51 @@ class TestRestore:
             f"read https://example.test/?data={ONE}&page=3"
         )
 
+    @pytest.mark.parametrize(
+        "note",
+        [
+            'config:\n{"X-API-Key": 123456789}',
+            'nested:\n{"log": "{\\"X-API-Key\\": 123456789}"}',
+            '{"password": "' + ONE + '"}',
+            '{"password": "' + ONE + '", "X-API-Key": 123456789}',
+            '{"X-API-Key": 123456789, "password": "' + ONE + '"}',
+        ],
+    )
+    def test_a_value_masked_between_quotes_goes_back_as_it_was_stored(self, note: str) -> None:
+        # The read writes a whole JSON number under a credential name as a JSON string
+        # in the quote of its level, so those quotes are the placeholder's, not the value's.
+        stored = _doc(_node("a", note))
+        masked = _redact_text(stored)
+        assert "123456789" not in masked and ONE not in masked
+        save = _edit(masked, a=f"Edited: {_texts(masked)['a']}\nmore")
+        assert _texts(restore_masked_values(stored, save))["a"] == f"Edited: {note}\nmore"
+
+    @pytest.mark.parametrize(
+        "note", [f'sed \'s"{ONE}"{TWO}"g\'', f'"{ONE}"{TWO}"', f'["{ONE}"{TWO}"]']
+    )
+    def test_two_hidden_values_around_one_shared_quote_go_back_as_stored(self, note: str) -> None:
+        # The quote between them is the text's: the read writes quotes only around a bare
+        # JSON scalar, and never beside another hidden value.
+        stored = _doc(_node("a", note))
+        masked = _redact_text(stored)
+        assert ONE not in masked and TWO not in masked
+        save = _edit(masked, a=f"Edited: {_texts(masked)['a']}")
+        assert _texts(restore_masked_values(stored, save))["a"] == f"Edited: {note}"
+
+    @pytest.mark.parametrize(
+        ("typed", "kept"),
+        [(f'{TAG} (prod)"', f'{ONE} (prod)"'), (TAG, ONE)],
+        ids=["inside the quotes", "closing quote deleted"],
+    )
+    def test_an_edit_at_a_hidden_strings_own_quote_keeps_that_quote(
+        self, typed: str, kept: str
+    ) -> None:
+        # The stored text has these quotes, so they are the text's, not the placeholder's.
+        stored = _doc(_node("a", f'say "{ONE}"'))
+        masked = _redact_text(stored)
+        save = _edit(masked, a=_texts(masked)["a"].replace(f'{TAG}"', typed))
+        assert _texts(restore_masked_values(stored, save))["a"] == f'say "{kept}'
+
     def test_a_non_ascii_and_escaped_document_round_trips(self) -> None:
         stored = _doc(_node("a", f'naïve "quoted"\nline {ONE} 日本語'), _node("b", "é"))
         save = _edit(_redact_text(stored), b="é!")

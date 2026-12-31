@@ -15,9 +15,10 @@ export async function rewindWithRollback(
   ts: string,
   content: string,
   rollback: (e: unknown) => void,
+  messageId?: string,
 ): Promise<void> {
   try {
-    await api.rewind(slot, ts, content)
+    await api.rewind(slot, ts, content, messageId)
   } catch (e) {
     rollback(e)
   }

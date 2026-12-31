@@ -32,6 +32,7 @@ from kiro_crew.computer_use import unix_listener
 from kiro_crew.computer_use import x11_discovery as xd
 from kiro_crew.computer_use import x11_wire as xw
 from kiro_crew.computer_use.linux_driver import LinuxBackend
+from kiro_crew.testing.clock import ManualClock
 
 OWN_UID = 1000
 OTHER_UID = 1001
@@ -703,6 +704,52 @@ def test_a_wayland_desktop_whose_x_server_search_did_not_finish_says_x_apps_may_
         bus_state=lambda env, **_kw: REACHABLE,
     )
     assert info.supported and ls.LIMIT_X_SEARCH_CUT in info.limitations
+
+
+@pytest.mark.parametrize("compositor", [True, False])
+def test_the_x_server_search_leaves_time_to_try_a_known_compositor(
+    host: Host, monkeypatch: pytest.MonkeyPatch, listeners: Listeners, compositor: bool
+) -> None:
+    # Each process of another user costs 30% of the time.
+    clock = ManualClock()
+    deadline = clock.monotonic() + 10
+    for pid in (900, 901, 902, 903):
+        host.process(pid, ["sleep"], uid=OTHER_UID)
+
+    def owner(_entry: Any) -> int:
+        clock.advance(3)
+        return OTHER_UID
+
+    monkeypatch.setattr(ls, "_process_uid", owner)
+    manager = functools.partial(dict, WAYLAND_DISPLAY="wayland-0") if compositor else dict
+    where: dict[str, Any] = dict(proc_root=str(host.proc), uid=OWN_UID)
+    env = xd.session_env(
+        {"PATH": "/usr/bin"},
+        deadline=deadline,  # flake-ok: a deadline on the manual clock, never a real wait
+        clock=clock.monotonic,
+        home=str(host.home),
+        socket_dir=str(host.sockets),
+        dcv_dir=str(host.dcv),
+        user_manager=manager,
+        **where,
+    )
+    # With no compositor to try, the search has all of the time and reaches its end.
+    assert getattr(env, "search_cut", False) is compositor
+    asked: list[float] = []
+
+    def bus(_env: Any, *, deadline: float, **_kw: Any) -> Any:
+        asked.append(deadline - clock.monotonic())
+        return REACHABLE
+
+    verdict = ls.classify(
+        env,
+        deadline=deadline,  # flake-ok: a deadline on the manual clock, never a real wait
+        clock=clock.monotonic,
+        bus_state=bus,
+        **where,
+    )
+    assert verdict.supported is compositor
+    assert [left > 0 for left in asked] == [True] * compositor
 
 
 def test_a_finished_scan_that_found_nothing_still_says_display_is_not_set(host: Host) -> None:

@@ -306,7 +306,7 @@ async function main() {
     // The close-time check itself FAILED (the gateway cannot read the file):
     // the panel asks instead of refusing the close -- clean tab, then dirty.
     await captureLocale(browser, base, 'en',
-      'release-checklist.md could not be read just now, so this tab may hold the file\u2019s remaining contents. To keep them, download the file first.',
+      'release-checklist.md could not be read just now, and this tab may hold its last contents. To keep them, press Download first.',
       [], '10-close-unverified-confirm-en.png', undefined, 'Close without checking the disk?', false, false,
       { closeOnly: true, routes: { quietStream: true, failAfter: 2 } })
     await captureLocale(browser, base, 'en',

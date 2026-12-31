@@ -25,6 +25,7 @@ is sent with ``include=content``, as a string in the JSON answer
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from typing import Any, Final
 
@@ -33,12 +34,12 @@ from aiohttp import web
 from kiro_crew import member_goals
 from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, refused_again
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit, _page, bot_names
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
-from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY
 from kiro_crew.dashboard.handlers.members import bot_goals_body
 from kiro_crew.members import MemberSlugError
 
@@ -51,6 +52,7 @@ REPORTS_ROUTE_KEY: Final = ("GET", REPORTS_PATH)
 
 #: The artifact kinds a saved report has, which are the contract's ``format`` values.
 REPORT_FORMATS: Final = ("markdown", "html")
+_NO_SUCH_BOT: Final = "no such Bot"
 
 
 class _NoSuchBot(Exception):
@@ -99,6 +101,24 @@ def _view(grant_id: str | None, bot_id: str) -> dict[str, Any]:
     return member_goals.public_view(rec if grant_id is None else _masked(rec))
 
 
+async def _bot_refusal(
+    request: web.Request, grant_id: str, bot_id: str, what: str
+) -> web.Response | None:
+    """Asked of every answer once everything is read, a refused cursor and a failed read
+    included: a Bot the owner took from the grant meanwhile is answered as one it never
+    had, with its ``denied`` row. ``None`` while the grant holds it."""
+    try:
+        given = await asyncio.to_thread(lambda: bot_names(KiroCrewConfig.load(), grant_id))
+    except Exception:
+        logger.warning("Crew API Bot %s read failed", what)
+        return await refused_again(
+            request, 503, "instance_unavailable", f"the Bot's {what} are unavailable"
+        )
+    if bot_id in given:
+        return None
+    return await refused_again(request, 404, "not_found", _NO_SUCH_BOT)
+
+
 def _goals(grant_id: str | None, bot_id: str) -> dict[str, Any]:
     return bot_goals_body(bot_id, _view(grant_id, bot_id))
 
@@ -140,17 +160,27 @@ def _reports(
         if (row := _report(pointer, for_app, False)) is not None
     }
     page, has_more = _page(list(listed), after, limit)
-    if not with_content:
-        return [listed[slug][1] for slug in page], has_more
-    rows = [_report(listed[slug][0], for_app, True) for slug in page]
+    if with_content:
+        rows = [_report(listed[slug][0], for_app, True) for slug in page]
+    else:
+        rows = [listed[slug][1] for slug in page]
     return [row for row in rows if row is not None], has_more
 
 
-async def _caller(request: web.Request, path: str) -> str | None | web.Response:
-    """The verified app credential's grant, ``None`` for the machine owner, or the refusal."""
+async def _caller(request: web.Request, path: str, what: str) -> str | None | web.Response:
+    """The verified app credential's grant, ``None`` for the machine owner, or the refusal.
+    An app's answer, whatever it is, is then judged by the Bot too (:func:`_bot_refusal`)."""
     credential = request.get(CREDENTIAL_KEY)
     if credential is not None:
-        return str(credential.grant_id)
+        grant_id = str(credential.grant_id)
+        request[LAST_CHECK_KEY] = functools.partial(
+            _bot_refusal,
+            request,
+            grant_id,
+            request.match_info.get("bot_id", ""),
+            what,
+        )
+        return grant_id
     # Not a verified app credential: the caller must be the machine owner.
     return await _host_owner_refusal(request, OWNER_ONLY_PUBLIC_ROUTES[path])
 
@@ -164,12 +194,12 @@ def _failed(request_id: str, what: str) -> web.Response:
 
 
 def _not_found(request_id: str) -> web.Response:
-    return contract_error(404, "not_found", "no such Bot", request_id)
+    return contract_error(404, "not_found", _NO_SUCH_BOT, request_id)
 
 
 async def _read_goals(request: web.Request) -> web.Response:
     request_id = request_id_for(request)
-    grant_id = await _caller(request, GOALS_PATH)
+    grant_id = await _caller(request, GOALS_PATH, "goals")
     if isinstance(grant_id, web.Response):
         return grant_id
     try:
@@ -183,7 +213,7 @@ async def _read_goals(request: web.Request) -> web.Response:
 
 async def _list_reports(request: web.Request) -> web.Response:
     request_id = request_id_for(request)
-    grant_id = await _caller(request, REPORTS_PATH)
+    grant_id = await _caller(request, REPORTS_PATH, "reports")
     if isinstance(grant_id, web.Response):
         return grant_id
     include = request.query.get("include")

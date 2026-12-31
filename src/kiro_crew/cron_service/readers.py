@@ -40,6 +40,7 @@ def referenced_skill_names() -> set[str]:
     segment so callers can match either a full key or a bare slug.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+    from kiro_crew.skill_runtime import search as _search
 
     out: set[str] = set()
     try:
@@ -48,7 +49,7 @@ def referenced_skill_names() -> set[str]:
             # One malformed record (the store keeps those) must not drop every job's skills.
             if not isinstance(msg, str):
                 continue
-            for m in _SKILL_TOKEN_RE.finditer(msg):
+            for m in _search.whole_tokens(_SKILL_TOKEN_RE, msg):
                 tok = m.group(1)
                 if any(c.isalpha() for c in tok):
                     out.add(tok)

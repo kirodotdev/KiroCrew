@@ -137,7 +137,14 @@ function harness(overrides = {}) {
     existsSync() { return false; },
     openSync() { return 41; },
     closeSync() {},
-    readFileSync() { throw new Error("unexpected filesystem read"); },
+    readFileSync(file) {
+      // The gateway's shared-port record is read on every port-owner probe;
+      // this harness has none, which is what ENOENT says.
+      if (String(file).endsWith(".login-host")) {
+        throw Object.assign(new Error(`ENOENT: ${file}`), { code: "ENOENT" });
+      }
+      throw new Error("unexpected filesystem read");
+    },
   };
 
   const supervisor = createGatewaySupervisor({
@@ -154,7 +161,6 @@ function harness(overrides = {}) {
     dialog: overrides.dialog
       || { showMessageBox: async () => ({ response: 1 }) },
     shell: { showItemInFolder: () => {} },
-    ipcMain: { on: () => {}, removeListener: () => {} },
     port,
     backendUrl: overrides.backendUrl || `http://localhost:${port}`,
     home: "/virtual/kirocrew-home",
@@ -177,6 +183,8 @@ function harness(overrides = {}) {
     onStaleBundleRespawn: overrides.onStaleBundleRespawn,
     onOwnedGatewayChange: overrides.onOwnedGatewayChange,
     onOwnGatewayServing: overrides.onOwnGatewayServing,
+    readInternalSecret: overrides.readInternalSecret,
+    fetchFn: overrides.fetchFn,
     fsMod,
     osMod: { homedir: () => "/virtual/home" },
     pathMod: path.posix,

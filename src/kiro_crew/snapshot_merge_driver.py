@@ -31,6 +31,7 @@ from kiro_crew.snapshot_components import (
     COMPONENTS,
     CORE_FILES,
     CRONS_HOME_FILE,
+    SETTINGS_PICK_FILES,
     ComponentRefused,
     UnsafeComponentRoot,
     _facade,
@@ -86,25 +87,21 @@ def _copy_notifications(src_path: Path, dst_path: Path) -> None:
     _serialise_with_notification_writes(lambda: _install_notifications(src_path, dst_path))
 
 
+def _check_merge_components(components: list[str] | None) -> None:
+    """Merging the files of a replace-only component would mix generations."""
+    if components and set(components).issubset(_REPLACE_ONLY_COMPONENTS):
+        names = ", ".join(c for c in _REPLACE_ONLY_COMPONENTS if c in components)
+        raise ComponentRefused(
+            f"component(s) {names} are restored with --mode replace only; re-run with that mode."
+        )
+
+
 def _do_merge(
     snap: Path, mc: Path, components: list[str] | None, *, allow_unpinned: bool = False
 ) -> None:
     facade = _facade()
-    # BOTH restore modes refuse an unsafe destination tree root up front: a merge that
-    # silently skips a tree would report an import that did not happen.
-    # REPLACE ONLY components: an artifact is a directory whose files describe each other,
-    # so a per-file no-overwrite merge would mix generations. Refused when that is all the
-    # operator asked for, skipped with a notice otherwise.
-    replace_only = [c for c in _REPLACE_ONLY_COMPONENTS if _want(components, c)]
-    if replace_only and components is not None and not set(components) - set(replace_only):
-        raise ComponentRefused(
-            f"component(s) {', '.join(replace_only)} are restored with --mode replace "
-            "only; re-run with that mode."
-        )
-    # Scoped to the components this MODE writes. Refusing over a replace-only root aborts
-    # an import that never reaches it -- a home keeping `uploads/` on another disk behind a
-    # link could not merge its memory at all. Never narrows to nothing: a selection of only
-    # those was refused above.
+    _check_merge_components(components)
+    # Check only roots the merge touches: keeping uploads on another disk does not block memory.
     merged_components = [
         c for c in COMPONENTS if _want(components, c) and c not in _REPLACE_ONLY_COMPONENTS
     ]
@@ -224,7 +221,7 @@ def _do_merge(
                 print(
                     f"  ↩️  {f}: not applied; a merge never installs the bundle's config "
                     "overlay, which would outrank this install's config.json. To take it, "
-                    "re-run with --mode replace --components config."
+                    "re-run with --mode replace --components config --include-config."
                 )
                 continue
             if not os.path.lexists(d):
@@ -247,10 +244,13 @@ def _do_merge(
                 # replace would install the source host's paths, which need not exist.
                 continue
             kept_config.append(f)
+            # Only the documents a Replace holds back need the pick; a plain Replace
+            # installs the rest.
+            pick = " --include-config" if f in SETTINGS_PICK_FILES else ""
             print(
                 f"  ↩️  {f}: kept the existing file; the bundle's copy was NOT merged "
                 "into it. To take the bundle's settings instead, re-run with "
-                "--mode replace --components config."
+                f"--mode replace --components config{pick}."
             )
         if not kept_config:
             print("  ✅ config")

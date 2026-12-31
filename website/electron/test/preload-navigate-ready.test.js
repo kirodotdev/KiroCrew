@@ -2,7 +2,8 @@
 
 // preload.js's `onNavigate` bridge, loaded for real against a fake `electron`:
 // it acks `navigate-ready` to the main process once the `navigate` listener is
-// registered, and only once per document however often the SPA re-subscribes.
+// registered, and only once per document however often the SPA re-subscribes. The
+// other word a new page has for the main process, `pageDrawn`, is here too.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -57,6 +58,12 @@ test("re-subscribing in the same document does not ack again", () => {
   api.onNavigate(() => {});
   api.onNavigate(() => {});
   assert.equal(log.filter(([kind, c]) => kind === "send" && c === "navigate-ready").length, 1);
+});
+
+test("the page's own word that it has drawn reaches the main process", () => {
+  const { api, log } = loadPreload();
+  api.pageDrawn();
+  assert.deepEqual(log.filter(([, c]) => c === "page-drawn"), [["send", "page-drawn"]]);
 });
 
 test("a fresh document (preload re-run) acks again", () => {

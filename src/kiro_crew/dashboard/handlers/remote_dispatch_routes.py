@@ -563,7 +563,7 @@ async def peer_call(
     sent. The reply must be JSON within :data:`PROXY_REDACT_BUFFER_MAX_BYTES`, and
     is redacted as one document before it is decoded for use.
     """
-    canonical, reason = _proxy_canonical_path(path)
+    canonical, reason = _proxy_canonical_path(path, method)
     if reason:
         raise CrewCallError(400, "proxy_path_denied", reason)
     data = json.dumps(body).encode() if body is not None else None
@@ -630,6 +630,9 @@ def _peer_error(status: int, payload: Any, what: str, *, crew: str) -> CrewCallE
     peer_code = f" ({str(code)[:64]})" if isinstance(code, str) and code else ""
     if status == 404:
         return CrewCallError(404, "crew_slot_not_found", f"{what}: the crew has no such session")
+    if status == 400 and code == "model_rejected":
+        # The crew judged a create's model as a local create does: the same refusal.
+        return CrewCallError(400, "model_rejected", f"{what}{detail}")
     return CrewCallError(
         502, "crew_peer_refused", f"{what}: the crew answered {status}{detail}{peer_code}"
     )
@@ -812,6 +815,9 @@ async def _create(
         create["agent_kind"] = agent_kind
     if fields["model"]:
         create["model"] = fields["model"]
+        # The crew judges it on the harness its new session runs on, as a local
+        # create judges one; a crew that predates the field stores it as written.
+        create["refuse_unserved_model"] = True
     work_item_id = ""
     if body.get("work_item") is not None:
         # Born bound (RFC §3). The peer binds the slot to its mailbox copy
@@ -856,7 +862,8 @@ async def _create(
         "crew": instance_id,
         "title": fields["title"],
         "agent": payload.get("agent") if isinstance(payload.get("agent"), str) else fields["agent"],
-        "model": fields["model"],
+        # The pin the crew stored: an alias arrives as its harness's own id.
+        "model": payload.get("model") if isinstance(payload.get("model"), str) else fields["model"],
         "memory_mode": memory_mode,
     }
     if work_item_id:

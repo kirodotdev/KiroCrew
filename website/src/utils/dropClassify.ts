@@ -48,7 +48,16 @@ export interface ClassifiedDrop {
   refusedDirs: string[]
 }
 
-export function classifyDrop(dt: DataTransfer): ClassifiedDrop {
+/**
+ * `inserted` maps a resolved folder path to the text the caller inserts for it (the
+ * chat page's project-relative form). The token test reads that text, so a folder
+ * inside a project whose absolute path has a space still inserts. `dirPaths` keeps
+ * the resolved path; the caller converts it as before. Without it the path is tested.
+ */
+export function classifyDrop(
+  dt: DataTransfer,
+  inserted: (p: string) => string = p => p,
+): ClassifiedDrop {
   const items = dt.items ? Array.from(dt.items) : []
   // No file-kind items to classify (synthetic events, exotic sources): keep
   // today's behaviour on whatever `files` carries rather than dropping the
@@ -76,7 +85,8 @@ export function classifyDrop(dt: DataTransfer): ClassifiedDrop {
       // resolved a real path and know it is a folder, so route those to the
       // refused bucket (the caller shows the folder-refused notice) rather than
       // the upload fallback the no-path browser case below still takes.
-      if (p && isUntokenizableDirPath(p)) {
+      // An empty token is the project root itself (`/`, `C:\`): judge its path.
+      if (p && isUntokenizableDirPath(inserted(p) || p)) {
         // We resolved a real path and it is a folder, but its path can't be
         // written as a composer folder token (a space or `@`, or a filesystem
         // root). Uploading it would fail with a misleading file-type/size

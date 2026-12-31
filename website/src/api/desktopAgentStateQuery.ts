@@ -8,9 +8,13 @@
 import type { DesktopAgentRun, DesktopAgentState } from './client/browserAndComputerUse'
 
 export const DESKTOP_AGENT_STATE_QUERY_KEY = ['desktop-agent-state'] as const
+/** The setup row's choice of a duplex voice provider (`GET .../voice-provider`). */
+export const DUPLEX_VOICE_CHOICE_QUERY_KEY = ['duplex-voice-choice'] as const
+/** The desktop app's own answer (`desktopAgentAPI.getConfig`), which has it read the switch. */
+export const DESKTOP_AGENT_CONFIG_QUERY_KEY = ['desktop-agent-config'] as const
 
 const RUN_STATES: ReadonlySet<string> = new Set(['idle', 'running', 'paused', 'stopped'])
-const RUN_REASONS: ReadonlySet<string> = new Set(['', 'person', 'takeover', 'computer_use_off', 'done'])
+const RUN_REASONS: ReadonlySet<string> = new Set(['', 'person', 'takeover', 'computer_use_off', 'done', 'activity_unreadable'])
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
 
@@ -24,6 +28,8 @@ function readRun(value: unknown): DesktopAgentRun | null {
     state: state as DesktopAgentRun['state'],
     reason: reason as DesktopAgentRun['reason'],
     target_app: text(run.target_app),
+    ...(run.helpers === true ? { helpers: true } : {}),
+    ...(typeof run.stops === 'number' ? { stops: run.stops } : {}),
   }
 }
 
@@ -40,8 +46,16 @@ export function readDesktopAgentState(value: unknown): DesktopAgentState | null 
     reason: text(raw.reason),
     screenshots: raw.screenshots === true,
     speak_replies: raw.speak_replies === true,
+    preview: raw.preview === true,
+    ...(text(raw.duplex_voice) ? { duplex_voice: text(raw.duplex_voice) } : {}),
+    ...(raw.voice_converses === true ? { voice_converses: true } : {}),
+    ...(typeof raw.voice_forgotten === 'number' ? { voice_forgotten: raw.voice_forgotten } : {}),
+    ...(typeof raw.voice_consent === 'number' ? { voice_consent: raw.voice_consent } : {}),
+    ...(typeof raw.voice_input === 'boolean' ? { voice_input: raw.voice_input } : {}),
     slot: text(raw.slot),
     session_key: text(raw.session_key),
     run,
+    ...(typeof raw.waiting === 'number' && raw.waiting > 0 ? { waiting: raw.waiting } : {}),
+    ...(typeof raw.cleared === 'number' && raw.cleared > 0 ? { cleared: raw.cleared } : {}),
   }
 }

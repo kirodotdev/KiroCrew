@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import { useLocation } from 'react-router-dom'
 import type { ComputerUseConfigData } from '../../api/client'
@@ -22,6 +22,8 @@ vi.mock('../../api/client', () => ({
 import { api } from '../../api/client'
 import { ComputerUsePanel, commitNumericDraft, permissionPollInterval } from './ComputerUsePanel'
 import { setupDoc } from '../../test/computerUseSetupFixtures'
+import { i18nT } from '../../i18n/t'
+import { cachePreviewFlag, PREVIEW_ASK_KIRO_CREW } from '../../utils/previewFlags'
 
 const ENABLE_LABEL = /enable computer use/i
 
@@ -51,7 +53,7 @@ async function renderPanel(data: ComputerUseConfigData = snapshot(), route = '/s
   ;(api.saveComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(data)
   ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(setupDoc('disabled'))
   const utils = renderWithProviders(<ComputerUsePanel />, { route })
-  await screen.findAllByText('Computer Use')
+  await waitFor(() => expect(utils.container.querySelector('[data-settings-card]')).not.toBeNull())
   return utils
 }
 
@@ -125,7 +127,7 @@ describe('ComputerUsePanel', () => {
       setupDoc('not_configured', {
         platform: 'macos',
         session: { kind: 'aqua' },
-        driver: { kind: 'native', version: '' },
+        driver: { kind: 'native' },
         steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
       }),
     )
@@ -149,7 +151,7 @@ describe('ComputerUsePanel', () => {
       }),
     )
     ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
-      setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native', version: '' } }),
+      setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native' } }),
     )
     renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
     expect(await screen.findByText('Ready')).toBeInTheDocument()
@@ -175,7 +177,7 @@ describe('ComputerUsePanel', () => {
       setupDoc('not_configured', {
         platform: 'macos',
         session: { kind: 'aqua' },
-        driver: { kind: 'native', version: '' },
+        driver: { kind: 'native' },
         steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
       }),
     )
@@ -206,7 +208,7 @@ describe('ComputerUsePanel', () => {
       setupDoc('not_configured', {
         platform: 'macos',
         session: { kind: 'aqua' },
-        driver: { kind: 'native', version: '' },
+        driver: { kind: 'native' },
         steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
       }),
     )
@@ -319,7 +321,14 @@ describe('ComputerUsePanel', () => {
     const toggle = await screen.findByRole('switch', { name: /keep the screen awake/i })
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     // The screen-lock trade-off is visible text, not only a hover tip.
-    expect(screen.getByText(/also stops the screen saver and screen lock/i)).toBeInTheDocument()
+    expect(screen.getByText('Also holds off the screen lock, even one your organization sets.')).toBeInTheDocument()
+  })
+
+  it.each(['windows', 'linux'])('promises nothing about an organization\'s lock on %s', async platform => {
+    await renderPanel(snapshot({ supported: true, platform }))
+    await openMore()
+    expect(await screen.findByText('Can also hold off the screen lock.')).toBeInTheDocument()
+    expect(screen.queryByText(/organization sets/)).not.toBeInTheDocument()
   })
 
   it('saves { keep_screen_awake: true } when Keep the screen awake is turned on', async () => {
@@ -350,6 +359,19 @@ describe('ComputerUsePanel', () => {
     ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(setupDoc('not_configured'))
     fireEvent.click(await screen.findByRole('switch', { name: ENABLE_LABEL }))
     await waitFor(() => expect(screen.getByTestId('cu-setup-status')).toHaveAttribute('data-state', 'not_configured'))
+  })
+
+  it('does not turn on an older gateway whose driver this page no longer knows', async () => {
+    // The same switch turns on a gateway of this version (the test above).
+    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
+    ;(api.saveComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
+    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(setupDoc('disabled', { driver: { kind: 'upstream' as 'native' } }))
+    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
+    const card = await screen.findByTestId('cu-setup-status')
+    expect(within(card).getByText('Off')).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('switch', { name: ENABLE_LABEL }))
+    expect(await screen.findByTestId('cu-setup-dialog', {}, LAZY_DIALOG)).toHaveAttribute('data-view', 'error')
+    expect(api.saveComputerUseConfig).not.toHaveBeenCalled()
   })
 
   it('shows the setup status card from the setup document', async () => {
@@ -390,133 +412,32 @@ describe('ComputerUsePanel', () => {
     expect(screen.queryByTestId('cu-setup-dialog')).not.toBeInTheDocument()
   })
 
-  it('tags the section macOS only on a macOS host', async () => {
-    // The badge states the platform reality up front rather than only in the
-    // unsupported reason text. macOS drives the full tool set, so the badge names
-    // the capability that does not follow the operator to another OS.
-    //
-    // findByText, not getByText: no badge renders until `cfg` resolves, because the
-    // platform is unknown before then and there is no wording that is true for all
-    // three (see the panel's `platformBadge`).
-    await renderPanel()
-    expect(await screen.findByText('macOS only')).toBeInTheDocument()
+  it.each(['windows', 'linux'])('says on %s, at the switch, that an agent takes the keyboard focus and can move the pointer, before it is on', async platform => {
+    await renderPanel(snapshot({ supported: true, enabled: false, platform }))
+    const card = await screen.findByTestId('cu-main-card')
+    expect(within(card).getByText('When an agent works on your desktop, it takes your keyboard focus and can move your pointer.')).toBeInTheDocument()
   })
 
-  it('warns that a Windows host gives up focus and the cursor', async () => {
-    // Windows drives the full tool set, so the badge must NOT say "macOS only"
-    // beneath a working enable toggle — that either scares the operator off a
-    // working feature or implies the toggle is inert.
-    //
-    // What it says instead is the operator-visible divergence: Windows has no
-    // per-process input, so a keystroke takes their keyboard focus and a click the
-    // agent names as a real-cursor click moves their real cursor. Nothing else on this
-    // panel would tell them, and it is their own machine.
-    await renderPanel(snapshot({ supported: true, platform: 'windows' }))
-    // findByText, not getByText: the badge shows the macOS-only FALLBACK until the
-    // config query resolves, then flips. A synchronous read would latch the pre-load
-    // fallback. This is also why the macOS test can use a synchronous read — there
-    // the loaded value equals the fallback.
-    expect(await screen.findByText('Focus + cursor')).toBeInTheDocument()
-    expect(screen.queryByText('macOS only')).not.toBeInTheDocument()
-    // The enable toggle is live, not decorative.
-    expect(screen.getByRole('switch', { name: ENABLE_LABEL })).toBeInTheDocument()
+  it('says on a Mac, at the switch, that agents can move the pointer, and nothing of the keyboard focus', async () => {
+    await renderPanel(snapshot({ supported: true, enabled: false, platform: 'macos' }))
+    const card = await screen.findByTestId('cu-main-card')
+    expect(within(card).getByText('Agents can see and use your apps.')).toBeInTheDocument()
+    expect(within(card).getByText('They can move your pointer.')).toBeInTheDocument()
+    expect(screen.queryByText(/keyboard focus/)).not.toBeInTheDocument()
   })
 
-  it('spells out the Windows takeover in words once enabled', async () => {
-    // The badge names two NOUNS ("Focus + cursor"); a cold reader cannot derive the
-    // consequence from that, and this is the one fact an operator needs BEFORE
-    // enabling, on their own machine. The shared paragraph says the opposite for
-    // Windows — "leave your pointer alone" is the per-process case macOS has and
-    // Windows does not — so the sentence is platform-gated rather than reworded.
-    await renderPanel(snapshot({ supported: true, enabled: true, platform: 'windows' }))
-    await openMore()
-    expect(await screen.findByText(/keystrokes take your keyboard focus/i)).toBeInTheDocument()
-    // A coordinate click presses the control under the point or is refused, and only a
-    // click the agent names as a real-cursor click moves the cursor.
-    expect(screen.getByText(/presses the control under the point or is refused/i)).toBeInTheDocument()
-    expect(screen.getByText(/real cursor moves only when the agent asks/i)).toBeInTheDocument()
-  })
-
-  it('does NOT show the Windows takeover sentence on macOS', async () => {
-    // macOS delivers per-process, so the sentence would be false there — and the
-    // shared paragraph above already describes that case correctly.
-    await renderPanel(snapshot({ supported: true, enabled: true, platform: 'macos' }))
-    expect(await screen.findByText('macOS only')).toBeInTheDocument()
-    expect(screen.queryByText(/keystrokes take your keyboard focus/i)).not.toBeInTheDocument()
-  })
-
-  it('names the one Linux risk in a short line', async () => {
-    // Linux runs the built-in driver by default, whose key presses take keyboard
-    // focus. One line names that; the guide explains the rest.
-    await renderPanel(snapshot({ supported: true, enabled: true, platform: 'linux' }))
-    await openMore()
-    const line = await screen.findByText("On Linux, the agent's keystrokes take your keyboard focus.")
-    expect(line.textContent?.split(/\s+/).length).toBeLessThanOrEqual(12)
-    expect(screen.queryByText(/presses the control under the point or is refused/i)).not.toBeInTheDocument()
-  })
-
-  it.each(['windows', 'macos'])('does NOT show the Linux sentence on %s', async platform => {
-    await renderPanel(snapshot({ supported: true, enabled: true, platform }))
-    await openMore()
-    expect(await screen.findByTestId('cu-more')).toBeInTheDocument()
-    expect(screen.queryByText(/^On Linux, /)).not.toBeInTheDocument()
-  })
-
-  it('keeps the way back to the built-in driver on a Mac where the open-source driver was chosen', async () => {
-    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
-      snapshot({ supported: false, platform: 'macos', reason: 'the open-source desktop driver is not offered on macOS' }),
-    )
-    const macUpstream = setupDoc('unsupported', {
-      platform: 'macos',
-      session: { kind: 'aqua' },
-      driver: { kind: 'upstream', version: '', installed: false, healthy: false },
-      problem: { code: 'unsupported_platform', message: 'not offered on macOS', recoverable: false },
-      steps: [{ id: 'verify', status: 'failed' }, { id: 'ready', status: 'pending' }],
-    })
-    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(macUpstream)
-    ;(api.runComputerUseSetupAction as ReturnType<typeof vi.fn>).mockResolvedValue(macUpstream)
-    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
-    expect(await screen.findByText('the open-source desktop driver is not offered on macOS')).toBeInTheDocument()
-    fireEvent.click(await screen.findByTestId('cu-open-setup'))
-    await screen.findByTestId('cu-setup-dialog', {}, LAZY_DIALOG)
-    fireEvent.click(await screen.findByTestId('cu-use-builtin', {}, LAZY_DIALOG))
-    await waitFor(() => expect(api.runComputerUseSetupAction).toHaveBeenCalledWith('use_builtin_driver'))
-  })
-
-  it('shows a failed setup read on an unsupported Mac with Check again', async () => {
-    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
-      snapshot({ supported: false, platform: 'macos', reason: 'the open-source desktop driver is not offered on macOS' }),
-    )
-    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('connection reset'))
-    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
-    await screen.findByText('the open-source desktop driver is not offered on macOS')
-    await waitFor(() => expect(api.getComputerUseSetup).toHaveBeenCalled())
-    expect(await screen.findByTestId('cu-mac-recovery-error')).toBeInTheDocument()
-    // One read, not a refetch loop.
-    expect(api.getComputerUseSetup).toHaveBeenCalledTimes(1)
-    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
-      setupDoc('unsupported', {
-        platform: 'macos',
-        session: { kind: 'aqua' },
-        driver: { kind: 'upstream', version: '', installed: false, healthy: false },
-        problem: { code: 'unsupported_platform', message: 'not offered on macOS', recoverable: false },
-      }),
-    )
-    fireEvent.click(screen.getByRole('button', { name: /check again/i }))
-    expect(await screen.findByTestId('cu-open-setup')).toBeInTheDocument()
-  })
-
-  it('offers no setup entry on an unsupported Mac whose cause is not the driver choice', async () => {
+  it('shows the reason alone on an unsupported Mac, with no setup entry and no setup read', async () => {
     ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
       snapshot({ supported: false, platform: 'macos', reason: 'ApplicationServices could not be loaded' }),
     )
     ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
-      setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native' } }),
+      setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' } }),
     )
     renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
     expect(await screen.findByText('ApplicationServices could not be loaded')).toBeInTheDocument()
-    await waitFor(() => expect(api.getComputerUseSetup).toHaveBeenCalled())
     expect(screen.queryByTestId('cu-open-setup')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cu-setup-status')).not.toBeInTheDocument()
+    expect(api.getComputerUseSetup).not.toHaveBeenCalled()
   })
 
   it('renders only the reason and no toggle when the platform is unsupported', async () => {
@@ -531,13 +452,6 @@ describe('ComputerUsePanel', () => {
       await screen.findByText('the Linux AT-SPI driver is not implemented yet'),
     ).toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: ENABLE_LABEL })).not.toBeInTheDocument()
-    // **No badge on an unsupported host**, and specifically not "macOS only": on
-    // Linux that is a claim about a different platform sitting beside a reason that
-    // says otherwise, and a Windows operator who reaches the error branch would read
-    // it as "this feature is not for me" and stop. The reason text is the honest
-    // channel here. An absent badge withholds a fact; a wrong one ends the attempt.
-    expect(screen.queryByText('macOS only')).not.toBeInTheDocument()
-    expect(screen.queryByText('Focus + cursor')).not.toBeInTheDocument()
   })
 
 
@@ -649,7 +563,7 @@ describe('ComputerUsePanel', () => {
     // race with a mutation that may not have fired yet.
     await renderPanel()
     await openMore()
-    const input = await screen.findByLabelText('Max tree nodes')
+    const input = await screen.findByLabelText('Controls read per window')
     fireEvent.change(input, { target: { value: '' } })
     fireEvent.blur(input)
     // Now make an edit that MUST save; once it lands, any empty-field save would
@@ -754,17 +668,18 @@ describe('ComputerUsePanel layout (one card, like Settings > Browser)', () => {
     const card = await screen.findByTestId('cu-main-card')
     expect(within(card).getByRole('switch', { name: ENABLE_LABEL })).toBeInTheDocument()
     expect(await within(card).findByTestId('cu-setup-status')).toHaveAttribute('data-part', 'summary')
-    expect(screen.getByRole('switch', { name: /attach screenshots/i })).toBeInTheDocument()
-    expect(screen.getByTestId('cu-privacy-footer')).toBeInTheDocument()
-    // Collapsed by default: no limit field, cursor toggle or driver rows yet.
-    expect(screen.queryByLabelText('Max tree nodes')).not.toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Automatic screenshots in chats' })).toBeInTheDocument()
+    expect(screen.getByTestId('cu-privacy-footer')).toHaveTextContent('Password fields are never read or captured.')
+    expect(screen.getByRole('link', { name: 'Learn more' })).toHaveAttribute('href', expect.stringMatching(/\/docs\/computer-use\.md$/))
+    // Collapsed by default: no limit field, cursor toggle or Diagnostics yet.
+    expect(screen.queryByLabelText('Controls read per window')).not.toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: /cursor motion/i })).not.toBeInTheDocument()
-    expect(screen.queryByTestId('cu-status-driver')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cu-status-diagnostics')).not.toBeInTheDocument()
     expect(screen.getAllByRole('switch')).toHaveLength(2)
     await openMore()
-    expect(await screen.findByLabelText('Max tree nodes')).toBeInTheDocument()
+    expect(await screen.findByLabelText('Controls read per window')).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: /cursor motion/i })).toBeInTheDocument()
-    expect(await screen.findByTestId('cu-status-driver')).toBeInTheDocument()
+    expect(await screen.findByTestId('cu-status-diagnostics')).toBeInTheDocument()
   })
 })
 
@@ -773,8 +688,9 @@ describe('ComputerUsePanel layout (one card, like Settings > Browser)', () => {
 describe('ComputerUsePanel: the desktop agent card', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.setItem(PREVIEW_ASK_KIRO_CREW, '1')
     ;(api.getDesktopAgentState as ReturnType<typeof vi.fn>).mockResolvedValue({
-      available: true, reason: '', screenshots: false, speak_replies: false, slot: '', session_key: '',
+      available: true, reason: '', screenshots: false, speak_replies: false, preview: true, slot: '', session_key: '',
       run: { state: 'idle', reason: '', target_app: '' },
     })
     window.desktopAgentAPI = {
@@ -790,20 +706,27 @@ describe('ComputerUsePanel: the desktop agent card', () => {
       claimMic: vi.fn(),
     }
   })
-  afterEach(() => { delete window.desktopAgentAPI })
-
-  it('Turn on Computer Use makes the enable switch\'s own save', async () => {
-    await renderPanel()
-    const turnOn = await screen.findByTestId('desktop-agent-turn-on-computer-use', {}, LAZY_DIALOG)
-    fireEvent.click(turnOn)
-    await waitFor(() => expect(api.saveComputerUseConfig).toHaveBeenCalledExactlyOnceWith({ enabled: true }))
+  afterEach(() => {
+    delete window.desktopAgentAPI
+    localStorage.removeItem(PREVIEW_ASK_KIRO_CREW)
   })
 
-  it('a policy lock that greys out the switch leaves Turn on unclickable too', async () => {
-    await renderPanel(snapshot({ locked_by_policy: true }))
-    const turnOn = await screen.findByTestId('desktop-agent-turn-on-computer-use', {}, LAZY_DIALOG)
-    expect(turnOn).toBeDisabled()
-    fireEvent.click(turnOn)
-    expect(api.saveComputerUseConfig).not.toHaveBeenCalled()
+  it('draws no Ask Kiro Crew section while its feature preview is off, and the rest of the page stays', async () => {
+    localStorage.removeItem(PREVIEW_ASK_KIRO_CREW)
+    await renderPanel()
+    expect(await screen.findByTestId('cu-main-card')).toBeInTheDocument()
+    await waitFor(() => expect(window.desktopAgentAPI!.getConfig).toHaveBeenCalled())
+    expect(screen.queryByRole('heading', { name: i18nT('desktopAgent.ask') })).toBeNull()
+    expect(screen.queryByTestId('desktop-agent-needs-computer-use')).toBeNull()
+    expect(api.getDesktopAgentState).not.toHaveBeenCalled()
+    act(() => { cachePreviewFlag(PREVIEW_ASK_KIRO_CREW, true) })
+    expect(await screen.findByRole('heading', { name: i18nT('desktopAgent.ask') }, LAZY_DIALOG)).toBeInTheDocument()
+  })
+
+  it('has one switch for Computer Use: the card under it only says that it needs it', async () => {
+    await renderPanel()
+    expect(await screen.findByTestId('desktop-agent-needs-computer-use', {}, LAZY_DIALOG)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable computer use' }))
+    await waitFor(() => expect(api.saveComputerUseConfig).toHaveBeenCalledExactlyOnceWith({ enabled: true }))
   })
 })

@@ -131,6 +131,14 @@ export function fetchFileDiffLines(diffId: string, side: 'old' | 'new', start: n
   return getJson<FileDiffLinesPage>(fileDiffLinesUrl(diffId, side, start, count), signal)
 }
 
+/** One part (at most 4 MiB) of line `line` of one side from byte `offset` of it:
+ *  the rest of a line the gateway cut. `next_offset` names where the part after
+ *  it starts, null at the line's end. */
+export function fetchFileDiffLinePart(diffId: string, side: 'old' | 'new', line: number, offset: number, signal?: AbortSignal): Promise<FileDiffLinesPage> {
+  const q = new URLSearchParams({ diff_id: diffId, side, start: String(line), count: '1', offset: String(offset) })
+  return getJson<FileDiffLinesPage>(`/api/file-diff/lines?${q.toString()}`, signal)
+}
+
 /** The raw bytes of one side of a media diff, for an `<img>`, `<video>`,
  *  `<audio>` or `<iframe>` source. The route supports HTTP Range. */
 export function fileDiffBlobUrl(diffId: string, side: 'old' | 'new'): string {

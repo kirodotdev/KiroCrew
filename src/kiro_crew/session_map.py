@@ -8,6 +8,7 @@ generic ChannelLink mirror map) for bidirectional sync.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import os  # noqa: F401
 import threading
@@ -146,6 +147,13 @@ BG_COMPACTION_AFTER_RESET_FLAG = "bg_compaction_after_reset"
 #: the compaction took. Cleared once the turn that consumed it lands, and when a
 #: claim starts fresh.
 COMPACTED_FLAG = "compacted_since_reinjection"
+
+#: A context-cap trim made while the chat was idle still owes its seed to the next
+#: cold start (``dashboard/chat_turn/context_cap.py``), which a restart can come
+#: before. Written before the trim's teardown clears the session, so a restart keeps
+#: it; cleared once a turn's provider keeps the seed, or a reset that replays nothing
+#: drops it.
+CONTEXT_CAP_SEED_FLAG = "context_cap_seed_owed"
 
 #: The sid of a fresh native session that still owes its Kiro Crew history: the
 #: session was mapped at creation, but no turn has delivered the history to it yet
@@ -613,6 +621,10 @@ class SessionMap:
         self._flush_task: asyncio.Task[None] | None = None
         self._snapshot_seq = 0
         self._written_seq = 0
+        # The newest ticket whose bytes were synced; behind _written_seq after an inline write.
+        self._synced_seq = 0
+        # The ticket of the last write made under _MAP_LOCK, which skips the disk sync.
+        self._inline_seq = 0
         self._io_lock = threading.Lock()
         # Set by ``_load`` when the file exists but could not be read; while set
         # ``_write_payload`` raises, so the unread map on disk is never replaced.
@@ -796,6 +808,17 @@ class SessionMap:
         """
         entry = self._resolve_alias(key)[1]
         return bool(entry and entry.get("sid"))
+
+    def may_resume(self, key: str) -> bool:
+        """Read-only, in-memory: is there a ``sid`` for *key* that :meth:`get` may resume?
+
+        :meth:`get` without its look at the transcript files and without its prune, so it
+        is safe on the event loop and can say yes where :meth:`get` then says no. A sid
+        that never landed its history (:data:`UNLANDED_SID_FIELD`) is a no.
+        """
+        entry = self._resolve_alias(key)[1] or {}
+        sid = entry.get("sid")
+        return bool(sid) and entry.get(UNLANDED_SID_FIELD) != sid
 
     def mapped_sid(self, key: str) -> str:
         """Read-only, in-memory: the session ID *key* maps to, or ``""``.
@@ -1152,6 +1175,36 @@ class SessionMap:
             return False, current_sid if isinstance(current_sid, str) else ""
         self._remove_entry(key, reason=UNBIND_REASON_ENTRY_DELETED)
         return True, expected_sid
+
+    def pointer_snapshot(self, key: str) -> dict | None:
+        """Copy *key*'s resume pointer for :meth:`restore_cleared_sid`, or None."""
+        entry = self._data.get(canonical_key(key))
+        if not entry or not (entry.get("sid") or entry.get(NATIVE_FORK_FIELD) is not None):
+            return None
+        fields = ("sid", "discarded_sid", KAS_MEMORY_FIELD, NATIVE_FORK_FIELD)
+        return copy.deepcopy({field: entry[field] for field in fields if field in entry})
+
+    @_guarded
+    def restore_cleared_sid(self, key: str, snapshot: dict) -> bool:
+        """Put back a pointer :func:`_stash_and_clear_sid` dropped, if nothing replaced it.
+
+        For a caller whose discard turned out to have no successor (an edit whose
+        save was refused after the native conversation was torn down). Writes only
+        while the entry still holds exactly that clear -- no ``sid``, no fork, and
+        ``discarded_sid`` naming the snapshot's -- so a sid a later start mapped is
+        never overwritten. Returns whether it was restored; the caller flushes.
+        """
+        entry = self._data.get(canonical_key(key))
+        if not entry or entry.get("sid") or entry.get(NATIVE_FORK_FIELD) is not None:
+            return False
+        if snapshot.get("sid") and entry.get("discarded_sid") != snapshot["sid"]:
+            return False
+        for field in ("discarded_sid", KAS_MEMORY_FIELD, NATIVE_FORK_FIELD):
+            entry.pop(field, None)
+        entry.update(copy.deepcopy(snapshot))
+        entry.setdefault("sid", "")
+        self._save()
+        return True
 
     @_guarded
     def delete(self, key: str, *, reason: str = UNBIND_REASON_ENTRY_DELETED) -> None:
