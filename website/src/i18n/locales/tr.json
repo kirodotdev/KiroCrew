@@ -5353,7 +5353,12 @@
       "table_width_not_saved": "Tablo genişliği bu tarayıcıda kaydedilemedi",
       "unclosed_diff_warning": "Biçimlendirme burada bozuldu. Yanıtın geri kalanı bu diff içinde görünebilir.",
       "zoom_in": "Yakınlaştır (+)",
-      "zoom_out": "Uzaklaştır (-)"
+      "zoom_out": "Uzaklaştır (-)",
+      "callout_note": "Not",
+      "callout_tip": "İpucu",
+      "callout_important": "Önemli",
+      "callout_warning": "Uyarı",
+      "callout_caution": "Dikkat"
     },
     "markdownToc": {
       "contents": "İçindekiler",

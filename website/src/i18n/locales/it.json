@@ -4287,7 +4287,12 @@
       "couldnt_copy_the_path_label": "Impossibile copiare il percorso {{label}}.",
       "closed_session_open_failed": "Impossibile aprire {{name}}.",
       "closed_session_try_again": "Riprova",
-      "unclosed_diff_warning": "La formattazione si è interrotta qui. Il resto della risposta potrebbe comparire all’interno di questo diff."
+      "unclosed_diff_warning": "La formattazione si è interrotta qui. Il resto della risposta potrebbe comparire all’interno di questo diff.",
+      "callout_note": "Nota",
+      "callout_tip": "Suggerimento",
+      "callout_important": "Importante",
+      "callout_warning": "Avviso",
+      "callout_caution": "Attenzione"
     },
     "markdownToc": {
       "contents": "Contenuto",

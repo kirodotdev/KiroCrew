@@ -219,7 +219,9 @@ function markdownText(markdown: string): string {
   // `remarkBoundDepth` does not bound; the bubble's renderer caps whitespace
   // runs before parsing for the same reason, so a deeply indented reply cannot
   // freeze the page when it is announced either.
-  return nodeText(PROCESSOR.runSync(PROCESSOR.parse(capWhitespaceRuns(markdown))) as MdNode, 0)
+  // `runSync` gets the same text as a file, so an escaped `\[!NOTE]` stays a quote.
+  const source = capWhitespaceRuns(markdown)
+  return nodeText(PROCESSOR.runSync(PROCESSOR.parse(source), source) as MdNode, 0)
     // Horizontal runs collapse to one space, matching what the accessible name
     // computed from this text would say anyway — a stripped tag pair and a
     // code block's indentation are both inaudible, so the value is kept equal

@@ -145,7 +145,10 @@ const processor = unified().use(remarkParse).use(REMARK_BASE_PLUGINS)
 export function markdownToCleanHtml(markdown: string): string {
   // The same whitespace cap the chat renderer applies before parsing, so a
   // pathologically indented reply costs no more to copy than to display.
-  const mdast = processor.runSync(processor.parse(capWhitespaceRuns(markdown))) as MdastRoot
+  // `runSync` gets the same text as a file, so the callout pass can tell an
+  // escaped `\[!NOTE]` from a real marker, as the transcript does.
+  const source = capWhitespaceRuns(markdown)
+  const mdast = processor.runSync(processor.parse(source), source) as MdastRoot
   rawHtmlToText(mdast)
   const hast = toHast(mdast) as HastRoot
   const root: HastRoot = { type: 'root', children: cleanChildren(hast.children) }

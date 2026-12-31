@@ -4137,7 +4137,12 @@
       "couldnt_copy_the_path_label": "복사하지 못했습니다: 경로 {{label}}",
       "closed_session_open_failed": "{{name}}을(를) 열 수 없습니다.",
       "closed_session_try_again": "다시 시도",
-      "unclosed_diff_warning": "여기서 서식이 깨졌습니다. 나머지 답변이 이 diff 안에 표시될 수 있습니다."
+      "unclosed_diff_warning": "여기서 서식이 깨졌습니다. 나머지 답변이 이 diff 안에 표시될 수 있습니다.",
+      "callout_note": "참고",
+      "callout_tip": "팁",
+      "callout_important": "중요",
+      "callout_warning": "경고",
+      "callout_caution": "주의"
     },
     "markdownToc": {
       "contents": "목차",

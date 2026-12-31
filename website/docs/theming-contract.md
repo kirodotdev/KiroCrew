@@ -494,9 +494,11 @@ when refactoring the renderer.
 | `h1`–`h6`, `p`, `a`, `strong`, `em`, `del`, `hr` | text |
 | `ul`, `ol`, `li`, `input[type=checkbox]` (task lists) | lists |
 | `table`, `thead`, `tbody`, `tr`, `th`, `td` | tables |
-| `blockquote` | quotes |
+| `blockquote` | quotes that are not callouts |
 | `code` (inline), `pre` (authored HTML only) | code; a fenced block is product chrome, styled through `overrides.css`'s `.code-block` |
 | `img`, `figure`, `figcaption` | images |
+| `.mc-callout`, `.mc-callout-note` / `-tip` / `-important` / `-warning` / `-caution` | a callout and its kind |
+| `.mc-callout-title`, `.mc-callout-icon`, `.mc-callout-body` | a callout's parts |
 | `.mc-md-footnotes` | the footnote list: `rehypeMarkdownHooks` adds it to the footnote `<section>` that `remark-gfm` emits, after the sanitizer |
 
 Where they come from (`components/markdown/themeHooks.ts`):
@@ -520,7 +522,25 @@ Where they come from (`components/markdown/themeHooks.ts`):
   `mc-md-chrome` from authored HTML on every surface (`keepInFlow`), and
   `stripReservedClasses` (`mermaidSanitize.ts`) strips them from a rendered
   Mermaid diagram, where a `classDef` name becomes a node class. Content can
-  neither open a scope root nor mark itself as chrome.
+  neither open a scope root nor mark itself as chrome. Callout classes are not
+  reserved: an authored box that looks like a callout is only formatting.
+- **Callouts** come from GFM alert syntax (`remarkGfmAlerts`, in the shared
+  `REMARK_BASE_PLUGINS`), so they render in chat replies, artifacts and the
+  rich-text copy too; only pack styling is preview-only. A blockquote whose
+  first line is exactly `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or
+  `[!CAUTION]` (any case) becomes
+
+  ```html
+  <div class="mc-callout mc-callout-note" role="note">
+    <p class="mc-callout-title"><span class="mc-callout-icon" aria-hidden="true">…</span>Note</p>
+    <div class="mc-callout-body">…</div>
+  </div>
+  ```
+
+  The title is the localized kind name and the icon a `lucide-react` glyph. Any
+  other `[!word]` stays a blockquote. The default look reads theme variables
+  only (`styles/markdown-hooks.css`). The Markdown source is unchanged: a copied
+  quote and every channel keep the `[!NOTE]` line as written.
 
 ## Chat loader
 

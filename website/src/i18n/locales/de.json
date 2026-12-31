@@ -4212,7 +4212,12 @@
       "couldnt_copy_the_path_label": "Konnte nicht kopiert werden: der Pfad {{label}}.",
       "closed_session_open_failed": "{{name}} konnte nicht geöffnet werden.",
       "closed_session_try_again": "Erneut versuchen",
-      "unclosed_diff_warning": "Die Formatierung ist hier kaputtgegangen. Der Rest der Antwort erscheint möglicherweise innerhalb dieses Diffs."
+      "unclosed_diff_warning": "Die Formatierung ist hier kaputtgegangen. Der Rest der Antwort erscheint möglicherweise innerhalb dieses Diffs.",
+      "callout_note": "Hinweis",
+      "callout_tip": "Tipp",
+      "callout_important": "Wichtig",
+      "callout_warning": "Warnung",
+      "callout_caution": "Vorsicht"
     },
     "markdownToc": {
       "contents": "Inhalt",

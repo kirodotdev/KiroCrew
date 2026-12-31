@@ -22,6 +22,13 @@ describe('markdownToCleanHtml', () => {
     expect(html).toContain('<a href="https://example.com">site</a>')
   })
 
+  it('copies a callout as a callout and an escaped marker as a plain quote', () => {
+    expect(markdownToCleanHtml('> [!NOTE]\n> Body')).not.toContain('[!NOTE]')
+    for (const escaped of ['> \\[!NOTE]\n> Body', '> [\\!NOTE]\n> Body']) {
+      expect(markdownToCleanHtml(escaped)).toMatch(/<blockquote>\s*<p>\[!NOTE\]\s*Body<\/p>/)
+    }
+  })
+
   it('renders GFM tables with alignment and no classes or styles', () => {
     const html = markdownToCleanHtml('| a | b |\n|:--|--:|\n| 1 | 2 |')
     expect(html).toContain('<table>')

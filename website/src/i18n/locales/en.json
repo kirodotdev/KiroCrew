@@ -1834,7 +1834,12 @@
       "refused_link_destination": "Link not active: its destination can't be opened here.",
       "closed_session_open_failed": "Couldn't open {{name}}.",
       "closed_session_try_again": "Try again",
-      "unclosed_diff_warning": "The formatting broke here. The rest of the reply may appear inside this diff."
+      "unclosed_diff_warning": "The formatting broke here. The rest of the reply may appear inside this diff.",
+      "callout_note": "Note",
+      "callout_tip": "Tip",
+      "callout_important": "Important",
+      "callout_warning": "Warning",
+      "callout_caution": "Caution"
     },
     "markdownToc": {
       "contents": "Contents",

@@ -4287,7 +4287,12 @@
       "couldnt_copy_the_path_label": "No se pudo copiar la ruta {{label}}.",
       "closed_session_open_failed": "No se pudo abrir {{name}}.",
       "closed_session_try_again": "Reintentar",
-      "unclosed_diff_warning": "El formato se rompió aquí. El resto de la respuesta puede aparecer dentro de este diff."
+      "unclosed_diff_warning": "El formato se rompió aquí. El resto de la respuesta puede aparecer dentro de este diff.",
+      "callout_note": "Nota",
+      "callout_tip": "Consejo",
+      "callout_important": "Importante",
+      "callout_warning": "Advertencia",
+      "callout_caution": "Precaución"
     },
     "markdownToc": {
       "contents": "Contenido",

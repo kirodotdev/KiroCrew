@@ -21,7 +21,7 @@ import { HOVER_NONE_ACTION_BTN_CLS } from '../../utils/touchActions'
 import { i18nT } from '../../i18n/t'
 import { markdownToCleanHtml } from './richTextClipboard'
 import { MdSourceCtx, QuoteJumpCtx } from './contexts'
-import { REMARK_BASE_PLUGINS } from './remarkBase'
+import { REMARK_SOURCE_PLUGINS } from './remarkBase'
 import { ALLOWED_TAGS, VERBATIM_CONTENT_TAGS } from './sanitize'
 import { remarkLatexDelimiters } from '../../utils/remarkLatexDelimiters'
 import { directionProps } from './contentDirection'
@@ -33,11 +33,11 @@ const MATH_PLUGINS: PluggableList = [
   [remarkMath, { singleDollarTextMath: false }],
   [remarkLatexDelimiters, { verbatimTag: (tag: string) => VERBATIM_CONTENT_TAGS.has(tag) || !ALLOWED_TAGS.has(tag) }],
 ]
-const sourceProcessor = unified().use(remarkParse).use(REMARK_BASE_PLUGINS).use(MATH_PLUGINS).use(remarkStringify)
+const sourceProcessor = unified().use(remarkParse).use(REMARK_SOURCE_PLUGINS).use(MATH_PLUGINS).use(remarkStringify)
 // Same output with text written as read, without escapes, for the plain-text flavour.
 const plainProcessor = unified()
   .use(remarkParse)
-  .use(REMARK_BASE_PLUGINS)
+  .use(REMARK_SOURCE_PLUGINS)
   .use(MATH_PLUGINS)
   .use(remarkStringify, { handlers: { text: (node: MdastText) => node.value } })
 

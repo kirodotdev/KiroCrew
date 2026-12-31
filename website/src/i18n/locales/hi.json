@@ -4212,7 +4212,12 @@
       "couldnt_copy_the_path_label": "कॉपी नहीं हो सकी: पथ {{label}}",
       "closed_session_open_failed": "{{name}} नहीं खुल सका।",
       "closed_session_try_again": "फिर से कोशिश करो",
-      "unclosed_diff_warning": "यहाँ फ़ॉर्मेटिंग टूट गई। जवाब का बाकी हिस्सा इस diff के अंदर दिख सकता है।"
+      "unclosed_diff_warning": "यहाँ फ़ॉर्मेटिंग टूट गई। जवाब का बाकी हिस्सा इस diff के अंदर दिख सकता है।",
+      "callout_note": "नोट",
+      "callout_tip": "सुझाव",
+      "callout_important": "महत्वपूर्ण",
+      "callout_warning": "चेतावनी",
+      "callout_caution": "सावधानी"
     },
     "markdownToc": {
       "contents": "विषय-सूची",

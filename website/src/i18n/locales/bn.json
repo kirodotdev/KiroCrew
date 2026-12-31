@@ -4212,7 +4212,12 @@
       "couldnt_copy_the_path_label": "কপি করা যায়নি: পাথ {{label}}",
       "closed_session_open_failed": "{{name}} খোলা যায়নি।",
       "closed_session_try_again": "আবার চেষ্টা করো",
-      "unclosed_diff_warning": "এখানে ফরম্যাটিং ভেঙে গেছে। উত্তরের বাকি অংশ হয়তো এই diff-এর ভেতরে দেখা যাবে।"
+      "unclosed_diff_warning": "এখানে ফরম্যাটিং ভেঙে গেছে। উত্তরের বাকি অংশ হয়তো এই diff-এর ভেতরে দেখা যাবে।",
+      "callout_note": "নোট",
+      "callout_tip": "টিপ",
+      "callout_important": "গুরুত্বপূর্ণ",
+      "callout_warning": "সতর্কতা",
+      "callout_caution": "সাবধান"
     },
     "markdownToc": {
       "contents": "বিষয়সূচি",

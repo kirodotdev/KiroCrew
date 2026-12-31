@@ -11,7 +11,8 @@
 import React, { createContext, useSyncExternalStore, useContext, memo, useEffect, useId, useLayoutEffect, useMemo, useCallback, useRef, useState } from 'react'
 import { capWhitespaceRuns, rehypeBoundRawDepth } from '../utils/markdownDepthBound'
 import { REMARK_BASE_PLUGINS } from './markdown/remarkBase'
-import { MD_FRAME_CLS, MD_THEME_ROOT_CLS, rehypeMarkdownHooks } from './markdown/themeHooks'
+import { CALLOUT_ICON_TAG, CALLOUT_TITLE_TAG, MD_FRAME_CLS, MD_THEME_ROOT_CLS, rehypeMarkdownHooks } from './markdown/themeHooks'
+import { CalloutIcon, CalloutTitle } from './markdown/CalloutParts'
 import { canonicalChatHref, chatHrefSid, namesASession, rosterKeyFrom } from '../utils/sessionKeys'
 import { propsEqualExceptRoster } from '../utils/sessionRoster'
 import type { Components, ExtraProps } from 'react-markdown'
@@ -872,6 +873,9 @@ const MD_COMPONENTS = {
   'redaction-card-slot'({ node }: { node?: HastElement }) {
     return <RedactionCardSlot ids={String(node?.properties?.ids ?? '')} />
   },
+  // A GFM alert's title row and glyph (`rehypeMarkdownHooks`).
+  [CALLOUT_TITLE_TAG]: CalloutTitle,
+  [CALLOUT_ICON_TAG]: CalloutIcon,
 } as Components
 
 // Disable single-$ inline math so currency strings like `$9.99` don't
@@ -919,7 +923,7 @@ const REMARK_PLUGINS: PluggableList = [
 // hast conversion can overflow on it.
 // `rehypeSessionRefPunctuation` runs after the sanitizer so the marker it
 // stamps is the only one a session reference can carry into `MdAnchor` / `InlineCode`,
-// and `rehypeMarkdownHooks` for the same reason (the footnote hook).
+// and `rehypeMarkdownHooks` for the same reason (the footnote and callout hooks).
 const REHYPE_PLUGINS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeMarkdownHooks, rehypeMarkSvgWithoutWidth, rehypeSessionRefPunctuation, rehypeKatexLazy]
 
 // User-message variant: base remark chain plus soft-break → hard-break.

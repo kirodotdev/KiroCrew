@@ -19,6 +19,12 @@ vi.mock('./markdownDepthBound', async (importOriginal) => {
 })
 
 describe('messageAnnouncementText', () => {
+  it('reads an escaped callout marker as the quote the bubble shows', () => {
+    expect(messageAnnouncementText('> [!NOTE]\n> Body')).not.toContain('[!NOTE]')
+    expect(messageAnnouncementText('> \\[!NOTE]\n> Body')).toContain('[!NOTE]')
+    expect(messageAnnouncementText('> [\\!NOTE]\n> Body')).toContain('[!NOTE]')
+  })
+
   it('says nothing for an empty or blank message', () => {
     expect(messageAnnouncementText('')).toBe('')
     expect(messageAnnouncementText('   \n\n  ')).toBe('')

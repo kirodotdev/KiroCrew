@@ -1,7 +1,7 @@
 /* ── Markdown hooks (website/docs/theming-contract.md, "Markdown hooks") ──
-   The product's own rule for the classes the Markdown renderer writes: the
-   base rule for in-document product chrome (`mc-md-chrome`) inside the file
-   preview (`mc-markdown`). */
+   The product's own rules for the classes the Markdown renderer writes:
+   GFM alert callouts (remarkGfmAlerts), and the base rule for in-document
+   product chrome (`mc-md-chrome`) inside the file preview (`mc-markdown`). */
 
 /* Chrome base rule. Each chrome root inside the preview declares the inherited
    text properties it relies on, so a value set on a document element around it
@@ -24,3 +24,29 @@
   position: relative;
   z-index: 1;
 }
+
+/* GFM alert callouts: default look, theme variables only. Unlayered and
+   single-class, like the rest of the product's Markdown styles. */
+.mc-callout {
+  --mc-callout-color: var(--info);
+  --mc-callout-text: var(--info-text);
+  margin-block: 0.75em 0;
+  padding: 0.5em 0.75em;
+  border-inline-start: 3px solid var(--mc-callout-color);
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, var(--mc-callout-color) 8%, transparent);
+}
+.mc-callout-tip { --mc-callout-color: var(--ok); --mc-callout-text: var(--ok-text); }
+.mc-callout-important { --mc-callout-color: var(--accent); --mc-callout-text: var(--accent); }
+.mc-callout-warning { --mc-callout-color: var(--warn); --mc-callout-text: var(--warn-text); }
+.mc-callout-caution { --mc-callout-color: var(--danger); --mc-callout-text: var(--danger-text); }
+.mc-callout-title {
+  display: flex;
+  align-items: center;
+  gap: 0.375em;
+  margin: 0;
+  font-weight: 600;
+  color: var(--mc-callout-text);
+}
+.mc-callout-icon { display: inline-flex; flex-shrink: 0; }
+.mc-callout-body > :first-child { margin-top: 0.25em; }

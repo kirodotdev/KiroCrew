@@ -16,6 +16,11 @@ vi.mock('mermaid', () => ({
   },
 }))
 
+import { unified } from 'unified'
+import remarkParse from 'remark-parse'
+import { VFile } from 'vfile'
+import type { Blockquote, Paragraph, Root as MdRoot } from 'mdast'
+import { remarkGfmAlerts } from '../components/markdown/remarkGfmAlerts'
 import mermaid from 'mermaid'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import { ContentRenderer } from '../components/ContentRenderer'
@@ -61,7 +66,80 @@ function artifact(content: string) {
 
 const SURFACES = { preview, 'chat reply': chatReply, artifact } as const
 
-describe.each(Object.entries(SURFACES))('Markdown hooks in the %s', (_name, draw) => {
+const KINDS = [
+  ['NOTE', 'note', 'Note'],
+  ['TIP', 'tip', 'Tip'],
+  ['IMPORTANT', 'important', 'Important'],
+  ['WARNING', 'warning', 'Warning'],
+  ['CAUTION', 'caution', 'Caution'],
+] as const
+
+describe.each(Object.entries(SURFACES))('GFM alert callouts in the %s', (_name, draw) => {
+  it.each(KINDS)('renders > [!%s] as a callout with its classes', (marker, kind, title) => {
+    const root = draw(`> [!${marker}]\n> Body *text*`)
+    const callout = root.querySelector(`div.mc-callout.mc-callout-${kind}`)
+    expect(callout).not.toBeNull()
+    expect(callout!.getAttribute('role')).toBe('note')
+    const head = callout!.firstElementChild!
+    expect(head.tagName).toBe('P')
+    expect(head.className).toBe('mc-callout-title')
+    expect(head.textContent).toBe(title)
+    const icon = head.querySelector('span.mc-callout-icon')
+    expect(icon?.getAttribute('aria-hidden')).toBe('true')
+    expect(icon?.querySelector('svg')).not.toBeNull()
+    const body = callout!.querySelector(':scope > div.mc-callout-body')
+    expect(body?.textContent?.trim()).toBe('Body text')
+    expect(body?.querySelector('em')?.textContent).toBe('text')
+    expect(root.querySelector('blockquote')).toBeNull()
+    expect(root.textContent).not.toContain('[!')
+  })
+
+  it('keeps [!FOO] a plain blockquote', () => {
+    const root = draw('> [!FOO]\n> Body')
+    expect(root.querySelector('.mc-callout')).toBeNull()
+    expect(root.querySelector('blockquote')?.textContent).toContain('[!FOO]')
+  })
+
+  it('keeps a quote whose marker line carries more text a plain blockquote', () => {
+    const root = draw('> [!NOTE] not alone\n> Body')
+    expect(root.querySelector('.mc-callout')).toBeNull()
+    expect(root.querySelector('blockquote')?.textContent).toContain('[!NOTE] not alone')
+  })
+
+  it('keeps an escaped \\[!NOTE] a plain blockquote', () => {
+    const root = draw('> \\[!NOTE]\n> Body')
+    expect(root.querySelector('.mc-callout')).toBeNull()
+    expect(root.querySelector('blockquote')?.textContent).toContain('[!NOTE]')
+  })
+
+  it('keeps a [\\!NOTE] with an escaped bang a plain blockquote', () => {
+    const root = draw('> [\\!NOTE]\n> Body')
+    expect(root.querySelector('.mc-callout')).toBeNull()
+    expect(root.querySelector('blockquote')?.textContent).toContain('[!NOTE]')
+  })
+
+  it('keeps a quote whose marker is on its second line a plain blockquote', () => {
+    const root = draw('>\n> [!NOTE]\n> Body')
+    expect(root.querySelector('.mc-callout')).toBeNull()
+    expect(root.querySelector('blockquote')).not.toBeNull()
+  })
+
+  it('renders a CRLF callout', () => {
+    const root = draw('> [!WARNING]\r\n> Body')
+    expect(root.querySelector('div.mc-callout.mc-callout-warning')).not.toBeNull()
+    expect(root.querySelector('.mc-callout-body')?.textContent?.trim()).toBe('Body')
+  })
+
+  it('keeps an authored callout icon and survives an unknown kind', () => {
+    const root = draw(
+      '<div class="mc-callout mc-callout-constructor"><p class="mc-callout-title"><span class="mc-callout-icon">⚠</span>A</p></div>\n\n' +
+      '<div class="mc-callout mc-callout-warning"><p class="mc-callout-title"><span class="mc-callout-icon">★</span>B</p></div>',
+    )
+    const icons = [...root.querySelectorAll('span.mc-callout-icon')]
+    expect(icons.map(i => i.textContent)).toEqual(['⚠', '★'])
+    expect(icons.some(i => i.querySelector('svg'))).toBe(false)
+  })
+
   it('removes authored mc-markdown and mc-md-chrome and keeps the other classes', () => {
     const root = draw('<div class="mc-markdown mc-md-chrome kept" data-testid="authored">x</div>\n\n<span class="mc-md-chrome">y</span>')
     const authored = root.querySelector('[data-testid="authored"]')
@@ -75,6 +153,32 @@ describe.each(Object.entries(SURFACES))('Markdown hooks in the %s', (_name, draw
     const root = draw('A claim.[^1]\n\n[^1]: The source.')
     const section = root.querySelector('section[data-footnotes]')
     expect(section?.classList.contains('mc-md-footnotes')).toBe(true)
+  })
+})
+
+describe('remarkGfmAlerts source positions', () => {
+  function run(md: string) {
+    const proc = unified().use(remarkParse).use(remarkGfmAlerts)
+    const file = new VFile(md)
+    return proc.runSync(proc.parse(file), file) as MdRoot
+  }
+
+  it('starts the body paragraph and its text at the body line, past the quote prefix', () => {
+    const tree = run('> [!NOTE]\n> Next steps')
+    const body = (tree.children[0] as Blockquote).children[1] as Blockquote
+    const para = body.children[0] as Paragraph
+    const text = para.children[0]
+    expect(text.type === 'text' && text.value).toBe('Next steps')
+    expect(para.position?.start).toEqual({ line: 2, column: 3, offset: 12 })
+    expect(text.position?.start).toEqual({ line: 2, column: 3, offset: 12 })
+    expect(para.position?.end).toEqual({ line: 2, column: 13, offset: 22 })
+  })
+
+  it('drops the stale start when the source is not available', () => {
+    const tree = unified().use(remarkParse).use(remarkGfmAlerts).runSync(unified().use(remarkParse).parse('> [!NOTE]\n> Next')) as MdRoot
+    const para = ((tree.children[0] as Blockquote).children[1] as Blockquote).children[0] as Paragraph
+    expect(para.children[0].position).toBeUndefined()
+    expect(para.position).toBeUndefined()
   })
 })
 
@@ -105,8 +209,9 @@ describe('mc-md-chrome on in-document product chrome', () => {
     expect(root.querySelector('[data-testid="table-copy-markdown"]')?.closest('.mc-md-chrome')).not.toBeNull()
   })
 
-  it('leaves plain inline code and quotes to the document', () => {
-    const root = preview('Use `npm test`.\n\n> a quote')
+  it('leaves the callout, plain inline code and quotes to the document', () => {
+    const root = preview('> [!TIP]\n> Use `npm test`.\n\n> a quote')
+    expect(root.querySelector('.mc-callout')?.closest('.mc-md-chrome')).toBeNull()
     expect(root.querySelector('code')?.closest('.mc-md-chrome')).toBeNull()
     expect(root.querySelector('blockquote')?.closest('.mc-md-chrome')).toBeNull()
   })
