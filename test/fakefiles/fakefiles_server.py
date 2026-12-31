@@ -178,9 +178,7 @@ class FakeFiles:
             return self._begin_answer(run, resumed=True)
         if mine:
             raise BackupTargetError(409, "run_open", "a run is already open")
-        run = _Run(
-            self._new_id("run"), install_id, "open", now + LEASE, now + MAX_RUN, base_run_id
-        )
+        run = _Run(self._new_id("run"), install_id, "open", now + LEASE, now + MAX_RUN, base_run_id)
         bset.runs[run.run_id] = run
         return self._begin_answer(run, resumed=False)
 
@@ -193,7 +191,9 @@ class FakeFiles:
             "resumed": resumed,
         }
 
-    def _open_run(self, set_id: str, run_id: str, install_id: str | None = None) -> tuple[_Set, _Run]:
+    def _open_run(
+        self, set_id: str, run_id: str, install_id: str | None = None
+    ) -> tuple[_Set, _Run]:
         bset = self._set(set_id)
         run = bset.runs.get(run_id)
         if run is None or run.state != "open":
@@ -220,7 +220,9 @@ class FakeFiles:
         return {"missing": [s for s in sha256 if s not in bset.packs]}
 
     # -- packs -------------------------------------------------------------------------
-    def create_pack_upload(self, set_id: str, run_id: str, sha256: str, size: int) -> dict[str, Any]:
+    def create_pack_upload(
+        self, set_id: str, run_id: str, sha256: str, size: int
+    ) -> dict[str, Any]:
         self.calls.append("CreatePackUpload")
         bset, run = self._open_run(set_id, run_id)
         if size > MAX_PACK_BYTES:
@@ -251,12 +253,19 @@ class FakeFiles:
             refusal is None and self.used_today + len(data) > self.daily_bytes
         ):
             raise BackupTargetError(429, "quota", DAILY_SENTENCE)
-        if refusal == "total" or (refusal is None and self._used_total() + len(data) > self.total_bytes):
+        if refusal == "total" or (
+            refusal is None and self._used_total() + len(data) > self.total_bytes
+        ):
             raise BackupTargetError(429, "quota", TOTAL_SENTENCE)
         if refusal == "rate":
             raise BackupTargetError(429, "rate", RATE_SENTENCE)
-        if not self.hooks.skip_sha256_check and hashlib.sha256(data).hexdigest() != upload["sha256"]:
-            raise BackupTargetError(400, "sha256_mismatch", "declared sha256 differs from the bytes")
+        if (
+            not self.hooks.skip_sha256_check
+            and hashlib.sha256(data).hexdigest() != upload["sha256"]
+        ):
+            raise BackupTargetError(
+                400, "sha256_mismatch", "declared sha256 differs from the bytes"
+            )
         bset, run = self._open_run(upload["set"], upload["run"])
         sha = hashlib.sha256(data).hexdigest() if self.hooks.skip_sha256_check else upload["sha256"]
         if sha not in bset.packs:
@@ -309,7 +318,9 @@ class FakeFiles:
         del self._uploads[manifest_upload_id]
         return {"runId": run_id, "headRunId": run_id}
 
-    def create_manifest_upload(self, set_id: str, run_id: str, sha256: str, size: int) -> dict[str, Any]:
+    def create_manifest_upload(
+        self, set_id: str, run_id: str, sha256: str, size: int
+    ) -> dict[str, Any]:
         """The manifest travels like a pack, but is not a pack: it is never offered as one."""
         self.calls.append("CreateManifestUpload")
         self._open_run(set_id, run_id)

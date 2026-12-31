@@ -92,14 +92,17 @@ def test_every_snapshot_tree_a_backup_component_reuses_is_still_in_the_snapshot_
         "restore-journal.json",
         "restore-pending.json",
         "sel_hmac.key",
-        "members/alice/.member-api-key",
+        "memory_stores/.member-api-key",
+        "memory_stores/alice/backups/b.tar",
     ],
 )
 def test_internal_state_and_keys_never_ship(rel: str) -> None:
     assert is_never_shipped(rel)
 
 
-@pytest.mark.parametrize("rel", ["memory.db", "sessions/a.jsonl", "config.json", "skills/x/SKILL.md"])
+@pytest.mark.parametrize(
+    "rel", ["memory.db", "sessions/a.jsonl", "config.json", "skills/x/SKILL.md"]
+)
 def test_ordinary_files_ship(rel: str) -> None:
     assert not is_never_shipped(rel)
 
@@ -110,8 +113,8 @@ def test_staging_names_are_in_the_never_ship_list() -> None:
 
 def test_unresolved_paths_are_marked_not_guessed() -> None:
     table = backup_components()
-    for name in ("cron-scripts", "agent-templates"):
+    for name in ("cron-scripts", "agent-templates", "workflows", "apps", "layer-b"):
         assert table[name].paths_confirmed is False, name
         assert table[name].paths == ()
-    for name in ("memory", "sessions", "config", "skills", "members"):
+    for name in ("memory", "sessions", "config", "skills", "members", "artifact-folders"):
         assert table[name].paths_confirmed is True, name

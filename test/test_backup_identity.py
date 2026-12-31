@@ -140,4 +140,6 @@ def test_tree_identity_hashes_names_and_bytes(tmp_path) -> None:
 def test_skill_identity_is_name_plus_tree(tmp_path) -> None:
     (tmp_path / "deploy").mkdir()
     (tmp_path / "deploy" / "SKILL.md").write_bytes(b"s")
-    assert skill_identity("deploy", tmp_path / "deploy") != skill_identity("other", tmp_path / "deploy")
+    assert skill_identity("deploy", tmp_path / "deploy") != skill_identity(
+        "other", tmp_path / "deploy"
+    )

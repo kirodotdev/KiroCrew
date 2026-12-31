@@ -123,7 +123,9 @@ class TestApplyFile:
             apply_file(journal, tmp_path, rel, b"x")
         assert not (tmp_path.parent / "escape").exists()
 
-    def test_a_kill_after_the_temp_file_is_written_leaves_the_old_bytes(self, tmp_path: Path) -> None:
+    def test_a_kill_after_the_temp_file_is_written_leaves_the_old_bytes(
+        self, tmp_path: Path
+    ) -> None:
         """T9: red when the apply writes the target in place instead of temp + rename."""
         target = tmp_path / "memory.db"
         target.write_bytes(b"OLD BYTES")

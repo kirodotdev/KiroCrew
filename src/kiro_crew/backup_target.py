@@ -1,18 +1,24 @@
-"""Minimal stub for behavior-red tests: signatures only, all raise NotImplementedError.
+"""Where a Crew backup goes: the interface the core talks to, never a product's name.
 
-The real implementation lands in the next commit.
+A target holds *sets* (one per install), *runs* inside a set (each a complete manifest) and
+content-addressed *packs* (zips of chunks). The core builds packs and manifests; a target
+stores them. An overlay supplies the real implementation; tests supply an in-process fake.
 """
 
 from __future__ import annotations
 
 from typing import Any, Literal, Protocol
 
+#: Sentence prefixes of the refusals a target answers with HTTP 429. A client tells them
+#: apart by prefix, never by status alone: a daily stop resumes after 00:00 UTC, a total
+#: stop needs the person to free space, and anything else is a rate backoff.
 DAILY_QUOTA_PREFIX = "daily upload quota exceeded"
 TOTAL_QUOTA_PREFIX = "total storage quota exceeded"
 ITEM_QUOTA_PREFIX = "item quota exceeded"
 
 RefusalKind = Literal["daily", "total", "item", "rate"]
 
+#: Seconds to wait before each retry of a rate refusal.
 RATE_BACKOFF_SECONDS: tuple[int, ...] = (1, 2, 4, 8, 16)
 
 
@@ -26,17 +32,27 @@ class BackupTargetError(Exception):
 
 
 def classify_429(message: str) -> RefusalKind:
-    """Which kind of refusal a 429 sentence is."""
-    raise NotImplementedError("stub: real implementation in next commit")
+    """Which kind of refusal a 429 sentence is. An unknown sentence is a rate refusal."""
+    text = message.strip().lower()
+    if text.startswith(DAILY_QUOTA_PREFIX):
+        return "daily"
+    if text.startswith(TOTAL_QUOTA_PREFIX):
+        return "total"
+    if text.startswith(ITEM_QUOTA_PREFIX):
+        return "item"
+    return "rate"
 
 
 class BackupTarget(Protocol):
-    """The operations a backup run and a restore need."""
+    """The operations a backup run and a restore need. Every call may raise
+    :class:`BackupTargetError`."""
 
     def create_set(self, install_id: str, label: str) -> dict[str, Any]:
+        """Idempotent on ``install_id``: ``{setId, created}``."""
         ...
 
     def list_sets(self) -> dict[str, Any]:
+        """``{sets: [...], quota: {totalBytes, usedBytes, dailyBytes, usedTodayBytes}}``."""
         ...
 
     def begin_run(
@@ -44,22 +60,42 @@ class BackupTarget(Protocol):
         set_id: str,
         *,
         install_id: str,
-        crew_version: str,
-        format_version: int,
+        base_run_id: str | None = ...,
+        crew_version: str = ...,
+        format_version: int = ...,
+        kind: str = ...,
+        takeover: bool = ...,
     ) -> dict[str, Any]:
+        """Idempotent per install: an open run of the same install is returned with
+        ``resumed: true``, never refused."""
+        ...
+
+    def renew_run(self, set_id: str, run_id: str, *, install_id: str) -> dict[str, Any]:
+        """Extend the run's lease; never past its hard end."""
+        ...
+
+    def check_packs(self, set_id: str, run_id: str, sha256: list[str]) -> dict[str, Any]:
+        """``{missing: [...]}``; every pack reported present is leased to the run."""
         ...
 
     def create_pack_upload(
         self, set_id: str, run_id: str, sha256: str, size: int
     ) -> dict[str, Any]:
+        """``{exists: true}`` for a landed pack, else ``{exists: false, uploadId}``."""
         ...
 
     def create_manifest_upload(
         self, set_id: str, run_id: str, sha256: str, size: int
     ) -> dict[str, Any]:
+        """``{uploadId}`` for the run's manifest, which travels like a pack."""
+        ...
+
+    def put_upload(self, upload_id: str, data: bytes) -> None:
+        """Send the bytes of one staged upload."""
         ...
 
     def finalize_upload(self, upload_id: str) -> dict[str, Any]:
+        """Verify and land a pack; a sha256 that is not the bytes' own is refused 400."""
         ...
 
     def commit_run(
@@ -71,16 +107,17 @@ class BackupTarget(Protocol):
         manifest_upload_id: str,
         if_head: str | None,
     ) -> dict[str, Any]:
+        """Compare-and-set on the set's head run; a moved head is 409 ``head_moved``."""
         ...
 
-    def abandon_run(self, set_id: str, run_id: str) -> dict[str, Any]:
+    def list_runs(self, set_id: str) -> list[dict[str, Any]]: ...
+
+    def get_run(self, set_id: str, run_id: str) -> dict[str, Any]:
+        """The committed run's manifest bytes under ``manifest``."""
         ...
 
-    def list_runs(self, set_id: str) -> dict[str, Any]:
+    def get_pack_download(self, set_id: str, sha256: str) -> dict[str, Any]:
+        """``{url}`` for a short-lived download of one pack."""
         ...
 
-    def delete_run(self, set_id: str, run_id: str) -> dict[str, Any]:
-        ...
-
-    def delete_set(self, set_id: str) -> dict[str, Any]:
-        ...
+    def fetch_download(self, url: str) -> bytes: ...

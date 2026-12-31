@@ -24,7 +24,9 @@ def upload_pack(target: Any, set_id: str, run_id: str, data: bytes) -> dict[str,
     return target.finalize_upload(created["uploadId"])
 
 
-def commit_manifest(target: Any, set_id: str, run_id: str, manifest: bytes, if_head: str | None) -> dict[str, Any]:
+def commit_manifest(
+    target: Any, set_id: str, run_id: str, manifest: bytes, if_head: str | None
+) -> dict[str, Any]:
     upload = target.create_manifest_upload(set_id, run_id, sha(manifest), len(manifest))
     target.put_upload(upload["uploadId"], manifest)
     return target.commit_run(
@@ -98,7 +100,10 @@ def run_contract(target: Any) -> None:
         if sha(pack) in missing:
             upload_pack(target, set_id, second["runId"], pack)
     manifest2 = b'{"format":"kirocrew-backup/3","run":2}'
-    assert commit_manifest(target, set_id, second["runId"], manifest2, run_id)["headRunId"] == second["runId"]
+    assert (
+        commit_manifest(target, set_id, second["runId"], manifest2, run_id)["headRunId"]
+        == second["runId"]
+    )
 
     # A commit whose head is stale is refused with head_moved.
     third = target.begin_run(set_id, install_id="install-a", base_run_id=second["runId"])
