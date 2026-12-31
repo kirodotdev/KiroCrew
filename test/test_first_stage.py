@@ -675,12 +675,12 @@ async def test_the_wait_for_the_port_is_no_part_of_a_hang(tmp_path, monkeypatch)
 
     monkeypatch.setattr(first_stage.FirstStage, "_listen", _after_the_last_gateway)
     loop = asyncio.get_running_loop()
-    at_most = loop.time() + first_stage.START_LIMIT_SECS
+    left = first_stage.START_LIMIT_SECS - 20  # what the process took before the wait does count
+    before = loop.time()
     async with opened(tmp_path, monkeypatch, began=now[0] - 20) as at:
         assert at.stage._limit is not None
-        left = at.stage._limit.when() - at_most
-        # What the process took before it began to wait does count.
-        assert left >= -20 and at.stage._limit.when() - loop.time() <= 100
+        # As sums, as the timer has it: a difference of two such times can be a float error off.
+        assert before + left <= at.stage._limit.when() <= loop.time() + left
 
 
 def test_a_start_may_take_as_long_as_the_desktop_app_waits() -> None:
