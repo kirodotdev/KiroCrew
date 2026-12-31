@@ -20,6 +20,7 @@ import { Btn, IconButton } from '../../components/ui'
 import { desktopAgentBridge } from '../../hooks/useDesktopAgent'
 import { formatAcceleratorKeys } from '../../lib/globalHotkey'
 import { isMac } from '../../utils/platform'
+import { firstClickCounts } from '../../components/pressArm'
 import { i18nT } from '../../i18n/t'
 import type { DesktopAgentPanel } from './useDesktopAgentPanel'
 import type { KeysStillHere } from './useKeysBack'
@@ -44,7 +45,8 @@ function controlAt(x: number, y: number) {
 /** The click that activated the panel's window hides the panel or does one of *acts*, and
  *  nothing else, when it went down and came up on what does that: the page gets
  *  no event of it, only the two places. *actAt*: what the control the person sees at a
- *  place does. When the keys were not elsewhere (*keysStillHere*), the app sends the page
+ *  place does. When the keys were not elsewhere (*keysStillHere*), or on a card that the person
+ *  had in sight and went to (`firstClickCounts`), the app sends the page
  *  the click itself instead, and it does what any click does, unless another control came
  *  to that place meanwhile (Resume where Pause was). A later press or key on the panel drops
  *  a click that still waits to be told which of the two it is. One that went down on a
@@ -67,7 +69,7 @@ export function useFirstClick(actAt: (x: number, y: number) => string | null, ac
     }
     window.addEventListener('pointerdown', later, true)
     window.addEventListener('keydown', later, true)
-    const off = bridge?.onFirstClick?.(({ down, x, y }) => {
+    const off = bridge?.onFirstClick?.(({ down, x, y, when }) => {
       const act = actAt(x, y)
       const on = act === 'hide' || own(act) ? act : null
       if (down) {
@@ -77,7 +79,7 @@ export function useFirstClick(actAt: (x: number, y: number) => string | null, ac
         mine = press
         pressed = on
         const waits = document.elementFromPoint(x, y)?.closest('[aria-disabled="true"]')
-        const here = waits ? null : keysStillHere?.() ?? null
+        const here = waits ? null : firstClickCounts(x, y, when) ? Promise.resolve(true) : keysStillHere?.() ?? null
         const was = controlAt(x, y)
         const same = () => {
           const now = controlAt(x, y)

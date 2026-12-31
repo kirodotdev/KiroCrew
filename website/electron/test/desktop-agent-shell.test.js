@@ -281,7 +281,7 @@ test("the registrar's gate admits the panel while it is admitted, and no other w
 // --- the preload bridge -------------------------------------------------------
 
 const API_METHODS = [
-  "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "onOpenField", "reportState", "hidePanel", "giveKeys", "pressAgain", "passClicks",
+  "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "onOpenField", "reportState", "hidePanel", "giveKeys", "pressAgain", "pointerAt", "passClicks",
   "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onPanelShown", "isPanelShown", "onFirstClick", "onStopOtherVoice", "claimMic",
   "setPanelSize", "openInApp",
 ];
@@ -299,9 +299,9 @@ test("the preload tells where the activating click went down and came up, and un
   const { api, emit, listening } = loadPreload();
   const heard = [];
   const off = api.onFirstClick((at) => heard.push(at));
-  emit("desktop-agent:first-click", { down: true, x: 52.5, y: 18, extra: "x" });
+  emit("desktop-agent:first-click", { down: true, x: 52.5, y: 18, when: 7, extra: "x" });
   emit("desktop-agent:first-click", undefined);
-  assert.deepEqual(heard, [{ down: true, x: 52.5, y: 18 }, { down: false, x: NaN, y: NaN }]);
+  assert.deepEqual(heard, [{ down: true, x: 52.5, y: 18, when: 7 }, { down: false, x: NaN, y: NaN, when: NaN }]);
   off();
   assert.equal(listening("desktop-agent:first-click"), 0);
 });
@@ -344,6 +344,7 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
   api.hidePanel(true);
   api.giveKeys("extra");
   await api.pressAgain("extra");
+  assert.equal(await api.pointerAt("extra"), "answer:desktop-agent:pointer-at");
   api.passClicks(true);
   api.passClicks("yes");
   await api.getMicStatus("extra");
@@ -370,6 +371,7 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
     ["send", "desktop-agent:hide", true],
     ["send", "desktop-agent:give-keys"],
     ["invoke", "desktop-agent:press-again"],
+    ["invoke", "desktop-agent:pointer-at"],
     ["send", "desktop-agent:pass-clicks", true],
     ["send", "desktop-agent:pass-clicks", false],
     ["invoke", "desktop-agent:mic-status"],

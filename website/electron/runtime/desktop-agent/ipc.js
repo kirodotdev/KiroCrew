@@ -52,7 +52,7 @@ function refusedConfig() {
  *   real-input watch (computer-use-grant.js `watchRealInput`)
  * @param {object} deps.agent what each channel does once admitted:
  *   `getConfig()`, `setConfig(cfg)`, `micStatus()`, `askMic(arrival)`,
- *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `staysInApp()`, `giveKeys()`, `pressAgain()`, `passClicks(on)`, `claimMic(sender)`,
+ *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `staysInApp()`, `giveKeys()`, `pressAgain()`, `pointerAt()`, `passClicks(on)`, `claimMic(sender)`,
  *   `fitPanel(size)`, `isPanelContents(webContents)` and, optionally,
  *   `panelDocument(webContents)` (the panel's document now, null for any other
  *   contents; without it every panel call goes through the gate) and
@@ -277,6 +277,14 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
       made = agent.pressAgain() === true;
     }, documentOf(event));
     return made;
+  });
+  // Where the pointer is now, so it takes no turn behind the panel's calls either.
+  ipcMain.handle("desktop-agent:pointer-at", async (event) => {
+    let at = null;
+    await applyFromPanel(event, "desktop-agent:pointer-at", () => {
+      at = agent.pointerAt();
+    }, documentOf(event));
+    return at;
   });
 
   // The pointer is over a clear corner of the panel's window, or no longer. It

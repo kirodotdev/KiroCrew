@@ -10711,8 +10711,8 @@ During a run the button is the word `Hide`, a little apart from Stop and Pause, 
 A person who hides the panel during one can still stop it with the shortcut (while only sub-agents work, the first press shows the run and the next stops) or with Stop in the menu bar's menu; a card that waits puts the bell on the menu bar item, and Ask in its
 menu brings the panel back, where pointing at it or pressing it opens the card. The click that
 activates the panel, while the keys are elsewhere, does nothing on the page but on this
-button, on the icon and a run's line, which open what they stand for, and on the field, which takes the keys (`write`), since a hover brings the field before the panel has them: a person may click only to get to the panel, and Send, a choice or Allow under the
-pointer would act. macOS hands the window that click (`acceptFirstMouse`), and
+button, on the icon and a run's line, which open what they stand for, on the field, which takes the keys (`write`), since a hover brings the field before the panel has them, and on a card the person had in sight and went to (below): a person may click only to get to the panel, and Send, or a choice or Allow that just came under the
+pointer, would act. macOS hands the window that click (`acceptFirstMouse`), and
 `panel-window.js` stops its press (`before-mouse-event`), one each time the panel gets the
 keys by a click, heard without them or within 200 ms after them; keys the shell gave itself
 (`show`) stop none. Both the contents and the window tell of the keys, since either can stay
@@ -10731,7 +10731,18 @@ does what any click does, so the time in which a new card takes no click holds f
 is not pressed. When another control stands at that place by then, or the same one with another name (Resume where Pause was), it is not sent. The app answers whether it sent it; if not, the page does what a click that only activates does. Any other count, no answer, or one that comes after 800 ms leaves the keys elsewhere,
 and the click only activates. So it does when the person clicks or presses a key on the panel before the answer: that press is the page's own at once, and the one before does nothing any more, neither as a click nor as the act of the control it was on. The click keeps its count, so the rest of a double-click that began on the card before is known as that (`usePressArm`). A busy computer needed up to 431 ms for the count, so the wait is no shorter; the keys go back that much later too, 800 ms at most. An event the gateway posted to the whole session counts, and one it
 posted to an app does not. A click that brings the keys to a panel that had not given them up by itself reads no count.
- It marks the press as input on the
+**A card in sight takes the activating click**, wherever the keys were: on an approval and on a question it is
+sent to the page in the same way, and does what any click does, once the card was in sight as it is for more than a
+second (`IN_SIGHT_MS`) at the press and the pointer came onto it since, early or late in that time or after it (`firstClickCounts` in `pressArm.tsx`, which `useFirstClick`
+asks before any count). The second starts over with the time in which a card takes no press (`usePressArm`,
+below), so also at the end of the surface's growth, and at a change of any word on the card or of the place of a choice. A card
+that came, moved, scrolled, changed its words, took another's place or came back into view under the pointer
+takes no such click until the pointer went off it and came back. A pointer that goes to a card while the surface still grows to it
+came onto it, unless it rested where the card slides to. The page hears nothing of a pointer that rests, so it asks
+the app where it is (`desktop-agent:pointer-at`, `panel-window.js` `pointerAt`) as a card comes or changes, and
+as the pointer moves off it. With no answer, or an older app, the click only activates. So it does on the permissions card, on
+Send and on the rest of the panel.
+The page marks the activating press as input on the
 panel, or the takeover check would pause a run for it, and does what the control does if both places
 are on it (`useFirstClick`), on the still copy too while that covers a face that waits. An older page hears nothing and an older app sends nothing,
 so there such a click only activates the panel. While a recording the shortcut sent is still
