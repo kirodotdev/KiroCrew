@@ -147,6 +147,7 @@ jobs:
             --member slack-bench --store member-slack-bench \
             --models "$BENCH_BASE/crew/models" --index-mode on \
             --shapes per-session --levels 1,5,20 \
+            --tools learn_add,memory_recall --min-single 30 --recall-during 6 \
             --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}.log"
           echo "load after $(cut -d' ' -f1-3 /proc/loadavg)"
           if [ ! -s "$result" ]; then
