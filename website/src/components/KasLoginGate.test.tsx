@@ -1626,7 +1626,7 @@ describe('KasLoginGate', () => {
   it.each([
     ['organization_not_found', "Kiro couldn't find your organization. Check your work email or start URL, and the Region if you entered one."],
     ['organization_lookup_failed', "Kiro couldn't look up your organization. Try again in a minute."],
-    ['work_account_code_not_offered', "Your company's sign-in service doesn't offer sign-in with a code. If Kiro Crew runs on a computer with a browser, open it there and sign in. Otherwise, choose another way to sign in."],
+    ['work_account_code_not_offered', "Your company's sign-in service doesn't offer sign-in with a code. Choose another way to sign in."],
     ['work_account_code_not_enabled', "Your company's sign-in service doesn't let Kiro sign in with a code. Ask your admin to turn on device code sign-in for the Kiro app."],
   ])('says why a Work account code did not start (%s), and keeps the form', async (code, sentence) => {
     kasLoginBeginDevice.mockRejectedValue(new ApiError(400, 'gateway sentence', JSON.stringify({ code })))
@@ -1639,6 +1639,19 @@ describe('KasLoginGate', () => {
     expect(notice).not.toHaveTextContent('gateway sentence')
     expect(notice).not.toHaveTextContent('Check your connection')
     expect(screen.getByLabelText(LOOKUP_BY_CODE)).toHaveValue('example.com')
+  })
+
+  it('names a browser on the computer of Kiro Crew when it only was opened from another one', async () => {
+    loopbackShape()
+    kasLoginBeginLoopback.mockRejectedValueOnce(new ApiError(409, 'busy', JSON.stringify({ code: 'loopback_unavailable' })))
+    kasLoginBeginDevice.mockRejectedValue(new ApiError(400, 'gateway sentence', JSON.stringify({ code: 'work_account_code_not_offered' })))
+    renderWithProviders(<KasLoginGate />)
+    const form = await openWorkAccountForm()
+    fireEvent.change(within(form).getByRole('textbox', { name: /^Work email/ }), { target: { value: 'example.com' } })
+    fireEvent.submit(form)
+    expect(await screen.findByTestId('kas-login-begin-error')).toHaveTextContent(
+      "Your company's sign-in service doesn't offer sign-in with a code. If Kiro Crew runs on a computer with a browser, open it there and sign in. Otherwise, choose another way to sign in.",
+    )
   })
 
   it('says so when the company refuses the code only after it was shown', async () => {

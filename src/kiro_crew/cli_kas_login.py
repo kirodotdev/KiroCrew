@@ -93,6 +93,11 @@ _FAILURE_TEXT = {
         "can't run chats."
     ),
     "profile_lookup_failed": "The Kiro profile lookup failed. Run the command again.",
+    "work_account_code_not_offered": (
+        "Your company's sign-in service doesn't offer sign-in with a code. If Kiro Crew runs on a "
+        "computer with a browser, open its dashboard there and sign in. Otherwise, choose another "
+        "way to sign in."
+    ),
     "work_account_code_not_enabled": (
         "Your company's sign-in service doesn't let Kiro sign in with a code. Ask your admin "
         "to turn on device code sign-in for the Kiro app."
@@ -109,6 +114,10 @@ _FAILURE_TEXT = {
 _CODE_ONLY_FAILURE_TEXT = {
     "device_code_sign_in_off": (
         "Your organization turned off sign-in with a code. Ask your admin to turn it on."
+    ),
+    "work_account_code_not_offered": (
+        "Your company's sign-in service doesn't offer sign-in with a code. Choose another way to "
+        "sign in."
     ),
 }
 
@@ -535,7 +544,7 @@ async def _run_device_login(
             )
             return 2
         except CodeSignInError as exc:
-            print(f"❌ {exc}", file=sys.stderr)
+            print(f"❌ {_failure_text(exc.code) or exc}", file=sys.stderr)
             return 1
         except MissingStartUrlError:
             print("❌ --provider idc requires --start-url", file=sys.stderr)

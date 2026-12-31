@@ -3772,6 +3772,7 @@
       "organization_not_found": "O Kiro não encontrou sua organização. Confira seu e-mail de trabalho ou a URL inicial, e a região se você digitou uma.",
       "organization_lookup_failed": "O Kiro não conseguiu buscar sua organização. Tente de novo em um minuto.",
       "work_account_code_not_offered": "O serviço de login da sua empresa não oferece login com código. Se o {{productName}} está em execução em um computador com navegador, abra-o lá e entre. Caso contrário, escolha outra forma de entrar.",
+      "work_account_code_not_offered_code_only": "O serviço de login da sua empresa não oferece login com código. Escolha outra forma de entrar.",
       "work_account_code_not_enabled": "O serviço de login da sua empresa não permite que o Kiro entre com um código. Peça ao seu administrador para ativar o login por código de dispositivo para o aplicativo do Kiro.",
       "open_sign_in_page": "Abrir a página de login",
       "open_company_page": "Abrir a página de login da sua empresa",

@@ -172,8 +172,8 @@ async def request_code(
     if not meta.device_authorization_endpoint:
         raise CodeSignInError(
             "work_account_code_not_offered",
-            "Your company's sign-in service doesn't offer sign-in with a code. If Kiro Crew runs "
-            "on a computer with a browser, open it there and sign in.",
+            "Your company's sign-in service doesn't offer sign-in with a code. Choose another way "
+            "to sign in.",
         )
     form = {"client_id": meta.client_id, "scope": meta.with_offline_access()}
     if meta.audience:

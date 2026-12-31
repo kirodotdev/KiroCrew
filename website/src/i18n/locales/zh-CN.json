@@ -3620,6 +3620,7 @@
       "organization_not_found": "Kiro 找不到你的组织。请检查你的工作邮箱或起始网址；如果填写了区域，也请检查区域。",
       "organization_lookup_failed": "Kiro 无法查询你的组织。请一分钟后重试。",
       "work_account_code_not_offered": "你公司的登录服务不支持使用代码登录。如果 {{productName}} 运行在有浏览器的电脑上，请在那台电脑上打开并登录。否则，请选择其他登录方式。",
+      "work_account_code_not_offered_code_only": "你公司的登录服务不支持使用代码登录。请选择其他登录方式。",
       "work_account_code_not_enabled": "你公司的登录服务不允许 Kiro 使用代码登录。请让管理员为 Kiro 应用开启设备代码登录。",
       "open_sign_in_page": "打开登录页面",
       "open_company_page": "打开你公司的登录页面",

@@ -2107,6 +2107,7 @@
       "organization_not_found": "Kiro couldn't find your organization. Check your work email or start URL, and the Region if you entered one.",
       "organization_lookup_failed": "Kiro couldn't look up your organization. Try again in a minute.",
       "work_account_code_not_offered": "Your company's sign-in service doesn't offer sign-in with a code. If {{productName}} runs on a computer with a browser, open it there and sign in. Otherwise, choose another way to sign in.",
+      "work_account_code_not_offered_code_only": "Your company's sign-in service doesn't offer sign-in with a code. Choose another way to sign in.",
       "work_account_code_not_enabled": "Your company's sign-in service doesn't let Kiro sign in with a code. Ask your admin to turn on device code sign-in for the Kiro app.",
       "open_sign_in_page": "Open sign-in page",
       "open_company_page": "Open your company's sign-in page",

@@ -541,6 +541,24 @@ async def test_the_terminal_signs_in_with_an_email(tmp_path, monkeypatch, capsys
     assert "secret" not in out
 
 
+@pytest.mark.parametrize("transport, there", [("device", False), ("loopback", True)])
+@pytest.mark.asyncio
+async def test_the_terminal_names_a_browser_only_where_one_can_work(
+    tmp_path, monkeypatch, capsys, transport, there
+):
+    monkeypatch.setenv("KIRO_AUTH_TRANSPORT", transport)
+    world = _World(doc={"device_authorization_endpoint": None})
+    monkeypatch.setattr(
+        "kiro_crew.auth.service.KasLoginService", lambda store: _service(tmp_path, world)
+    )
+    code = await cli_kas_login._run_device_login(
+        TokenStore(tmp_path), provider="external_idp", start_url="", region="", email="example.com"
+    )
+    err = capsys.readouterr().err
+    assert code == 1 and "doesn't offer sign-in with a code" in err
+    assert ("open its dashboard there" in err) is there
+
+
 def test_the_terminal_asks_for_an_email_or_a_start_url(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr("kiro_crew.auth.bridge.default_token_store", lambda: TokenStore(tmp_path))
     parser = argparse.ArgumentParser()

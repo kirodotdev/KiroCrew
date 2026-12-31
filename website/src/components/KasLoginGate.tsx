@@ -83,7 +83,9 @@ const WORK_ACCOUNT_TEXT = {
 /** A begin refusal the SSO form fixes, said from the catalog in the user's
  *  language, or '' to show the gateway's text: that text is English, and after an
  *  AWS refusal it ends with AWS's raw answer. */
-function ssoRefusalText(code: string, reason: string): string {
+function ssoRefusalText(code: string, reason: string, codeOnly: boolean): string {
+  if (code === 'work_account_code_not_offered' && codeOnly)
+    return i18nT('components.kasLogin.work_account_code_not_offered_code_only')
   if (code in WORK_ACCOUNT_TEXT) return i18nT(WORK_ACCOUNT_TEXT[code as keyof typeof WORK_ACCOUNT_TEXT])
   if (code === 'invalid_region') return i18nT('components.kasLogin.sso_region_not_a_name')
   if (code === 'region_not_served') return i18nT('components.kasLogin.sso_region_not_served')
@@ -511,6 +513,7 @@ function Chooser({
   localAgentOffUrls = [],
   gatewayOrganisationOnly = false,
   organizationInBrowser,
+  codeOnly,
   bare = false,
   beginErrorReason,
   beginErrorReport,
@@ -530,6 +533,8 @@ function Chooser({
    *  this machine; where it cannot, it takes a code and the form asks for the
    *  organization first. */
   organizationInBrowser: boolean
+  /** Kiro Crew itself takes only codes (a container, started over SSH): no browser there helps. */
+  codeOnly: boolean
   bare?: boolean
   /** The begin refusal's `reason`, or '' (see refusalReason). */
   beginErrorReason: string
@@ -813,7 +818,7 @@ function Chooser({
                         ? i18nT('components.kasLogin.sign_in_failed')
                         : i18nT('components.kasLogin.could_not_start_sign_in')
         }
-        message={ssoRefusalText(beginErrorCode, beginErrorReason) || beginError || null}
+        message={ssoRefusalText(beginErrorCode, beginErrorReason, codeOnly) || beginError || null}
         report={beginErrorReport}
         testId="kas-login-begin-error"
       />
@@ -1556,6 +1561,7 @@ function KasLoginFlow({
         localAgentOffUrls={status.local_agent_off_start_urls}
         gatewayOrganisationOnly={status.organisation_only === true}
         organizationInBrowser={flow.loopbackOk}
+        codeOnly={status.transport === 'device'}
         bare={bare}
         beginErrorReason={refusalReason(flow.beginDeviceError)}
         beginErrorReport={

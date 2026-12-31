@@ -4697,6 +4697,7 @@
       "organization_not_found": "Kiro kuruluşunuzu bulamadı. İş e-postanızı veya başlangıç URL'nizi, girdiyseniz bölgeyi de kontrol edin.",
       "organization_lookup_failed": "Kiro kuruluşunuzu arayamadı. Bir dakika sonra yeniden deneyin.",
       "work_account_code_not_offered": "Şirketinizin oturum açma hizmeti kodla oturum açmayı sunmuyor. {{productName}} tarayıcısı olan bir bilgisayarda çalışıyorsa orada açıp oturum açın. Aksi takdirde başka bir oturum açma yolu seçin.",
+      "work_account_code_not_offered_code_only": "Şirketinizin oturum açma hizmeti kodla oturum açmayı sunmuyor. Başka bir oturum açma yolu seçin.",
       "work_account_code_not_enabled": "Şirketinizin oturum açma hizmeti Kiro'nun kodla oturum açmasına izin vermiyor. Yöneticinizden Kiro uygulaması için cihaz koduyla oturum açmayı açmasını isteyin.",
       "choose_profile_body": "Bu şirket oturumu birden fazla Kiro profili kullanabilir. Ajanlarınızın çalışacağı profili seçin.",
       "choose_profile_hidden": "Kodla oturum açmaya izin vermeyen Kiro profilleri gizlendi ({{hidden}}).",

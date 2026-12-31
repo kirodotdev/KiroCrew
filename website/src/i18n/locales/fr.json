@@ -3772,6 +3772,7 @@
       "organization_not_found": "Kiro n’a pas trouvé ton organisation. Vérifie ton e-mail professionnel ou ton URL de démarrage, et la région si tu en as saisi une.",
       "organization_lookup_failed": "Kiro n’a pas pu rechercher ton organisation. Réessaie dans une minute.",
       "work_account_code_not_offered": "Le service de connexion de ton entreprise ne propose pas la connexion avec un code. Si {{productName}} s’exécute sur un ordinateur avec un navigateur, ouvre-le là et connecte-toi. Sinon, choisis une autre façon de te connecter.",
+      "work_account_code_not_offered_code_only": "Le service de connexion de ton entreprise ne propose pas la connexion avec un code. Choisis une autre façon de te connecter.",
       "work_account_code_not_enabled": "Le service de connexion de ton entreprise n’autorise pas Kiro à utiliser un code. Demande à ton administrateur d’activer la connexion par code d’appareil pour l’application Kiro.",
       "open_sign_in_page": "Ouvrir la page de connexion",
       "open_company_page": "Ouvrir la page de connexion de ton entreprise",
