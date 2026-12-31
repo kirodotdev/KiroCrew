@@ -17611,7 +17611,7 @@
       "notificationsLearnedRules": {
         "title": "Bot の通知",
         "toggle_label": "Bot からの通知方法を自分で選ぶ",
-        "toggle_hint": "Bot からのほとんどの通知に「すぐ知らせる」「静かに表示」「非表示」を追加します。同じものを 2 回続けて選ぶと、それ以降の同じような通知に適用されます。",
+        "toggle_hint": "Bot の通知に、選択できる設定を追加します。同じものを 2 回続けて選ぶと、その設定が維持されます。",
         "rule_now": "すぐ知らせる",
         "rule_digest": "静かに表示",
         "rule_silent": "非表示",

@@ -19829,7 +19829,7 @@
       "notificationsLearnedRules": {
         "title": "Bot bildirimleri",
         "toggle_label": "Bot'ların bana nasıl bildirim göndereceğini ben seçeyim",
-        "toggle_hint": "Bot'larınızın çoğu bildirimine “Bana haber ver”, “Sessizce göster” ve “Gizle” seçeneklerini ekler. Art arda iki kez aynısını seçtiğinizde, seçiminiz o andan itibaren bunun gibi bildirimlere uygulanır.",
+        "toggle_hint": "Bot'larınızın bildirimlerine seçebileceğiniz tercihler ekler. Bir tercihi korumak için onu art arda iki kez seçin.",
         "rule_now": "Bana haber ver",
         "rule_digest": "Sessizce göster",
         "rule_silent": "Gizle",

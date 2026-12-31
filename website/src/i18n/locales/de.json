@@ -18058,7 +18058,7 @@
       "notificationsLearnedRules": {
         "title": "Bot-Benachrichtigungen",
         "toggle_label": "Ich möchte auswählen, wie Bots mich benachrichtigen",
-        "toggle_hint": "Fügt den meisten Benachrichtigungen deiner Bots „Sofort melden“, „Leise anzeigen“ und „Ausblenden“ hinzu. Wenn du zweimal hintereinander dasselbe auswählst, gilt es ab dann für solche Benachrichtigungen.",
+        "toggle_hint": "Fügt den Benachrichtigungen deiner Bots Optionen hinzu, die du auswählen kannst. Wähle dieselbe zweimal hintereinander, um sie beizubehalten.",
         "rule_now": "Sofort melden",
         "rule_digest": "Leise anzeigen",
         "rule_silent": "Ausblenden",

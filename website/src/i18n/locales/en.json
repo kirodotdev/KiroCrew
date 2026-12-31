@@ -8484,7 +8484,7 @@
       "notificationsLearnedRules": {
         "title": "Bot notifications",
         "toggle_label": "Let me choose how bots notify me",
-        "toggle_hint": "Adds Alert me, Show quietly and Hide to most notifications from your bots. When you choose the same one twice in a row, it applies to notifications like this from then on.",
+        "toggle_hint": "Adds preferences you can select on your bots' notifications. Choose the same one twice in a row to keep it.",
         "rule_now": "Alert me",
         "rule_digest": "Show quietly",
         "rule_silent": "Hide",

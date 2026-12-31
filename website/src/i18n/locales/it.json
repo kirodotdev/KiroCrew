@@ -18505,7 +18505,7 @@
       "notificationsLearnedRules": {
         "title": "Notifiche dei Bot",
         "toggle_label": "Fammi scegliere come i Bot mi inviano le notifiche",
-        "toggle_hint": "Aggiunge Avvisami, Mostra in silenzio e Nascondi alla maggior parte delle notifiche dei tuoi Bot. Quando scegli la stessa opzione due volte di seguito, da quel momento vale per le notifiche di quel tipo.",
+        "toggle_hint": "Aggiunge preferenze che puoi selezionare nelle notifiche dei tuoi Bot. Scegli la stessa due volte di seguito per mantenerla.",
         "rule_now": "Avvisami",
         "rule_digest": "Mostra in silenzio",
         "rule_silent": "Nascondi",

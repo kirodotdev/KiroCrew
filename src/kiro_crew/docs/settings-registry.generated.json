@@ -2989,7 +2989,7 @@
       "label": "Let me choose how bots notify me",
       "tab": "notifications",
       "route": "/settings/notifications/sources?highlight=key%3Adashboard.note_feedback",
-      "hint": "Adds Alert me, Show quietly and Hide to most notifications from your bots. When you choose the same one twice in a row, it applies to notifications like this from then on.",
+      "hint": "Adds preferences you can select on your bots' notifications. Choose the same one twice in a row to keep it.",
       "configKey": "dashboard.note_feedback",
       "searchWords": "notification feedback, alert me show quietly hide, sooner later not needed, learn when to ping from my answers, teach bots when to notify me, learned notification rules, quieter bot notifications, undo a learned rule",
       "guidable": true

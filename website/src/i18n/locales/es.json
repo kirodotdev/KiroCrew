@@ -18505,7 +18505,7 @@
       "notificationsLearnedRules": {
         "title": "Notificaciones de Bot",
         "toggle_label": "Dejarme elegir cómo me notifican los Bots",
-        "toggle_hint": "Agrega Avisarme, Mostrar en silencio y Ocultar a la mayoría de las notificaciones de tus Bots. Cuando eliges la misma opción dos veces seguidas, se aplica desde entonces a las notificaciones como esa.",
+        "toggle_hint": "Agrega preferencias que puedes seleccionar en las notificaciones de tus Bots. Elige la misma dos veces seguidas para conservarla.",
         "rule_now": "Avisarme",
         "rule_digest": "Mostrar en silencio",
         "rule_silent": "Ocultar",

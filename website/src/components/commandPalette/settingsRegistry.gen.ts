@@ -3985,7 +3985,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "notifications.let-me-choose-how-bots-notify-me",
     "label": "Let me choose how bots notify me",
     "labelKey": "pages.settings.notificationsLearnedRules.toggle_label",
-    "hint": "Adds Alert me, Show quietly and Hide to most notifications from your bots. When you choose the same one twice in a row, it applies to notifications like this from then on.",
+    "hint": "Adds preferences you can select on your bots' notifications. Choose the same one twice in a row to keep it.",
     "tab": "notifications",
     "type": "toggle",
     "occurrence": 1,

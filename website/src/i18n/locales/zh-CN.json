@@ -17611,7 +17611,7 @@
       "notificationsLearnedRules": {
         "title": "Bot 通知",
         "toggle_label": "让我选择 Bot 通知我的方式",
-        "toggle_hint": "为 Bot 的大多数通知添加“提醒我”“静默显示”和“隐藏”。连续两次选择同一项后，此后的此类通知都会照此处理。",
+        "toggle_hint": "在 Bot 的通知中添加可供选择的偏好设置。连续两次选择同一项即可保留。",
         "rule_now": "提醒我",
         "rule_digest": "静默显示",
         "rule_silent": "隐藏",
