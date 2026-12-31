@@ -6481,7 +6481,8 @@ roll nothing back: their change stays pending for the next write.
 **Real pictures.** `images` (1 to 4 of `{path, caption? ≤ 24 units}`, a caption on each from two on) shows real
 pictures, and an answer's `picture` may be a path too. The Bot's own tool process reads each file
 (`mcp_mate_decision_cards._read_picture`: an absolute path, first through the read gate a chat's pictures use,
-`hooks.safe_read_file_bytes_nolink`, then no link; 15 MB each, 20 MB a card), so the gateway gets bytes and never opens a path a Bot wrote.
+`hooks.safe_read_file_bytes_nolink`, then no link; 15 MB each, 20 MB a card; on a shared server the Bot's own stub
+reads it, `mcp_sent_file`, see [mcp](../../architecture/mcp.md), "Files a call names"), so the gateway gets bytes and never opens a path a Bot wrote.
 `decision_card_images.take` tells each by its first bytes, refuses one over 16 million pixels from its header (the Bot is
 told to shrink it first, and to what size), and writes it
 again as a WebP of at most 6 million pixels (1 million on an answer) and 4 MB, turned as its camera says, on white, with none
