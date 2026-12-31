@@ -11732,6 +11732,9 @@
         "what_happened": "O que aconteceu?"
       },
       "quickAsk": {
+        "ran_out": "{{what}}: sem resposta a tempo.",
+        "ask_again": "Perguntar de novo",
+        "limit_reached": "Você atingiu o limite de uso. Tente novamente quando ele for redefinido.",
         "title_credentials": "Entrar em {{host}}",
         "title_text": "Digite seu {{what}}",
         "title_otp": "Digite seu código de {{n}} dígitos",
@@ -19394,6 +19397,7 @@
         "off_note": "Desligado: ninguém abaixo pode usar esta Crew pelo Slack.",
         "on_note": "Ligado: as pessoas abaixo que o Slack verificou podem usar esta Crew pelo Slack.",
         "warning_title": "Quem você adicionar age como você",
+        "warning_short": "Essas pessoas podem usar seus arquivos, credenciais do Git e da nuvem, ferramentas conectadas, outras conversas, memória salva e o que esta Crew lembra.",
         "warning_acts_as_you": "Essas pessoas podem colocar esta Crew para trabalhar como você, com seus arquivos, suas credenciais do Git e da nuvem e suas ferramentas conectadas.",
         "warning_threads": "Elas podem ver e agir em qualquer thread do Slack de que participem.",
         "warning_memory": "Elas também podem ler suas outras conversas e a memória salva desta Crew, e mudar o que esta Crew lembra.",
@@ -23902,7 +23906,8 @@
     "start_now_cost": "Executa sua mensagem agora, antes do limite. As outras mensagens na espera mantêm o lugar.",
     "start_now_detail": "Executa este turno acima do limite que o segura, usando um início antecipado. Os outros turnos na fila mantêm o lugar. Até dois podem começar antes ao mesmo tempo.",
     "start_now_limit": "Duas mensagens já foram iniciadas antes. Tente novamente quando uma terminar. Até lá, Iniciar agora é recusado.",
-    "start_now_unknown": "Não foi possível ler o número de inícios antecipados, então Iniciar agora ainda pode ser recusado.",
+    "start_now_unknown": "Pode ser recusado: o número de inícios antecipados não é conhecido. Se for recusado, este turno continua na fila. Executa este turno acima do limite que o segura, usando um início antecipado. Os outros turnos na fila mantêm o lugar.",
+    "start_now_capacity_failed": "Não foi possível verificar quantos turnos podem começar antes.",
     "start_now_memory": "O host não consegue confirmar se há memória suficiente disponível. Tente novamente daqui a pouco.",
     "start_now_failed": "Falha ao iniciar agora.",
     "started_ahead": "O dono da Crew iniciou um turno à frente da fila.",

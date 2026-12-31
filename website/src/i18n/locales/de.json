@@ -11473,6 +11473,9 @@
         "what_happened": "Was ist passiert?"
       },
       "quickAsk": {
+        "ran_out": "{{what}}: nicht rechtzeitig beantwortet.",
+        "ask_again": "Noch einmal fragen",
+        "limit_reached": "Dein Nutzungslimit ist erreicht. Versuch es nach dem Zurücksetzen noch einmal.",
         "title_credentials": "Bei {{host}} anmelden",
         "title_text": "{{what}} eingeben",
         "title_otp": "{{n}}-stelligen Code eingeben",
@@ -18926,6 +18929,7 @@
         "off_note": "Aus: Niemand unten kann diese Crew über Slack nutzen.",
         "on_note": "An: Wen Slack unten verifiziert hat, kann diese Crew über Slack nutzen.",
         "warning_title": "Alle, die du hinzufügst, handeln als du",
+        "warning_short": "Diese Personen können deine Dateien, Git- und Cloud-Zugangsdaten, verbundenen Tools, anderen Unterhaltungen, gespeicherten Erinnerungen und das nutzen, was sich diese Crew merkt.",
         "warning_acts_as_you": "Diese Personen können in dieser Crew Arbeit als du anstoßen – mit deinen Dateien, deinen Git- und Cloud-Zugangsdaten und deinen verbundenen Tools.",
         "warning_threads": "Diese Personen sehen jeden Slack-Thread, an dem sie beteiligt sind, und können darin handeln.",
         "warning_memory": "Diese Personen können auch deine anderen Unterhaltungen und die gespeicherten Erinnerungen dieser Crew lesen und ändern, was sich diese Crew merkt.",
@@ -23369,7 +23373,8 @@
     "start_now_cost": "Führt deine Nachricht jetzt aus, vor dem Limit. Andere wartende Nachrichten behalten ihren Platz.",
     "start_now_detail": "Führt diesen Durchlauf über das Limit hinaus aus, auf das er wartet, und nutzt einen Frühstart. Andere wartende Durchläufe behalten ihren Platz. Bis zu zwei können gleichzeitig vorzeitig starten.",
     "start_now_limit": "Zwei Nachrichten wurden bereits vorzeitig gestartet. Versuche es erneut, wenn eine endet. Bis dahin wird „Jetzt starten“ abgelehnt.",
-    "start_now_unknown": "Die Zahl der vorzeitigen Starts ließ sich nicht lesen, daher kann „Jetzt starten“ trotzdem abgelehnt werden.",
+    "start_now_unknown": "Das kann abgelehnt werden: Die Zahl der Frühstarts ist nicht bekannt. Wird es abgelehnt, bleibt dieser Durchlauf in der Warteschlange. Führt diesen Durchlauf über das Limit hinaus aus, auf das er wartet, und nutzt einen Frühstart. Andere wartende Durchläufe behalten ihren Platz.",
+    "start_now_capacity_failed": "Konnte nicht prüfen, wie viele Durchläufe vorzeitig starten können.",
     "start_now_memory": "Der Host kann nicht bestätigen, dass genügend Arbeitsspeicher verfügbar ist. Versuche es gleich noch einmal.",
     "start_now_failed": "Sofortstart fehlgeschlagen.",
     "started_ahead": "Der Crew-Besitzer hat einen Durchlauf vor der Warteschlange gestartet.",

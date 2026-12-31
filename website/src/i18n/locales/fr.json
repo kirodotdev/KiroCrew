@@ -11732,6 +11732,9 @@
         "what_happened": "Que s’est-il passé ?"
       },
       "quickAsk": {
+        "ran_out": "{{what}} : pas de réponse à temps.",
+        "ask_again": "Me redemander",
+        "limit_reached": "Ta limite d'utilisation est atteinte. Réessaie une fois qu'elle sera réinitialisée.",
         "title_credentials": "Se connecter à {{host}}",
         "title_text": "Saisis ton {{what}}",
         "title_otp": "Saisis ton code à {{n}} chiffres",
@@ -19394,6 +19397,7 @@
         "off_note": "Désactivé : personne ci-dessous ne peut utiliser cette Crew depuis Slack.",
         "on_note": "Activé : les personnes ci-dessous vérifiées par Slack peuvent utiliser cette Crew depuis Slack.",
         "warning_title": "Toute personne ajoutée agit en ton nom",
+        "warning_short": "Elle peut utiliser tes fichiers, tes identifiants Git et cloud, tes outils connectés, tes autres conversations, ta mémoire enregistrée et ce dont cette Crew se souvient.",
         "warning_acts_as_you": "Elle peut lancer du travail sur cette Crew en ton nom, avec tes fichiers, tes identifiants Git et cloud et tes outils connectés.",
         "warning_threads": "Elle peut voir et agir dans tout fil Slack auquel elle participe.",
         "warning_memory": "Elle peut aussi lire tes autres conversations et la mémoire enregistrée de cette Crew, et modifier ce dont cette Crew se souvient.",
@@ -23902,7 +23906,8 @@
     "start_now_cost": "Lance ton message maintenant, avant la limite. Les autres messages en attente gardent leur place.",
     "start_now_detail": "Exécute ce tour au-delà de la limite qui le retient, avec un démarrage anticipé. Les autres tours en file d’attente gardent leur place. Jusqu’à deux peuvent démarrer en avance en même temps.",
     "start_now_limit": "Deux messages ont déjà démarré en avance. Réessaie quand l’un d’eux se termine. D’ici là, Démarrer maintenant est refusé.",
-    "start_now_unknown": "Le nombre de démarrages anticipés n’a pas pu être lu, donc Démarrer maintenant peut encore être refusé.",
+    "start_now_unknown": "Cela peut être refusé : le nombre de démarrages anticipés n’est pas connu. En cas de refus, ce tour reste dans la file d’attente. Exécute ce tour au-delà de la limite qui le retient, avec un démarrage anticipé. Les autres tours en file d’attente gardent leur place.",
+    "start_now_capacity_failed": "Impossible de vérifier combien de tours peuvent démarrer en avance.",
     "start_now_memory": "L’hôte ne peut pas confirmer que la mémoire disponible est suffisante. Réessaie dans un moment.",
     "start_now_failed": "Échec du démarrage immédiat.",
     "started_ahead": "Le propriétaire de la Crew a démarré un tour avant la file d'attente.",
