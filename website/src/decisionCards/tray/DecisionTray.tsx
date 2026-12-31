@@ -38,6 +38,7 @@ import { AnimatePresence, motion, type HTMLMotionProps } from 'framer-motion'
 import { Minus } from 'lucide-react'
 import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import { CuedScrollBox } from '../../components/chat-input/CuedScrollBox'
 import { useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { fmtNumber } from '../../i18n/format'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
@@ -58,7 +59,7 @@ import {
   backInRow, pinTray, settleTitle, trayAtRest, slideOut, type CardParts, type Motion,
 } from './trayMotion'
 import { RowMotion, type RowHost } from './rowMotion'
-import { openGeometry, phoneRow, phoneSide, readPage } from './openFit'
+import { openGeometry, phoneRow, phoneSide, readPage, refusedBox } from './openFit'
 import { footHeight } from './cardFoot'
 import { revealScroll } from './motionFrame'
 import { CARD_BUTTON, DIM, TRAY_BUTTON, awayTransition, footFade } from './trayPaint'
@@ -107,6 +108,8 @@ const NOTICE_BOX = 'rounded-lg border border-border bg-bg-elevated px-3 py-2'
 const KEYBOARD_GOES_MS = 1000
 /** A press on the pill that lifted with no click after it was no press. */
 const NO_CLICK_MS = 300
+/** Just under the top bar. */
+const UNDER_BAR = 'calc(var(--safe-area-top, env(safe-area-inset-top)) + 52px)'
 /** The gap between the area's notices and the tray (its `gap-2`). */
 const GAP_AREA = 8
 /** The first cards of the row, whose own drawings are kept drawn ahead: each is a page of its own. */
@@ -234,6 +237,8 @@ export default function DecisionTray() {
   const rowContent = useRef<HTMLDivElement>(null)
   /** The buttons under a phone's open cards. */
   const gear = useRef<HTMLDivElement>(null)
+  /** The line under the top bar about a refused answer: outside the area, and still the tray's own. */
+  const refusedLine = useRef<HTMLDivElement>(null)
   // The row's one clock for every open, close and switch (`rowMotion`).
   const driver = useRef(new RowMotion())
   // Read in every render, as the open card's own width is (`readPage`): put away, the tray does not hear of a phone that is folded or turned.
@@ -539,7 +544,7 @@ export default function DecisionTray() {
   }, [narrow])
   /** The page as a phone's keyboard leaves it, with the tray where it comes to rest and not where it is on its way there. */
   const read = useCallback((tr: HTMLElement, face?: HTMLElement | null) => {
-    const p = readPage(tr, narrow, face)
+    const p = readPage(tr, narrow, face, refusedLine.current)
     return narrow ? { ...p, trayBottom: p.trayBottom - stand.off, viewH: stand.height } : p
   }, [narrow, stand])
   const hostOf = useCallback((): RowHost | null => {
@@ -775,6 +780,11 @@ export default function DecisionTray() {
   useLayoutEffect(() => { measureRef.current() }, [stands, windowH])
   // So is where the input box under it ends, and once more when the card has landed: a keyboard has taken the box with it by then.
   useLayoutEffect(() => { if (narrow && openId) setFoot(footHeight(below + TRAY_PAD.bottom)) }, [narrow, openId, below, lift, windowH, viewW, flying])
+  // Said in the refused card while it stands open, and else under the top bar with the card's title: over the tray, another open card would cover it.
+  const refusedHere = refused !== null && openCardData !== null && sameQuestion(refused, openCardData)
+  const refusedAway = refusedHere ? null : refused, refusedAt = refusedBox(windowH - stands)
+  // A tall open card makes room for it, and takes the room back.
+  useLayoutEffect(() => { follows.current = lifted.current !== null; measureRef.current() }, [refusedAway])
   // A phone's card fades at the row's ends by where it is drawn, so on its way too, and once more in its place.
   shift.current.onStep = narrow ? () => { const h = hostOf(); if (h && motions.current.size === 0) driver.current.phoneCut(h) } : null
   shift.current.onRest = () => { if (motions.current.size === 0) measureRef.current() }
@@ -931,7 +941,7 @@ export default function DecisionTray() {
     const k = keys.current
     const onKey = (e: KeyboardEvent) => {
       const at = e.target as Node | null
-      if (goesDownRef.current || (at !== document.body && !area.current?.contains(at))) return
+      if (goesDownRef.current || (at !== document.body && !area.current?.contains(at) && !refusedLine.current?.contains(at))) return
       const way = keyWay(e)
       if (!way || !steps.current.beside(way)) return
       e.preventDefault()
@@ -1210,7 +1220,7 @@ export default function DecisionTray() {
     const pressed = (at: EventTarget | null) => {
       // On the dimmed page with the settings open, it closes only them (the scrim's own press, below).
       if (at instanceof Element && at.closest('[data-testid=decision-tray-scrim]') && panelOpen()) return
-      if (at instanceof Element && !area.current?.contains(at) && !at.closest('[data-tray-panel]') && !document.querySelector('[aria-modal="true"], [data-picture-viewer]')) putAway.current(true)
+      if (at instanceof Element && !area.current?.contains(at) && !refusedLine.current?.contains(at) && !at.closest('[data-tray-panel]') && !document.querySelector('[aria-modal="true"], [data-picture-viewer]')) putAway.current(true)
     }
     const press = (e: PointerEvent) => pressed(e.target)
     // A press in a frame is told only to the frame: here the window loses the focus to it. A frame that takes the focus by itself is not under the pointer.
@@ -1247,9 +1257,8 @@ export default function DecisionTray() {
   const bin = (place: DeclineKeyProps['place']) => openCardData && (
     <DeclineKey card={openCardData} asked={asked} place={place} reduced={reduced} still={takesPress} onDecline={(c, label) => answer(c, DECLINED_ANSWER_ID, label)} />
   )
-  // Said in the refused card while it stands open, since it covers the line over the tray.
-  const refusedHere = refused !== null && openCardData !== null && sameQuestion(refused, openCardData)
-  const notices = listFailed || (listStale && !refused) || (refused !== null && !refusedHere)
+  // A refused answer already says what happened, so the list's own lines stay out of its way.
+  const notices = (listFailed || listStale) && !refused
   const shown = (!trayShown && listFailed) || (minimized && notices)
   // What a Bot drew stands ready while the tray is minimized: a frame mounted at the press would come up empty.
   const keepsFaces = rows.slice(0, DRAWN_AHEAD).some(c => c.drawn)
@@ -1333,7 +1342,7 @@ export default function DecisionTray() {
       data-tray-floats=""
       className="fixed left-safe right-safe z-[64] flex flex-col justify-end pointer-events-none"
       // What a minimized tray has to say stands under the top bar: at the bottom it would cover the input box.
-      style={{ ...fx, ...(minimized ? { top: 'calc(var(--safe-area-top, env(safe-area-inset-top)) + 52px)' } : { bottom: `max(${stands}px, var(--safe-area-bottom, env(safe-area-inset-bottom)))` }) }}
+      style={{ ...fx, ...(minimized ? { top: UNDER_BAR } : { bottom: `max(${stands}px, var(--safe-area-bottom, env(safe-area-inset-bottom)))` }) }}
     >
       <p className="sr-only" role="status" aria-live="polite" data-testid="decision-tray-said">{said}</p>
       <div
@@ -1346,11 +1355,8 @@ export default function DecisionTray() {
         <div data-testid="decision-tray-notices" className={`flex flex-col gap-2 pointer-events-auto ${minimized ? 'w-[320px]' : 'w-full'}`} style={{ width: minimized || !trayShown ? undefined : noticeW, maxWidth: `min(${TRAY_CAP}px, 100%)` }}>
           {/* No hand-off: what the page above the tray holds (a chat draft, a form) is unsaved local state. */}
           {listFailed && <div className={NOTICE_BOX}><ErrorNotice message={t('decisionCards.list_unavailable')} variant="inline" /></div>}
-          {/* No hand-off: the same unsaved page. A refused answer already says what
-              happened, so the stale line stays out of its way. */}
-          {listStale && !refused && <div className={NOTICE_BOX}><ErrorNotice message={t('decisionCards.list_stale')} variant="inline" impact="partial" /></div>}
           {/* No hand-off: the same unsaved page. */}
-          {refused && !refusedHere && <div className={NOTICE_BOX}><ErrorNotice message={t('decisionCards.not_sent')} variant="inline" onDismiss={dismissRefused} /></div>}
+          {listStale && <div className={NOTICE_BOX}><ErrorNotice message={t('decisionCards.list_stale')} variant="inline" impact="partial" /></div>}
         </div>
       )}
       {/* Gone with its last card, it is minimized again for the next one. */}
@@ -1498,8 +1504,22 @@ export default function DecisionTray() {
         )}
       </AnimatePresence>
       </div>
-      <TrayBarIcon slot={barSlot} shown={trayShown && (minimized || pillUp || armed || goesDown)} count={pillCount} allDone={allDone} faces={faces} reduced={reduced} countFg={rgbCss(palette.countFg)} coming={flying === 'bar' && !pillStood.current} nudge={nudge} notices={notices} onPress={notices ? undefined : arm} onOpen={() => bringOpen()} />
+      <TrayBarIcon slot={barSlot} shown={trayShown && (minimized || pillUp || armed || goesDown)} count={pillCount} allDone={allDone} faces={faces} reduced={reduced} countFg={rgbCss(palette.countFg)} coming={flying === 'bar' && !pillStood.current} nudge={nudge} notices={notices || refusedAway !== null} onPress={notices || refusedAway ? undefined : arm} onOpen={() => bringOpen()} />
     </section>
+    {/* After the area, so it stands over an open card, and out of it, so it keeps its place as the tray and the cards come and go.
+        No hand-off: the same unsaved page. */}
+    {refusedAway && (
+      <div data-tray-floats="" className="fixed left-safe right-safe z-[64] flex justify-center pointer-events-none" style={{ top: 'var(--safe-area-top, env(safe-area-inset-top))', marginTop: refusedAt.top, paddingLeft: TRAY_SIDE, paddingRight: TRAY_SIDE }}>
+        {/* The frame stands still and whole, with the close button in view, while the words scroll in it. */}
+        <div ref={refusedLine} data-testid="decision-tray-notices" className="flex max-w-full rounded-lg bg-bg-elevated pointer-events-auto" style={{ width: refusedAt.width, maxHeight: refusedAt.maxHeight }}>
+          <div className="flex w-full rounded-lg border border-danger/40 bg-danger-subtle">
+            <CuedScrollBox className="w-full overscroll-contain scrollbar-none [&_button]:sticky [&_button]:top-2.5">
+              <ErrorNotice title={refusedAway.title} message={t('decisionCards.not_sent')} onDismiss={dismissRefused} className="border-0! bg-transparent!" />
+            </CuedScrollBox>
+          </div>
+        </div>
+      </div>
+    )}
     {/* Over the page and under its drawers, their dimmed page and its dialogs (from z 46). */}
     <span ref={setPageSlot} data-testid="decision-bar-slot" data-place="page" className="fixed z-[44] flex items-center empty:hidden" />
     </>

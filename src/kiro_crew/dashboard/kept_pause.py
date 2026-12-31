@@ -37,8 +37,8 @@ _KEEP_SECS = 3.5
 #: pause with it: the model rounds, and it took a moment to answer the message.
 _SAME_BEFORE_SECS = 60
 _SAME_AFTER_SECS = 15
-#: The longest a person's Stop waits for its kept pauses to leave the disk.
-_REMOVE_SECS = 1.0
+#: The longest a person's Stop waits until it is on the disk that it called the kept pauses off.
+_SAVE_SECS = 1.0
 #: How often, and how long apart, the sleep's own call is looked for: its frame may be read a
 #: moment after its first ping is here.
 _CALL_LOOKS = 20
@@ -49,11 +49,12 @@ _TAIL = (
     "A message had ended that `wait` early. First look back at what came after it, then take each "
     "step listed above by itself. One that was done since, even too early or with a result you "
     "doubt, or that the user called off, is settled: do not do it again and do not repeat its "
-    "result. Do each one that is still open now, once, and tell the user the result. If a "
-    "`schedule` of yours is still to come, `cancel` it only if it wakes once and asks only for a "
-    "step listed above: leave every other one. If no step was open, end this turn with one short "
-    "line. If another step still has to wait for its time, call `wait` for the rest of that time: "
-    "nothing else brings it back."
+    "result. Do each one that is still open now, once, and tell the user the result. A `schedule` "
+    "of yours that wakes once, asks only for a step listed above and is due within about a minute "
+    "of the time this wake-up was due stands for this same pause: `cancel` it. Leave every other "
+    "one, also one that asks for such a step at another time. If no step was open, end this turn with one short line. If "
+    "another step still has to wait for its time, call `wait` for the rest of that time: nothing "
+    "else brings it back."
 )
 _tasks: set[asyncio.Task[Any]] = set()
 
@@ -75,60 +76,94 @@ def _spawn(work: Any) -> asyncio.Task[Any]:
 
 
 def _remove(wakes: Any, ids: list[str], tab: str) -> asyncio.Task[Any] | None:
-    """Take the called off pauses *ids* off the disk, in a task of its own."""
+    """Take the pauses *ids* off the schedules' store, in a task of its own."""
 
     async def remove() -> None:
         try:
-            await wakes.remove_called_off(ids)
-        except Exception:  # noqa: BLE001 - called off all the same until a restart
+            await wakes.remove_pauses(ids)
+        except Exception:  # noqa: BLE001 - its own time ends it: called off, or a second look back
             logger.warning("kept pause: not removed for %s", tab, exc_info=True)
 
-    if not ids:
-        return None
-    logger.info("kept pause: %d of %s called off", len(ids), tab)
-    return _spawn(remove())
+    return _spawn(remove()) if ids else None
 
 
-def hold(state: Any, slot: Any) -> list[str]:
+def hold(state: Any, slot: Any) -> str | None:
     """A person asks to stop *slot*'s chat: none of its kept pauses starts a turn from here on,
-    with no await. Their ids, for :func:`drop` once the Stop took and :func:`undo` when it did
-    not."""
+    with no await. What :func:`drop` takes once the Stop took and :func:`undo` when it did not."""
     from kiro_crew.scheduling.chat_wakes import conversation_of
 
     wakes = getattr(state, "_wakes", None)
     if wakes is None:
-        return []
+        return None
     chat = conversation_of(slot)
-    ids: list[str] = wakes.call_off(chat) if chat is not None else []
-    return ids
+    if chat is None:
+        return None
+    wakes.stops.hold(chat.inbox)
+    return chat.inbox
 
 
-def undo(state: Any, held: list[str]) -> None:
-    if held:
-        state._wakes.call_back(held)
+def undo(state: Any, held: str | None) -> None:
+    from kiro_crew.scheduling.chat_wakes import conversation_in
+
+    if held is None:
+        return
+    state._wakes.stops.release(held, took=False)
+    chat = conversation_in(held)
+    news = state._wakes.news_for(chat) if chat is not None else None
+    if news is not None:
+        news.set()  # One that came due meanwhile waits in the inbox.
 
 
-def drop(state: Any, slot: Any, held: list[str]) -> asyncio.Task[Any] | None:
-    return _remove(state._wakes, held, slot.key) if held else None
+def drop(state: Any, slot: Any, held: str | None) -> asyncio.Task[Any] | None:
+    """The Stop took: what the chat put off until now never runs, over a restart too."""
+    from kiro_crew.scheduling.chat_wakes import conversation_in
+
+    if held is None:
+        return None
+    wakes = state._wakes
+    chat = conversation_in(held)
+    ids = [job.id for job in wakes.kept_pauses(chat, off=True)] if chat is not None else []
+    if ids:
+        wakes.stops.expect(held)  # Also when the file that says so could not be read.
+    if not wakes.stops.release(held, took=True):
+        return None  # The chat never had one.
+    logger.info("kept pause: those of %s called off", slot.key)
+
+    async def save() -> None:
+        try:
+            await wakes.save_stops()
+        except OSError as exc:
+            logger.warning("kept pause: the stop of %s is not saved (%s)", slot.key, exc.strerror)
+        # Not needed for the Stop to hold, and that store can be busy: nobody waits for it.
+        _remove(wakes, ids, slot.key)
+
+    return _spawn(save())
 
 
-async def dropped(state: Any, slot: Any, held: list[str]) -> None:
+async def dropped(state: Any, slot: Any, held: str | None) -> None:
     """:func:`drop`, and wait for the disk, so that a restart right after the Stop does not
     bring the pauses back. Not for long: the person waits for the Stop."""
     task = drop(state, slot, held)
-    if task is not None and not (await asyncio.wait({task}, timeout=_REMOVE_SECS))[0]:
-        logger.warning("kept pause: still on the disk after the stop of %s", slot.key)
+    if task is not None and not (await asyncio.wait({task}, timeout=_SAVE_SECS))[0]:
+        logger.warning("kept pause: the stop of %s is still being saved", slot.key)
 
 
-def is_conductor(state: Any, session_key: str, provider: Any) -> bool:
-    """Whether the chat of *session_key* runs a conductor. Only a Kiro Agent session records
-    the agent it runs on the provider (``session_agent``); on any other harness the session's
-    own record names it."""
-    from kiro_crew.agent_sdk.background_tasks import CHAT_CONDUCTOR, chat_kind
-    from kiro_crew.agent_sdk.spec_hooks import session_agent
+def is_conductor(session_key: str, slot: Any) -> bool:
+    """Whether *slot*'s chat, asked for by *session_key*, runs Conductor mode."""
+    from kiro_crew import crew_mode
+    from kiro_crew.agent_sdk.background_tasks import CHAT_CONDUCTOR, CHAT_PLAIN, chat_kind
 
-    agent = session_agent(provider, "") or state.sessions.get_agent(session_key)
-    return bool(chat_kind(session_key, agent) == CHAT_CONDUCTOR)
+    agent = getattr(slot, "agent", "")
+    # A chat whose conductor the settings do not name reads as plain there; its stamp says it.
+    return chat_kind(session_key, agent) in (
+        CHAT_CONDUCTOR,
+        CHAT_PLAIN,
+    ) and crew_mode.runs_crew_mode(
+        agent,
+        getattr(slot, "agent_kind", ""),
+        getattr(slot, "mode", ""),
+        getattr(slot, crew_mode.STAMP_FIELD, ""),
+    )
 
 
 async def after_ping(
@@ -144,7 +179,7 @@ async def after_ping(
     wakes = getattr(state, "_wakes", None)
     if wakes is None or reply.get("end_wait_reason") != "queued":
         return
-    if not is_conductor(state, request.headers.get("X-Session-Key", "").strip(), provider):
+    if not is_conductor(request.headers.get("X-Session-Key", "").strip(), slot):
         return
 
     async def run() -> bool:
@@ -203,23 +238,23 @@ async def _keep(
     from kiro_crew import crew_pause
     from kiro_crew.channel_host import wake_rights
     from kiro_crew.dashboard.handlers.automation import _calling_slot, _conversation
-    from kiro_crew.scheduling.chat_wakes import PAUSE_PREFIX
+    from kiro_crew.scheduling.chat_wakes import conversation_of
 
     # Read before anything is awaited, as the ``schedule`` tool's route does: the turn that
     # waited and its rights.
     session_key = request.headers.get("X-Session-Key", "").strip()
     if _calling_slot(state, session_key) is not slot or crew_pause.stopping(slot):
         return False  # The turn a person's Stop is ending still pings until it is over.
-    turn, stops, follows = slot.task, slot._stop_generation, wake_rights.setter_follows(slot)
-    now = time.time()
+    turn, follows = slot.task, wake_rights.setter_follows(slot)
+    now, began = time.time(), wakes.stops.now()
+    own = conversation_of(slot)
+    if own is not None:
+        wakes.stops.expect(own.inbox)  # Before anything is awaited: a Stop from here on counts.
     due = now + max(0, min(1800, int(body.get("remaining") or 0)))
-
-    def same_turn() -> bool:
-        return slot.task is turn and slot._stop_generation == stops
 
     call = await _own_call(request, slot, provider, body)
     chat = await _conversation(state, slot, "schedule") if call is not None else None
-    if call is None or chat is None or not same_turn():
+    if call is None or chat is None or slot.task is not turn:
         return False
     pid = call.get("until_pid")
     if pid is not None and str(pid) not in ("0", "1"):
@@ -240,14 +275,20 @@ async def _keep(
         _text(list(reasons)),
         {"at_ts": due},
         follows=follows,
-        lends=lambda: same_turn() and wake_rights.setter_follows(slot) == follows,
-        name_prefix=PAUSE_PREFIX,
+        lends=lambda: slot.task is turn and wake_rights.setter_follows(slot) == follows,
+        pause_began=began,
     )
-    if slot._stop_generation != stops or crew_pause.stopping(slot):
-        # A person's Stop came while it was stored, and did not find it.
-        drop(state, slot, wakes.call_off(chat, [made["id"]]))
+    if wakes.stops.state(chat.inbox, began, made["id"]) == "off":
+        # A person's Stop took while it was stored. Pause all is none: Resume all brings it.
+        _remove(wakes, [made["id"]], chat.tab)
         return False
-    wakes.call_off(chat, joined)
-    _remove(wakes, joined, chat.tab)
+    if joined:
+        # At once and on the disk: the store can be busy, one can come due, or Kiro Crew restart.
+        wakes.stops.supersede(chat.inbox, joined)
+        try:
+            await wakes.save_stops()
+        except OSError as exc:
+            logger.warning("kept pause: replaced ones not saved (%s)", exc.strerror)
+        _remove(wakes, joined, chat.tab)
     logger.info("kept pause: %s of %s", made["id"], slot.key)
     return True

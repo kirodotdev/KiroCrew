@@ -246,6 +246,8 @@ class _ChatTurn:
     _deferred_cut_text: "str"
     died_notice: "_TurnDiedNote | None"
     _gave_up: "bool"
+    # A job's turn whose engine died: ``failed_job_turns`` starts the turn that goes on.
+    _job_turn_cut: "bool"
     _deferred_options_expiry: "bool"
     _deny_override: "DenyOverrideOffer | None"
     # The web term an organisation's ``ask`` rule names for this request, or ""
@@ -536,6 +538,9 @@ class _ChatTurn:
     _turn_tool_identities: "list[tuple[str, str, str, bool]]"
     _turn_usage_noted: "bool"
     _turn_usage_persisted: "bool"
+    _app_turn_counted: "bool"
+    _app_turn_pending: "str"
+    _app_turn_replayed: "bool"
     _user_authority_text: "str"
     # A consumed user steer was dropped from ``_user_authority_text`` by its size
     # bound, so a capacity request or count it carried is not there to read. The

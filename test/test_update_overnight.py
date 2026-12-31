@@ -1191,8 +1191,7 @@ def test_only_chat_turns_the_record_resumes_are_left_out():
 
     slots = {"open": _chat(key="open")}
     census = [
-        # The chat page's turn, counted by its provider and its task: resumed.
-        _turn("open"),
+        # The chat page's turn: resumed.
         _turn("open"),
         # A channel thread nobody opened here: no slot, no name.
         _turn(""),

@@ -109,6 +109,18 @@ def _purpose_of(obj: dict[str, Any], slot: str) -> str:
     return "automation" if session_category(slot) == "bg" else "turn"
 
 
+def _billed(obj: dict[str, Any], key: str) -> bool:
+    """Whether the token row *obj* billed a finite, positive amount in *key*."""
+    value = _finite_number(obj.get(key))
+    return value is not None and value > 0
+
+
+def _skip_spend_row(obj: dict[str, Any], field: str, split: bool) -> bool:
+    """Exclude other-unit turns and leave unbilled split turns to the credits view."""
+    other = "credits" if field == "cost" else "cost"
+    return not _billed(obj, field) and (_billed(obj, other) or (split and field == "cost"))
+
+
 def _per_turn(e: dict[str, Any], places: int = 1) -> float:
     t = int(e["turns"])
     return round(float(e["credits"]) / t, places) if t else 0.0
@@ -323,10 +335,6 @@ def cost_breakdown(
             except (OSError, UnicodeDecodeError):
                 continue
 
-    def _billed(obj: dict[str, Any], key: str) -> bool:
-        value = _finite_number(obj.get(key))
-        return value is not None and value > 0
-
     # The unit is read off the rows rather than the configured harness: a
     # dollar-billed harness records `cost` and leaves `credits` empty, and the
     # store may hold turns from a harness other than the current default. A
@@ -360,10 +368,8 @@ def cost_breakdown(
     split = mixed or spend_field is not None
     # Dollars keep their cents; credits read to one decimal as before.
     places = 4 if unit == "usd" else 1
-    other = "credits" if field == "cost" else "cost"
-
     for obj, ts_raw, ts_epoch in _window_rows():
-        if not _billed(obj, field) and (_billed(obj, other) or (split and field == "cost")):
+        if _skip_spend_row(obj, field, split):
             continue
         raw_credits = obj.get(field)
         # Shards written before the persist-side guard can already

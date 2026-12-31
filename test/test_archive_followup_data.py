@@ -130,7 +130,7 @@ def test_crew_mode_stays_unlocked_for_a_new_chat(tmp_path: Path) -> None:
 def test_retention_reads_a_segment_without_the_chat_lock(tmp_path, monkeypatch) -> None:
     _live(tmp_path, _row("user", "now"))
     old = _segment(tmp_path, "20200101-000000", json.dumps(ROTATE), _row("user", "then"))
-    os.utime(old, (1, 1))
+    os.utime(old, (1_600_000_000, 1_600_000_000))
     judge = history_archive_text._judge_segment
     free: list[bool] = []
 
@@ -147,7 +147,8 @@ def test_retention_reads_a_segment_without_the_chat_lock(tmp_path, monkeypatch) 
         return judge(path, recorded)
 
     monkeypatch.setattr(history_archive_text, "_judge_segment", judged)
-    removed = history_archive_text.remove_expired_segments(tmp_path, {KEY: [old]}, 1000.0)
+    cutoff = 1_600_001_000.0
+    removed = history_archive_text.remove_expired_segments(tmp_path, {KEY: [old]}, cutoff)
 
     assert (free, removed, old.exists()) == ([True], 1, False)
 

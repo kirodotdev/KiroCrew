@@ -70,8 +70,8 @@ def _shells_read_alike(raw_text: str) -> bool:
     """Whether *raw_text*'s payload walk finds the sources it finds lowered, and each of
     those sources names the same shell payloads as written as lowered, in each tokenizing
     the walk and the script finder use. A shell named in upper case (``BASH``, which a
-    case-insensitive file system runs) can carry one only lowered, where the script finder
-    can merge it with another script that lowers to the same text."""
+    case-insensitive file system runs) carries one in both readings, and its script can
+    lower to another's, where the script finder can merge the two."""
     n = _shell_normalizer
     walk = n._shell_payload_walk(raw_text)
     if [s.lower() for s, _ in walk] != _shell_payload_sources(raw_text.lower()):
