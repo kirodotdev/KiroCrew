@@ -45,6 +45,22 @@ interface PendingConfirm {
   resolve: (confirmed: boolean) => void
 }
 
+/** Told of each confirm any `useConfirm` asks, while `hearConfirms` keeps them. */
+const hearers = new Set<(answered: Promise<boolean>) => void>()
+
+/**
+ * Hear each confirm any `useConfirm` asks from now on, as the promise of the
+ * person's answer, until the returned stop. For a caller that hands a leave
+ * guard a continuation: the guard answers only a boolean, so this is how that
+ * caller learns the guard asked the person, and when they answered. A guard's
+ * own `then` on the answer runs after a hearer's, so a hearer that needs to
+ * know whether the guard resumed reads it a task later.
+ */
+export function hearConfirms(onAsked: (answered: Promise<boolean>) => void): () => void {
+  hearers.add(onAsked)
+  return () => { hearers.delete(onAsked) }
+}
+
 /**
  * Promise-based confirm for one component: `confirm(opts)` resolves `true`
  * only when the user presses the confirm button; Cancel, Escape, the X
@@ -72,7 +88,7 @@ export function useConfirm(): {
   const lastOptsRef = useRef<ConfirmOptions | null>(null)
 
   const confirm = useCallback((opts: ConfirmOptions) => {
-    return new Promise<boolean>(resolve => {
+    const answered = new Promise<boolean>(resolve => {
       // A second ask while one is open answers the first "no" rather than
       // leaking its promise (and its awaiting caller) forever.
       pendingRef.current?.resolve(false)
@@ -81,6 +97,8 @@ export function useConfirm(): {
       lastOptsRef.current = opts
       setPending(next)
     })
+    for (const hear of [...hearers]) hear(answered)
+    return answered
   }, [])
 
   const settle = useCallback((confirmed: boolean) => {

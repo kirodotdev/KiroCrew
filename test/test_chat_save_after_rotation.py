@@ -2,9 +2,10 @@
 
 ``ConversationLog.append`` rotates a transcript past ``_SESSION_MAX_BYTES``: it keeps
 the newest ``_SESSION_KEEP_LINES`` (200) rows and archives the rest. A dashboard
-chat's own saves never rotate, so the first row another writer appends to a long
-chat rotates it under the open slot: a workflow result's durable copy
-(``append_if_absent``), or a channel transport's turn on a channel tab. The slot's
+chat's own save rotates too (``test_save_rotates_dashboard_chat``), but only rows of
+its frozen prefix; another writer's append rotates the file under the open slot past
+that bound: a workflow result's durable copy (``append_if_absent``), or a channel
+transport's turn on a channel tab. The slot's
 ``_disk_older_count`` still counts the rows older than its window in the file as it
 was; the next save must not take that many lines of the rotated file, rows its
 window also holds, as its frozen prefix.

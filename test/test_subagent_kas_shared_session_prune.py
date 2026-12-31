@@ -305,3 +305,36 @@ def test_a_prune_keeps_the_session_a_continuation_records_in_its_store(
     held = newest_home != "two" and not newest_due
     assert [first.exists(), newest.exists()] == [held, held or newest_home == "two"]
     assert _kept(*CHAIN) == [False, not newest_due]
+
+
+def test_a_folder_kept_for_its_scratch_parent_keeps_its_session(monkeypatch):
+    from kiro_crew import agent_scratch_trees
+
+    _seed("bf_run", parent="", keep=False, age=PAST_TTL, sid="sess_bf")
+    sp.update_state("bf_run", parent_session="dashboard:chat-1-1790000000")
+    monkeypatch.setattr(agent_scratch_trees, "backfill_parent", lambda key, parent: False)
+    _prune()
+    assert not _queued("sess_bf") and _kept("bf_run") == [True]
+
+    monkeypatch.setattr(agent_scratch_trees, "backfill_parent", lambda key, parent: True)
+    _prune()
+    assert _queued("sess_bf") and _kept("bf_run") == [False]
+
+
+@pytest.mark.parametrize("named", ["sess_now", "sess_old"], ids=["named_last", "named_first"])
+@pytest.mark.parametrize("past", [False, True], ids=["in_window", "past_window"])
+def test_a_folder_a_failed_cleanup_keeps_still_has_the_session_it_names(named, past, monkeypatch):
+    """Inside the retry window the kept folder still has it; past it every session goes."""
+    failing = "sess_old" if named == "sess_now" else "sess_now"
+    age = PAST_TTL + (sp._UNRECLAIMABLE_LOOKUP_MAX_AGE_SECS if past else 0)
+    _seed("fail_run", parent="", keep=False, age=None, sid="sess_old")
+    _seed("fail_run", parent="", keep=False, age=age, sid="sess_now", new=False)
+    sp.update_state("fail_run", session_id=named)
+    cleanup = sp._cleanup_session_files_sync
+    monkeypatch.setattr(
+        sp, "_cleanup_session_files_sync", lambda s, *a, **k: s != failing and cleanup(s, *a, **k)
+    )
+
+    _prune()
+
+    assert _queued(named) == past and _kept("fail_run") == [not past]

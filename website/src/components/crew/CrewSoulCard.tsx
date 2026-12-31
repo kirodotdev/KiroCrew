@@ -6,6 +6,7 @@ import ErrorNotice from '../ErrorNotice'
 import { api } from '../../api/client'
 import { membersRosterQuery } from '../../api/membersQuery'
 import { i18nT } from '../../i18n/t'
+import { useHeldReadError } from '../../utils/queryReadFailed'
 
 /** The Bot editor's Soul section: who this Bot is and, with the switch on, how it
  *  talks in place of the reply style set in Settings. Its own Save, like the
@@ -23,6 +24,9 @@ export default function CrewSoulCard({ member, onDirtyChange }: {
   const queryClient = useQueryClient()
   const roster = useQuery(membersRosterQuery)
   const slug = roster.data?.find(row => row.name === member)?.slug ?? ''
+  // Held through the 30s re-read of a failed roster, which clears `error`
+  // while it runs: keyed on `roster.error`, the notice would blink out for each re-read.
+  const { error: rosterError } = useHeldReadError(roster)
   const queryKey = ['member-soul', slug, member] as const
   const soul = useQuery({
     queryKey,
@@ -60,7 +64,7 @@ export default function CrewSoulCard({ member, onDirtyChange }: {
   const charCount = Array.from(value.soul).length
   const tooLong = charCount > maxChars
   const edit = (next: Partial<{ soul: string; voice: boolean }>) => setDraft({ ...value, ...next })
-  const readError = soul.error ?? roster.error ?? (roster.isSuccess && !slug ? new Error(i18nT('crewEditorNext.soul_no_bot')) : null)
+  const readError = soul.error ?? rosterError ?? (roster.isSuccess && !slug ? new Error(i18nT('crewEditorNext.soul_no_bot')) : null)
 
   return (
     <div className="flex flex-col gap-4" style={{ maxWidth: 620 }} data-testid="next-pane-soul">

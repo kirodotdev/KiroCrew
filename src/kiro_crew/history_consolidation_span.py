@@ -24,6 +24,7 @@ from kiro_crew.consolidation_marker_keys import (  # noqa: F401 - re-exported in
     _CONSOLIDATION_SUBOFFSET_META_KEYS,
     AttemptedSpan,
 )
+from kiro_crew.external_message_contract import is_out_of_memory
 from kiro_crew.history_projection import DISPLAY_ONLY_ROLES
 from kiro_crew.image_refs import strip_image_refs
 from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
@@ -177,12 +178,13 @@ def _persistence_disabled() -> bool:
     ``memory.writes_enabled`` the writes-only one; either off answers True. Consolidation
     is the largest automatic writer (lessons, semantic, episodic, preferences,
     projects, history, auto-skills all flow from one pass), so a disabled
-    system must not schedule it — pausing entirely rather than run-and-discard,
+    system must not start it — pausing entirely rather than run-and-discard,
     so no LLM turn is ever billed for output that would be thrown away.
     Read through ``KiroCrewConfig.load()`` (fingerprint-cached, so per-turn
     checks cost a stat) rather than a constructor flag, so flipping the key
-    takes effect without a gateway restart. Imported lazily to keep this
-    module's import graph light (same rationale as the facade seams above).
+    takes effect without a gateway restart. That stat can block on a slow disk,
+    so a caller on the event loop reads this in a worker thread. Imported lazily
+    to keep this module's import graph light (same rationale as the facade seams above).
     """
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.config.memory_sections import memory_writes_off_key
@@ -219,13 +221,19 @@ def _fmt_message(message: dict, *, prestripped: bool = False) -> str:
     return f"[{message.get('ts', '?')[:16]}] {message['role'].upper()}{tools}: {content}"
 
 
+def _never_prompted(message: dict) -> bool:
+    """Whether no consolidation prompt carries *message*: a display-only row, a return
+    summary, or a row of a turn an outside message opened (``external_message_contract``)."""
+    return (
+        message.get("role") in DISPLAY_ONLY_ROLES
+        or is_warm_task_brief_message(message)
+        or is_out_of_memory(message)
+    )
+
+
 def _prompt_rows(messages: list[dict]) -> list[dict]:
-    """*messages* without display-only rows, which no consolidation prompt carries."""
-    return [
-        m
-        for m in messages
-        if m.get("role") not in DISPLAY_ONLY_ROLES and not is_warm_task_brief_message(m)
-    ]
+    """*messages* without the rows no consolidation prompt carries."""
+    return [m for m in messages if not _never_prompted(m)]
 
 
 def _consolidation_chunk(messages: list[dict]) -> list[dict]:
@@ -245,7 +253,7 @@ def _consolidation_chunk(messages: list[dict]) -> list[dict]:
     used = 0
     rendered_any = False
     for index, message in enumerate(messages):
-        if message.get("role") in DISPLAY_ONLY_ROLES or is_warm_task_brief_message(message):
+        if _never_prompted(message):
             continue
         # One separator per rendered message after the first, matching the
         # "\n".join the prompt builder performs over exactly these strings.
@@ -265,7 +273,7 @@ def _head_exceeds_budget(message: dict) -> bool:
     by any provider that enforces a context ceiling, so it is the message that
     sub-chunking slices rather than prompts whole.
     """
-    if message.get("role") in DISPLAY_ONLY_ROLES or is_warm_task_brief_message(message):
+    if _never_prompted(message):
         return False
     return len(_fmt_message(message)) > _CONSOLIDATION_PROMPT_BUDGET_CHARS
 

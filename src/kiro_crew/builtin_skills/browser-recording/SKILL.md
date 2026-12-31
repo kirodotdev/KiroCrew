@@ -1,6 +1,6 @@
 ---
 name: browser-recording
-description: Record a browser flow as video/GIF evidence for animations, transitions and multi-step interactions a still screenshot cannot prove. Uses the project's Playwright via a bundled runner, then ffmpeg to mp4 + GIF. Use when asked to record a demo or GIF, or when a UI change involves motion.
+description: "Use when asked to record a demo, video or GIF, or a UI change has motion a screenshot cannot prove (animations, transitions, multi-step interactions): mp4/GIF evidence of a browser flow (Playwright)."
 triggers: screen recording, gif, record a video, video capture, demo video, capture the animation
 ---
 
@@ -182,7 +182,7 @@ to a screenshot sequence and say explicitly that motion could not be captured.
 
 - `feature-demo-recording` — a cinematic, narrated mp4 demo for Slack
   (auto-zoom, caption cards, camera polish). Use it for showing off a
-  finished feature. (Ships with the dev_fleet app, not as a built-in skill,
+  finished feature. (Ships with the Dev Fleet app, not as a built-in skill,
   so it is only available where that app is installed.)
 - `browser-recording` (this skill) — the GIF-for-PR evidence gate. Use it to
   prove a GUI change works, embedded in the PR from the real server flow.

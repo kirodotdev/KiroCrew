@@ -56,7 +56,7 @@ def test_a_result_without_any_guide_is_answered_in_words_and_promises_none() -> 
 
 
 def test_a_preview_feature_is_answered_in_words_without_offering_to_show_it() -> None:
-    for query, lang in (("webhooks", "en"), ("新建 webhook", "zh-CN")):
+    for query, lang in (("artifact deploy", "en"), ("coder url", "en")):
         nxt = mcp_guide._find_ui_next(ui_index.find_ui(query, lang))
         assert nxt == mcp_guide._PREVIEW_NOTE, query
         assert "Never say you can show" in nxt and "preview" in nxt

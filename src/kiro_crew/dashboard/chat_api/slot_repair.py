@@ -68,6 +68,8 @@ async def api_chat_slot_repair_images(request: web.Request) -> web.Response:
     """
     from kiro_crew import session_image_repair
     from kiro_crew.config.paths import kiro_sessions_dir
+    from kiro_crew.dashboard.outside_text import asked_by_owner
+    from kiro_crew.shared_crew.turn_sender import sender_of
 
     state: DashboardState = request.app["state"]
     name = request.match_info["slot"]
@@ -252,6 +254,8 @@ async def api_chat_slot_repair_images(request: web.Request) -> web.Response:
             state,
             slot,
             directive_user_origin=not bool(request.get("app", "")),
+            directive_owner_origin=asked_by_owner(request),
+            directive_teammate_origin=sender_of(request),
             # Same-name registration can change while the lock or child probe
             # waits, exactly as it can for the plain Continue endpoint.
             replaced=lambda: _slot_replaced_while_queued(
@@ -462,10 +466,14 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
     # place.
     slot.forget_session_model_state()
     if not replay:
-        from kiro_crew.dashboard import stop_report_hold
+        from kiro_crew.dashboard import failed_job_turns, stop_report_hold, terminal_run_output
 
         # The reports a Stop held for the old conversation do not reach the fresh one.
         stop_report_hold.drop(state, slot)
+        terminal_run_output.drop(state, slot)
+        failed_job_turns.drop(state, slot.key)
+        # And what a fast desktop run did for the old conversation.
+        slot._desktop_run = ()
     sel().log_api_access(
         caller=request.get("app", "") or "dashboard",
         operation="slot_reset_conversation",

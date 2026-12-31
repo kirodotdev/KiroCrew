@@ -28,4 +28,13 @@ describe('secureRandomId', () => {
     // Still a well-formed v4 UUID (version nibble 4, variant bits 10xx).
     expect(id).toMatch(UUID_RE)
   })
+
+  it('produces unique ids from getRandomValues alone, as a plain-HTTP page has it', () => {
+    const real = globalThis.crypto
+    vi.stubGlobal('crypto', { getRandomValues: real.getRandomValues.bind(real) })
+    expect(typeof globalThis.crypto.randomUUID).toBe('undefined')
+    const ids = Array.from({ length: 1000 }, () => secureRandomId())
+    expect(ids.every(id => UUID_RE.test(id))).toBe(true)
+    expect(new Set(ids).size).toBe(1000)
+  })
 })

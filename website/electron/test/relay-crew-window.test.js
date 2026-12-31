@@ -499,6 +499,74 @@ test("window: the relay saying it has no host connection ends the wait after the
   plain.handle.close();
 });
 
+test("window: the relay's no-host answer to any of the page's requests ends the wait after the short bound", (t) => {
+  // During an outage the page lets one read out per shared retry round, and it
+  // can be any GET, not only the status probe.
+  const w = openWithClock();
+  t.after(() => w.handle.close());
+  for (let elapsed = 0; elapsed < HOST_GONE_AFTER_MS; elapsed += 6000) {
+    w.advance(6000);
+    w.completed("/api/approvals", 503, "xhr", CREW_NOT_CONNECTED);
+  }
+  assert.deepStrictEqual(w.unreachable, [], "inside the short bound");
+  w.advance(6000);
+  w.completed("/api/approvals", 503, "xhr", CREW_NOT_CONNECTED);
+  assert.strictEqual(w.unreachable.length, 1);
+  w.handle.close();
+  // A Crew's own 503 there carries no relay reason (the relay drops a Crew's
+  // x-kiro-relay-* headers), so it still counts for nothing.
+  const own = openWithClock();
+  t.after(() => own.handle.close());
+  for (let elapsed = 0; elapsed <= UNREACHABLE_AFTER_MS; elapsed += 6000) {
+    own.advance(6000);
+    own.completed("/api/approvals", 503, "xhr", { "Content-Type": ["application/json"] });
+  }
+  assert.deepStrictEqual(own.unreachable, []);
+  own.handle.close();
+  // A cached copy of that answer says nothing about the host now.
+  const cached = openWithClock();
+  t.after(() => cached.handle.close());
+  for (let elapsed = 0; elapsed <= UNREACHABLE_AFTER_MS; elapsed += 6000) {
+    cached.advance(6000);
+    cached.f.ses.completedRule.listener({
+      url: `${ORIGIN}/api/approvals`, resourceType: "xhr", statusCode: 503, responseHeaders: CREW_NOT_CONNECTED, fromCache: true,
+    });
+  }
+  assert.deepStrictEqual(cached.unreachable, []);
+  cached.handle.close();
+});
+
+test("pane: the relay's no-host answer to any of the page's requests ends its wait as a window's does", (t) => {
+  const f = fakeDeps();
+  let now = 5_000_000;
+  f.deps.now = () => now;
+  const p = openPane(f, { unloaded: true });
+  t.after(() => p.handle.close());
+  const unreachable = [];
+  p.handle.onUnreachable(() => unreachable.push(now));
+  const noHost = () => {
+    now += 6000;
+    f.ses.completedRule.listener({
+      url: `${ORIGIN}/api/approvals`, resourceType: "xhr", statusCode: 503, responseHeaders: CREW_NOT_CONNECTED,
+    });
+  };
+  for (let elapsed = 0; elapsed < HOST_GONE_AFTER_MS; elapsed += 6000) noHost();
+  assert.deepStrictEqual(unreachable, [], "inside the short bound");
+  noHost();
+  assert.strictEqual(unreachable.length, 1);
+});
+
+test("window: a refused socket upgrade still counts toward the cap", (t) => {
+  const w = openWithClock();
+  t.after(() => w.handle.close());
+  for (let elapsed = 0; elapsed <= UNREACHABLE_AFTER_MS; elapsed += 10_000) {
+    w.advance(10_000);
+    w.completed("/api/ws", 403, "webSocket");
+  }
+  assert.strictEqual(w.unreachable.length, 1);
+  w.handle.close();
+});
+
 test("window: a refused upgrade or no-token 401 counts, other paths and aborted requests do not", () => {
   const w = openWithClock();
   for (let i = 0; i < 100; i += 1) {
@@ -1268,6 +1336,51 @@ test("pane: on a theme change it passes on the page's own mode, not a guess from
   p.handle.close();
 });
 
+test("pane: the dashboard's Do Not Disturb is told on a change and to each new document, as data", () => {
+  const f = fakeDeps();
+  const p = openPane(f);
+  const wc = p.view.webContents;
+  const told = [];
+  wc.executeJavaScript = (src) => {
+    if (src.includes("__kiroCrewHostDnd")) told.push(src);
+    return Promise.resolve(0);
+  };
+  wc.emit("dom-ready");
+  assert.deepStrictEqual(told, [], "nothing before the dashboard has said");
+  p.handle.setHostDnd({ until: null, manual: true });
+  wc.emit("dom-ready");
+  const on = 'window.__kiroCrewHostDnd = {"until":null,"manual":true}; 0';
+  assert.deepStrictEqual(told, [on, on]);
+  const popout = popOut(f, wc, 41);
+  const toPopout = [];
+  popout.webContents.executeJavaScript = (src) => { toPopout.push(src); return Promise.resolve(0); };
+  popout.webContents.emit("dom-ready");
+  assert.deepStrictEqual(toPopout, [on], "a pop-out is told as its page is ready");
+  p.handle.setHostDnd({ until: 9, manual: false });
+  assert.deepStrictEqual([told.length, toPopout.length], [3, 2], "and on a change");
+  p.handle.close();
+  p.handle.setHostDnd({ until: null, manual: false });
+  assert.strictEqual(told.length, 3, "a closed pane is told nothing");
+});
+
+test("pane: its inbox request goes out in the Crew's session with the pane's token, and a closed pane makes none", async () => {
+  const f = fakeDeps();
+  const p = openPane(f);
+  const sent = [];
+  f.ses.fetch = async (url, init) => {
+    sent.push([url, init.headers["Kiro-Relay-Authorization"], init.headers.Origin]);
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  };
+  const read = { method: "GET", path: "api/notifications/inbox?whole=1" };
+  assert.deepStrictEqual(await p.handle.requestInbox(read), { status: 200, body: {}, windowFocused: true });
+  p.handle.parent.windowFocused = false;
+  assert.strictEqual((await p.handle.requestInbox(read)).windowFocused, false);
+  assert.deepStrictEqual(sent.slice(0, 1), [[`${ORIGIN}/api/notifications/inbox?whole=1`, `Bearer ${TOKEN}`, ORIGIN]]);
+  p.handle.close();
+  assert.strictEqual((await p.handle.requestInbox(read)).status, 503);
+  assert.strictEqual(sent.length, 2);
+});
+
 test("pane: close takes its views off the window, clears the partition, runs once; the window closing closes it", async () => {
   const f = fakeDeps();
   const p = openPane(f);
@@ -1317,7 +1430,7 @@ test("pane: only main's IPC opens it, and from the dashboard only the pane helpe
   callers.length = 0;
   const dashboard = path.join(shell, "..", "src");
   walk(dashboard, [".ts", ".tsx"], "relayCrewAPI", dashboard);
-  const paneCalls = /\b(openPane|setPaneBounds|setPaneOverlay|setPaneInactive|closePane)\b/;
+  const paneCalls = /\b(openPane|setPaneBounds|setPaneOverlay|setPaneInactive|closePane|setPaneDnd|inbox)\b/;
   const users = callers.filter((f) => !/\.test\.tsx?$/.test(f)
     && paneCalls.test(fs.readFileSync(path.join(dashboard, f), "utf8")));
   assert.ok(callers.length > 0, "the scan finds the dashboard's relayCrewAPI users");

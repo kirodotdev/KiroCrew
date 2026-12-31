@@ -91,8 +91,12 @@ class TestUserSafeFailureReason:
         exc = AcpError("provider said: {'data': 'opaque'}", transient=False)
         assert _user_safe_failure_reason(exc) is None
 
-    def test_transient_returns_none(self) -> None:
+    def test_retryable_worded_failure_yields_its_reason(self) -> None:
         exc = AcpError("5xx", transient=True, user_worded=True)
+        assert _user_safe_failure_reason(exc) == "⚠️ 5xx"
+
+    def test_retryable_provider_text_returns_none(self) -> None:
+        exc = AcpError("provider said: opaque", transient=True)
         assert _user_safe_failure_reason(exc) is None
 
     def test_unclassified_returns_none(self) -> None:
@@ -106,12 +110,15 @@ class TestUserSafeFailureReason:
         assert _user_safe_failure_reason(exc) is None
 
 
+_ROUTE = ("direct", "7")  # user 7's private chat
+
+
 class TestContextThresholdNotices:
     def test_soft_threshold_nudges(self) -> None:
         d, cli, sess = _dispatcher({7})
         sess.check_context_usage = lambda key, provider: 85.0  # >= soft (80)
 
-        asyncio.run(d._maybe_notice(7, ("direct", "7"), "key", object()))
+        asyncio.run(d._maybe_notice(7, _ROUTE, "key", object(), gen=d._conv.current_gen(_ROUTE)))
 
         assert any("/compact" in s[0] for s in cli.sent)
 
@@ -122,7 +129,7 @@ class TestContextThresholdNotices:
         sess.check_context_usage = lambda key, provider: 85.0
         provider = SimpleNamespace(manual_compact_unsupported_backend="kas")
 
-        asyncio.run(d._maybe_notice(7, ("direct", "7"), "key", provider))
+        asyncio.run(d._maybe_notice(7, _ROUTE, "key", provider, gen=d._conv.current_gen(_ROUTE)))
 
         assert cli.sent == []
 
@@ -130,7 +137,7 @@ class TestContextThresholdNotices:
         d, cli, sess = _dispatcher({7})
         sess.check_context_usage = lambda key, provider: 10.0
 
-        asyncio.run(d._maybe_notice(7, ("direct", "7"), "key", object()))
+        asyncio.run(d._maybe_notice(7, _ROUTE, "key", object(), gen=d._conv.current_gen(_ROUTE)))
 
         assert cli.sent == []
 

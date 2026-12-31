@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from real_data_home import refuse_real_home
 
 from kiro_crew.mcp_gateway import rewriter
 
@@ -116,7 +117,6 @@ def toggle_home_fixture(tmp_path, monkeypatch):
     from kiro_crew.dashboard.handlers import mcp as mcp_mod
 
     cfg = tmp_path / "config.json"
-    cfg.write_text("{}")
     monkeypatch.setattr(loader_mod, "config_path", lambda: cfg)
     monkeypatch.setattr(mcp_mod, "_local_overlay_section", lambda: {})
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
@@ -125,6 +125,9 @@ def toggle_home_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(agent, "rebuild_agent_config", lambda *a, **k: None)
     # Per test: the settings file beside the agents dir is read too.
     monkeypatch.setattr(paths_mod, "_agents_dir_override", lambda: tmp_path / "kiro" / "agents")
+    refuse_real_home()  # the approval store goes to the data home
+    refuse_real_home(cfg, kiro_agents_dir())
+    cfg.write_text("{}")
     agents = kiro_agents_dir()
     assert agents == tmp_path / "kiro" / "agents"
     agents.mkdir(parents=True, exist_ok=True)

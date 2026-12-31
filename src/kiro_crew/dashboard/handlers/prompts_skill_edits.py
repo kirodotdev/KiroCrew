@@ -11,11 +11,13 @@ never imports it.
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import logging
 import os
 import re
 import threading
+import unicodedata
 from typing import Any
 
 from aiohttp import web
@@ -33,6 +35,7 @@ from kiro_crew.executors import discovery_executor
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
 from kiro_crew.skills import SkillHasNestedSkills
 from kiro_crew.skills_uninstalled import UninstallNotRecorded
+from kiro_crew.user_json import NOT_UTF8_REASON, wide_bom_reason
 
 from ._shared import (
     _capability_manager,
@@ -350,6 +353,39 @@ async def api_skill_restore_builtin(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+def _skill_not_utf8(raw: bytes) -> web.Response:
+    """The 404 a skill the loader cannot read answers, for a SKILL.md that is not UTF-8
+    text (a UTF-16 save on Windows), with the repair the prompt routes name."""
+    reason = wide_bom_reason(raw) or NOT_UTF8_REASON
+    return web.json_response(
+        {"error": f"SKILL.md cannot be read: {reason}", "code": "skill_not_found"}, status=404
+    )
+
+
+async def _skill_folder_write_error(exc: OSError, skill_file: str) -> bool:
+    """Whether *exc* says the skill folder itself refuses a write.
+
+    A Windows sharing violation can arrive as WinError 5, 32, or 33. Changing
+    the folder's permissions cannot release another process's handle, so a 5
+    is a folder refusal only when the target file is not held elsewhere.
+    """
+    from kiro_crew import platform_compat
+    from kiro_crew.platform_compat_files import _SHARING_VIOLATION_WINERRORS
+
+    winerror = getattr(exc, "winerror", None)
+    if winerror in _SHARING_VIOLATION_WINERRORS or (
+        winerror == 5
+        and await asyncio.to_thread(platform_compat.file_held_open_elsewhere, skill_file)
+    ):
+        return False
+    return exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+
+
+def _skill_folder_path(skills: Any, name: str) -> str:
+    """The skill folder to name in a write refusal."""
+    return os.path.join(os.fspath(skills._dir), name)
+
+
 async def api_skill_detail(request: web.Request) -> web.Response:
     """GET/PUT/DELETE /api/skills/{name} — get, update, or delete a skill.
 
@@ -516,6 +552,9 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
             )
         base_hash: str | None = raw_hash
 
+        unreadable: list[bytes] = []
+        write_errors: list[OSError] = []
+
         def _compare_and_update() -> str:
             # Serialized so two dashboard saves cannot both verify the same
             # base before either writes. A writer outside this process takes
@@ -523,16 +562,48 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
             # to one thread hop rather than closed.
             with _SKILL_WRITE_LOCK:
                 if base_hash is not None:
-                    current = skills.load_skill(name)
+                    try:
+                        current = skills.load_skill(name)
+                    except UnicodeDecodeError as exc:
+                        unreadable.append(bytes(exc.object))  # not UTF-8 text: not readable
+                        current = None
                     if current is None:
                         # An unreadable or refused file cannot be verified
                         # against the base, so it is not written.
                         return "not_found"
                     if hashlib.sha256(current.encode("utf-8")).hexdigest() != base_hash:
                         return "conflict"
-                return "ok" if skills.update_skill(name, content) else "not_found"
+                try:
+                    return "ok" if skills.update_skill(name, content) else "not_found"
+                except OSError as exc:
+                    write_errors.append(exc)
+                    return "write_error"
 
         result = await asyncio.to_thread(_compare_and_update)
+        if result == "write_error":
+            write_error = write_errors[0]
+            folder = _skill_folder_path(skills, name)
+            if not await _skill_folder_write_error(write_error, os.path.join(folder, "SKILL.md")):
+                raise write_error
+            try:
+                _sel().log_tool_invocation(
+                    session_key="",
+                    agent="api",
+                    source="dashboard",
+                    tool_name="api_skill_update",
+                    tool_kind="skill",
+                    outcome="error",
+                    metadata={"name": name, "reason": "folder_not_writable"},
+                )
+            except Exception:  # noqa: BLE001 — never mask the actionable write refusal
+                logger.debug("Could not audit skill write refusal", exc_info=True)
+            return web.json_response(
+                {
+                    "error": f"Make '{folder}' writable, then press Save again.",
+                    "code": "skill_write_failed",
+                },
+                status=503,
+            )
         if result == "conflict":
             try:
                 _sel().log_tool_invocation(
@@ -567,6 +638,8 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
         except Exception:  # noqa: BLE001 — the mutation is committed; never 500 on an audit write
             logger.debug("Could not audit skill update outcome", exc_info=True)
         if not ok:
+            if unreadable:
+                return _skill_not_utf8(unreadable[0])
             return web.json_response({"error": "not found", "code": "skill_not_found"}, status=404)
         return web.json_response({"ok": True})
 
@@ -576,7 +649,13 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
         denied = _deny_foreign_app_skill_slot(request, state, session_key, "skill_detail")
         if denied is not None:
             return denied
-    content = skills.load_skill(name)
+    # The text comes back newline-folded; ``crlf`` records whether the file on
+    # disk is all CRLF, so the editor can save it with the ending it has.
+    crlf: list[bool] = []
+    try:
+        content = skills.load_skill(name, crlf_out=crlf)
+    except UnicodeDecodeError as exc:
+        return _skill_not_utf8(exc.object)
     package_row_missed = name.startswith("package/")
     if content is None and name.startswith("package/"):
         pkg_name = name[len("package/") :]  # strip "package/" prefix
@@ -664,6 +743,7 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
             "name": name,
             "content": content,
             "hash": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            "eol": "crlf" if crlf and crlf[0] else "lf",
         }
     )
 
@@ -701,8 +781,13 @@ async def api_skills_create(request: web.Request) -> web.Response:
             {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
             status=400,
         )
+    # Fold accents and compatibility letters to their plain ones, so 'Café' keeps its
+    # 'e'. NFC then rejoins what NFKD split without a mark: a Korean syllable is one hyphen.
+    folded = unicodedata.normalize("NFKD", name)
+    folded = "".join(c for c in folded if unicodedata.category(c) != "Mn")
+    folded = unicodedata.normalize("NFC", folded)
     # Sanitize name: lowercase, alphanumeric + hyphens + slashes for nesting
-    safe_name = re.sub(r"[^a-z0-9\-/]", "-", name.lower()).strip("-").strip("/")
+    safe_name = re.sub(r"[^a-z0-9\-/]", "-", folded.lower()).strip("-").strip("/")
     safe_name = re.sub(r"/+", "/", safe_name)  # collapse multiple slashes
     if not safe_name:
         return web.json_response(

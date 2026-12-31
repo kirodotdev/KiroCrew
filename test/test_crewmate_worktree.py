@@ -21,8 +21,10 @@ import logging
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,6 +35,7 @@ from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
     _git,
     _init,
     _not_a_worktree_reason,
+    _Slot,
     edition_runtime_fixture,
     git_here_fixture,
     repo_fixture,
@@ -49,7 +52,15 @@ from kiro_crew.dashboard import chat_runner
 # ── job 1: one worktree per crewmate and repository, on its own branch ──
 
 
-def test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch(sandboxed_git, repo, tmp_path):
+def test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch(
+    sandboxed_git, repo, tmp_path, monkeypatch
+):
+    # Real-sandbox composition only (22 spawns). The hook scan is not this case's
+    # subject (testing-conventions: "Scan only the cases whose subject is the hook
+    # scan"); the one unstubbed scan-under-sandbox case is the minimal test below.
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    monkeypatch.setattr(wt, "config_hook_disable_args_sandboxed", lambda *_a, **_kw: [])
     atlas_ws, briar_ws = str(tmp_path / "ws-atlas"), str(tmp_path / "ws-briar")
     atlas = cw.ensure("atlas", atlas_ws, repo)
     briar = cw.ensure("briar", briar_ws, os.path.join(repo, "docs"))
@@ -64,6 +75,14 @@ def test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch(sandboxed_g
     # The repository's own checkout stays on its own branch, untouched.
     assert _git(repo, "branch", "--show-current") == "main"
     assert _git(repo, "status", "--porcelain") == ""
+
+
+def test_one_git_call_runs_its_hook_scan_under_the_sandbox(sandboxed_git, repo):
+    """The one unstubbed hook-scan-under-sandbox case for this module (four spawns)."""
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    proc = wt._run_git(["status", "--porcelain"], repo)
+    assert proc.returncode == 0 and proc.stdout == ""
 
 
 def test_two_crewmates_sharing_a_workspace_get_separate_folders(repo, tmp_path):
@@ -169,7 +188,7 @@ def test_a_repository_the_edition_works_in_place_has_no_worktree(
 
     scope, config = _scope_env(monkeypatch, ws)
     monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
-    slot = SimpleNamespace(project=repo, key="w1", _dirty=False)
+    slot = _Slot(project=repo, key="w1", _dirty=False)
     out = asyncio.run(
         scope.scope_worker_turn(SimpleNamespace(), slot, config, None, f'build "{repo}/docs"')
     )
@@ -592,7 +611,7 @@ def test_the_unfinished_add_lock_is_read_anywhere(tmp_path, monkeypatch, lock, r
     monkeypatch.setattr(cw, "repo_root", lambda _p: str(repo))
     monkeypatch.setattr(cw, "_works_in_place", lambda _r: False)
     monkeypatch.setattr(wt, "_worktree_branches", lambda _r: {wt._norm_path(dest): "crew/x"})
-    monkeypatch.setattr(wt, "_lock_reason", lambda _r, d: lock if d == dest else None)
+    monkeypatch.setattr(wt, "_lock_reason", lambda _r, d, _u: lock if d == dest else None)
     monkeypatch.setattr(wt, "_git_toplevel", lambda _p: None)
     if refused:
         with pytest.raises(cw.WorktreeRefused, match="did not finish"):
@@ -600,6 +619,130 @@ def test_the_unfinished_add_lock_is_read_anywhere(tmp_path, monkeypatch, lock, r
     else:
         assert cw.ensure("atlas", ws, str(repo)).path == dest
     assert os.listdir(dest) == ["partial.txt"]
+
+
+#: Why each kept case's tree is kept, as the refusal names it.
+_DEAD_ADD_KEPT = {
+    "young": "may still be running",
+    "behind a link": "it could not be removed",
+    "no pinned walk": "it could not be removed",
+    "index written, cut short": "docs/a.md, which is not HEAD's",
+    "index written, missing": "it lacks README.md, which HEAD has",
+    "edited": "docs/a.md, which is not HEAD's",
+    "new file": "docs/notes.md, which is not HEAD's",
+    "chmod": "docs/a.md, which is not HEAD's",
+    "staged only": "its index stages changes HEAD does not hold",
+    "staged ignored submodule": "its index stages changes HEAD does not hold",
+    "detached commit": "its HEAD is detached",
+    "index write cut short": "index.lock, an index write git did not finish",
+}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and no-follow descriptors")
+@pytest.mark.parametrize(
+    "case",
+    [
+        "dead",
+        "dead, prefix changed",
+        "dead, index written",
+        "no executable bit kept",
+        *_DEAD_ADD_KEPT,
+    ],
+)
+def test_a_killed_adds_partial_tree_is_made_again_once_no_add_can_be_running(
+    repo, tmp_path, monkeypatch, case
+):
+    """A SIGKILL mid-checkout leaves git's ``initializing`` lock on a part-written tree.
+
+    A lock older than any add runs was left by an add that died: the next turn gets a
+    whole worktree at the same place, on the branch it had even after the prefix
+    changed, whether or not the index was written, and on a filesystem that keeps no
+    executable bit a mode is not compared. A younger lock may be an add still at
+    work, so the tree is refused. A link on the path removes nothing, nor does a
+    platform that cannot pin the walk, nor a file cut short or missing once git wrote
+    the index (it does so only after its checkout), nor an ``index.lock`` git began
+    writing that index into, and neither does a file that is neither HEAD's nor the
+    start of it, a mode
+    HEAD does not give it, a change only its index holds (a submodule's own ``ignore``
+    setting aside), or a commit only the tree's own git folder reaches (a build that
+    handed such a tree out let a worker work in it).
+    """
+    from kiro_crew import crewmate_worktree_disposable as disposable
+    from kiro_crew import pinned_fs
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    ws = str(tmp_path / "ws-atlas")
+    dest = cw.ensure("atlas", ws, repo).path
+    _git(repo, "worktree", "lock", "--reason", "initializing", dest)
+    # The checkout stopped part-way: one file not yet made, the one being written cut short.
+    os.remove(os.path.join(dest, "README.md"))
+    Path(dest, "docs", "a.md").write_text("a", encoding="utf-8")
+    locked = os.path.join(_git(dest, "rev-parse", "--absolute-git-dir"), "locked")
+    stamp = time.time() - (0 if case == "young" else 3600)
+    os.utime(locked, (stamp, stamp))
+    if case == "behind a link":
+        os.rename(dest, dest + "-real")
+        os.symlink(dest + "-real", dest)
+    if case == "no pinned walk":
+        monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: False)
+    if case in ("dead, index written", "index written, cut short"):
+        Path(dest, "README.md").write_text("hi\n", encoding="utf-8")
+    if case in ("dead, index written", "index written, missing"):
+        Path(dest, "docs", "a.md").write_text("a\n", encoding="utf-8")
+    if case == "edited":
+        Path(dest, "docs", "a.md").write_text("b", encoding="utf-8")
+    if case == "new file":
+        Path(dest, "docs", "notes.md").write_text("mine\n", encoding="utf-8")
+    if case in ("chmod", "no executable bit kept"):
+        a_md = os.path.join(dest, "docs", "a.md")
+        os.chmod(a_md, os.stat(a_md).st_mode | stat.S_IXUSR)
+    if case == "no executable bit kept":
+        monkeypatch.setattr(disposable, "_exec_bit_kept", lambda _folder: False)
+    if case == "staged only":
+        Path(dest, "docs", "b.md").write_text("mine\n", encoding="utf-8")
+        _git(dest, "add", "docs/b.md")
+        os.remove(os.path.join(dest, "docs", "b.md"))
+    if case == "staged ignored submodule":
+        # The submodule's own setting would hide the staged link from a plain diff.
+        Path(dest, ".gitmodules").write_text(
+            '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n',
+            encoding="utf-8",
+        )
+        gitlink = "160000," + _git(dest, "rev-parse", "HEAD") + ",sub"
+        _git(dest, "update-index", "--add", "--cacheinfo", gitlink)
+    if case == "detached commit":
+        _git(dest, "checkout", "-q", "--detach")
+        _git(dest, "add", "-A")
+        _git(dest, "commit", "-q", "-m", "work")
+    unwritten = ("dead", "dead, prefix changed", "no executable bit kept", "new file", "chmod")
+    if case in unwritten or case == "index write cut short":
+        # As a kill leaves it: the checkout's index never written, its lock left behind.
+        os.remove(os.path.join(os.path.dirname(locked), "index"))
+        Path(os.path.dirname(locked), "index.lock").touch()
+    if case == "index write cut short":
+        Path(os.path.dirname(locked), "index.lock").write_bytes(b"DIRC\x00\x00\x00\x02")
+    if case not in _DEAD_ADD_KEPT:
+        prefix = "other/" if case == "dead, prefix changed" else cw.BRANCH_PREFIX
+        again = cw.ensure("atlas", ws, repo, prefix=prefix)
+        assert (again.path, again.branch) == (dest, "crew/atlas/tasklog")
+        assert _git(dest, "branch", "--show-current") == "crew/atlas/tasklog"
+        assert _git(repo, "branch", "--list", "other/*") == ""
+        assert os.path.isfile(os.path.join(dest, "README.md"))
+        assert Path(dest, "docs", "a.md").read_text(encoding="utf-8") == "a\n"
+        assert wt._lock_reason(repo, dest) is None
+        return
+    with pytest.raises(cw.WorktreeRefused, match="did not finish") as refused:
+        cw.ensure("atlas", ws, repo)
+    assert _DEAD_ADD_KEPT[case] in str(refused.value)
+    kept = dest + "-real" if case == "behind a link" else dest
+    extra = {"staged ignored submodule": ".gitmodules", "index written, cut short": "README.md"}
+    assert sorted(os.listdir(kept)) == sorted(
+        [".git", "docs", *([extra[case]] if case in extra else [])]
+    )
+    assert Path(kept, "docs", "a.md").read_text(encoding="utf-8") == (
+        {"edited": "b", "index written, missing": "a\n"}.get(case, "a")
+    )
+    assert os.path.isfile(os.path.join(kept, "docs", "notes.md")) == (case == "new file")
 
 
 def test_a_finished_worktree_is_still_returned_unchanged(repo, tmp_path):
@@ -718,7 +861,16 @@ def test_the_extended_spelling_of_a_folder_is_that_folder(tmp_path):
 # ── job 3: removal with the crewmate ──
 
 
-def test_removal_removes_clean_worktrees_and_keeps_everything_else(sandboxed_git, repo, tmp_path):
+def test_removal_removes_clean_worktrees_and_keeps_everything_else(repo, tmp_path, monkeypatch):
+    # This case's subject is removal semantics, not the sandbox or the hook scan
+    # (testing-conventions: "Sandbox only the cases whose subject is the sandbox" and
+    # "Scan only the cases whose subject is the hook scan"). Its ~56 git calls under
+    # the real sandbox took 154-158 s and timed out past 180 s on macOS; plain git via
+    # the git_here fixture keeps it well inside the limit. The sandboxed scan stays
+    # covered by the two-crewmates case.
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    monkeypatch.setattr(wt, "config_hook_disable_args_sandboxed", lambda *_a, **_kw: [])
     ws = str(tmp_path / "ws-atlas")
     other = _init(tmp_path / "shared" / "other")
     clean = cw.ensure("atlas", ws, repo)
@@ -1094,7 +1246,7 @@ def test_a_path_of_the_same_repository_leaves_a_worker_in_its_worktree(repo, tmp
     spelled = "~/" + os.path.relpath(os.path.join(found.path, "README.md"), str(tmp_path))
     state = SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda _k: object()))
     for named in (spelled, repo):
-        slot = SimpleNamespace(project=found.cwd, key="w1", _dirty=False)
+        slot = _Slot(project=found.cwd, key="w1", _dirty=False)
         out = asyncio.run(scope.scope_worker_turn(state, slot, config, None, f'edit "{named}"'))
         assert out == "" and slot.project == found.cwd, named
         assert not hasattr(slot, "_pending_reset_history_key") and slot._dirty is False
@@ -1125,11 +1277,12 @@ def test_a_new_worktree_moves_the_project_and_resets_a_running_session(monkeypat
 
     monkeypatch.setattr(scope, "_worker_crewmate", lambda *_a: "Atlas")
     monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: hit)
+    monkeypatch.setattr(scope, "_settled_place", lambda *_a: None)  # the paths are made up
     monkeypatch.setattr(chat_utils, "effective_session_key", lambda slot: "dashboard:" + slot.key)
     state = SimpleNamespace(
         sessions=SimpleNamespace(get_provider=lambda _key: object()), push_slots_update=push
     )
-    slot = SimpleNamespace(project="/r/src", key="w1", _dirty=False)
+    slot = _Slot(project="/r/src", key="w1", _dirty=False)
     # A failed push is repaired by the next one.
     assert asyncio.run(scope.scope_worker_turn(state, slot, None, None, "")) == hit.cwd
     assert (slot.project, slot._dirty) == (hit.cwd, True)
@@ -1140,7 +1293,7 @@ def test_a_new_worktree_moves_the_project_and_resets_a_running_session(monkeypat
     monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: None)
     assert asyncio.run(scope.scope_worker_turn(state, slot, None, None, "")) == ""
     # No running session: the move arms no reset.
-    idle = SimpleNamespace(project="", key="w2", _dirty=False)
+    idle = _Slot(project="", key="w2", _dirty=False)
     monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: hit)
     assert asyncio.run(scope.scope_worker_turn(SimpleNamespace(), idle, None, None, "")) == hit.cwd
     assert not hasattr(idle, "_pending_reset_history_key")
@@ -1154,6 +1307,7 @@ def test_a_project_a_person_picked_is_kept_on_later_turns(monkeypatch):
     hit = cw.CrewmateWorktree(repo="/r", path="/ws/wt/atlas/r", branch="crew/atlas/r", cwd="/ws/a")
     monkeypatch.setattr(scope, "_worker_crewmate", lambda *_a: "Atlas")
     monkeypatch.setattr(scope, "resolve_worker_project", lambda *_a: hit)
+    monkeypatch.setattr(scope, "_settled_place", lambda *_a: None)  # the paths are made up
     slot = _ChatSlot("w3")
     slot.project = "/r"
     slot._project_picked = True
@@ -1181,6 +1335,7 @@ def test_a_pick_made_during_the_worktree_lookup_stands(monkeypatch):
 
     monkeypatch.setattr(scope, "_worker_crewmate", lambda *_a: "Atlas")
     monkeypatch.setattr(scope, "resolve_worker_project", lookup)
+    monkeypatch.setattr(scope, "_settled_place", lambda *_a: None)  # the paths are made up
     assert asyncio.run(scope.scope_worker_turn(SimpleNamespace(), slot, None, None, "")) == ""
     assert slot.project == "/r"
 
@@ -1196,7 +1351,7 @@ def test_a_drive_path_on_a_posix_gateway_never_reaches_the_gateways_own_checkout
     ws = str(tmp_path / "ws-atlas")
     scope, config = _scope_env(monkeypatch, ws)
     monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
-    slot = SimpleNamespace(project="", key="w1", _dirty=False)
+    slot = _Slot(project="", key="w1", _dirty=False)
     out = asyncio.run(
         scope.scope_worker_turn(SimpleNamespace(), slot, config, None, "fix C:\\tools\\x now")
     )

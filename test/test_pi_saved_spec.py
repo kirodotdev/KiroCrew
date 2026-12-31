@@ -207,11 +207,11 @@ def test_every_session_composition_reads_pi_s_array_before_its_pooled_stubs() ->
     through ``_mirrorless_member_mounts`` -- before the pooled stubs.
     """
     # session/new and session/load are composed in the session start, the
-    # substitution retry in the claude client's own session module.
-    from kiro_crew.acp import client_claude_session
+    # substitution retry in the claude client's re-issue owner.
+    from kiro_crew.acp import client_claude_session_reissue
 
     total = 0
-    for module in (client_start, client_claude_session):
+    for module in (client_start, client_claude_session_reissue):
         source = Path(module.__file__).read_text(encoding="utf-8")
         pooled = [m.start() for m in re.finditer(r"self\._pooled_mcp_servers\b", source)]
         total += len(pooled)
@@ -246,16 +246,15 @@ def test_a_re_resolve_takes_the_edited_tools_list(agents_dir, tmp_path) -> None:
     assert _stub_names(client, member=True) == ["search"]
 
 
-def test_a_member_stub_with_a_globally_switched_off_tool_is_withheld_whole(
-    agents_dir, tmp_path
-) -> None:
-    """pi has no per-tool deny, so a narrowed pooled server is not mounted at all."""
+def test_a_member_stub_with_a_globally_switched_off_tool_still_mounts(agents_dir, tmp_path) -> None:
+    """The handoff hides the tool on the stub, or leaves the stub out itself when it
+    cannot (``pi_mcp_handoff_payload``), so the allowlist does not mute it."""
     _write(agents_dir, dict(SAVED, tools=["*"]))
     (tmp_path / "settings-mcp.json").write_text(
         json.dumps({"mcpServers": {"docs": {"disabledTools": ["delete_page"]}}}),
         encoding="utf-8",
     )
-    assert _stub_names(_pi_member(tmp_path), member=True) == ["search"]
+    assert _stub_names(_pi_member(tmp_path), member=True) == ["docs", "search"]
 
 
 def test_a_non_member_pi_session_keeps_every_stub(agents_dir, tmp_path) -> None:

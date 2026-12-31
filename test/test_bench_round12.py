@@ -4,7 +4,7 @@ MEASURED on LoCoMo before the fix:
 
     queries total           1986
     scorable (before)       1977   -- included all 446 adversarial items
-    scorable (after)        1531
+    scorable (after)        1531   (1535 once joined evidence entries are split)
     share removed           22.6%
 
 Every adversarial item is `unanswerable` AND carries gold evidence, so every one of
@@ -124,4 +124,4 @@ def test_the_real_corpus_population_matches_the_documented_figure() -> None:
     unanswerable = sum(1 for i in corpus.instances for q in i.queries if q.unanswerable)
 
     assert unanswerable == 446, f"adversarial count moved: {unanswerable}"
-    assert scorable == 1531, f"scorable population moved: {scorable}"
+    assert scorable == 1535, f"scorable population moved: {scorable}"

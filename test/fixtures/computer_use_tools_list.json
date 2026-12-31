@@ -327,7 +327,7 @@
       "tools": {
         "computer_list_apps": {
           "why": "the text main advertised when this pin was added",
-          "description": "List desktop applications that currently have an on-screen window, with their bundle id and window title. Start here when you do not already know how the user names the app.",
+          "description": "List open desktop applications, with their bundle id and window title. Start here when you do not already know how the user names the app.",
           "arguments": {}
         },
         "computer_launch_app": {
@@ -436,7 +436,7 @@
       "tools": {
         "computer_list_apps": {
           "why": "the text main advertised when this pin was added",
-          "description": "List desktop applications that currently have an on-screen window, with their image name and window title. Start here when you do not already know how the user names the app.",
+          "description": "List open desktop applications, with their image name and window title. Start here when you do not already know how the user names the app.",
           "arguments": {}
         },
         "computer_launch_app": {

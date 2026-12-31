@@ -16,7 +16,7 @@ import source_corpus
 
 from kiro_crew.computer_use import macos_ffi
 
-#: ``macos_ffi.__all__`` as it stood before the split, frozen.
+#: The hand-written ``macos_ffi.__all__``: a name an owner binds never joins it on its own.
 _BASE_ALL = frozenset(
     {
         "AX_ERR_ACTION_UNSUPPORTED",
@@ -52,10 +52,14 @@ _BASE_ALL = frozenset(
         "ax_is_process_trusted",
         "ax_owned_attr",
         "ax_perform",
+        "TextTooLong",
+        "TextLimit",
+        "ax_range_length",
         "ax_retained_elements",
         "ax_set_str",
         "ax_set_true",
         "ax_str",
+        "ax_url",
         "ax_window_id",
         "capture_window_jpeg",
         "cf_array_items",
@@ -81,6 +85,7 @@ _BASE_ALL = frozenset(
         "release_all",
         "reset_frameworks",
         "retain",
+        "seconds_since_input",
         "shots_dir_default",
         "type_ids",
         "window_list",

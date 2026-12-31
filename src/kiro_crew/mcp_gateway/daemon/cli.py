@@ -63,7 +63,7 @@ def _default_cli_socket_path() -> Path:
     if xdg:
         return Path(xdg) / _DEFAULT_SOCKET_SUBDIR / _DEFAULT_SOCKET_NAME
     home = os.environ.get("KIROCREW_HOME")
-    base = Path(home) if home else facade._config_dir()
+    base = Path(home).expanduser() if home else facade._config_dir()
     return base / "mcp-gateway" / _DEFAULT_SOCKET_NAME
 
 
@@ -134,6 +134,15 @@ def _build_argparser() -> argparse.ArgumentParser:
         "exits gracefully once that process is gone (checked with its start time, "
         "so a recycled PID does not count), instead of lingering to be adopted by "
         "a later gateway that may run different code. 0 (default) disables it.",
+    )
+    p.add_argument(
+        "--owner-start",
+        dest="owner_start",
+        default="",
+        help="The owning gateway's own process start token, read by that gateway "
+        "before the spawn. When set, it is the baseline the owner checks compare "
+        "against, so a process that took a recycled --owner-pid before this daemon "
+        "started is not taken for the owner. Ignored without --owner-pid.",
     )
     p.add_argument(
         "--owner-port",
@@ -304,6 +313,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             credential_watch_paths=[Path(p) for p in args.credential_watch_paths],
             backend_agent_socket=backend_agent_socket,
             owner_pid=max(0, int(args.owner_pid or 0)),
+            owner_start=str(args.owner_start or ""),
             owner_port=max(0, int(args.owner_port or 0)),
             spawn_concurrency=args.spawn_concurrency,
             spawn_concurrency_min=args.spawn_concurrency_min,

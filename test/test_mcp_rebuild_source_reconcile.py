@@ -214,6 +214,127 @@ class TestACopyFollowsAChangedLaunch:
         assert launch == {"command": cmd}, "the global's url displaced the store's command"
 
 
+class TestAStoreLaunchOutranksAGlobalCopy:
+    """The ``~/.kiro/crew/mcp.json`` store's launch wins on a copied entry, read or not.
+
+    A store that cannot be read (a JSON typo mid-edit) may still declare the name, so
+    that rebuild leaves the launch as it was; once it reads again its ``command`` is
+    the whole launch, with no global ``url``, ``type`` or ``headers`` beside it.
+    """
+
+    URL = "https://g.example.test/mcp"
+    LAUNCH = ("command", "args", "env", "url", "headers", "type", "oauth", "oauthScopes")
+
+    def _rebuild(
+        self, tmp_path: Path, cfg_dir: Path, store: str | None, glob: dict | None, site: str
+    ):
+        """One rebuild with *store* as the store file's text and *glob* as *site*'s entry.
+
+        ``None`` for *store* writes no file, and for *glob* declares the name in no global.
+        """
+        path = tmp_path / "kirocrew_home" / "mcp.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if store is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(store, encoding="utf-8")
+        scopes = {"cc_servers": {}, "kiro_servers": {}}
+        if glob is not None:
+            scopes["kiro_servers" if site == "kiro" else "cc_servers"] = {SERVER: glob}
+        merged = _run_install_mcp_merge(tmp_path, cfg_dir, **scopes)["mcpServers"][SERVER]
+        return {k: merged[k] for k in self.LAUNCH if k in merged}
+
+    @pytest.mark.parametrize(
+        "site, first_global",
+        [
+            ("kiro", "command"),
+            ("kiro", "url"),
+            ("kiro", None),
+            ("scope", "command"),
+            ("scope", None),
+        ],
+        ids=[
+            "kiro-global-switched-to-url",
+            "kiro-global-url",
+            "kiro-global-added-url",
+            "scope-global-switched-to-url",
+            "scope-global-added-url",
+        ],
+    )
+    def test_a_rebuild_that_cannot_read_the_store_changes_no_launch(
+        self, tmp_path: Path, site: str, first_global: str | None
+    ) -> None:
+        # A provider global's copy carries no stamp, so only the Kiro global's url can
+        # be on the copy from its first rebuild (the store then takes it back). A name
+        # only the store declared is a stamped copy too, which a provider global reaches.
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+        store = json.dumps({"mcpServers": {SERVER: {"command": cmd}}})
+        remote = {"url": self.URL, "type": "http", "headers": {"X-Tenant": "g"}}
+        first = {"url": remote, "command": {"command": cmd}, None: None}[first_global]
+
+        assert self._rebuild(tmp_path, cfg_dir, store, first, site) == {"command": cmd}
+        unread = self._rebuild(tmp_path, cfg_dir, "{ not json", remote, site)
+        assert unread == {"command": cmd}, "an unreadable store let the global's url in"
+        again = self._rebuild(tmp_path, cfg_dir, store, remote, site)
+        assert again == {"command": cmd}, "the global's url outlived the store's command"
+
+    def test_a_global_program_switch_waits_for_an_unreadable_store(self, tmp_path: Path) -> None:
+        cfg_dir = _bundled_defaults(tmp_path)
+        old, new = _exe(tmp_path, "old-srv"), _exe(tmp_path, "new-srv")
+        store = json.dumps({"mcpServers": {SERVER: {"command": old}}})
+        switched = {"command": new, "args": ["x"]}
+
+        assert self._rebuild(tmp_path, cfg_dir, store, {"command": old}, "kiro") == {"command": old}
+        unread = self._rebuild(tmp_path, cfg_dir, "{ not json", switched, "kiro")
+        assert unread == {"command": old}, "an unreadable store let the global switch programs"
+        assert self._rebuild(tmp_path, cfg_dir, store, switched, "kiro") == {"command": old}
+
+    def test_a_copy_made_while_unreadable_takes_the_store_launch_once_read(
+        self, tmp_path: Path
+    ) -> None:
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+        remote = {"url": self.URL, "type": "http"}
+
+        assert self._rebuild(tmp_path, cfg_dir, "{ not json", remote, "kiro") == remote
+        store = json.dumps({"mcpServers": {SERVER: {"command": cmd}}})
+        assert self._rebuild(tmp_path, cfg_dir, store, remote, "kiro") == {"command": cmd}
+
+    @pytest.mark.parametrize(
+        "store", [None, '{"mcpServers": {}}', "{}"], ids=["absent", "empty", "bare"]
+    )
+    def test_a_store_that_declares_nothing_lets_the_global_url_in(
+        self, tmp_path: Path, store: str | None
+    ) -> None:
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+        remote = {"url": self.URL, "type": "http"}
+
+        self._rebuild(tmp_path, cfg_dir, store, {"command": cmd}, "kiro")
+        assert self._rebuild(tmp_path, cfg_dir, store, remote, "kiro") == remote
+
+    def test_a_store_url_replaces_a_global_command(self, tmp_path: Path) -> None:
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+        store = json.dumps({"mcpServers": {SERVER: {"url": self.URL}}})
+
+        assert self._rebuild(tmp_path, cfg_dir, store, {"command": cmd}, "kiro") == {
+            "url": self.URL
+        }
+
+    def test_a_name_only_the_store_declares_keeps_its_command(self, tmp_path: Path) -> None:
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+        path = tmp_path / "kirocrew_home" / "mcp.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for text in (json.dumps({"mcpServers": {SERVER: {"command": cmd}}}), "{ not json"):
+            path.write_text(text, encoding="utf-8")
+            merged = _run_install_mcp_merge(tmp_path, cfg_dir, cc_servers={}, kiro_servers={})
+            assert merged["mcpServers"][SERVER]["command"] == cmd
+            assert "url" not in merged["mcpServers"][SERVER]
+
+
 class TestADeclaringSourceOwnsDisabledTools:
     """The Kiro global's ``disabledTools`` follows its edits for a server it declares.
 

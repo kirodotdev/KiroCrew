@@ -54,8 +54,9 @@ _ID_BYTES = 8
 def heartbeat_recycle_reason(state: str, returncode: Optional[int]) -> str:
     """The ``reason`` for a heartbeat recycle of a ``"gone"`` or ``"wedged"`` backend.
 
-    ``"gone"`` is either a reaped process or a ping write that hit a broken
-    pipe on a process that has not exited; only the first is ``process_exit``.
+    ``"gone"`` is a reaped process or, on a process that has not exited, a
+    ping write that hit a broken pipe or a stdin found closing with nothing in
+    flight; only the first is ``process_exit``.
     """
     if state == "wedged":
         return "deadline"

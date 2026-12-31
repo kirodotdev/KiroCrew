@@ -263,6 +263,32 @@ function splitValueBundles(args: string[], flagsWithVals: string[]): string[] {
   return out
 }
 
+/** `args` without each number that follows one of `numberFlags`. Such an option takes
+ *  the next word as its value only when that word is a number: `-C 3 TODO` shows three
+ *  lines of context and `-C TODO` searches `TODO`. The option counts alone and as the
+ *  last letter of a bundle (`-iC 3`). `valueFlags` are the options that always take the
+ *  next word: that word is their value and passes through whole, even when it reads like
+ *  one of `numberFlags` (`-G -C 3` filters file names by `-C` and searches `3`). The words
+ *  after `--` pass through whole. */
+function dropNumberValues(args: string[], numberFlags: string[], valueFlags: string[]): string[] {
+  const every = [...valueFlags, ...numberFlags]
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === '--') { out.push(...args.slice(i)); break }
+    out.push(a)
+    const option = every.includes(a) ? a : bundleValueFlag(a, every)
+    if (option === undefined) continue
+    if (numberFlags.includes(option)) {
+      if (i + 1 < args.length && isDigits(args[i + 1])) i++
+    } else if (i + 1 < args.length) {
+      out.push(args[i + 1])
+      i++
+    }
+  }
+  return out
+}
+
 /** `args` cut at the first `--` that is not an option's value: the words before
  *  it, and the words after it. From `--` on, every word is an operand, whatever
  *  it looks like (`rg -- --files` searches for `--files`). A `--` that follows a
@@ -700,6 +726,14 @@ const AG_VALUE_FLAGS = ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ig
 const ACK_VALUE_FLAGS = ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ignore-file', '--path-to-ignore', '--type-add', '--type-set', '--type-del', '--and', '--or', '--not', '--color-match', '--color-filename', '--color-colno', '--color-lineno', '--files-from', '--ignore-directory', '--noignore-directory', '--noignore-dir', '-m', '--max-count', '--output', '--range-start', '--range-end', '-t', '--type', '-T', '--ackrc']
 const PT_VALUE_FLAGS = ['-G', '-g', '--file-search-regex', '--ignore-dir', '--ignore-file', '--path-to-ignore', '--color-line-number', '--color-path', '--color-match', '-A', '--after', '-B', '--before', '-C', '--context', '-o', '--output-encode', '--ignore', '--vcs-ignore', '--file-search-regexp', '--depth']
 const SEARCH_TOOL_VALUE_FLAGS: Record<string, string[]> = { ag: AG_VALUE_FLAGS, ack: ACK_VALUE_FLAGS, pt: PT_VALUE_FLAGS }
+/** Options of `ag` and `ack` that take the next word as their value only when it is a number:
+ *  `ag -C 3 TODO src` shows three lines of context and `ag -C TODO src` searches `TODO`.
+ *  The long spellings of `ag` take a value only when it is attached (`--context=3`). */
+const SEARCH_TOOL_NUMBER_FLAGS: Record<string, string[]> = {
+  ag: ['-A', '-B', '-C'],
+  ack: ['-A', '--after-context', '-B', '--before-context', '-C', '--context', '-p', '--proximate'],
+  pt: [],
+}
 const NODE_PMS = new Set(['npm', 'pnpm', 'yarn', 'bun'])
 const LINTERS = new Set(['eslint', 'flake8', 'ruff', 'mypy', 'black', 'prettier', 'isort', 'pylint', 'stylelint'])
 const TEST_RUNNERS = new Set(['pytest', 'vitest', 'jest', 'mocha'])
@@ -1017,7 +1051,9 @@ export function summarizeSegment(segment: string[], single: boolean): ToolAction
       // `-g` searches file names for its value, so a bundle that ends in `g` stays whole and the
       // word after it is read as what is searched for (`ag -ig readme src`).
       const bundled = flags.filter(f => f !== '-g')
-      const nonFlags = skipFlagValues(splitValueBundles(tail, bundled), flags).filter(a => !a.startsWith('-'))
+      const numberFlags = SEARCH_TOOL_NUMBER_FLAGS[head]
+      const words = dropNumberValues(tail, numberFlags, flags)
+      const nonFlags = skipFlagValues(splitValueBundles(words, bundled), flags).filter(a => !a.startsWith('-'))
       return searchAction(nonFlags[0], nonFlags[1] ? shortDisplayPath(nonFlags[1]) : undefined, tokens)
     }
     case 'cat': {

@@ -133,6 +133,15 @@ class TestWiring:
     def test_logs_live_under_runner_temp(self) -> None:
         assert 'logs="$RUNNER_TEMP/backend-lint"' in _run_lines()
 
+    def test_mypy_sees_the_codex_dictation_stubs(self) -> None:
+        # aiortc and PyAV ship typed stubs. Without the extra installed mypy
+        # reads codex_media.py's av/aiortc names as Any, so a stub change there
+        # fails mypy only for people who have the extra.
+        install = _steps()[_index("Install dependencies")]["run"]
+        extras = re.search(r'-e "\.\[([\w,-]+)\]"', install)
+        assert extras, install
+        assert "voice-codex" in extras.group(1).split(",")
+
     def test_the_step_cannot_pass_on_a_failure(self) -> None:
         step = _steps()[_index(STEP)]
         assert "continue-on-error" not in step

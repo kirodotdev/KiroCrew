@@ -307,24 +307,6 @@ async def test_a_worker_run_on_an_unstartable_pin_is_refused_before_it_starts(_k
     sessions.get_or_create.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_a_worker_run_its_pin_cannot_carry_is_refused_naming_the_pin():
-    """The pin, not ``agent.member_acp_backend``, put the worker on the kiro-cli v2
-    launch, so the refusal names the pin; the setting it would otherwise name
-    cannot move it."""
-    _home(owns_file=True)
-    _pin_harness("kiro")
-    sessions = _sessions()
-    manager = SubagentManager(sessions=sessions, ctx_builder=None)
-
-    info = await _run(manager)
-
-    assert "capability_harness_unsupported: " in (info.error or "")
-    assert "alpha is pinned to" in info.error and "(agents.alpha.acp_backend)" in info.error
-    assert "agent.member_acp_backend" not in info.error
-    sessions.get_or_create.assert_not_called()
-
-
 def test_the_worker_backend_refuses_a_config_section():
     """Handing the helper ``config.agent`` instead of the config is a type error,
     not a silent "no pin, no member route" answer."""

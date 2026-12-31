@@ -601,7 +601,10 @@ def call_tool_with_logging(
         # error" is known, rather than centrally where the real marker lives.
         return f"Error: {neutralize_markers(str(e))}"
 
-    result = inner_fn(name, args)
+    from kiro_crew.remote_turn import tool_refusal, unidentified_refusal
+
+    refused = tool_refusal(name, session_key) or unidentified_refusal(name)
+    result = refused or inner_fn(name, args)
     # Redact the serialized args before they land in the SEL audit resources.
     # Tool args can carry agent-supplied free text (e.g. artifact_post_comment
     # `text`, artifact_delete_comment `reason`) that may contain a credential;

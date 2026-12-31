@@ -180,7 +180,7 @@ describe('composer send with a blocking card pending', () => {
     expect(cardIn(store)).toBeNull()
     expect(got).toEqual(['Local only'])
     expect(store.getState().chat.restoredQuestionNotices['chat-1']).toEqual({
-      message: 'The agent stopped waiting for "Where should the package live?", so your answers weren\'t sent. They\'re in the composer; send them if you still want to.',
+      message: 'The agent stopped waiting for "Where should the package live?". Your answers are in the composer to send if you still want to.',
       kind: 'restored',
     })
   })

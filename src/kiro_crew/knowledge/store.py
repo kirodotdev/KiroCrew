@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from kiro_crew import sqlite_wal
 from kiro_crew.on_loop_db import STORE_STRICT_ENV, OnLoopDBGuard
 from kiro_crew.owner_only_files import prepare_owner_only_sqlite
 from kiro_crew.sqlite_uri import read_only_uri
@@ -42,12 +43,15 @@ from .store_parts.bundle_ownership import _sql_param_chunks  # noqa: F401
 from .store_parts.bundle_transfer import _MAX_ITEM_GROUP_MEMBERS  # noqa: F401
 from .store_parts.bundle_transfer import _MAX_ITEM_ID_CHARS  # noqa: F401
 from .store_parts.bundle_transfer import BUNDLE_STATE_KEY_COL  # noqa: F401
+from .store_parts.bundle_transfer import NOT_IN_BUNDLE  # noqa: F401
 from .store_parts.bundle_transfer import KnowledgeBundleError  # noqa: F401
 from .store_parts.bundle_transfer import _bundle_item_group  # noqa: F401
 from .store_parts.bundle_transfer import _validated_aliases  # noqa: F401
 from .store_parts.bundle_transfer import _validated_embedding_sig  # noqa: F401
 from .store_parts.bundle_transfer import _validated_json_column  # noqa: F401
 from .store_parts.bundle_transfer import _validated_properties  # noqa: F401
+from .store_parts.bundle_transfer import join_bot_sources  # noqa: F401
+from .store_parts.bundle_transfer import split_bot_sources  # noqa: F401
 from .store_parts.content_stats import ContentStats  # noqa: F401
 from .store_parts.content_stats import SourceContentStats  # noqa: F401
 from .store_parts.entity_graph import MAX_ENTITY_ALIAS_LEN  # noqa: F401
@@ -61,6 +65,9 @@ from .store_parts.item_ownership import _DOC_STATE_TABLES  # noqa: F401
 from .store_parts.item_ownership import _OWNERSHIP_HASH_COL  # noqa: F401
 from .store_parts.item_ownership import LiveSourceHoldsNoItems  # noqa: F401
 from .store_parts.maintenance_sweeps import _RECLAIM_CHUNK  # noqa: F401
+from .store_parts.schema_migrations import has_own_text_writers  # noqa: F401
+from .store_parts.schema_migrations import mark_items_fts_rebuilt_from_rows  # noqa: F401
+from .store_parts.schema_migrations import own_counter_triggers  # noqa: F401
 from .store_parts.source_rows import _ACCOUNT_BOUND_SOURCE_TYPE  # noqa: F401
 from .store_parts.source_rows import _ACCOUNT_BOUND_URI_PREFIX  # noqa: F401
 from .store_parts.source_rows import _WALKING_SOURCE_TYPES  # noqa: F401
@@ -236,6 +243,19 @@ class IngestionGate:
                 self._cond.notify_all()
 
 
+def _close_keeping_wal(conn: sqlite3.Connection) -> None:
+    """Close *conn* without deleting the ``-wal`` and ``-shm`` beside the library.
+
+    Another process may still write through them after losing its locks on the
+    file (``sqlite_wal.keep_wal_on_close`` says how); a driver without that
+    option closes through ``sqlite_wal.close_keeping_wal``.
+    """
+    if sqlite_wal.keep_wal_on_close(conn):
+        conn.close()
+    else:
+        sqlite_wal.close_keeping_wal(conn)
+
+
 # Every query funnels through the ``db`` property, so one check there covers
 # callers a lexical ``async def`` scan cannot see.
 #
@@ -330,7 +350,7 @@ class KnowledgeStore:
             # file from being moved aside on Windows.
             conn = getattr(self._thread_local, "conn", None)
             if conn is not None:
-                conn.close()
+                _close_keeping_wal(conn)
                 self._thread_local.conn = None
             raise
 
@@ -435,6 +455,10 @@ class KnowledgeStore:
                 # the caller can move the file aside.
                 conn.close()
                 raise
+            # With a driver that has the option, no close of this connection deletes a
+            # -wal another process still writes through, the garbage collector's
+            # included; on a driver without it (pysqlite3) only close() keeps the files.
+            sqlite_wal.keep_wal_on_close(conn)
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.row_factory = sqlite3.Row
@@ -533,7 +557,7 @@ class KnowledgeStore:
         if conn is not None:
             with self._connections_lock:
                 self._connections = [c for c in self._connections if c is not conn]
-            conn.close()
+            _close_keeping_wal(conn)
             self._thread_local.conn = None
 
     def _close_all_for_tests(self):

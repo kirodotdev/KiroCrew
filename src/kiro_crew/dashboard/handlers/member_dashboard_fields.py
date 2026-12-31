@@ -199,16 +199,22 @@ class LivePage:
         self._agentic = frozenset(
             name for name, spec in self._manifest.fields.items() if spec.agentic
         )
+        from kiro_crew.dashboard.page_summaries import definition_digest
+
+        #: Each summary's name and the definition its answer must say wrote it.
+        self._summaries = {
+            str(s["name"]): definition_digest(s) for s in package.get("summaries") or []
+        }
         self._send = send
         self._redact = redact or (lambda value: value)
         #: The reader's UI language, carried on EVERY frame. A patch that omitted it
         #: would describe the same read in a different language from the first paint,
         #: and `dashboard_frame.page_locale` would answer English for all of them.
         self._locale = locale
-        #: The ``dashboard_stale_fields`` preview, read once by :meth:`arm` (which runs
-        #: off the loop): `_payload` runs on the fold worker, which does no I/O, so it
-        #: never reads config itself. A toggle reaches an open page when it is re-armed.
-        self._stale_preview = False
+        #: ``dashboard_agentic.stale_fields_enabled``, read once by :meth:`arm` (which
+        #: runs off the loop): `_payload` runs on the fold worker, which does no I/O, so
+        #: it never reads it itself.
+        self._stale_on = False
         # REENTRANT, because the read below runs INSIDE this lock and `_resolve_trees`
         # takes it again for the tree cache. A plain lock would deadlock there, and
         # reading outside the lock is what let a stale snapshot win -- see `_full_read`.
@@ -255,7 +261,7 @@ class LivePage:
         from kiro_crew import dashboard_agentic
 
         # Before the subscribe, so no frame is built ahead of it.
-        self._stale_preview = dashboard_agentic.stale_fields_enabled()
+        self._stale_on = dashboard_agentic.stale_fields_enabled()
         unavailable = [
             fold
             for fold in self._feed.subscribe(self._manifest, bool(self._agentic))
@@ -353,8 +359,29 @@ class LivePage:
         read = self._feed.read(self._manifest, self._feed.fold_value(AGENTIC_FOLD))
         if self._tree_folds:
             self._resolve_trees(read)
+        if self._summaries:
+            self._withhold_other_answers(read)
         values = {name: self._redact(value) for name, value in read.fields.items()}
         return values, read
+
+    def _withhold_other_answers(self, read: Any) -> None:
+        """Take out of *read* each field bound into a summary's record that another
+        definition wrote, or that names none: the name kept with a new prompt or source
+        must not show the old answer under the new question. No I/O: the record is the
+        feed's cached ``custom`` value, so this holds on the fold worker too."""
+        latest = self._feed.fold_value("custom").get("latest")
+        for name, spec in self._manifest.fields.items():
+            parts = (spec.path or "").split(".")
+            if spec.fold != "custom" or name not in read.fields or len(parts) < 2:
+                continue
+            if parts[0] != "latest" or parts[1] not in self._summaries:
+                continue
+            row = latest.get(parts[1]) if isinstance(latest, Mapping) else None
+            data = row.get("data") if isinstance(row, Mapping) else None
+            if isinstance(data, Mapping) and data.get("definition") == self._summaries[parts[1]]:
+                continue
+            del read.fields[name]
+            read.missing.append(name)
 
     def _resolve_trees(self, read: Any) -> None:
         """Fill the tree-bound fields from the cached read, in place.
@@ -411,12 +438,12 @@ class LivePage:
             missing=sorted(getattr(read, "missing", ()) or ()),
             written_at={name: str(self._redact(at)) for name, at in written_at.items()},
             locale=self._locale,
-            # Preview `dashboard_stale_fields` only; `None` leaves the key out. Sent on
-            # every frame, patch or full, as `written_at` is: it describes the read whole.
-            # No I/O: the preview was read when this page was built.
+            # Never in an LTS build; `None` leaves the key out. Sent on every frame,
+            # patch or full, as `written_at` is: it describes the read whole. No I/O:
+            # the gate was read when this page was built.
             stale_after=(
                 dashboard_agentic.stale_after_map(self._manifest, written_at)
-                if self._stale_preview
+                if self._stale_on
                 else None
             ),
         )

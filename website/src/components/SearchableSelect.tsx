@@ -86,6 +86,10 @@ export interface SearchableSelectProps {
   'aria-label'?: string
   /** Set on the trigger, so a note about the current value is read with the field. */
   'aria-describedby'?: string
+  /** Pass `combobox` for a form field: the trigger then reads its value beside its
+   *  label, which a labelled button does not, and may be marked invalid. */
+  role?: 'combobox'
+  'aria-invalid'?: boolean
   /**
    * Pass true when this selector renders INSIDE a Radix modal dialog (e.g. the
    * crew-capabilities editor). The popup then mounts its own react-remove-scroll
@@ -128,6 +132,8 @@ export default function SearchableSelect({
   style,
   'aria-label': ariaLabel,
   'aria-describedby': ariaDescribedBy,
+  role,
+  'aria-invalid': ariaInvalid,
   modal: modalProp = false,
 }: SearchableSelectProps) {
   // The shared Popover is modal only inside a Radix dialog, so focus handling
@@ -157,15 +163,17 @@ export default function SearchableSelect({
     return rows
   }, [options, filter, customValueOption])
 
-  // Radix returns focus to the trigger itself on close, so this only has to
-  // flip the state; keeping the name matches the hook's contract.
-  const closeToTrigger = useCallback(() => setOpen(false), [])
+  // Radix handles focus on close; every closing path discards the search.
+  const closeToTrigger = useCallback(() => {
+    setOpen(false)
+    setFilter('')
+  }, [])
 
   const choose = useCallback((opt: SearchableSelectOption) => {
     if (opt.disabled) return
     onChange(opt.value)
-    setOpen(false)
-  }, [onChange])
+    closeToTrigger()
+  }, [onChange, closeToTrigger])
 
   const { onListKeyDown } = useListboxKeyboard({
     open,
@@ -203,7 +211,7 @@ export default function SearchableSelect({
   return (
     <Popover
       open={open}
-      onOpenChange={o => { setOpen(o); if (!o) setFilter('') }}
+      onOpenChange={o => { if (o) setOpen(true); else closeToTrigger() }}
       modal={modal}
     >
       <PopoverTrigger
@@ -212,6 +220,8 @@ export default function SearchableSelect({
         disabled={disabled}
         aria-label={ariaLabel}
         aria-describedby={ariaDescribedBy}
+        role={role}
+        aria-invalid={ariaInvalid}
         aria-haspopup="listbox"
         className={cn(
           'flex items-center justify-between w-full px-3 py-2 rounded-md text-sm border border-border bg-bg-elevated text-text',

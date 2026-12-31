@@ -73,7 +73,7 @@ export function UpdateRemindersSwitch() {
  * whether the switch can be flipped and the line under it
  * (`gatewayAutoUpdateCopy`), so a verdict that arrives while the row is on
  * screen never swaps it for another element. Where the effect holds it, it
- * reads off, since nothing installs there. Held at the schema default, on,
+ * reads off, since nothing installs there. Held at the schema default, off,
  * until the saved value has been read. Where config.local.json sets the key,
  * the switch is held and that line says why (`autoUpdatePinNote`): the policy
  * that keeps it there when an edition owns the entry, else how to remove it.

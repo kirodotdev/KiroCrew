@@ -12,6 +12,7 @@
  *   ?state=connected|installing|waiting_allow|error|install_failed
  *   &theme=dark|light
  *   &cred=applied|applied_none|needs_refresh   (an edition sign-in provider is present)
+ *   ?state=wsl   a WSL gateway that fell back to headless Kiro Chromium, with its reason
  */
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -49,6 +50,13 @@ const STATES: Record<string, BrowserStatusData> = {
     chromium: { downloaded: false, version: null }, install_job: { status: 'running', stage: 'chromium' },
   },
   waiting_allow: { ...base, connection: 'waiting_allow' },
+  wsl: {
+    ...base, connection: 'disconnected', platform: 'linux',
+    browser: {
+      kind: 'kiro_chromium', headless: true,
+      reason: 'This gateway runs inside WSL, which uses a Linux Chrome only: the Windows Chrome and Edge are not used.',
+    },
+  },
   error: { ...base, connection: 'error', detail: 'Chrome closed the debugging connection (ECONNRESET).' },
   install_failed: {
     ...base, installed: false, version: null, browser: null, connection: 'disconnected',

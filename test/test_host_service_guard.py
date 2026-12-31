@@ -103,12 +103,10 @@ _DELIBERATELY_UNGUARDED = {
     # A privilege prefix, not an action. `sudo systemctl restart` is caught on
     # `systemctl`; `sudo` alone says nothing about whether state changes.
     "sudo": "privilege prefix; the wrapped command carries the action",
-    # The BSD-family equivalent of `sudo`, and excluded for the identical reason.
-    # Its only appearance in src/ is as a KEY in the auto-improvement app's
-    # `_COMMAND_WRAPPERS` table (`spine/agent_runner_gate.py`), which exists to STRIP
-    # privilege/wrapper prefixes so the shell denylist inspects the real command
-    # behind them — a detector of `doas`, not a spawn of it. `doas systemctl
-    # restart` is still caught on the inner `systemctl` token.
+    # The BSD-family equivalent of `sudo`, and excluded for the identical reason: src/
+    # names it only in lists of command prefixes (`name_grant_tables`,
+    # `security/argv_rules`, `security/self_kill_scratch_var`), which look past it at the
+    # command behind it.
     "doas": "privilege prefix; the wrapped command carries the action",
     # The polkit equivalent, and excluded for the identical reason. Its only
     # appearance in src/ is as a MEMBER of `name_grant._DISPATCHERS`, the table
@@ -291,7 +289,7 @@ class TestRefusalReason:
         assert _root._refusal_reason(["systemctl", "--user", "daemon-reload"])
 
     def test_an_absolute_path_is_matched(self) -> None:
-        """``dev_fleet._run_cmd`` rewrites argv[0] to a trusted absolute path."""
+        """``gateway_cutover.host_tools.run_tool`` rewrites argv[0] to a trusted absolute path."""
         assert _root._refusal_reason(["/usr/bin/systemctl", "--user", "stop", "x"])
 
     def test_a_read_only_query_is_allowed(self) -> None:

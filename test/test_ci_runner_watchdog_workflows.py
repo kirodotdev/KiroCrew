@@ -107,6 +107,8 @@ def test_heal_safe_and_exempt_workflows_form_the_exact_partition() -> None:
     pull_request_only = frozenset(
         {
             "code-review.yml",
+            # Classifies commands and writes a job summary; publishes nothing.
+            "denial-differential.yml",
             "dependency-review.yml",
             "pr-hygiene.yml",
             # The read-only PR policies as one job: PR-keyed,
@@ -114,46 +116,15 @@ def test_heal_safe_and_exempt_workflows_form_the_exact_partition() -> None:
             "pr-policy.yml",
         }
     )
-    exempt = frozenset(
-        {
-            "release.yml",
-            "release-lts.yml",
-            "pages.yml",
-            "main-ratchet-audit.yml",
-            "build-wheel.yml",
-            "dependency-vulnerability.yml",
-            # The OIDC content scan and its caller. The gate's group is keyed on
-            # `pull_request.number || sha`, so it is neither ref-keyed nor
-            # pull-request-only and cannot join either declared-safe set; a red
-            # or orphaned scan is a human's to re-run.
-            "internal-content-scan-gate.yml",
-            "internal-content-scan.yml",
-            "pr-merge-conflict-label.yml",
-            # Posts a sticky PR comment; left to a human to re-run.
-            "sensitive-change-review.yml",
-            # Publishes the required commit status and the readiness label. The
-            # sweep's hosted recompute republishes it, so no heal is needed.
-            "pr-readiness.yml",
-            # Neither declared set can hold it, so exemption is derived rather
-            # than chosen. Its group, `codeql-${{ pull_request.number ||
-            # run_id }}`, is PR-keyed on a pull request -- which the ref-keyed
-            # set rejects -- and degenerates to a per-run key on its `push`,
-            # `schedule` and `workflow_dispatch` runs, where no successor check
-            # protects a re-run; those same triggers keep it out of the
-            # pull-request-only set, which admits one trigger.
-            "codeql.yml",
-            # Dispatch-only and publishes nothing, but a stuck verify run is a
-            # human's to re-run: it exists to be watched by the person who
-            # started it.
-            "verify-cli-publish.yml",
-        }
-    )
     assert wd.HEAL_SAFE_WORKFLOWS == heal_safe
     assert wd.HEAL_SAFE_PULL_REQUEST_WORKFLOWS == pull_request_only
-    assert wd.heal_exempt_workflows() == exempt
-    assert heal_safe | pull_request_only | exempt == frozenset(wd.WATCHED_WORKFLOWS)
     assert not heal_safe & pull_request_only
-    assert not (heal_safe | pull_request_only) & exempt
+    assert heal_safe | pull_request_only <= frozenset(wd.WATCHED_WORKFLOWS)
+    # Derived, not listed: only a grant of recovery is pinned by name, so a workflow
+    # that joins the watch list report-only needs no edit here.
+    assert wd.heal_exempt_workflows() == (
+        frozenset(wd.WATCHED_WORKFLOWS) - heal_safe - pull_request_only
+    )
 
 
 def test_heal_safe_declared_is_per_event_for_pr_keyed_workflows() -> None:

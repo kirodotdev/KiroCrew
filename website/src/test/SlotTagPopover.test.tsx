@@ -31,6 +31,7 @@ import SlotTagPopover, { elementBeneath } from '../components/SlotTagPopover'
 import { TagPopoverProvider } from '../hooks/useTagPopover'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
+import en from '../i18n/locales/en.manual.json'
 
 const dashboardState = {
   status: {}, connected: true, slots: [], approvalMode: 'normal',
@@ -44,8 +45,8 @@ const dashboardState = {
  * Seed the open slot via TagPopoverProvider (the context owns open-state);
  * the slot's tags still live in the Redux store, so `slots` seeds those.
  */
-function renderPopover({ slotKey, slots = [], connected = true }: { slotKey: string | null; slots?: Partial<ChatSlot>[]; connected?: boolean }) {
-  const store = createTestStore({ dashboard: { ...dashboardState, connected, slots } as unknown as RootState['dashboard'] })
+function renderPopover({ slotKey, slots = [], connected = true, firstSocketPending = false }: { slotKey: string | null; slots?: Partial<ChatSlot>[]; connected?: boolean; firstSocketPending?: boolean }) {
+  const store = createTestStore({ dashboard: { ...dashboardState, connected, firstSocketPending, slots } as unknown as RootState['dashboard'] })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const utils = render(
     <QueryClientProvider client={qc}>
@@ -64,6 +65,18 @@ function renderPopover({ slotKey, slots = [], connected = true }: { slotKey: str
 }
 
 beforeEach(() => vi.clearAllMocks())
+
+describe('SlotTagPopover (while the first socket opens, #53269)', () => {
+  it('keeps each row\u2019s name, says what the top bar says on it and below, and refuses', async () => {
+    renderPopover({ slotKey: 'chat-1-100', slots: [{ key: 'chat-1-100', tags: [] }], connected: false, firstSocketPending: true })
+    const alpha = await screen.findByRole('option', { name: 'Alpha' })
+    expect(alpha).toHaveAttribute('aria-disabled', 'true')
+    expect(alpha).toHaveAttribute('title', en.app.gateway_connecting)
+    expect(screen.getByTestId('tag-offline-reason').textContent).toBe(en.app.gateway_connecting)
+    fireEvent.click(alpha)
+    expect(api.setSlotTags).not.toHaveBeenCalled()
+  })
+})
 
 describe('SlotTagPopover (gateway offline)', () => {
   it('still opens and lists the tags, because the picker renders from cached state', async () => {

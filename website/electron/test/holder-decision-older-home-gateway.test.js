@@ -37,6 +37,9 @@ const NEW_PID = 5151;
 // `stallAfter` names an event after which the app's clock jumps `stallMs`
 // ahead, `stalls` times: the app was held up there while the gateway kept
 // running. `remoteHost` configures a remote crew on the app's port.
+// `takenDuringStop` makes the port stop fail because a new gateway of the
+// app's own version took the port after the app's last check (the CLI's
+// pinned stop refuses it).
 function olderHomeGateway({
   idle = {},
   respond = () => 0,
@@ -52,6 +55,7 @@ function olderHomeGateway({
   stalls = 1,
   remoteHost = "",
   group = null,
+  takenDuringStop = false,
 } = {}) {
   // A committed idle answer counts no cron run unless a test says otherwise.
   const answers = {
@@ -63,6 +67,7 @@ function olderHomeGateway({
   const ownership = [];
   const port = { held: true, pid: OLD_PID };
   const logs = [];
+  const stopPids = [];
   const clock = { ms: 5_000, stallsLeft: stalls };
   const record = (event) => {
     events.push(event);
@@ -112,8 +117,13 @@ function olderHomeGateway({
       record(`idle:${kind}`);
       return answers[kind];
     },
-    async runPortStop() {
+    async runPortStop(judgedPid) {
       record("port-stop");
+      stopPids.push(judgedPid);
+      if (takenDuringStop) {
+        port.pid = NEW_PID;
+        return false;
+      }
       if (portStopWorks) port.held = false;
       return portStopWorks;
     },
@@ -131,7 +141,7 @@ function olderHomeGateway({
   const idleAsks = () => events.filter((event) => event.startsWith("idle:"));
   // The log lines about a release, which is all the app does with its answer.
   const releaseLogs = () => logs.filter((line) => /release/.test(line));
-  return { decision, makeDecision, events, dialogs, statuses, ownership, stops, idleAsks, releaseLogs };
+  return { decision, makeDecision, events, dialogs, statuses, ownership, stops, stopPids, idleAsks, releaseLogs };
 }
 
 const BUSY = { state: "busy", turns: 2, background: 1 };
@@ -296,6 +306,23 @@ test("a failed stop after a commit releases the old gateway and fails the start"
   const state = olderHomeGateway({ portStopWorks: false });
   assert.deepStrictEqual(await state.decision.resolveGatewayConflict(), { stopFailed: [OLD_PID] });
   assert.deepStrictEqual(state.events, ["idle:plain", "idle:commit", "port-stop", "idle:release"]);
+});
+
+test("a stop refused because another gateway took the port goes back through the decision", async () => {
+  const state = olderHomeGateway({ takenDuringStop: true });
+  // The new holder is the app's own version, so the decision reuses it.
+  assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse");
+  assert.deepStrictEqual(state.stopPids, [OLD_PID], "the stop names the pid the app checked");
+  assert.deepStrictEqual(state.events, ["idle:plain", "idle:commit", "port-stop"], "no release reaches the new holder");
+});
+
+test("a launch that already rechecked the holder fails the start when the port changes hands during the stop", async () => {
+  const state = olderHomeGateway({ takenDuringStop: true });
+  // Depth 1: the decision does not run again, so the new holder is not reused,
+  // and the failure names the pid that now holds the port.
+  assert.deepStrictEqual(await state.decision.resolveGatewayConflict(1), { stopFailed: [NEW_PID] });
+  assert.deepStrictEqual(state.ownership, [], "no gateway is adopted");
+  assert.deepStrictEqual(state.events, ["idle:plain", "idle:commit", "port-stop"]);
 });
 
 test("a commit with no answer, a click on stop, then a failed stop: the old gateway is released", async () => {

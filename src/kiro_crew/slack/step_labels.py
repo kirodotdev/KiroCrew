@@ -8,12 +8,14 @@ before a label goes there it loses what describes the machine rather than the
 action:
 
 * environment assignments (``VENV=/abs/.venv;``, ``FOO=1 cmd``,
-  ``export X=…``, ``sudo X=… cmd``), which carry paths and values, not the
-  action;
+  ``export X=…``, ``sudo X=… cmd``, PowerShell ``$env:X='…';`` and cmd
+  ``set X=…``), which carry paths and values, not the action;
 * absolute paths: under the session's working directory they become
-  relative to it, under the home directory ``~/…``; any other path rooted in
-  a filesystem area (``/opt``, ``/var``, ``/usr``, ``/tmp``, ...) becomes
-  ``…/parent/name``; a path-shaped argument that is not one (``/api/v1``)
+  relative to it, under the home directory ``~/…`` (a Windows-shaped
+  directory matched in any letter case, as Windows does); any other path
+  rooted in a filesystem area (``/opt``, ``/var``, ``/usr``, ``/tmp``, ...)
+  becomes ``…/parent/name``, and any other drive or backslash UNC path
+  ``…\\parent\\name``; a path-shaped argument that is not one (``/api/v1``)
   stays;
 * this host's name.
 
@@ -28,7 +30,7 @@ from __future__ import annotations
 import os
 import re
 import socket
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 
 #: What a label with nothing left after the scrub reads.
 FALLBACK_LABEL = "Run a command"
@@ -42,8 +44,43 @@ HOST_PLACEHOLDER = "[host]"
 # rest as a command. Matched whole in one pass; the lead is kept.
 _ASSIGNMENTS = re.compile(
     r"(?P<lead>(?:^|[;&|({!]|\b(?:sudo|time|then|do|else|env)\b(?:[ \t]+-\S+)*)[ \t]*)"
-    r"(?:export[ \t]+)?"
-    r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|]*)[ \t]*)+",
+    r"(?:(?:export[ \t]+)?"
+    # A PowerShell ``$env:`` value is either quoted or unquoted, never a mix:
+    # * quoted: one or more closed segments of ONE quote kind back to back
+    #   (so doubled quotes, ``'a ''b'' c'``, are one value), counted only when a word
+    #   boundary follows the last closing quote: whitespace, ``;``, ``&``,
+    #   ``|``, ``)`` or the end of the text (cmd: whitespace, ``&``, ``|``,
+    #   ``<``, ``>`` or the line end). Quoted segments may cross lines;
+    # * unquoted: escapes and plain characters, no quote at all.
+    # Neither fits (an unclosed quote, a quote after plain text, text glued
+    # to a closing quote): the value is empty and the rest stays visible, so
+    # the closing quote of an enclosing string (``pwsh -c "$env:X='1'" ; rm "b"``)
+    # never pairs with a later quote and hides the command between them.
+    # shortcut: ``$env:A="a"b``, ``$env:A=x"y"`` and unclosed quotes leave
+    # their quoted text visible; use a shell-aware parser to scrub quoting.
+    # Each escape reads what follows one way only (CRLF whole, never CR then
+    # LF), and segments always end at a quote, so a failed boundary gives
+    # back each segment once: linear, not 2**n.
+    r"(?:(?:(?i:\$env:)[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*"
+    r"(?:(?:(?:\"(?:[^\"`]|`(?:\r\n|\r(?!\n)|[^\r]|\Z))*\")+|(?:'[^']*')+)(?=[\s;&|)]|\Z)"
+    r"|(?:`(?:\r\n|\r(?!\n)|[^\r]|\Z)|[^\s;&|\"'`])*)"
+    # A POSIX value: one quoted span or plain text up to a separator.
+    r"|[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|]*))[ \t]*)+"
+    # cmd values stop only at unquoted, unescaped operators. A backslash is
+    # ordinary here, including before a quote; only caret escapes outside it.
+    # ``set "X=a ""b"" c"`` opens a quote before the name, and cmd toggles
+    # quoting at each ``"``, so the same closed segments and boundary read
+    # the rest. cmd quotes end at the line end, so a segment stays on its line.
+    # The keyword is ``set`` or ``SET`` only: ``Set X=1 and rerun`` is prose.
+    # An unquoted value also ends at a ``;`` before a space or line end, where
+    # another shell's statement or a sentence goes on (``SET a=b; SELECT``);
+    # cmd's own ``PATH=C:\a;C:\b`` lists put no space there.
+    # A ``)`` there ends it too: ``if x (set A=1) else (...)`` closes a block.
+    r"|(?:set|SET)[ \t]+(?:\"[A-Za-z_][A-Za-z0-9_]*=[^\"\n]*\"(?:\"[^\"\n]*\")*"
+    r"(?=[\s&|<>]|$)"
+    r"|[A-Za-z_][A-Za-z0-9_]*=(?:(?:\"[^\"\n]*\")+(?=[\s&|<>]|$)"
+    r"|(?:\^(?:\r\n|\r(?!\n)|[^\r]|\Z)|[;)](?=[^ \t\r\n])|[^\"^&|<>;)\n])*))"
+    r"[ \t]*)",
     re.MULTILINE,
 )
 # A separator left with no command before or after it.
@@ -51,6 +88,15 @@ _DANGLING = re.compile(r"^[ \t]*(?:;|&&|\|\|)[ \t]*|(?:;|&&|\|\|)[ \t]*(?=;|&&|\
 # An absolute path token. Not preceded by a word character, a dot, a tilde, a
 # slash, a dash or a colon, so relative paths, ``~/x`` and URLs are left alone.
 _ABS_PATH = re.compile(r"(?<![\w.~/:-])/[^\s'\"`;|&<>():]*")
+# A Windows drive path (``C:\x``, ``C:/x``, ``\\?\C:\x``) or backslash UNC path
+# (``\\host\share\x``), with the same left context and stops as ``_ABS_PATH``.
+# ``//host/share`` is left to ``_ABS_PATH``: POSIX reads it as a ``//`` root.
+_WIN_PATH = re.compile(
+    r"(?<![\w.~/:\\$-])(?:(?:\\\\[?.]\\)?[A-Za-z]:[\\/]|\\\\[^\\/\s'\"`;|&<>():]+\\[^\\/\s'\"`;|&<>():]+)"
+    r"[^\s'\"`;|&<>():]*"
+)
+# A directory written the Windows way, which Windows matches in any case.
+_WIN_SHAPED = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|//)")
 #: First components that make an absolute path a filesystem location.
 _FS_ROOTS = frozenset(
     {
@@ -100,9 +146,9 @@ def _replace_prefix(text: str, prefix: str, with_sep: str, bare: str) -> str:
     """Replace *prefix* wherever it starts a path (any left context) in *text*."""
     # Either separator may follow: a Windows path is often written with ``/``
     # after a ``\``-separated root (``C:\Users\me/src/x``).
-    for sep in ("/", "\\"):
-        text = text.replace(prefix + sep, with_sep)
-    return re.sub(re.escape(prefix) + r"(?![\w.\-/\\])", bare, text)
+    flags = re.IGNORECASE if _WIN_SHAPED.match(prefix) else 0
+    text = re.sub(re.escape(prefix) + r"[/\\]", lambda _m: with_sep, text, flags=flags)
+    return re.sub(re.escape(prefix) + r"(?![\w.\-/\\])", lambda _m: bare, text, flags=flags)
 
 
 def _path_label(path: str) -> str:
@@ -113,6 +159,17 @@ def _path_label(path: str) -> str:
     if len(parts) <= 1 or parts[0] not in _FS_ROOTS:
         return path
     return f"…/{PurePosixPath(*parts[-2:])}"
+
+
+def _win_path_label(path: str) -> str:
+    # A drive or UNC path is always a filesystem location. A UNC anchor names
+    # a server and share, so it never stays; a drive keeps a one-part path as
+    # ``_path_label`` keeps ``/tmp``.
+    win = PureWindowsPath(path)
+    parts = win.parts[1:]
+    if len(parts) <= 1 and not win.drive.startswith("\\"):
+        return path
+    return "\\".join(("…", *parts[-2:]))
 
 
 def slack_step_label(label: str, cwd: str = "") -> str:
@@ -129,6 +186,7 @@ def slack_step_label(label: str, cwd: str = "") -> str:
         text = _replace_prefix(text, root, "", ".")
     for home in _variants(os.path.expanduser("~")) + _variants(os.environ.get("HOME", "")):
         text = _replace_prefix(text, home, "~/", "~")
+    text = _WIN_PATH.sub(lambda m: _win_path_label(m.group(0)), text)
     text = _ABS_PATH.sub(lambda m: _path_label(m.group(0)), text)
     for host in _hostnames():
         text = re.sub(rf"(?i)(?<![\w-]){re.escape(host)}(?![\w-])", HOST_PLACEHOLDER, text)

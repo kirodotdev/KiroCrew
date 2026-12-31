@@ -46,6 +46,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from teammate_caller import enable_teammates, publish_teammate
 
 pytestmark = pytest.mark.asyncio
 
@@ -335,6 +336,7 @@ class _FakeWorkflowService:
     def __init__(self) -> None:
         self.started: tuple | None = None
         self.from_intent: tuple | None = None
+        self.authored: tuple | None = None
         self.saved: tuple | None = None
         self.updated: tuple | None = None
         self.removed: tuple | None = None
@@ -370,6 +372,10 @@ class _FakeWorkflowService:
         self.from_intent = (intent, kwargs)
         return {"run_id": "wf_2"}
 
+    async def author(self, intent: str, **kwargs):
+        self.authored = (intent, kwargs)
+        return {"ok": True, "source": "source", "meta": {"name": "authored"}}
+
     async def start_definition(self, workflow_ref: str, **kwargs):
         self.started_definition = (workflow_ref, kwargs)
         return {"run_id": "wf_3", "workflow_id": "wfd_1", "revision": 2}
@@ -401,6 +407,7 @@ class _FakeWorkflowService:
 
 def _workflow_app() -> tuple[web.Application, _FakeWorkflowService]:
     from kiro_crew.dashboard.handlers.workflows import (
+        api_workflow_author,
         api_workflow_definition_remove,
         api_workflow_definition_run,
         api_workflow_definition_update,
@@ -419,6 +426,7 @@ def _workflow_app() -> tuple[web.Application, _FakeWorkflowService]:
     app["state"] = SimpleNamespace(workflow_service=service, owner_id=OWNER)
     app.router.add_post("/api/workflows/run", api_workflow_run)
     app.router.add_post("/api/workflows/run_intent", api_workflow_run_intent)
+    app.router.add_post("/api/workflows/author", api_workflow_author)
     app.router.add_get("/api/workflows/definitions", api_workflow_definitions)
     app.router.add_post("/api/workflows/definitions", api_workflow_definitions_create)
     app.router.add_patch(
@@ -493,6 +501,70 @@ async def test_internal_secret_caller_can_still_run_an_intent(
 
     _assert_not_owner_refused(status, body, "POST /api/workflows/run_intent (internal secret)")
     assert service.from_intent is not None, "the MCP intent path never started a run"
+
+
+async def test_owner_can_author_a_workflow(attested_internal_identity) -> None:
+    """The Workflows tab's Create draft button -- ``website/src/api/client/workflows.ts``."""
+    app, service = _workflow_app()
+    async with _client(app, _owner_claims()) as client:
+        response = await client.post("/api/workflows/author", json={"intent": "research pizza"})
+        status, body = response.status, await _body(response)
+
+    _assert_not_owner_refused(status, body, "POST /api/workflows/author (owner)")
+    assert status == 200, f"the owner lost Create draft: {status} {body}"
+    assert service.authored is not None, "owner's draft was never authored"
+
+
+async def test_internal_secret_caller_can_still_author_a_workflow(
+    attested_internal_identity,
+) -> None:
+    """The ``workflow_author`` MCP tool -- ``mcp_tools/workflows.py`` over the internal secret."""
+    app, service = _workflow_app()
+    async with _client(app, _internal_claims()) as client:
+        response = await client.post(
+            "/api/workflows/author",
+            json={"intent": "research pizza"},
+            headers=INTERNAL_HEADERS,
+        )
+        status, body = response.status, await _body(response)
+
+    _assert_not_owner_refused(status, body, "POST /api/workflows/author (internal secret)")
+    assert status == 200, f"the MCP workflow_author path lost the route: {status} {body}"
+    assert service.authored is not None, "the MCP workflow_author path never authored"
+
+
+async def test_shared_crew_teammate_can_still_author_a_workflow(
+    attested_internal_identity, monkeypatch
+) -> None:
+    """A Shared Crew teammate's own session passes the owner gate, as on the run routes."""
+    enable_teammates(monkeypatch)
+    claims: dict[str, object] = {}
+    publish_teammate(claims)
+    app, service = _workflow_app()
+    async with _client(app, claims) as client:
+        response = await client.post("/api/workflows/author", json={"intent": "research pizza"})
+        status, body = response.status, await _body(response)
+
+    _assert_not_owner_refused(status, body, "POST /api/workflows/author (teammate)")
+    assert status == 200, f"a teammate lost Create draft: {status} {body}"
+    assert service.authored is not None, "a teammate's draft was never authored"
+
+
+async def test_app_token_caller_keeps_its_own_author_refusal(attested_internal_identity) -> None:
+    """An app token is not judged by the owner gate: its refusal stays the app one.
+
+    ``_private_memory_refusal`` refused an app token on this route before the owner
+    gate was added, with ``dashboard_user_required``. The gate rules on the
+    dashboard-user class only, so that answer must not turn into ``owner_only``.
+    """
+    app, service = _workflow_app()
+    async with _client(app, _app_token_claims()) as client:
+        response = await client.post("/api/workflows/author", json={"intent": "research pizza"})
+        status, body = response.status, await _body(response)
+
+    _assert_not_owner_refused(status, body, "POST /api/workflows/author (app token)")
+    assert (status, body.get("code")) == (403, "dashboard_user_required"), (status, body)
+    assert service.authored is None, "an app token authored a workflow"
 
 
 async def test_owner_can_run_a_saved_definition(attested_internal_identity) -> None:

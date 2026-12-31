@@ -298,6 +298,51 @@ def test_git_credential_manager_beside_git_exe_is_accepted(tmp_path, monkeypatch
     assert git_gateway._helper_argv("store", exec_path) is None
 
 
+@pytest.mark.parametrize("prefix", ["ucrt64", "mingw64"])
+def test_git_credential_manager_in_the_exec_path_prefix_bin_is_found(tmp_path, monkeypatch, prefix):
+    """The trusted git is the cmd\\git.exe redirector; the manager sits in <prefix>\\bin."""
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr("kiro_crew.github_runner.validate_provider_executable", _real_files_only)
+    monkeypatch.setattr("kiro_crew.platform_compat.trusted_system_path", lambda: "")
+    gcm = _fake_helper(tmp_path / prefix / "bin", "git-credential-manager.exe")
+    exec_path = str(tmp_path / prefix / "libexec" / "git-core")
+    git = str(_fake_helper(tmp_path / "cmd", "git.exe"))
+    assert git_gateway._helper_argv("manager", exec_path, git) == [str(gcm)]
+    assert git_gateway._helper_argv("store", exec_path, git) == [git, "credential-store"]
+    assert git_gateway._helper_argv("cache", exec_path, git) == [git, "credential-cache"]
+
+
+def test_git_credential_manager_beside_cmd_git_still_wins(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr("kiro_crew.github_runner.validate_provider_executable", _real_files_only)
+    monkeypatch.setattr("kiro_crew.platform_compat.trusted_system_path", lambda: "")
+    beside = _fake_helper(tmp_path / "cmd", "git-credential-manager.exe")
+    _fake_helper(tmp_path / "ucrt64" / "bin", "git-credential-manager.exe")
+    exec_path = str(tmp_path / "ucrt64" / "libexec" / "git-core")
+    git = str(tmp_path / "cmd" / "git.exe")
+    assert git_gateway._helper_argv("manager", exec_path, git) == [str(beside)]
+
+
+def test_a_prefix_manager_that_fails_the_walk_or_is_unnamed_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr("kiro_crew.platform_compat.trusted_system_path", lambda: "")
+    gcm = _fake_helper(tmp_path / "ucrt64" / "bin", "git-credential-manager.exe")
+    git = str(tmp_path / "cmd" / "git.exe")
+
+    def unprotected(path, *, require_protected):
+        if path == str(gcm):
+            raise ValueError("user-writable")
+        return _real_files_only(path, require_protected=require_protected)
+
+    monkeypatch.setattr("kiro_crew.github_runner.validate_provider_executable", unprotected)
+    exec_path = str(tmp_path / "ucrt64" / "libexec" / "git-core")
+    assert git_gateway._helper_argv("manager", exec_path, git) is None
+    monkeypatch.setattr("kiro_crew.github_runner.validate_provider_executable", _real_files_only)
+    # An exec-path that is not <prefix>/libexec/git-core names no prefix bin.
+    assert git_gateway._helper_argv("manager", str(tmp_path / "ucrt64" / "other"), git) is None
+    assert git_gateway._helper_argv("manager", "", git) is None
+
+
 @_POSIX
 def test_off_windows_the_git_directory_is_not_a_helper_source(tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.github_runner.validate_provider_executable", _real_files_only)
@@ -307,6 +352,9 @@ def test_off_windows_the_git_directory_is_not_a_helper_source(tmp_path, monkeypa
     git = str(beside.parent / "git")
     assert git_gateway._helper_argv("manager", exec_path, git) is None
     assert git_gateway._helper_argv("store", exec_path, git) is None
+    # Nor is the bin of the exec-path's prefix.
+    prefixed = str(tmp_path / "libexec" / "git-core")
+    assert git_gateway._helper_argv("manager", prefixed, git) is None
 
 
 def test_the_posix_helper_spelling_is_unchanged(tmp_path, monkeypatch):

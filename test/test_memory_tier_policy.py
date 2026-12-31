@@ -287,8 +287,8 @@ def test_the_log_counts_by_mode_and_keeps_ids_only_in_shadow(tmp_path) -> None:
         ("pass", "<0.4"),
     ]
     assert all(set(i) - {"support"} == {"key", "path", "rules", "at", "quote"} for i in ids)
-    assert all(i["at"] == _T0.isoformat() and i["rules"] == 3 for i in ids)
-    assert log[mtp.RULES_VERSION_KEY] == "3"
+    assert all(i["at"] == _T0.isoformat() and i["rules"] == 4 for i in ids)
+    assert log[mtp.RULES_VERSION_KEY] == "4"
     assert log[mtp.RULES_CHANGED_KEY] == _T0.isoformat()
     text = json.dumps(log, ensure_ascii=False)
     assert QUOTE not in text and GUESSED["rule"] not in text and UNBACKED["user_quote"] not in text
@@ -831,6 +831,80 @@ async def test_the_route_checks_a_learn_add_for_a_reteach(
         assert day["shadow"]["reteach"] == {"checked": 1, "matched": 1}
     else:
         assert "reteach" not in day.get("shadow", {})
+
+
+@pytest.mark.asyncio
+async def test_the_route_reads_its_memory_flags_off_the_event_loop(tmp_path, monkeypatch) -> None:
+    """Each flag loads the config file; on the loop that holds every other request."""
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from body_stream_helpers import attach_body
+
+    from kiro_crew import memory_origin_gate, memory_shadow_trace
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.handlers import cron, cron_lessons
+    from kiro_crew.shared_crew import memory_changes
+
+    loop_thread = threading.get_ident()
+    read_on: dict[str, int] = {}
+
+    def mode() -> str:
+        read_on["mode"] = threading.get_ident()
+        return "shadow"
+
+    def observing() -> bool:
+        read_on["observing"] = threading.get_ident()
+        return False
+
+    def origin_mode() -> str:
+        read_on["origin"] = threading.get_ident()
+        return memory_origin_gate.MODE_OFF
+
+    def load() -> KiroCrewConfig:
+        read_on["writes_switch"] = threading.get_ident()
+        return KiroCrewConfig.load()
+
+    monkeypatch.setattr(mtp, "configured_mode", mode)
+    monkeypatch.setattr(memory_shadow_trace, "observing", observing)
+    monkeypatch.setattr(memory_origin_gate, "configured_mode", origin_mode)
+    monkeypatch.setattr(mtp._kind_log, "_utcnow", lambda: _T0)
+    store = _seeded(tmp_path)
+    state = MagicMock()
+    state._background_tasks = set()
+    state._slots = {"dashboard:chat-1": _Slot([])}
+    state._ws_clients = []
+    state.owner_id = ""
+    request = MagicMock()
+    request.get.side_effect = lambda key, default=None: default
+    request.app = {"state": state}
+    request.headers = {"X-Session-Key": "dashboard:chat-1"}
+    attach_body(request, {"rule": "Always check every build's exit code"})
+    patches = [
+        patch.object(cron, "_get_memory", return_value=MagicMock(vector_store=store)),
+        patch.object(cron, "_is_restricted_session", return_value=False),
+        patch.object(cron, "_recognize_session", new=AsyncMock(return_value=None)),
+        patch.object(cron, "resolve_lesson_memory_store", new=AsyncMock(return_value=("", None))),
+        patch.object(cron, "_prepare_member_lesson_store", new=AsyncMock(return_value=None)),
+        patch.object(cron, "_sel"),
+        patch.object(cron, "_resolve_and_supersede", new=AsyncMock()),
+        patch.object(cron, "_surface_lesson_saved", new=AsyncMock()),
+        patch.object(memory_changes, "crew_is_shared", return_value=False),
+        patch.object(cron_lessons, "_embed_lesson_bounded", return_value=[0.99, 0.05, 0, 0]),
+        patch.object(cron, "KiroCrewConfig", SimpleNamespace(load=load)),
+    ]
+    for p in patches:
+        p.start()
+    try:
+        resp = await cron.api_lessons_create(request)
+        assert resp.status == 200, resp.text
+    finally:
+        for p in reversed(patches):
+            p.stop()
+        store.close()
+    assert set(read_on) == {"mode", "observing", "origin", "writes_switch"}
+    assert loop_thread not in read_on.values()
 
 
 def test_a_demoted_lesson_cannot_enrich_a_standing_row(tmp_path) -> None:

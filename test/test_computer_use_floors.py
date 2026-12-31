@@ -286,19 +286,16 @@ class TestSelfWindowAndLaunch:
     )
     def test_launch_query_must_be_a_name(self, query: str) -> None:
         assert floors.check_launch_query(query)
-        assert floors.check_launch_query(query, shell_syntax=True)
 
     @pytest.mark.parametrize(
         "query", ["Calculator", "gnome-calculator", "Snipping Tool", "Visual Studio Code"]
     )
     def test_plain_names_pass(self, query: str) -> None:
         assert floors.check_launch_query(query) is None
-        assert floors.check_launch_query(query, shell_syntax=True) is None
 
     @pytest.mark.parametrize(
         "query", ["sh -c 'id'; x", "a|b", "Brother iPrint&Scan", "$HOME", "%APPDATA%", "x`y`"]
     )
-    def test_shell_syntax_is_refused_only_when_asked(self, query: str) -> None:
-        """A native catalog name can hold ``&``; the downloaded driver asks for this."""
+    def test_shell_characters_are_left_to_the_catalog(self, query: str) -> None:
+        """A catalog name can hold ``&``: no driver runs the query as a command line."""
         assert floors.check_launch_query(query) is None
-        assert floors.check_launch_query(query, shell_syntax=True)

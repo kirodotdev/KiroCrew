@@ -471,6 +471,23 @@ describe('ChatPane draft & recovery hardening (steer-only DM thread)', () => {
     expect((again as HTMLTextAreaElement).value).toContain('sent, then I left')
   })
 
+  it('a staged quote that was not sent is staged again after the page was left, beside the typed text', async () => {
+    vi.mocked(api.chatSlotDetail).mockResolvedValue({ messages: [
+      { role: 'assistant', content: 'the quoted reply', ts: '2026-09-30T00:00:00Z' },
+      { role: 'user', content: 'go on', ts: '2026-09-30T00:00:01Z' },
+    ], running: true, has_more: false, total: 2 } as never)
+    const first = renderPane('member-a', { running: true, busyMode: 'steer-only' })
+    fireEvent.click((await screen.findAllByTestId('quote-message'))[0])
+    fireEvent.change(await composer(), { target: { value: 'about that' } })
+    first.unmount()
+    renderPane('member-a', { running: true, busyMode: 'steer-only' })
+    expect(await screen.findByRole('button', { name: 'Remove quote' })).toBeInTheDocument()
+    const again = await composer()
+    expect(again).toHaveValue('about that')
+    fireEvent.keyDown(again, { key: 'Enter', code: 'Enter' })
+    await waitFor(() => expect(lastSendTurnOpts?.message).toMatch(/^> the quoted reply\n[\s\S]*about that$/))
+  })
+
   it('a staged quote survives the pane unmounting before the refusal lands: it comes back in the parked text, not on a stage that no longer exists', async () => {
     let refuse!: () => void
     vi.mocked(api.sendChat).mockReturnValue(new Promise((resolve) => {

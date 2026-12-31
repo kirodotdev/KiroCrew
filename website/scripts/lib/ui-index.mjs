@@ -127,6 +127,17 @@ export const AUTO_ARTIFACT_NAME = 'ui-index.auto.json'
 const REQUIREMENT_KINDS = new Set(['shown_by', 'viewport', 'preview_flag', 'condition'])
 const ENTRY_KINDS = new Set(['rail', 'tab', 'sidebar', 'menu', 'toolbar', 'header', 'content', 'direct-link'])
 const KINDS = new Set(['page', 'tab', 'setting', 'button', 'toggle', 'disclosure', 'menu-item', 'link', 'field', 'list'])
+const PAGE_SWITCH_CONDITIONS = new Set(['page_switched_on', 'page_turned_on'])
+
+/**
+ * The requirements a control inherits from its parent. A page's
+ * `configSwitch` decides only its rail row and Search Everywhere result; the
+ * route still opens, so a control on the page does not need it.
+ */
+function inheritedRequires(parent, requires) {
+  if (parent?.kind !== 'page') return requires
+  return requires.filter((q) => !(q.kind === 'condition' && PAGE_SWITCH_CONDITIONS.has(q.id)))
+}
 
 // ---------------------------------------------------------------- settings freshness
 
@@ -257,12 +268,19 @@ export function buildUiIndex(inputs) {
   }
   const navPaths = new Set(inputs.navPaths ?? [])
   const pinnableTabs = new Set()
+  // A Customize tab the page shows only behind a Feature Preview carries that
+  // flag on its pinnable surface (`CAPABILITY_SUB_ITEM_NAV`); its placement
+  // requires the same switch, so find_ui names it instead of a tab that is not there.
+  const tabPreviewFlags = new Map()
   const surfaceIds = new Set()
   for (const s of inputs.surfaces) {
     if (s.pinnable) {
       const m = /^\/capabilities\?tab=([a-z-]+)$/.exec(s.route)
       if (!m) errors.push(`pinnable surface '${s.navId}' is not a Customize tab route`)
-      else pinnableTabs.add(m[1])
+      else {
+        pinnableTabs.add(m[1])
+        if (s.previewFlag) tabPreviewFlags.set(m[1], s.previewFlag)
+      }
       continue
     }
     if (s.navId === SHELL_SURFACE) errors.push(`surface '${s.navId}' collides with the reserved shell surface id`)
@@ -369,7 +387,7 @@ export function buildUiIndex(inputs) {
       ...(pinnableTabs.has(t.id) ? { pinnable: true } : {}),
       placements: [{
         surface_id: 'capabilities', route: `/capabilities?tab=${t.id}`, parent_ids: ['page.capabilities'],
-        entry_kind: 'tab', requires: [],
+        entry_kind: 'tab', requires: previewRequires(tabPreviewFlags.get(t.id), `Customize tab '${t.id}'`),
       }],
     }, 'Customize tab')
   }
@@ -388,7 +406,7 @@ export function buildUiIndex(inputs) {
         label_key: sourceKey(t),
         placements: page.placements.map((p) => ({
           surface_id: p.surface_id, route: `${p.route}?tab=${t.id}`, parent_ids: [page.id],
-          entry_kind: 'tab', requires: [...p.requires],
+          entry_kind: 'tab', requires: inheritedRequires(page, p.requires),
         })),
       }, `${surface} tab`)
     }
@@ -454,7 +472,7 @@ export function buildUiIndex(inputs) {
         parent_ids: ['page.settings', tabId, ...(subId ? [subId] : [])], entry_kind: 'tab',
         requires: [
           ...previewRequires(inputs.settingPreview?.[e.id] ?? inputs.settingsTabPreview[tab], `setting '${e.id}'`),
-          ...(inputs.settingCondition?.[e.id] ? [{ kind: 'condition', id: inputs.settingCondition[e.id] }] : []),
+          ...[inputs.settingCondition?.[e.id] ?? []].flat().map((id) => ({ kind: 'condition', id })),
         ],
       }],
     }, 'setting')
@@ -704,12 +722,13 @@ export function buildUiIndex(inputs) {
       if (!chosen) return
       const route = p.route ?? chosen.route
       checkRoute(route, where)
+      const inherited = registeredIds.has(p.parent) ? chosen.requires : inheritedRequires(locations.get(p.parent), chosen.requires)
       out.push({
         surface_id: p.surface,
         route: route ?? '',
         parent_ids: [...chosen.parent_ids, p.parent],
         entry_kind: p.entry,
-        requires: mergeRequires(chosen.requires, own),
+        requires: mergeRequires(inherited, own),
       })
     })
     finalPlacements.set(id, out)
@@ -945,7 +964,7 @@ function buildAutoLocations(inputs, locations, errors, addLocation) {
       ? [{ surface_id: SHELL_SURFACE, route: '', parent_ids: [], entry_kind: 'content', requires: [] }]
       : parent.placements.map((p) => ({
         surface_id: p.surface_id, route: p.route, parent_ids: [...p.parent_ids, parentIds[i]],
-        entry_kind: 'content', requires: p.requires.map((q) => ({ ...q })),
+        entry_kind: 'content', requires: inheritedRequires(parent, p.requires).map((q) => ({ ...q })),
       }))))
     if (typeof english[c.key] !== 'string' || c.key.startsWith(DESCRIPTION_PREFIX)) { skipped.not_in_catalog++; continue }
     if (shown.has(c.key)) { skipped.shown_by_curated++; continue }
