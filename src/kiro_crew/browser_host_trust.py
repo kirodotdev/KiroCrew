@@ -237,13 +237,23 @@ def page_url_for(event: Any, session_key: str, client: Any, state: Any) -> str |
     """The chat's current page for a host key, ``""`` when it has none, ``None`` if ineligible.
 
     ``None`` means the call gets no host key at all. ``""`` still lets a call
-    that opens a page (``navigate``, ``tabs new``) get one from its own URL.
+    that opens a page (``navigate``, ``tabs new``) get one from its own URL. For an
+    ``upload`` into a cross-origin frame it names that frame's site, as the last snapshot
+    read it: the files go there, not to the page around it.
     """
     if not _eligible(event, client, state):
         return None
     from kiro_crew.browser_harness.live_hub import get_live_hub
 
     sess = get_live_hub().get(browser_session_key(session_key))
+    call = browser_call(event.raw_tool_params)
+    if call is not None and call[0] == "upload":
+        from kiro_crew.browser_harness.frames import split_frame_ref
+
+        if (framed := split_frame_ref(call[1].get("ref"))) is not None:
+            frames = getattr(getattr(sess, "stream", None), "frames", None)
+            host = frames.seen.get(framed[0], "") if frames is not None else ""
+            return f"https://{host}/" if host else ""
     return str(getattr(sess, "url", "") or "") if sess is not None else ""
 
 
@@ -346,6 +356,7 @@ async def recheck(
     op: str,
     args: dict[str, Any],
     helper: Callable[..., Awaitable[Any]],
+    frame: str | None = None,
 ) -> dict[str, Any] | None:
     """Refuse the op when its approval rested on a host grant for another host.
 
@@ -354,12 +365,15 @@ async def recheck(
     run: no host grant approved this call, or the tab (for ``navigate`` and
     ``tabs new``, the page it opens) is on
     the granted host. The tab's address
-    is read from the browser itself; a read that fails refuses.
+    is read from the browser itself; a read that fails refuses. *frame* is the address of
+    the frame an ``upload`` goes to, which is then the one judged, not the tab's.
     """
     if host is None:
         return None
     if opens_page(op, args):
         now = page_host(args.get("url"))
+    elif frame is not None:
+        now = page_host(frame)
     else:
         try:
             tab = await helper("current_tab")
