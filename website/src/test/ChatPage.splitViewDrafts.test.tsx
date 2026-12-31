@@ -116,6 +116,7 @@ import { PANE_DRAFTS_KEY, readPaneDraft, writePaneDraft, __resetPaneDraftsForTes
 import { PANE_DICTATION_SCOPE, isDictated, markDictated } from '../chat-core/composer/dictationProvenance'
 import { isExternalPrefill, markExternalPrefill } from '../utils/externalPrefill'
 import { captureMockDefaults } from './mockDefaults'
+import { pressSplitChord } from './splitChordPress'
 
 const restoreApiDefaults = captureMockDefaults(api)
 
@@ -210,7 +211,7 @@ describe('Split View drafts on ChatPage', () => {
       await act(async () => { fireEvent.paste(pageBox(), { clipboardData: { types: ['text/plain'], items: [], files: [], getData: () => lines } }) })
       const draft = pageBox().value
       expect(draft).toMatch(/^teh recieve [\s\S]*\[ Paste #1(?:\u2063[\u200b\u200c]+\u2063)? · 60 lines \]/)
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       // The left pane shows this chat with the same draft, ready to send.
       const pane = await waitFor(() => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
@@ -248,7 +249,7 @@ describe('Split View drafts on ChatPage', () => {
       const pageBox = () => within(screen.getByTestId('composer-dock')).getByRole('textbox')
       const paneBox = (slot: string) => within(document.querySelector<HTMLElement>(`[data-split-slot="${slot}"]`)!).getByRole('textbox')
       fireEvent.change(pageBox(), { target: { value: 'plan the release' } })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox('slot-a')).toHaveValue('plan the release'))
       // The pane's words reach the page's saved copy, so no keep is pending when that copy gains a prompt in front.
       fireEvent.change(paneBox('slot-a'), { target: { value: 'plan the release today' } })
@@ -270,7 +271,7 @@ describe('Split View drafts on ChatPage', () => {
     dashboardConfig.mockResolvedValue({ session_grid: true })
     try {
       await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox')
       await waitFor(() => expect(paneBox()).toHaveValue(''))
       // The lent draft is empty, so the prompt's place cannot be read from where it sits in the page's copy.
@@ -293,7 +294,7 @@ describe('Split View drafts on ChatPage', () => {
     saveFileTokenDrafts({ 'slot-a': { [file]: ['@/repo/src/main.ts'] } })
     try {
       await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const pane = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!)
       await waitFor(() => expect(pane().getByRole('textbox')).toHaveValue(text))
       // A borrowed chip's remove leaves its mention in the text.
@@ -319,7 +320,7 @@ describe('Split View drafts on ChatPage', () => {
     try {
       await renderWith({ messages: [] })
       const pageBox = () => within(screen.getByTestId('composer-dock')).getByRole('textbox')
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox')
       await waitFor(() => expect(paneBox()).toHaveValue('look at this'))
       fireEvent.change(paneBox(), { target: { value: 'look at this file' } })
@@ -340,7 +341,7 @@ describe('Split View drafts on ChatPage', () => {
     try {
       await renderWith({ messages: [] })
       const pageBox = () => within(screen.getByTestId('composer-dock')).getByRole('textbox')
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox')
       await waitFor(() => expect(paneBox()).toHaveValue(''))
       await act(async () => {
@@ -372,7 +373,7 @@ describe('Split View drafts on ChatPage', () => {
     try {
       await renderWith({ messages: [] })
       const pageBox = () => within(screen.getByTestId('composer-dock')).getByRole('textbox')
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox')
       await waitFor(() => expect(paneBox()).toHaveValue(''))
       await act(async () => {
@@ -404,7 +405,7 @@ describe('Split View drafts on ChatPage', () => {
       await waitFor(() => expect(pageBox()).toHaveValue('/agent reviewer'))
       // The page lends nothing while a quote is staged: the pane's composer is its own.
       fireEvent.click(screen.getAllByTestId('quote-message')[0])
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox')
       await waitFor(() => expect(paneBox()).toHaveValue(''))
       await act(async () => {
@@ -449,7 +450,7 @@ describe('Split View drafts on ChatPage', () => {
       await act(async () => { fireEvent.paste(pageBox(), { clipboardData: { types: ['text/plain'], items: [], files: [], getData: () => lines } }) })
       const draft = pageBox().value
       expect(draft).toMatch(/^look at @\/repo\/src\/main\.ts [\s\S]*\[ Paste #1(?:\u2063[\u200b\u200c]+\u2063)? · 60 lines \]/)
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox') as HTMLTextAreaElement
       await waitFor(() => expect(paneBox()).toHaveValue(draft))
       await act(async () => { fireEvent.keyDown(paneBox(), { key: 'Enter', code: 'Enter' }) })
@@ -469,7 +470,7 @@ describe('Split View drafts on ChatPage', () => {
       expect(readPaneDraft('slot-a')).toMatchObject({ text: '', files: [] })
       await waitFor(() => expect(loadDrafts()['slot-a']).toBe(pageBox().value), { timeout: 3000 })
       // The next pane shows it once.
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue(sent))
     } finally {
       dashboardConfig.mockResolvedValue({})
@@ -496,7 +497,7 @@ describe('Split View drafts on ChatPage', () => {
       await act(async () => { fireEvent.paste(pageBox(), { clipboardData: { types: ['text/plain'], items: [], files: [], getData: () => lines } }) })
       const draft = pageBox().value
       expect(draft).toMatch(/^look at @\/repo\/src\/main\.ts [\s\S]*\[ Paste #1(?:\u2063[\u200b\u200c]+\u2063)? · 60 lines \]/)
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox') as HTMLTextAreaElement
       await waitFor(() => expect(paneBox()).toHaveValue(draft))
       await act(async () => { fireEvent.keyDown(paneBox(), { key: 'Enter', code: 'Enter' }) })
@@ -538,7 +539,7 @@ describe('Split View drafts on ChatPage', () => {
     const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox')
     try {
       await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('plan the release'))
       // A replacement, not an extension: the saved copy the reloaded page lends is the one it replaces.
       fireEvent.change(paneBox(), { target: { value: 'ship the hotfix' } })
@@ -550,7 +551,7 @@ describe('Split View drafts on ChatPage', () => {
       __resetPaneDraftsForTests()
       if (parked !== null) sessionStorage.setItem(PANE_DRAFTS_KEY, parked)
       await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('ship the hotfix'))
     } finally {
       refuse.mockRestore()
@@ -565,7 +566,7 @@ describe('Split View drafts on ChatPage', () => {
     vi.mocked(api.chatSlotPage).mockResolvedValue({ messages: [], has_more: false } as never)
     try {
       await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox')
       await waitFor(() => expect(paneBox()).toHaveValue('recovered words'))
       // A record left beside the saved copy would hand the text back a second time after a crash.
@@ -588,7 +589,7 @@ describe('Split View drafts on ChatPage', () => {
     })
     try {
       await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox')
       await waitFor(() => expect(paneBox()).toHaveValue('recovered words'))
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
@@ -597,7 +598,7 @@ describe('Split View drafts on ChatPage', () => {
       expect(loadSendRecoveries('slot-a').map(r => r.sendId)).toEqual(['p-1'])
       expect(readPaneDraft('slot-a')).toMatchObject({ text: 'recovered words', applied: ['p-1'] })
       // The next pane takes the page's copy and keeps the record's id, so the next park still has it.
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('recovered words'))
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
       await waitFor(() => expect(within(screen.getByTestId('composer-dock')).getByRole('textbox')).toHaveValue('recovered words'))
@@ -605,7 +606,7 @@ describe('Split View drafts on ChatPage', () => {
       // A pane the page lends nothing (a link's text is in the page) takes the park with the id, as
       // without Split View: its close parks both again, and the record retires as that park is stored.
       markExternalPrefill('slot-a')
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('recovered words'))
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
       await waitFor(() => expect(within(screen.getByTestId('composer-dock')).getByRole('textbox')).toHaveValue('recovered words'))
@@ -629,7 +630,7 @@ describe('Split View drafts on ChatPage', () => {
     const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox')
     try {
       await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('plan the release'))
       // A replacement, not an extension: the saved copy the next page lends is the one it replaces.
       fireEvent.change(paneBox(), { target: { value: 'ship the hotfix' } })
@@ -637,7 +638,7 @@ describe('Split View drafts on ChatPage', () => {
       cleanup()
       expect(readPaneDraft('slot-a').text).toBe('ship the hotfix')
       await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('ship the hotfix'))
     } finally {
       refuse.mockRestore()
@@ -658,7 +659,7 @@ describe('Split View drafts on ChatPage', () => {
     const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox')
     try {
       await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('plan the release'))
       fireEvent.change(paneBox(), { target: { value: 'plan the release today' } })
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
@@ -666,7 +667,7 @@ describe('Split View drafts on ChatPage', () => {
       expect(readPaneDraft('slot-a').text).toBe('plan the release today')
       // While the page stays, its copy is the newer one: the next pane shows it alone.
       fireEvent.change(pageBox(), { target: { value: 'plan the release today, then tag it' } })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('plan the release today, then tag it'))
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
       await waitFor(() => expect(pageBox()).toHaveValue('plan the release today, then tag it'))
@@ -676,7 +677,7 @@ describe('Split View drafts on ChatPage', () => {
       __resetPaneDraftsForTests()
       if (parked !== null) sessionStorage.setItem(PANE_DRAFTS_KEY, parked)
       await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('plan the release today, then tag it'))
     } finally {
       refuse.mockRestore()
@@ -706,7 +707,7 @@ describe('Split View drafts on ChatPage', () => {
     }
     try {
       await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('plan the release'))
       // The replacement carries a 60-line paste, collapsed to a chip whose block the page's paste store keeps.
       fireEvent.change(paneBox(), { target: { value: 'ship the hotfix ' } })
@@ -718,7 +719,7 @@ describe('Split View drafts on ChatPage', () => {
       await waitFor(() => expect(pageBox()).toHaveValue(replaced))
       // The reloaded page lends the saved text the pane replaced, its paste block pruned: the park comes back in its place.
       await reload()
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue(replaced))
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
       await waitFor(() => expect(pageBox()).toHaveValue(replaced))
@@ -727,7 +728,7 @@ describe('Split View drafts on ChatPage', () => {
         refuse.mockRestore()
         const saved = loadDrafts(); setDraft(saved, 'slot-a', 'tag the build'); saveDrafts(saved)
       })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue(`${replaced}\n\ntag the build`))
     } finally {
       refuse.mockRestore()
@@ -746,14 +747,14 @@ describe('Split View drafts on ChatPage', () => {
     const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox')
     try {
       await renderWith({ messages: [{ role: 'user', content: 'first test message' }], connected: true })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue(''))
       fireEvent.change(paneBox(), { target: { value: 'ship the hotfix' } })
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
       await waitFor(() => expect(pageBox()).toHaveValue('ship the hotfix'))
       // The page lends nothing while a quote is staged: the pane takes its park, as without Split View.
       fireEvent.click(screen.getAllByTestId('quote-message')[0])
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('ship the hotfix'))
       // Typed at its end, the park grows from the page's copy, which the page still holds.
       fireEvent.change(paneBox(), { target: { value: 'ship the hotfix now' } })
@@ -762,7 +763,7 @@ describe('Split View drafts on ChatPage', () => {
       expect(readPaneDraft('slot-a').text).toBe('ship the hotfix now')
       // With the quote removed the page lends that copy again: the park takes its place, once.
       fireEvent.click(within(screen.getByTestId('composer-dock')).getByTestId('quote-card-remove'))
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('ship the hotfix now'))
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
       await waitFor(() => expect(pageBox()).toHaveValue('ship the hotfix now'))
@@ -773,7 +774,7 @@ describe('Split View drafts on ChatPage', () => {
       __resetPaneDraftsForTests()
       if (parked !== null) sessionStorage.setItem(PANE_DRAFTS_KEY, parked)
       await renderWith({ messages: [{ role: 'user', content: 'first test message' }], connected: true })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('ship the hotfix now'))
     } finally {
       refuse.mockRestore()
@@ -792,7 +793,7 @@ describe('Split View drafts on ChatPage', () => {
       await waitFor(() => expect(pageBox()).toHaveValue('yes'))
       // The page lends nothing while a quote is staged: what the pane types parks as its own.
       fireEvent.click(screen.getAllByTestId('quote-message')[0])
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue(''))
       fireEvent.change(paneBox(), { target: { value: "yesterday's logs" } })
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
@@ -801,7 +802,7 @@ describe('Split View drafts on ChatPage', () => {
       expect(readPaneDraft('slot-a').text).toBe("yesterday's logs")
       // With the quote removed the page lends "yes": a park that only contains it is not that draft.
       fireEvent.click(within(screen.getByTestId('composer-dock')).getByTestId('quote-card-remove'))
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue(both))
       await waitFor(() => expect(loadDrafts()['slot-a']).toBe(both), { timeout: 3000 })
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
@@ -810,7 +811,7 @@ describe('Split View drafts on ChatPage', () => {
       fireEvent.change(pageBox(), { target: { value: 'yes' } })
       await waitFor(() => expect(loadDrafts()['slot-a']).toBe('yes'), { timeout: 3000 })
       writePaneDraft('slot-a', { text: "yesterday's logs", files: [], pastes: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue(both))
       await waitFor(() => expect(loadDrafts()['slot-a']).toBe(both), { timeout: 3000 })
     } finally {
@@ -830,13 +831,13 @@ describe('Split View drafts on ChatPage', () => {
     const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox')
     try {
       await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue(''))
       fireEvent.change(paneBox(), { target: { value: 'plan the release today' } })
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
       await waitFor(() => expect(pageBox()).toHaveValue('plan the release today'))
       fireEvent.change(pageBox(), { target: { value: 'plan the release today, then tag it' } })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('plan the release today, then tag it'))
     } finally {
       refuse.mockRestore()
@@ -850,7 +851,7 @@ describe('Split View drafts on ChatPage', () => {
       await renderWith({ messages: [{ role: 'user', content: 'first test message' }], connected: true })
       const pageBox = () => within(screen.getByTestId('composer-dock')).getByRole('textbox')
       fireEvent.change(pageBox(), { target: { value: 'notes' } })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const pane = await waitFor(() => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
@@ -876,7 +877,7 @@ describe('Split View drafts on ChatPage', () => {
       await renderWith({ messages: [{ role: 'user', content: 'first test message' }], connected: true })
       const pageBox = () => within(screen.getByTestId('composer-dock')).getByRole('textbox')
       fireEvent.change(pageBox(), { target: { value: 'fix' } })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const pane = await waitFor(() => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
@@ -906,7 +907,7 @@ describe('Split View drafts on ChatPage', () => {
       fireEvent.change(pageBox(), { target: { value: 'fix the bug' } })
       act(() => { window.dispatchEvent(new CustomEvent('mc-widget-send', { detail: { text: '[UI] approve' } })) })
       await waitFor(() => expect(pageBox()).toHaveValue('fix the bug\n[UI] approve'))
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const pane = await waitFor(() => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
@@ -927,7 +928,7 @@ describe('Split View drafts on ChatPage', () => {
       const pageBox = () => within(screen.getByTestId('composer-dock')).getByRole('textbox')
       fireEvent.change(pageBox(), { target: { value: 'run the linked plan' } })
       markExternalPrefill('slot-a')
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const pane = await waitFor(() => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
@@ -952,7 +953,7 @@ describe('Split View drafts on ChatPage', () => {
       await renderWith({ messages: [{ role: 'user', content: 'first test message' }], connected: true })
       const pageBox = () => within(screen.getByTestId('composer-dock')).getByRole('textbox')
       fireEvent.change(pageBox(), { target: { value: 'pane words' } })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const pane = await waitFor(() => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
@@ -993,7 +994,7 @@ describe('Split View drafts on ChatPage', () => {
       const store = await renderWith({ messages: [{ role: 'user', content: 'first test message' }], connected: true })
       const pageBox = () => within(screen.getByTestId('composer-dock')).getByRole('textbox')
       fireEvent.change(pageBox(), { target: { value: 'plan' } })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const pane = await waitFor(() => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
@@ -1025,7 +1026,7 @@ describe('Split View drafts on ChatPage', () => {
       const pageBox = () => within(screen.getByTestId('composer-dock')).getByRole('textbox')
       fireEvent.change(pageBox(), { target: { value: 'why this?' } })
       fireEvent.click(screen.getAllByTestId('quote-message')[0])
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const pane = await waitFor(() => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
@@ -1046,7 +1047,7 @@ describe('Split View drafts on ChatPage', () => {
     markDictated('slot-a')
     try {
       await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const paneBox = () => within(document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')!).getByRole('textbox')
       await waitFor(() => expect(paneBox()).toHaveValue('plan the release'))
       // A pane send reads the pane's record: without it the dictated words go out with no note.
@@ -1061,7 +1062,7 @@ describe('Split View drafts on ChatPage', () => {
       expect(isDictated('slot-a', PANE_DICTATION_SCOPE)).toBe(false)
       expect(isDictated('slot-a')).toBe(true)
       // Split again: the lend marks the pane from the page's record.
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('plan the release'))
       expect(isDictated('slot-a', PANE_DICTATION_SCOPE)).toBe(true)
       // Emptied and typed again in the pane: the page's copy holds typed words only, unmarked.
@@ -1073,7 +1074,7 @@ describe('Split View drafts on ChatPage', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
       await waitFor(() => expect(document.querySelector('[data-split-slot="slot-a"]')).toBeNull())
       markDictated('slot-a', PANE_DICTATION_SCOPE)
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       await waitFor(() => expect(paneBox()).toHaveValue('typed words'))
       expect(isDictated('slot-a', PANE_DICTATION_SCOPE)).toBe(false)
     } finally {
@@ -1102,7 +1103,7 @@ describe('Split View drafts on ChatPage', () => {
       await act(async () => { fireEvent.click(within(screen.getByTestId('composer-dock')).getByTitle('Add files & options')) })
       await act(async () => { fireEvent.click(screen.getByText('Screenshot')) })
       await waitFor(() => expect(screenshot).toHaveBeenCalled())
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       fireEvent.click(within(await screen.findByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip'))
       fireEvent.click(within(screen.getByTestId('memory-mode-popover')).getByText('Temporary').closest('button')!)
       // The main chat moves to slot-b while the pane still shows slot-a; the capture lands in the pane then.

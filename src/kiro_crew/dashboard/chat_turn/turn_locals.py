@@ -246,6 +246,8 @@ class _ChatTurn:
     _deferred_cut_text: "str"
     died_notice: "_TurnDiedNote | None"
     _gave_up: "bool"
+    # A job's turn whose engine died: ``failed_job_turns`` starts the turn that goes on.
+    _job_turn_cut: "bool"
     _deferred_options_expiry: "bool"
     _deny_override: "DenyOverrideOffer | None"
     # The web term an organisation's ``ask`` rule names for this request, or ""

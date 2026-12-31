@@ -651,6 +651,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     #: An error arm ended the turn and queued no retry. Unlike ``died_notice`` it is set
     #: where no bell rings too: a coded refusal, and a give-up inside a nested turn.
     turn._gave_up = False
+    turn._job_turn_cut = False
 
     # Time-to-first-token clock: starts when the user's message reaches the
     # runner, stops at the first visible model output (text OR thinking chunk).
