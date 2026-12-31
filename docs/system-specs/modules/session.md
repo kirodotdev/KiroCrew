@@ -935,7 +935,11 @@ names the Profile mode last compared with the chat (`over`), and says `keep: fal
 still has that mode, and marks the chat seeded, so its next turn does not seed over it. A Profile that
 changed while the gateway was down ends the pick, and the chat takes the Profile's mode at its next
 turn; one that cannot be read ends nothing. After a pick made while the settings that name the Bot
-could not be read (`over: "unread"`), only a stricter Profile ends it. Nothing is written before this process's boot has
+could not be read (`over: "unread"`), only a stricter Profile ends it. A release from before `over` wrote a Bot chat's mode with
+`keep: false` and the own-pick mark: such a Normal, Reads or Approve for me is read as `"unread"`, so the
+stricter of the pick and the Profile holds at the first start after the update; such a Trust is
+not given back, nor a mode in a chat that is not a Bot's (a worker that follows its creator). A Bot's worker is
+known by the copy of its execution that only the gateway writes (`_durable_vouch`), never by the session's own record. Nothing is written before this process's boot has
 taken the previous record. `_restore_dashboard_sessions` takes it before the open-tab
 restore and, after it, gives each kept chat its mode back with the picker's own
 writes (every slot sharing the session, the stored `approval_policy`, the
@@ -4509,6 +4513,10 @@ its `meta.supersededBy` names the new row's `mid` so pins and links land there. 
 output's length cap bounds the assistant text alone, cut where it always was; a
 carried steer never spends it (each steer is capped like the request), so a
 redirect sent after a long stream is kept.
+A system notice the gateway wrote into the turn (an `assistant` row that
+`system_notice_kinds.is_system_notice` names, such as the compact-after-turn notice)
+is not the model's text: it is left out of the partial output and spends none of
+the cap.
 Only a `role=user` opener is framed as the user's most recent request; a nudge,
 sub-agent, cron, app (`mcp_app`) or synthesis opener is labelled as an automated
 delivery of that kind (`replay._interrupted_opener_kind`), never as something the

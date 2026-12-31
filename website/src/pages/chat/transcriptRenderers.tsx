@@ -65,6 +65,7 @@ import { joinProjectRelative } from '../../components/markdown/pathReferences'
 import { parseFileRecord } from '../../lib/fileRecord'
 import { isModelUnavailable } from '../../lib/modelUnavailable'
 import UserMessage from './UserMessage'
+import { QueuedSendLabel } from './shared-crew/QueuedSendLabel'
 import { continuesAuthorRun } from '../../api/sharedCrewUi'
 import SessionMessageCard from './SessionMessageCard'
 import { isSessionSendTool, parseSessionSend } from './sessionRelay'
@@ -186,6 +187,11 @@ export interface TranscriptRendererOptions {
    *  the very mechanics the surface hides. Off (default) the SDK's `user`
    *  entry is used unchanged. */
   hideSteerBadge?: boolean
+  /** The user row (by `ts`) that carries the Shared Crew queued line and its
+   *  Start now, chosen by `queuedLabelRow` over these same rows. Drawn by the
+   *  user entry below, so only where that entry is used (a crewmate's chat, a
+   *  steer-only surface). Omitted: no row carries it. */
+  queuedSend?: { ts: string; admissionQueued: boolean; workId?: string }
   /** Set where the surface offers Kiro Crew's own sign-in on an `auth_required`
    *  row: the row then draws the Sign in strip, which opens the sign-in dialog
    *  in place. Omitted (embed, popout, a crew window's peer rows): plain text. */
@@ -1151,6 +1157,17 @@ export function createTranscriptRenderers(
                 onJumpToQuote={ctx.onJumpToQuote}
                 onJumpToQuotedText={ctx.onJumpToQuotedText}
               />
+              {o.slot && o.queuedSend && m.ts && m.ts === o.queuedSend.ts && (
+                <QueuedSendLabel
+                  slotKey={o.slot}
+                  meta={m.meta}
+                  admissionQueued={o.queuedSend.admissionQueued}
+                  admissionWorkId={o.queuedSend.workId}
+                  // No hand-off: only a Bot's pane sets `queuedSend`, and leaving it drops a staged quote.
+                  handOff={false}
+                  ownsCapabilityRead
+                />
+              )}
               {threadFooterFor(m, ctx, 'end')}
             </>,
             true,

@@ -45,6 +45,7 @@ class WatchRows:
     _turn_running: Optional[Callable[[str, str], bool]]
     _sleep: Callable[[float], Awaitable[None]]
     _on_watch_notice: Optional[Callable[[dict[str, Any], str], Awaitable[None]]]
+    _on_watch_ended: Optional[Callable[[dict[str, Any]], Awaitable[None]]]
 
     if TYPE_CHECKING:
 
@@ -128,6 +129,7 @@ class WatchRows:
         pr_watch.release(step.state)
         pr_watch_gated.release(step.state)
         await self._told(row, step)
+        await self._watch_ended(row)
         if self.holders is not None:
             self.holders.remove(row["id"])
         self._release_later(row)
@@ -137,6 +139,16 @@ class WatchRows:
             except Exception:  # noqa: BLE001 - the stop is stored; only its notice is lost
                 logger.warning("events: the stop notice of %s failed", row["id"], exc_info=True)
         return True
+
+    async def _watch_ended(self, row: dict[str, Any]) -> None:
+        """Tell the gateway that the gated watch *row* (as it was while live) ended, so a
+        note waiting on its hold can go. A failure is logged: the end is stored."""
+        if self._on_watch_ended is None or not pr_watch_gated.is_gated(row.get("state") or {}):
+            return
+        try:
+            await self._on_watch_ended(row)
+        except Exception:  # noqa: BLE001 - the end is stored; only the note may stay
+            logger.warning("events: the end of %s was not told", row["id"], exc_info=True)
 
     def _turn_running_of(self, row_id: str) -> Optional[Callable[[str], bool]]:
         """Whether the turn that took one of *row_id*'s wakes still runs here, or None
@@ -172,7 +184,13 @@ class WatchRows:
         ``turn_ended``). True when *occurrence* is that row's wake in flight, False when
         it is not; :class:`SourceClosed` when this source closed, so the caller keeps the
         fact for the next one. A source closed after this check still writes: the store
-        stays open."""
+        stays open.
+
+        A start by the chat whose start the row already holds is the same start, charged
+        once: told again in this process (its first telling was cut off after the write),
+        or told by this process after a process that is gone wrote it (the inbox delivered
+        the wake again), which takes the flight over (``turn_reowned``). Which turn of this
+        process tells it is the caller's to keep to one (``mcp_watch_turns``)."""
         from kiro_crew.events import pr_watch
 
         if self._closed:
@@ -187,12 +205,25 @@ class WatchRows:
             ):
                 return False
             flight = pr_watch.flight_of(current["state"]) or {}
-            if ended is None and pr_watch_gated.started_here(current["state"], occurrence, chat):
-                return True  # Told again after its write: the same start, charged once.
-            if flight.get("occurrence") != occurrence or (ended is None and flight.get("chat")):
+            gated = pr_watch_gated.is_gated(current["state"])
+            if ended is None and flight.get("occurrence") == occurrence and flight.get("chat"):
+                if flight.get("chat") != chat:
+                    return False
+                if flight.get("process") == pr_watch.PROCESS:
+                    return True  # Told again after its write: the same start, charged once.
+                step = (
+                    pr_watch_gated.turn_reowned(current["state"], occurrence, chat)
+                    if gated
+                    else pr_watch.turn_reowned(
+                        current["state"], occurrence, chat, now=self._now(), billed=billed
+                    )
+                )
+                await self._apply_watch(current, step)
+                return True
+            if flight.get("occurrence") != occurrence:
                 return False
             now = self._now()
-            if pr_watch_gated.is_gated(current["state"]):
+            if gated:
                 step = (
                     pr_watch_gated.turn_started(current["state"], occurrence, chat, now=now)
                     if ended is None
@@ -220,20 +251,29 @@ class WatchRows:
         if delay is not None and not ended_now:
             # Its final turn or its last cycle ended: the row settles now or within the
             # grace, as the loop does, not at the next read.
-            self._spawn(self._settle_later(row_id, delay), "events-watch-settle")
+            self._spawn(
+                self._settle_later(row_id, delay, _arming(step.state)), "events-watch-settle"
+            )
         return True
 
-    async def _settle_later(self, row_id: str, delay: float) -> None:
+    async def _settle_later(self, row_id: str, delay: float, arming: tuple[str, float]) -> None:
         """After *delay*, tick a gated row whose final turn landed or whose cap is spent, so
         it settles (``pr_watch_gated.on_page``), once the policy still lets it read. A
         restart before then leaves it to the next due tick, as a loop armed after a restart
-        keeps its deadline."""
+        keeps its deadline. Only for the arming and the turn end it was scheduled for
+        (*arming*): a watch cancelled and armed again on the same pull request reuses the
+        row id, and a later turn's end schedules its own."""
         await self._sleep(delay)
         if self._closed or not await self._may(row_id, fresh=True, room=False):
             return
         async with self._lock(row_id):
             row = await asyncio.to_thread(self._events.get, row_id)
-            if row is None or _src()._terminal(row) or not pr_watch_gated.is_gated(row["state"]):
+            if (
+                row is None
+                or _src()._terminal(row)
+                or not pr_watch_gated.is_gated(row["state"])
+                or _arming(row["state"]) != arming
+            ):
                 return
             target = str((row["source"].get("arguments") or {}).get("url") or "")
             step = await pr_watch_gated.on_page(
@@ -246,6 +286,55 @@ class WatchRows:
                 turn_running=self._turn_running_of(row["id"]),
             )
             await self._apply_watch(row, step)
+
+    async def hold_watches(self, slot_key: str, *, hold: bool) -> tuple[list[dict[str, Any]], bool]:
+        """Hold every live gated row that wakes the chat *slot_key*, or (*hold* False)
+        release it (``pr_watch_gated.hold``, ``unhold``), each row on its own. The rows
+        that changed, as stored, and whether every row was written: one row's failed write
+        is logged and the others still change. :class:`SourceClosed` when this source
+        closed."""
+        if self._closed:
+            raise SourceClosed("the event source is closed")
+        found = await asyncio.to_thread(self._events.rows_of_kind, SOURCE_WATCH)
+        changed, complete = [], True
+        for row in found:
+            if _src()._terminal(row) or pr_watch_gated.slot_of(row["state"]) != slot_key:
+                continue
+            try:
+                async with self._lock(row["id"]):
+                    current = await asyncio.to_thread(self._events.get, row["id"])
+                    if current is None or _src()._terminal(current):
+                        continue
+                    if pr_watch_gated.slot_of(current["state"]) != slot_key:
+                        continue
+                    change = pr_watch_gated.hold if hold else pr_watch_gated.unhold
+                    step = change(current["state"], now=self._now())
+                    if step is None:
+                        continue
+                    await self._apply_watch(current, step)
+                    changed.append({**current, "state": step.state})
+            except Exception:  # noqa: BLE001 - the chat's other rows still change
+                complete = False
+                logger.warning(
+                    "events: watch %s was not held or released", row["id"], exc_info=True
+                )
+        return changed, complete
+
+    async def held_slots(self) -> set[str]:
+        """The chats a live gated row is held for, by slot key."""
+        found = await asyncio.to_thread(self._events.rows_of_kind, SOURCE_WATCH)
+        return {
+            pr_watch_gated.slot_of(row["state"])
+            for row in found
+            if not _src()._terminal(row) and pr_watch_gated.is_held(row["state"])
+        }
+
+
+def _arming(state: dict[str, Any]) -> tuple[str, float]:
+    """Which arming of a gated row *state* is, and its last turn's end."""
+    loop = state.get(pr_watch_gated.LOOP)
+    armed = str(loop.get("id") or "") if isinstance(loop, dict) else ""
+    return armed, float(state.get(pr_watch_gated.TURN_END) or 0)
 
 
 class SourceClosed(Exception):

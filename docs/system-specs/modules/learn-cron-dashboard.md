@@ -5386,6 +5386,19 @@ The cut waits for the next text because the echo can arrive before the steer's r
 is written. An echo with no text, or one fanned out to every session on the
 process, cuts nothing.
 
+Kiro Agent gives a running turn the notices about work that runs beside it the same
+way: a workflow's step or end, a background job's end or check-in. Their ids start
+with `notify-` (`kas_background_jobs.is_side_notice`, `AcpEvent.side_notice`), and the
+turn reads one only when the text before it is complete, so that text is the whole
+answer to the person. The turn holds that in `turn._answer_before_notice`; the next
+cut (`_cut_segment`, at new text or at a tool call) or a compaction's flush writes
+`meta.answer_before_notice: true` on the row. A steer or another note read after the
+notice, before new text, leaves the mark. The page keeps the first such row of a
+turn out of the "Worked through N steps" fold (`TurnBlock.findPinnedRows`), so the
+answer stays in view beside what the agent says about the notice. Each later one is
+about a notice, and folds. A person's steer and a hook's note mark nothing
+(`test_answer_before_notice.py`, `TurnBlock.answerBeforeNotice.test.tsx`).
+
 **Backend — segment cut before a stuck-turn notice.** The turn also publishes
 `slot._notice_segment_cut` (`turn_reply_seams._notice_segment_cut`, same
 lifecycle). The stuck-turn notice (`session_events._on_stuck_turn`) calls it
@@ -5856,6 +5869,36 @@ Contract:
   message of the user ends a sleep and not a schedule, and keep a second `wait` for a session
   whose `schedule` is missing or refused, and for a state nothing checks (`_WAIT_AGAIN`).
   A cancelled sleep returns no text.
+- **A conductor's kept pause** (`dashboard/kept_pause.py`). A `queued` end of a conductor's
+  sleep would leave the step it put off to nobody, as the turn the message starts answers the
+  message. So the gateway stores the rest of the pause as a one-shot wake-up of the chat
+  ([channel-host](channel-host.md), "Schedules a chat sets for itself"): due when the sleep
+  would have ended, with the wait's own `reason`, read from the running turn's open `wait`
+  call and never from the ping. The ping must come from an attested session, and the wake-up
+  has the rights `schedule` would give it on that turn (`wake_rights.setter_follows`), so no
+  card is added and none is saved. The reply then carries `{"end_wait_kept": true}`, and the
+  tool's text says that a new turn starts here in `<n>`s, so the agent ends its turn, answers
+  the message in the next one and waits for nothing. One pause has one wake-up: a later `wait`
+  of the chat that is interrupted too takes a kept pause into its own, with both reasons, when
+  that one is not due yet, ends at most 60 s before and 15 s after it, has the same signed rights,
+  and all reasons fit (`_joins`, 8 of 500 characters). Every other pause keeps its own wake-up.
+  So does a `schedule` the conductor sets itself, and a pause whose step a later `wait` or an
+  early request already did: its turn looks back at each step by itself, finds this one settled,
+  and ends with a line when none is open. The text also has the turn `cancel` a one-time
+  `schedule` that asks only for one of its steps and is still to come.
+  A `wait` with an `until_pid` is not kept, since it can end before its time. A person's Stop
+  of the chat calls all kept pauses off once it takes (`hold`, `drop`), one whose event already
+  waits for a running turn included; a Stop that a compaction declines leaves them (`undo`). A
+  turn that a Stop is still ending keeps nothing new (`crew_pause.stopping`). The Stop
+  answers once they are off the disk, or after 1 s (`dropped`). An event that waits in the inbox
+  already is held back from memory only: when Kiro Crew ends before the inbox takes it, the
+  wake-up can still come once after the restart.
+  Pause all, a closed chat, a busy chat and a restart treat it as any wake-up. The text asks for
+  one short line when the step is done or called off already. When it cannot be
+  stored within 3.5 s (schedules are off, the chat has 20, the store refuses) the text sends
+  the conductor back to `wait`. Only a conductor's: any other chat is told to use `schedule`.
+  The agent is the one the provider runs, or the session's own record on a harness whose
+  provider names none.
 - **`until_pid`** (optional int) ends the sleep when that process exits. A
   negative pid is refused; 0 and 1, which agents send when they have no process to
   watch, are taken and ignored, so the sleep runs its plain duration. The
@@ -6909,12 +6952,19 @@ in the shell up to z 63 and under a dialog: most stand at `body`, over the shell
 it `tray.css` lowers the tray while one is open. It comes and goes by these rules:
 
 - A page starts with the tray minimized, whatever cards already wait.
-- A new card brings it up, without taking the focus, unless the owner is using a chat's input box
-  (`composerUse.ts`): a box on screen holds a draft (`data-composer-draft`), or it was pressed or
+- With the setting "Auto-open new cards" on, a new card brings it up, without taking the focus, unless the
+  owner is using a chat's input box (`composerUse.ts`), has a dialog open (`dialogOpen`) or is in another
+  tab. A box is in use while one on screen holds a draft (`data-composer-draft`), or it was pressed or
   typed in and still has the cursor. A cursor the page put there by itself is not use.
-- A card that comes while the box is in use only raises the count, and brings the tray up once the
-  box is not. A card, by its id and `created_at`, does so once, and not at all if the owner has had
-  the tray open since.
+- A card that comes while one of these is so only raises the count, and brings the tray up once none is.
+  A card, by its id and `created_at`, does so once, and not at all if the owner has had the tray open
+  since, in this tab or another of the same browser (`arrival.ts`, `kirocrew.decisionTray.opened.v1`,
+  the last 200). A reload or a reconnect does not make a card new.
+- On a phone the new card itself opens, and it also waits while any field has the cursor, a frame has the
+  focus (the page cannot see a field in it), the keyboard is up or a finger is on the page, and for 500 ms
+  after a field, the keyboard or a finger was last heard of (`PageStill`). The focus it takes goes to its
+  title, never to Send or an answer.
+- With the setting off a new card only raises the count, which is read out; a phone's pill also moves a little.
 - A press on the icon opens it at any time. Minimize, Escape (after it has closed an open card), a
   press outside the tray, typing in a chat, and the last answer put it away. An answer picked and not
   sent is kept for as long as its card waits. A press on the dimmed page with the tray's settings open
@@ -6926,6 +6976,8 @@ read is its default):
 
 - New cards first (default) or last. While a card is open or leaving the row keeps its order, and
   a card that comes then waits at the far end.
+- Auto-open new cards. It is stored only once the owner sets it; until then it is on for a computer or a
+  tablet and off for a phone.
 
 A bar gives the icon a place by mounting `DecisionBarSlot` (`barSlot.tsx`) and knows nothing else
 of the tray. The icon (`TrayBarIcon`), the same pill with up to three Bots' faces and the count, and the thin line that sets it apart from the bar's own
@@ -11248,6 +11300,56 @@ mounted and disables Start until it lands. When a loop arrives held for review
 the loaded value and a touched one keeps its edit; a touched goal over a goal the
 load changed is fenced at once, so its save is refused instead of replacing a goal
 the owner never saw.
+
+**The wake-up list.** The popover also reads the chat's schedules, the ones its agent
+set with the `schedule` tool (Scheduling, `ChatWakes`), from
+`GET /api/chat-schedules/slot/{slot}` (`dashboard/handlers/chat_schedules.py`), again
+every 15 s while open and every 60 s for the chip. A chat with no schedule keeps the
+views above, with one addition: while it holds neither a goal loop nor a watch, an
+"Add a wake-up" line under the form offers Pull request watch, with a line on what it
+does (the form is already the goal loop; the list's Add line offers both). It is the way
+to the bounded form, and it is not shown once either exists, as a chat holds one.
+A chat with a schedule opens on a list (`components/wakeups/`): one row per wake-up,
+its goal loop or watch first, each with one worded action (Run now, or Resume while it
+waits) and More (Pause, Edit, Stop and remove behind a `Dialog`), and the chip shows the
+radar and the count. A held goal loop's row says why under it (the editor's own words), and
+its Resume, like a watch's whose restart drops extra pull requests, opens the editor
+instead. In a crew or member chat only the loop and watch writes are off; a schedule can
+still be run, paused or removed. A failed schedules read shows a read notice with Retry, in
+the list and above today's editor (there with no hand-off, beside an unsaved goal), and
+steps aside for the connection banner; a failed loop read shows in the list too, and the
+list offers Add only once that read proved nothing is armed. The removal Dialog warns of a
+wake-up already on its way only when the schedules read says one is (`pending`, never for a
+quiet-time one, whose sent wake-up goes with it). While a running guide's step points at
+the editor's Pause or Stop monitor the popover opens on the editor; "All wake-ups" still
+shows the list. Each
+row's writes come from its kind (`useWakeupActions`): a goal loop uses
+`/api/autonudge/{id}` (fire, `active`, clear), a watch uses the monitor routes (no
+Run now, Pause is stop, Resume is restart, Stop and remove stops and clears), and a
+schedule uses `PATCH|DELETE /api/chat-schedules/slot/{slot}/{id}` (body `{active}`)
+and `POST …/{id}/run`. A schedule row has no Edit: its grant is signed over its text
+and time (#62134). Edit opens the row in the views above with an "All wake-ups" link
+back. A new kind of row is a `WakeupKind`, a row builder in `wakeupRows.ts` and an
+entry in that table. The schedule routes have the owner gate of the `/api/autonudge/*`
+writes (`_require_owner_or_own_app_slot`), act only on a schedule of the chat in the
+path (404 otherwise), refuse Run now on a paused schedule (409), answer a busy store with
+503 `store_busy`, and audit Run now `critical` before the engine's manual run (503 when
+the audit cannot be written); the run sends the schedule's own signed wake-up, with the
+right its grant holds, as an occurrence of its own (`channel-host.md`, Run now). A removal
+names the person and `dashboard` in the job store's audit.
+
+Row text: a row's name shows at most two lines and its status line always wraps. A loop or
+watch row opens its editor, which shows the whole text (a chevron says so); a schedule row
+whose name the two lines cut is a button (`aria-expanded`) that shows the whole name in
+place and folds it again. A stopped watch's pull request wraps in its view, as its URL
+field is hidden there. On a phone (`useIsMobile`) every view, the list, the goal editor
+and the watch view, draws in one modal bottom sheet (`wakeups/WakeupsSurface.tsx`, the
+`sheet` variant of `ui/dialog`) instead of the popover: it dims and blocks the page,
+closes by its X, a tap on the page and Escape (a close the editor refuses, an unsaved
+edit, keeps it open), and gives focus back to the chip. Its title row stays in sight while
+it scrolls. A "..." or Add menu in it is modal and leaves the sheet its close
+(`WakeupsMenu`), as Radix menu and dialog each bundle their own dismissable layer: Escape
+then closes the menu and the sheet stays. A wide screen keeps the popover.
 
 ### Security Enforcement
 

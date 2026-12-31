@@ -1663,7 +1663,12 @@ when every one of these holds: the request is under a shell call of the
 session itself (not a KAS sub-session's) whose own request this handle answered
 with a yes in this turn; `workspaceRoot` is the session's folder; and the folder
 the engine names and the call's own `cwd`, each resolved the engine's way, are
-the same folder inside it (a `cwd` with `~`, `$` or `%` is not resolved). The
+the same folder inside it (a `cwd` with `~`, `$` or `%` is not resolved). Paths
+are compared as `realpath` spells them, case included, so two spellings that
+differ only in case keep the card; the listing names the folder in that same
+spelling (`raw_tool_params`, which hooks and the gate read), and its shown
+`tool_input` goes through `redact_text` like any input the permission builder
+renders, with `tool_input_redacted` set when that changed it. The
 listing keeps every field the engine wrote (options, the consent rule, so
 `kas_managed_ask`, provenance), drops `is_shell` and keeps its classification
 settled (the engine names `list_directory`, and the folder is the call's cached
@@ -1671,7 +1676,9 @@ settled (the engine names `list_directory`, and the folder is the call's cached
 consumer keeps per call (the PostToolUse input, a sub-agent's in-flight tool and
 card row, the dashboard's tool row) keeps the command's (the dashboard draws the
 listing as a done row of its own id, `<call id>#folder`, and sends it no live
-frame, so the live view keeps the command as the running call), and no path
+frame, so the live view keeps the command as the running call; a `Refused:` row
+for the listing keeps the command's own id, `_tool_meta(..., refusal=True)`, so
+the refusal marks the command's row), and no path
 grant binds to it (`AcpEvent.path_scope_trusted` is false), so its card saves
 none and no saved one answers it. It is also the
 event the security floor in `approve_tool` judges. Every consumer then
@@ -1683,7 +1690,8 @@ a Stop that lands during the check answers the request as any late one. Every
 other folder round reaches the consumer as before: a folder outside the
 session's folder, a protected one, a link out, or a request under a call this
 turn did not approve. Pinned by `test_kas_folder_round.py`,
-`test_kas_folder_round_dashboard.py` and `test_kas_folder_round_surfaces.py`.
+`test_kas_folder_round_dashboard.py`, `test_kas_folder_round_surfaces.py` and
+`test_kas_folder_round_spelling.py`.
 
 **Crew-answered built-ins on KAS.** `kas_agents.to_client_custom_agent` records the
 shell/filesystem built-ins the spec grants (which the KAS policy keeps at `ask`), `code` aside, under
@@ -3473,6 +3481,48 @@ session, in the chat's MCP panel and for every other reader.
   chat's loading display. Not zero means the report is partial; it totals what
   each list left out, so it is not a number of servers. Names only: a
   failure reason stays in `failures`.
+- **A failed start says why.** On KAS the engine logs a server's stderr only
+  as a byte count, so a stdio server that Crew's launcher could not start used to
+  reach the status snapshot as `MCP error -32000: Connection closed`. Now the
+  launcher (`kas_env_shim._answer_initialize`), only when the start itself fails,
+  stays up to answer the engine: a request before `initialize` (a version probe)
+  gets "method not found", and `initialize` gets an error whose message starts
+  with the case id, `[kirocrew-start:<id>]`, followed by the command as written
+  (JSON) and the OS reason; then it exits with its old code (127, or 78 for a
+  refused launch file). It waits at most 10 seconds, 8 requests and 1 MiB, reads
+  the raw fd, and does nothing when stdin is a terminal. Ids: `command-not-on-path`
+  (ENOENT for a bare name its own `which` on the child's PATH does not find),
+  `file-missing` (ENOENT for a path that does not exist), `file-not-executable`
+  (EACCES on a regular file with no execute bit, POSIX), and
+  `launch-file-unreadable` (a launch file it could not open or parse). Any other
+  failure, a found script whose interpreter is missing, a link to nothing and a
+  refusal of a file it did read among them, gets the sentence with no id. The
+  engine keeps that message as `errorMessage`, alone (MCP client 2.x) or after
+  `MCP error <code>: ` (1.x). The create and load paths record which sent
+  entries start through the launcher from a launch Crew wrote
+  (`acp/mcp_start_reason.record_sent_entries`; not version `unwritten`).
+  `StartReasons` names such a server's failure from the engine's text alone, so a
+  repeated frame always gives the same answer: a known id at the start of the
+  text is that case, `Connection closed` (the pipe closed before any answer: a
+  server that started and then died) is "stopped before it answered" unless the
+  server was ready earlier in this attempt, and anything else, an unknown id among
+  them, keeps the engine's text. Only host failures are named (`explain=True` in
+  the two folds and `record_event(..., from_host=True)`); a reason Crew writes
+  itself (a prune, the mount check) never is. Other entries keep the host's
+  text. Each case has two texts (`Case.row`, `Case.hint`). The hint, the technical step
+  (`mcp.extra_path_dirs` in `config.json` and a restart, the executable bit,
+  running the configured command with its arguments in a terminal), is the
+  `failures` text the report keeps, so step notices, sub-agent summaries, hook
+  warnings and `/mcp` say it, and it is logged at WARNING once per server and
+  cause. Only the payload the MCP panel reads swaps in the row text
+  (`StartReasons.shape`), whose step is "Select Ask the agent", and adds
+  `failure_details` (server to block: the case id, the command as written and
+  the hint) for the button's prompt. In the chat header's menu that button is a
+  sibling `ErrorNoticeMenuItem` after a passive notice, so the keyboard reaches
+  it. Both texts name the command as written, cut to 160 characters, never an
+  argument or an env value, and go through `sanitize_sink_text`. Limit: a server
+  that starts and then exits still loses its own stderr, and a server of the
+  user's own could print a case id itself.
 - **A change is announced, not polled for.** `fold_frame` calls the report's
   `on_change` when the fold changed it, `forget_reported` when it dropped
   something, and `record_not_mounted` when the mount check recorded a server.
@@ -5226,9 +5276,11 @@ with background jobs on read such a turn. Design record:
   between two tool calls or as a new turn. A chat also reads that a turn ending with the request still open leaves
   something to wake it with each result it still needs (`sections._CHAT_WAKES`: a job's
   end, a sub-agent's result, a watch, or its own `schedule` for a check at a time the user
-  set, a longer pause, or what no command can check), and that a pause of up to about five
-  minutes is a job as well. A conductor's rule leaves the pause out and sends a pause of
-  any length to `schedule` (`sections.JOBS_CONDUCTOR_PROCESS_RULE`): its spec approves
+  set, a longer pause, what no command can check, or a reminder at any length, which rings
+  the bell when the chat is closed and survives a restart), and that a pause of up to about
+  five minutes before a next command is a job as well, while a reminder alone uses
+  `schedule` instead of a job or `wait`. A conductor's rule leaves the pause out and sends
+  a pause of any length to `schedule` (`sections.JOBS_CONDUCTOR_PROCESS_RULE`): its spec approves
   `schedule` in advance and not its shell, so a pause that is a job would show an
   approval card. A run reads none of this, since nothing resumes a sub-agent for its child's result and no run hosts a
   watch or can use `schedule`. An outside
@@ -5448,7 +5500,9 @@ with background jobs on read such a turn. Design record:
   the dashboard disconnected, or whose channel holds a wake reply, gets none, and an open tab
   on a disconnected one shows the line. A killed gateway posts nothing
   there. In a tab, the next start after a kill or a crash writes a row that asks to look at how
-  the jobs ended (`dashboard/crash_jobs.py`):
+  the jobs ended and says the chat does not go on by itself, so sending a message continues
+  it (`dashboard/crash_jobs.py`); the stop and engine-exit notices add that if the chat does
+  not go on by itself, sending a message continues it (`dashboard/background_tasks.py`):
   while jobs run, their chats' rows are kept in the signed record of the open approval cards
   (`approval_news.note_open_cards`), written again just after a job starts or ends, a stop of
   one begins or fails, or a worker gets another conductor or none, and deleted by a stop. No turn starts and no job runs again. A worker's conductor also gets a row and a note
@@ -5569,12 +5623,17 @@ with background jobs on read such a turn. Design record:
   or no answer is one log line, and the message then waits for the command as it does with
   no move. KAS answers `not_movable` for a command whose first word is `sleep`
   (`Start-Sleep` too on PowerShell) and makes no job of one that asks for it either, so
-  `sections._CHAT_WAKES` has a chat write a short pause as `date; sleep 180; <command>` with
-  the flag. A longer one goes to `schedule`: a job silent for five minutes gets check-in
-  turns. `sleep` is on the read-only list (`security/readonly_bash.py`), so the pause adds no
+  `sections._CHAT_WAKES` has a chat write a short pause before a next command as
+  `date; sleep 180; <command>` with the flag. A longer one goes to `schedule`: a job silent
+  for five minutes gets check-in turns. A reminder alone goes to `schedule` at any length,
+  since closing the chat ends a job or a `wait`. `sleep` is on the read-only list (`security/readonly_bash.py`), so the pause adds no
   approval card before a read. A run is not told this: no person writes to it, and before a
   command that a remembered grant covers the joined line can ask for an approval the command
-  alone does not need. While a command is on its way out, or was moved less than a tick ago, the
+  alone does not need. The chat's text also puts `date;` in front of a `sleep` or `Start-Sleep` command the
+  user wrote, and says that a result with an exit code and no job id is a command that has
+  ended: KAS answers one that begins with `sleep` with the exit code alone, and a chat that
+  took it for a started job never went on. While a command is on its way out, or was moved
+  less than a tick ago, the
   client's `steer_moving_command` is true, and a Bot's chat holds its cancel back
   ([session](session.md)); a command whose move failed does not count.
 - **How long a job runs, and how many.** A job runs for at most `MAX_RUN_SECS`, 2 hours

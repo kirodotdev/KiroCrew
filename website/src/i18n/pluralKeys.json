@@ -557,5 +557,7 @@
   "components.approvalReading.preview_items",
   "components.approvalReading.preview_items_more",
   "components.approvalReading.then_many",
-  "components.approvalReading.then_overwrite"
+  "components.approvalReading.then_overwrite",
+  "components.wakeupsList.title",
+  "components.wakeupsList.chip_count"
 ]

@@ -326,6 +326,11 @@ POST /api/monitors/{monitor_id}/clear api_monitor_clear
 POST /api/monitors/{monitor_id}/restart api_monitor_restart
 HEAD /api/monitor-contract api_monitor_contract
 GET /api/monitor-contract api_monitor_contract
+HEAD /api/chat-schedules/slot/{slot_key} api_chat_schedules_get
+GET /api/chat-schedules/slot/{slot_key} api_chat_schedules_get
+PATCH /api/chat-schedules/slot/{slot_key}/{job_id} api_chat_schedule_update
+DELETE /api/chat-schedules/slot/{slot_key}/{job_id} api_chat_schedule_delete
+POST /api/chat-schedules/slot/{slot_key}/{job_id}/run api_chat_schedule_run
 POST /api/ask-question api_ask_question
 HEAD /api/ask-question/pending api_ask_question_pending
 GET /api/ask-question/pending api_ask_question_pending

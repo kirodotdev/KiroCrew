@@ -522,10 +522,15 @@ def _cut_segment(turn, *, broadcast: bool = True) -> None:
     ends here as it does at the reply's end. Nor is a run held when it is one
     plain word ending a sentence (_ends_plain_sentence) and no earlier cut
     holds a run for it to join: no later text can make it part of a credential,
-    and holding it hid the row's last word until the model wrote again."""
+    and holding it hid the row's last word until the model wrote again.
+
+    A segment a notice about side work followed is marked as an answer
+    (``segment_flush.ANSWER_BEFORE_NOTICE_META_KEY``)."""
     _wsred = turn._wsred
     slot = turn.slot
     state = turn.state
+    answered = turn._answer_before_notice
+    turn._answer_before_notice = False
     # The detectors' fixed tail hold ends here: what only it held goes out now,
     # redacted, so the row's last words show at the cut as they do with the
     # detectors off. A run the passes or an undecided unit hold stays held, and
@@ -552,9 +557,9 @@ def _cut_segment(turn, *, broadcast: bool = True) -> None:
     if kept is None:
         if not _wsred.discarding:
             _flush_text_stream(turn)
-        _flush_segment(state, slot, turn.assistant_text, broadcast=broadcast)
+        _flush_segment(state, slot, turn.assistant_text, broadcast=broadcast, answered=answered)
     else:
-        row = _flush_segment(state, slot, kept, broadcast=broadcast)
+        row = _flush_segment(state, slot, kept, broadcast=broadcast, answered=answered)
         turn._held_runs.append((row, own, row.get("variant_idx"), turn._crew_log_step))
     # This cut saved the segment an earlier cut was deferred over, so the
     # deferral ends here: a compaction terminal finalizes the pending text only

@@ -374,6 +374,10 @@ class _ChatTurn:
     # open segment before the next text. The number is how many chunks of
     # ``_echo_held`` came before the steer; ``None`` when no cut is owed.
     _steer_break_owed: "int | None"
+    # The turn read a notice about side work (``AcpEvent.side_notice``), so the text of the
+    # open segment is a whole answer. The flush that saves it next (``_cut_segment``, or a
+    # compaction's) marks its row and clears this; new text clears it (``_on_text_chunk``).
+    _answer_before_notice: "bool"
     # This attempt ran its UserPromptSubmit fire (``turn_dispatch_gates``). Set in
     # __init__ so a turn that dies before the fire reads False.
     _prompt_hooks_fired: "bool"

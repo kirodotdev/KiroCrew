@@ -188,8 +188,13 @@ def _partial_turn_output(rows: list[dict], *, user_cap: int, assist_cap: int) ->
 
     *rows* are the rows after the one that opened the turn, in order. Both
     restores (Resume and Stop) read the partial output through this one rule, so
-    the cap and a requeued steer are handled the same way in each.
+    the cap and a requeued steer are handled the same way in each. A system notice
+    the gateway wrote into the turn (``system_notice_kinds.is_system_notice``) has
+    the ``assistant`` role but is not the model's text: it is left out and spends
+    none of the cap.
     """
+    from kiro_crew.system_notice_kinds import is_system_notice
+
     # *assist_cap* bounds the assistant text alone, measured as if its chunks were
     # joined on their own, so a turn with no steer is cut exactly where it always
     # was. A steer line never spends that budget: a redirect the user sent after a
@@ -203,7 +208,12 @@ def _partial_turn_output(rows: list[dict], *, user_cap: int, assist_cap: int) ->
         if not text:
             continue
         if m.get("role") == "assistant":
-            if assist_full:
+            meta = m.get("meta")
+            kind = meta.get("kind") if isinstance(meta, dict) else None
+            # Only a string kind names a notice. The transcript is a file anyone can
+            # hand-edit, and a kind of another type (a list, a dict) cannot be hashed
+            # for the lookup: such a row is the turn's own text, not a failed restore.
+            if assist_full or (isinstance(kind, str) and is_system_notice(m.get("role"), meta)):
                 continue
             start = assist_used + (1 if last_assist >= 0 else 0)
             if start + len(text) <= assist_cap:

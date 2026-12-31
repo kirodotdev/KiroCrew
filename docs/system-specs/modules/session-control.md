@@ -3122,9 +3122,10 @@ carry the same two fields from the same helper, `_pending_approval_fields`; the
 row's `status` stays `working`.
 
 The cursor deliberately stops **before the streaming tail**. `chat_runner`
-appends a `chunk` row per token burst and `_flush_segment` then deletes that
-trailing run, replacing it with one durable assistant message — so chunk rows are
-always a suffix, never interleaved. Counting them would inflate `total`, the
+appends a `chunk` row per token burst and `_flush_segment` then deletes them,
+putting one durable assistant message at the end — so chunk rows are a suffix,
+except that a notice posted while the reply streams (a workflow run's end, say)
+stands between them and stays in its place. Counting them would inflate `total`, the
 flush would shrink the list back under it, and the next `since=next_since` read would
 skip the finished reply permanently. A read taken mid-reply therefore reports
 `streaming: true`, so an empty window while the target is composing is
