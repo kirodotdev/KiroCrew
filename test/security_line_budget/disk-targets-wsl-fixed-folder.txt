@@ -1,2 +1,2 @@
-+23
-read_gate_disk_targets refuses when the fixed WSL users folder exists but cannot be listed, since the profile listing answers it with no profiles and no fence; a partial target set must not be judged.
++20
+read_gate_disk_targets refuses when the newest listing of the fixed WSL users folder did not read every profile (paths_wsl_profiles records it in _wsl_unread), and names the scratch override's index files and temp parent separately so they are compared and never walked.
