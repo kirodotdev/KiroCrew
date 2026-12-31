@@ -147,6 +147,11 @@ class TestJoin:
         rows[0]["answers"]["q"]["p"] = 10**400
         assert calibration.samples_from_rows(rows) == []
 
+    def test_a_p_matching_no_entry_of_the_vector_skips_the_row(self):
+        rows = _round_trip([_decision("t1", [0.6, 0.4], 0), _verdict("t1", "right")])
+        rows[0]["answers"]["q"]["p"] = 0.5
+        assert calibration.samples_from_rows(rows) == []
+
 
 class TestReadRows:
     def test_day_files_are_read_in_order_and_strangers_and_bad_lines_skipped(self, home):
