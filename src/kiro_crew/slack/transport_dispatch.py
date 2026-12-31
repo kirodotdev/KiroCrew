@@ -1342,7 +1342,8 @@ async def handle_message_transport(
             # remaining tools in the same turn. The grant is the owner's: a shared
             # user's turn in a trusted thread still asks. A live YOLO answers here
             # too, so the driver records its yes as YOLO's.
-            auto_approve_session=lambda: _yolo_live()
+            # A shared user who asks on every call is not answered by the owner's YOLO.
+            auto_approve_session=lambda: (not _shared_asks_every_call and _yolo_live())
             or (not is_shared_listed(user_id) and is_slack_session_trusted(session_key)),
             # On a shared user's turn a first AWS account and role stays with a person.
             owners_turn=not is_shared_listed(user_id),

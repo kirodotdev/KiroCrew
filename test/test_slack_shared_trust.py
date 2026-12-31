@@ -677,11 +677,14 @@ def test_native_soft_confirm_holds_a_call_under_yolo_below_owner(monkeypatch, le
 
 
 def test_transport_holds_a_soft_confirm_call_under_yolo_at_prompt(monkeypatch):
+    monkeypatch.setattr(transport_dispatch, "is_yolo_mode", lambda: True)
     _, _, kw = _run(monkeypatch, FRIEND, mode="interactive", yolo=True)
     assert kw["soft_confirm_yolo"]() is False
+    # The owner's YOLO does not answer the call either: it asks.
+    assert kw["auto_approve_session"]() is False
     _install(monkeypatch, trust="owner")
     _, _, kw = _run(monkeypatch, FRIEND, mode="interactive", yolo=True)
-    assert kw["soft_confirm_yolo"] is transport_dispatch.is_yolo_mode  # the owner's own read
+    assert kw["soft_confirm_yolo"]() is True  # the owner's own YOLO read
 
 
 def test_a_flat_dm_chat_user_keeps_one_session_and_answers_at_the_root(monkeypatch):
