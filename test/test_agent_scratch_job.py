@@ -178,11 +178,11 @@ def test_a_run_whose_owner_could_not_be_recorded_joins_no_job(
 #: and records whether the job let it go, then starts a detached process with the
 #: tree as its working directory, prints that process's pid, and returns while it
 #: still runs. The background process holds ``held.txt`` open and exits once
-#: ``stop`` exists.
+#: ``stop`` exists, or after the fixture's ``default_timeout()`` at the latest.
 _SCRIPT = """
 import os, subprocess, sys
 from pathlib import Path
-tree, stop, record = sys.argv[1], sys.argv[2], sys.argv[3]
+tree, stop, record, limit = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 try:
     helper = subprocess.Popen([sys.executable, "-I", "-c", "pass"],
         creationflags=subprocess.CREATE_BREAKAWAY_FROM_JOB)
@@ -195,9 +195,9 @@ background = subprocess.Popen(
     [sys.executable, "-I", "-c",
      "import os, sys, time\\n"
      "held = open('held.txt', 'w')\\n"
-     "deadline = time.monotonic() + 120\\n"
+     "deadline = time.monotonic() + float(sys.argv[2])\\n"
      "while not os.path.exists(sys.argv[1]) and time.monotonic() < deadline:\\n"
-     "    time.sleep(0.05)\\n", stop],
+     "    time.sleep(0.05)\\n", stop, limit],
     cwd=tree, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
 )
 print(background.pid, flush=True)
@@ -235,10 +235,23 @@ def windows_script_run(tmp_path_factory) -> Iterator[_ScriptRun]:
     record = base / "breakaway.txt"
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(sc, "config_dir", lambda: home)
+        # The floor's own pin of the scratch root is function-scoped, so it has not
+        # run yet: pin it here, so an operator's relocated root is never written.
+        patch.setattr(sc, "scratch_root", lambda: home / "scratch")
         tree = sc.allocate_scratch("cron-job")
     (tree / "saved.txt").write_text("the run's own file\n")
     script = subprocess.Popen(
-        [sys.executable, "-I", "-c", _SCRIPT, str(tree), str(stop), str(record)],
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            _SCRIPT,
+            str(tree),
+            str(stop),
+            str(record),
+            str(default_timeout()),
+        ],
+        cwd=base,
         stdout=subprocess.PIPE,
         creationflags=platform_compat.CREATE_SUSPENDED,
         **UTF8_TEXT,
@@ -259,7 +272,11 @@ def windows_script_run(tmp_path_factory) -> Iterator[_ScriptRun]:
             script.kill()
             script.wait(timeout=default_timeout())
         if run is not None and run.job is not None:
-            agent_scratch_job._close(run.job)
+            # Closing the handle does not end its members: wait for the background
+            # process to see ``stop`` and exit, so no file of the run stays open.
+            job = run.job
+            wait_until(lambda: agent_scratch_job.job_pids(job) == [])
+            agent_scratch_job._close(job)
 
 
 @_WINDOWS_RUN
