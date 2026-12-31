@@ -19,6 +19,7 @@ from test_mcp_http_grant_lifecycle import (  # noqa: F401 -- fixtures register b
 from test_mcp_http_grant_unanswered import _stub_entry
 
 from kiro_crew.mcp_gateway import http_listener, http_session
+from kiro_crew.testing.wait import default_timeout
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -77,7 +78,7 @@ async def test_a_daemon_that_does_not_come_is_waited_for_once(daemon, monkeypatc
     daemon.absent = True
     monkeypatch.setattr(http_session, "_DAEMON_WAIT_SECS", 0.0)
     assert await _start("b") == "stub"
-    monkeypatch.setattr(http_session, "_DAEMON_WAIT_SECS", 3600.0)
+    monkeypatch.setattr(http_session, "_DAEMON_WAIT_SECS", default_timeout())
     assert await _start("c") == "stub"
     assert daemon.asks == 2
 
