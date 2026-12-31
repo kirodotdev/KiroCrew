@@ -172,7 +172,7 @@ One cycle = one step.
 | Symptom | Check |
 |---|---|
 | UI icon dim | AutoNudge is on unless the GATEWAY's env sets \`KIROCREW_AUTONUDGE\` to \`0\`, \`false\` or \`no\` (your shell's value does not matter). \`GET /api/autonudge\` returns \`"enabled": false\` while it is disabled. |
-| Nudge never fires | \`cat ~/.kiro/crew/autonudge.json\` — loop \`active:true\`? Right slot_key? |
+| Nudge never fires | \`monitor_inspect\` in the chat, or \`monitor_armed.py\` (it reads \`autonudge.json\` and the quiet-time schedule's loop jobs) — loop active? Right slot_key? |
 | Loop fires but agent does nothing | STOP sentinel present? \`ls $STOP_PATH\`. |
 | \`code=-15 SIGTERM\` after ~100 cycles | Context-window overflow. Re-arm with \`max_cycles: 30\`. |
 

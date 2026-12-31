@@ -36,7 +36,7 @@ import json
 import logging
 import secrets
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -110,6 +110,8 @@ class LiveApproval:
     tool_call_id_truncated: bool | None = None
     #: The chat's history key when it was seen: a chat cleared since is another chat.
     history_key: str = ""
+    #: What its card warns of (:func:`_marks`).
+    marks: dict[str, Any] | None = None
 
 
 def _cut(value: object, limit: int) -> str:
@@ -135,6 +137,22 @@ def _history_key(slot: Any) -> str:
 
     key = slot_history_key(slot)
     return key if isinstance(key, str) else ""
+
+
+def _marks(card: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What the request's card warns of beside the tool, or ``None`` for nothing.
+
+    *card* is its permission row's meta or its coordinator record, which carry the same
+    fields. Why the safety check flagged a call is not here: those words quote the call,
+    so only the chat's own cards show them (``person_ask.flag_card_mark``).
+    """
+    undone = card.get("soft_confirm_why") or card.get("deny_override_irreversible")
+    marks = {
+        "safety_flagged": card.get("safety_flagged") == "1",
+        "aws_first_use": bool(card.get("aws_first_use")),
+        "cannot_be_undone": _cut(undone, REASON_MAX) or None,
+    }
+    return marks if any(marks.values()) else None
 
 
 def live_approvals(state: Any) -> list[LiveApproval]:
@@ -168,6 +186,7 @@ def live_approvals(state: Any) -> list[LiveApproval]:
                 **_pending_arguments(record.get("tool_input")),
                 client_id=_app_of(slots.get(slot_key)),
                 history_key=_history_key(slots.get(slot_key)),
+                marks=_marks(record),
             )
         )
     for slot in slots.values():
@@ -206,6 +225,7 @@ def live_approvals(state: Any) -> list[LiveApproval]:
                     options_truncated=ask.options_truncated,
                     tool_call_id_truncated=ask.tool_call_id_truncated,
                     history_key=_history_key(slot),
+                    marks=_marks(meta),
                 )
             )
     return live
@@ -453,6 +473,7 @@ class ApprovalIndex:
                 "options_truncated": item.options_truncated,
                 "tool_call_id_truncated": item.tool_call_id_truncated,
                 "history_key": item.history_key,
+                "marks": item.marks,
                 "state": "pending",
                 "created_at": now,
                 "decided_at": None,
@@ -693,6 +714,7 @@ def _approval(
             "tool_call_id_truncated": record.get("tool_call_id_truncated"),
             "options": record.get("options"),
             "options_truncated": record.get("options_truncated"),
+            "marks": record.get("marks"),
             "chat": _chat(state, chats, record, {} if seen is None else seen),
         },
     }

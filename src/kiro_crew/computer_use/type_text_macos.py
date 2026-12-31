@@ -20,7 +20,8 @@ every app, with no list of names:
    used up or the keys would go elsewhere. What an app reads after that is lost, and an app answers
    accessibility between two keys, so a quick answer does not mean that it is done:
    PowerPoint lost the last letters of a title that way. A text that cannot be read back
-   whole adds :data:`NOTE_NOT_VERIFIED`.
+   whole adds :data:`NOTE_NOT_VERIFIED`, and one that the app gave other capitals or
+   quotes :data:`NOTE_OTHER_LETTERS`.
 3. **The result is read** and compared with the reading from before: the element's own
    value, or the text of its whole window for an element that has none, such as a slide or
    a sheet. Nothing different adds :data:`NOTE_NOTHING_CHANGED`. A difference claims
@@ -122,6 +123,14 @@ _READ_FIRST: Final = "Read the field before you go on."
 NOTE_NOT_VERIFIED: Final = (
     ", but the whole text could not be read back there, so check that all of it is there"
 )
+NOTE_OTHER_LETTERS: Final = (
+    ", and they are all there: the app itself changed capitals or quotes in them, so do not "
+    "type them again"
+)
+#: What a Mac app puts for a typed quote by itself, in one language or another.
+_CURLY: Final = str.maketrans(
+    "\u2018\u2019\u201a\u2039\u203a\u201c\u201d\u201e\u00ab\u00bb", "'" * 5 + '"' * 5
+)
 _REST: Final = "so the rest was NOT sent: check what is there, then type from character {next} on"
 NOTE_REST_TIME: Final = f". The time of this call was used up, {_REST}"
 NOTE_REST_MOVED: Final = (
@@ -148,11 +157,13 @@ class Reading(NamedTuple):
     length: int
     #: How often the typed text stands in it.
     shown: int
+    #: The same, whatever the capitals and the kind of the quotes (:func:`_plain`).
+    alike: int
 
 
 #: What a read answers for an element or a window that is gone or refuses, unlike ``None``
 #: for one that did not answer in time.
-_GONE: Final = Reading(b"", 0, 0)
+_GONE: Final = Reading(b"", 0, 0, 0)
 
 
 class Look(NamedTuple):
@@ -304,7 +315,7 @@ def _send_parts(
     app: AppRef, text: str, seen: Look, held: "list[object]", soft_breaks: bool
 ) -> "tuple[int, str]":
     ends, total, sent = time.monotonic() + TYPING_BUDGET_SECS, len(text), 0
-    whole, changed, before, rest, last = True, False, seen.before, "", ""
+    whole, exact, changed, before, rest, last = True, True, False, seen.before, "", ""
     for part in parts(text):
         if sent:
             before = seen.read(part)
@@ -338,9 +349,10 @@ def _send_parts(
         sent, last = sent + len(part), part
         after, took_all = _await_taken(seen, before, part)
         whole = whole and took_all
+        exact = exact and _once_more(after, before)
         changed = changed or after is None or not _same(after, before)
     if whole:
-        note = ""
+        note = "" if exact else NOTE_OTHER_LETTERS
     else:
         note = NOTE_NOT_VERIFIED if changed else NOTE_NOTHING_CHANGED.format(app=app.name)
     return sent, note + rest.format(next=sent + 1)
@@ -437,11 +449,11 @@ def press(app: AppRef, keycode: int, flags: int, key: str, borrowed: bool) -> No
 def _await_taken(seen: Look, before: "Reading | None", part: str) -> "tuple[Reading | None, bool]":
     """Wait until the app has *part*: the last reading, and whether all of it was seen.
 
-    Seen means that the part stands there once more than *before*, that the reading grew by
-    all of its characters, and that it then stood still for :data:`QUIET_SECS`: an editor
-    that closes a bracket or indents a line by itself shows a text before it has the last
-    key. Anything else is no proof, however still: the wait ends after the time the part
-    needs, and says so.
+    Seen means that the part stands there once more than *before*, in the capitals and the
+    quotes that the app gives it, that the reading grew by all of its characters, and that
+    it then stood still for :data:`QUIET_SECS`: an editor that closes a bracket or indents
+    a line by itself shows a text before it has the last key. Anything else is no proof,
+    however still: the wait ends after the time the part needs, and says so.
     """
     last, after, started = before, None, time.monotonic()
     changed_at = started
@@ -452,7 +464,7 @@ def _await_taken(seen: Look, before: "Reading | None", part: str) -> "tuple[Read
         whole = (
             now is not None
             and before is not None
-            and now.shown > before.shown
+            and (now.alike > before.alike or _once_more(now, before))
             and now.length - before.length >= len(part)
         )
         if now is not None:
@@ -467,14 +479,29 @@ def _await_taken(seen: Look, before: "Reading | None", part: str) -> "tuple[Read
         time.sleep(_POLL_SECS)
 
 
+def _once_more(now: "Reading | None", before: "Reading | None") -> bool:
+    """Does the typed text stand in *now* once more than in *before*, letter by letter?"""
+    return now is not None and before is not None and now.shown > before.shown
+
+
+def _plain(text: str) -> str:
+    """*text* without what an app changes in it by itself: TextEdit makes a capital of the
+    first letter of a sentence, and a curly quote of a straight one. Two letters for one, as
+    "ss" for a sharp s, are another spelling."""
+    return text.translate(_CURLY).lower()
+
+
 def _measure(parts: "Iterable[str]", typed: str) -> Reading:
     """The :class:`Reading` of *parts*, with *typed* looked for in them."""
-    mark, length, shown = hashlib.blake2b(digest_size=16), 0, 0
+    mark, length, shown, alike = hashlib.blake2b(digest_size=16), 0, 0, 0
+    plain = _plain(typed)
     for part in parts:
         mark.update(f"{len(part)}:{part}".encode("utf-8", "surrogatepass"))
         length += len(part)
-        shown += part.count(typed) if typed else 0
-    return Reading(mark.digest(), length, shown)
+        if typed:
+            shown += part.count(typed)
+            alike += _plain(part).count(plain)
+    return Reading(mark.digest(), length, shown, alike)
 
 
 def _read_own(element: object, typed: str) -> "Reading | None":

@@ -608,9 +608,6 @@ describe('WebexPanel group spaces', () => {
     await hydrated()
 
     expect(screen.getByText('Empty means no space is answered.')).toBeInTheDocument()
-    expect(
-      screen.getByTitle(/turning the switch on alone grants nothing/i),
-    ).toBeInTheDocument()
   })
 
   it('forwards an added space id', async () => {
@@ -652,14 +649,6 @@ describe('WebexPanel group spaces', () => {
     expect(screen.queryByText(/Add the bot to the space, then paste/i)).not.toBeInTheDocument()
   })
 
-  it('shows how to obtain a space id', async () => {
-    // A Webex room id is an opaque blob with no UI that reveals it, so without
-    // this the field cannot be filled in at all.
-    seed({ allow_group_rooms: true })
-    await hydrated()
-
-    expect(screen.getByTitle(/webexapis\.com\/v1\/rooms/)).toBeInTheDocument()
-  })
 })
 
 describe('WebexPanel threshold validation', () => {

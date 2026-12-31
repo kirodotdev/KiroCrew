@@ -22,6 +22,7 @@ import kiro_crew.dashboard.theme_validate as theme_validate
 from conftest import requires_symlinks
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards_readers as readers
+from kiro_crew.dashboard import theme_sources
 from kiro_crew.dashboard.change_cards import CardStore
 from kiro_crew.dashboard.handlers import change_cards as routes
 from kiro_crew.dashboard.state import _ChatSlot
@@ -168,6 +169,8 @@ def _isolate_themes(tmp_path: Path, monkeypatch) -> Path:
     root.mkdir(exist_ok=True)
     monkeypatch.setattr(theme_handlers, "_themes_dir", lambda: root)
     monkeypatch.setattr(theme_handlers, "_installed_theme_dir", lambda slug: root / slug)
+    # The source records (themes/.sources) live outside the handler family.
+    monkeypatch.setattr(theme_sources, "_themes_dir", lambda: root)
     return root
 
 
@@ -693,7 +696,7 @@ def test_legacy_custom_pack_is_previewed_and_pressed_as_its_update(tmp_path, mon
         )
         assert pressed.status == 200, await pressed.text()
         assert (await pressed.json())["slug"] == "custom"
-        assert sorted(p.name for p in (tmp_path / "themes").iterdir()) == ["custom"]
+        assert sorted(p.name for p in (tmp_path / "themes").iterdir()) == [".sources", "custom"]
 
     _run(state, go, monkeypatch, tmp_path)
 

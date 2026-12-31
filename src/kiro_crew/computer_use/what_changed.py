@@ -32,6 +32,7 @@ from itertools import takewhile
 from typing import NamedTuple
 
 from kiro_crew.computer_use import render
+from kiro_crew.computer_use.keymap import parse_spec
 from kiro_crew.computer_use.types import (
     AX_PICK_ACTION,
     TOOL_CLICK,
@@ -41,6 +42,7 @@ from kiro_crew.computer_use.types import (
     TRAIT_EXPANDED,
     TRAIT_SELECTED,
     ElementRec,
+    KeyParseError,
     Snapshot,
 )
 
@@ -104,6 +106,13 @@ ITEM_WAS = (
     "below are new"
 )
 
+#: Said when the item is the one that a closed list shows as chosen.
+LIST_CLOSED = (
+    "{key} was not sent, because that item was the choice of a list that is closed: nothing was "
+    "left to confirm, and the key would go to what has the focus. To choose another item, press "
+    "the list first, if it is not open below. To send a form, press its button"
+)
+
 #: The index of a row that the reply does not show.
 _UNLISTED = -1
 
@@ -125,9 +134,18 @@ def is_menu_item(rec: "ElementRec | None") -> bool:
     return rec is not None and rec.short_role == _MENU_ITEM
 
 
+def holds_no_text(rec: ElementRec) -> bool:
+    """Whether the value of *rec* is a state or a choice, never what somebody typed."""
+    return rec.short_role in _NO_FIELDS
+
+
 def confirms(key: str) -> bool:
     """Whether *key* is one that picks the item a menu has marked."""
-    return key == " " or key.strip().lower() in ("return", "enter", "space", "spacebar")
+    try:
+        spec = parse_spec(key)
+    except KeyParseError:
+        return False  # refused where it would be sent
+    return not spec.modifiers and spec.key in ("return", "keypadenter", "space", "spacebar")
 
 
 def picks(key: str, rec: "ElementRec | None") -> bool:
@@ -153,14 +171,18 @@ def drawn(rec: "ElementRec | None", shown: "Snapshot | None") -> "ElementRec | N
         for at, menu in enumerate(rows)
         if menu.short_role == "menu"
     ]
-    own = next((items for items in menus if rec in items), [])
+    # The same row by its number and its name: a control that is named by its description, or
+    # whose name is cut in the reply, has another record in one of the two.
+    row = rec.index, _identity(rec)
+    places = ((items, at) for items in menus for at in range(len(items)))
+    own, at = next(((a, n) for a, n in places if (a[n].index, _identity(a[n])) == row), ([], 0))
     # By the name that a reply shows: the page's items have it as their value, without a title.
     names = [_identity(one)[2] for one in own]
     # Two in all: with a second list of the page like this one, it is not known whose is drawn.
     alike = [items for items in menus if own and [_identity(one)[2] for one in items] == names]
     if len(alike) != 2:
         return rec
-    other = next(items for items in alike if items is not own)[own.index(rec)]
+    other = next(items for items in alike if items is not own)[at]
     return other if AX_PICK_ACTION in other.actions else rec
 
 
@@ -169,10 +191,16 @@ def _open_items(snap: Snapshot) -> "Iterator[ElementRec]":
     one right under its button."""
     rows = _whole(snap)
     for at, rec in enumerate(rows):
-        if is_menu_item(rec):
-            around = next((one for one in reversed(rows[:at]) if one.depth < rec.depth), None)
-            if around is None or around.short_role not in _BUTTONS:
-                yield rec
+        if is_menu_item(rec) and not _in_closed_list(rows, at):
+            yield rec
+
+
+def _in_closed_list(rows: "tuple[ElementRec, ...]", at: int) -> bool:
+    """Whether the row at *at* is right inside of a button that does not show its list."""
+    around = next((one for one in reversed(rows[:at]) if one.depth < rows[at].depth), None)
+    return (
+        around is not None and around.short_role in _BUTTONS and TRAIT_EXPANDED not in around.traits
+    )
 
 
 def _below(rows: "tuple[ElementRec, ...]", at: int) -> "Iterator[ElementRec]":
@@ -192,7 +220,7 @@ def menu_closed(key: str, rec: "ElementRec | None", shown: "Snapshot | None", no
     unread = _cut_short(now) or (_shows_page(shown) and not _shows_page(now))
     if there or unread or not _fewer_menus(now, shown) or _is_open(now):
         return ""
-    return MENU_CLOSED.format(key=key.strip() or "space")
+    return MENU_CLOSED.format(key=key.strip())
 
 
 def menu_was(before: "Snapshot | None", now: Snapshot, *, acted: bool) -> "frozenset[int]":
@@ -223,7 +251,21 @@ def was_item(key: str, number: object, shown: "Snapshot | None") -> str:
         return ""
     if any(rec.index == number for rec in _open_items(shown)):
         return ""
-    return ITEM_WAS.format(key=key.strip() or "space")
+    return ITEM_WAS.format(key=key.strip())
+
+
+def of_closed_list(key: str, rec: "ElementRec | None", shown: "Snapshot | None") -> str:
+    """What to answer when *key* confirms *rec*, the item that a closed list of a page keeps in
+    the tree, or ``""``.
+
+    That item is on no screen and takes no key. The list has the focus after a pick, and there
+    Return sends the form off (measured)."""
+    if rec is None or shown is None or not is_menu_item(rec) or not confirms(key):
+        return ""
+    rows = _whole(shown)
+    if rec not in rows or not _in_closed_list(rows, rows.index(rec)):
+        return ""
+    return LIST_CLOSED.format(key=key.strip())
 
 
 def _shows_page(snap: Snapshot) -> bool:
@@ -693,6 +735,7 @@ __all__ = [
     "is_menu_item",
     "menu_closed",
     "menu_was",
+    "of_closed_list",
     "picks",
     "state",
     "was_item",

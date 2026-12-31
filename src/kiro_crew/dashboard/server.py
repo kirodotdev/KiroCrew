@@ -691,6 +691,7 @@ async def start_dashboard(
     approval_mode: str | None = None,
     headless: bool = False,
     gateway_approval_mode: str = "",  # --approval; empty follows agent.approval_mode live
+    builtin_skills_sync_task: "asyncio.Future[Any] | None" = None,
     agent_specs_ready: "Callable[[], Awaitable[None]] | None" = None,
     on_page_ready: "Callable[[int], None] | None" = None,
     on_serving: "Callable[[web.AppRunner, DashboardState, int], None] | None" = None,
@@ -760,6 +761,7 @@ async def start_dashboard(
             task_runner=task_runner,
             slack_client=slack_client,
         )
+    state.builtin_skills_sync_task = builtin_skills_sync_task
     state.gateway_approval_mode = gateway_approval_mode  # a model's workflow start reads it
     if listener is None:  # else it has begun (``first_stage_chat.open_state``)
         # Before anything can serve a request: until _restore_dashboard_sessions has

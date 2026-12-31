@@ -186,9 +186,11 @@ APP_NAME = os.environ.get("KIROCREW_APP_NAME", "{name}")
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/health":
+        # The gateway forwards /apps/{name}/api/status?x=1 as /api/status?x=1.
+        path = self.path.partition("?")[0]
+        if path == "/health":
             self._json(200, {{"status": "ok", "app": APP_NAME}})
-        elif self.path == "/api/apps/{name}/status":
+        elif path == "/api/status":
             self._json(200, {{"app": APP_NAME, "version": "0.1.0"}})
         else:
             self._json(404, {{"error": "not found"}})
@@ -342,6 +344,10 @@ kirocrew app enable {name}
 
 Edit agents, skills, and backend code. Changes to agents and skills
 take effect on next agent invocation. Backend changes require restart.
+
+If the app has a backend, the dashboard reaches it at `/apps/{name}/api/<path>`.
+The gateway forwards that as `/api/<path>`, with its query except `token`, which is
+reserved for signing in to the gateway.
 
 ## Cron jobs
 

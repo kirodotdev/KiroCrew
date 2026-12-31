@@ -1311,7 +1311,9 @@ class ChannelTurns:
                         _require_admitted()
                         sessions.begin_turn(session_key)
 
-                    closing_gate = turn_ceiling.gate(session_key, _begin_turn)
+                    closing_gate = turn_ceiling.gate(
+                        session_key, _begin_turn, admitted=asker.admitted
+                    )
                     # Asked again by the provider after its own pre-prompt awaits.
                     driver_extra = (
                         {} if asker.still_admitted is None else {"prompt_gate": _require_admitted}

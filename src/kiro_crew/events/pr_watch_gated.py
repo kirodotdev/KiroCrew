@@ -26,7 +26,16 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from kiro_crew import irq, platform_compat
-from kiro_crew.events.pr_watch import FLIGHT, PROCESS, STATE, Step, watch_of
+from kiro_crew.events.pr_watch import (
+    ARMED,
+    FLIGHT,
+    PROCESS,
+    STATE,
+    Step,
+    armed_anchor,
+    armed_stamp,
+    watch_of,
+)
 from kiro_crew.monitoring import gated_rules as rules
 from kiro_crew.monitoring import gated_tick
 from kiro_crew.monitoring.models import (
@@ -74,6 +83,11 @@ WAKE_HEADER_ROOM = 512
 DELIVERED_FAILED_MAX = 1_200
 #: The longest message a gated row takes, after redaction.
 MESSAGE_CHARS_MAX = WAKE_CHARS_MAX - WAKE_HEADER_ROOM
+#: The longest a wake's body may take to compose (its session-ledger snapshot), since
+#: it is composed under the row's lock; past it the wake carries the plain message.
+COMPOSE_SECS_MAX = 5.0
+#: Each chat's snapshot read still running, by slot key: one at a time per chat.
+_COMPOSING: dict[str, "asyncio.Future[str]"] = {}
 
 
 def message_too_long(limit: int) -> str:
@@ -175,7 +189,17 @@ def new_state(
         "tool": TOOL,
         LOOP: loop.dumped(),
         PROBE: probe,
+        ARMED: armed_stamp(_anchored(loop)),
     }
+
+
+def _anchored(loop: GatedLoop) -> Any:
+    """The budget anchor a first read of *loop* takes, taken now and kept only on it."""
+    from kiro_crew.autonudge_service.model import runtime_elapsed
+
+    view: Any = loop  # The helper reads plain fields, as of a NudgeLoop.
+    runtime_elapsed(view, loop.created_ts)
+    return loop.__dict__.get(_ANCHOR_KEY)
 
 
 def is_gated(state: Mapping[str, Any]) -> bool:
@@ -210,6 +234,9 @@ def _loop_of(state: Mapping[str, Any]) -> GatedLoop | None:
         return None
     loop.monitor = monitor
     anchor = _ANCHORS.get(loop.id)
+    if anchor is None or anchor[0] != loop.created_ts:
+        # Another arming's clock under the same id reads as none: this row's own stamp.
+        anchor = armed_anchor(state, loop.created_ts) or anchor
     if anchor is not None:
         loop.__dict__[_ANCHOR_KEY] = anchor
     return loop
@@ -655,15 +682,42 @@ async def _composed(loop: GatedLoop, compose: Compose | None, *, room: int) -> s
     A gated row has no stop file, so ``{{STOP_FILE}}`` renders empty."""
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
-    plain = loop.message.replace("{{STOP_FILE}}", "")
+    # The substitution can join text into a credential, so the message passes the two
+    # redactors again, as a composed body does.
+    plain, _ = redact_exfiltration_urls(loop.message.replace("{{STOP_FILE}}", ""))
+    plain, _ = redact_credentials(plain)
     if compose is None:
+        return plain
+    running = _COMPOSING.get(loop.slot_key)
+    if (
+        running is not None
+        and not running.done()
+        and running.get_loop() is asyncio.get_running_loop()
+    ):
+        # The last wake's read still runs in its thread: no second one beside it.
+        return plain
+    task = asyncio.ensure_future(compose(loop.message, loop.slot_key))
+    _COMPOSING[loop.slot_key] = task
+    task.add_done_callback(lambda done: _composing_done(loop.slot_key, done))
+    try:
+        # It runs under the row's lock, so a slow read sends the plain message; the
+        # shielded read finishes on its own and warms the ledger for the next wake.
+        body = await asyncio.wait_for(asyncio.shield(task), COMPOSE_SECS_MAX)
+    except asyncio.TimeoutError:
+        logger.info("events: the wake snapshot for %s took too long", loop.slot_key)
         return plain
     # The snapshot is stored with the wake in the outbox and the inbox, so it passes the
     # message's two redactors first; the room is measured on what is stored.
-    body = await compose(loop.message, loop.slot_key)
     body, _ = redact_exfiltration_urls(body)
     body, _ = redact_credentials(body)
     return body if len(body) <= room else plain
+
+
+def _composing_done(slot_key: str, task: "asyncio.Future[str]") -> None:
+    if _COMPOSING.get(slot_key) is task:
+        del _COMPOSING[slot_key]
+    if not task.cancelled():
+        task.exception()  # Read, so a failure no wake waited for is not logged as lost.
 
 
 async def probe_admission() -> bool:

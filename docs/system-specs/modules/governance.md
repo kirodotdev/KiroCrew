@@ -2542,7 +2542,7 @@ disposition:
   error is the safer posture there, and a transport that fails to start leaks
   nothing. `fail_closed=True` is the same disposition the authorization/admission
   chokepoints use (e.g. `capabilities.publish` in `publish_governance.py`,
-  `capabilities.theme_install` in `handlers/themes.py`, `capabilities.theme_persona`
+  `capabilities.theme_install` in `handlers/themes_gates.py`, `capabilities.theme_persona`
   in `chat_turn/prompt_assembly.py`) where a wrong permit lets bytes leave the box or ingests
   untrusted content. The ALLOW audit is disposition-split: a **governed** allow
   (a policy/profile governs `channels`, detected as the Decision's
@@ -3963,7 +3963,7 @@ a sibling `capabilities.theme_install` `SCOPE_CATALOG` capability row
 (`capability_default=True`, same data-only shape — no `CONTRACT_VERSION` or
 evaluator change). Standalone it defaults to allow; a managed-fleet POLICY can
 ban pack installation wholesale. Consulted in `api_themes_install`
-(`handlers/themes.py`, via `governance_permits("capabilities.theme_install",
+(`handlers/themes_gates.py` `_theme_install_admission`, via `governance_permits("capabilities.theme_install",
 "", session_key=..., fail_closed=True)`, the key empty for a Settings install
 and the proposing session's for a card press) **before any fetch/clone**; a denying policy — or a
 governance-evaluation error (admission chokepoint fails closed) — returns `403`

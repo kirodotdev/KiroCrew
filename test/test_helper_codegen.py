@@ -9,6 +9,7 @@ interpreter and flags, and that anything else falls through to Python's own comp
 from __future__ import annotations
 
 import dataclasses
+import marshal
 import os
 import re
 import subprocess
@@ -289,6 +290,7 @@ def test_the_recorder_records_every_server_into_an_owner_only_file(tmp_path, mon
         return {b"k" * 16: b"v"}, ["kiro_crew.gone: ImportError"]
 
     monkeypatch.setattr(helper_codegen_record, "_record", record)
+    monkeypatch.setattr(helper_codegen_record, "_ui_forms", lambda: {b"f" * 16: b"forms"})
     monkeypatch.setattr(helper_codegen_record.os, "nice", lambda _n: 0, raising=False)
     out = tmp_path / helper_codegen.FILE_NAME
     old_umask = os.umask(0o002)  # a loose umask must not reach the file's mode
@@ -297,12 +299,129 @@ def test_the_recorder_records_every_server_into_an_owner_only_file(tmp_path, mon
     finally:
         os.umask(old_umask)
     assert asked == [[*helper_codegen_record.BOOT_MODULES, *(m for m, _f in SLIM_SERVERS.values())]]
-    assert out.read_bytes() == helper_codegen_record.build({b"k" * 16: b"v"})
+    assert out.read_bytes() == helper_codegen_record.build({b"k" * 16: b"v", b"f" * 16: b"forms"})
     if os.name == "posix":  # Windows has no group or other mode bits
         assert out.stat().st_mode & 0o777 == 0o644
     err = capsys.readouterr().err
-    assert "not recorded kiro_crew.gone: ImportError" in err and "1 entries" in err
+    assert "not recorded kiro_crew.gone: ImportError" in err and "2 entries" in err
     assert helper_codegen_record.main([]) == 2
+
+
+def test_forms_the_recorder_cannot_make_leave_the_rest_of_the_file(tmp_path, monkeypatch, capsys):
+    def broken() -> dict[bytes, bytes]:
+        raise OSError("no index")
+
+    monkeypatch.setattr(helper_codegen_record, "_record", lambda _m: ({b"k" * 16: b"v"}, []))
+    monkeypatch.setattr(helper_codegen_record, "_ui_forms", broken)
+    monkeypatch.setattr(helper_codegen_record.os, "nice", lambda _n: 0, raising=False)
+    out = tmp_path / helper_codegen.FILE_NAME
+    assert helper_codegen_record.main([str(out)]) == 0
+    assert out.read_bytes() == helper_codegen_record.build({b"k" * 16: b"v"})
+    assert "not recorded ui index forms: OSError" in capsys.readouterr().err
+
+
+def _index_and_value():
+    from kiro_crew import ui_index_load
+
+    text = ui_index_load.INDEX_PATH.read_text(encoding="utf-8")
+    idx = ui_index_load._parse(ui_index_load.parse_index_text(text))
+    # nosemgrep: python.lang.security.audit.marshal.marshal-usage -- this test's own bytes
+    return text, idx, marshal.loads(marshal.dumps(helper_codegen_record.stored_forms_value(idx)))
+
+
+def _distinct(texts) -> int:
+    return len({id(t) for per in texts.values() for forms in per.values() for t in forms})
+
+
+def test_stored_forms_load_back_as_the_forms_computed_with_their_sharing():
+    from kiro_crew import ui_index_load
+
+    _text, idx, value = _index_and_value()
+    texts = ui_index_load._stored_texts(value, idx.by_id, idx.labels)
+    assert texts == idx.texts
+    assert list(texts) == list(idx.texts)
+    assert all(list(texts[i]) == list(idx.texts[i]) for i in texts)  # locale order too
+    # An equal form shared by several locations or locales stays one object.
+    assert _distinct(texts) == _distinct(idx.texts)
+
+
+def _with(value, at: int, item):
+    return (*value[:at], item, *value[at + 1 :])
+
+
+def _numbers(layout: bytes) -> list[int]:
+    return list(memoryview(layout).cast("I"))
+
+
+def _layout(numbers: list[int]) -> bytes:
+    from array import array
+
+    return array("I", numbers).tobytes()
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda v: None,
+        lambda v: [],
+        lambda v: v[:-1],
+        lambda v: _with(v, 0, "big" if v[0] == "little" else "little"),
+        lambda v: _with(v, 1, v[1][::-1]),  # the locales in another order
+        lambda v: _with(v, 2, v[2][:-1]),  # one field short of a form
+        lambda v: _with(v, 10, v[10][:-4]),  # the last location's last form missing
+        lambda v: _with(v, 10, v[10] + v[10][:4]),  # numbers past the last location
+        lambda v: _with(v, 10, v[10][:-1]),  # not whole numbers
+        lambda v: _with(v, 10, _layout([*_numbers(v[10])[:-1], len(v[2])])),  # no such form
+        lambda v: _with(v, 10, _layout([99, *_numbers(v[10])[1:]])),  # no such locale count
+    ],
+)
+def test_a_stored_value_that_does_not_fit_the_index_is_no_cache(spoil):
+    from kiro_crew import ui_index_load
+
+    _text, idx, value = _index_and_value()
+    assert ui_index_load._stored_texts(value, idx.by_id, idx.labels) is not None
+    assert ui_index_load._stored_texts(spoil(value), idx.by_id, idx.labels) is None
+
+
+def test_the_index_answers_from_its_stored_forms_only_for_that_text_and_code(monkeypatch):
+    from kiro_crew import ui_index_load
+
+    text, idx, value = _index_and_value()
+    material = ui_index_load.forms_material(text)
+    assert material is not None and len(material) == 64
+    assert ui_index_load.forms_material(text + " ") != material
+    asked: list[tuple[bytes, bytes]] = []
+
+    def stored(kind: bytes, got: bytes) -> object:
+        asked.append((kind, got))
+        return value if got == material else None
+
+    monkeypatch.setattr(helper_codegen, "stored", stored)
+    monkeypatch.setattr(sys, "pycache_prefix", "/opt2-cache")
+    computed: list[object] = []
+    monkeypatch.setattr(ui_index_load, "_forms", lambda *a: computed.append(a) or {})
+    monkeypatch.setitem(ui_index_load._cache, "key", None)
+    monkeypatch.setitem(ui_index_load._cache, "index", None)
+    loaded = ui_index_load.load_index(ui_index_load.INDEX_PATH, auto_path=None)
+    assert asked == [(ui_index_load._FORMS_KIND, material)] and computed == []
+    assert loaded.texts == idx.texts
+    # Without the opt-2 launch nothing is asked and the forms are computed.
+    asked.clear()
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+    assert ui_index_load._stored_forms(text) is None and asked == []
+
+
+def test_the_recorder_stores_the_forms_under_the_key_a_server_asks(monkeypatch):
+    from kiro_crew import ui_index_load
+
+    text, idx, _value = _index_and_value()
+    (key, blob), *rest = helper_codegen_record._ui_forms().items()
+    assert rest == []
+    assert key == helper_codegen.codegen_key(
+        ui_index_load._FORMS_KIND, ui_index_load.forms_material(text)
+    )
+    # nosemgrep: python.lang.security.audit.marshal.marshal-usage -- this test's own bytes
+    assert ui_index_load._stored_texts(marshal.loads(blob), idx.by_id, idx.labels) == idx.texts
 
 
 def test_install_needs_the_opt2_launch(monkeypatch):
@@ -374,3 +493,23 @@ def test_a_server_process_answers_from_the_file_its_fill_recorded(tmp_path):
     assert run.returncode == 0, run.stderr
     hits, misses = map(int, run.stdout.split())
     assert hits >= 2 and misses == 0
+
+
+@_NEEDS_PREAD
+def test_a_stored_value_is_read_from_the_opt2_cache_file_and_the_file_closed(tmp_path, monkeypatch):
+    key = helper_codegen.codegen_key(b"ui-forms", b"material")
+    tmp_path.chmod(0o755)  # whatever the umask: a directory others may write is refused
+    path = tmp_path / helper_codegen.FILE_NAME
+    # nosemgrep: python.lang.security.audit.marshal.marshal-usage -- this test's own bytes
+    path.write_bytes(helper_codegen_record.build({key: marshal.dumps({"a": ("b",)})}))
+    path.chmod(0o644)
+    closed: list[int] = []
+    close = helper_codegen._Reader.close
+    monkeypatch.setattr(helper_codegen._Reader, "close", lambda r: closed.append(1) or close(r))
+    monkeypatch.setattr(sys, "pycache_prefix", str(tmp_path))
+    assert helper_codegen.stored(b"ui-forms", b"material") == {"a": ("b",)}
+    assert helper_codegen.stored(b"ui-forms", b"other") is None
+    assert helper_codegen.stored(b"dataclass", b"material") is None
+    assert closed == [1, 1, 1]
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+    assert helper_codegen.stored(b"ui-forms", b"material") is None

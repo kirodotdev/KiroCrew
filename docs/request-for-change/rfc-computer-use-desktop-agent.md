@@ -396,7 +396,7 @@ Budgets are code constants that mirror `browser_harness/reflex.py`:
 | Steps | 60 | 300 |
 | Decisions | 600 | 2000 |
 
-At most one decision request and one dispatch are in flight at a time, so a run never holds more than one of the four dispatch workers. One run per owner can be live at a time; a second ask during a run gets 409.
+At most one decision request and one dispatch are in flight at a time, so a run never holds more than one of the four dispatch workers. One run per owner can be live at a time; a second ask during a run gets 409. **As built:** the panel's ask says that it may wait (`"waits": true`) and is taken, and its words start by themselves once the run before it is over; one Stop ends the run and all that wait ([the owner's decision, 2026-12-31](https://github.com/kirodotdev/KiroCrew/pull/63244#issuecomment-8249378193)).
 
 #### 8.7 Records
 

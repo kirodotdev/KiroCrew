@@ -260,6 +260,10 @@ def trust_notice(host: str, op: str = "upload") -> str:
     )
 
 
+#: An option's field that the desktop agent's panel shows in place of its description, nothing when
+#: empty: that window is small, and every choice has to be in sight there.
+SHORT = "short"
+
 #: The question field that hides the card's free-text box: only a choice answers
 #: it. Set by the gateway on a browser step's card alone; the agent's own
 #: ``ask_question`` payload is rebuilt by ``validate_ask_user_question``, which
@@ -281,10 +285,17 @@ def card_questions(
     trust a site for uploads and scripts. The card has no free-text box
     (:data:`CHOICES_ONLY`): words are none of its choices and run nothing.
     """
-    options: list[dict[str, Any]] = [{"label": ALLOW, "description": card_notice(op, hidden)}]
+    does = f"This step {OPS[op]}{', also from a folder the sandbox hides' if hidden else ''}."
+    options: list[dict[str, Any]] = [
+        {"label": ALLOW, "description": card_notice(op, hidden), SHORT: does}
+    ]
     if trust_host:
         options.append(
-            {"label": trust_label(trust_host), "description": trust_notice(trust_host, op)}
+            {
+                "label": trust_label(trust_host),
+                "description": trust_notice(trust_host, op),
+                SHORT: "",  # its label says it all
+            }
         )
     options.append({"label": DENY})
     return [

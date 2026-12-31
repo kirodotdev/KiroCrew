@@ -1393,7 +1393,7 @@ def _theme_install_context(
     )
 
     refused = _theme_install_admission(
-        operation="theme_install_preview", session_key=session_key, agents=agents
+        tool_name="theme_install_preview", session_key=session_key, agents=agents
     )
     if refused is not None:
         # The route's 403 carries the governance reason, which names no

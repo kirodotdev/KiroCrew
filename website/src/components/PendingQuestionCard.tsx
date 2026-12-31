@@ -50,6 +50,11 @@ interface CompactCardProps {
   lead?: ReactNode
   /** The host's hold on the answer's request (`useQuestionRequest`). */
   request?: QuestionRequest
+  /** A voice speaks: a screen reader reads nothing of the card over it. */
+  quiet?: boolean
+  /** The card is gone and its answer was not taken, and *why*, in words. In place of
+   *  `onFallbackSend`, for a host whose field is not this chat's. */
+  onNotTaken?: (why: string) => void
 }
 
 /** Every chat's card: no head row and no press arm. */
@@ -57,6 +62,8 @@ interface ChatCardProps {
   compact?: false
   lead?: never
   request?: never
+  quiet?: never
+  onNotTaken?: never
 }
 
 type PendingQuestionCardProps = PendingQuestionCardBase & (CompactCardProps | ChatCardProps)
@@ -90,7 +97,7 @@ export function useQuestionRequest() {
  * implementation means a pane cannot drift from the main view.
  */
 export default function PendingQuestionCard(props: PendingQuestionCardProps) {
-  const { slotKey, onFallbackSend, onDirectSend, locked = false, canAnswer } = props
+  const { slotKey, onFallbackSend, onDirectSend, locked = false, canAnswer, onNotTaken } = props
   const dispatch = useAppDispatch()
   const chatStore = useAppStore()
   // Optional-chained: existing tests build partial preloaded chat state without
@@ -106,6 +113,7 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
     /* No hand-off: the open card preserves the user's selected answers. */
     <ErrorNotice
       className="mb-2"
+      announce={!props.quiet}
       message={questionNotice.message}
       testId="pending-question-notice"
       onDismiss={() => dispatch(clearQuestionCard({ slot: slotKey, restored_notice: true }))}
@@ -113,6 +121,7 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
   ) : (
     <StatusNotice
       className="mb-2"
+      announce={!props.quiet}
       message={questionNotice.message}
       testId="pending-question-notice"
       onDismiss={() => dispatch(clearQuestionCard({ slot: slotKey, restored_notice: true }))}
@@ -217,8 +226,9 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
           // nothing else hands its draft back, and the clear below deletes it.
           if (!answers && !answered) handBackDraft({ fromPress: false })
           clearThisCard(answered)
+          if (!answered && typed) onNotTaken?.(i18nT('pages.chatSidebar.needsMeCard.expired'))
           if (!answered && !retired && typed) {
-            onFallbackSend(asText(typed), pending.questions)
+            if (!onNotTaken) onFallbackSend(asText(typed), pending.questions)
           } else if (!answered && retired && typed) {
             // The card retired (e.g. expired) while this POST was in flight. Its
             // retirement already handed the draft back, so only the rejection is
@@ -232,6 +242,8 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
           // failure would never render. Record the rejected submit instead,
           // unless the ask was answered elsewhere and nothing was lost.
           if (!chatStore.getState().chat.questionsSettled?.[askId]) {
+            // A newer card only took this one off the screen: its question still waits.
+            onNotTaken?.(i18nT(questionCardById(chatStore.getState().chat, askId) ? answerFailureKey(err) : 'pages.chatSidebar.needsMeCard.expired'))
             dispatch(appendSlotMessage({ slot: cardSlot, message: answerRejectedMessage(pending.questions) }))
           }
           return
@@ -339,13 +351,13 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
         {/* Remount per card, a card with no ask by the server's name for it: one that
             takes another's place with the same questions waits to be read too. The
             stored answers come back with it. */}
-        <CompactQuestionCard key={lockKey} {...cardProps} closed={locked} lead={props.lead} at={at.current?.id === lockKey ? at.current.page : undefined} onPage={page => { at.current = { id: lockKey, page } }} />
+        <CompactQuestionCard key={lockKey} {...cardProps} closed={locked} quiet={props.quiet} lead={props.lead} at={at.current?.id === lockKey ? at.current.page : undefined} onPage={page => { at.current = { id: lockKey, page } }} />
         <div className="flex flex-col gap-1 pr-3 pb-2 pl-(--da-words) empty:hidden">
           {raisedBy && <div className="flex"><RaisedBy name={raisedBy} /></div>}
           {/* No hand-off: the card above holds the answers the failed request did not deliver.
               The panel's inline notice, at most two lines tall, so a long
               error never takes the card's room; the whole text is its tooltip. */}
-          <ErrorNotice variant="inline" message={failed} messageClassName="line-clamp-2" messageTooltip={failed ?? undefined} onDismiss={() => setFailure(null)} testId="pending-question-error" />
+          <ErrorNotice variant="inline" announce={!props.quiet} message={failed} messageClassName="line-clamp-2" messageTooltip={failed ?? undefined} onDismiss={() => setFailure(null)} testId="pending-question-error" />
           {durableNotice}
         </div>
       </>

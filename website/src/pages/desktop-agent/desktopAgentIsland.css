@@ -71,7 +71,8 @@ html[data-desktop-agent-island] [data-desktop-agent-ring] circle {
   stroke-linecap: butt;
   r: 9.6667px;
 }
-html[data-desktop-agent-island] [data-ring="hearing"] circle {
+html[data-desktop-agent-island] [data-ring="hearing"] circle,
+html[data-desktop-agent-island] [data-ring="speaking"] circle {
   stroke-width: calc(var(--da-ring-w, 2px) / 1.5);
   r: calc((15.5px - var(--da-ring-w, 2px) / 2) / 1.5);
   transition: stroke-width 80ms linear, r 80ms linear;

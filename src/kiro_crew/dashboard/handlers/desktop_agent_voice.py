@@ -6,11 +6,12 @@
   and hands work to Kiro Crew's agents (:mod:`kiro_crew.dashboard.live_voice`). Only where the
   owner chose that too. Origin check, the desktop agent's own gate, then Computer Use, the preview
   and voice input on and that provider still the owner's choice, else an ``error`` frame.
+  ``&consent=`` is the ``State``'s ``voice_consent`` as the page had it at the press: with
+  another number by now, as after another AWS account was confirmed, nothing starts.
 * ``GET`` and ``PUT .../voice-provider``: the providers this edition registers, the owner's
   choice, and a picked one this edition lacks. The PUT is the only writer that picks one
   (:mod:`kiro_crew.computer_use.desktop_agent.voice_choice`), and ends the open sessions of any other.
-  ``"converse": true`` in it lets the picked provider's model talk by itself. The page does not
-  send it, so nobody has it who did not ask for it here.
+  ``"converse": true`` in it lets the picked provider's model talk by itself.
 
 A session also ends when Computer Use, the preview or voice input goes off.
 """
@@ -62,8 +63,9 @@ logger = logging.getLogger(__name__)
 
 ERR_BUSY_VOICE = "duplex_busy"
 ERR_UNREAD = "duplex_choice_unread"
-#: Two: the panel opens the next session before it lets the last one go.
-MAX_SESSIONS = 2
+#: A conversation and the session that reads for it, and the same once more: a page that is
+#: loaded again opens its own before the last ones are let go.
+MAX_SESSIONS = 4
 MAX_FRAME_BYTES = 128 * 1024
 CHECK_SECS = 1.5
 #: How long one check of the grants may take. Only a disk that hangs takes this long.
@@ -111,6 +113,9 @@ async def api_desktop_agent_voice(request: web.Request) -> web.StreamResponse:
     ended: asyncio.Future[str] = asyncio.get_running_loop().create_future()
     name = _open[ended] = request.query.get("provider", "")
     converse = request.query.get("converse") == "1"
+    now = str(agent.voice_consent)
+    if request.query.get("consent", now) != now:  # asked for before another account was confirmed
+        _end(ended, CODE_REVOKED)
     try:
         # Read after the session can be ended, so a change made meanwhile ends it.
         admitted: list[Any] = []
@@ -278,6 +283,8 @@ def _forget(agent: DesktopAgent, kept: _Kept) -> None:
     """Let *kept* go, unless another conversation took its place."""
     if _memories.get(agent) is kept:
         del _memories[agent]
+        agent.voice_forgotten += 1  # the panel shows what was said, also with no socket open
+        agent.in_background(agent.push())
     # The wait holds it too.
     if kept.watch is not None and kept.watch is not asyncio.current_task():
         kept.watch.cancel()
@@ -389,12 +396,16 @@ def _end_conversations() -> None:
         _end(ended, CODE_REVOKED)
 
 
-def end_nova_sessions() -> None:
+def end_nova_sessions(agent: "DesktopAgent | None") -> None:
     """On the loop. The AWS confirmation of core's own provider changed: what listens now does so
-    in the account confirmed before. The owner did it, so the next conversation asks it again."""
-    for agent, kept in list(_memories.items()):
+    in the account confirmed before. The owner did it, so the next conversation asks it again.
+    A start that *agent*'s panel was asked for before it, and that still waits, starts nothing."""
+    for owner, kept in list(_memories.items()):
         if kept.provider == speech_providers.DUPLEX_BUILTIN:
-            _forget(agent, kept)
+            _forget(owner, kept)
+    if agent is not None:
+        agent.voice_consent += 1
+        agent.in_background(agent.push())
     for ended, name in _open.items():
         if name == speech_providers.DUPLEX_BUILTIN:
             _end(ended, CODE_REVOKED)
@@ -405,7 +416,7 @@ async def api_voice_provider_get(request: web.Request) -> web.Response:
     agent, refused = await _gate(request, OP_VOICE_PROVIDER_READ)
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
-    return await _standing()
+    return await _standing(presses=agent.voice_presses)
 
 
 async def api_voice_provider_put(request: web.Request) -> web.Response:
@@ -423,6 +434,13 @@ async def api_voice_provider_put(request: web.Request) -> web.Response:
     converse = body.get("converse", False)
     if not isinstance(converse, bool) or (converse and not speech_providers.converses(provider)):
         return _error("invalid_converse", 400)
+    over = body.get("over")
+    if over is not None and (isinstance(over, bool) or not isinstance(over, int)):
+        return _error("invalid_over", 400)
+    if name and over is not None and over != agent.voice_presses:
+        # Pressed before one that came meanwhile: it is no press of now, so it overtakes none.
+        _audit(request, OP_VOICE_PROVIDER, "denied", "a later press")
+        return await _standing()
     agent.voice_presses = press = agent.voice_presses + 1
     label = ""
     if name and await _preview_admits():  # to turn one off waits for no provider
@@ -449,17 +467,17 @@ async def api_voice_provider_put(request: web.Request) -> web.Response:
         return await _standing()
     agent.schedule_push()
     _audit(request, OP_VOICE_PROVIDER, "ok")
-    return web.json_response({"chosen": name})
+    return web.json_response({"chosen": name, "presses": press})
 
 
-async def _standing() -> web.Response:
-    """The recorded choice, with the providers it is one of."""
+async def _standing(**more: int) -> web.Response:
+    """The recorded choice, with the providers it is one of, and *more*."""
     try:
         record = await asyncio.to_thread(voice_choice.read)
     except OSError as exc:
         logger.warning("could not read the duplex voice choice (%s)", type(exc).__name__)
         return _error(ERR_UNREAD, 503)
-    return web.json_response(await _choice(record))
+    return web.json_response({**await _choice(record), **more})
 
 
 async def _rows(providers: "tuple[Any, ...]") -> "list[dict[str, Any]]":

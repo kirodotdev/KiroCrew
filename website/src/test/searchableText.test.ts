@@ -12,6 +12,11 @@ describe('searchableText', () => {
 
   it('drops a trailing option-action close tag, which the bubble never shows', () => {
     expect(searchableText(msg('assistant', 'all done\n<!-- option-action:close=Done -->'))).toBe('all done')
+    expect(searchableText(msg('assistant', 'all done\n\n[STEERING steer-398b: I stopped.]'))).toBe('all done')
+    expect(searchableText(msg('streaming', 'all done\n\n[STEERING steer-398b: I st'))).toBe('all done')
+    expect(searchableText(msg('assistant', 'Use AKIAIOSF[STEERING steer-1a: ok]ODNN7EXAMPLE.'))).toBe('Use [REDACTED].')
+    // The bubble reads the choices first, so a marker a note follows on its line stays text.
+    expect(searchableText(msg('assistant', 'Such as [OPTIONS: Retry | Skip] [STEERING steer-398b: ok]'))).toBe('Such as [OPTIONS: Retry | Skip]')
   })
 
   it('strips <mcwidget> blocks (iframe content the highlighter cannot reach)', () => {

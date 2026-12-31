@@ -272,6 +272,9 @@ class RunState:
     #: Bumped by every stop (the person's, or Computer Use turned off), also with no run, so an
     #: ask can tell that one landed before its words' turn started the run.
     stops: int = 0
+    #: When the newest Stop was pressed, by this computer's wall clock, also one that came in too
+    #: late for the run of now: an ask that was made after it is not ended by it.
+    pressed: float = 0.0
     #: The same for every pause, the person's or a takeover.
     pauses: int = 0
     #: The windows (``AppRef.window_key``) this ask has tried a ``sky_click`` on.
@@ -517,6 +520,7 @@ class Hold:
                 resumed_at=now,
                 generation=before.generation + 1,
                 stops=before.stops,
+                pressed=before.pressed,
                 pauses=before.pauses,
                 ends_with_turn=ends_with_turn,
             )
@@ -528,9 +532,13 @@ class Hold:
                 self._start_poller_locked()
         return self._changed(before, after)
 
-    def stop(self, reason: str = REASON_PERSON, *, ending: bool = False) -> RunState:
+    def stop(
+        self, reason: str = REASON_PERSON, *, ending: bool = False, pressed: "float | None" = None
+    ) -> RunState:
         """Stop the run: every mutating verb is refused until the next ask. *ending*: the
-        caller ends the run's work and says when it is done (:meth:`stop_done`)."""
+        caller ends the run's work and says when it is done (:meth:`stop_done`). *pressed*: when
+        the person pressed it, now where it does not say."""
+        at = time.time() if pressed is None else pressed
         with self._lock:
             before = self._state
             self._state = replace(
@@ -539,19 +547,28 @@ class Hold:
                 reason=reason,
                 helpers=ending,
                 stops=before.stops + 1,
+                pressed=max(before.pressed, at),
             )
             after = self._state
             self._clear_pending_locked()
             self._stop_poller_locked()
         return self._changed(before, after)
 
-    def pause(self, reason: str = REASON_PERSON) -> RunState:
+    def stop_pressed(self, at: float) -> None:
+        """A Stop was pressed at *at*, before the run of now was asked for: that one goes on, and
+        an ask from before the press that is still being read does not start."""
+        with self._lock:
+            self._state = replace(self._state, pressed=max(self._state.pressed, at))
+
+    def pause(self, reason: str = REASON_PERSON, *, waits: bool = False) -> RunState:
         """Pause a running run. Any other state is left as it is, and an ask whose run has
-        not started does not start one."""
+        not started does not start one. *waits*: requests wait behind the run, and the pause is
+        theirs too where that run is over."""
         with self._lock:
             before = self._state
             self._state = replace(before, pauses=before.pauses + 1)
-            if before.state == RUN_RUNNING:
+            over = not (before.turn_open or before.helpers) and before.state != RUN_PAUSED
+            if before.state == RUN_RUNNING or waits and over:
                 self._state = replace(self._state, state=RUN_PAUSED, reason=reason)
                 self._clear_pending_locked()
                 self._stop_poller_locked()
@@ -632,17 +649,17 @@ class Hold:
     def computer_use_off(self) -> RunState:
         """Computer Use was turned off: a running or paused run is stopped. It counts as a
         stop with no run too, for an ask whose run has not started. None is set aside any more."""
+        now = time.time()
         with self._lock:
             before = self._state
             self._aside = ()
-            self._state = replace(before, stops=before.stops + 1)
+            self._state = replace(before, stops=before.stops + 1, pressed=max(before.pressed, now))
             if before.state in (RUN_RUNNING, RUN_PAUSED):
                 self._state = replace(
-                    before,
+                    self._state,
                     state=RUN_STOPPED,
                     reason=REASON_COMPUTER_USE_OFF,
                     helpers=False,
-                    stops=before.stops + 1,
                 )
                 self._clear_pending_locked()
                 self._stop_poller_locked()

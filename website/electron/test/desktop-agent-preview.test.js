@@ -237,6 +237,26 @@ test("a stop tried again later asks first: a run that ended meanwhile gets none,
   }
 });
 
+test("a stop is not done while a request waits for its turn, which would start by itself", BOUNDED, async () => {
+  const { createRunStopper } = require("../runtime/desktop-agent/run-stop");
+  const stopWith = async (mayHaveEnded, before, after) => {
+    const asked = [];
+    const stopper = createRunStopper({
+      backendUrl: "http://127.0.0.1:7788",
+      mintLocalToken: async () => "token",
+      fetchFn: async (_url, init) => {
+        asked.push(init.method);
+        const stopped = asked.includes("POST");
+        return { ok: true, json: async () => ({ run: { state: stopped ? "stopped" : "idle" }, waiting: stopped ? after : before }) };
+      },
+    });
+    return [await stopper.stop({ mayHaveEnded }), asked.filter((method) => method === "POST").length];
+  };
+  assert.deepEqual(await stopWith(true, 1, 0), [true, 1], "the retried stop goes out for what waits");
+  assert.deepEqual(await stopWith(true, 0, 0), [true, 0], "nothing waits and nothing runs");
+  assert.deepEqual(await stopWith(false, 1, 1), [false, 1], "one still waits after the stop");
+});
+
 test("a live run's lost panel has its stop tried again though the shortcut was cleared", BOUNDED, async (t) => {
   const after = clock(t);
   const { h, win } = await liveThen(async () => true);

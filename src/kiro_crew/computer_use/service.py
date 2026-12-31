@@ -536,7 +536,8 @@ class ComputerUseService:
         # With the rows this walk read of a list, or none: *req* can be that of a walk before.
         snap = render.cleaned(replace(snap, walk_budget=replace(req, rows=snap.rows)))
         turn = active_turn()
-        before = self.index.get(snap.key, session_key=session_key, turn=turn)
+        # Expired or not: its numbers are what the model was shown last.
+        before = self.index.held(snap.key, session_key=session_key, turn=turn)
         was = what_changed.menu_was(before, snap, acted=watch is not None)
         snap = replace(snap, menu_was=was)
         put = partial(self.index.put, snap, session_key=session_key, turn=turn)
@@ -647,7 +648,7 @@ class ComputerUseService:
             # credential, and the tree under the refusal shows it.
             seen = None
             if now is not None:
-                seen = f"another {render.describe_record(replace(now, title=''))}"
+                seen = f"another {render.describe_record(replace(now, title='', described=False))}"
             raise self._drifted(app, rec, seen, session_key=session_key) from None
 
     def _drifted(

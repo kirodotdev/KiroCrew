@@ -1793,11 +1793,11 @@ class TestProseMentioningSteeringSurvives:
 
     @pytest.mark.parametrize(
         "answer",
-        ["[", "[S", "[steer", "see [STEERING", "see [STEERING steer-83cc1f2a: half"],
+        ["[", "[S", "[steer", "see [STEERING", "see [STEERING steer-83cc1f2a in the log"],
     )
     def test_a_whole_text_strip_keeps_an_unclosed_tail(self, answer):
-        """A finished answer ending in a marker prefix is the answer's own text:
-        only complete frames go, and nothing is held back for a later chunk."""
+        """A finished answer ending in less than a marker's head is the answer's own
+        text, and nothing is held back for a later chunk."""
         assert driver.strip_steering_markers(answer) == answer
 
     def test_a_whole_text_strip_counts_from_the_original_text(self):

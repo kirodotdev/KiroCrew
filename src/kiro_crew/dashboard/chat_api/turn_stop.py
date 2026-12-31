@@ -1619,13 +1619,30 @@ async def api_chat_slot_interrupt(request: web.Request) -> web.Response:
     assert body is not None  # read_bounded_json returns (dict, None) on success
     queue_id = body.get("queue_id")
     from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
+    from kiro_crew.dashboard.queue_edit_hold import PASSES_KEY, WAITS_KEY, next_card
 
+    if not queue_id and any(item.get(WAITS_KEY) is True for item in slot._queue):
+        # The card at the head is meant, and it is picked by its id: the turn's end would pass over
+        # one that was restored, and take the desktop panel's request that waits behind it.
+        queue_id = slot._queue[0].get("id")
     entry = next((item for item in slot._queue if item.get("id") == queue_id), None)
     refusal = app_row_replay_refusal(slot, entry)
+    if refusal is None and entry is not None and entry.get(WAITS_KEY) is True:
+        # It starts by itself after the desktop agent's requests before it, so it stops no turn.
+        refusal = web.json_response(
+            {"error": "this request waits for its turn", "code": "queue_item_unavailable"},
+            status=409,
+        )
     if refusal is not None:
         if slot._stop_state == "soft_pending" and slot._stop_generation == claim_generation:
             slot._stop_state = "idle"
         return refusal
+    # With no card named, the one that the turn's end starts next.
+    chosen = entry if queue_id else next_card(slot)
+    if chosen is not None and slot._stop_generation == claim_generation:
+        # So it goes before a request of the desktop panel that waits in this chat, or that joins
+        # while the turn is being stopped.
+        chosen[PASSES_KEY] = True
     chosen_restored = False
     promoted = False
     if queue_id and slot._stop_generation == claim_generation:
