@@ -36,7 +36,6 @@ from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use.types import (
     DEFAULT_MAX_TREE_NODES,
     ERROR_PREFIX,
-    SNAPSHOT_TTL_SECS,
     STATE_FILE_NAME,
     TOOL_CLICK,
     TOOL_GET_STATE,
@@ -123,9 +122,8 @@ class TestTheCacheKeepsOnlyTheShownRows:
         index.put(first, session_key=_SESSION)
         index.put(later, session_key=_SESSION)
         index.keep_shown(first, frozenset({0}), session_key=_SESSION)
-        # ``now`` is the snapshots' own stamp, so neither has aged.
-        cached = index.get(first.key, session_key=_SESSION, now=first.captured_at)
-        assert cached is later
+        cached = index.get(first.key, session_key=_SESSION)
+        assert cached.window_title == "walked again"
         assert len(cached.elements) == 5
 
     def test_the_rendered_entry_keeps_its_shown_rows(self):
@@ -133,12 +131,12 @@ class TestTheCacheKeepsOnlyTheShownRows:
         snap = _snap(5)
         index.put(snap, session_key=_SESSION)
         index.keep_shown(snap, frozenset({0, 1}), session_key=_SESSION)
-        cached = index.get(snap.key, session_key=_SESSION, now=snap.captured_at)
+        cached = index.get(snap.key, session_key=_SESSION)
         assert [rec.index for rec in cached.elements] == [0, 1]
         # It says so: what is not here may still be in the window.
         assert cached.narrowed is True and snap.narrowed is False
         index.keep_shown(cached, frozenset({0, 1}), session_key=_SESSION)
-        assert index.get(snap.key, session_key=_SESSION, now=snap.captured_at).narrowed is True
+        assert index.get(snap.key, session_key=_SESSION).narrowed is True
 
 
 @pytest.fixture(name="modeled")
@@ -237,9 +235,9 @@ class TestTheLinesAheadOfATreeFit:
         out = cu_tools.dispatch_tool(
             TOOL_LAUNCH_APP, {"app": "Google Chrome"}, session_key=_SESSION
         )
-        head = _ahead(out, "\n\nCurrent state:\n")
-        assert head.startswith(f"{ERROR_PREFIX}'Google Chrome' already has a window on screen")
-        assert head.endswith(f"so it was NOT launched again. {cu_tools.REFUSAL_READ_AGAIN}")
+        head = _ahead(out, "\n\nRefreshed state:\n")
+        assert head.startswith("'Google Chrome' was already open with a window on screen")
+        assert head.endswith("no second copy was started")
 
     def test_a_launched_window_with_a_long_title(self, modeled: ModeledWindowBackend):
         model = _long_page(window_title=_LONG_TITLE)
@@ -263,21 +261,22 @@ class TestTheLinesAheadOfATreeFit:
         assert head.startswith("left-clicked (300, 400) in a very long page title")
         assert modeled.acted is True
 
-    def test_a_stale_refusal_naming_a_long_app_name(self, modeled: ModeledWindowBackend):
+    def test_a_refusal_naming_a_long_title(self, modeled: ModeledWindowBackend):
         model = _long_page(name=_PACKAGED, bundle_id=_PACKAGED)
         modeled.serve(model)
         cu_tools.dispatch_tool(TOOL_GET_STATE, {"app": "Photos"}, session_key=_SESSION)
         idx = cu_index.get_shared_index()
-        snap = idx.held(model.app.window_key, session_key=_SESSION)
+        snap = idx.get(model.app.window_key, session_key=_SESSION)
         assert snap is not None
-        aged = replace(snap, captured_at=snap.captured_at - SNAPSHOT_TTL_SECS - 30)
-        idx.put(aged, session_key=_SESSION)
+        other = replace(snap.elements[0], title=_LONG_TITLE, identity=None)
+        idx.put(replace(snap, elements=(other, *snap.elements[1:])), session_key=_SESSION)
         out = cu_tools.dispatch_tool(
             TOOL_CLICK, {"app": "Photos", "element_index": 0}, session_key=_SESSION
         )
         head = _ahead(out, "\n\nCurrent state:\n")
-        assert head.startswith(f"{ERROR_PREFIX}state for 'a very long page title")
-        assert head.endswith(f"s old. {cu_tools.REFUSAL_READ_AGAIN}")
+        assert head.startswith(f"{ERROR_PREFIX}element_index 0 was ")
+        assert "a very long page title" in head and _LONG_TITLE not in head
+        assert head.endswith(f"cannot be told. {cu_tools.REFUSAL_READ_AGAIN}")
         assert modeled.acted is False
 
 

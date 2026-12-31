@@ -90,14 +90,14 @@ class TestUnresolvedSessionsAreNamespaced:
         aliased = SnapshotIndex()
         aliased.put(snap("A"), session_key="")
         aliased.put(snap("B"), session_key="")
-        assert aliased.get(app.window_key, session_key="", now=100.0).elements[0].title == "B"
+        assert aliased.get(app.window_key, session_key="").elements[0].title == "B"
 
         # The fix: distinct per-process keys keep each session's own indices.
         namespaced = SnapshotIndex()
         namespaced.put(snap("A"), session_key="unresolved:111")
         namespaced.put(snap("B"), session_key="unresolved:222")
         for key, expected in (("unresolved:111", "A"), ("unresolved:222", "B")):
-            got = namespaced.get(app.window_key, session_key=key, now=100.0)
+            got = namespaced.get(app.window_key, session_key=key)
             assert got is not None and got.elements[0].title == expected, key
 
     def test_the_placeholder_is_per_process(self):
@@ -134,7 +134,7 @@ class TestUnresolvedSessionsAreNamespaced:
         index.put(snap("A"), session_key=keys[0])
         index.put(snap("B"), session_key=keys[1])
         for key, expected in zip(keys, ("A", "B")):
-            got = index.get(app.window_key, session_key=key, now=100.0)
+            got = index.get(app.window_key, session_key=key)
             assert got is not None and got.elements[0].title == expected, key
 
     def test_the_nonce_half_is_read_at_CALL_time_too(self, monkeypatch):

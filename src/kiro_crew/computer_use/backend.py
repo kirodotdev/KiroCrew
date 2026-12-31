@@ -39,13 +39,13 @@ from kiro_crew.computer_use import index
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
     ANCHOR_UNSET,
-    ERR_LAUNCH_ALREADY_RUNNING,
     ERR_LAUNCH_AMBIGUOUS,
     ERR_LAUNCH_FAILED,
     ERR_LAUNCH_NOT_INSTALLED,
     ERR_LAUNCH_NOT_INSTALLED_NEAR,
-    ERR_LAUNCH_RUNNING_OFF_SCREEN,
-    ERR_LAUNCH_RUNNING_OTHER_SPACE,
+    LAUNCH_ALREADY_OPEN,
+    LAUNCH_ALREADY_OPEN_OFF_SCREEN,
+    LAUNCH_ALREADY_OPEN_OTHER_SPACE,
     LAUNCH_POLL_INTERVAL_SECS,
     LAUNCH_RESULT,
     LAUNCH_RESULT_NO_WINDOW,
@@ -57,7 +57,6 @@ from kiro_crew.computer_use.types import (
     PLATFORM_UNSUPPORTED,
     PLATFORM_WINDOWS,
     REFUSAL_UNSUPPORTED,
-    TOOL_GET_STATE,
     TOOL_LIST_APPS,
     AmbiguousLaunchTarget,
     AppRef,
@@ -223,7 +222,7 @@ class ComputerUseBackend(abc.ABC):
         and ``ok=True`` WITHOUT one when the process started but showed nothing
         within the timeout — the process really did start, so reporting failure would
         invite the model to launch a second copy. An app that already has a window is
-        not launched: the result is :func:`running_refusal`'s, carrying that window.
+        not launched: the result is :func:`already_open`'s, carrying that window.
         """
 
     @abc.abstractmethod
@@ -413,11 +412,9 @@ class ComputerUseBackend(abc.ABC):
     #: fail-closed one.
     confines_points_natively: bool = False
 
-    #: True when a coordinate gesture must be aimed from this session's unexpired
-    #: snapshot of the window: it is refused with no snapshot, and once
-    #: :meth:`window_bounds` differs from the rect the snapshot recorded
-    #: (``service.check_point_frame``, run again inside the pointer lane right before
-    #: the driver call). Set by the native macOS and Windows drivers.
+    #: True when a coordinate gesture must be aimed from this session's snapshot of the
+    #: window: it is refused with none, and its points go with the window and with what is
+    #: under them (``service.aim``). Set by the native macOS and Windows drivers.
     binds_points_to_snapshot: bool = False
 
     #: True when a gesture that moves the real pointer must hold the process's one
@@ -425,14 +422,6 @@ class ComputerUseBackend(abc.ABC):
     #: interleave events on the same cursor (``service._pointer_lane``). Set by the
     #: native macOS and Windows drivers.
     serializes_real_pointer: bool = False
-
-    #: True when every element verb's own lookup compares ``render.fingerprint`` of the
-    #: record it finds at the index with the addressed one before it acts, and on a
-    #: mismatch or a missing index performs nothing and returns
-    #: ``lookup_drift.refused`` (the native macOS and Windows drivers). The service
-    #: then skips its drift walk. The default keeps that walk, so a backend that makes no such check
-    #: is still checked.
-    lookup_checks_drift: bool = False
 
     #: True when two walks of a window that did not change give each row the same
     #: index, role, subrole and depth: the walk reads the window the snapshot names and
@@ -481,8 +470,8 @@ class ComputerUseBackend(abc.ABC):
         """*app*'s window rect ``(x, y, w, h)`` in top-left screen coordinates, or ``None``.
 
         Read by ``floors.check_point_in_window`` for a backend that does not confine
-        points natively, and by ``point_click`` and ``service.check_point_frame`` to
-        refuse a point on a window that moved since its snapshot. ``None`` means
+        points natively, and by ``service.check_point_frame`` to refuse a point on a
+        window that moved since it was aimed. ``None`` means
         "unknown", which refuses the gesture.
         """
         return None
@@ -725,22 +714,10 @@ def await_launched_window(
         time.sleep(interval)
 
 
-#: Ends the already-running refusal when no read of that window follows it.
-READ_RUNNING = "Call {tool} to read it"
-
-
 @dataclass(frozen=True)
-class RunningResult(DriverResult):
-    """A launch not made because the app already has a window on screen.
-
-    ``running`` is that window, as the launch's own window lookup found it, and
-    ``fact`` is ``text`` without :data:`READ_RUNNING`, for the reply that reads the
-    window itself (``tools``). A subclass rather than fields on ``DriverResult``, as
-    ``lookup_drift.DriftResult`` is, so the shared result type stays as it is.
-    """
-
-    running: AppRef | None = None
-    fact: str = ""
+class AlreadyOpen(DriverResult):
+    """A launch answered with the window the app already has on screen, its ``app``. A
+    subclass, as ``lookup_drift.DriftResult`` is, so the shared result type stays as it is."""
 
 
 def _shown_title(app: AppRef) -> str:
@@ -751,34 +728,14 @@ def _shown_title(app: AppRef) -> str:
     return credential_fields.clean(app.window_title)
 
 
-def running_refusal(name: str, running: AppRef) -> RunningResult:
-    """The refusal for a launch of *name* while it has the window *running*."""
-    fact = (
-        ERR_LAUNCH_RUNNING_OFF_SCREEN
+def already_open(name: str, running: AppRef) -> AlreadyOpen:
+    """The result for a launch of *name* while it has the window *running*."""
+    text = (
+        LAUNCH_ALREADY_OPEN_OFF_SCREEN
         if running.off_screen
-        else ERR_LAUNCH_RUNNING_OTHER_SPACE if running.other_space else ERR_LAUNCH_ALREADY_RUNNING
+        else LAUNCH_ALREADY_OPEN_OTHER_SPACE if running.other_space else LAUNCH_ALREADY_OPEN
     ).format(app=name, title=_shown_title(running), state=running.off_screen)
-    return RunningResult(
-        ok=False,
-        text=f"{fact} {READ_RUNNING.format(tool=TOOL_GET_STATE)}",
-        running=running,
-        fact=fact,
-    )
-
-
-class AlreadyRunning(ComputerUseError):
-    """Raised by ``service.launch_app`` for a :class:`RunningResult`.
-
-    ``str()`` is the plain refusal. ``budget`` is ``None``: no snapshot of the window
-    was refused, so a read of it takes the configured budgets.
-    """
-
-    budget: "SnapshotRequest | None" = None
-
-    def __init__(self, text: str, *, fact: str, running: AppRef) -> None:
-        super().__init__(text)
-        self.fact = fact
-        self.running = running
+    return AlreadyOpen(ok=True, app=running, text=text)
 
 
 def run_launch(
@@ -897,11 +854,10 @@ def run_launch(
 
     existing = lookup()
     if existing is not None:
-        # Refused rather than re-launched: a second copy of an editor is a second
-        # unsaved document, and the model's actual goal — a window to drive — is
-        # already met, so the reply names the window and carries it, for the
-        # dispatcher to read.
-        return running_refusal(name, existing)
+        # Not launched again: a second copy of an editor is a second unsaved document,
+        # and the model's actual goal, a window to drive, is already met.
+        refusal = refuse_launched(existing) if refuse_launched is not None else None
+        return DriverResult(ok=False, text=refusal) if refusal else already_open(name, existing)
     if running_unread is not None:
         refusal = running_unread(who)
         if refusal:

@@ -119,8 +119,9 @@ read-only, and never switches to or drives them.
 - **Operate** (click, type, fill, multi-step flows): the same tool, more ops.
   `snapshot` to get refs, then `click`, `type` (with `submit: true` for Enter),
   `press_key`, `select_option`, and `paste` to put a table or formatted text
-  into an editor in one call. Re-snapshot after every page change; a stale
-  ref is refused, never silently redirected.
+  into an editor in one call. When the page has drawn an element anew, its old ref
+  still finds it if it is the only one like it in the same place; else the refusal
+  carries the new snapshot, so act on its refs. After a `navigate`, snapshot.
   When a result carries `changes` (the user's `browser.report_changes` setting),
   read it first: it names a new page, an opened dialog, an alert, the fields that
   failed validation and the controls that came or went, so a snapshot is needed only

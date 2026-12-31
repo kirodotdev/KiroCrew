@@ -23,8 +23,8 @@ Responsibilities, and only these:
 * refuse a launch query that is not an application name, before any driver sees it;
 * walk a window into a :class:`Snapshot`, persist any captured pixels, and cache
   the result in the shared :class:`~kiro_crew.computer_use.index.SnapshotIndex`;
-* re-walk and compare fingerprints before a mutating action, or map the drift a
-  backend's own lookup found (``lookup_drift``);
+* walk the window again before a mutating action and find in it what the model was shown
+  (``recognise``), or map the drift a backend's own lookup found (``lookup_drift``);
 * forward the mutating verbs to the driver, and say in their result when the real
   pointer moved or keyboard focus was taken and what the action did, as one Effect
   line from the driver's evidence (``_act``, for every driver);
@@ -52,24 +52,35 @@ from functools import partial
 from typing import Callable, Iterator
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import app_identity, effect, floors, focus_guard
-from kiro_crew.computer_use import index as snapshot_index
-from kiro_crew.computer_use import live_source, lookup_drift, policy, render
-from kiro_crew.computer_use.backend import (
-    AlreadyRunning,
-    ComputerUseBackend,
-    RunningResult,
-    get_shared_backend,
+from kiro_crew.computer_use import (
+    app_identity,
+    effect,
+    floors,
+    focus_guard,
 )
+from kiro_crew.computer_use import index as snapshot_index
+from kiro_crew.computer_use import (
+    live_source,
+    lookup_drift,
+    policy,
+    recognise,
+    render,
+    stuck_windows,
+    walk_stop,
+)
+from kiro_crew.computer_use.backend import AlreadyOpen, ComputerUseBackend, get_shared_backend
 from kiro_crew.computer_use.point_click import PointHit
 from kiro_crew.computer_use.screencast import active_turn
 from kiro_crew.computer_use.types import (
+    CHECK_MAX_DEPTH,
+    CHECK_MAX_NODES,
     DEFAULT_ATTACH_SCREENSHOT,
     DEFAULT_MAX_TREE_DEPTH,
     DEFAULT_MAX_TREE_NODES,
     DEFAULT_SCREENSHOT_JPEG_QUALITY,
     DEFAULT_SCREENSHOT_MAX_PX,
     DEFAULT_TEXT_LIMIT,
+    ERR_NOT_RECOGNISED,
     MAX_SCREENSHOT_MAX_PX,
     MAX_TEXT_LIMIT,
     MAX_TREE_DEPTH_LIMIT,
@@ -80,11 +91,13 @@ from kiro_crew.computer_use.types import (
     NOTE_POINTER_MOVED,
     OBS_SCREENSHOT,
     OMITTED_CAPTURE_FAILED,
+    OMITTED_NO_CAPTURE_ROUTE,
     POST_ACTION_SETTLE_SECS,
     SCREENSHOT_DIR_NAME,
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
     SCREENSHOT_KEEP,
+    TOOL_GET_STATE,
     AppRef,
     BackendStatus,
     ClickRequest,
@@ -96,7 +109,6 @@ from kiro_crew.computer_use.types import (
     PermissionProbe,
     Snapshot,
     SnapshotRequest,
-    StaleIndex,
 )
 
 logger = logging.getLogger(__name__)
@@ -113,8 +125,9 @@ _SHOT_DIR_MODE = 0o700
 _TIMESTAMP_SCALE = 1000
 # A driver refusal that came back with no text of its own.
 _DRIVER_REFUSED = "the computer-use driver refused the call"
-#: The drift refusal's "now" for an index no element sits at any more.
-_NO_ELEMENT = "no element at that index"
+#: Joins the other notes of a reply when what was named is somewhere else now.
+_NOTE_ELEMENT_NOW = "element {was} is element {now} now"
+_NOTE_POINT_NOW = "what was at ({x}, {y}) is at ({now_x}, {now_y}) now"
 
 #: The one real pointer, shared by every session in the process: a gesture that moves
 #: it holds this lane from the service's point checks (``_aimed``) to its last posted
@@ -143,8 +156,7 @@ class ActionDetail(str):
     The text is ``head``, the driver's detail with its notes, then ``effect_line``, the
     one Effect line ``_act`` adds, on its own line (``""`` for a text without one, such
     as a launch's). The two are kept apart so a note added later
-    (:meth:`ComputerUseService.front_take`) joins the other notes and the Effect line
-    stays last.
+    (:meth:`with_note`) joins the other notes and the Effect line stays last.
 
     ``focus_take`` is the driver's ``DriverResult.took_focus``: ``True`` when the
     call moved the user's keyboard focus, ``None`` when it may have, ``False``
@@ -174,6 +186,15 @@ class ActionDetail(str):
         detail.focus_take = focus_take
         detail.cause = cause
         return detail
+
+    def with_note(self, note: str, *, focus_take: "bool | None" = None) -> "ActionDetail":
+        """This text with *note* ahead of its Effect line, and *focus_take* when it is given."""
+        return ActionDetail(
+            _with_note(self.head, note),
+            effect_line=self.effect_line,
+            focus_take=self.focus_take if focus_take is None else focus_take,
+            cause=self.cause,
+        )
 
 
 class ActionRefused(ComputerUseError):
@@ -292,31 +313,26 @@ class ComputerUseService:
         return self.backend.window_bounds(app)
 
     def check_point_frame(
-        self, app: AppRef, request: "ClickRequest | DragRequest", *, session_key: str
+        self,
+        app: AppRef,
+        request: "ClickRequest | DragRequest",
+        aimed_in: "tuple[float, float, float, float] | None",
     ) -> None:
-        """Refuse a coordinate gesture whose window is not where this session read it.
+        """Refuse a coordinate gesture whose window is not at *aimed_in*, where it was aimed.
 
-        Only on a backend that sets ``binds_points_to_snapshot``, and only for a request
-        aimed at a screen point: a click at x/y, a point ``point_click`` resolved to a
-        control (``ClickRequest.resolved_from``), and every drag. An element click
-        carries none. The session must hold an unexpired snapshot of the window
-        (:meth:`cached` raises :class:`StaleIndex` otherwise), and the backend's live
-        rect must match the one it recorded (``floors.check_window_unmoved``). A live
-        rect the backend cannot report refuses with its ``window_bounds_refusal`` when it
-        names one. Raises :class:`ComputerUseError`; nothing is sent either way.
+        Only for a request aimed at a screen point: a click at x/y, a point ``point_click``
+        resolved to a control (``ClickRequest.resolved_from``), and every drag. A live rect
+        the backend cannot report refuses with its ``window_bounds_refusal`` when it names
+        one. Raises :class:`ComputerUseError`; nothing is sent.
 
-        :meth:`click` and :meth:`drag` run it inside the pointer lane, right before the
-        driver call (:meth:`_aimed`). The dispatcher also runs it before it draws the
-        agent cursor, as an early refusal the lane's run repeats.
+        :meth:`aim` asks it when it has carried the points, and :meth:`_aimed` once more
+        inside the pointer lane, right before the driver call.
         """
-        if not self.backend.binds_points_to_snapshot:
-            return
         point = _aim_point(request)
         if point is None:
             return
-        snap = self.cached(app, session_key=session_key)
         live = self.backend.window_bounds(app)
-        refusal = floors.check_window_unmoved(app, snap.window_bounds, live, point)
+        refusal = floors.check_window_unmoved(app, aimed_in, live, point)
         if live is None:
             refusal = self.backend.window_bounds_refusal(app) or refusal
         if refusal:
@@ -403,7 +419,8 @@ class ComputerUseService:
         permit: "Callable[[LaunchIdentity], str | None] | None" = None,
         refuse_launched: "Callable[[AppRef], str | None] | None" = None,
     ) -> "tuple[str, AppRef | None]":
-        """Start the installed application *query* names. Returns ``(text, app)``.
+        """Start the installed application *query* names. Returns ``(text, app)``, the text an
+        :class:`ActionDetail` when this call is what opened *app*.
 
         Both halves are returned rather than just the confirmation text, because a
         successful launch has TWO outcomes the caller must distinguish: an app whose
@@ -413,9 +430,8 @@ class ComputerUseService:
         :meth:`~backend.ComputerUseBackend.launch_app`.
 
         No snapshot is cached here. An element index only means something relative to
-        the walk that produced it, and this method produces none. An app that already
-        has a window raises :class:`~backend.AlreadyRunning` carrying that window, for
-        the dispatcher to read under the target policy.
+        the walk that produced it, and this method produces none. An app that is already
+        open is answered with its window, once *refuse_launched* has nothing against it.
 
         The query must be a plain application name (:func:`floors.check_launch_query`)
         before any backend sees it. The check runs here so it holds for every driver:
@@ -426,19 +442,17 @@ class ComputerUseService:
         if refusal:
             raise ComputerUseError(refusal)
         result = self.backend.launch_app(query, permit=permit, refuse_launched=refuse_launched)
-        if isinstance(result, RunningResult) and result.running is not None:
-            raise AlreadyRunning(result.text, fact=result.fact, running=result.running)
         self._require_ok(result)
         launched = result.app
-        if launched is not None and focus_guard.watch_launch(
-            lambda: self.frontmost(launched), self._wait
-        ):
+        if launched is None or isinstance(result, AlreadyOpen):
+            return result.text, launched
+        if focus_guard.watch_launch(lambda: self.frontmost(launched), self._wait):
             # The app came to the front as it finished starting, which a background
             # launch does not prevent: said here, and recorded by the dispatcher as a
             # launch take.
             text = _with_note(result.text, focus_guard.NOTE_CAME_TO_FRONT)
             return ActionDetail(text, focus_take=True, cause=focus_guard.CAUSE_LAUNCH), launched
-        return result.text, launched
+        return ActionDetail(result.text), launched
 
     def snapshot(self, app: AppRef, req: SnapshotRequest, *, session_key: str) -> Snapshot:
         """Walk *app*'s focused window, persist any pixels, and cache the result.
@@ -462,6 +476,8 @@ class ComputerUseService:
         # holding a secure field or walked incompletely. Before the spool, so a
         # withheld frame never reaches the disk.
         snap = floors.harden_snapshot(snap)
+        if req.want_image:
+            snap = self._checked_whole(app, req, snap)
         snap = self._persist_image(snap)
         if req.want_image and not snap.image_path and not snap.image_omitted:
             if floors.screenshot_permitted(snap):
@@ -478,9 +494,9 @@ class ComputerUseService:
         # budget here too, and captures on its own only while someone watches.
         floors.emit_live_frame(snap)
         live_source.publish_target(snap, req)
-        # Stamp the budget this walk actually used, so the drift-verification
-        # re-walk can reproduce the SAME tree rather than the config default. See
-        # ``Snapshot.walk_budget`` and :meth:`verify_fingerprint`.
+        # Stamp the budget this walk actually used, so the walk before an action
+        # can reproduce the SAME tree rather than the config default. See
+        # ``Snapshot.walk_budget`` and :meth:`look_again`.
         # With the rows this walk read of a list, or none: *req* can be that of a walk before.
         snap = render.cleaned(replace(snap, walk_budget=replace(req, rows=snap.rows)))
         turn = active_turn()
@@ -491,6 +507,48 @@ class ComputerUseService:
         else:
             put()
         return snap
+
+    def _checked_whole(self, app: AppRef, req: SnapshotRequest, snap: Snapshot) -> Snapshot:
+        """*snap* with its picture, when only *req*'s budget kept that back.
+
+        A tree that was cut does not say that the window holds no password field. So the
+        window is walked once more to its end, for that alone, and the driver takes the
+        picture on that walk (``SnapshotRequest.check_only``). One that finds such a field,
+        or does not reach the end either, gives no picture. The tree is read once more after
+        it and is the one that is answered: when its controls are elsewhere by then, the
+        picture may show another place for one, and is dropped.
+        """
+        if floors.screenshot_withheld_reason(snap) != floors.WITHHELD_INCOMPLETE:
+            return snap
+        if snap.page_unseen or snap.image_omitted == OMITTED_NO_CAPTURE_ROUTE:
+            return snap
+        whole = replace(req, max_nodes=CHECK_MAX_NODES, max_depth=CHECK_MAX_DEPTH, check_only=True)
+        result = self.backend.snapshot(app, whole)
+        if not result.ok or result.snapshot is None:
+            return snap
+        seen = floors.harden_snapshot(result.snapshot)
+        if seen.image_jpeg or seen.image_path:
+            first, after = snap, self.backend.snapshot(app, replace(req, want_image=False)).snapshot
+            if after is not None:
+                snap = floors.harden_snapshot(after)
+            if (
+                after is None
+                or snap.has_secure
+                or recognise.layout(snap.elements) != recognise.layout(first.elements)
+            ):
+                seen = replace(floors.without_frame(seen), image_omitted=OMITTED_CAPTURE_FAILED)
+        return replace(
+            snap,
+            has_secure=snap.has_secure or seen.has_secure,
+            checked_whole=not (seen.truncated or seen.depth_truncated),
+            page_unseen=seen.page_unseen,
+            image_jpeg=seen.image_jpeg,
+            image_path=seen.image_path,
+            image_width=seen.image_width,
+            image_height=seen.image_height,
+            image_omitted=seen.image_omitted,
+            window_bounds=seen.window_bounds,
+        )
 
     def cached(self, app: AppRef, *, session_key: str) -> Snapshot:
         """This session's last cached snapshot for *app*, or raise :class:`StaleIndex`.
@@ -510,109 +568,141 @@ class ComputerUseService:
         """The record at *element_index* within *snap* (raises :class:`StaleIndex`)."""
         return self.index.resolve(snap, element_index)
 
-    # ── drift verification ──
+    # ── what the model was shown, in the window as it is now ──
 
-    def verify_fingerprint(
-        self, app: AppRef, rec: ElementRec, req: SnapshotRequest, *, session_key: str
-    ) -> None:
-        """Re-walk *app* and confirm *rec* still sits at its index. Else raise.
+    def look_again(self, app: AppRef, req: SnapshotRequest) -> Snapshot:
+        """*app*'s window walked now, for :meth:`recognise` and :meth:`aim`. Not cached.
 
-        The real guard behind element addressing, and cheap enough to run
-        unconditionally before every mutating action (40-70ms measured; 145 nodes
-        for a native window, 1431 for a Chromium one).
+        Made before every mutating action (40-70ms measured; 145 nodes for a native window,
+        1431 for a Chromium one). *req* carries the budget the CACHED snapshot was walked
+        at, never the config default: a tree walked at ``max_tree_nodes=2001`` has elements
+        that a walk at 1200 does not reach. It takes no picture.
+        """
+        result = self.backend.snapshot(app, replace(req, want_image=False))
+        self._require_ok(result)
+        if result.snapshot is None:
+            raise ComputerUseError(f"the driver returned no state for '{app.label}'")
+        return render.cleaned(result.snapshot)
 
-        On drift the cache is DROPPED and :class:`~kiro_crew.computer_use.index.ReadAgain`
-        is raised naming both identities. Dropping matters: leaving the old snapshot
-        installed would let a second action attempt resolve the same stale index
-        again, and caching this walk instead would hand the model indices from a tree
-        it has never seen, the exact failure this check exists to prevent. The
-        refusal's reply then reads the window again and shows it
+    def recognise(
+        self, app: AppRef, shown: Snapshot, rec: ElementRec, now: Snapshot, *, session_key: str
+    ) -> "tuple[ElementRec, str]":
+        """The element of *now* that is *rec* of *shown*, and the note saying where it is.
+
+        The guard behind element addressing (:mod:`recognise`): the action runs on what is
+        recognised, at whatever index, and :class:`~kiro_crew.computer_use.index.ReadAgain`
+        is raised when it cannot be told. That drops the cached snapshot, so a second try
+        does not name the same index again; *now* is not cached in its place, since the model
+        has not seen it. The refusal's reply reads the window again and shows it
         (``tools._refusal_with_state``), and only that shown read is cached.
 
-        Honest limit, stated in the spec too: this narrows the race, it does not
-        eliminate it. The tree can still change between this walk and the action
-        microseconds later. It converts a silent wrong-click into a loud refusal
-        in the overwhelming majority of cases; it is not a transactional
-        guarantee.
-
-        A backend that declares ``lookup_checks_drift`` makes this comparison in its
-        own element lookup, before it acts, so no walk is made here for it; the
-        action runs inside :meth:`drift_refusal`, which turns that lookup's refusal
-        into the same one.
+        Honest limit, stated in the spec too: this narrows the race, it does not eliminate
+        it. The tree can still change between this walk and the action a moment later, which
+        the driver's own lookup sees when the role or the title is another one
+        (:meth:`drift_refusal`).
         """
-        if self.backend.lookup_checks_drift:
-            return
-        # *req* must carry the budget the CACHED snapshot was walked at, not the
-        # config default — ``tools._mutation_walk_budget`` resolves that from
-        # ``Snapshot.walk_budget`` before calling here. Verifying a tree walked at
-        # ``max_tree_nodes=2001`` against a 1200 default reports "no element at that
-        # index" for everything above 1200, and the refresh the model gets next is
-        # truncated identically, so re-snapshotting cannot break the loop.
-        #
-        # want_image=False: the verification walk exists to compare structure, and
-        # capturing (then discarding) pixels would double the cost of every
-        # mutating action and spool a screenshot nobody asked for.
-        fresh_req = replace(req, want_image=False)
-        result = self.backend.snapshot(app, fresh_req)
-        self._require_ok(result)
-        fresh = result.snapshot
-        if fresh is None:
-            raise ComputerUseError(f"the driver returned no state for '{app.label}'")
-        fresh = render.cleaned(fresh)
-        before = render.fingerprint(rec)
-        try:
-            now_rec = self.index.resolve(fresh, rec.index)
-        except StaleIndex:
-            # The index vanished from the fresh walk: the element is gone. Report
-            # it as drift (the actionable framing) rather than as "unknown index",
-            # which would read as a model error.
-            raise self._drifted(app, rec, None, session_key=session_key)
-        after = render.fingerprint(now_rec)
-        if after != before:
-            raise self._drifted(app, rec, render.describe_record(now_rec), session_key=session_key)
+        passed = now.captured_at - shown.captured_at
+        found = recognise.element(shown.walked or shown.elements, rec, now.elements, passed)
+        if found is None:
+            _require_read(app, now)
+            raise self._unrecognised(app, f"element_index {rec.index}", rec, session_key)
+        same = found.index == rec.index
+        return found, "" if same else _NOTE_ELEMENT_NOW.format(was=rec.index, now=found.index)
+
+    def aim(
+        self,
+        app: AppRef,
+        shown: Snapshot,
+        request: "ClickRequest | DragRequest",
+        now: Snapshot,
+        *,
+        session_key: str,
+    ) -> "tuple[ClickRequest | DragRequest, str]":
+        """*request* with its points on what they were on in *shown*, the window as read.
+
+        A point goes with the window, and with the element under it (:mod:`recognise`). It
+        is refused as :meth:`recognise` refuses when that element cannot be told, has
+        another size, or has something else over it. A window with no element there has to
+        keep its size.
+        """
+        records, origin, live = (
+            shown.walked or shown.elements,
+            shown.window_bounds,
+            now.window_bounds,
+        )
+        points, carried = _posted_points(request), []
+        for x, y in points:
+            if origin is None or live is None:
+                raise ComputerUseError(
+                    floors.ERR_WINDOW_FRAME_UNKNOWN.format(app=app.name, x=int(x), y=int(y))
+                )
+            local = x - origin[0], y - origin[1]
+            passed = now.captured_at - shown.captured_at
+            under, there = recognise.point(records, now.elements, local, passed)
+            # What is under the point can be past the end of a tree that was cut.
+            cut = any(one.truncated or one.depth_truncated for one in (shown, now))
+            if under is None:
+                kept = there is not None and floors.same_frame(
+                    *((origin, live) if cut else (origin[2:], live[2:]))
+                )
+            else:
+                kept = recognise.is_control(under) or not cut or floors.same_frame(origin, live)
+            if not kept:
+                raise ComputerUseError(
+                    floors.ERR_WINDOW_MOVED.format(app=app.name, x=int(x), y=int(y))
+                )
+            if there is None:
+                assert under is not None
+                _require_read(app, now)
+                raise self._unrecognised(app, f"({int(x)}, {int(y)})", under, session_key)
+            dx, dy = there[0] - local[0], there[1] - local[1]
+            carried.append((x + live[0] - origin[0] + dx, y + live[1] - origin[1] + dy))
+        note = ""
+        for (x, y), (now_x, now_y) in zip(points, carried):
+            if (int(x), int(y)) != (int(now_x), int(now_y)):
+                said = _NOTE_POINT_NOW.format(
+                    x=int(x), y=int(y), now_x=int(now_x), now_y=int(now_y)
+                )
+                note = _with_note(note, said)
+        if isinstance(request, DragRequest):
+            request = replace(request, start=carried[0], end=carried[1])
+        else:
+            request = replace(request, point=carried[0])
+        self.check_point_frame(app, request, live)
+        return request, note
 
     @contextmanager
     def drift_refusal(
         self, app: AppRef, rec: "ElementRec | None", *, session_key: str
     ) -> Iterator[None]:
-        """Run a mutating verb, turning its lookup's drift refusal into the drift refusal.
+        """Run a mutating verb, turning its lookup's drift refusal into :meth:`recognise`'s.
 
-        For a backend with ``lookup_checks_drift``, whose element lookup refused the
-        action because the record at the index is not *rec* (``lookup_drift``):
-        the same :class:`StaleIndex` text :meth:`verify_fingerprint` raises, and the
-        same cache drop. Every other refusal passes through unchanged.
+        For a backend whose element lookup refused the action because the record at the
+        index is not *rec* any more (``lookup_drift``): the window changed since the walk
+        that recognised it. Every other refusal passes through unchanged.
         """
         try:
             yield
-        except lookup_drift.Drifted as exc:
+        except lookup_drift.Drifted:
             if rec is None:
                 raise
-            now = exc.fact.now
-            # By its role: it was read alone, with nothing around it that would tell a
-            # credential, and the tree under the refusal shows it.
-            seen = None
-            if now is not None:
-                seen = f"another {render.describe_record(replace(now, title=''))}"
-            raise self._drifted(app, rec, seen, session_key=session_key) from None
+            raise self._unrecognised(app, f"element_index {rec.index}", rec, session_key) from None
 
-    def _drifted(
-        self, app: AppRef, rec: ElementRec, now: "str | None", *, session_key: str
+    def _unrecognised(
+        self, app: AppRef, what: str, rec: ElementRec, session_key: str
     ) -> snapshot_index.ReadAgain:
-        """Drop this session's snapshot of *app* and name *rec* and what is there *now*.
+        """Drop this session's snapshot of *app* and say that *what*, shown as *rec*, is not
+        recognised.
 
         The refusal carries the dropped snapshot's walk budget, so the read of the
         window that follows it (``tools._refusal_with_state``) reproduces that walk.
         """
         turn = active_turn()
-        held = self.index.held(app.window_key, session_key=session_key, turn=turn)
+        held = self.index.get(app.window_key, session_key=session_key, turn=turn)
         self.index.invalidate(app.window_key, session_key=session_key, turn=turn)
+        before = render.describe_record(rec)
         return snapshot_index.ReadAgain(
-            snapshot_index.drift_message(
-                app.bundle_id or app.name,
-                rec.index,
-                render.describe_record(rec),
-                _NO_ELEMENT if now is None else now,
-            ),
+            ERR_NOT_RECOGNISED.format(what=what, before=before, tool=TOOL_GET_STATE),
             budget=None if held is None else held.walk_budget,
         )
 
@@ -626,7 +716,7 @@ class ComputerUseService:
             logger.debug("frontmost probe failed", exc_info=True)
             return None
 
-    def front_take(self, app: AppRef, before: "bool | None", detail: str) -> str:
+    def front_take(self, app: AppRef, before: "bool | None", detail: ActionDetail) -> ActionDetail:
         """*detail*, with the take said and carried when *app* came to the front.
 
         The dispatcher reads *before* (:meth:`frontmost`) ahead of a mutating call, and
@@ -639,20 +729,12 @@ class ComputerUseService:
             return detail
         if not focus_guard.took_front(before, self.frontmost(app)):
             return detail
-        if isinstance(detail, ActionDetail):
-            head, effect_line = detail.head, detail.effect_line
-        else:
-            head, effect_line = detail, ""
-        return ActionDetail(
-            _with_note(head, focus_guard.NOTE_CAME_TO_FRONT),
-            effect_line=effect_line,
-            focus_take=True,
-        )
+        return detail.with_note(focus_guard.NOTE_CAME_TO_FRONT, focus_take=True)
 
     def refused_take(
-        self, app: AppRef, before: "bool | None", exc: ComputerUseError
+        self, app: AppRef, before: "bool | None", exc: ComputerUseError, *, note: str = ""
     ) -> ComputerUseError:
-        """*exc*, or the same refusal saying the take, when *app* came to the front.
+        """*exc*, or the same refusal with *note* and with the take, when *app* came to the front.
 
         Only a refusal the driver gave (:class:`ActionRefused`, so it ran) is read
         again, after the settle a result gets, and only as :meth:`front_take` would. A
@@ -660,6 +742,8 @@ class ComputerUseService:
         """
         if not isinstance(exc, ActionRefused):
             return exc
+        if note:
+            exc = ActionRefused(_with_note(str(exc), note), focus_take=exc.focus_take)
         if before is not False or exc.focus_take is True:
             return exc
         self._wait(POST_ACTION_SETTLE_SECS)
@@ -674,8 +758,8 @@ class ComputerUseService:
         req: ClickRequest,
         *,
         budget: "SnapshotRequest | None" = None,
-        session_key: "str | None",
-    ) -> str:
+        aimed_in: "tuple[float, float, float, float] | None" = None,
+    ) -> ActionDetail:
         """Click *rec* or *req*'s point, by the method *req* already resolved to.
 
         *req* carries a CONCRETE method: ``auto`` is resolved upstream at the
@@ -686,19 +770,23 @@ class ComputerUseService:
         backend looks the index up in the same numbering the drift check verified.
         Every element verb below takes it for the same reason.
 
-        *session_key* is the session whose snapshot a point was aimed from, which the
-        dispatcher always names: the point is checked against that snapshot once the
-        call holds the pointer lane (:meth:`_aimed`). It has no default, so a caller that
-        names none says so: ``None`` keeps only the bounds floor and the driver's own
-        point checks.
+        *aimed_in* is the window's rect that :meth:`aim` placed a point in: the window has
+        to be there still once the call holds the pointer lane (:meth:`_aimed`). ``None``
+        keeps only the bounds floor and the driver's own point checks.
         """
-        with self._aimed(app, req, "click", session_key=session_key):
+        with self._aimed(app, req, "click", aimed_in):
             result = self.backend.click(app, rec, req, budget=budget)
         return self._act(result, moves_pointer=req.moves_pointer)
 
-    def drag(self, app: AppRef, req: DragRequest, *, session_key: "str | None") -> str:
+    def drag(
+        self,
+        app: AppRef,
+        req: DragRequest,
+        *,
+        aimed_in: "tuple[float, float, float, float] | None" = None,
+    ) -> ActionDetail:
         """Drag between *req*'s two screen points inside *app*, checked as :meth:`click` is."""
-        with self._aimed(app, req, "drag", session_key=session_key):
+        with self._aimed(app, req, "drag", aimed_in):
             result = self.backend.drag(app, req)
         return self._act(result, moves_pointer=req.moves_pointer)
 
@@ -709,7 +797,7 @@ class ComputerUseService:
         text: str,
         *,
         budget: "SnapshotRequest | None" = None,
-    ) -> str:
+    ) -> ActionDetail:
         """Type *text* into *rec* (``tools`` refuses an indexless call before this)."""
         return self._act(self.backend.type_text(app, rec, text, budget=budget))
 
@@ -720,7 +808,7 @@ class ComputerUseService:
         key: str,
         *,
         budget: "SnapshotRequest | None" = None,
-    ) -> str:
+    ) -> ActionDetail:
         """Send one key spec (``"cmd+shift+a"``) to *rec* in *app*.
 
         A Windows chord whose effect is on the user's whole desktop refuses first, with
@@ -738,7 +826,7 @@ class ComputerUseService:
         value: str,
         *,
         budget: "SnapshotRequest | None" = None,
-    ) -> str:
+    ) -> ActionDetail:
         """Set *rec*'s value directly, with no keystrokes."""
         return self._act(self.backend.set_value(app, rec, value, budget=budget))
 
@@ -750,7 +838,7 @@ class ComputerUseService:
         pages: float,
         *,
         budget: "SnapshotRequest | None" = None,
-    ) -> str:
+    ) -> ActionDetail:
         """Scroll *rec* by *pages* in *direction*."""
         return self._act(self.backend.scroll(app, rec, direction, pages, budget=budget))
 
@@ -761,7 +849,7 @@ class ComputerUseService:
         action: str,
         *,
         budget: "SnapshotRequest | None" = None,
-    ) -> str:
+    ) -> ActionDetail:
         """Perform a named accessibility action on *rec*."""
         return self._act(self.backend.perform_action(app, rec, action, budget=budget))
 
@@ -868,14 +956,13 @@ class ComputerUseService:
         app: AppRef,
         req: "ClickRequest | DragRequest",
         verb: str,
-        *,
-        session_key: "str | None",
+        aimed_in: "tuple[float, float, float, float] | None",
     ) -> Iterator[None]:
         """Hold the pointer lane *req* needs, then check its points, then let the driver send.
 
         The one place a coordinate gesture is checked against the screen before the
-        driver call, for every verb and route: the window *session_key*'s snapshot
-        recorded (:meth:`check_point_frame`), and the window's live rect on a backend
+        driver call, for every verb and route: the rect *aimed_in* it was aimed in
+        (:meth:`check_point_frame`), and the window's live rect on a backend
         that does not confine points natively (:meth:`_confine`). Both run after the
         lane is acquired, so a gesture that waited for another session's is checked
         against the screen as it is when it is sent, and nothing waits between them and
@@ -883,8 +970,8 @@ class ComputerUseService:
         place. Raises :class:`ComputerUseError` with nothing sent.
         """
         with self._pointer_lane(req, verb):
-            if session_key is not None:
-                self.check_point_frame(app, req, session_key=session_key)
+            if aimed_in is not None:
+                self.check_point_frame(app, req, aimed_in)
             self._confine(app, _posted_points(req))
             yield
 
@@ -1052,6 +1139,13 @@ class ComputerUseService:
                 image_height=0,
                 image_omitted=OMITTED_CAPTURE_FAILED,
             )
+
+
+def _require_read(app: AppRef, now: Snapshot) -> None:
+    """Refuse what was not found in *now* as an app that did not answer, when its time limit
+    ended that walk: it says nothing about the part it did not reach."""
+    if now.walk_stop == walk_stop.TIME:
+        raise stuck_windows.not_responding(app.bundle_id or app.name)
 
 
 def _aim_point(req: "ClickRequest | DragRequest") -> "tuple[float, float] | None":

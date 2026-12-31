@@ -531,9 +531,9 @@ class TestTheKey:
 
 
 class TestTheLinesLiveOnTheWalksOwnEntry:
-    def _shown(self, *, of: "Snapshot | None" = None, now: "float | None" = None):
+    def _shown(self, *, of: "Snapshot | None" = None):
         return cu_index.get_shared_index().shown(
-            FAKE_FILES_APP.window_key, session_key=_SESSION, of=of, now=now
+            FAKE_FILES_APP.window_key, session_key=_SESSION, of=of
         )
 
     def test_lines_of_a_walk_a_later_one_replaced_are_not_kept(self, notes: FakeComputerUseBackend):
@@ -549,10 +549,6 @@ class TestTheLinesLiveOnTheWalksOwnEntry:
         _get_state()
         assert self._shown(of=first) is None
         assert self._shown(of=_snap()) is not None
-
-    def test_expired_lines_are_not_read(self, notes: FakeComputerUseBackend):
-        assert self._shown(now=_snap().captured_at + 10**9) is None
-        assert self._shown() is not None
 
     def test_a_walk_with_no_budget_keeps_no_lines(
         self, rd: ModuleType, notes: FakeComputerUseBackend

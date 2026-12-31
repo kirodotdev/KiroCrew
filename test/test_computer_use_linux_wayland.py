@@ -64,7 +64,7 @@ from kiro_crew.computer_use.types import (
     STATE_FILE_NAME,
     TOOL_GET_STATE,
     TOOL_LIST_APPS,
-    TRUNCATED_WINDOW_NOTE,
+    UNCHECKED_WINDOW_NOTE,
     WINDOW_ORIGIN_NOTE,
     AppRef,
     ClickRequest,
@@ -782,7 +782,7 @@ def test_a_cut_walk_names_the_route_and_never_a_bigger_budget(wl: Wayland) -> No
     assert snap.truncated and snap.image_omitted == OMITTED_NO_CAPTURE_ROUTE
     text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
     assert text.endswith(f"\n\n{NO_CAPTURE_ROUTE_CUT_NOTE}")
-    assert TRUNCATED_WINDOW_NOTE not in text
+    assert UNCHECKED_WINDOW_NOTE not in text
 
 
 # ---------------------------------------------------------------------------
@@ -869,11 +869,9 @@ def test_the_service_hands_a_coordinate_gesture_the_drivers_refusal(wl: Wayland)
     service = ComputerUseService(backend=wl.backend)
     app = wl.app()
     with pytest.raises(ComputerUseError) as clicked:
-        service.click(
-            app, None, ClickRequest(method=CLICK_METHOD_APP_POST, point=_POINT), session_key="s"
-        )
+        service.click(app, None, ClickRequest(method=CLICK_METHOD_APP_POST, point=_POINT))
     with pytest.raises(ComputerUseError) as dragged:
-        service.drag(app, DragRequest(start=_POINT, end=(90.0, 40.0)), session_key="s")
+        service.drag(app, DragRequest(start=_POINT, end=(90.0, 40.0)))
     assert str(clicked.value) == str(dragged.value) == ld._ERR_NO_RAW_INPUT
 
 

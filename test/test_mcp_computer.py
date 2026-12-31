@@ -18,6 +18,7 @@ import dataclasses
 import inspect
 import json
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -830,35 +831,22 @@ def test_action_without_a_prior_get_state_hard_fails(
     assert "click" not in [name for name, _ in fake_backend.calls]
 
 
-def test_ttl_expiry_names_the_age(
-    keystone: Path, fake_backend: FakeComputerUseBackend, monkeypatch: pytest.MonkeyPatch
-):
-    """An expired snapshot is refused with its real age, and the window read again.
-
-    The number is what makes the refusal actionable: without it the refusal reads
-    like a generic failure the model may retry blindly.
-    """
+def test_a_day_old_read_still_acts(keystone: Path, fake_backend: FakeComputerUseBackend):
+    """A read has no age limit: the element is recognised in the window as it is now."""
     _enable(keystone)
-    from kiro_crew.computer_use.types import SNAPSHOT_TTL_SECS
-
-    clock = {"now": 1000.0}
-    monkeypatch.setattr(cu_index.time, "monotonic", lambda: clock["now"])
     _get_state()
-    clock["now"] += SNAPSHOT_TTL_SECS + 214
+    index = cu_index.get_shared_index()
+    snap = index.get(FAKE_FILES_APP.window_key, session_key=_SESSION)
+    assert snap is not None
+    index.put(replace(snap, captured_at=snap.captured_at - 86_400), session_key=_SESSION)
     result = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=3)
-    assert result.startswith(ERROR_PREFIX)
-    assert f"is {int(SNAPSHOT_TTL_SECS) + 214}s old." in result
-    assert "\n\nCurrent state:\n" in result
+    assert not result.startswith(ERROR_PREFIX), result
 
 
 def test_fingerprint_drift_names_both_identities(
     keystone: Path, fake_backend: FakeComputerUseBackend
 ):
-    """Drift refuses and names BOTH the old and the new element.
-
-    Without both, the model cannot tell whether the UI merely re-laid out or it was
-    about to click something genuinely different — so it would just retry.
-    """
+    """The refusal names the element that was shown, and shows what is there now."""
     _enable(keystone)
     state = _get_state()
     assert "Save" in state
@@ -874,7 +862,7 @@ def test_fingerprint_drift_names_both_identities(
     fake_backend.restage_title(FAKE_FILES_APP.key, save_index, "Delete")
     result = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=save_index)
     assert result.startswith(ERROR_PREFIX)
-    assert "changed since" in result
+    assert "cannot be told" in result
     assert "Save" in result and "Delete" in result
 
 
@@ -1116,11 +1104,7 @@ def test_mutator_result_carries_no_screenshot(keystone: Path, fake_backend: Fake
 def test_drift_refusal_is_redacted_like_every_other_result(
     keystone: Path, fake_backend: FakeComputerUseBackend
 ):
-    """A fingerprint-drift refusal goes through the SAME egress pass as a result.
-
-    The refusal quotes both the cached and the fresh element's titles verbatim, so it
-    must pass ``policy.redact_result`` like a rendered tree.
-    """
+    """The refusal and the tree under it go through the SAME egress pass as a result."""
     _enable(keystone)
     _get_state()
     save_index = next(
@@ -1130,12 +1114,11 @@ def test_drift_refusal_is_redacted_like_every_other_result(
         .elements
         if rec.title == "Save"
     )
-    # The element DRIFTS into holding a credential-shaped literal. The refusal
-    # names the new identity verbatim, so this is the leak path.
+    # The element holds a credential-shaped literal now, which the tree would show.
     fake_backend.restage_title(FAKE_FILES_APP.key, save_index, f"token {_TOKEN} pasted")
     result = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=save_index)
     assert result.startswith(ERROR_PREFIX)
-    assert "changed since" in result, "the refusal must still be the actionable drift message"
+    assert "cannot be told" in result, "the refusal must still say what to do"
     assert _TOKEN not in result
 
 

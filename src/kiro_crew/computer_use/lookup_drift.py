@@ -1,16 +1,13 @@
 """A drift check made by the backend's own element lookup.
 
-Before a mutating action the service re-walks the window and compares the record at
-the addressed index with the one the model was shown
-(``service.ComputerUseService.verify_fingerprint``). A backend whose element lookup
-already walks to that index can make the same comparison there instead, before it
-acts, and declares ``ComputerUseBackend.lookup_checks_drift``; the service then skips
-its own walk, so the action reads the window once less.
+Before a mutating action the service walks the window again and finds in it what the model
+was shown (``service.ComputerUseService.recognise``). A backend whose element lookup walks
+to the index itself compares the record there once more, on the element the action would
+reach, right before it acts.
 
 On a mismatch, or when no element sits at the index any more, such a backend performs
-nothing and returns :func:`refused`. The service turns the :class:`DriftFact` into the
-same ``StaleIndex`` refusal its own walk raises and drops the session's snapshot of
-the window (``service.ComputerUseService.drift_refusal``).
+nothing and returns :func:`refused`. The service raises it as the refusal of an element
+that is not recognised (``service.ComputerUseService.drift_refusal``).
 
 Pure: no ctypes, no I/O, no platform calls.
 """

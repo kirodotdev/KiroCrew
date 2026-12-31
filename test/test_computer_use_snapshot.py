@@ -26,7 +26,7 @@ from redaction_structured_cases import github_classic
 
 from kiro_crew.computer_use import index as index_mod
 from kiro_crew.computer_use import render
-from kiro_crew.computer_use.index import SnapshotIndex, drift_message
+from kiro_crew.computer_use.index import SnapshotIndex
 from kiro_crew.computer_use.types import (
     BLANK_FRAME_NOTE,
     CAPTURE_FAILED_NOTE,
@@ -45,10 +45,10 @@ from kiro_crew.computer_use.types import (
     SECURE_PLACEHOLDER,
     SECURE_SUBROLE,
     SECURE_WINDOW_NOTE,
-    SNAPSHOT_TTL_SECS,
     TOOL_GET_STATE,
-    TRUNCATED_WINDOW_NOTE,
+    UNCHECKED_WINDOW_NOTE,
     AppRef,
+    DriverResult,
     ElementRec,
     Snapshot,
     SnapshotRequest,
@@ -585,55 +585,6 @@ class TestSnapshotIndex:
         assert TOOL_GET_STATE in str(excinfo.value)
         assert "App One" in str(excinfo.value)
 
-    def test_expired_snapshot_refusal_quotes_the_real_age(self):
-        # The age number is what makes the refusal actionable — "call it again" with
-        # no number reads like a spurious failure.
-        idx = SnapshotIndex()
-        now = 1000.0
-        idx.put(self._stub("app.one", at=now), session_key=self.SESSION)
-        with pytest.raises(StaleIndex) as excinfo:
-            idx.require(
-                self._key("app.one"),
-                "App One",
-                session_key=self.SESSION,
-                now=now + SNAPSHOT_TTL_SECS + 214,
-            )
-        assert "s old" in str(excinfo.value)
-        assert TOOL_GET_STATE in str(excinfo.value)
-
-    def test_ttl_uses_monotonic_not_wall_clock(self):
-        """A clock adjustment must not make a stale snapshot look fresh.
-
-        Asserted structurally because a behavioral test cannot distinguish the two
-        clocks without actually changing the system time.
-        """
-        import inspect
-
-        source = inspect.getsource(index_mod)
-        assert "time.monotonic()" in source
-        assert "time.time()" not in source
-
-    def test_expired_entry_is_dropped_not_left_to_rot(self):
-        # A resurrectable dead entry would also consume the cap.
-        idx = SnapshotIndex()
-        idx.put(self._stub("app.one", at=1000.0), session_key=self.SESSION)
-        assert (
-            idx.get(
-                self._key("app.one"), session_key=self.SESSION, now=1000.0 + SNAPSHOT_TTL_SECS + 1
-            )
-            is None
-        )
-        assert idx.keys == ()
-
-    def test_held_reports_none_when_absent(self):
-        assert SnapshotIndex().held("nope", session_key=self.SESSION) is None
-
-    def test_held_keeps_an_expired_entry_until_a_read_drops_it(self):
-        idx = SnapshotIndex()
-        stub = self._stub("app.one", at=1000.0)
-        idx.put(stub, session_key=self.SESSION)
-        assert idx.held(self._key("app.one"), session_key=self.SESSION) is stub
-
     def test_put_replaces_the_same_app(self):
         idx = SnapshotIndex()
         idx.put(self._stub("app.one", at=time.monotonic(), count=2), session_key=self.SESSION)
@@ -710,17 +661,6 @@ class TestSnapshotIndex:
         idx.put(self._stub("app.one", at=now), session_key=self.OTHER)
         idx.clear()
         assert len(idx) == 0
-
-    def test_drift_message_names_both_identities(self):
-        """Without both, the model cannot tell a re-layout from a different widget.
-
-        It would just retry blindly against the same index.
-        """
-        message = drift_message("App One", 7, 'AXButton "Save"', 'AXButton "Delete"')
-        assert 'AXButton "Save"' in message
-        assert 'AXButton "Delete"' in message
-        assert "7" in message
-        assert TOOL_GET_STATE in message
 
     def test_index_is_thread_safe_under_concurrent_mutation(self):
         # The MCP loop dispatches tool calls on a worker thread while the main
@@ -1058,15 +998,10 @@ class TestTheCeilingRoundTripIsLossless:
 class TestASuppressedScreenshotAlwaysSaysSoWhy:
     """No silent screenshot suppression — every refusal names its reason.
 
-    ``capture_macos`` refuses to capture a window whose walk was TRUNCATED, because a
-    cut-off walk cannot prove the window is free of a secure field ("unknown" behaves
-    as "present" at the one gate that lets pixels leave the process). That refusal was
-    silent: ``render._render_image_note`` special-cased only ``has_secure`` and
-    returned ``""`` for everything else. Truncation is the NORMAL state for a
-    Chromium/Electron window at the shipped 1200-node default (Chrome measured 1475
-    nodes), so ``screenshot: true`` on Chrome/Slack/VS Code produced no image and no
-    explanation — exactly the retry loop ``SECURE_WINDOW_NOTE`` /
-    ``OBS_SUPPRESSED_NOTE`` were written to prevent.
+    A window that no walk reached the end of cannot be told free of a secure field
+    ("unknown" behaves as "present" at the one gate that lets pixels leave the process),
+    so it is not captured, and the note says so. A tree cut by its budget alone is not such
+    a window: the check walks on by itself (``test_computer_use_checked_whole.py``).
     """
 
     @staticmethod
@@ -1083,14 +1018,10 @@ class TestASuppressedScreenshotAlwaysSaysSoWhy:
     def test_a_truncated_walk_explains_the_missing_screenshot(self, flag):
         snap = self._snap(**{flag: True}, walk_budget=SnapshotRequest(want_image=True))
         text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
-        assert TRUNCATED_WINDOW_NOTE in text, (
+        assert UNCHECKED_WINDOW_NOTE in text, (
             "a suppressed capture on a truncated tree said nothing at all — the model "
             "asked for a screenshot, got none, and has no reason to stop retrying"
         )
-
-    def test_the_note_names_the_remedy_the_model_can_act_on(self):
-        """Unlike the secure/policy cases, this one is fixable by the caller."""
-        assert "max_tree_nodes" in TRUNCATED_WINDOW_NOTE
 
     def test_a_secure_window_keeps_the_more_specific_reason(self):
         """Both conditions at once must not degrade to the vaguer explanation."""
@@ -1098,12 +1029,12 @@ class TestASuppressedScreenshotAlwaysSaysSoWhy:
             self._snap(truncated=True, has_secure=True), text_limit=DEFAULT_TEXT_LIMIT
         )
         assert SECURE_WINDOW_NOTE in text
-        assert TRUNCATED_WINDOW_NOTE not in text
+        assert UNCHECKED_WINDOW_NOTE not in text
 
     def test_a_clean_walk_that_asked_for_no_image_stays_silent(self):
         """The note must not appear where there is nothing to explain."""
         text = render.render_tree(self._snap(), text_limit=DEFAULT_TEXT_LIMIT)
-        assert TRUNCATED_WINDOW_NOTE not in text
+        assert UNCHECKED_WINDOW_NOTE not in text
         assert SECURE_WINDOW_NOTE not in text
 
     def test_the_shipped_fake_refuses_a_truncated_capture_like_production(self, fake):
@@ -1130,15 +1061,12 @@ class TestASuppressedScreenshotAlwaysSaysSoWhy:
 
         An unconditional note announced the suppression of an image nobody requested.
         Every mutating action's refresh walk forces ``want_image=False`` by design, and
-        truncation is routine on a browser — so a successful click came back with
-        "Screenshot suppressed … Re-run with a higher max_tree_nodes", naming an
-        argument mutating tools do not accept. That is the same retry loop the note was
-        added to prevent, pointed the other way.
+        truncation is routine on a browser.
         """
         snap = self._snap(**{flag: True}, walk_budget=SnapshotRequest(want_image=False))
         text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
         assert (
-            TRUNCATED_WINDOW_NOTE not in text
+            UNCHECKED_WINDOW_NOTE not in text
         ), "announced a suppressed screenshot on a walk that never requested one"
 
     def test_an_unstamped_snapshot_still_announces(self):
@@ -1146,7 +1074,7 @@ class TestASuppressedScreenshotAlwaysSaysSoWhy:
         hide, since a spurious note is cheaper than a silent omission."""
         snap = self._snap(truncated=True)
         assert snap.walk_budget is None
-        assert TRUNCATED_WINDOW_NOTE in render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
+        assert UNCHECKED_WINDOW_NOTE in render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
 
     def test_the_note_appears_and_disappears_through_the_REAL_dispatch_path(
         self, fake, tmp_path, monkeypatch
@@ -1183,12 +1111,21 @@ class TestASuppressedScreenshotAlwaysSaysSoWhy:
         cu_index.reset_shared_index()
         try:
             session = "dashboard:main"
+            walk = fake.snapshot
+
+            def slow(app, req):
+                """The app does not answer the walk to the end of the window in time."""
+                if req.check_only:
+                    return DriverResult(ok=False, text="not responding")
+                return walk(app, req)
+
+            monkeypatch.setattr(fake, "snapshot", slow)
             asked = cu_tools.dispatch_tool(
                 TOOL_GET_STATE,
                 {"app": FAKE_FILES_APP.name, "max_tree_nodes": 5, "screenshot": True},
                 session_key=session,
             )
-            assert TRUNCATED_WINDOW_NOTE in asked, "a requested capture was suppressed silently"
+            assert UNCHECKED_WINDOW_NOTE in asked, "a requested capture was suppressed silently"
 
             clicked = cu_tools.dispatch_tool(
                 "computer_click",
@@ -1196,10 +1133,9 @@ class TestASuppressedScreenshotAlwaysSaysSoWhy:
                 session_key=session,
             )
             assert not clicked.startswith("Error:"), clicked
-            assert TRUNCATED_WINDOW_NOTE not in clicked, (
-                "a successful click announced the suppression of an image it never "
-                "requested, and told the model to raise an argument it cannot pass"
-            )
+            assert (
+                UNCHECKED_WINDOW_NOTE not in clicked
+            ), "a successful click announced the suppression of an image it never requested"
         finally:
             cu_backend.register_computer_use_backend(None)
             cu_backend.reset_shared_backend()
@@ -1287,7 +1223,7 @@ class TestADroppedCaptureSaysWhy:
             walk_budget=SnapshotRequest(want_image=True),
         )
         text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
-        assert TRUNCATED_WINDOW_NOTE in text
+        assert UNCHECKED_WINDOW_NOTE in text
         assert BLANK_FRAME_NOTE not in text
 
     def test_no_capture_route_outranks_a_secure_field(self):
@@ -1316,7 +1252,7 @@ class TestADroppedCaptureSaysWhy:
         )
         text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
         assert text.endswith(f"\n\n{note}")
-        assert SECURE_WINDOW_NOTE not in text and TRUNCATED_WINDOW_NOTE not in text
+        assert SECURE_WINDOW_NOTE not in text and UNCHECKED_WINDOW_NOTE not in text
 
     def test_with_no_image_asked_a_secure_window_elsewhere_keeps_its_note(self):
         snap = self._snap(has_secure=True, walk_budget=SnapshotRequest(want_image=False))
@@ -1333,7 +1269,7 @@ class TestADroppedCaptureSaysWhy:
         )
         text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
         assert text.endswith(f"\n\n{NO_CAPTURE_ROUTE_CUT_NOTE}")
-        assert TRUNCATED_WINDOW_NOTE not in text and SECURE_WINDOW_NOTE not in text
+        assert UNCHECKED_WINDOW_NOTE not in text and SECURE_WINDOW_NOTE not in text
         assert "the tree above is complete" not in text
 
     def test_a_present_image_wins_over_a_stale_reason(self):

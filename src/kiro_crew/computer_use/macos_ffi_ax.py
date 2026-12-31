@@ -231,12 +231,13 @@ def ax_timed_out(err: int, elapsed_secs: float) -> bool:
 
 
 class AxReadScope:
-    """One snapshot's or lookup's reads: ``timed_out`` once any of them timed out."""
+    """One snapshot's or lookup's reads: ``timed_out`` once any of them timed out, and
+    ``failed`` once the app could not answer one, at once or in time."""
 
-    __slots__ = ("timed_out",)
+    __slots__ = ("failed", "timed_out")
 
     def __init__(self) -> None:
-        self.timed_out = False
+        self.failed = self.timed_out = False
 
 
 # The calling thread's open scope. Set and reset by :func:`ax_read_scope` around one
@@ -267,14 +268,21 @@ def ax_read_timed_out() -> bool:
     return scope is not None and scope.timed_out
 
 
+def ax_read_failed() -> bool:
+    """True when the app could not answer a read of the calling thread's open read scope."""
+    scope = _READ_SCOPE.get()
+    return scope is not None and scope.failed
+
+
 def _timed_call(call: Any, *args: Any) -> int:
     """Run one AX C call and mark the open read scope if it timed out."""
     started = time.monotonic()
     err = int(call(*args))
     if err == AX_ERR_CANNOT_COMPLETE:
         scope = _READ_SCOPE.get()
-        if scope is not None and ax_timed_out(err, time.monotonic() - started):
-            scope.timed_out = True
+        if scope is not None:
+            scope.failed = True
+            scope.timed_out = scope.timed_out or ax_timed_out(err, time.monotonic() - started)
     return err
 
 

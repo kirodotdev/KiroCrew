@@ -32,6 +32,7 @@ from kiro_crew.computer_use.desktop_agent.hold import (
     PANEL_INPUT_SETTLE_SECS,
     POINTER_IDLE_SECS,
     POINTER_RULE_EVENT_TYPES,
+    POINTER_WAIT_SECS,
     POLL_INTERVAL_SECS,
     REASON_COMPUTER_USE_OFF,
     REASON_DONE,
@@ -1079,6 +1080,51 @@ def test_input_a_second_old_lets_the_pointer_move(held: Hold, parts) -> None:
     assert held.pointer_refusal() is None
 
 
+def test_a_pointer_move_waits_for_the_persons_hands(held: Hold, parts) -> None:
+    clock, idle, _ = parts
+    held.start_run(DESK)
+    idle.by_type[CG_EVENT_MOUSE_MOVED] = 0.2
+    waited: list[float] = []
+
+    def wait(secs: float) -> None:
+        waited.append(secs)
+        clock.now += secs
+        idle.by_type[CG_EVENT_MOUSE_MOVED] += secs
+
+    held._wait = wait
+    assert held.pointer_wait() is None
+    assert 0.7 < sum(waited) < 1.0
+
+
+def test_a_person_who_keeps_moving_the_mouse_keeps_it(held: Hold, parts) -> None:
+    clock, idle, _ = parts
+    held.start_run(DESK)
+    idle.by_type[CG_EVENT_MOUSE_MOVED] = 0.2
+    started = clock.now
+
+    def wait(secs: float) -> None:
+        clock.now += secs
+
+    held._wait = wait
+    assert held.pointer_wait() == REFUSAL_PERSON_ACTIVE
+    assert POINTER_WAIT_SECS <= clock.now - started < POINTER_WAIT_SECS + 0.2
+
+
+def test_a_stop_ends_the_wait_at_once(held: Hold, parts) -> None:
+    _, idle, _ = parts
+    held.start_run(DESK)
+    idle.by_type[CG_EVENT_MOUSE_MOVED] = 0.2
+    waits: list[float] = []
+
+    def wait(secs: float) -> None:
+        waits.append(secs)
+        held.stop()
+
+    held._wait = wait
+    assert held.pointer_wait() == REFUSAL_PERSON_ACTIVE
+    assert len(waits) == 1
+
+
 def test_the_gateways_own_drag_does_not_trip_the_pointer_rule(held: Hold, parts) -> None:
     clock, idle, _ = parts
     with held.own_input():
@@ -1137,7 +1183,7 @@ def test_the_wrappers_fail_closed_when_the_hold_breaks(monkeypatch: pytest.Monke
     caller = desktop_agent.DesktopCaller(desktop=True, root=DESK)
     assert desktop_agent.hold_refusal("computer_click", caller) == REFUSAL_STOPPED
     assert desktop_agent.hold_refusal("computer_get_state", caller) is None
-    assert desktop_agent.pointer_refusal() == REFUSAL_PERSON_ACTIVE
+    assert desktop_agent.pointer_wait() == REFUSAL_PERSON_ACTIVE
     desktop_agent.note_target("Calculator", 1)
 
 

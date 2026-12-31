@@ -1378,7 +1378,7 @@ class TestPoints:
         click = ClickRequest(method=CLICK_METHOD_GLOBAL, point=_POINT)
         drag = DragRequest(start=_POINT, end=(200.0, 300.0), method=CLICK_METHOD_GLOBAL)
         for name, request in ((TOOL_CLICK, click), (TOOL_DRAG, drag)):
-            tools._perform(name, {}, svc, app, None, "", request, budget=_req(), session_key="s")
+            tools._perform(name, {}, svc, app, None, "", request, budget=_req(), aimed_in=None)
         assert len(drawn) == (0 if other_space else 2)
 
     def test_the_rect_of_a_window_there_is_read_against_its_pid(self, parked):
@@ -1457,7 +1457,7 @@ async def test_a_hidden_app_is_not_drawn_on(world, editor, item) -> None:  # noq
 
 
 def test_a_second_launch_says_where_the_window_is():
-    refusal = backend.running_refusal("Slides", _parked_app())
+    refusal = backend.already_open("Slides", _parked_app())
     assert "on another desktop" in refusal.text
     assert "on screen" not in refusal.text
 
@@ -1484,7 +1484,7 @@ class TestACredentialInATitle:
         for reply in (
             render.render_apps((app,)),
             render.render_tree(snap, text_limit=200),
-            backend.running_refusal("Slides", app).text,
+            backend.already_open("Slides", app).text,
             launched.text,
         ):
             assert secret not in reply and "Plan" in reply

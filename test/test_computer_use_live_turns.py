@@ -668,7 +668,7 @@ def test_a_late_call_neither_reads_nor_drops_a_later_turns_snapshot(registry) ->
     with frame_scope(session_key=SESSION, turn=4):
         with pytest.raises(StaleIndex, match="computer_get_state"):
             svc.cached(APP, session_key=SESSION)
-        svc._drifted(APP, ElementRec(index=1, role="AXButton"), None, session_key=SESSION)
+        svc._unrecognised(APP, "it", ElementRec(index=1, role="AXButton"), SESSION)
     assert index.require(new.key, "TextEdit", session_key=SESSION, turn=5) is new
     index.invalidate(new.key, session_key=SESSION, turn=5)
     assert index.app_keys(SESSION) == ()

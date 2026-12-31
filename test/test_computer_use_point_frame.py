@@ -1,22 +1,12 @@
-"""A coordinate gesture is aimed from the window as this session last read it.
+"""A coordinate gesture goes where the thing it was aimed at is now, or nowhere.
 
-A screen point taken from a screenshot names a control only while its window stays
-where the snapshot recorded it. On a backend that sets ``binds_points_to_snapshot``
-(the native macOS and Windows drivers) the dispatcher asks ``service.check_point_frame``
-before anything is drawn or sent:
-
-* a click at x/y and every drag need this session's unexpired snapshot of the window;
-  none, or an expired one, refuses with the ordinary state text;
-* the backend's live rect must match the rect that snapshot recorded within
-  ``floors.WINDOW_MOVE_TOLERANCE`` on every side, so a window that moved or resized
-  refuses, and a fresh ``computer_get_state`` lets the same gesture through;
-* an unknown rect, live or recorded, refuses (fail closed);
-* the service asks again inside the pointer lane, right before the driver call, so a
-  window that moved, closed or outlived its snapshot while the gesture waited for
-  another session's refuses with nothing sent, and so does an ``auto`` point
-  ``point_click`` resolved to a control whose window moved during the drift walk;
-* an element click is left to the drift check, and a backend without the flag (Linux,
-  the fake) keeps today's behaviour.
+A screen point the model reads from a screenshot names a control only in the window as it
+was then. On a backend that sets ``binds_points_to_snapshot`` (the native macOS and Windows
+drivers) ``service.aim`` walks the window again and moves the point with the window and with
+the element under it, before the agent cursor is drawn. It refuses with nothing sent when
+the window was never read, its rect is not known, or what was under the point is not
+recognised, has another size, or has something else over it. A gesture that waited for the
+pointer is checked once more: a window that moved since it was aimed refuses.
 
 Pinned against the shipped fake, given the flag and a live rect that its snapshots
 record, so moving the window is one assignment.
@@ -24,7 +14,6 @@ record, so moving the window is one assignment.
 
 from __future__ import annotations
 
-import inspect
 import threading
 from dataclasses import replace
 from typing import Any, Callable, Iterator
@@ -51,13 +40,10 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_AUTO,
     CLICK_METHOD_GLOBAL,
     ERR_NO_STATE,
-    SNAPSHOT_TTL_SECS,
     TOOL_CLICK,
     TOOL_DRAG,
     TOOL_GET_STATE,
     AppRef,
-    ClickRequest,
-    DragRequest,
     DriverResult,
     SnapshotRequest,
 )
@@ -66,6 +52,7 @@ from kiro_crew.testing.fake_computer_use import (
     FAKE_FILES_APP,
     FAKE_WINDOW_BOUNDS,
     FakeComputerUseBackend,
+    FakeNode,
 )
 from kiro_crew.testing.wait import default_timeout
 
@@ -100,10 +87,9 @@ class _FrameBackend(FakeComputerUseBackend):
             return result
         return replace(result, snapshot=replace(result.snapshot, window_bounds=self.recorded))
 
-    def move(self, bounds: "tuple[float, float, float, float] | None") -> None:
-        """The window now sits at *bounds*, and the next snapshot records it there."""
-        self.live = bounds
-        self.recorded = bounds
+    def move(self, bounds: "tuple[float, float, float, float]") -> None:
+        """The window sits at *bounds* now."""
+        self.live = self.recorded = bounds
 
 
 @pytest.fixture(name="frame_backend")
@@ -163,6 +149,26 @@ def _unknown_text() -> str:
     return floors.ERR_WINDOW_FRAME_UNKNOWN.format(app=_LABEL, x=int(_X), y=int(_Y))
 
 
+def _button(title: str, *, x: float, width: float = 60.0) -> FakeNode:
+    """A button around the window-local (40, 30) of :data:`_X`, :data:`_Y`, for *x* 30."""
+    return FakeNode(
+        role="AXButton", title=title, actions=("AXPress",), frame=(x, 20.0, width, 24.0)
+    )
+
+
+def _stage(backend: _FrameBackend, *buttons: FakeNode, width: float = 900.0) -> None:
+    label = FakeNode(role="AXStaticText", value="Notes", frame=(5.0, 200.0, 50.0, 20.0))
+    backend.stage_tree(
+        FAKE_FILES_APP.key,
+        FakeNode(
+            role="AXWindow",
+            title="Documents",
+            frame=(0.0, 0.0, width, 600.0),
+            children=(*buttons, label),
+        ),
+    )
+
+
 _SHIFTED = (
     FAKE_WINDOW_BOUNDS[0] + 80.0,
     FAKE_WINDOW_BOUNDS[1],
@@ -215,29 +221,60 @@ class TestAClickAtAPoint:
         assert not out.startswith("Error"), out
         assert len(_sent(frame_backend, "click")) == 1
 
-    def test_a_moved_window_refuses_with_nothing_sent_or_drawn(
+    def test_the_point_goes_with_a_moved_window(
         self, frame_backend: _FrameBackend, drawn: "list[tuple]"
     ) -> None:
         _get_state()
-        frame_backend.live = _SHIFTED
-        assert _moved_text() in _click_at()
+        frame_backend.move(_SHIFTED)
+        out = _click_at(CLICK_METHOD_GLOBAL)
+        assert not out.startswith("Error"), out
+        [click] = _sent(frame_backend, "click")
+        assert click["point"] == (_X + 80.0, _Y)
+        assert [draw[:2] for draw in drawn] == [(_X + 80.0, _Y)]
+        assert f"what was at ({int(_X)}, {int(_Y)}) is at ({int(_X) + 80}, {int(_Y)}) now" in out
+
+    def test_the_point_goes_with_the_control_in_a_resized_window(
+        self, frame_backend: _FrameBackend
+    ) -> None:
+        """The window grew and its button went to the right with its edge."""
+        _stage(frame_backend, _button("Save", x=30.0))
+        _get_state()
+        _stage(frame_backend, _button("Save", x=130.0), width=1000.0)
+        frame_backend.move((*FAKE_WINDOW_BOUNDS[:2], 1000.0, FAKE_WINDOW_BOUNDS[3]))
+        out = _click_at()
+        assert not out.startswith("Error"), out
+        assert [click["point"] for click in _sent(frame_backend, "click")] == [(_X + 100.0, _Y)]
+
+    @pytest.mark.parametrize(
+        "now",
+        [
+            pytest.param([("Delete", 30.0, 60.0)], id="another-control"),
+            pytest.param([("Save", 30.0, 90.0)], id="another-size"),
+            pytest.param([("Save", 30.0, 60.0), ("Menu item", 25.0, 40.0)], id="something-over-it"),
+            pytest.param([("Other", 200.0, 60.0)], id="gone"),
+        ],
+    )
+    def test_what_was_under_the_point_is_not_there_so_nothing_is_sent(
+        self, frame_backend: _FrameBackend, drawn: "list[tuple]", now: Any
+    ) -> None:
+        _stage(frame_backend, _button("Save", x=30.0))
+        _get_state()
+        _stage(frame_backend, *(_button(t, x=x, width=w) for t, x, w in now))
+        out = _click_at(CLICK_METHOD_GLOBAL)
+        assert out.startswith(f'Error: ({int(_X)}, {int(_Y)}) was AXButton "Save" when')
+        assert "\n\nCurrent state:\n" in out
         assert _sent(frame_backend, "click") == []
         assert drawn == []
 
-    def test_a_resized_window_refuses(self, frame_backend: _FrameBackend) -> None:
+    def test_a_canvas_that_changed_size_refuses(self, frame_backend: _FrameBackend) -> None:
+        """The point is on the window itself, and nothing says where that place went."""
         _get_state()
-        frame_backend.live = (*FAKE_WINDOW_BOUNDS[:2], FAKE_WINDOW_BOUNDS[2] - 50.0, 300.0)
-        assert _moved_text() in _click_at()
+        frame_backend.trees[FAKE_FILES_APP.key] = FakeNode(
+            role="AXWindow", title="Documents", frame=(0.0, 0.0, 500.0, 300.0)
+        )
+        frame_backend.move((*FAKE_WINDOW_BOUNDS[:2], 500.0, 300.0))
+        assert "cannot be told" in _click_at()
         assert _sent(frame_backend, "click") == []
-
-    def test_a_fresh_read_after_the_move_clicks(self, frame_backend: _FrameBackend) -> None:
-        _get_state()
-        frame_backend.move(_SHIFTED)
-        assert _moved_text() in _click_at()
-        _get_state()
-        out = _click_at()
-        assert not out.startswith("Error"), out
-        assert len(_sent(frame_backend, "click")) == 1
 
     def test_a_window_never_read_refuses_without_reading_its_rect(
         self, frame_backend: _FrameBackend
@@ -251,19 +288,6 @@ class TestAClickAtAPoint:
         cu_tools.dispatch_tool(TOOL_GET_STATE, {"app": FAKE_FILES_APP.name}, session_key="tui:a")
         out = _click_at()
         assert ERR_NO_STATE.format(app=FAKE_FILES_APP.bundle_id, tool=TOOL_GET_STATE) in out
-        assert _sent(frame_backend, "click") == []
-
-    def test_an_expired_read_says_how_old(self, frame_backend: _FrameBackend) -> None:
-        _get_state()
-        shared = cu_index.get_shared_index()
-        snap = shared.get(FAKE_FILES_APP.window_key, session_key=_SESSION)
-        assert snap is not None
-        shared.put(
-            replace(snap, captured_at=snap.captured_at - SNAPSHOT_TTL_SECS - 5),
-            session_key=_SESSION,
-        )
-        out = _click_at()
-        assert f"state for '{FAKE_FILES_APP.bundle_id}' is " in out and "s old" in out, out
         assert _sent(frame_backend, "click") == []
 
     def test_an_unknown_live_rect_refuses(self, frame_backend: _FrameBackend) -> None:
@@ -290,9 +314,8 @@ class TestAClickAtAPoint:
         self, frame_backend: _FrameBackend
     ) -> None:
         _get_state()
-        frame_backend.live = _SHIFTED
         frame_backend.reason = "never shown"
-        assert _moved_text() in _click_at()
+        assert not _click_at().startswith("Error")
         assert frame_backend.reasons_asked == 0
 
     def test_a_read_that_recorded_no_rect_refuses(self, frame_backend: _FrameBackend) -> None:
@@ -300,16 +323,6 @@ class TestAClickAtAPoint:
         _get_state()
         assert _unknown_text() in _click_at()
         assert _sent(frame_backend, "click") == []
-
-    def test_a_global_click_after_a_move_refuses_and_moves_nothing(
-        self, frame_backend: _FrameBackend, drawn: "list[tuple]"
-    ) -> None:
-        _get_state()
-        frame_backend.live = _SHIFTED
-        out = _click_at(CLICK_METHOD_GLOBAL)
-        assert _moved_text() in out
-        assert _sent(frame_backend, "click") == []
-        assert drawn == []
 
 
 class TestADrag:
@@ -321,11 +334,13 @@ class TestADrag:
         assert not out.startswith("Error"), out
         assert len(_sent(frame_backend, "drag")) == 1
 
-    def test_a_drag_after_the_window_moved_refuses(self, frame_backend: _FrameBackend) -> None:
+    def test_both_ends_go_with_the_window(self, frame_backend: _FrameBackend) -> None:
         _get_state()
-        frame_backend.live = _SHIFTED
-        assert _moved_text() in _drag()
-        assert _sent(frame_backend, "drag") == []
+        frame_backend.move(_SHIFTED)
+        out = _drag()
+        assert not out.startswith("Error"), out
+        [drag] = _sent(frame_backend, "drag")
+        assert (drag["start"], drag["end"]) == ((_X + 80.0, _Y), (_X + 100.0, _Y + 10.0))
 
     def test_a_drag_on_a_window_never_read_refuses(self, frame_backend: _FrameBackend) -> None:
         out = _drag()
@@ -436,45 +451,9 @@ class TestAfterAWaitForThePointer:
         assert _unknown_text() in out
         assert _sent(frame_backend, gesture) == []
 
-    def test_a_read_that_expired_meanwhile_refuses(
-        self, frame_backend: _FrameBackend, held_lane: _HeldLane, gesture: str
-    ) -> None:
-        _get_state()
-        shared = cu_index.get_shared_index()
-        snap = shared.get(FAKE_FILES_APP.window_key, session_key=_SESSION)
-        assert snap is not None
-
-        def expire() -> None:
-            old = replace(snap, captured_at=snap.captured_at - SNAPSHOT_TTL_SECS - 5)
-            shared.put(old, session_key=_SESSION)
-
-        out = _while_it_waits(held_lane, _REAL_POINTER_GESTURES[gesture], expire)
-        assert f"state for '{FAKE_FILES_APP.bundle_id}' is " in out and "s old" in out, out
-        assert _sent(frame_backend, gesture) == []
-
-
-@pytest.mark.parametrize("verb", ["click", "drag"])
-def test_a_caller_must_name_the_session_a_point_was_aimed_from(verb: str) -> None:
-    """A default would skip the snapshot check for a caller that forgot to name one."""
-    parameter = inspect.signature(getattr(cu_service.ComputerUseService, verb)).parameters[
-        "session_key"
-    ]
-    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
-    assert parameter.default is inspect.Parameter.empty
-    svc = cu_service.ComputerUseService(backend=_FrameBackend(), idx=cu_index.SnapshotIndex())
-    with pytest.raises(TypeError, match="session_key"):
-        if verb == "click":
-            svc.click(
-                FAKE_FILES_APP, None, ClickRequest(method=CLICK_METHOD_GLOBAL, point=(_X, _Y))
-            )
-        else:
-            svc.drag(FAKE_FILES_APP, DragRequest(start=(_X, _Y), end=(_X + 9, _Y)))
-
 
 class _ResolvesPoints(_PointBackend):
-    """A role-set fake that binds points; the window moves during the walk a test names."""
-
-    binds_points_to_snapshot = True
+    """A role-set fake whose window moves during the walk a test names."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -489,7 +468,7 @@ class _ResolvesPoints(_PointBackend):
 
 
 class TestAPointResolvedToAControl:
-    """An ``auto`` point pressed by element is checked again after the drift walk."""
+    """An ``auto`` point pressed by element is checked again after the walk."""
 
     @pytest.fixture(name="resolver")
     def resolver_fixture(
@@ -514,9 +493,7 @@ class TestAPointResolvedToAControl:
         assert not out.startswith("Error"), out
         assert len(_sent(resolver, "click")) == 1
 
-    def test_a_window_that_moved_during_the_drift_walk_refuses(
-        self, resolver: _ResolvesPoints
-    ) -> None:
+    def test_a_window_that_moved_during_the_walk_refuses(self, resolver: _ResolvesPoints) -> None:
         _get_state()
         resolver.move_on_walk = resolver.walks + 1
         out = self._click()

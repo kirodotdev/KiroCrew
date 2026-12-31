@@ -1261,12 +1261,12 @@ class AtspiClient:
             index = draft.at
             managed = STATE_MANAGES_DESCENDANTS in draft.states
             if managed or draft.child_count > max_children:
-                limit = min(MANAGED_CHILD_LIMIT, max_children)
-                bound = min(draft.child_count, limit)
-                if draft.child_count > bound and not managed:
-                    # A cut ordinary container may hide a password field past the cut.
-                    # A container that manages its descendants builds them on demand
-                    # as rows and cells, so its bounded read is not a truncation.
+                asked_all = max_children > MAX_CHILDREN_PER_NODE
+                fits = asked_all and draft.child_count <= MAX_CHILDREN_PER_NODE
+                bound = min(draft.child_count, max_children if fits else MANAGED_CHILD_LIMIT)
+                if draft.child_count > bound and (asked_all or not managed):
+                    # A cut container may hide a password field. One that builds its rows
+                    # on demand is no cut, but in the walk that looks for such a field.
                     scan.truncated = True
                 for position in range(bound):
                     plan.append((draft, index, True))
@@ -1460,15 +1460,15 @@ class AtspiClient:
         text_limit: int,
         deadline: float,
         app_label: str = "",
+        max_children: int = MAX_CHILDREN_PER_NODE,
     ) -> Walk:
         """Read ``frame`` and its showing descendants within the budgets and the deadline.
 
         ``max_nodes`` counts nodes visited, and nodes left over set ``truncated``. A
         node at ``max_depth`` with children sets ``depth_truncated``. A node whose
-        children could not be listed sets ``truncated``. Raises
-        :class:`AtspiAppUnresponsive` on a hung app or a passed deadline,
-        :class:`AtspiNoFrame` when the frame is defunct, and lets
-        :class:`DBusConnectionLost` through.
+        children could not be listed sets ``truncated``. Raises :class:`AtspiAppUnresponsive`
+        on a hung app or a passed deadline, :class:`AtspiNoFrame` when the frame is defunct,
+        and lets :class:`DBusConnectionLost` through.
         """
         if self._clock() >= deadline:
             raise AtspiAppUnresponsive(app_label)
@@ -1479,7 +1479,7 @@ class AtspiClient:
             frame,
             max_nodes=max(1, max_nodes),
             max_depth=max(0, max_depth),
-            max_children=MAX_CHILDREN_PER_NODE,
+            max_children=max_children,
             deadline=deadline,
             app_label=app_label,
         )

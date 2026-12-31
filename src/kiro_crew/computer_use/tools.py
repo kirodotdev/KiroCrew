@@ -36,7 +36,7 @@ and capture work, and all audit happen here. That split is not stylistic:
    transport attested refuses it ("The desktop request has ended …"), before a window
    is listed: an unattested key is a desktop caller while a desktop turn is live, and
    has no root in any state. One reading (``desktop_agent.desktop_caller``) of the
-   key and whether it was attested serves this step and step 3e. Reads still answer;
+   key and whether it was attested serves this step and step 5b. Reads still answer;
 2. OS identity resolution — the on-screen window list ONLY. The audit record's
    ``app_bundle_id`` / ``app_display_name`` MUST be what the driver resolved, never
    the agent's ``app`` argument, so this precedes step 5. No accessibility tree is
@@ -48,10 +48,7 @@ and capture work, and all audit happen here. That split is not stylistic:
    method/target match and the button enum, resolved into a frozen request whose
    ``click_method`` is CONCRETE. ``auto`` is resolved HERE, upstream of the driver,
    and **never** onto the pointer-moving method: the model must NAME ``global`` for
-   the operator's cursor to move at all;
-3e. the desktop agent's pointer rule: a desktop agent caller's request whose method
-   moves the pointer is refused while the person's input, mouse moves included, is
-   under a second old;
+   the operator's cursor to move;
 4. ``gate.require_computer_use`` — now audit-only, and unconditionally permits.
    Retained as the one place a future edition can reintroduce a decision without
    touching every call site; see :mod:`gate`;
@@ -68,29 +65,31 @@ and capture work, and all audit happen here. That split is not stylistic:
    built-in floor alone: the spawn is detached, so a refusal afterwards does not
    un-launch anything, and calling only the floor exempted the operator's own
    ``extra_denied_apps`` / ``allowed_apps`` from the only verb that starts programs;
-6. the deferred snapshot-freshness refusal (TTL / missing state), with the window
-   read again for an expired snapshot this session held (:func:`_refusal_with_state`);
-6b. a coordinate ``auto`` click resolved, on a backend that names
+5b. a desktop agent caller's real-pointer click on an app behind turned into a
+   ``sky_click``, and any other request of it that moves the pointer held until the
+   person's hands are off the mouse and keyboard (:func:`_for_the_person`);
+6. the deferred missing-state refusal;
+7. the window walked again, and what the model was shown found in it
+   (``service.recognise``, ``service.aim``), or the refusal with the window as it is now
+   (:func:`_refusal_with_state`);
+7b. a coordinate ``auto`` click resolved, on a backend that names
    ``point_click_roles``, to the control its live hit test finds on top at the point,
-   confirmed against the cached snapshot by role, title and frame (:mod:`point_click`),
-   or refused;
-6c. a coordinate gesture on a ``binds_points_to_snapshot`` backend refused when its window
-   has no cached snapshot or left its recorded rect (``service.check_point_frame``);
-7. fingerprint drift verification against a fresh walk;
+   confirmed against that walk by role, title and frame (:mod:`point_click`), or refused;
 8. the input-target policy (secure-field refusal + the sensitive-text scan);
-9. the driver call, made by ``service`` once it holds the pointer lane and has run step
-   6c and the bounds floor again (``service._aimed``), so no wait splits check and send;
+9. the driver call, made by ``service`` once it holds the pointer lane and has checked
+   that the window is still where the point was aimed (``service._aimed``), so no wait
+   splits check and send;
 10. the post-action re-walk;
 11. ``gate.apply_observation_ceiling`` + ``policy.redact_result`` on the way out.
 
 **Step 11 applies to REFUSALS too, not only to results.** A refusal is prose about
-the operator's desktop: a fingerprint-drift message names the element that moved
+the operator's desktop: a refusal of an element that is not recognised names it
 (its verbatim accessibility title), a driver failure names the action that failed,
 a denied-app refusal names the resolved bundle id. Surfacing any of those verbatim
 would make the one path that skips the egress pass the easiest way to read a token
 out of a status bar. :func:`_refusal` is therefore the single exit for every
 model-facing refusal string, and it applies the SAME two controls in the same
-order; the tree a drift or stale refusal carries is rendered after that sentence by
+order; the tree such a refusal carries is rendered after that sentence by
 :func:`_render_snapshot`, as any tree is. Refusals that are 100% this package's own
 static prose (the primary-enable
 refusal, the generic governance denials, the "pass an element_index" hint) are
@@ -157,7 +156,6 @@ from kiro_crew.computer_use import (
     structured,
     window_change,
 )
-from kiro_crew.computer_use.backend import AlreadyRunning
 from kiro_crew.computer_use.dispatch_pool import run_dispatch
 from kiro_crew.computer_use.index import ReadAgain
 from kiro_crew.computer_use.screencast import active_turn
@@ -217,6 +215,7 @@ from kiro_crew.computer_use.types import (
     LaunchIdentity,
     PolicyConfig,
     PolicyStateError,
+    Snapshot,
     SnapshotRequest,
     StaleIndex,
     with_resend_note,
@@ -246,10 +245,15 @@ REFRESH_UNAVAILABLE = (
     "result before acting again; repeating it would do it twice. The refresh walk "
     "failed: {reason}"
 )
-#: Ends a drift or stale refusal that carries the window read again, in place of the
-#: instruction to read it, and heads the tree under it.
+#: Ends a refusal that carries the window read again, in place of the instruction to read
+#: it, and heads the tree under it.
 REFUSAL_READ_AGAIN = "Nothing was done. The window as it is now follows; act on its indices."
 REFUSAL_STATE_HEADER = "{refusal}\n\nCurrent state:"
+#: Joins the other notes of a click asked for with the real pointer on an app behind.
+NOTE_SENT_BEHIND = (
+    "sent as sky_click, because the app is not known to be in front and the real mouse would "
+    "bring it over what the person is doing; asked for once more, it uses the real mouse"
+)
 ERR_UNKNOWN_TOOL = "unknown computer-use tool '{tool}'."
 ERR_INTERNAL = "computer use failed unexpectedly; see the gateway log for details."
 #: A call that had not started when the gateway began to stop. It reached no driver,
@@ -399,8 +403,8 @@ def dispatch_tool(
                 detail, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
         except (StaleIndex, KeyParseError, PolicyStateError, ComputerUseError) as exc:
-            # The package's own typed failures are already model-facing PROSE (a stale
-            # index names the age, a drift names both identities) — but prose ABOUT the
+            # The package's own typed failures are already model-facing PROSE (one names
+            # the element it could not find), but prose ABOUT the
             # desktop, so it goes through the same exit as every rendered result rather
             # than being surfaced verbatim. See :func:`_refusal`.
             return _refusal(
@@ -551,13 +555,15 @@ def _dispatch(
 
     # (3) CACHED ELEMENT LOOKUP — in-memory, so the gate can bound the addressed
     #     element's role and subrole. Its refusals are deferred (see below).
+    shown: "Snapshot | None" = None
     rec: "ElementRec | None" = None
     deferred: "StaleIndex | None" = None
     if target is not None and tool_name in _ELEMENT_SCOPED_TOOLS:
         raw_index = clean.get(ARG_ELEMENT_INDEX)
         if isinstance(raw_index, int):
             try:
-                rec = svc.element(svc.cached(target, session_key=session_key), raw_index)
+                shown = svc.cached(target, session_key=session_key)
+                rec = svc.element(shown, raw_index)
             except StaleIndex as exc:
                 # DEFERRED, not raised: "no state for 'Finder'" would confirm the
                 # app exists and is reachable to a caller governance is about to
@@ -594,14 +600,6 @@ def _dispatch(
                 built_drag, session_key=session_key, agent=agent, tool_name=tool_name
             )
         request = built_drag
-
-    # (3e) THE DESKTOP AGENT'S POINTER RULE: a desktop agent caller's request whose
-    #      resolved method moves the pointer waits for the person's hands to leave
-    #      the mouse and keyboard.
-    if desktop and request is not None and request.moves_pointer:
-        busy = desktop_agent.pointer_refusal()
-        if busy:
-            return _static_refusal(busy, session_key=session_key, agent=agent, tool_name=tool_name)
 
     # (4) AUDIT — recorded before any accessibility or capture call, so the record
     # exists even when the driver then fails. This step returns no decision: the
@@ -658,40 +656,22 @@ def _dispatch(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
 
-    # (5b) THE DESKTOP AGENT'S CLICK BEHIND: a single or double left click with the real
-    #      pointer on an app that is not known to be in front waits until the request has
-    #      tried ``sky_click`` on that window. Asked once the app is allowed, since the
-    #      answer says where it is.
-    #      ``sky_click`` has no other form, so no other one asks for it or counts as a try.
-    skyable = (
-        desktop
-        and isinstance(request, ClickRequest)
-        and request.button == MOUSE_BUTTON_LEFT
-        and request.count <= 2
-    )
-    if skyable and target is not None and request is not None and request.moves_pointer:
-        behind = desktop_agent.click_behind_refusal(
-            target.window_key, functools.partial(svc.frontmost, target)
-        )
-        if behind:
-            return _static_refusal(
-                behind, session_key=session_key, agent=agent, tool_name=tool_name
-            )
+    # (5b) THE DESKTOP AGENT AND THE PERSON'S MOUSE. After the app is allowed, since the
+    #      answer tells where it is, and before anything is read of it.
+    note = ""
+    if desktop and target is not None and request is not None and request.moves_pointer:
+        request, note = _for_the_person(svc, target, request)
+        busy = desktop_agent.pointer_wait() if request.moves_pointer else None
+        if request.moves_pointer and not busy:
+            # What is in front can have changed while the hands came to rest.
+            request, note = _for_the_person(svc, target, request)
+        # The person can have stopped the run while the call waited.
+        busy = desktop_agent.admitted_refusal(tool_name, caller, run) or busy
+        if busy:
+            return _static_refusal(busy, session_key=session_key, agent=agent, tool_name=tool_name)
 
-    # (6) DEFERRED SNAPSHOT-FRESHNESS REFUSAL — now that the call is authorized.
-    #     A snapshot this session held that expired is read again, audited as a read.
+    # (6) DEFERRED MISSING-STATE REFUSAL, now that the call is authorized.
     if deferred is not None:
-        if isinstance(deferred, ReadAgain) and target is not None:
-            _audit_allowed(session_key, agent, tool_name, target)
-            return _refusal_with_state(
-                deferred,
-                svc,
-                target,
-                session_key=session_key,
-                agent=agent,
-                app=app,
-                tool_name=tool_name,
-            )
         raise deferred
 
     _audit_allowed(session_key, agent, tool_name, target)
@@ -722,8 +702,8 @@ def _dispatch(
         around: AbstractContextManager[None] = nullcontext()
         if moving:
             around = desktop_agent.own_input()
-        elif skyable and target is not None and request is not None:
-            if request.method == CLICK_METHOD_SKY_CLICK:
+        elif desktop and target is not None and _has_sky_form(request):
+            if request is not None and request.method == CLICK_METHOD_SKY_CLICK:
                 around = desktop_agent.sky_clicking(target.window_key, run)
         with around:
             return _run(
@@ -740,12 +720,14 @@ def _dispatch(
                 verify_anchor,
                 keep_screen_awake=keep_screen_awake,
                 desktop=desktop,
+                note=note,
+                shown=shown,
                 held=lambda: (
                     desktop_agent.admitted_refusal(tool_name, caller, run) if desktop else None
                 ),
             )
     except ReadAgain as exc:
-        # A drift found before anything acted: refused, and the window read again.
+        # Nothing acted: what was named is not recognised, and the window is read again.
         if target is None:
             raise
         return _refusal_with_state(
@@ -754,6 +736,28 @@ def _dispatch(
     finally:
         if desktop:
             desktop_agent.acting()  # what was drawn while the act was on its way
+
+
+def _has_sky_form(request: "ClickRequest | DragRequest | None") -> bool:
+    """Whether *request* is a click that ``sky_click`` has a form of."""
+    return (
+        isinstance(request, ClickRequest)
+        and request.button == MOUSE_BUTTON_LEFT
+        and request.count <= 2
+    )
+
+
+def _for_the_person(
+    svc: service.ComputerUseService, target: AppRef, request: "ClickRequest | DragRequest"
+) -> "tuple[ClickRequest | DragRequest, str]":
+    """*request*, which moves the real pointer, as a ``sky_click`` when *target* is not known
+    to be in front and this ask has not tried one there, and the note that says so."""
+    behind = _has_sky_form(request) and desktop_agent.clicks_behind(
+        target.window_key, functools.partial(svc.frontmost, target)
+    )
+    if not behind:
+        return request, ""
+    return replace(request, method=CLICK_METHOD_SKY_CLICK), NOTE_SENT_BEHIND
 
 
 def _run(
@@ -771,9 +775,14 @@ def _run(
     *,
     keep_screen_awake: bool = False,
     desktop: bool = False,
+    note: str = "",
+    shown: "Snapshot | None" = None,
     held: "Callable[[], str | None]" = lambda: None,
 ) -> str:
     """Execute an authorized tool. Never reached before the gate has said yes.
+
+    *note*: what the reply says of the request besides what the driver did.
+    *shown*: the snapshot that *rec* was looked up in.
 
     *desktop*: step 1c held this call as a desktop agent session's and let it through.
     *held* asks step 1c again, for a driver about to reach the app.
@@ -823,30 +832,19 @@ def _run(
             return _refusal(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
-        try:
-            text, launched = svc.launch_app(
-                requested,
-                permit=lambda who: (
-                    _launch_refusal(who, cfg, verify_anchor=verify_anchor)
-                    or structured.launch_refusal(who.display, who.key, requested)
-                ),
-                refuse_launched=lambda ref: policy.check_app(ref, cfg, verify_anchor=verify_anchor),
-            )
-        except AlreadyRunning as exc:
-            return _already_running(
-                exc,
-                svc,
-                cfg,
-                verify_anchor=verify_anchor,
-                session_key=session_key,
-                agent=agent,
-                app=app,
-                tool_name=tool_name,
-            )
+        text, launched = svc.launch_app(
+            requested,
+            permit=lambda who: (
+                _launch_refusal(who, cfg, verify_anchor=verify_anchor)
+                or structured.launch_refusal(who.display, who.key, requested)
+            ),
+            refuse_launched=lambda ref: policy.check_app(ref, cfg, verify_anchor=verify_anchor),
+        )
         if launched is None:
             # The process started but has no window yet, so there is nothing to
             # snapshot. Reported as prose rather than as a failure — see the seam
             # contract; a failure here is what makes a model launch a second copy.
+            structured.note_said(text)
             return policy.redact_result(text)
         # Audited with the identity the OS actually reported. ``_audit_allowed`` already
         # ran upstream with no target (there was none yet), so without this the SEL row
@@ -855,7 +853,8 @@ def _run(
         # point of the trail, and "a launch happened, of something" is not a record.
         _audit_allowed(session_key, agent, tool_name, launched)
         _audit_focus_take(tool_name, text, launched, session_key=session_key, agent=agent)
-        if desktop:
+        started = isinstance(text, service.ActionDetail)
+        if desktop and started:
             # Launch is the one mutating verb with no target before it runs, so the
             # app it started becomes the one the takeover poll watches here. Step
             # 1c's answer, not a second reading: only a caller the hold let through
@@ -880,7 +879,8 @@ def _run(
         ):
             launch_req = replace(launch_req, want_image=False)
         body = _refreshed(svc, launched, launch_req, session_key=session_key, agent=agent, app=app)
-        structured.note_said(text)
+        if started:
+            structured.note_said(text)
         detail = render.fit_ahead(policy.redact_result(text))
         return f"{ACTION_RESULT_HEADER.format(detail=detail)}\n{body}"
 
@@ -956,32 +956,37 @@ def _run(
     # frame a policy might forbid — then discarding it — would be both slower and
     # a needless brush with the ceiling. A model that needs to see the result
     # calls ``computer_get_state``.
-    if tool_name == TOOL_CLICK and isinstance(request, ClickRequest):
-        # A coordinate ``auto`` click on a backend that names point-click roles presses
-        # the control its hit test finds on top at the point, once the cached snapshot
-        # confirms it, or refuses (``point_click``). Before the drift check, so it
-        # verifies the matched element, and before the budget read below, which drops an
-        # expired snapshot unreported.
-        picked = point_click.resolve(svc, target, request, session_key=session_key)
-        if picked is not None:
-            rec, request = picked
-    if request is not None:
-        # A point names a control only while its window stays where this session read
-        # it, so refuse before the budget read and the agent cursor; ``service`` checks
-        # again once the call holds the pointer lane, right before the driver sends.
-        svc.check_point_frame(target, request, session_key=session_key)
     # Inherit the TREE BUDGET the cached snapshot was walked at, because a mutating
     # tool takes no budget arguments of its own and the config default would silently
     # shrink the tree: a model shown element 1400 under ``max_tree_nodes=2001`` would
-    # have its click refused by the drift check ("no element at that index") and would
-    # then be handed a 1200-node refresh, so re-snapshotting reproduced the same
-    # refusal forever. Only ``want_image`` is forced off (see below).
+    # have its click refused as not recognised and would then be handed a 1200-node
+    # refresh, so re-snapshotting reproduced the same refusal forever. Only
+    # ``want_image`` is forced off (see above).
     req = replace(_mutation_walk_budget(svc, target, session_key=session_key), want_image=False)
-
-    if rec is not None:
-        # Fingerprint drift against a FRESH walk, or in the backend's own lookup inside
-        # ``drift_refusal`` below (``lookup_checks_drift``). Unconditional either way.
-        svc.verify_fingerprint(target, rec, req, session_key=session_key)
+    # What the model was shown is found in the window as it is now, and the action goes
+    # there. The same walk serves the checks below, and the driver's own lookup numbers the
+    # tree as it did.
+    now: "Snapshot | None" = None
+    judged: "ElementRec | None" = None
+    aimed = request is not None and rec is None and svc.backend.binds_points_to_snapshot
+    if aimed:
+        shown = svc.cached(target, session_key=session_key)
+    if aimed or rec is not None or structured.guarded():
+        now = svc.look_again(target, req)
+        req = replace(req, rows=now.rows)
+        judged = structured.confirm(now, rec, text_limit=req.text_limit)
+    found = ""
+    if judged is not None:
+        rec = judged
+    elif now is not None and rec is not None and shown is not None:
+        rec, found = svc.recognise(target, shown, rec, now, session_key=session_key)
+    elif now is not None and request is not None and shown is not None:
+        request, found = svc.aim(target, shown, request, now, session_key=session_key)
+        if isinstance(request, ClickRequest):
+            # A coordinate ``auto`` click on a backend that names point-click roles
+            # presses the control its hit test finds on top at the point (``point_click``).
+            rec, request = point_click.resolve(svc, target, request, now) or (rec, request)
+    note = "; ".join(part for part in (found, note) if part)
 
     text = str(clean.get(ARG_TEXT) or "") if tool_name == TOOL_TYPE_TEXT else ""
     if tool_name == TOOL_SET_VALUE:
@@ -1002,13 +1007,11 @@ def _run(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
 
-    structured.confirm(
-        functools.partial(svc.backend.snapshot, target, req), rec, text_limit=req.text_limit
-    )
     front = svc.frontmost(target)
     # The app's windows now, so the reply can say the action closed or opened one.
     before = window_change.read(svc, target)
-    perform = functools.partial(_perform, budget=req, session_key=session_key)
+    aimed_in = None if now is None else now.window_bounds
+    perform = functools.partial(_perform, budget=req, aimed_in=aimed_in)
     served = served_call.ServedCall(
         refusal=held,
         borrowed=functools.partial(
@@ -1023,7 +1026,7 @@ def _run(
         try:
             detail = perform(tool_name, clean, svc, target, rec, text, request)
         except ComputerUseError as exc:
-            refused = svc.refused_take(target, front, exc)
+            refused = svc.refused_take(target, front, exc, note=note)
             _audit_focus_take(tool_name, refused, target, session_key=session_key, agent=agent)
             if refused is exc:
                 raise
@@ -1035,7 +1038,7 @@ def _run(
     # both settle well inside this window; it is the same reason the reference
     # implementation sleeps between an action and its refresh.
     time.sleep(POST_ACTION_SETTLE_SECS)
-    detail = svc.front_take(target, front, detail)
+    detail = svc.front_take(target, front, detail.with_note(note))
     structured.note_said(detail)
     _audit_focus_take(tool_name, detail, target, session_key=session_key, agent=agent)
     after = window_change.read(svc, target) if before is not None else None
@@ -1134,15 +1137,14 @@ def _perform(
     request: "ClickRequest | DragRequest | None" = None,
     *,
     budget: SnapshotRequest,
-    session_key: str,
-) -> str:
+    aimed_in: "tuple[float, float, float, float] | None",
+) -> service.ActionDetail:
     """Call the driver for one mutating verb. Returns its confirmation text.
 
-    *budget* is the walk the drift check just verified *rec* against. Every verb
-    that resolves an index gets it, so the driver's own lookup numbers the tree the
-    same way and index N stays the node the model was shown. *session_key* is the
-    session a click's or a drag's point was aimed from, which the service checks it
-    against once the call holds the pointer lane.
+    *budget* is the walk *rec* was just recognised in. Every verb that resolves an index
+    gets it, so the driver's own lookup numbers the tree the same way. *aimed_in* is the
+    window's rect in that walk, where a click's or a drag's point was aimed, which the
+    service checks once the call holds the pointer lane.
     """
     if tool_name == TOOL_CLICK:
         assert isinstance(request, ClickRequest)  # built in step 3d
@@ -1158,7 +1160,7 @@ def _perform(
             overlay.show_pointer_motion(
                 request.point[0], request.point[1], request.count, window_id=target.window_id
             )
-        return svc.click(target, rec, request, budget=budget, session_key=session_key)
+        return svc.click(target, rec, request, budget=budget, aimed_in=aimed_in)
     if tool_name == TOOL_DRAG:
         assert isinstance(request, DragRequest)  # built in step 3d
         # The drag's START point: the glide shows the pointer arriving where the
@@ -1168,7 +1170,7 @@ def _perform(
             overlay.show_pointer_motion(
                 request.start[0], request.start[1], window_id=target.window_id
             )
-        return svc.drag(target, request, session_key=session_key)
+        return svc.drag(target, request, aimed_in=aimed_in)
     if tool_name == TOOL_TYPE_TEXT:
         return svc.type_text(target, rec, text, budget=budget)
     if tool_name == TOOL_SET_VALUE:
@@ -1267,20 +1269,20 @@ def _refusal(
     surface and the outcome.
 
     Refusal prose is not exempt from egress control just because the call failed.
-    ``StaleIndex`` from a fingerprint drift embeds ``render.describe_record`` for
-    BOTH the cached and the fresh element, i.e. two verbatim accessibility titles;
+    ``StaleIndex`` of an element that is not recognised embeds
+    ``render.describe_record``, i.e. a verbatim accessibility title;
     a ``ComputerUseError`` from the driver quotes the app label; a
     ``ValidationError`` echoes an argument. So this applies the same two controls
     :func:`_render_snapshot` applies, in the same order:
 
     1. **the observation ceiling** — a policy that denies ``element_values`` or
-       ``file_paths`` must not be readable around by provoking a drift, so the
+       ``file_paths`` must not be readable around by provoking such a refusal, so the
        refusal's text is put THROUGH ``apply_observation_ceiling`` as the
        ``PAYLOAD_TEXT`` field (the channel ``_scrub_paths`` already understands),
        and the element-values deny — which has no per-field meaning in a flat
        sentence — drops the desktop detail entirely in favour of the ordinary
        "call ``computer_get_state`` again" instruction. Dropping rather than
-       narrowing is the honest reading: a drift message IS an element value.
+       narrowing is the honest reading: such a message IS an element value.
     2. **the redaction pass** — ``policy.redact_result``, the same call every
        renderer in :mod:`render` ends with.
 
@@ -1301,36 +1303,8 @@ def _refusal(
     return render.fit_ahead(f"{ERROR_PREFIX}{shaped}")
 
 
-def _already_running(
-    exc: AlreadyRunning,
-    svc: service.ComputerUseService,
-    cfg: PolicyConfig,
-    *,
-    verify_anchor: "app_identity.AnchorVerifier | None",
-    session_key: str,
-    agent: str,
-    app: str,
-    tool_name: str,
-) -> str:
-    """Refuse a second launch, then show the window that is already on screen.
-
-    The window is read as ``computer_get_state`` reads it for this session: the target
-    policy on the window the launch found, then :func:`_refusal_with_state`. A window
-    the policy refuses is not reported as the app's: it gets the refusal any verb gives
-    for it, and no read. The read is audited with the window it reads, as a launch is
-    with the one it started: the call's row had none.
-    """
-    refusal = policy.check_app(exc.running, cfg, verify_anchor=verify_anchor)
-    if refusal:
-        return _refusal(refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name)
-    _audit_allowed(session_key, agent, tool_name, exc.running)
-    return _refusal_with_state(
-        exc, svc, exc.running, session_key=session_key, agent=agent, app=app, tool_name=tool_name
-    )
-
-
 def _refusal_with_state(
-    exc: "ReadAgain | AlreadyRunning",
+    exc: ReadAgain,
     svc: service.ComputerUseService,
     target: AppRef,
     *,
@@ -1339,7 +1313,7 @@ def _refusal_with_state(
     app: str,
     tool_name: str,
 ) -> str:
-    """Refuse a drift, an expired snapshot or a second launch, then show the window now.
+    """Refuse what is not recognised in the window any more, then show the window now.
 
     Nothing acted. The window is walked in full, at the budget of the snapshot the call
     was refused against (the configured budgets when there is none) and without pixels,
@@ -1397,9 +1371,9 @@ def _mutation_walk_budget(
 
     A mutating tool accepts no ``max_tree_nodes`` / ``max_tree_depth`` /
     ``text_limit`` arguments — the model set those on the ``computer_get_state`` that
-    produced the indices it is now acting on. So the drift-verification walk and the
+    produced the indices it is now acting on. So the walk before the action and the
     post-action refresh both have to reproduce THAT walk, not the config default:
-    with the default, an index above it resolves to "no element at that index", and
+    with the default, an element above it is not there to be recognised, and
     the refresh the model is handed next is truncated the same way, so calling
     ``computer_get_state`` again cannot break the loop.
 

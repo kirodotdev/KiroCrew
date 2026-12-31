@@ -27,8 +27,8 @@ this pins the rest of what each argument says. The check compares only the keywo
 the computer tools use. An advertised keyword it does not know is reported, so a new
 one is compared before it ships instead of passing unchecked.
 
-**No end-of-task call is asked for, and a screenshot read is priced truly.** Cached
-state expires on its own (``SNAPSHOT_TTL_SECS``), so a ``computer_end_turn`` at the
+**No end-of-task call is asked for, and a screenshot read is priced truly.** What was
+read has no age limit and the index holds a bounded number of windows, so a ``computer_end_turn`` at the
 end of every task is one request that changes nothing the next turn can see. The
 skill and the server instructions therefore stop asking for it, and the tool's own
 description says when it helps instead. A screenshot read is priced as what it costs:
@@ -51,7 +51,6 @@ from kiro_crew.computer_use.types import (
     PLATFORM_LINUX,
     PLATFORM_MACOS,
     PLATFORM_WINDOWS,
-    SNAPSHOT_TTL_SECS,
     TOOL_END_TURN,
     TOOL_SCROLL,
 )
@@ -403,9 +402,8 @@ class TestNoEndOfTaskCall:
         calls = [line for line in _code_lines(_skill()) if line.startswith(f"{TOOL_END_TURN}(")]
         assert calls == []
 
-    def test_the_description_says_state_expires_on_its_own(self):
+    def test_the_description_says_that_no_task_needs_it(self):
         description = _end_turn_description()
-        assert f"expires on its own {SNAPSHOT_TTL_SECS} seconds" in description
         assert "does not need to end with it" in description
 
 

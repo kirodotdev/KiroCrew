@@ -874,7 +874,9 @@ async def test_a_ref_op_after_the_popup_closed_is_refused_and_a_navigate_still_r
     clicked = await _op("chat-a", "click", ref="e1")
     assert clicked["ok"] is False and clicked["code"] == "popup_closed"
     assert hub.target_of("chat-a") == "T1" and sup.current == "T1"
-    assert not any(h in ("click", "js") for h, _ in sup.calls), "nothing touched the opener's page"
+    assert not any(h == "click" for h, _ in sup.calls), "nothing touched the opener's page"
+    # The refusal shows the page the tab is on now, so its refs can be used at once.
+    assert clicked["url"] == "https://T1" and "snapshot" in clicked
     snap = (await _op("chat-a", "snapshot"))["result"]
     assert snap["ok"] is True and snap["url"] == "https://T1"
 
@@ -901,6 +903,8 @@ async def test_read_after_popup_closed_refuses_only_a_scoped_read(
     read_targets: list[tuple[str, dict[str, Any]]] = []
 
     async def _read(op: str, args: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        if op == "snapshot":  # what a refusal shows
+            return {"ok": True, "outline": "the opener", "url": "https://T1"}
         assert op == "read"
         read_targets.append((sup.current, args))
         return {"ok": True, "content": "opener text"}

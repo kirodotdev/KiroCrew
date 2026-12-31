@@ -31,7 +31,7 @@ from test_computer_use_linux_driver import (
 from kiro_crew.computer_use import atspi_tree as at
 from kiro_crew.computer_use import launch_linux
 from kiro_crew.computer_use import linux_driver as ld
-from kiro_crew.computer_use.types import ERR_LAUNCH_ALREADY_RUNNING, AppRef, NoSuchLaunchTarget
+from kiro_crew.computer_use.types import LAUNCH_ALREADY_OPEN, AppRef, NoSuchLaunchTarget
 
 
 @pytest.fixture(autouse=True)
@@ -221,15 +221,12 @@ def test_launch_returns_the_launched_window_refusal(
     assert (result.ok, result.text) == (False, "denied title")
 
 
-def test_launch_refuses_a_second_copy(
+def test_a_second_launch_answers_with_the_open_window(
     desk: Desk, launcher: list[tuple[str, dict[str, str]]]
 ) -> None:
     result = desk.backend.launch_app("calculator")
-    assert not result.ok
-    assert result.text == (
-        f"{ERR_LAUNCH_ALREADY_RUNNING.format(app='Calculator', title='Calculator')} "
-        "Call computer_get_state to read it"
-    )
+    assert result.ok and result.app is not None
+    assert result.text == LAUNCH_ALREADY_OPEN.format(app="Calculator", title="Calculator")
     assert launcher == []
 
 

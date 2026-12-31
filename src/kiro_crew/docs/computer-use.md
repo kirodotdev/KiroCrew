@@ -1189,9 +1189,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   panel itself do not pause it. If Kiro Crew cannot tell whether work still goes on, it
   ends the request and says so. While you use the mouse or keyboard, the agent does not
   move the pointer; it presses controls through the accessibility layer instead, or
-  waits. In an app behind the one in front, it has to try a click that leaves your
-  pointer and your windows alone before it may single-click or double-click with your
-  left mouse button. Right clicks and drags are not held back like that. Reading the
+  waits a few seconds for you to stop. In an app behind the one in front, a single or
+  double click with your left mouse button is made first in a way that leaves your
+  pointer and your windows alone. Right clicks and drags are not held back like that. Reading the
   screen goes on while it is paused. If the panel closes or crashes during a run, Kiro
   Crew stops the run, and the menu bar's Stop stays until it has.
 - **Routines.** Ask for work at a time, such as "Every weekday at 9, open the dashboards and
@@ -1418,11 +1418,11 @@ tree, which pixels cannot express. Coordinates remain available for canvases,
 sliders, and custom-drawn interfaces that expose no usable control.
 
 On macOS and Windows, a click or drag at coordinates is aimed from the agent's
-last read of that window. If you move or resize the window after that read, or
-the agent never read it, the gesture is refused with nothing sent, and the agent
-reads the window again before it tries the new position. The window is checked
-again right before the gesture is sent, so a move made while it waited for
-another chat's gesture is refused the same way.
+last read of that window. If you move the window after that read, the point goes with
+it, and with the control that was under it. The gesture is refused with nothing sent
+when the agent never read the window, or when what was under the point is gone, is
+another control now, has another size or is covered. A move made in the moment before the
+gesture is sent, while it waited for another chat's gesture, is refused too.
 
 After every action that worked, the agent gets one `Effect:` line saying what the
 action did, then the window as it is now. It says `confirmed` only when the control
@@ -1492,7 +1492,10 @@ until it scrolls it into view or reads the window again with shorter texts.
 When the outline stops early, it says why on macOS and Windows: the agent asked for
 fewer controls than the window has, the app was too slow to answer the whole read, or
 one list was longer than a single read takes. The agent asks for a longer outline only
-in the first case; an app too slow to answer is read again once it is idle.
+in the first case; an app too slow to answer is read again once it is idle. An outline
+that stops early does not cost the agent the picture: Kiro Crew looks through the rest of
+the window for a password field by itself, and leaves the picture out only when it finds
+one or the app is too slow to be looked through.
 
 Apple Notes can be slow to list the notes that are scrolled out of view. The agent then reads the
 notes in view and the open one, and is told how many are not shown. It scrolls the list when it
@@ -1506,17 +1509,18 @@ the agent is told the app is not responding and that nothing was sent, and its l
 outline of the window stays usable. On macOS and Windows the same goes for an app so
 slow that finding the control runs out of time before it gets there.
 
-Before it acts on a control, computer use checks that the control at that place in the
-outline is still the one the agent was shown, and refuses if the window changed. On
-macOS and Windows this check is made while it finds the control, so each action reads
-the window once less. A refusal because the window changed, or because the agent's
-last outline of it is more than 90 seconds old, comes with the window's outline as it
-is now, so the agent can act on its next call without reading the window again. An
-agent that stops without ending its turn does not keep its outlines and screenshots
-in memory: half a minute or so after they are 90 seconds old they are let go, and the
-age of each outline is kept for 15 minutes more so a late action still gets the
-window read again. When the agent asks to open an app that already has a window, no
-second copy starts, and the reply carries that window's outline the same way. On
+Before it acts on a control, computer use reads the window again and finds in it the
+control the agent was shown. How long ago that was does not matter, nor does it matter
+that the control has another place now: rows can have come or gone, and the reply says
+where it was found. It is known by its kind, its name and what stands around it. When that
+does not tell, the action is refused and nothing is done: the button of another row in a
+list sorted anew, one of several alike that changed places, or a page that shows something
+else under the same words. The refusal comes with the window's outline as it is now, so
+the agent can act on its next call without reading the window again. Kiro Crew keeps the
+last outlines the agents read in memory, at most 32, and none of their screenshots.
+
+When the agent asks to open an app that already has a window, no
+second copy starts, and the reply carries that window's outline. On
 Windows this holds too when the app's window is minimized or on another virtual
 desktop: no second copy starts, and the reply asks the agent to have you bring the
 window forward, since it cannot read a window you cannot see.

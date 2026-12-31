@@ -19,7 +19,7 @@ records that text shows:
 
 A caller can name the one window its call is for (:class:`Only`). The dispatcher compares it
 with the window the app's name resolved to before it looks an index up (:func:`require`).
-Before a change the live window is read once more in full (:func:`confirm`), and the driver
+Before a change the window as it was just read again is judged (:func:`confirm`), and the driver
 itself asks :func:`gate` right before it acts. A caller gives each change its own
 :class:`Leave`, which that gate takes; a tool call has none, and nothing here holds it.
 
@@ -40,7 +40,6 @@ from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     AppRef,
     ComputerUseError,
-    DriverResult,
     ElementRec,
     Snapshot,
 )
@@ -266,20 +265,16 @@ def changed(one: "tuple[Row, ...]", other: "tuple[Row, ...]") -> "frozenset[int]
     return frozenset(at for at, (a, b) in enumerate(zip(one, other)) if says(a) != says(b))
 
 
-def confirm(
-    read: "Callable[[], DriverResult]", rec: "ElementRec | None", *, text_limit: int
-) -> None:
-    """Read the live window in full before this thread's guarded call changes it.
+def confirm(now: Snapshot, rec: "ElementRec | None", *, text_limit: int) -> "ElementRec | None":
+    """Judge *now*, the window walked a moment ago, before this thread's guarded call changes it.
 
-    *read* walks it, *rec* is the element as it was read. What the driver then finds at its
-    index is :func:`gate`'s to compare.
+    *rec* is the element as it was read. The answer is that element of *now*, when every row
+    of *now* is the one the move was judged on. What the driver then finds there is
+    :func:`gate`'s to compare.
     """
     call = _guarded_call()
     if call is None:
-        return
-    now = read().snapshot
-    if now is None:
-        call.refuse(OTHER_WINDOW)
+        return None
     if now.has_secure or any(element.secure for element in now.elements):
         call.refuse(PASSWORD)
     if now.truncated or now.depth_truncated:
@@ -291,10 +286,13 @@ def confirm(
         if since is None or since - call.only.restless:
             # The control is the same, and what it is about can be another song or chat.
             call.refuse(OTHER_CONTROL)
-    if rec is not None:
+    if rec is None:
+        return None
+    alike = [one for one in now.elements if _kind(one) == _kind(rec)]
+    if len(alike) != 1:
         # Another one of its kind that goes by the same name, or by none as well.
-        if [_kind(one) for one in now.elements].count(_kind(rec)) != 1:
-            call.refuse(OTHER_CONTROL)
+        call.refuse(OTHER_CONTROL)
+    return alike[0] if call.only is not None and call.only.rows is not None else None
 
 
 def _guarded_call() -> "_Call | None":

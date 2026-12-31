@@ -391,8 +391,8 @@ counter, and stamps it on the channel.
   person turns the capability off on all but one (open question 4).
 - **Index.** Every attach, end and replacement calls
   `index.reset_shared_index()`, and the generation joins the index key, so an
-  index walked on one attachment can never resolve on another, even inside
-  the 90-second TTL.
+  index walked on one attachment can never resolve on another, however
+  fresh (since 2026-12-30 an index has no time limit).
 
 ### 2. The wire
 
@@ -778,7 +778,7 @@ card. Exit:
 - an attachment that ends after a call's selection and before its lease
   returns `no_executor`; with two live Macs offering their desktop, every
   tool returns `executor_ambiguous`;
-- a producer clock 10^6 s off is still inside the index TTL; the model is
+- a producer clock 10^6 s off changes nothing; the model is
   handed a gateway-spooled path;
 - re-attaching with a reused pid and window id resolves no old index;
 - a late result is dropped; a mutating timeout retires the generation and

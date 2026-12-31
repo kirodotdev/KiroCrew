@@ -421,7 +421,7 @@ The new hold module `src/kiro_crew/computer_use/desktop_agent/hold.py` keeps one
 | Stopped | Every mutating verb is refused ("Stopped by the person.") until the next ask. |
 | Paused | Every mutating verb is refused ("Paused by the person.") until Resume. Reads still answer. |
 
-Pointer-moving verbs get one more rule. Any input from the person less than 1 s old, mouse moves included, refuses a verb that moves the pointer. This only affects Plan mode, and only when the model named a pointer-moving method.
+Pointer-moving verbs get one more rule. Any input from the person less than 1 s old, mouse moves included, refuses a verb that moves the pointer. This only affects Plan mode, and only when the model named a pointer-moving method. **As built since 2026-12-30:** the call waits for the person's hands to leave the mouse, 3 s at most, before it refuses, and a left click with the real pointer on an app behind is sent as a `sky_click` first, in the same call.
 
 **How stops reach the agent**
 

@@ -123,12 +123,17 @@ def _flat(answer: dict[str, Any]) -> dict[str, Any]:
 
     The route's ``user_in_control`` hold (which the Bot's tool parks on) reads
     ``user_holds`` here: an app is told the user has the page, and waits on nothing.
+    A refusal that shows the page (``ref_again``) comes without it: an app that may act on
+    a page need not be allowed to read it.
     """
     if answer.get("ok") is True and isinstance(answer.get("result"), dict):
         return dict(answer["result"])
     if answer.get("ok") is True:
         return dict(answer)
-    out = {k: v for k, v in answer.items() if k != "hold"}
+    from kiro_crew.browser_harness.ref_again import SHOWN
+
+    hidden = {"hold", *SHOWN}
+    out = {k: v for k, v in answer.items() if k not in hidden}
     out["ok"] = False
     if out.get("code") == "user_in_control":
         out["code"] = "user_holds"

@@ -18,7 +18,6 @@ aim from a session's read of the window, as the dispatcher does.
 
 from __future__ import annotations
 
-import math
 import threading
 from dataclasses import replace
 from typing import Any, Iterator
@@ -149,20 +148,20 @@ class TestWhichDriversSerialize:
 class TestAPointerMovingGesture:
     def test_a_global_click_runs_inside_the_lane_and_releases_it(self) -> None:
         backend = _LaneBackend()
-        _service(backend).click(FAKE_FILES_APP, None, _GLOBAL_CLICK, session_key=None)
+        _service(backend).click(FAKE_FILES_APP, None, _GLOBAL_CLICK)
         assert backend.held_during == [True]
         assert cu_service._POINTER_LANE.locked() is False
 
     def test_a_global_drag_runs_inside_the_lane_and_releases_it(self) -> None:
         backend = _LaneBackend()
-        _service(backend).drag(FAKE_FILES_APP, _GLOBAL_DRAG, session_key=None)
+        _service(backend).drag(FAKE_FILES_APP, _GLOBAL_DRAG)
         assert backend.held_during == [True]
         assert cu_service._POINTER_LANE.locked() is False
 
     def test_the_wait_is_bounded_by_the_constant(self, monkeypatch: pytest.MonkeyPatch) -> None:
         lane = _ObservedLane()
         monkeypatch.setattr(cu_service, "_POINTER_LANE", lane)
-        _service(_LaneBackend()).click(FAKE_FILES_APP, None, _GLOBAL_CLICK, session_key=None)
+        _service(_LaneBackend()).click(FAKE_FILES_APP, None, _GLOBAL_CLICK)
         assert lane.timeouts == [cu_service.POINTER_LANE_WAIT_SECS]
         assert cu_service.POINTER_LANE_WAIT_SECS == 15.0
 
@@ -170,7 +169,7 @@ class TestAPointerMovingGesture:
     def test_a_click_that_cannot_get_the_lane_refuses_with_nothing_sent(self) -> None:
         backend = _LaneBackend()
         with pytest.raises(ComputerUseError) as raised:
-            _service(backend).click(FAKE_FILES_APP, None, _GLOBAL_CLICK, session_key=None)
+            _service(backend).click(FAKE_FILES_APP, None, _GLOBAL_CLICK)
         assert str(raised.value) == _busy("click")
         assert NOTE_POINTER_MOVED not in str(raised.value)
         assert _sent(backend, "click") == []
@@ -179,7 +178,7 @@ class TestAPointerMovingGesture:
     def test_a_drag_that_cannot_get_the_lane_refuses_with_nothing_sent(self) -> None:
         backend = _LaneBackend()
         with pytest.raises(ComputerUseError) as raised:
-            _service(backend).drag(FAKE_FILES_APP, _GLOBAL_DRAG, session_key=None)
+            _service(backend).drag(FAKE_FILES_APP, _GLOBAL_DRAG)
         assert str(raised.value) == _busy("drag")
         assert _sent(backend, "drag") == []
 
@@ -187,7 +186,7 @@ class TestAPointerMovingGesture:
         backend = _LaneBackend()
         backend.force_error = "refused here"
         with pytest.raises(ComputerUseError):
-            _service(backend).click(FAKE_FILES_APP, None, _GLOBAL_CLICK, session_key=None)
+            _service(backend).click(FAKE_FILES_APP, None, _GLOBAL_CLICK)
         assert cu_service._POINTER_LANE.locked() is False
 
     def test_a_driver_that_raises_releases_the_lane(self) -> None:
@@ -196,7 +195,7 @@ class TestAPointerMovingGesture:
                 raise RuntimeError("driver fault")
 
         with pytest.raises(RuntimeError):
-            _service(_Raising()).click(FAKE_FILES_APP, None, _GLOBAL_CLICK, session_key=None)
+            _service(_Raising()).click(FAKE_FILES_APP, None, _GLOBAL_CLICK)
         assert cu_service._POINTER_LANE.locked() is False
 
 
@@ -205,19 +204,17 @@ class TestEveryOtherRouteIsNeverDelayed:
     def test_an_app_post_click_does_not_enter(self) -> None:
         backend = _LaneBackend()
         request = ClickRequest(method=CLICK_METHOD_APP_POST, point=_POINT)
-        _service(backend).click(FAKE_FILES_APP, None, request, session_key=None)
+        _service(backend).click(FAKE_FILES_APP, None, request)
         assert len(_sent(backend, "click")) == 1
 
     def test_an_app_post_drag_does_not_enter(self) -> None:
         backend = _LaneBackend()
-        _service(backend).drag(
-            FAKE_FILES_APP, replace(_GLOBAL_DRAG, method=CLICK_METHOD_APP_POST), session_key=None
-        )
+        _service(backend).drag(FAKE_FILES_APP, replace(_GLOBAL_DRAG, method=CLICK_METHOD_APP_POST))
         assert len(_sent(backend, "drag")) == 1
 
     def test_a_backend_without_the_flag_does_not_enter(self) -> None:
         backend = FakeComputerUseBackend()
-        _service(backend).click(FAKE_FILES_APP, None, _GLOBAL_CLICK, session_key=None)
+        _service(backend).click(FAKE_FILES_APP, None, _GLOBAL_CLICK)
         assert len(_sent(backend, "click")) == 1
 
 
@@ -247,7 +244,7 @@ class TestAcrossSessions:
 
         def run(request: ClickRequest) -> None:
             try:
-                _service(backend).click(FAKE_FILES_APP, None, request, session_key=None)
+                _service(backend).click(FAKE_FILES_APP, None, request)
             except BaseException as exc:  # noqa: BLE001 -- surfaced by the assert below
                 errors.append(exc)
 
@@ -276,7 +273,7 @@ class TestAcrossSessions:
         backend = _LaneBackend()
         for _ in range(2):
             with pytest.raises(ComputerUseError):
-                _service(backend).click(FAKE_FILES_APP, None, _GLOBAL_CLICK, session_key=None)
+                _service(backend).click(FAKE_FILES_APP, None, _GLOBAL_CLICK)
         assert _sent(backend, "click") == []
 
 
@@ -310,9 +307,9 @@ class TestAfterTheWait:
         def run() -> None:
             try:
                 if gesture == "click":
-                    _service(backend).click(FAKE_FILES_APP, None, _GLOBAL_CLICK, session_key=None)
+                    _service(backend).click(FAKE_FILES_APP, None, _GLOBAL_CLICK)
                 else:
-                    _service(backend).drag(FAKE_FILES_APP, _GLOBAL_DRAG, session_key=None)
+                    _service(backend).drag(FAKE_FILES_APP, _GLOBAL_DRAG)
             except BaseException as exc:  # noqa: BLE001 -- surfaced by the assert below
                 errors.append(exc)
 
@@ -346,9 +343,8 @@ _READ_RECT = (0.0, 0.0, 4000.0, 4000.0)
 
 
 def _read_service(backend: object) -> ComputerUseService:
-    """A service whose :data:`_READER` session read the window, a read that never expires."""
-    never_expires = SnapshotIndex(ttl_secs=math.inf)  # flake-ok: no clock can expire this read
-    svc = ComputerUseService(backend=backend, idx=never_expires)  # type: ignore[arg-type]
+    """A service whose :data:`_READER` session read the window."""
+    svc = ComputerUseService(backend=backend, idx=SnapshotIndex())  # type: ignore[arg-type]
     svc.index.put(Snapshot(app=FAKE_FILES_APP, window_bounds=_READ_RECT), session_key=_READER)
     return svc
 
@@ -389,7 +385,7 @@ class TestMacOSGlobalGestures:
 
     def test_a_global_click_reads_its_one_verdict_and_posts_inside_the_lane(self, journal):
         _read_service(MacOSBackend()).click(
-            FAKE_FILES_APP, None, _GLOBAL_CLICK, session_key=_READER
+            FAKE_FILES_APP, None, _GLOBAL_CLICK, aimed_in=_READ_RECT
         )
         assert journal == [
             ("window rect", True),
@@ -399,7 +395,7 @@ class TestMacOSGlobalGestures:
         assert _held() is False
 
     def test_a_global_drag_reads_its_one_verdict_and_posts_inside_the_lane(self, journal):
-        _read_service(MacOSBackend()).drag(FAKE_FILES_APP, _GLOBAL_DRAG, session_key=_READER)
+        _read_service(MacOSBackend()).drag(FAKE_FILES_APP, _GLOBAL_DRAG, aimed_in=_READ_RECT)
         assert journal == [
             ("window rect", True),
             (f"verdict {_POINT} in {FAKE_FILES_APP.window_id}", True),
@@ -410,16 +406,9 @@ class TestMacOSGlobalGestures:
     def test_a_global_click_that_cannot_get_the_lane_asks_nothing_and_sends_nothing(self, journal):
         with pytest.raises(ComputerUseError) as raised:
             _read_service(MacOSBackend()).click(
-                FAKE_FILES_APP, None, _GLOBAL_CLICK, session_key=_READER
+                FAKE_FILES_APP, None, _GLOBAL_CLICK, aimed_in=_READ_RECT
             )
         assert str(raised.value) == _busy("click")
-        assert journal == []
-
-    def test_a_global_click_for_a_session_with_no_read_sends_nothing(self, journal):
-        with pytest.raises(ComputerUseError):
-            _read_service(MacOSBackend()).click(
-                FAKE_FILES_APP, None, _GLOBAL_CLICK, session_key="tui:unread"
-            )
         assert journal == []
 
     @pytest.mark.usefixtures("held_lane", "no_wait")
@@ -431,7 +420,7 @@ class TestMacOSGlobalGestures:
         """The service's read, then the driver's: an ``app_post`` click reads the rect again
         after its toolkit read, and ``sky_click`` reads it again under its own lock."""
         request = ClickRequest(method=method, point=_POINT)
-        _read_service(MacOSBackend()).click(FAKE_FILES_APP, None, request, session_key=_READER)
+        _read_service(MacOSBackend()).click(FAKE_FILES_APP, None, request, aimed_in=_READ_RECT)
         assert [name for name, _held_then in journal] == ["window rect"] * rect_reads + [posted]
 
 

@@ -15,7 +15,8 @@ The rules:
 * **Screenshot suppression** (:func:`screenshot_permitted`,
   :func:`harden_snapshot`): no pixels leave a backend for a window that holds a
   secure element, whose walk was truncated or depth-truncated (``has_secure``
-  then means "none seen", not "none present"), or whose window id is unknown.
+  then means "none seen", not "none present") with no later walk that reached the end
+  of the window (``service._checked_whole``), or whose window id is unknown.
   Whole-window, because a sub-rectangle of an encoded JPEG cannot be reliably
   blanked.
 * **Secure values never travel**: a secure element's value is dropped, and the
@@ -32,14 +33,11 @@ The rules:
   every point itself, says so with ``confines_points_natively``; every other backend
   is held to the window bounds, and a backend that cannot report bounds is refused
   (fail closed).
-* **The window a point was aimed from** (:func:`check_window_unmoved`, in
-  ``service.check_point_frame``): on a backend that sets
-  ``binds_points_to_snapshot``, a coordinate gesture is aimed from this session's
-  unexpired snapshot of the window, and is refused once the window's live rect differs
-  from the rect that snapshot recorded by more than :data:`WINDOW_MOVE_TOLERANCE` on
-  any side. A screen point read from a screenshot names a control only while the
-  window stays where it was, so a window that moved, resized or was never read refuses
-  with nothing sent.
+* **The window a point was aimed in** (:func:`check_window_unmoved`, in
+  ``service.check_point_frame``): ``service.aim`` carries a point to where the window and
+  the element under it are now, and right before the gesture is sent the window's live
+  rect may differ from that one by :data:`WINDOW_MOVE_TOLERANCE` on any side at most. An
+  unknown rect refuses.
 * **Self-window preference** (:func:`representative_window`, in the drivers): when
   one process owns several windows, the one whose title trips the built-in
   denylist (Kiro Crew's own dashboard in a browser tab) represents the process, so
@@ -94,18 +92,17 @@ ERR_POINT_UNCONFINED = (
     "call computer_get_state again, or address an element by element_index"
 )
 ERR_WINDOW_MOVED = (
-    "{app}'s window has moved or changed size since computer_get_state read it, so the "
-    "point ({x}, {y}) may now be over a different control. Nothing was sent; call "
-    "computer_get_state again and aim from the new state"
+    "{app}'s window moved or changed size, or something else lies there now, so the point ({x}, {y}) may now be over a "
+    "different control. Nothing was sent; call computer_get_state again and aim from the "
+    "new state"
 )
 ERR_WINDOW_FRAME_UNKNOWN = (
-    "{app}'s window position could not be compared with the one computer_get_state read, "
-    "so the point ({x}, {y}) cannot be placed in it. Nothing was sent; call "
-    "computer_get_state again, or address an element by element_index"
+    "{app}'s window position is not known, so the point ({x}, {y}) cannot be placed in it. "
+    "Nothing was sent; address an element by element_index"
 )
 #: How far, in screen points, a window's live rect may differ on any side from the rect
-#: its snapshot recorded before a coordinate gesture aimed from that snapshot refuses.
-#: The two reads can come from two sources (macOS reads the snapshot's rect from
+#: a coordinate gesture was aimed in before it refuses.
+#: The two reads can come from two sources (macOS reads the walk's rect from
 #: accessibility and the live one from the window list), which may round apart; a
 #: control is never narrower than this.
 WINDOW_MOVE_TOLERANCE = 1.0
@@ -122,7 +119,7 @@ def screenshot_withheld_reason(snap: Snapshot) -> "str | None":
     """Why *snap*'s window must not be captured, or ``None`` when it may be."""
     if snap.has_secure or any(e.secure for e in snap.elements):
         return WITHHELD_SECURE
-    if snap.truncated or snap.depth_truncated:
+    if (snap.truncated or snap.depth_truncated) and not snap.checked_whole:
         return WITHHELD_INCOMPLETE
     if snap.app.window_id <= 0:
         return WITHHELD_NO_WINDOW
@@ -151,15 +148,18 @@ def harden_snapshot(snap: Snapshot) -> Snapshot:
     if hardened.selected_text and any(e.secure and e.focused for e in elements):
         hardened = replace(hardened, selected_text="")
     if (hardened.image_jpeg or hardened.image_path) and not screenshot_permitted(hardened):
-        if hardened.image_path:
-            # A frame a backend already spooled for a window it should not have
-            # captured: remove it, not just the reference to it.
-            try:
-                os.unlink(hardened.image_path)
-            except OSError:
-                logger.debug("could not remove a withheld frame", exc_info=True)
-        hardened = replace(hardened, image_jpeg=b"", image_path="", image_width=0, image_height=0)
+        hardened = without_frame(hardened)
     return hardened
+
+
+def without_frame(snap: Snapshot) -> Snapshot:
+    """*snap* without its picture, also on disk when a backend spooled it."""
+    if snap.image_path:
+        try:
+            os.unlink(snap.image_path)
+        except OSError:
+            logger.debug("could not remove a withheld frame", exc_info=True)
+    return replace(snap, image_jpeg=b"", image_path="", image_width=0, image_height=0)
 
 
 #: The live stream's reason for each withheld screenshot and each omitted-image code it
@@ -344,9 +344,9 @@ def check_window_unmoved(
     live: "tuple[float, float, float, float] | None",
     point: "tuple[float, float]",
 ) -> "str | None":
-    """Refuse a gesture at *point* once *app*'s window left the rect it was read at.
+    """Refuse a gesture at *point* once *app*'s window left the rect it was aimed in.
 
-    *recorded* is the rect the session's snapshot recorded and *live* the backend's
+    *recorded* is that rect and *live* the backend's
     read now. Either one unknown refuses (fail closed); so does any side that moved
     by more than :data:`WINDOW_MOVE_TOLERANCE`.
     """

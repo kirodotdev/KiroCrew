@@ -330,6 +330,9 @@ class _Run:
                 raise _End(NEEDS_YOU, WHY_PASSWORD)
             raise _End(HANDOVER, WHY_REFUSED)
         if result.ok and move:
+            if not result.said:
+                # The app was open by then, and not by this run.
+                raise _End(HANDOVER, WHY_REFUSED)
             self.done.append(move)
         if result.refusal == PASSWORD:
             raise _End(NEEDS_YOU, WHY_PASSWORD)

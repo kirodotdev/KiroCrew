@@ -28,7 +28,7 @@ from kiro_crew.computer_use import render, snapshot_macos, snapshot_windows, wal
 from kiro_crew.computer_use import windows_ffi as ffi
 from kiro_crew.computer_use.types import (
     MAX_TREE_NODES_LIMIT,
-    TRUNCATED_WINDOW_NOTE,
+    UNCHECKED_WINDOW_NOTE,
     AppRef,
     ElementRec,
     Snapshot,
@@ -151,15 +151,12 @@ class TestTheScreenshotNoteAgreesWithTheTreeNote:
         )
         return render._render_image_note(snap)
 
-    @pytest.mark.parametrize("stop", [walk_stop.TIME, walk_stop.CHILDREN, walk_stop.UNREAD])
-    def test_a_cut_a_budget_does_not_lift_does_not_ask_for_one(self, stop: str):
+    @pytest.mark.parametrize("stop", [walk_stop.NODES, walk_stop.TIME, walk_stop.DEPTH, ""])
+    def test_it_never_sends_the_model_to_walk_again_with_a_larger_budget(self, stop: str):
+        """The window was walked to its end for the check already (``service._checked_whole``)."""
         note = self._image_note(stop)
-        assert note == walk_stop.CUT_WINDOW_NOTE
+        assert note == UNCHECKED_WINDOW_NOTE
         assert "max_tree_nodes" not in note
-
-    @pytest.mark.parametrize("stop", [walk_stop.NODES, walk_stop.DEPTH, ""])
-    def test_a_budget_cut_still_names_the_budget(self, stop: str):
-        assert self._image_note(stop) == TRUNCATED_WINDOW_NOTE
 
 
 class TestTheMacWalkRecordsItsReason:

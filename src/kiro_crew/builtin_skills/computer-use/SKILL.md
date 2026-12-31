@@ -37,7 +37,8 @@ Internalise these before your first call:
   Chromium windows may still come forward.
 - **Relay what a result says about the user's pointer and focus.** On every driver,
   when an action moved the user's real pointer or took their keyboard focus, the
-  result says so, a refusal included. Nothing moves either back, so tell the user.
+  result says so, a refusal included. Nothing moves either back, so tell the user, once
+  in a request and not at every step.
   On macOS and on the built-in Windows driver a result also says when the app came
   to the front during the call or as it started: tell the user, since their next
   keystrokes go to it. On Linux no result says so: when the next state shows it,
@@ -81,19 +82,18 @@ It returns the new window's element tree, so act without a `computer_get_state`:
 
 - **A cold start can take ten seconds.** Do NOT call it twice for one app: that is
   how you end up with two copies and two unsaved documents.
-- **If the app already has a window it is not launched again.** The refusal names
+- **If the app already has a window it is not launched again.** The result names
   that window and carries its tree: act on it.
 
-**2. Snapshot the window. Do this FIRST, every turn — with a screenshot.**
+**2. Snapshot the window. Do this FIRST.**
 
 ```
-computer_get_state(app="Finder", screenshot=True)
+computer_get_state(app="Finder")
 ```
 
-Request a screenshot on the first snapshot of each turn: do not pass
-`screenshot=false` while the user is watching. The capture opens the floating live
-view. You receive a file path, not an image; keep using the outline unless the
-pixels are needed.
+It attaches a screenshot, as a file path and not an image, unless you pass
+`screenshot=false`. The user's desktop card shows it; do not read a window again only to
+show the user more.
 
 Optional: `text_limit` (per-element text cap), `max_tree_nodes`, `max_tree_depth`,
 `screenshot` (bool). You get a numbered outline:
@@ -174,14 +174,6 @@ wasted turn.** The exception: a reply that names a new window or says the window
 no longer on screen. Then read the app again. A reply listing only changed rows (`~`,
 `+`) leaves every other row as shown.
 
-**Refresh the user's view as you go.** Action results carry the structure but no
-pixels, so the live-view panel freezes on your last screenshot while you work. After
-a step that visibly changes the screen — a window opened, a dialog appeared, a file
-saved, a page navigated — call `computer_get_state(app=…, screenshot=True)` once to
-push a fresh frame. Use judgement rather than doing it after every keystroke: typing
-five fields is ONE visible change, not five, and each screenshot costs time and
-tokens.
-
 ### Coordinates and dragging: the fallback, not the default
 
 `computer_click` takes **either** `element_index` **or** both `x` and `y` — never
@@ -190,30 +182,23 @@ targets and there is no rule for which should win.
 
 Reach for coordinates only when the outline has nothing to address: a drawing
 canvas, a map, a timeline, a chart, a custom-drawn control. An element index is
-better whenever one exists — it is verified against UI drift, and a coordinate is
-delivered to whatever happens to be at that point *now*, so a window that reflowed
-after your snapshot will take the click somewhere you did not mean. Re-snapshot
-before a coordinate click if anything has changed.
+better whenever one exists. A point goes with its window and with the control under
+it, so a window that moved needs no new snapshot; a canvas that shows something else
+now does.
 
 Optional on both: `mouse_button` (`left`/`right`/`middle`), `click_count` (1-3 for
 single/double/triple), and `click_method`:
 
 - **`auto`** (the default) — element index → the accessibility press; coordinates →
   an app-scoped mouse event. Correct almost always; do not override it without a
-  reason. `auto` will **never** pick the pointer-moving path, so leaving it alone is
-  always the pointer-safe choice.
+  reason. `auto` **never** picks the pointer-moving path.
 - **`app_post`** — send the click to the target app at that point *without moving the
   user's mouse*. This is what makes clicking a background window safe.
 - **`accessibility`** — force the press path; requires `element_index`.
-- **`global`** — **moves the user's real mouse pointer** and clicks there. You have
-  to ask for it by name; nothing resolves to it implicitly — that naming
-  requirement is the only thing between an ordinary click and the user's cursor.
-  Every use is separately recorded in the audit log. Ask for it only
-  when a click has to be physically real (UI that
-  ignores posted events) — say so in your reply *before* you use it, because the
-  user's cursor will jump out from under their hand, and never use it as a
-  first attempt or a retry after an ordinary click failed for some other reason. If
-  it is refused, do not retry: use `app_post` or find another route.
+- **`global`**: **moves the user's real mouse pointer** and clicks there. Nothing
+  resolves to it: you ask for it by name, and every use is recorded in the audit log. Ask for it only when a click has to be physically real
+  (UI that ignores posted events), never as a first attempt. If it is refused, use
+  `app_post` or find another route.
 
 - **`sky_click`** — clicks a window that is **behind other windows**, without
   raising it and without moving the pointer. Ask for it by name when `app_post`
@@ -229,9 +214,8 @@ single/double/triple), and `click_method`:
   since that reaches the same application through a public API.
 
 `computer_drag` takes the same `mouse_button` / `click_method` options.
-**On Windows a drag always moves the operator's real cursor**, so it must be asked
-for by name: pass `click_method: "global"`, because the default is the macOS
-app-scoped route and is refused rather than quietly substituted.
+**On Windows a drag always moves the user's real cursor**, so pass
+`click_method: "global"` there.
 
 ### Drawing: a drag needs `steps` to be a stroke
 
@@ -244,7 +228,7 @@ To draw, say how many points the path visits:
 
 ```
 computer_drag(app="Paint", from_x=500, from_y=400, to_x=800, to_y=400,
-              steps=48, path="curved", click_method="global")
+              steps=48, path="curved")
 ```
 
 - **`steps`** (1-512, default 1) — segments the path is divided into. 32-64 draws a
@@ -264,8 +248,7 @@ When a surface has no addressable element (a canvas, a map, a chart), the screen
 note carries a pixel-to-screen conversion: read `references/canvas.md` (next to this
 file) before you click or drag by it.
 
-**4. Nothing to release at the end.** Cached state expires 90 seconds after its read.
-`computer_end_turn()` only drops it early, or ends the screen hold at once when Keep
+**4. Nothing to release at the end.** `computer_end_turn()` drops what was read, or ends the screen hold at once when Keep
 the screen awake is on.
 
 ## When something does not work: change the MECHANISM, not the arguments
@@ -334,7 +317,7 @@ Read the file only when the outline cannot answer the question: a chart, rendere
 document, layout problem, or unexposed control. Reading the file adds about 1,000 to
 2,000 tokens to every later request, as the image stays in the history, plus one
 request to read it; capture alone is cheap. If the user asked "show me", give them
-the path to render. Use `screenshot=false` only for unwatched, structure-only work.
+the path to render.
 
 ## A request from the desktop agent panel
 
@@ -345,8 +328,8 @@ over a Mac app. Read `references/desktop-panel.md` before you answer or act on i
 
 These are **answers**, not failures. Relay them and adapt; do not loop.
 
-Before you retry or work around any refusal, find its text in the table in
-`references/refusals.md` (next to this file): what it means and what to do.
+A refusal says itself what to do next. Only when it does not help, look its text up in
+`references/refusals.md` (next to this file).
 Never rephrase text to get past a sensitive-text refusal: explain and stop. A
 password field is refused: ask the user to type it themselves.
 
@@ -367,10 +350,10 @@ this is what stops you clicking the same wrong index four times:
 - **The tree disagrees with the screenshot.** Trust the screenshot about what EXISTS
   and the tree about what is ADDRESSABLE. If a control is visible in the image but
   absent from the outline, it is a coordinate target, not a missing feature.
-- **A stale index.** Indices belong to the snapshot that produced them and expire
-  after 90s. A drift refusal naming a changed element is the system catching a
-  mis-click for you. Its `Current state:` tree is fresh: locate by LABEL in it, not
-  by the old number (re-snapshot only when no tree came with it).
+- **An element that moved.** You need no new snapshot because time passed or the window
+  changed: the element you were shown is found again, and the result says where it is now.
+  When it cannot be told, the refusal's `Current state:` tree is fresh: locate it there by
+  its LABEL and what stands beside it, not by the old number.
 
 ## Things that will bite you if you do not know them
 
@@ -399,4 +382,4 @@ this is what stops you clicking the same wrong index four times:
 ## Worked example
 
 Read `references/worked-example.md` before your first multi-step task: a Finder
-rename showing when to take a new index and when to push a screenshot.
+rename that takes each new index from the reply before it.

@@ -272,7 +272,7 @@ that is a correctness fix, not cosmetics. `SnapshotIndex` namespaces entries by
 `(session_key, window_key)`, so an empty key collapsed EVERY unresolved session onto
 one `("", window)` slot. Since unresolved is the normal case on macOS, two concurrent
 sessions observing the same window overwrote each other's element indices — and each
-one's own `verify_fingerprint` still passed, because both trees describe the same
+one's own element was still recognised, because both trees describe the same
 window, so the wrong-target action had nothing reporting it. kiro-cli spawns one shim
 per session, so the shim's own pid separates the namespaces exactly as far as the
 sessions are genuinely separate — in the 1:1 shim topology. On a POOLED backend one
@@ -916,8 +916,8 @@ What tells two elements apart is what the app gave, not what is shown:
 `render.known_by` holds a key (a hash) of the original title and one of the value, which
 `render.fingerprint`, `point_click.matches`, the structured call's checks and a drawing's
 comparison use. An element read alone, as a native lookup or a hit test does, has nothing
-around it that would tell a credential, so a refusal names it by its role: `was Button
-"Save", now another Button`. The tree under a drift refusal shows it.
+around it that would tell a credential, so a refusal does not name it. The tree under the
+refusal shows it.
 
 A rule of an installed policy can match only what a line of the tree writes, such as a
 label with its value. `render.cleaned` therefore asks the policy about the whole tree as
@@ -1197,20 +1197,20 @@ order still matters:
    [The desktop agent](#the-desktop-agent-macos)).
 3. **OS identity, cached-element lookup, and pointer-request shaping** — window-list
    resolution first, then an in-memory element lookup and concrete click method.
-   For a desktop agent session, a pointer-moving request is then refused while the
-   person uses the mouse or keyboard (`_dispatch`'s step 3e), and after the target policy a
-   real-pointer click on an app behind is refused until `sky_click` was tried (step 5b).
+   For a desktop agent session, after the target policy, a real-pointer
+   click on an app behind is sent as a `sky_click` first, and any other request that moves
+   the pointer waits for the person's hands to leave the mouse (step 5b).
 4. **Audit-only gates** — `gate.require_computer_use` for every call and
    `gate.require_pointer_move` only for a named real-pointer gesture.
 5. **The target policy** — `policy.check_app`, including the built-in self-window
    refusal and the operator's allow/deny lists.
-6. **Freshness and input checks** — deferred missing/expired-state errors,
-   then, for a coordinate `auto` click on a backend that names `point_click_roles`,
-   the control its live hit test finds on top at the point, matched against the
-   cached snapshot or refused (`point_click.resolve`, see
-   [the Windows driver](#the-windows-driver)), then fingerprint verification
-   against a fresh walk, then `policy.check_input_target` for secure fields and
-   sensitive text.
+6. **What was shown, and input checks**: the deferred missing-state error, then the
+   window walked again and the element or the point found in it, or refused with the window
+   as it is now (`service.recognise`, `service.aim`), then, for a coordinate `auto` click on
+   a backend that names `point_click_roles`, the control its live hit test finds on top at
+   the point, matched against that walk or refused (`point_click.resolve`, see
+   [the Windows driver](#the-windows-driver)), then `policy.check_input_target` for secure
+   fields and sensitive text.
 7. **Driver and egress** — perform the operation, re-snapshot after mutations, apply
    the observation shim, and redact model-facing text.
 
@@ -1227,7 +1227,7 @@ and gives a downstream edition one place to reintroduce a decision.
 | Kiro Crew's own window | `policy.check_app` | Driving our own Settings UI would let the agent click the enable above — a self-escalation loop that would make the keystone pointless. Matched on bundle id, process name **and window title** — see below. |
 | Password fields | `policy.check_input_target` + `render` + `capture_macos` | A privacy floor, not a policy knob: the value is never read, never rendered, and a window holding one is never photographed. |
 | Operator's own app lists | `policy.check_app` | `allowed_apps` / `extra_denied_apps` on the keystone. The operator's choice, not a shipped ceiling. A deny entry matches the bundle id, name or window title, and on Windows also the program file's name. An allow entry matches the bundle id or name, never the title, and is honoured only when the driver vouches for the program behind it: on Windows, a program file installed for all users that this account cannot change. See [What an allowed-apps entry matches](#what-an-allowed-apps-entry-matches). |
-| Stale / drifted element index | `index` + `service.verify_fingerprint`, or the backend's own lookup (`lookup_checks_drift`, mapped by `service.drift_refusal`) | Correctness, not authorization: acting on a stale index clicks the wrong control. |
+| An element or a point that is not recognised in the window as it is now | `recognise`, through `service.recognise` and `service.aim`, and once more in a native driver's own lookup (`service.drift_refusal`) | Correctness, not authorization: the action would reach the wrong control. |
 | Credential-shaped output | `policy.redact_result` | The repo-wide egress control every other surface already runs. Applied to the action HEADER as well as the tree — the header interpolates app-supplied text (a process name), so it was an unredacted egress path on its own. |
 | Indexless keyboard input | `tools._ELEMENT_REQUIRED_TOOLS` | `computer_type_text` / `computer_press_key` REQUIRE `element_index`. An unnamed target has no role or subrole, so the password-field check above has nothing to inspect and the keystroke would land in whatever the app happened to have focused. `press_key("tab")` is included because it can *move* focus onto a password box. An earlier draft of this document listed this under "no longer refuses"; that was never implemented, and the doc was the thing that was wrong. |
 | A Windows chord that acts on the whole desktop | `policy.check_session_chord`, in `service.press_key` | On Windows a key press reaches the shell whichever window holds focus, so these chords act on the user's desktop, not in the target app. The closed set `policy.SESSION_CHORDS` refuses before any input, on every Windows driver, and the refusal names the effect: `win+d`, `win+m`, `win+shift+m`, `win+comma` and `win+home` hide or show every window; `alt+tab`, `alt+shift+tab`, `alt+esc`, `alt+shift+esc`, `ctrl+alt+tab`, `win+tab`, `win+t`, `win+b`, `win+<digit>` and `win+ctrl+<digit>` switch the user's front app; `win+ctrl+left`, `win+ctrl+right`, `win+ctrl+d` and `win+ctrl+f4` switch, add or close a virtual desktop; `win+shift+<digit>` and `win+ctrl+shift+<digit>` start a taskbar app; `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+q`, `win+x`, `win+i`, `win+a`, `win+n`, `win+v`, `win+g`, `win+h`, `win+k`, `win+p`, `win+u`, `win+c`, `win+shift+s`, `win+space`, `win+period`, `win+ctrl+enter`, `win+alt+d` and `win+alt+<digit>` open a system surface over the user's app; `win+l` locks the session. A bad row refuses every Windows key press. A chord is matched as `keymap.parse_spec` returns it, so an alias (`option+tab`, `cmd+esc`) or an implied shift (`win+M`) is its row's chord, and a spec with a capital letter is also matched in lowercase, so `win+L` is refused as `win+l` is. `win` alone is not a key the grammar names, so the parser refuses it. Other `win` chords, and every chord on macOS and Linux, are unchanged. No setting turns it off. Pinned by `test_computer_use_session_chords.py`. |
@@ -1235,13 +1235,12 @@ and gives a downstream edition one place to reintroduce a decision.
 | A macOS character key the current keyboard layout does not type | `macos_keyboard_layout.parse_key`, in `macos_driver.press_key` | A macOS key code is a key position on a US keyboard, so on a French layout `cmd+a` sent on the US code arrives as Cmd+Q, and on a German one `cmd+z` arrives as Cmd+Y. A character key goes on the key that types it on the current layout; a character no key of it types with or without Shift, or a layout that cannot be read, refuses with nothing sent and no menu or focus read, because the US code would press a different key. Named keys are not asked. See [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_macos_keyboard_layout.py`. |
 | Launch query that is not a name | `floors.check_launch_query`, in `service.launch_app` | A path, a flag or a URL would make `computer_launch_app` run an arbitrary program. Checked before any driver is called, so it holds for every driver, not only for the ones whose catalog happens to match no path. Shell syntax is not refused: every driver compares the query with its catalog's names, and an installed app's name can hold `&`. |
 | A real-pointer gesture while another session's holds the pointer for longer than the lane's bound | `service._pointer_lane`, in `service.click` and `service.drag` | Two sessions' posted events interleaved on the one cursor, and a click could land in the other session's window. A pointer-moving gesture on a driver that sets `serializes_real_pointer` (macOS, Windows) holds one process-wide lane; a second one waits up to `POINTER_LANE_WAIT_SECS` and then refuses with nothing sent (`ERR_POINTER_LANE_BUSY`). See [Threading](#one-real-pointer-gesture-at-a-time-the-pointer-lane). |
-| A coordinate gesture on a window that moved since it was read, or was never read | `service.check_point_frame` + `floors.check_window_unmoved`, in `tools._run` before the agent cursor is drawn and again in `service._aimed` once the call holds the pointer lane, right before the driver call | A screen point names a control only while the window stays where the snapshot recorded it, so a stale screenshot would click whatever is there now. On the native macOS and Windows drivers (`binds_points_to_snapshot`) a click at x/y, an `auto` point resolved to a control, or a drag needs this session's unexpired snapshot of the window and a live rect within 1 point of the one it recorded; nothing is drawn or sent otherwise. A live rect the backend cannot report refuses with the backend's own reason when it gives one (`window_bounds_refusal`: on macOS, an app-modal dialog, reached by `element_index`). A window that moved or a snapshot that expired while the gesture waited for another session's is refused too, with nothing sent, though the agent cursor may already have drawn its glide to the point. See [Image pixels to screen points](#image-pixels-to-screen-points). |
+| A coordinate gesture on a window that was never read, or that moved in the moment before it was sent | `service.aim`, then `service.check_point_frame` + `floors.check_window_unmoved` in `service._aimed`, once the call holds the pointer lane | A screen point names a control only in the window as it was read. On the native macOS and Windows drivers (`binds_points_to_snapshot`) a point goes with the window and with what was under it; right before the send the window's live rect has to be within 1 point of the one it was aimed in. A live rect the backend cannot report refuses with the backend's own reason when it gives one (`window_bounds_refusal`: on macOS, an app-modal dialog, reached by `element_index`). See [Coordinate clicking](#coordinate-clicking-drag-and-the-real-pointer-path). |
 | A macOS `app_post` or `sky_click` point outside the target window | `point_refusals_macos.outside_target_window`, in `macos_driver.click` and `macos_driver.drag` | Both routes deliver to the target (its pid, or its window id) and never ask the window server what is drawn at the point, so another application cannot receive the click. The pid alone still takes a point anywhere on screen, so a point outside the window the call names reached the app somewhere no snapshot shows (another of its windows, or nothing) while the result said it was sent. The driver reads that window's live rect by window id, checked against the pid (`apps_macos.window_bounds`), and refuses any point outside it with nothing sent (`ERR_POINT_OUTSIDE_TARGET_WINDOW`); a drag counts every point `macos_ffi.drag_path` posts, so a curved path that bows out of the window refuses, and unknown bounds refuse as `floors.ERR_POINT_UNCONFINED`, or as `ERR_POINT_ON_MODAL_DIALOG` when the window is an app-modal dialog (`point_refusals_macos.modal_dialog`). A `sky_click` whose window is gone keeps its own refusal. `global` keeps its own question (does the pixel belong to the app, `point_verdict`). Pinned by `test_computer_use_app_post_confine_macos.py`. |
 | A macOS `app_post` point under another window of the same app | `apps_macos.window_above_target` through `point_refusals_macos.under_own_window`, in `macos_driver.click` and `macos_driver.drag` | The app hands a click posted to its pid to its own topmost window at the point, so a popup it opened over the window the call names (an address-bar dropdown, a popover, a menu, a second document window) took the click while the result said it reached the target. The driver reads the on-screen window list front to back down to the target window and refuses a point that a window of the same pid above it contains, or whose bounds cannot be read, with nothing sent and the covering window named (`ERR_POINT_UNDER_OWN_WINDOW`). Another application's window there is passed over, because the event never reaches it, and a target missing from the list refuses unless it is on another Space ("A window on another Space"). A sheet or an attached panel is a window of the same pid above the target, so a point on one refuses too; press its controls by `element_index`. A drag counts every point it posts. `sky_click` is not asked: it names the window in the event. Pinned by `test_computer_use_app_post_confine_macos.py` and `test_computer_use_point_guard_macos.py`. |
 | A macOS `app_post` or `sky_click` point into an app built with Tk, LibreOffice's VCL or GTK on the Quartz backend | `pointer_toolkit_macos.refusal`, in `macos_driver.click` and `macos_driver.drag` | These toolkits do not take a click delivered at a point without the real pointer: Tk acts where the real pointer is, VCL drops the event, and Quartz GDK brings its window to the front instead, while the result said the click was sent. Before either route sends a point, the driver reads which files the target process has mapped (`proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, a same-user read with no task port and no entitlement) and refuses by name with nothing sent (`ERR_POINTER_TOOLKIT`), pointing at `element_index` or a named `global`. A file marks a toolkit by its base name (`TOOLKIT_FILES`: `libtk8`, `libtcl9tk`, `_tkinter.`, `libvclplug_osx`, `libgdk-3.`, `libgdk-quartz-`) or by a `/Tk.framework/` segment. The read stops at the first match and is bounded by `MAX_REGIONS` regions and `READ_BUDGET_SECS`; a process it cannot read, a walk it cannot finish, or a toolkit loaded only from the shared system cache answers `None` and keeps today's route. Element actions and `global` are never asked. Pinned by `test_computer_use_pointer_toolkit_macos.py`. |
 | A desktop agent run the person stopped or paused, a run another desktop chat started, or no run at all | `desktop_agent.hold_refusal`, `tools` step 1c | The person at the machine pressed Stop or Pause, or took an app the run drove back; or no request from the panel is going for the caller's own desktop chat (its work ended, the turn did not start from the panel, or New started the next request in another chat), so nothing on screen could stop the call. Only mutating tools of a desktop session refuse; reads answer. See [The desktop agent](#the-desktop-agent-macos). |
-| A desktop agent's pointer-moving call while the person uses the mouse or keyboard | `desktop_agent.pointer_refusal`, `tools` step 3e | The real pointer is the person's while they use it. Element actions, `app_post` and keys are not asked. |
-| A desktop agent's single or double left `global` click on an app not known to be in front, before the request tried `sky_click` on that window | `desktop_agent.click_behind_refusal`, `tools` step 5b | It takes the person's mouse and brings the app over what they are doing. `sky_click` does neither. A drag, another button and a triple click are not asked, since `sky_click` has none of them. |
+| A desktop agent's pointer-moving call while the person keeps using the mouse or keyboard for 3 seconds | `desktop_agent.pointer_wait`, `tools` step 5b | The real pointer is the person's while they use it. Element actions, `app_post` and keys are not asked. |
 | Non-left `sky_click` | `policy.check_method_button` | The private recipe is a left-button sequence. Refused rather than downgraded, because synthesizing a left click for a right-click request performs a different gesture than the one asked for. |
 
 ### What an allowed-apps entry matches
@@ -1703,22 +1702,15 @@ Three outcomes, and the third is the one that matters:
 - **window found** → success, and the dispatcher **snapshots it in the same turn**. A
   fresh window has no cached indices, so without that snapshot the model's only
   possible next call is `computer_get_state` on the app it just launched;
-- **already running** → *refused*, naming the window. A second copy of an editor is
-  a second unsaved document, and the model's actual goal is already met, so the
-  refusal also carries that window: `run_launch` returns
-  `backend.running_refusal`'s `RunningResult` with the window its lookup found,
-  `service.launch_app` raises `AlreadyRunning`, and `tools._already_running` reads
-  it as `computer_get_state` would for this session. The target policy
-  (`policy.check_app`, with the call's anchor check) runs on that window first, the
-  read is audited as allowed with that window's label (the call's own row ran with
-  no target, as a launch's does before the window it started is known), then
-  `_refusal_with_state` walks it at the configured budgets without pixels, applies
-  the floors, the ceiling and the redaction, and caches it: the `Error:` line, a
-  blank line, `Current state:`, then the tree, and the model's next call can act on
-  its indices. A window the policy refuses is not reported as already running: the
-  reply is the refusal any verb gives for that window, with no read, and nothing is
-  started. A walk that fails leaves the plain refusal ending in
-  `Call computer_get_state to read it`;
+- **already running** → success too, naming the window. A second copy of an editor is
+  a second unsaved document, and the model's actual goal is already met: `run_launch`
+  returns `backend.already_open`'s `AlreadyOpen` with the window its lookup found, once
+  `refuse_launched` (the target policy) has nothing against it, and the dispatcher
+  snapshots and audits it as it does a window that it started. A window the policy refuses
+  gets the refusal any verb gives for it, with no read. `service.launch_app` gives the text
+  as an `ActionDetail` only for a launch of its own, so such a window is not taken for one
+  that this run opened: the desktop agent's takeover poll does not watch it, and a fast run
+  hands over;
 - **already running, its only window parked (native Windows driver)** → *refused*,
   naming no window. The on-screen list leaves out a minimized window and a DWM-cloaked
   one (a window on another virtual desktop is cloaked), so the driver also hands
@@ -2280,35 +2272,32 @@ conversion — otherwise the suppression would leak the geometry it was suppress
 window's origin, so a point converted from a screenshot names the right control only
 while the window stays at that origin and size. On a backend that sets
 `binds_points_to_snapshot` (the native macOS and Windows drivers), the dispatcher
-calls `service.check_point_frame` for every click at x/y and every drag, after
-`point_click` and before anything is drawn or sent. The session must hold an
-unexpired snapshot of the window (none, or an expired one, refuses with the ordinary
-state text, `ERR_NO_STATE` or `ERR_STALE_STATE`), and `floors.check_window_unmoved`
-compares the rect it recorded with the backend's live `window_bounds`: any side more
-than `floors.WINDOW_MOVE_TOLERANCE` (1 point) apart refuses as `ERR_WINDOW_MOVED`,
-and an unknown rect, live or recorded, refuses as `ERR_WINDOW_FRAME_UNKNOWN`. When the
-live rect is the unknown one and the backend says why (`window_bounds_refusal`), its
-reason is the refusal instead: the macOS driver names an app-modal dialog, which never
-reports a rect, and sends the model to `element_index` (see "An app-modal dialog is the
-app's window" under
-[The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code)). A fresh
-`computer_get_state` records the new rect, so the same gesture then goes through. The
-tolerance is there because macOS reads the two rects from two sources (the snapshot's
-from the window's accessibility element, the live one from the window list by window
-id, checked against the pid), which may round apart.
+calls `service.aim` for every click at x/y and every drag, before anything is drawn or
+sent. The session must hold a snapshot of the window (none refuses as `ERR_NO_STATE`). The
+window is walked again (`service.look_again`), and `recognise.point` finds the smallest
+element that was drawn under the point and that same element now
+([Index lifecycle](#index-lifecycle-and-its-honest-limit)). The point moves by as much as the window
+and that element moved. It refuses with the window as it is now when that element is not
+recognised, has another size, or when other controls lie at the point than lay there, a
+larger one that came or went too. A window with no element there has to keep its size and to have none there
+now, and one of which a tree that was cut shows no more than the frame around the point has to
+stay where it is (`ERR_WINDOW_MOVED`). An unknown rect, in either walk or
+live, refuses as `ERR_WINDOW_FRAME_UNKNOWN`. When the live rect is the unknown one and the
+backend says why (`window_bounds_refusal`), its reason is the refusal instead: the macOS
+driver names an app-modal dialog, which never reports a rect, and sends the model to
+`element_index` (see "An app-modal dialog is the app's window" under
+[The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code)). When a point
+went elsewhere, the result says where from and where to.
 
-That first call is an early refusal. The one that decides runs in `service._aimed`,
-which `service.click` and `service.drag` enter for every coordinate verb and route:
-it takes the pointer lane when the gesture moves the real pointer, then runs
-`check_point_frame` and the bounds floor (`_confine`, for a backend that does not
-confine points natively) against the session's snapshot and the window as they are
-then, then lets the driver send. A gesture that waited for another session's is
-therefore refused when the window moved, closed or outlived its snapshot during the
-wait, and no wait sits between these checks and the driver call. A point `point_click`
-resolved to a control (`ClickRequest.resolved_from`) is checked there too, after the
-drift walk: `point_click` compares the rects itself, exactly, before that walk. An
-element click carries no screen point and is left to the drift check. Linux and the
-fake leave the flag off and keep today's behaviour. Pinned by
+What decides last is `service._aimed`, which `service.click` and `service.drag` enter for
+every coordinate verb and route: it takes the pointer lane when the gesture moves the real
+pointer, then runs `check_point_frame` (the live rect against the one the point was aimed
+in, `floors.WINDOW_MOVE_TOLERANCE`, 1 point, on any side: macOS reads the two from two
+sources, which may round apart) and the bounds floor (`_confine`, for a backend that does
+not confine points natively), then lets the driver send. A gesture that waited for another
+session's is therefore refused when the window moved or closed during the wait, and no wait
+sits between these checks and the driver call. An element click carries no screen point.
+Linux and the fake leave the flag off and take a point as it is. Pinned by
 `test_computer_use_point_frame.py`.
 
 The driver's own checks run inside that call, and each driver orders them so that no
@@ -2863,7 +2852,7 @@ lines this session was shown of the window before its walk replaces the entry, a
 The changed and added rows are the new tree's own redacted lines, so no text reaches
 the model that the whole tree would not carry. The cache holds the whole new walk
 either way, so every index the reply leaves out is the one shown before. The lines
-live and go with the snapshot: the TTL, `end_turn`, a drift drop, a closed window,
+live and go with the snapshot: `end_turn`, a refusal that reads the window again, a closed window,
 a failed walk and a backend reset drop them, and a new walk of the window starts
 without them. When Kiro Crew compacts a session (threshold or idle, in place or by a
 recycle), `SessionManager._fire_compact_callback` calls `index.forget_shown`, so each
@@ -3175,95 +3164,88 @@ from lifecycle callers (a backend swap), never from a tool. Namespacing removes 
 CROSS-session race entirely; it does not remove the within-session one below, which
 is inherent to driving a live UI.
 
-Three mechanisms bound a single session's validity, none of which needs a
-turn-boundary signal kiro-cli does not have:
+Two mechanisms bound a single session's validity:
 
 1. **Hard fail, never lazy re-snapshot.** Acting on an app with no cached
    snapshot is refused: `Error: no state for 'Finder'. Call computer_get_state
    first.` A lazy re-walk would let the model act on a tree it was never shown,
    which is exactly the failure indices exist to prevent.
-2. **TTL** — `SNAPSHOT_TTL_SECS = 90`, `time.monotonic()` throughout so a clock
-   adjustment cannot make a stale snapshot look fresh. An element action on a
-   snapshot this session held that has expired is refused with the window read
-   again (below): `Error: state for 'Finder' is 214s old. Nothing was done. The
-   window as it is now follows; act on its indices.` A session that held no snapshot
-   of the window gets `no state for 'Finder'. Call computer_get_state first.`, with
-   no tree.
-   `MAX_INDEXED_APPS = 8` bounds RSS (each snapshot holds its encoded JPEG).
-3. **Fingerprint drift** — the real guard, run unconditionally before every
-   mutating action against a FRESH walk (measured 40-70ms: Finder 145 nodes /
-   0.04s, Chrome 1431 / 0.07s). On drift: `Error: element_index 7 changed since
-   the last computer_get_state (was AXButton "Save", now AXButton "Delete").
-   Nothing was done. The window as it is now follows; act on its indices.` The
-   session's cached snapshot of the window is dropped; caching the walk that found
-   the drift would hand the model indices from a tree it was never shown.
+2. **The element is recognised** in a FRESH walk before every mutating action
+   (`service.look_again`, measured 40-70ms: Finder 145 nodes / 0.04s, Chrome 1431 / 0.07s;
+   a large Chromium window on Windows takes hundreds of milliseconds). **A read has no age
+   limit**: a clock says nothing about a window, and a person can take minutes to answer an
+   approval card. The action runs on the element that is found, at the index it has now,
+   and the result says `element 7 is element 9 now`.
 
-   **A drift or stale refusal shows the window as it is now.** Both raise
-   `index.ReadAgain`, a `StaleIndex` carrying the refused snapshot's walk budget.
-   `tools._refusal_with_state`, the second refusal exit, refuses the call through
+   `recognise.element` decides. An element is known by its role, its subrole and its name
+   (a text by its words, an icon by its description; what a field holds never counts), and
+   by where it stands: from it to the second **landmark** on each side, and up to that one,
+   the same elements follow each other. A landmark is a name that occurs once in the window
+   it was shown in and that is no control's: the person, the file or the order in whose row a
+   button is, not the "Edit" beside it. Two, since the nearest can be a caption such as
+   "Actions". With fewer on a side, all of that side has to be the same. So rows elsewhere can
+   come and go, and a button that stands in another row, or in a row that shows something
+   else, is refused: same-named buttons that changed places, a list sorted anew, the one
+   Delete that only the selected row has, a page drawn again with other content. Past the
+   landmarks nothing may have been replaced: of the three texts from the second on, some may
+   have come or some gone, but not both. The selected rows have to be the same too, since a
+   button of a toolbar acts on those. When several fit, none is taken. An element
+   that kept its index may stand beside a percentage, or a playing time that went on by the
+   time between the two walks (2 seconds either way), when a slider or a progress bar stands
+   right by that number; any other number has to be the same, since an order is not another order. So a count
+   beside the row ("3 people") that changed costs a read too, and so does a row that came or
+   went right beside it. What it cannot see is a change more than three texts past the
+   landmarks. The snapshot that the call's index was looked up in is the one compared, whatever another call of the session reads meanwhile. An index whose
+   place in a Windows walk (`walk_place`) changed is a list that was scrolled to a like row.
+
+   **The refusal shows the window as it is now**: `Error: element_index 7 was AXButton
+   "Save" when computer_get_state read the window, and which element that is now cannot be
+   told. Nothing was done. The window as it is now follows; act on its indices.` It is one
+   text for an element and a point (`ERR_NOT_RECOGNISED`), raised as `index.ReadAgain`, a
+   `StaleIndex` carrying the refused snapshot's walk budget. The session's cached snapshot
+   is dropped; the walk that did not find the element is not cached in its place, since the
+   model has not seen it. `tools._refusal_with_state` refuses the call through
    `_refusal` (its audit, ceiling and redaction), then walks the window in full at
    that budget without pixels, as the refresh after an action is, caches the walk for
    the session and renders it through `_render_snapshot`: the `Error:` line, a blank
    line, `Current state:`, then the tree. The tree never travels in the refusal's
    flat sentence. The model's next call can act on an index from that tree without
-   reading the window first. The read is audited before the walk, once, as an allowed
-   call naming the window (`_audit_allowed` with its label): a drift's row is the
-   call's own, written before `_run`, and an expired snapshot's refusal, deferred past
-   the gate to step 6, writes it there (pinned by
-   `TestTheReadIsAuditedWithTheWindowItReads`). The walk is its own, made after the
-   refusal, not the walk that found the drift. If it fails, the reply is the plain
-   refusal ending in
-   `Call computer_get_state again.` An index past the snapshot and a session with
-   no snapshot get no tree.
-   The fingerprint is `role|subrole|title`; `value` is deliberately
-   excluded, because a text field's value changes as the user types without the
-   control's identity changing, and folding it in would refuse almost every
-   legitimate action. A secure record contributes only role/subrole/title, so
-   fingerprinting never reads credential bytes.
+   reading the window first. The read is audited once, before the walks, as the call's own
+   allowed row naming the window (pinned by `TestTheReadIsAuditedWithTheWindowItReads`).
+   If it fails, the reply is the plain refusal ending in `Call computer_get_state again.`
+   An index past the snapshot and a session with no snapshot get no tree. When the walk's
+   own time limit ended it before the element, nothing is known about it, and the call is
+   refused as not responding with the snapshot kept.
 
-   **A backend whose lookup checks drift makes no walk for it.** The native macOS
-   and Windows drivers declare `lookup_checks_drift`. On macOS every element verb
-   finds its element through `macos_driver._addressed`, which walks at the model's
-   budget (`snapshot_macos.resolve_element`, stopping at the index); on Windows
-   through `snapshot_windows.addressed` (and `addressed_chain` for a scroll), which
-   walks at the driver's cached ceiling to the element's `walk_position` and stops
-   there. Either compares `render.fingerprint` of the record it found with the
-   addressed one before anything is pressed, focused, typed, set or scrolled, so
-   the check is made on the element the action would reach. On a mismatch, or no
-   element at the index or position (or a Windows record with no position, -1), it
-   performs nothing and returns `lookup_drift.refused`, a `DriftResult` carrying
-   `DriftFact(index, now)` (`now` is `None` when the element is gone; on Windows a
-   control now there that masks its value is named by its role, as a snapshot
-   names it, read live for the refusal only).
-   `service._act` raises it as `lookup_drift.Drifted`, and `service.drift_refusal`,
-   which `tools._run` wraps around `_perform`, turns that into the same
-   `index.ReadAgain` refusal through `index.drift_message`, drops the cache as above,
-   and the refusal reaches SEL like any other. `service.verify_fingerprint` returns
-   without a walk for such a backend, so an element action on macOS and Windows
-   walks the window twice (the lookup and the refresh), not three times. A macOS
-   window the lookup cannot read refuses with the snapshot's own text
-   (`snapshot_macos._no_window`), and a lookup cut short of the index by time (a macOS
-   read timeout, or the walk's `MAX_WALK_SECS` on either platform) refuses as not
-   responding, not as drift (see "Every accessibility read is bounded" below). A
-   Windows scroll whose element matched but whose
-   listed containers changed is refused as the path having changed, with nothing
-   scrolled.
-   Because the check now runs inside the action, the input-target policy runs
-   first: an element that drifted and that the policy also refuses gets the policy
-   refusal. Nothing acts in either case. Every other backend keeps the service's
-   walk: the default is `False`, so a backend that makes no such check is still
-   checked.
+   **A native driver looks once more.** On macOS every element verb finds its element
+   through `macos_driver._addressed`, which walks at the model's budget
+   (`snapshot_macos.resolve_element`, stopping at the index); on Windows through
+   `snapshot_windows.addressed` (and `addressed_chain` for a scroll), which walks at the
+   driver's cached ceiling to the element's `walk_position` and stops there. Either
+   compares `render.fingerprint` (`role|subrole|title`) of the record it found with the
+   recognised one before anything is pressed, focused, typed, set or scrolled. On a
+   mismatch, or no element there, it performs nothing and returns `lookup_drift.refused`,
+   which `service._act` raises and `service.drift_refusal` turns into the same refusal. So
+   an element action on macOS and Windows walks the window three times: to recognise the
+   element, the lookup, and the refresh. The value is excluded from the fingerprint, because
+   a text field's value changes as the user types; a secure record contributes only
+   role/subrole/title, so fingerprinting never reads credential bytes. A macOS window the
+   lookup cannot read refuses with the snapshot's own text (`snapshot_macos._no_window`),
+   and a lookup cut short of the index by time refuses as not responding (see "Every
+   accessibility read is bounded" below). A Windows scroll whose element matched but whose
+   listed containers changed is refused as the path having changed, with nothing scrolled.
+   Pinned by `test_computer_use_recognise.py`, `test_computer_use_macos_lookup_drift.py`
+   and `test_computer_use_windows_lookup_drift.py`.
 
 **Every walk a mutating action makes re-uses the budget the CACHED snapshot was
-walked at**: the drift check, the driver's element lookup and the post-action
+walked at**: the walk before the action, the driver's element lookup and the post-action
 refresh. It is carried on `Snapshot.walk_budget` (stamped by `service.snapshot`, read
 back by `tools._mutation_walk_budget`), and `tools._perform` hands the same request
 to every verb that resolves an index as `budget`. A mutating tool takes no `max_tree_nodes` /
 `max_tree_depth` / `text_limit` arguments — the model set those on the
 `computer_get_state` that produced the indices — so building either walk from the
 `config.json` default silently shrinks the tree: an element the model was
-legitimately shown at `max_tree_nodes=2001` resolves to *"no element at that index"*
-in the drift check, and the post-action refresh it is handed next is truncated
+legitimately shown at `max_tree_nodes=2001` is not there to be recognised, and the post-action refresh it is handed next is truncated
 identically, so calling `computer_get_state` again reproduces the same refusal
 forever. That is a documented happy path (the MCP schema advertises up to 5000 and
 the Settings copy says to raise it for dense apps), which is what made the loop
@@ -3277,8 +3259,8 @@ refresh walk was still using the default).
 **The element lookup needs that budget for its numbering, not only its reach.** The
 macOS walk is depth-first and gives no record to a node deeper than `max_depth`, so
 the same tree walked at the schema ceiling (depth 128) gains a record for every node
-between the model's depth and 128, and every index after them moves. A drift check
-at the model's budget would pass, and the fingerprint (role, subrole and title)
+between the model's depth and 128, and every index after them moves. The element would
+be recognised at the model's budget, and the fingerprint (role, subrole and title)
 cannot tell two identical "Delete" buttons apart. So a lookup at the ceiling, behind a branch one level past the
 default depth of 64, presses the button before the one the model was shown.
 `snapshot_macos.resolve_element` therefore walks at `budget`, and at
@@ -3300,31 +3282,20 @@ every backend accepts the keyword, and for Windows by
 Plus `computer_end_turn` for explicit early release, and `reset_shared_backend()`
 drops the cache too (indices from one driver's walk are meaningless against
 another's). Neither the skill nor the server instructions ask for `computer_end_turn`
-at the end of a task, since the TTL drops the state anyway and the call costs a
-request; its description says it only releases that state early, or ends the Keep
+at the end of a task, since the index is bounded by number anyway and the call costs a
+request; its description says it only releases that state, or ends the Keep
 the screen awake hold at once instead of `display_awake.LEASE_SECS` after the last
 call.
 
-**The shared index sweeps itself.** A lookup drops an expired entry, so a session that
-stops without `computer_end_turn` and never reads that window again would otherwise
-hold its trees and screenshots for the life of the gateway. The shared index
-(`index.get_shared_index`) starts its own daemon thread, `computer-use-index-sweep`,
-on its first entry; never a dispatch pool worker, and a plain `SnapshotIndex` starts
-none. Every `SWEEP_INTERVAL_SECS = 30` it replaces each expired entry with one that
-keeps only the snapshot's window, age and `walk_budget`, dropping the elements, the
-encoded JPEG, the selection and the shown lines, so an action on that window is still
-told `state for 'Finder' is 214s old` and gets the window read again at the expired
-walk's budget. `EXPIRED_KEEP_SECS = 900` past the TTL the sweep drops the entry, and
-the action gets `no state for 'Finder'. Call computer_get_state first.` A live entry is
-untouched, whichever session holds it. The thread ends once the index is empty, the
-next entry starts it again, and `reset_shared_index` closes it. Pinned by
-`test_computer_use_refusal_state.py::TestAnIdleSessionsSnapshotsAreSwept` and
-`::TestTheSweepRunsOnItsOwnThread`.
+**The index is bounded by number, not by time.** `MAX_INDEXED_APPS = 8` windows a session
+and `MAX_INDEXED_WINDOWS = 32` in all, the one read longest ago first to go, so a session
+that stops without `computer_end_turn` does not fill the gateway. An entry holds the tree
+and never the picture: its bytes are dropped as it is stored. An action on a window that
+went gets `no state for 'Finder'. Call computer_get_state first.` Pinned by
+`test_computer_use_refusal_state.py::TestTheIndexIsBoundedByNumber`.
 
-**Honest limit — fingerprinting narrows the race, it does not eliminate it.** A
-tree can still change between the verifying walk and the action microseconds
-later. It converts a silent wrong-click into a loud refusal in the overwhelming
-majority of cases; it is **not** a transactional guarantee, and the spec says so
+**Honest limit: recognising narrows the race, it does not eliminate it.** A
+tree can still change between the walk and the action a moment later; it is **not** a transactional guarantee, and the spec says so
 rather than overclaiming. Every mutator re-snapshots, and every mutator is
 interactively approved by default so a human sees the prompt.
 
@@ -3342,7 +3313,7 @@ listed above it, so an elided wrapper takes neither an index nor a level. The
 indentation is then containment on both, as the skill says. An index in that order
 is not a prefix of a larger walk's numbering, so each Windows record also carries
 `walk_position`, where the breadth-first walk reached it with elided wrappers
-counted, which the lookup walks to and makes the drift check at, and `containers`,
+counted, which the lookup walks to, and `containers`,
 the indices of the listed containers above it, nearest first, which
 `addressed_chain` hands out along the path. Pinned by
 `test_computer_use_windows_containment.py` and
@@ -3840,7 +3811,7 @@ ones from the end of the first 512 (`windows_ffi_uia._with_children_in_view`, by
 cached rectangles), so the rows a long list was scrolled to can be read and clicked. The
 read stays capped and counts as truncated. Such a list puts another row at the same
 `walk_position` once it is scrolled, so a record also carries `walk_place`, which child it
-is at every level in the app's own order, and the lookup's drift check compares it.
+is at every level in the app's own order, and the lookup compares it.
 
 **The truncation note says what stopped the walk** (`walk_stop.py`). The macOS and
 Windows walks record one code on `Snapshot.walk_stop` through `walk_stop.reason`, by
@@ -3859,33 +3830,39 @@ only below `MAX_TREE_NODES_LIMIT`. When the rows were also cut to the response s
 says what a larger budget does then: the reply keeps its size, but the walk can reach
 the focus or content that is shown ahead of these rows. A time cut says to read
 again once the app is idle and that a larger budget does not help, because a larger
-budget only makes the next walk longer. For the cuts a budget does not lift,
-`walk_stop.window_note` replaces `TRUNCATED_WINDOW_NOTE`, which asks for a higher
-budget, with `CUT_WINDOW_NOTE`, which points at the tree's own note. A walk that
+budget only makes the next walk longer. A walk that
 records no code (the Linux driver, a backend-built snapshot) keeps the plain
 `[tree truncated at N nodes]`. The element lookup's early stop records none, since
 its walk is never shown. Pinned by `test_computer_use_walk_stop.py`, which also runs
 each walk's reason through its snapshot builder.
 
-**And that suppression ANNOUNCES itself** (`TRUNCATED_WINDOW_NOTE`, emitted by
-`render._render_image_note`). Truncation is the NORMAL state for a Chromium/Electron
-window at the shipped 1200-node default (Chrome measured 1475 nodes), so without the
-note `screenshot: true` on Chrome, Slack or VS Code would silently return nothing —
-the retry loop `SECURE_WINDOW_NOTE` and `OBS_SUPPRESSED_NOTE` exist to prevent.
-The note names the remedy (raise `max_tree_nodes` / `max_tree_depth`), because
-unlike the secure case this one is fixable by the caller, and it is checked AFTER
-`has_secure` so a window that is both keeps the more specific reason. The shipped
-`FakeComputerUseBackend` mirrors the refusal too, so deleting the production branch
-turns the suite red.
+**A cut tree does not cost the picture** (`service._checked_whole`). A walk that stopped at
+its budget does not say that the window holds no password field, so nothing is captured on
+it. Truncation is the NORMAL state for a Chromium/Electron window at the shipped 1200-node
+default (Chrome measured 1475 nodes), and the model used to be told to read the window again
+with a larger budget. Now the service has the window walked once more to its end, for that
+check alone (`SnapshotRequest.check_only`, up to `CHECK_MAX_NODES` nodes and
+`CHECK_MAX_DEPTH` levels, every child of every element), and the driver takes the picture on
+that walk, under the same floor as any. The tree is then read once more at the budget that was
+asked for, and that one is the answer. When anything in it says or stands other than in the first (`recognise.layout`), a
+clock included, or it holds a password field, the picture could show another state, so it is
+dropped. The macOS
+walk reads the role and the subrole of each node and records none; the Windows walk reads the
+secure verdict of each and records none; the Linux walk is its ordinary one at that budget. A
+row of an Apple Notes list that is out of view does not count as unread: no picture shows it.
+A password field found there gives `SECURE_WINDOW_NOTE`. When that walk does not reach the
+end either, by the platform's time limit or by its own, there is no picture and
+`UNCHECKED_WINDOW_NOTE` says so: unknown reads as present. Nothing more is walked when the
+tree was whole, when a password field was seen already, when no picture was asked for or when
+the session has no capture route. The owner's live stream does not make this walk: it holds
+the frames of a window whose walk was cut. Pinned by `test_computer_use_checked_whole.py`.
 
-**It fires only when an image was actually REQUESTED** (`walk_budget.want_image`;
+**The note fires only when an image was actually REQUESTED** (`walk_budget.want_image`;
 `None` — an unstamped, backend-built snapshot — still announces, since there the
 request is unknown and a spurious note is cheaper than a silent omission). Without
 that condition the note inverts into the same defect: every mutating action's refresh
 walk forces `want_image=False` by design, so a successful click on a browser window
-would come back announcing the suppression of an image nobody asked for and telling the
-model to "re-run with a higher `max_tree_nodes`" — an argument mutating tools do not
-accept. Both directions are
+would come back announcing the suppression of an image nobody asked for. Both directions are
 pinned by `test_computer_use_snapshot.py::TestASuppressedScreenshotAlwaysSaysSoWhy`,
 including one case through the real `dispatch_tool` path, because neither is visible
 to a `render_tree` unit test on its own.
@@ -4192,8 +4169,8 @@ one cursor, and one session's click could land in the other's window.
 `service._pointer_lane` holds one process-wide lock (`_POINTER_LANE`) around
 `backend.click` and `backend.drag` for a request whose `moves_pointer` is true, on a
 driver that sets `serializes_real_pointer` (the native macOS and Windows drivers).
-`service._aimed` takes it first, then checks the gesture's points against this
-session's snapshot and the window as they are now (`check_point_frame`, and the bounds
+`service._aimed` takes it first, then checks that the window is where the gesture was
+aimed (`check_point_frame`, and the bounds
 floor on a backend that does not confine natively), then calls the driver, which runs
 its whole gesture inside the lane, from its confinement check (`hwnd_owns_point` on
 Windows; on macOS `point_verdict`, with the look-past, over a window list it reads
@@ -5577,17 +5554,17 @@ touch them. They sit with `_SENSITIVE_HOME_DIRS` and the credential redaction:
   observed real filesystem paths, mounted volume names, bundle ids and document
   names in accessibility trees and window titles.
 - **Refusals go through the SAME exit as results** (`tools._refusal`). A refusal is
-  prose about the desktop: a fingerprint-drift message embeds
-  `render.describe_record` for the cached AND the fresh element (two accessibility
-  titles, each clipped to `DESCRIBE_TITLE_LIMIT` on one line, so no title line can
+  prose about the desktop: a refusal of an element that is not recognised embeds
+  `render.describe_record` (an accessibility
+  title, clipped to `DESCRIBE_TITLE_LIMIT` on one line, so no title line can
   pass for a tree line; `render.fit_ahead` keeps any refusal inside
   `RESPONSE_RESERVE`), a driver failure quotes the app label, `check_app` names
   the resolved bundle id. So `_refusal` applies both controls in the same order the
   result path does — `gate.apply_observation_ceiling` over the sentence as the
   `text` channel, then `policy.redact_result` — and when `element_values` is denied
   it replaces every quoted fragment with `<redacted:policy>`, keeping only the
-  actionable half. Without this, provoking a drift would be the one path around both
-  the redaction pass and the observation ceiling. The tree a drift or stale refusal
+  actionable half. Without this, provoking such a refusal would be the one path around both
+  the redaction pass and the observation ceiling. The tree it
   carries goes through `_render_snapshot` like any tree, after that sentence
   (`tools._refusal_with_state`), never inside it.
   Refusals that are 100% Kiro Crew's own static prose (the primary-enable refusal, the
@@ -6056,8 +6033,7 @@ incidental. Each was measured on Windows 11:
   reaches still walks to the ceiling and refuses as drift, as does a record with no
   position (-1). A walk that `MAX_WALK_SECS` ended before the position refuses as not
   responding instead, as a UI Automation timeout does, and keeps the snapshot: it says
-  nothing about which element is there. This walk is the drift check
-  (`lookup_checks_drift`), so the service makes none before it. The walk stays
+  nothing about which element is there. The walk stays
   eager, and a stopped walk sets `truncated`, so no caller can read one as a whole
   tree.
 - **Both walks read the control view.** No tree filter is set on the cache
@@ -6411,7 +6387,7 @@ Every asymmetry below follows from that:
   instead.** The only coordinate route here moves the real cursor, and `auto` must
   never resolve onto a pointer-moving method. So the chokepoint resolves a coordinate
   `auto` click with the left button and a click count of 1 or 2 to the indexed control
-  on top at the point, in `tools._run` before the drift check (`point_click.py`,
+  on top at the point, in `tools._run` (`point_click.py`,
   platform-free; the Windows roles, rung and wording are `point_click_windows.py`, the
   hit test `point_hit_windows.py`). The seams are `ComputerUseBackend.point_click_roles`,
   which only this driver sets, and `ComputerUseBackend.point_target`, whose default
@@ -6419,15 +6395,9 @@ Every asymmetry below follows from that:
   The role set is empty on macOS, Linux and the fake, so each
   keeps its own `auto` handling and their results are unchanged.
 
-  * **Only the cached, unexpired snapshot** (`service.cached`) is matched, so the point
-    names a control the model was shown. No state, or an expired one, refuses with the
-    ordinary "call computer_get_state" text; a fresh walk here would let the model press
-    a control it never saw.
-  * **The window must not have moved.** Element frames are window-local, so the point is
-    offset by the window origin. `WindowsBackend.window_bounds` reads `GetWindowRect`
-    live in the DPI scope the walk read `Snapshot.window_bounds` in; when the two differ
-    (`point_click.ERR_POINT_WINDOW_MOVED`) or either is missing
-    (`ERR_POINT_BOUNDS_UNKNOWN`), the click refuses.
+  * **The point is on what the model saw there** (`service.aim`), and the tree it is matched
+    against is the walk that says so, made just now. Element frames are window-local, so the
+    point is offset by that walk's window origin.
   * **The control is the one UI Automation's hit test finds ON TOP at the point**, never
     one chosen from the snapshot's rectangles: a walk carries no z-order, so an area rule
     would press a control hidden under a navigation flyout, which on a Settings window is
@@ -6471,13 +6441,11 @@ Every asymmetry below follows from that:
     (a tab item around the content panel the point is on), and that refuses as no
     control there (`ERR_NO_CONTROL_AT_POINT`), as does a hit with no usable frame.
     Exactly one record must then match. None refuses as not indexed
-    (`ERR_POINT_NOT_INDEXED`: the control appeared, moved or changed since the walk), or,
+    (`ERR_POINT_NOT_INDEXED`: the control appeared or moved since the walk), or,
     when the walk was cut off by `max_tree_nodes` or `max_tree_depth`, as truncated
     (`ERR_POINT_TRUNCATED`, naming the control and both budgets, then `global`). Several
     refuse as ambiguous (`ERR_POINT_AMBIGUOUS`, naming their indices), because a
-    look-alike in the same place cannot be told apart from the record. The live frame is
-    what the drift check lacks, so a control that moved since the walk refuses instead
-    of matching. A disabled hit refuses with the disabled text (`disabled_target`, "a
+    look-alike in the same place cannot be told apart from the record. A disabled hit refuses with the disabled text (`disabled_target`, "a
     click"), and the control around it is never pressed in its place, because a disabled
     button in a list row would otherwise select or open the row. A secure record is
     never pressed from a point: it has no frame here, so it never matches, and a match
@@ -6485,9 +6453,7 @@ Every asymmetry below follows from that:
     routes.
   * **The request becomes an element click**: `method` `accessibility`, `point` None and
     `ClickRequest.resolved_from` the point, so `moves_pointer` stays False and no pointer
-    audit or overlay runs. The verified element path then runs as for an
-    `element_index`: the drift check on the matched element against a fresh walk, then
-    the driver.
+    audit or overlay runs. The driver then runs as for an `element_index`.
   * **The driver re-checks the point before it acts.** Another window may have come on
     top since the walk, so `_press_point` runs `hwnd_owns_point` on `resolved_from` in
     the DPI scope first, and a point the window does not own refuses with
@@ -9242,7 +9208,7 @@ desktop content.
 
 **Why a whole array in one process.** `element_index` values only mean anything
 relative to the `computer_get_state` that produced them, and that mapping lives in
-a per-process `SnapshotIndex` with a 90s TTL. Two separate `kirocrew computer call`
+a per-process `SnapshotIndex`. Two separate `kirocrew computer call`
 invocations therefore cannot share indices at all — the second refuses with "no
 state for …". `--calls '[{"tool": …, "args": {…}}, …]'` exists so a
 snapshot-then-act sequence is reproducible from one command line;
@@ -9463,13 +9429,9 @@ computer use.
   that implements `live_frame` (the macOS, Windows and Linux X11 drivers); every other backend, and
   every teammate, keeps the relay. The stream is still not a recording of the screen: it
   shows one window, only while the agent drives it, and pauses on every floor.
-- **Coordinate clicking has no pixel→element verification.** Unlike element
-  addressing — where the fingerprint check turns an index into a real assertion —
-  a coordinate names a point the OS delivers to whatever is there *now*. There is
-  no drift check possible for it, so a coordinate click can land on a control that
-  moved after the screenshot. Mitigation is the model's own: prefer
-  `element_index`, and re-`computer_get_state` after anything that reflows a
-  window.
+- **A point inside a drawn surface is not checked.** On macOS and Windows a point goes with
+  the element that was under it (`service.aim`), but a canvas, a map or a video is one
+  element: that it shows something else now is not seen. On Linux a point is sent as it is.
 - **Background delivery does not keep a window behind the operator's.** No click,
   scroll or value change asks for the target window to come forward, but a window
   can still come forward. On macOS and on the built-in Windows driver the result
@@ -10189,22 +10151,25 @@ and tells the person as any job's does. The job's `timeout_secs` ends the run as
   still need them (under a second old, or after the running run's start or last
   Resume), never cut by count, because an idle time names the last event of its type
   however old.
-- **Step 3e, the pointer rule.** For a desktop session a pointer-moving call
-  (`request.moves_pointer`) is refused with nothing sent while the person used the
-  mouse or keyboard in the last second, moves and drags included, and while another
-  pointer-moving call of any session is in flight (`REFUSAL_POINTER_BUSY`), because
-  two calls would move the one pointer at once. An element action,
-  `app_post` and a key press are never asked.
 - **Step 5b, the click behind.** A desktop session's single or double left `global`
-  click on an app whose `AXFrontmost` is not a known `True` is refused with
-  `REFUSAL_CLICK_BEHIND` (`REFUSAL_CLICK_UNSURE` when the app does not say) until the ask
-  has tried a single or double left `sky_click` on that window
-  (`RunState.sky_clicked`, by `window_key`; a Resume keeps it, every ask starts empty).
-  Tried means that the driver answered, with a refusal too: where `sky_click` is
+  click on an app whose `AXFrontmost` is not a known `True` is sent as a `sky_click`, in the
+  same call, when the ask has not tried a single or double left one on that window
+  (`RunState.sky_clicked`, by `window_key`; a Resume keeps it, every ask starts empty), and
+  the result says so (`NOTE_SENT_BEHIND`): it would take the person's mouse and bring the app
+  over what they are doing. The next one there is a real click. Tried means that the driver
+  answered, with a refusal too: where `sky_click` is
   unavailable or the app's toolkit takes none, `global` is what is left. A call stopped
-  before the driver (the window moved) does not count, and neither does a `sky_click` with
+  before the driver does not count, and neither does a `sky_click` with
   another button or three clicks, which it has no form of. The app is asked once, before
   the click: one that loses the front during the call is still clicked.
+- **Then the pointer rule.** A desktop session's call that does move the pointer
+  (`request.moves_pointer`) waits while the person used the
+  mouse or keyboard in the last second, moves and drags included, and while another
+  pointer-moving call of any session is in flight, because
+  two calls would move the one pointer at once (`Hold.pointer_wait`). After
+  `POINTER_WAIT_SECS` (3 s) it is refused with nothing sent (`REFUSAL_PERSON_ACTIVE`,
+  `REFUSAL_POINTER_BUSY`). A Stop or a Pause ends the wait, and the hold is asked again
+  after it. An element action, `app_post`, `sky_click` and a key press never wait.
 
 **Screenshots** (the keystone's `desktop_agent_screenshots`, default off). Only a
 literal JSON `true` turns it on (`enable_state.desktop_agent_screenshots`), and
@@ -11471,7 +11436,7 @@ and is named to the hold as its target before any question about it. Input the p
 since the ask counts, also while that first read, or the start of the app, was under way. Every later call carries
 it into the dispatcher, which compares it with the window the app's name resolves to before it
 looks an index up (`structured.require`). Another window ends the run with nothing sent. Before
-each change the live window is read once more, in full (`structured.confirm`): a password field
+each change the window as it was just walked again is judged (`structured.confirm`): a password field
 in it leaves the rest to the person, a read that was cut hands over, and with another title than
 the judged one (`Window.title_mark`) nothing is done and the window is judged again: it can show another document.
 The same holds when any row says something else than when the move was judged, or the window has
@@ -12886,18 +12851,19 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/atspi_text.py` | Which parts of a long AT-SPI text a walk reads, and how they stand together |
 | `computer_use/credential_fields.py` | Takes credentials out of the texts of a tree or an app list, read whole and together, before any is cut |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
-| `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, the shared index's sweep of expired entries, drift message, and `ReadAgain`, the drift or stale refusal after which the window is read again |
+| `computer_use/index.py` | `SnapshotIndex`: the caps, `resolve`, `end_turn`, and `ReadAgain`, the refusal after which the window is read again |
+| `computer_use/recognise.py` | Which element of a window is the one a model was shown, and where a point on it is now: `element`, `point`, platform-free |
 | `computer_use/item_list_macos.py` | `ItemList`: the rows of the list of notes in Apple Notes that a macOS walk reads, when the others are slow |
 | `computer_use/tree_cut.py` | Which records a tree over `TREE_RESPONSE_BUDGET` shows: `wanted` (their order), `shown_lines` (the rows, and a line for each gap), platform-free |
 | `computer_use/refresh_diff.py` | The changed-rows refresh behind `computer_use.refresh_diff`: `Shown` (the lines one session was shown of one window), `keep`, `refreshed`, the rules and the words (`REPLACED`, `ONLY_CHANGED`, `GONE_ROWS`), platform-free |
 | `computer_use/window_change.py` | Whether a mutating action closed the window it acted on or opened another one of its app, and the dialog that holds a window's input: `read`, `compare`, `with_opened`, `blocker`, `blocked_line`, `with_blocker`, the two calls `tools._run` makes (`held_notes`, `with_named`, which apply `policy.check_app`) and the words (`WINDOW_CLOSED`, `NEW_WINDOW`, `NOT_READ`, `BLOCKED_BY`), platform-free |
-| `computer_use/lookup_drift.py` | The drift a backend's own element lookup found (`DriftFact`, `DriftResult`, `refused`) and `Drifted`, which `service.drift_refusal` maps to the drift refusal |
+| `computer_use/lookup_drift.py` | The drift a backend's own element lookup found (`DriftFact`, `DriftResult`, `refused`) and `Drifted`, which `service.drift_refusal` maps to the refusal of an element that is not recognised |
 | `computer_use/enable_state.py` | The keystone primary enable + the operator's app allow/deny lists + the `keep_screen_awake` and `desktop_agent_screenshots` switches (read fail-soft to off) |
 | `computer_use/backend.py` | `ComputerUseBackend` ABC, `UnsupportedBackend`, registry, the one platform branch, the shared launch flow (`run_launch`), the one exception-to-refusal seam of the native drivers (`run_guarded`) and the live stream's `live_frame` seam (`unsupported` unless a driver answers it) |
 | `computer_use/gate.py` | The SEL audit of every call, every real-pointer gesture and every keyboard focus take, plus the observation shims (`apply_observation_ceiling`, `permitted_observation_channels`, `withheld_screenshot_note`) the renderers route through, which withhold the screenshot channel from a desktop agent session while its switch is off |
 | `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, the desktop agent's hold, audit, target/freshness/input checks, driver dispatch and response shaping; the import path and patch surface (a `_facade_mirror` facade) of `tools_args` and `tools_shape` |
 | `computer_use/tools_shape.py` | The result shaping `tools` hands out: the app list and snapshot renderers, the element and frame payload readers, the desktop sentence and its detail strip, and the notes appended to a result |
-| `computer_use/desktop_agent/__init__.py` | The desktop agent's fail-closed entry points the chokepoint and the gate call: `desktop_caller`, `screenshots_withheld`, `hold_refusal`, `pointer_refusal`, `note_target`, `own_input`, and the per-thread call record (`calling`, `call_attested`) the observation ceiling reads |
+| `computer_use/desktop_agent/__init__.py` | The desktop agent's fail-closed entry points the chokepoint and the gate call: `desktop_caller`, `screenshots_withheld`, `hold_refusal`, `clicks_behind`, `pointer_wait`, `note_target`, `own_input`, and the per-thread call record (`calling`, `call_attested`) the observation ceiling reads |
 | `computer_use/desktop_agent/identity.py` | Whether a session key is a desktop agent session: the run's key, a slot of origin `desktop_agent`, or a sub-agent lineage reaching one, through lookups the dashboard installs; `desktop_caller` reads that with whether the key was attested (an unattested key never has a root, and is a desktop caller while a desktop turn is live) |
 | `computer_use/structured.py` | One tool call as data for a caller inside the gateway: `dispatch_structured` over the unchanged `tools.dispatch_tool`, the redacted rows of the window its text shows (`export`, `note`), and `call`, the same off the event loop inside the session's frame scope |
 | `computer_use/desktop_agent/loop.py` | A fast run from the request to its ending: the start bound, the steps, the pauses, the budgets and `Outcome` |

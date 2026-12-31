@@ -117,7 +117,6 @@ from kiro_crew.computer_use.types import (
     PLATFORM_WINDOWS,
     REFUSAL_DISABLED,
     SCROLL_DIRECTIONS,
-    SNAPSHOT_TTL_SECS,
     TOOL_CLICK,
     TOOL_DRAG,
     TOOL_END_TURN,
@@ -328,8 +327,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
         "maximum": MAX_ELEMENT_INDEX,
         "description": (
             f"The element's index from the most recent {TOOL_GET_STATE} result. "
-            "Refused if the window changed since then — call "
-            f"{TOOL_GET_STATE} again."
+            "If the window changed since then, the same element is found again; when it "
+            "cannot be told, nothing is done and the answer shows the window as it is now."
         ),
     }
     button_prop = {
@@ -356,7 +355,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "because this opens an application and nothing else. Returns the "
                 "new window's element tree, so you can act on it without a "
                 f"separate {TOOL_GET_STATE} call. If the app already has a window, "
-                "no second copy is opened: the refusal names that window and carries "
+                "no second copy is opened: the result names that window and carries "
                 "its element tree to act on. A cold start can take ten seconds; the "
                 "result says how long it took, so do NOT call this twice for one app. "
                 "The app can still come forward as it opens, so it may cover the "
@@ -384,7 +383,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "(roles, titles, values, available actions) plus, when permitted, "
                 "the path to a compressed screenshot. CALL THIS FIRST every turn "
                 "before any click/type/scroll: the other tools address elements by "
-                "the index this returns and refuse a stale one. The tree is the "
+                "the index this returns, and find the element again if the window "
+                "changed since. The tree is the "
                 "primary channel — read the screenshot file only when the tree is "
                 "insufficient. Password fields are reported as present but their "
                 "contents are never readable, and a window containing one is not "
@@ -719,11 +719,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
             "name": TOOL_END_TURN,
             "description": (
                 "Drop this session's cached window state now. A task does not "
-                "need to end with it: cached state expires on its own "
-                f"{SNAPSHOT_TTL_SECS} seconds after the read that made it. Call it "
-                "to release that state early, for example before a long pause, "
-                "and to end this session's hold on the screen at once when Keep "
-                "the screen awake is on."
+                "need to end with it. Call it to release that state, and to end "
+                "this session's hold on the screen at once when Keep the screen "
+                "awake is on."
             ),
             "inputSchema": {"type": "object", "properties": {}},
         },

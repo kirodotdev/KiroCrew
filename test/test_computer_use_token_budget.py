@@ -67,6 +67,7 @@ class Pin(NamedTuple):
 
 
 # One row per modeled window. Update a row in the diff that moves it, and say why.
+_CUT = "the line about a cut tree no longer asks for a larger budget to get the screenshot"
 PINS: dict[str, Pin] = {
     "mac-textedit": Pin(
         3051, 2969, 791, 192, 134, "the frame keeps to the pixel budget: 1207x951, not 1280x1008"
@@ -80,8 +81,8 @@ PINS: dict[str, Pin] = {
     "win-canvas": Pin(1037, 851, 104, 43, 256, _DRAWN),
     "web-508-r42": Pin(23302, 23107, 10499, 30, 4378, _NOTE),
     "web-508-r86": Pin(24981, 25123, 8963, 900, 4290, _FITTED),
-    "web-1200-r42": Pin(24967, 25106, 11182, 30, 4658, _FITTED),
-    "web-1200-r86": Pin(24971, 25091, 7122, 1530, 4078, _FITTED),
+    "web-1200-r42": Pin(24984, 25106, 11182, 30, 4658, _CUT),
+    "web-1200-r86": Pin(24974, 25091, 7122, 1530, 4078, _CUT),
 }
 
 
