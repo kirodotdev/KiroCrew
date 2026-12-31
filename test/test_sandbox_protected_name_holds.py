@@ -385,7 +385,6 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             # ``~/.config`` and ``~/.kiro`` hold the user's other tools' state.
             "~/.config/gcloud",
             "~/.config/gh",
-            "~/.config/glab-cli",
             "~/.kiro/crew-auth-staging",
             # The desktop app's data folder also holds the ``logs`` that ``kirocrew
             # desktop`` reads, so only its ``Network`` cookie jar is held.
@@ -576,7 +575,6 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "~/.azure": "standard",
         "~/.config/gcloud": "standard",
         "~/.config/gh": "strict",
-        "~/.config/glab-cli": "standard",
         "~/.docker": "standard",
         "~/.git-credentials": "cc",
         "~/.gnupg": "standard",

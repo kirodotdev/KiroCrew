@@ -484,7 +484,7 @@ Outer to inner:
 4. **OS sandbox** (`sandbox.py`). `agent.sandbox` defaults to `auto`, engaging
    OS-level isolation (user namespaces on Linux, `sandbox-exec`/Seatbelt on
    macOS) at the **standard** tier, which masks `~/.gnupg`, `~/.docker`,
-   `~/.azure`, `~/.config/gcloud`, `~/.config/glab-cli`, the crew vault and the desktop app's cookie
+   `~/.azure`, `~/.config/gcloud`, the crew vault and the desktop app's cookie
    jar but deliberately leaves
    `~/.aws`, `~/.ssh` and `~/.kube` visible so the `aws` CLI,
    `credential_process`, git-over-SSH and `kubectl` work inside the agent. Set

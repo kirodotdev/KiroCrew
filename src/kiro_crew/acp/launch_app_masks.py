@@ -2,8 +2,8 @@
 
 :func:`resolve_app_home_masks` says what one spawn must hide and where it may write;
 :func:`apply_app_home_masks` folds that into the launch request; :func:`app_agent_env`
-takes the ssh-agent variables out of the agent's environment and points it at its app's
-AWS profile. The launch tail (``acp.launch.launch``) calls the last two.
+takes the ssh-agent variables out of the agent's environment. The launch tail
+(``acp.launch.launch``) calls the last two.
 """
 
 from __future__ import annotations
@@ -35,7 +35,6 @@ class AppHomeMasks:
     mode: str
     hidden_dirs: tuple[str, ...] = ()
     hidden_files: tuple[str, ...] = ()
-    aws_profile: str = ""
     write_dirs: tuple[str, ...] | None = None
     declared: bool = False
 
@@ -109,8 +108,8 @@ def resolve_app_home_masks(
 
     A session not bound to an app's agent (``apps.agent_launch.bound_app``), or bound to
     one that declares neither key, gets *mode* and nothing else: its spawn is unchanged.
-    Otherwise every declared path that exists is hidden, ``~/.aws`` too when the app
-    names an AWS profile, so is the folder of the gateway's ssh-agent socket, and a
+    Otherwise every declared path that exists is hidden, so is the folder of the
+    gateway's ssh-agent socket, and a
     configured ``off`` is raised to ``standard`` so the masks apply. With
     ``agentWritableDirs``, *project_folder* (the session's working folder) and the listed
     folders are the ones left writable. Blocking (reads the manifest, stats the paths).
@@ -160,7 +159,6 @@ def resolve_app_home_masks(
         mode=raised,
         hidden_dirs=tuple(dict.fromkeys(dirs)),
         hidden_files=tuple(dict.fromkeys(files)),
-        aws_profile=declared.aws_profile,
         write_dirs=None if writable is None else _write_dirs(home, project_folder, writable),
         declared=True,
     )
@@ -206,22 +204,10 @@ async def apply_app_home_masks(
 
 
 async def app_agent_env(host: Any, env: dict[str, str], masks: AppHomeMasks) -> None:
-    """The app agent's environment: no agent socket, and its app's AWS profile.
-
-    ``~/.aws`` is hidden from it when its app names a profile. A spawn that is not an
-    app's own agent is not touched.
+    """The app agent's environment: no agent socket. A spawn that is not an app's own
+    agent is not touched.
     """
     if not masks.masked:
         return
     for name in AGENT_SOCKET_ENV:
         env.pop(name, None)
-    if not masks.aws_profile:
-        return
-    from kiro_crew.apps.agent_home_masks import aws_profile_env
-
-    env.pop("AWS_DEFAULT_PROFILE", None)
-    env.update(
-        await host._to_thread_guarding_sandbox(
-            aws_profile_env, masks.aws_profile, host._scratch_dir
-        )
-    )

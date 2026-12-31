@@ -2664,13 +2664,12 @@ own backend still writes it, and so does any in-gateway code your app runs.
 ### `agentHomeMasks`: Home Paths Your Own Agents Cannot See
 
 An app whose agents must not reach the person's sign-ins lists them, relative to the
-person's home folder, and may name one AWS profile:
+person's home folder:
 
 ```json
 {
   "agentHomeMasks": {
-    "hide": [".config/glab-cli", ".netrc", ".git-credentials"],
-    "awsProfile": "factory-readonly"
+    "hide": [".config/glab-cli", ".netrc", ".git-credentials"]
   }
 }
 ```
@@ -2684,11 +2683,6 @@ not changed.
 
 - `hide` lists at most 32 paths: no leading `/`, no `.`, `..` or empty part, no
   backslash or colon, and nothing at or beneath `.kiro` or `.kirocrew`.
-- `awsProfile` names a profile in the person's AWS config. It also hides `~/.aws`, and
-  your agents get `AWS_PROFILE` and an AWS config in their own scratch folder that
-  holds that profile alone, with an empty credentials file. Kiro Crew creates no
-  profile and no role. A profile that takes its credentials from another profile or
-  from the SSO cache does not resolve there.
 - A listed path that does not exist when the agent starts is not hidden until its next
   start.
 - Your agents never share a process with another session: a pooled or shared process
@@ -3296,8 +3290,7 @@ before it runs your command, which is the same silent failure:
 - `agentReadOnlyDirs` must be an array of at most 32 paths relative to the app's data
   directory (see [Agent read-only directories](#agent-read-only-directories))
 - `agentHomeMasks` must be an object with at most `hide` (an array of at most 32 paths
-  relative to the home folder) and `awsProfile` (a profile name) (see
-  [Agent home masks](#agent-home-masks))
+  relative to the home folder) (see [Agent home masks](#agent-home-masks))
 - `agentWritableDirs` must be an array of at most 32 paths relative to the home folder
   (see [`agentWritableDirs`](#agentwritabledirs-the-only-folders-your-own-agents-write))
 - `ownerCeilings` must be an array of 1 to 4 ceilings in the grammar of

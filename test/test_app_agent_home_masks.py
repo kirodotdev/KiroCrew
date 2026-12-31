@@ -1,14 +1,12 @@
 """An app's own agents run with folders of the person's home hidden: ``agentHomeMasks``.
 
-An app lists ``$HOME``-relative paths in ``app.json`` (``hide``), and may name one AWS
-profile (``awsProfile``). Every agent process Kiro Crew starts for a session bound to the
-app's own agent (``apps.agent_launch.bind_session_app_agent``) runs with those paths
-masked, and with ``~/.aws`` masked when a profile is named, also while the gateway's
-``agent.sandbox`` is ``off``: the spawn is raised to the ``standard`` tier for it. A
-session that is not bound to an app's agent is unchanged. These cases pin the manifest
-field, the launch tail's resolution, the pool and runtime-sharing refusals, the AWS
-profile config, and the standard tier's ``.config/glab-cli`` entry. The real-kernel
-proof is ``test_app_agent_home_masks_real_sandbox.py``.
+An app lists ``$HOME``-relative paths in ``app.json`` (``hide``). Every agent process
+Kiro Crew starts for a session bound to the app's own agent
+(``apps.agent_launch.bind_session_app_agent``) runs with those paths masked, also while
+the gateway's ``agent.sandbox`` is ``off``: the spawn is raised to the ``standard`` tier
+for it. A session that is not bound to an app's agent is unchanged. These cases pin the
+manifest field, the launch tail's resolution and the pool and runtime-sharing refusals.
+The real-kernel proof is ``test_app_agent_home_masks_real_sandbox.py``.
 """
 
 from __future__ import annotations
@@ -25,7 +23,7 @@ from kiro_crew.platform.interfaces import SpawnIdentity
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths only")
 
-_DECL = {"hide": [".config/glab-cli", ".netrc", ".git-credentials"], "awsProfile": "app-ro"}
+_DECL = {"hide": [".config/glab-cli", ".netrc", ".git-credentials"]}
 
 
 @pytest.fixture
@@ -37,8 +35,6 @@ def home(tmp_path, monkeypatch) -> Path:
     (home / ".aws").mkdir()
     (home / ".aws" / "credentials").write_text("[default]\nkey = stand-in\n")
     monkeypatch.setenv("HOME", str(home))
-    # The gateway's own AWS config, which the test floor may point elsewhere.
-    monkeypatch.setenv("AWS_CONFIG_FILE", str(home / ".aws" / "config"))
     # The runner's own ssh-agent socket folder would join the hidden set.
     monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
     # A host that can apply the masks, so these tests do not need a working sandbox;
@@ -102,8 +98,7 @@ class TestTheManifestField:
             ([".netrc"], "agentHomeMasks must be an object"),
             ({"hide": ".netrc"}, "agentHomeMasks.hide must be a list of paths"),
             ({"hide": [".x"] * 33}, "agentHomeMasks.hide must list at most 32 paths"),
-            ({"awsProfile": "bad name"}, "agentHomeMasks.awsProfile must be an AWS profile name"),
-            ({"awsProfile": 3}, "agentHomeMasks.awsProfile must be an AWS profile name"),
+            ({"awsProfile": "app-ro"}, "agentHomeMasks has an unknown key: awsProfile"),
             ({"hide": [], "other": 1}, "agentHomeMasks has an unknown key: other"),
         ],
     )
@@ -111,9 +106,8 @@ class TestTheManifestField:
         manifest = AppManifest.from_dict(_manifest(decl))
         assert message in manifest.validate()
 
-    def test_a_profile_masks_the_aws_folder(self):
-        parsed = agent_home_masks.parse({"hide": [".netrc"], "awsProfile": "app-ro"})
-        assert parsed.paths() == (".netrc", ".aws")
+    def test_the_paths_are_the_valid_hide_entries(self):
+        assert agent_home_masks.parse({"hide": [".netrc", "../x"]}).paths() == (".netrc",)
         assert agent_home_masks.parse(None).paths() == ()
 
 
@@ -123,10 +117,10 @@ class TestTheLaunchTail:
 
         masks = resolve_app_home_masks(SpawnIdentity("app-sess"), "off")
         assert masks.mode == "standard"
-        assert set(masks.hidden_dirs) == {str(home / ".config" / "glab-cli"), str(home / ".aws")}
+        # ``~/.aws`` exists but is not listed, so it stays visible.
+        assert masks.hidden_dirs == (str(home / ".config" / "glab-cli"),)
         # ``.git-credentials`` is absent on this home, so there is nothing to bind over.
         assert masks.hidden_files == (str(home / ".netrc"),)
-        assert masks.aws_profile == "app-ro"
 
     def test_a_stricter_configured_tier_is_kept(self, home, bound):
         from kiro_crew.acp.launch_app_masks import resolve_app_home_masks
@@ -139,7 +133,7 @@ class TestTheLaunchTail:
         for key in ("other-sess", ""):
             masks = resolve_app_home_masks(SpawnIdentity(key), "off")
             assert masks.mode == "off"
-            assert (masks.hidden_dirs, masks.hidden_files, masks.aws_profile) == ((), (), "")
+            assert (masks.hidden_dirs, masks.hidden_files) == ((), ())
 
     def test_an_app_without_the_key_is_unchanged(self, home, bound):
         from kiro_crew.acp.launch_app_masks import resolve_app_home_masks
@@ -191,7 +185,7 @@ class TestTheLaunchRequest:
         request, masks = asyncio.run(apply_app_home_masks(self._request("app-sess"), False))
         assert request.sandbox_mode == "standard"
         assert request.extra_hidden_dirs[0] == "/already"
-        assert str(home / ".aws") in request.extra_hidden_dirs
+        assert str(home / ".config" / "glab-cli") in request.extra_hidden_dirs
         assert masks.masked
         assert masks.wrap_options() == {"extra_hidden_files": (str(home / ".netrc"),)}
 
@@ -227,47 +221,6 @@ class TestSharedProcesses:
     def test_an_unreadable_manifest_keeps_the_session_out_of_shared_processes(self, home, bound):
         bound["manifest"] = None
         assert agent_home_masks.session_declares_masks("app-sess") is True
-
-
-class TestTheAwsProfile:
-    def test_the_agent_config_holds_the_named_profile_only(self, home, tmp_path):
-        (home / ".aws" / "config").write_text(
-            "[default]\nregion = us-east-1\n\n"
-            "[profile app-ro]\ncredential_process = stand-in --role ReadOnly\n"
-            "sso_session = corp\n\n"
-            "[profile admin]\ncredential_process = stand-in --role Admin\n\n"
-            "[sso-session corp]\nsso_region = us-east-1\n"
-        )
-        scratch = tmp_path / "scratch"
-        scratch.mkdir()
-        env = agent_home_masks.aws_profile_env("app-ro", scratch)
-        assert env["AWS_PROFILE"] == "app-ro"
-        text = Path(env["AWS_CONFIG_FILE"]).read_text()
-        assert "[profile app-ro]" in text and "ReadOnly" in text and "[sso-session corp]" in text
-        assert "Admin" not in text and "[default]" not in text
-        assert Path(env["AWS_SHARED_CREDENTIALS_FILE"]).read_text() == ""
-        assert Path(env["AWS_CONFIG_FILE"]).parent.parent == scratch
-
-    def test_a_profile_the_home_does_not_define_gets_an_empty_config(self, home, tmp_path):
-        scratch = tmp_path / "scratch"
-        scratch.mkdir()
-        env = agent_home_masks.aws_profile_env("app-ro", scratch)
-        assert env["AWS_PROFILE"] == "app-ro"
-        assert Path(env["AWS_CONFIG_FILE"]).read_text() == ""
-
-    def test_with_no_scratch_folder_nothing_is_readable(self, home):
-        import os
-
-        env = agent_home_masks.aws_profile_env("app-ro", None)
-        assert env["AWS_CONFIG_FILE"] == os.devnull
-        assert env["AWS_SHARED_CREDENTIALS_FILE"] == os.devnull
-
-
-def test_every_tier_hides_glab_sign_in() -> None:
-    from kiro_crew import sandbox_tiers
-
-    for tier in (sandbox_tiers._STANDARD_DIRS, sandbox_tiers._STRICT_DIRS, sandbox_tiers._CC_DIRS):
-        assert ".config/glab-cli" in tier
 
 
 @pytest.mark.parametrize("backend", ["namespace", "seatbelt"])

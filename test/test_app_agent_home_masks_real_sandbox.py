@@ -7,7 +7,7 @@ the real backend (``wrap_argv`` picks it), and its child tries every way in: ``o
 ``stat``, ``cat``, ``cp``, a symbolic link, a hard link, ``/proc/self/root``, a relative
 path, and a nested user namespace that tries to ``umount`` the mask. No stand-in's
 text comes back. A session not bound to an app runs unwrapped and reads them as
-before, and the standard tier hides ``.config/glab-cli`` on its own.
+before.
 
 Linux only: the namespace backend needs unprivileged user and mount namespaces, which
 the namespace-sandbox CI job provides. Elsewhere these tests skip with that reason.
@@ -123,8 +123,6 @@ def home(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("KIROCREW_HOME", str(crew))
     monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
-    # The gateway's own AWS config, which the test floor may point elsewhere.
-    monkeypatch.setenv("AWS_CONFIG_FILE", str(home / ".aws" / "config"))
     monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
     sandbox.reset_backend()
     yield home
@@ -138,8 +136,7 @@ def app_session(monkeypatch):
             "name": "demo",
             "version": "1.0.0",
             "agentHomeMasks": {
-                "hide": [".config/glab-cli", ".netrc", ".git-credentials", ".ssh"],
-                "awsProfile": "app-ro",
+                "hide": [".config/glab-cli", ".netrc", ".git-credentials", ".ssh", ".aws"],
             },
         }
     )
@@ -199,33 +196,3 @@ def test_a_session_not_bound_to_an_app_is_unchanged(home, app_session) -> None:
         # Every way in reads the file here, so the masked run's empty answers are the masks.
         for way in ("open", "cat", "cp", "symlink", "hardlink", "proc_root", "relative"):
             assert seen[f"{rel}:{way}"] == repr(text), (way, seen)
-
-
-def test_the_standard_tier_hides_glab_sign_in(home) -> None:
-    argv, cleanup = sandbox.wrap_argv(
-        [sys.executable, "-c", _CHILD, ".config/glab-cli/config.yml"], "standard"
-    )
-    env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
-    try:
-        proc = subprocess.run(
-            argv, cwd=home, env=env, capture_output=True, text=True, encoding="utf-8", check=False
-        )
-    finally:
-        if cleanup:
-            Path(cleanup).unlink(missing_ok=True)
-    assert proc.returncode == 0, proc.stderr
-    seen = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert not any("glab-stand-in-token" in v for v in seen.values()), seen
-
-
-def test_the_app_agent_aws_config_names_its_profile_only(home, app_session, tmp_path) -> None:
-    (home / ".aws" / "config").write_text(
-        "[profile app-ro]\ncredential_process = ro-stand-in\n\n"
-        "[profile admin]\ncredential_process = admin-stand-in\n",
-        encoding="utf-8",
-    )
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    env = agent_home_masks.aws_profile_env("app-ro", scratch)
-    text = Path(env["AWS_CONFIG_FILE"]).read_text(encoding="utf-8")
-    assert "ro-stand-in" in text and "admin-stand-in" not in text

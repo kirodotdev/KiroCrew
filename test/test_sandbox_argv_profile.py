@@ -291,13 +291,8 @@ class TestBuildSeatbeltProfile:
         (home / ".config" / "gcloud").mkdir(parents=True)
         monkeypatch.setenv("HOME", str(home))
 
-        # Both of the standard tier's ``~/.config`` masks lifted, so nothing under it is hidden.
         profile = _build_seatbelt_profile(
-            "standard",
-            extra_visible_dirs=(
-                str(home / ".config" / "gcloud"),
-                str(home / ".config" / "glab-cli"),
-            ),
+            "standard", extra_visible_dirs=(str(home / ".config" / "gcloud"),)
         )
 
         assert f'(deny file-read* (subpath "{home / ".config" / "gcloud"}"))' not in profile

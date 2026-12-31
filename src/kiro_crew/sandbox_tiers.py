@@ -862,8 +862,6 @@ _STRICT_DIRS: list[str] = [
     ".gpg",
     ".config/gcloud",
     ".config/gh",
-    # glab's sign-in (its token). Hidden in every mode, as gcloud's is.
-    ".config/glab-cli",
     ".azure",
     ".docker",
     ".kube",
@@ -902,7 +900,6 @@ _STANDARD_DIRS: list[str] = [
     ".gnupg",
     ".gpg",
     ".config/gcloud",
-    ".config/glab-cli",
     ".azure",
     ".docker",
     # Secret vault — hidden in every mode (see _STRICT_DIRS note above).
@@ -935,7 +932,6 @@ _CC_DIRS: list[str] = [
     ".gnupg",
     ".gpg",
     ".config/gcloud",
-    ".config/glab-cli",
     ".azure",
     ".docker",
     ".kube",
