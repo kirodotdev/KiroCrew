@@ -24111,6 +24111,7 @@
     "start_now_cost": "Esegue subito il tuo messaggio, prima del limite. Gli altri messaggi in attesa mantengono il loro posto.",
     "start_now_detail": "Esegue questo turno oltre il limite che lo trattiene, usando un avvio anticipato. Gli altri turni in coda mantengono il loro posto. Se ne possono avviare in anticipo fino a due alla volta.",
     "start_now_limit": "Due messaggi sono già stati avviati in anticipo. Riprova quando uno finisce. Fino ad allora, Avvia ora viene rifiutato.",
+    "start_now_unknown": "Non è stato possibile leggere il numero di avvii anticipati, quindi Avvia ora può ancora essere rifiutato.",
     "start_now_memory": "L'host non può confermare che sia disponibile memoria sufficiente. Riprova tra poco.",
     "start_now_failed": "Avvio immediato non riuscito.",
     "started_ahead": "Il proprietario della Crew ha avviato un turno prima della coda.",
