@@ -8,12 +8,9 @@ origin, while the record is fresh.
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from pathlib import Path
 
 import push_guard_helpers
-import pytest
 from push_guard_helpers import (
     _PG,
     _commit_tree,
@@ -23,6 +20,7 @@ from push_guard_helpers import (
     _rev,
     _run_push_guard,
 )
+from signing_helpers import STAND_IN_OPENPGP_SIGNING
 
 # pytest resolves a fixture in the requesting test's module, so each shared
 # fixture this module uses is bound here by name.
@@ -131,22 +129,12 @@ class TestSafeRecordWritten:
         assert "no SAFE record was written" in stderr
         assert not _record_path(clone_dir, head).exists()
 
-    def test_verify_safe_reads_the_commit_time_under_log_show_signature(self, repo_pair, tmp_path):
+    def test_verify_safe_reads_the_commit_time_under_log_show_signature(self, repo_pair):
         # A signed commit under log.showSignature makes `git log` print a verification
         # line before the format output.
-        ssh_keygen = shutil.which("ssh-keygen")
-        if ssh_keygen is None:
-            pytest.skip("ssh-keygen is not installed, so no commit can be signed")
-        key = tmp_path / "signing-key"
-        subprocess.run(
-            [ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
-            check=True,
-            capture_output=True,
-            timeout=push_guard_helpers._SUBPROCESS_TIMEOUT_S,  # flake-ok: backstop for a hung binary
-        )
         clone_dir, _ = repo_pair
-        _git(clone_dir, "config", "gpg.format", "ssh")
-        _git(clone_dir, "config", "user.signingkey", str(key))
+        for key, value in STAND_IN_OPENPGP_SIGNING:
+            _git(clone_dir, "config", key, value)
         _git(clone_dir, "config", "commit.gpgSign", "true")
         _passed_feature(clone_dir)
         _git(clone_dir, "config", "log.showSignature", "true")

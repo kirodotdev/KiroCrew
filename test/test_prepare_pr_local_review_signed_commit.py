@@ -8,15 +8,12 @@ message, so they would be read as its title.
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 from push_guard_helpers import _git
+from signing_helpers import STAND_IN_OPENPGP_SIGNING
 from skill_script_helpers import load_skill_script
-
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 SCRIPT = (
     Path(__file__).resolve().parents[1]
@@ -46,21 +43,11 @@ def test_a_published_body_keeps_its_leading_whitespace(
 def test_intent_title_is_the_subject_of_a_signed_commit_under_show_signature(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ssh_keygen = shutil.which("ssh-keygen")
-    if ssh_keygen is None:
-        pytest.skip("ssh-keygen is not installed, so no commit can be signed")
-    key = tmp_path / "signing-key"
-    subprocess.run(
-        [ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
-        check=True,
-        capture_output=True,
-        timeout=FALLBACK_TIMEOUT_SECS,  # flake-ok: backstop for a hung binary
-    )
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(str(repo), "init", "-q", "-b", "main")
-    _git(str(repo), "config", "gpg.format", "ssh")
-    _git(str(repo), "config", "user.signingkey", str(key))
+    for key, value in STAND_IN_OPENPGP_SIGNING:
+        _git(str(repo), "config", key, value)
     _git(str(repo), "commit", "-q", "-S", "--allow-empty", "-m", "feat(thing): add VALUE")
     _git(str(repo), "config", "log.showSignature", "true")
 

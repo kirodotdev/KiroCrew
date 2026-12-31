@@ -4004,6 +4004,9 @@ about the code. Each is a hermeticity gap, and each has one fix:
   once, in `pytest_configure`, under the operator's environment, and puts that directory
   first on `PATH`; `npm` and `npx` sit beside it. A test that drives another shimmed tool
   resolves it the same way before it changes `HOME`, `$XDG_CONFIG_HOME` or the CWD.
+  `process.execPath` can itself name a launcher script that runs tools from `PATH` before
+  it starts the real binary, so a child env keeps node's folder first and the rest of
+  `PATH` after it, never node's folder alone (`test/test_kas_key_preload.py`).
 - **The interpreter decides where recursion gives way.** A test that pinned "decode
   succeeds but encode fails" for a 2,000-deep JSON body met an interpreter that did both;
   assert the invariant across all three outcomes, and walk a deep structure iteratively
@@ -4067,6 +4070,22 @@ about the code. Each is a hermeticity gap, and each has one fix:
   `resolve_ssh_auth_sock` on `subprocess_env` itself, and its stand-in wrap reports the
   forward it applied through `forward_ssh_auth_sock_out`: a wrap that reports nothing
   reads as a refused forward, and the step then starts with no agent socket.
+- **The KAS pin is the host's.** `kas_pin.host_pin_version` reads the host through
+  `constants._host_glibc_version` to pick the pin, so on a host where it picks the other
+  pin, a test that lays down or names `KAS_PIN_VERSION` fails: an install test raised
+  `KasBundleError`, and a packaged-engine start test downloaded a real engine. A test that
+  reaches the pin lookup pins that reader to `None`, the normal pin on every host, as the
+  autouse fixtures of `test/test_kas_bundle.py` and `test/test_kas_platform_wheel.py` do;
+  a test of the host pin itself sets its own value.
+- **The host's signing tool may not sign.** A test whose subject is how a signed commit is
+  read uses `STAND_IN_OPENPGP_SIGNING` (`test/signing_helpers.py`). Its git config makes
+  `git commit -S` run `test/fixtures/stand-in-gpg.sh` from its absolute checkout path, so
+  a noexec temp directory does not block it. OpenPGP commit signing works on every git
+  version the suite supports, and the stand-in does not use a host signing tool, so every
+  host writes the same `gpgsig` header and no test skips where a signing tool is missing.
+  Its verify step prints `No signature`, so a reader that keeps signature lines fails its
+  test. A host `ssh-keygen` that cannot sign failed such tests at `git commit -S`, before
+  anything was read.
 
 ## Running the suite: the defaults, and how to narrow safely
 
