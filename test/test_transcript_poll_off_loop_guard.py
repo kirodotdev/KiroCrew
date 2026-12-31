@@ -38,6 +38,9 @@ READERS = frozenset({"read_messages", "_read_messages"})
 WAIT = "async_wait_until"
 #: The arguments of ``async_wait_until`` that it evaluates where the poll runs.
 EVALUATED = frozenset({"predicate", "describe"})
+#: How many parsed modules :class:`Scan` keeps. Each question about a module follows the last one
+#: closely, so a few are enough; keeping every one holds over 1 GB until the scan ends.
+KEPT_TREES = 32
 
 
 def scanned_files(root: Path) -> list[Path]:
@@ -54,7 +57,7 @@ def _called(node: ast.Call) -> str | None:
 
 
 class Scan:
-    """The scanned tree: each module parsed once, and the functions in it that read."""
+    """The scanned tree: the functions in each module that read, and the modules last parsed."""
 
     def __init__(self, root: Path, files: list[Path] | None = None) -> None:
         self.root = root
@@ -71,9 +74,12 @@ class Scan:
     def tree(self, path: Path) -> ast.Module | None:
         if path not in self._trees:
             try:
-                self._trees[path] = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+                tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
             except (OSError, SyntaxError, ValueError):
-                self._trees[path] = None
+                tree = None
+            while len(self._trees) >= KEPT_TREES:
+                del self._trees[next(iter(self._trees))]
+            self._trees[path] = tree
         return self._trees[path]
 
     def _imports(self, path: Path) -> tuple[dict[str, tuple[Path, str]], dict[str, Path]]:
