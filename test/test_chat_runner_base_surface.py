@@ -562,7 +562,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_MAX_TCID_SOURCES", "value", "int"),
         ("_MAX_TCID_LEN", "value", "int"),
         ("_tcid_identity_key", "function", "(tcid: 'str | None') -> 'str'"),
-        ("_tool_meta", "function", "(event: \"'LLMEvent'\") -> 'dict[str, str] | None'"),
+        (
+            "_tool_meta",
+            "function",
+            "(event: \"'LLMEvent'\", *, refusal: 'bool' = False) -> 'dict[str, str] | None'",
+        ),
         ("_tool_call_ws_payload", "function", "(event: \"'LLMEvent'\") -> 'dict[str, str | bool]'"),
     ),
     "turn_spec_hooks": (
