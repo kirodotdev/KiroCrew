@@ -611,12 +611,12 @@ def test_the_machine_token_is_judged_at_its_configured_spelling(tmp_path, monkey
     # ``..`` after a linked folder walks up from the link's referent, as the token reader's
     # own open does; collapsing it lexically would name another file.
     from kiro_crew.agent_sdk import kas_machine
-    from kiro_crew.security import paths_disk_targets
+    from kiro_crew.security import disk_targets
 
     configured = str(tmp_path / "link" / ".." / "token")
     monkeypatch.setattr(kas_machine, "fenced_token_path", lambda: configured)
 
-    assert paths_disk_targets._machine_token_targets_on_disk() == (configured,)
+    assert disk_targets._machine_token_targets_on_disk() == (configured,)
 
 
 def test_a_hard_link_to_a_relocated_scratch_temp_is_refused_and_a_lockfile_is_not(
