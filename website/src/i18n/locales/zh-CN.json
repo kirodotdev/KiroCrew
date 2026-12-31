@@ -18453,6 +18453,7 @@
         "off_note": "已关闭：下方列表中的任何人都不能通过 Slack 使用此 Crew。",
         "on_note": "已开启：下方经 Slack 核实的人可以通过 Slack 使用此 Crew。",
         "warning_title": "你添加的每个人都以你的身份操作",
+        "warning_short": "他们可以使用你的文件、Git 和云凭据、已连接工具、其他对话、已保存记忆，以及此 Crew 记住的内容。",
         "warning_acts_as_you": "他们可以以你的身份让此 Crew 执行工作，并使用你的文件、Git 和云凭据以及已连接工具。",
         "warning_threads": "他们可以查看并操作自己参与的任何 Slack 话题。",
         "warning_memory": "他们还可以读取你的其他对话和此 Crew 已保存记忆，并更改此 Crew 记住的内容。",
