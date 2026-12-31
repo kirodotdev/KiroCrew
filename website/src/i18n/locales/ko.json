@@ -5860,7 +5860,6 @@
       "downloading_percent": "다운로드 중 {{percent}}%",
       "open_update_settings": "업데이트 설정 열기",
       "update_available": "업데이트 있음",
-      "update_short": "업데이트",
       "update_ready": "업데이트 준비됨",
       "update_when_i_restart": "다시 시작할 때 업데이트",
       "installing": "업데이트 설치 중…",

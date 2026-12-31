@@ -114,11 +114,11 @@
 .topbar.topbar-single:has([data-bar-stack]) .tb-update-slot{position:absolute;top:calc(100% + 6px);right:6px}
 .topbar.topbar-single:has([data-bar-stack]) .tb-update-slot [data-testid='update-pill']{box-shadow:var(--shadow-float);background:linear-gradient(var(--accent-subtle),var(--accent-subtle)) var(--bg)}
 .topbar.topbar-single:has([data-bar-stack][data-covered]) .tb-update-slot{visibility:hidden}
-/* Hanging, the 88px pill has no room for "Update available" beside the chip:
-   it reads its one-word form (`UpdatePill`), and the hover tip the full one. */
-.tb-update-short{display:none}
-.topbar.topbar-single:has([data-bar-stack]) .tb-update-slot .tb-update-full{display:none}
-.topbar.topbar-single:has([data-bar-stack]) .tb-update-slot .tb-update-short{display:inline}
+/* Hanging, the pill is icon-only: no word fits whole beside the chip in
+   every locale, and a lone "Update" read as an install button. Its name
+   stays "Open update settings"; its hover tip says "Update available". */
+.topbar.topbar-single:has([data-bar-stack]) .tb-update-slot .tb-update-label{display:none}
+.topbar.topbar-single:has([data-bar-stack]) .tb-update-slot [data-testid='update-pill']{width:28px;padding:0;justify-content:center}
 
 /* Each side group is a size-query container. Inline-size containment also stops
    the group contributing its content width to the track it sits in, which is

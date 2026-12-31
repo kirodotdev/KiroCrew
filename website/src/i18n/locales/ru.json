@@ -6184,7 +6184,6 @@
       "downloading_percent": "Загрузка {{percent}}%",
       "open_update_settings": "Открыть настройки обновления",
       "update_available": "Доступно обновление",
-      "update_short": "Обновление",
       "update_ready": "Обновление готово",
       "update_when_i_restart": "Обновить при перезапуске",
       "installing": "Устанавливается обновление...",

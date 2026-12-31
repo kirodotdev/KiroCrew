@@ -5860,7 +5860,6 @@
       "downloading_percent": "下载中 {{percent}}%",
       "open_update_settings": "打开更新设置",
       "update_available": "有可用更新",
-      "update_short": "更新",
       "update_ready": "更新已就绪",
       "update_when_i_restart": "重启时更新",
       "installing": "正在安装更新…",

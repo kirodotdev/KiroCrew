@@ -175,13 +175,15 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
           await expect(page.getByTestId('member-panel-toggle')).toBeVisible()
           if (remote) await expect(page.locator('.tb-crew-active-chip')).toBeVisible()
           if (update) {
-            // Hanging beside the chip it reads its one-word form, whole: the
-            // full "Update available" was cut to "Updat…" in the 88px pill.
+            // Hanging beside the chip the pill is icon-only (no word fits whole in every
+            // locale), still named for assistive tech, and big enough to tap.
             const pill = page.getByTestId('update-pill')
             await expect(pill).toBeVisible()
-            await expect(pill.getByTestId('update-pill-short')).toBeVisible()
-            await expect(pill.getByTestId('update-pill-short')).toHaveText('Update')
-            await expect.poll(() => pill.getByTestId('update-pill-short').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+            await expect(pill).toHaveAccessibleName(/\S/)
+            await expect(pill.locator('.tb-update-label')).toBeHidden()
+            const size = await pill.boundingBox()
+            expect(size!.width).toBeGreaterThanOrEqual(24)
+            expect(size!.height).toBeGreaterThanOrEqual(24)
           }
           // The pinned chip is in the row even when it has no room on screen.
           if (crews === 'pinned') await expect(page.getByTestId('crew-chip-row').locator('button')).toHaveCount(1)
@@ -195,6 +197,10 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
               ...controls.filter(c => overlap(chip, c.box) > 0).map(c => `${c.id} overlaps the name chip by ${overlap(chip, c.box).toFixed(0)}px²`),
               ...controls.filter(c => !c.onScreen).map(c => `${c.id} is off screen`),
               ...controls.filter(c => !c.own).map(c => `${c.id} does not take its own tap`),
+              // The hanging pill draws over no other control in the bar.
+              ...controls.filter(c => c.id === 'update-pill').flatMap(p => controls
+                .filter(c => c !== p && overlap(p.drawn, c.drawn) > 0)
+                .map(c => `update-pill overlaps ${c.id}`)),
             ]
           }).toEqual([])
           if (remote) {

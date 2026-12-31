@@ -6076,7 +6076,6 @@
       "downloading_percent": "Téléchargement {{percent}} %",
       "open_update_settings": "Ouvrir les réglages de mise à jour",
       "update_available": "Mise à jour disponible",
-      "update_short": "Mise à jour",
       "update_ready": "Mise à jour prête",
       "update_when_i_restart": "Mettre à jour au redémarrage",
       "installing": "Installation de la mise à jour…",

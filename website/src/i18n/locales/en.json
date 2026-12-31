@@ -2650,7 +2650,6 @@
       "downloading_percent": "Downloading {{percent}}%",
       "open_update_settings": "Open update settings",
       "update_available": "Update available",
-      "update_short": "Update",
       "update_ready": "Update ready",
       "update_when_i_restart": "Update when I restart",
       "installing": "Installing update…",

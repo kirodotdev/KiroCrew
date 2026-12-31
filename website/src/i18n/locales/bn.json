@@ -5968,7 +5968,6 @@
       "downloading_percent": "ডাউনলোড হচ্ছে {{percent}}%",
       "open_update_settings": "আপডেট সেটিংস খুলুন",
       "update_available": "আপডেট উপলব্ধ",
-      "update_short": "আপডেট",
       "update_ready": "আপডেট প্রস্তুত",
       "update_when_i_restart": "আমি রিস্টার্ট করলে আপডেট করো",
       "installing": "আপডেট ইনস্টল হচ্ছে…",
