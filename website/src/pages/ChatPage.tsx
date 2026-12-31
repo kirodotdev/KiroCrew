@@ -130,6 +130,10 @@ import { isUntitledSession, sessionDisplayTitle } from '../utils/sessionDisplayT
 import { linkSlotKey } from '../utils/sessionKeys'
 import { openPinnedMemory, PinnedMemoryRevealContext } from './chat/PinnedMemoryTab'
 import { FilePopoutHost } from '../components/FilePopoutHost'
+import WorkViewSwitch, { type WorkView } from './chat/page/WorkViewSwitch'
+import { GAP_PX, ONE_VIEW_BELOW, workWidthWithoutList, useWindowWidth } from './chat/workLayout'
+import { useRailWidth } from '../hooks/useRailWidth'
+import { useSafeAreaSideX } from '../lib/safeAreaSideX'
 
 /**
  * Horizontal room the chat pane reclaims (negative margin) while the desktop
@@ -1183,7 +1187,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     closeSidebar, chatContainerRef, containerH, activitySlot, refreshActivitySlot, hasTaskDashboard, sidePanelWantsMount, inlineSidePanelShowing, drawerDragging, revealSourceLink, previewExpanded, sidebarOpen,
     sidebarOnScreen, flyoutTriggerRef, flyoutSurfaceRef, flyoutEligible, flyout, expandFrom, expandSidebar,
   } = useSessionsDrawer({
-    embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, address, splitMode, crewWindow, activityOpen, showActionError, githubSourceHostsRef, hasBrowserTab,
+    embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, address, splitMode, crewWindow, activityOpen, sidebarWidth, showActionError, githubSourceHostsRef, hasBrowserTab,
     hasLiveAppTab, jiraSourceHostsRef, bitbucketServerSourceHostsRef, gerritSourceHostsRef, selectSource, setRevealedSources, setSourceDismissed, sourceHostsRef, tabsCtl, drawerPopRef, chatFolders, setSidebarPinned, sidebarPinned, sidebarPinnedRef,
     sidebarAutoHidden, toggleAct, openingSince: openingSession?.startedAt,
   })
@@ -1303,6 +1307,26 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
       onPromote={promote} promoting={promoting} onOpenSearch={search.open}
     />
   )
+  // One view at a time: below ONE_VIEW_BELOW the work container shows the chat, or the panel or
+  // the list in its place, chosen by the switch (never an overlay on the chat).
+  const oneViewWinW = useWindowWidth()
+  const oneViewRailW = useRailWidth()
+  const oneViewInsetX = useSafeAreaSideX()
+  const workW = workWidthWithoutList(oneViewWinW, oneViewInsetX, oneViewRailW)
+  const oneView = !isMobile && !embedded && !popout && embedMode !== 'chat' && embedMode !== 'sessions' && workW < ONE_VIEW_BELOW
+  const [workView, setWorkView] = useState<WorkView>('chat')
+  useEffect(() => { if (!oneView) setWorkView('chat') }, [oneView])
+  useEffect(() => {
+    if (!oneView) return
+    const root = document.documentElement
+    root.style.setProperty('--work-w', `${workW}px`)
+    return () => { root.style.removeProperty('--work-w') }
+  }, [oneView, workW])
+  const pickWorkView = (next: WorkView) => {
+    if (next === 'panel' && !activityOpen) toggleAct()
+    if (next === 'list' && !sidebarOpen) window.dispatchEvent(new Event('toggle-pin-chat-sidebar'))
+    setWorkView(next)
+  }
   return (
     <PinnedMemoryRevealContext.Provider value={revealPinnedMemory}>
     {/* A file link's menu pops the file out for the chat this page's side panel opens it for. */}
@@ -1310,7 +1334,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     <ChatPageFrame
       embedded={embedded} activeSlot={activeSlot} chatConfig={chatConfig} jiraSourceHosts={jiraSourceHosts} runInTerminalScope={runInTerminalScope} activitySlot={activitySlot}
       chatContainerRef={chatContainerRef} closedSessionActions={closedSessionActions} sidebarFolderActions={sidebarFolderActions}
+      workView={oneView ? workView : undefined}
     >
+      {oneView && <WorkViewSwitch value={workView} onChange={pickWorkView} left={oneViewRailW + GAP_PX} width={workW} />}
       <SessionsSidebarChrome
         embedMode={embedMode} mode={mode} activeSlot={activeSlot} titleSlot={titleSlot} transcriptShown={renderedTranscript.loaded} connected={connected} creatingSlot={creatingSlot} dispatch={dispatch} filteredSlots={filteredSlots} personSlots={personSlots} isMobile={isMobile}
         keyboardInset={keyboardInset} mobileNavRail={mobileNavRail} surfaceUnreadSlots={surfaceUnreadSlots} titleInTopbar={titleInTopbar} topbarSlot={topbarSlot} topbarTrailSlot={topbarTrailSlot} topbarSpinner={!pinned && pageWalkShown && titleInTopbar ? olderSpinner : null}
