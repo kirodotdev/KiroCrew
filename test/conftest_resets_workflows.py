@@ -32,6 +32,7 @@ def _fresh_workflow_steps(_floor_monkeypatch):
     shared_nodes = sys.modules.get("kiro_crew.workflows.shared_nodes")
     if shared_nodes is not None:
         _floor_monkeypatch.setattr(shared_nodes, "_placed", {})
+        _floor_monkeypatch.setattr(shared_nodes, "_origins", {})
         _floor_monkeypatch.setattr(shared_nodes, "_closing", set())
         _floor_monkeypatch.setattr(shared_nodes, "_teardowns", set())
     step_transcripts = sys.modules.get("kiro_crew.workflows.step_transcripts")

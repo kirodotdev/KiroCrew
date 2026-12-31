@@ -362,9 +362,12 @@ def install_hook_scope_projects(state: DashboardState) -> None:
     lookup once at startup (:func:`kiro_crew.hook_scope.set_project_resolver`).
     """
     from kiro_crew.hook_scope import set_project_resolver
+    from kiro_crew.workflows.shared_nodes import step_origin
 
     set_project_resolver(
-        lambda key: _folder_of(state, key), root=lambda key: _root_chat_key(state, key)
+        lambda key: _folder_of(state, key),
+        root=lambda key: _root_chat_key(state, key),
+        step_origin=step_origin,
     )
 
 

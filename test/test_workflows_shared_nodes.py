@@ -300,6 +300,51 @@ class TestAcquire:
         assert not shared_nodes.is_placed("wf:r:0")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("shared", [True, False])
+    async def test_the_step_is_recorded_as_its_chats_before_its_session_opens(self, cfg, shared):
+        """The session's hook projection reads the record as it opens
+        (``hook_scope.gating_scope_of``)."""
+        sessions = _Sessions(eligible=shared)
+        seen: list[str] = []
+        real_open, real_create = sessions.open_task_session, sessions.get_or_create
+
+        async def _open(parent, key, **kwargs):
+            seen.append(shared_nodes.step_origin(key))
+            return await real_open(parent, key, **kwargs)
+
+        async def _create(key, **kwargs):
+            seen.append(shared_nodes.step_origin(key))
+            return await real_create(key, **kwargs)
+
+        sessions.open_task_session, sessions.get_or_create = _open, _create
+        with patch("kiro_crew.session._session_model", return_value=None):
+            await _acquire(sessions, "review")
+        assert seen == [PARENT]
+        assert shared_nodes.step_origin("review") == PARENT
+
+    @pytest.mark.asyncio
+    async def test_a_failed_open_drops_the_record(self, cfg):
+        sessions = _Sessions(eligible=False)
+
+        async def _boom(key, **kwargs):
+            raise RuntimeError("no session")
+
+        sessions.get_or_create = _boom
+        with pytest.raises(RuntimeError):
+            await _acquire(sessions)
+        assert shared_nodes.step_origin("wf:r:0") == ""
+
+    def test_a_step_drops_only_its_own_chats_record(self):
+        """Two runs from two chats can name one ``session=``: the step that ends first
+        leaves the other's record."""
+        shared_nodes.note_origin("review", "dashboard:a")
+        shared_nodes.note_origin("review", "dashboard:b")
+        shared_nodes.drop_origin("review", "dashboard:a")
+        assert shared_nodes.step_origin("review") == "dashboard:b"
+        shared_nodes.drop_origin("review", "dashboard:b")
+        assert shared_nodes.step_origin("review") == ""
+
+    @pytest.mark.asyncio
     async def test_a_cancelled_shared_open_frees_its_place(self, cfg):
         sessions = _Sessions()
         sessions.open_raises = asyncio.CancelledError()

@@ -467,6 +467,7 @@ class _WorkflowSessionWorker:
         except Exception:
             logger.debug("workflow pool: destroy failed for %s", self._key, exc_info=True)
         shared_nodes.forget(self._key)
+        shared_nodes.drop_origin(self._key, self._parent_session_key)
         self._provider = None
 
     def is_alive(self) -> bool:
@@ -593,29 +594,40 @@ def build_pooled_agent_fn(
                 key = memory_scope.worker_key(f"named:{named}")
             await memory_scope.prepare(context_builder, key)
         effort_kwargs = step_effort_kwargs(opts)
-        provider, is_new, _resumed = await sessions.get_or_create(
-            key,
-            agent=opts.get("agent") or default_agent,
-            model=opts.get("model") or default_model,
-            cwd=opts.get("cwd") or cwd,
-            extra_env=extra_env,
-            **effort_kwargs,
-            **backend_kwargs,
-            **shared_nodes.owning_app_kwargs(app),
-        )
+        shared_nodes.note_origin(key, session_key)
+        try:
+            provider, is_new, _resumed = await sessions.get_or_create(
+                key,
+                agent=opts.get("agent") or default_agent,
+                model=opts.get("model") or default_model,
+                cwd=opts.get("cwd") or cwd,
+                extra_env=extra_env,
+                **effort_kwargs,
+                **backend_kwargs,
+                **shared_nodes.owning_app_kwargs(app),
+            )
+        except BaseException:
+            # No session was opened, so the teardown below never runs for it.
+            shared_nodes.drop_origin(key, session_key)
+            raise
         # The backend this session really runs on, judged before its first prompt.
-        await judge_step_session(
-            sessions,
-            key,
-            provider,
-            agent=opts.get("agent") or default_agent,
-            cwd=opts.get("cwd") or cwd,
-            origin_key=session_key,
-            # A named session's conversation outlives the step: only its lease is returned.
-            opened=named is None,
-            backend_kwargs=backend_kwargs,
-            on_notice=opts.get("_on_notice"),
-        )
+        try:
+            await judge_step_session(
+                sessions,
+                key,
+                provider,
+                agent=opts.get("agent") or default_agent,
+                cwd=opts.get("cwd") or cwd,
+                origin_key=session_key,
+                # A named session's conversation outlives the step: only its lease is returned.
+                opened=named is None,
+                backend_kwargs=backend_kwargs,
+                on_notice=opts.get("_on_notice"),
+            )
+        except BaseException:
+            # The teardown below is not reached when the judge refuses.
+            shared_nodes.drop_origin(key, session_key)
+            raise
         try:
             if named is not None and not is_new:
                 # A live named session keeps the effort it started with; push
@@ -697,6 +709,7 @@ def build_pooled_agent_fn(
                     await sessions.destroy(key)
                 except Exception as exc:
                     _log_unpooled_teardown_failure("destroy", exc)
+            shared_nodes.drop_origin(key, session_key)
 
     async def agent_fn(prompt: str, opts: dict) -> Any:
         if memory_scope is not None:

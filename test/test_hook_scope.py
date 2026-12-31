@@ -372,6 +372,37 @@ class TestDecision:
         assert asyncio.run(_kas_withhold(tmp_path, monkeypatch, plain, scope))
         assert not hook_scope.hook_in_scope(_hook(**scope), session_key=_BOT_CHAT)
 
+    @pytest.mark.parametrize("scope", ["folder", "bot"])
+    @pytest.mark.parametrize(
+        "step_key", ["wf:wr1:0", "wf-pool:wr1:0", "wf-unpooled:wr1:0", "wf-worker:wr1:0", "review"]
+    )
+    def test_a_workflow_step_withholds_what_its_chats_scoped_hook_covers(
+        self, world, tmp_path, monkeypatch, scope, step_key
+    ):
+        """A step's session is projected before any of its hooks fire, so its worker
+        key alone (or a named ``session=`` step's bare name) named no folder and no
+        bot: the engine approved a call the chat's scoped hook covers past that hook."""
+        from kiro_crew.workflows import shared_nodes
+
+        hook = {"folder": {"scope_folder": str(world.guarded)}, "bot": {"scope_bot": _BOT_ID}}
+        step = Caller("workflow step", {"session_key": step_key})
+        assert not asyncio.run(_kas_withhold(tmp_path, monkeypatch, step, hook[scope]))
+        shared_nodes.note_origin(step_key, _BOT_CHAT)
+        assert asyncio.run(_kas_withhold(tmp_path, monkeypatch, step, hook[scope]))
+        assert hook_scope.gating_scope_of(step_key) == hook_scope.gating_scope_of(_BOT_CHAT)
+        # Once the step lets the session go, its key is judged by itself again.
+        shared_nodes.drop_origin(step_key, _BOT_CHAT)
+        assert not asyncio.run(_kas_withhold(tmp_path, monkeypatch, step, hook[scope]))
+
+    def test_a_plain_chat_and_an_unrecorded_key_are_judged_as_before(
+        self, world, tmp_path, monkeypatch
+    ):
+        scope = {"scope_folder": str(world.guarded)}
+        plain = Caller("plain chat", {"session_key": _PLAIN})
+        assert not asyncio.run(_kas_withhold(tmp_path, monkeypatch, plain, scope))
+        assert hook_scope.gating_scope_of(_PLAIN) == hook_scope.scope_of(_PLAIN)
+        assert hook_scope.gating_scope_of(_BOT_CHAT) == hook_scope.scope_of(_BOT_CHAT)
+
     def test_a_deleted_bot_matches_nothing(self, world):
         del world.cfg.agents["ray"]
         assert not hook_scope.hook_in_scope(_hook(scope_bot=_BOT_ID), session_key=_WORKER)
