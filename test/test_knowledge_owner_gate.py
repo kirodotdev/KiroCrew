@@ -78,6 +78,11 @@ def _make_app(store, identity: dict, seen: list, pipeline=None):
     state = MagicMock()
     state.knowledge_store = store
     state.owner_id = OWNER
+    # Real session maps: a mock slot reads as private whatever the key.
+    state._slots = {}
+    state._restricted_keys = set()
+    state.context_builder._session_memory_modes = {}
+    state.subagents.running = []
     app["state"] = state
     app["knowledge_pipeline"] = pipeline if pipeline is not None else MagicMock()
     app["knowledge_llm_pool"] = MagicMock(shutdown=AsyncMock())
@@ -186,6 +191,7 @@ async def test_internal_secret_caller_keeps_agent_document(monkeypatch):
         resp = await client.post(
             "/api/knowledge/agent-document",
             json={"title": "t", "content": "c", "source_uri": "u"},
+            headers={"X-Session-Key": "cli_chat"},
         )
     assert "app" not in seen[0]
     assert resp.status == 200
@@ -251,6 +257,7 @@ async def test_a_bot_adds_to_its_own_library_with_the_switch_off(monkeypatch, sc
         resp = await client.post(
             "/api/knowledge/agent-document",
             json={"title": "t", "content": "c", "source_uri": "sop/t"},
+            headers={"X-Session-Key": "chat-1"},
         )
         body = await resp.json()
     assert resp.status == status, body

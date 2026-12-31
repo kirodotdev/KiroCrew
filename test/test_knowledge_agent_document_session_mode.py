@@ -92,6 +92,41 @@ async def test_a_worker_of_a_private_chat_is_refused(mode, add_doc):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("saved", "status"),
+    [((True, "incognito"), 403), ((True, "temporary"), 403), ((True, None), 403)]
+    + [((True, "persistent"), 200), ((False, None), 200)],
+    ids=["incognito", "temporary", "unreadable", "persistent", "no-transcript"],
+)
+async def test_a_chat_whose_tab_closed_answers_by_its_saved_mode(
+    monkeypatch, saved, status, add_doc
+):
+    """A tab closed while its upload ran has no slot left; its transcript keeps the mode."""
+    seen: list[str] = []
+
+    def probe(slot_name):
+        seen.append(slot_name)
+        return saved
+
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers._shared_session_memory._probe_persisted_session", probe
+    )
+    status_got, body = await _post(_make_app({}), "dashboard:gone")
+    assert status_got == status, body
+    assert seen == ["gone"]
+    assert add_doc.await_count == (1 if status == 200 else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["", "   "])
+async def test_a_caller_naming_no_session_is_refused(key, add_doc):
+    """With no session named, nothing shows the caller is not a private chat."""
+    status, body = await _post(_make_app({}), key)
+    assert (status, body["code"]) == (400, "missing_session_key")
+    add_doc.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_persistent_chat_stores_the_document(add_doc):
     status, body = await _post(_make_app({"main": _slot("persistent")}), "dashboard:main")
     assert (status, body["status"]) == (200, "added")
