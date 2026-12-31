@@ -139,12 +139,13 @@ def test_the_leaf_screen_refuses_a_link_whose_target_cannot_be_read(monkeypatch)
 
 
 def test_the_builtin_fingerprint_reads_an_unreadable_link_as_unreadable(tmp_path, monkeypatch):
-    from kiro_crew import skills_builtin_provenance
+    from kiro_crew import skills, skills_builtin_provenance
 
     (tmp_path / "lx").mkdir()
-    real_is_link = skills_builtin_provenance.is_link_or_junction
+    real_is_link = skills.is_link_or_junction
+    # Patched through the skills facade, which mirrors the name to every holder.
     monkeypatch.setattr(
-        skills_builtin_provenance,
+        skills,
         "is_link_or_junction",
         lambda p: Path(p).name == "lx" or real_is_link(p),
     )
