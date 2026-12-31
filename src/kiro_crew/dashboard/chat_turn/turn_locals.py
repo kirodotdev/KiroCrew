@@ -131,6 +131,8 @@ class _ChatTurn:
     _from_composer: "bool"
     # A refusal of this turn already carries a cron fork offer (``cron_fork_offer``).
     _cron_fork_offered: "bool"
+    # Text that is not the person's was steered in (``guide_turn_origin.note_other_voice``).
+    _other_voice_steered: "bool"
     _prompt_on_channel: "bool"
     _mirror_reply_only: "bool"
     _goal_checkin: "bool"
@@ -246,6 +248,8 @@ class _ChatTurn:
     _deferred_cut_text: "str"
     died_notice: "_TurnDiedNote | None"
     _gave_up: "bool"
+    # A job's turn whose engine died: ``failed_job_turns`` starts the turn that goes on.
+    _job_turn_cut: "bool"
     _deferred_options_expiry: "bool"
     _deny_override: "DenyOverrideOffer | None"
     # The web term an organisation's ``ask`` rule names for this request, or ""
@@ -536,6 +540,9 @@ class _ChatTurn:
     _turn_tool_identities: "list[tuple[str, str, str, bool]]"
     _turn_usage_noted: "bool"
     _turn_usage_persisted: "bool"
+    _app_turn_counted: "bool"
+    _app_turn_pending: "str"
+    _app_turn_replayed: "bool"
     _user_authority_text: "str"
     # A consumed user steer was dropped from ``_user_authority_text`` by its size
     # bound, so a capacity request or count it carried is not there to read. The
@@ -695,6 +702,7 @@ class _ChatTurn:
         self._card_origin = _card_origin
         self._from_composer = _from_composer
         self._cron_fork_offered = False
+        self._other_voice_steered = False
         self._prompt_on_channel = _prompt_on_channel
         self._mirror_reply_only = _mirror_reply_only
         self._goal_checkin = _goal_checkin

@@ -48,9 +48,14 @@ export function readDesktopAgentState(value: unknown): DesktopAgentState | null 
     speak_replies: raw.speak_replies === true,
     preview: raw.preview === true,
     ...(text(raw.duplex_voice) ? { duplex_voice: text(raw.duplex_voice) } : {}),
+    ...(raw.voice_converses === true ? { voice_converses: true } : {}),
+    ...(typeof raw.voice_forgotten === 'number' ? { voice_forgotten: raw.voice_forgotten } : {}),
+    ...(typeof raw.voice_consent === 'number' ? { voice_consent: raw.voice_consent } : {}),
     ...(typeof raw.voice_input === 'boolean' ? { voice_input: raw.voice_input } : {}),
     slot: text(raw.slot),
     session_key: text(raw.session_key),
     run,
+    ...(typeof raw.waiting === 'number' && raw.waiting > 0 ? { waiting: raw.waiting } : {}),
+    ...(typeof raw.cleared === 'number' && raw.cleared > 0 ? { cleared: raw.cleared } : {}),
   }
 }

@@ -1045,6 +1045,15 @@ describe('SteeringTab', () => {
     expect(screen.getAllByText('api.md').length).toBeGreaterThan(0)
   })
 
+  // #62953: a space behind the word, as a phone keyboard adds, hides nothing.
+  it('ignores the spaces around the filter text', async () => {
+    renderTab()
+    await waitFor(() => expect(screen.getByText('api.md')).toBeInTheDocument())
+    fireEvent.change(screen.getByPlaceholderText('Filter steering files…'), { target: { value: ' api\t' } })
+    await waitFor(() => expect(screen.queryByText('personal.md')).not.toBeInTheDocument())
+    expect(screen.getAllByText('api.md').length).toBeGreaterThan(0)
+  })
+
   // ---- Superseded project: the slot can move after the list is drawn ----
 
   it('echoes the listed project key on every workspace write', async () => {

@@ -503,7 +503,20 @@ def _answer_from_wire(q: Question, raw: dict) -> Answer:
         p=probability,
         confidence=_as_float_or_none(raw.get("confidence")),
         next_p=max([left, *known], default=0.0),
+        probabilities=_probability_vector(probabilities, q.options),
     )
+
+
+def _probability_vector(probabilities: Any, keys: list[str]) -> tuple[float, ...] | None:
+    if not isinstance(probabilities, dict) or not keys or not set(probabilities) <= set(keys):
+        return None
+    vector: list[float] = []
+    for key in keys:
+        value = _as_float_or_none(probabilities.get(key))
+        if value is None or not 0.0 <= value <= 1.0:
+            return None
+        vector.append(value)
+    return tuple(vector)
 
 
 def _noul_from_wire(q: Noul, raw: dict) -> Answer:
@@ -542,7 +555,13 @@ def _score_from_wire(q: Score, raw: dict) -> Answer:
             raise ProviderProtocolError("a level probability is not a finite number in 0..1")
         level_ps.append(level_p)
     confidence = _as_float_or_none(raw.get("confidence"))
-    return Answer(id=q.id, value=value, p=max(level_ps), confidence=confidence)
+    return Answer(
+        id=q.id,
+        value=value,
+        p=max(level_ps),
+        confidence=confidence,
+        probabilities=_probability_vector(probabilities, sorted(allowed, key=int)),
+    )
 
 
 def _box_from_wire(q: Box, raw: dict) -> Answer:

@@ -144,15 +144,19 @@ def normalize_unicode(text: str) -> str:
 
 
 def sanitize_string(text: str) -> str:
-    """Full sanitization pipeline: drop hidden → normalize → strip hidden → trim edges.
+    """Full sanitization pipeline: :func:`sanitize_keeping_edges`, then trim the edges."""
+    return _trim_edges(sanitize_keeping_edges(text))
+
+
+def sanitize_keeping_edges(text: str) -> str:
+    """Drop hidden → normalize → strip hidden, with the spaces and breaks at both ends kept.
 
     Dropping hidden characters first lets combining marks compose across a
     removed character. The shaping marks are judged only after NFC, because
     NFC changes their neighbours (``e`` + U+0301 becomes non-ASCII ``é``, and
     U+212A KELVIN SIGN becomes ASCII ``K``).
     """
-    text = normalize_unicode(_drop_hidden_except_marks(text))
-    return _trim_edges(strip_hidden_unicode(text))
+    return strip_hidden_unicode(normalize_unicode(_drop_hidden_except_marks(text)))
 
 
 def _trim_edges(text: str) -> str:

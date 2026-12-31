@@ -55,7 +55,7 @@ export interface SimpleSelectProps {
    *  a space, since an `<option>` holds plain text only. */
   optionNotes?: (string | undefined)[]
   /** A second line under a row's label in the open list, in muted smaller text
-   *  (same order as `options`); undefined for a row with none. Rows with icons
+   *  (same order as `options`); undefined for a row with none. One line
    *  only. The native list appends it after " — ". It joins the row's text, so
    *  a screen reader reads it after the label, once. */
   optionSublines?: (string | undefined)[]
@@ -189,7 +189,9 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
     // the browser would silently display the FIRST option and the row would read
     // as if that were the saved setting.
     const unmatched = !selectable(value)
-    const overlay = triggerContent !== undefined && value !== '' && selectable(value)
+    // Plain text is a field's value, so it is drawn the same with and without a pick: a value that
+    // loads or is refused must not replace the select and drop its focus.
+    const overlay = typeof triggerContent === 'string' || (triggerContent !== undefined && value !== '' && selectable(value))
     const control = (
       <NativeSelect
         id={id}
@@ -240,9 +242,14 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
     // A native select can only show its option text, so the caller's trigger content
     // is drawn under a transparent select that still takes the tap and opens the OS list.
     if (overlay) {
-      // The select is see-through here, so the face shows its keyboard focus.
-      return <div style={style} className="relative min-w-0 rounded-md has-[select:focus-visible]:outline-solid has-[select:focus-visible]:outline-2 has-[select:focus-visible]:outline-accent/50">
-        <div aria-hidden="true" className="pointer-events-none flex min-w-0 items-center gap-1 px-1 text-[15px] font-semibold leading-5">{triggerContent}<ChevronDown className="lucide-inline shrink-0 text-muted" /></div>
+      // The select is see-through here, so the face shows its keyboard focus and that it
+      // is disabled. Plain text wears the native field's box.
+      const field = typeof triggerContent === 'string'
+      return <div style={style} className={cn('relative min-w-0 rounded-md has-[select:focus-visible]:outline-solid has-[select:focus-visible]:outline-2 has-[select:focus-visible]:outline-accent/50', (nativeDisabled || busy) && 'opacity-40')}>
+        <div aria-hidden="true" className={cn('pointer-events-none flex min-w-0 items-center', field ? 'justify-between gap-2 rounded-md border border-border bg-bg-elevated px-3 py-2 text-base text-text' : 'gap-1 px-1 text-[15px] font-semibold leading-5')}>
+          {field ? <span className="min-w-0 truncate">{triggerContent}</span> : triggerContent}
+          <ChevronDown className="lucide-inline shrink-0 text-muted" />
+        </div>
         <div data-testid="simple-select-overlay" className="absolute inset-0 opacity-0">{control}</div>
       </div>
     }
@@ -310,9 +317,9 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
                       </span>
                     )}
                   </span>
-                ) : icon ? (
+                ) : icon || optionSublines?.[i] ? (
                   <span className="flex min-w-0 items-center gap-2">
-                    <span aria-hidden="true" className="shrink-0">{icon}</span>
+                    {icon && <span aria-hidden="true" className="shrink-0">{icon}</span>}
                     {optionSublines?.[i] ? (
                       <span className="min-w-0">
                         <span className="block truncate" title={label(opt, i)}>{optionNotes?.[i] ? <>{optionLabels?.[i] ?? opt} <span className="text-muted">{optionNotes[i]}</span></> : label(opt, i)}</span>

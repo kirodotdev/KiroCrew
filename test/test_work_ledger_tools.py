@@ -234,7 +234,7 @@ async def test_a_report_writes_no_conductor_owned_field():
     escaping it.
     """
     ids = await two_by_two()
-    worker_owned = {"status", "summary", "artifacts", "pr", "last_report_at"}
+    worker_owned = {"status", "summary", "artifacts", "pr", "last_report_at", "last_report_status"}
     before = (wl.read_work_item(CONDUCTOR_A, ids["item_a"]) or wl.WorkItem()).to_dict()
 
     status, _ = await _report(

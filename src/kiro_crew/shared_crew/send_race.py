@@ -334,6 +334,9 @@ def send_race_for(state: Any) -> SendRaceRegistry:
 
 #: Request key holding the send's granted :class:`Claim`.
 CLAIM_REQUEST_KEY = "shared_crew_send_claim"
+#: Request key holding what the send has done with it once it is accepted: a callable that takes
+#: nothing. A send that is refused, or that only repeats an accepted one, never runs it.
+ON_ACCEPTED_REQUEST_KEY = "send_on_accepted"
 
 
 class BaseRevisionError(ValueError):
@@ -386,6 +389,9 @@ def replay_body(replay: Replay, *, slot_key: str) -> dict[str, Any]:
 
 def commit_request(request: Any, *, message_id: str = "") -> AcceptedSend | None:
     """Record the request's claimed send as accepted. None when it holds no claim."""
+    on_accepted = request.get(ON_ACCEPTED_REQUEST_KEY) if hasattr(request, "get") else None
+    if callable(on_accepted):
+        on_accepted()
     claim = request.get(CLAIM_REQUEST_KEY) if hasattr(request, "get") else None
     if not isinstance(claim, Claim):
         return None

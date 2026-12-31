@@ -121,8 +121,11 @@ function laidOut(el: HTMLElement) {
 }
 
 /** The part of *el* that shows inside *card*'s boxes and its face, and whether
- *  that is all of it (to a pixel). An *el* larger than its room, the smallest
+ *  that is all of it, to a pixel and half of what a held button shrinks by
+ *  (`SHRINK`): a press scrolls it into view at the size it is drawn then, so once
+ *  let go a tall one stands that much out of view. An *el* larger than its room, the smallest
  *  of those boxes, never shows in full: it counts once it fills that room. */
+const SHRINK = 0.03
 function inView(el: HTMLElement, face: Element | null) {
   const own = laidOut(el)
   let [left, top, right, bottom] = own
@@ -140,7 +143,7 @@ function inView(el: HTMLElement, face: Element | null) {
   }
   return {
     part: right > left && bottom > top ? [left, top, right, bottom].join() : 'out',
-    whole: right - left >= width - 1 && bottom - top >= height - 1,
+    whole: right - left >= width - 1 && bottom - top >= height - 1 - (own[3] - own[1]) * SHRINK / 2,
   }
 }
 

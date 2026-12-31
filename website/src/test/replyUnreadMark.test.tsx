@@ -11,7 +11,7 @@ vi.mock('../api/client')
 
 import { store } from '../store'
 import { markSlotRead } from '../store/dashboardSlice'
-import { isMarkedReply, useReplyUnreadMark } from '../pages/chat/page/replyUnreadMark'
+import { isMarkedReply, useReplyUnreadMark } from '../pages/chat/replyUnreadMark'
 
 const SLOT = 'reply-mark-slot'
 const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>

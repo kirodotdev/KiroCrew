@@ -1425,10 +1425,10 @@ def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeyp
     base = relief._epoch("2026-12-16T10:00:00.000Z")
     asked: list[int] = []
 
-    def groups(pid: int) -> list[tuple[float, int]]:
+    def groups(pid: int) -> list[relief.JobGroup]:
         asked.append(pid)
         # Each job's process group starts just after the job: 10 MiB, then 2059 MiB.
-        return [(base + 0.4, 10), (base + 300.3, 2059)]
+        return [(base + 0.4, 10, 10), (base + 300.3, 2059, 2059)]
 
     monkeypatch.setattr(relief, "job_groups", groups)
 

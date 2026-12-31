@@ -65,7 +65,7 @@ one, Edge on Windows without Chrome, otherwise Kiro's headless Chromium), and th
 user watches the page live in the chat, where one click takes over. It opens
 public `http(s)` URLs only, plus local origins (loopback, a dev name or a
 private-network IPv4 address) the user listed under
-**Settings → Browser → Local preview origins**.
+**Settings → Browser → More → Local addresses**.
 
 | Op | Description |
 |----|-------------|
