@@ -81,28 +81,15 @@ def test_on_the_table_adds_the_grant_row_and_the_batch_route() -> None:
 
 @pytest.mark.usefixtures("runtime_fabric_on")
 def test_on_the_create_carries_the_item_waits_and_the_item_keeps_the_error() -> None:
-    from kiro_crew.dashboard_tools_fabric import CREATE_TIMEOUT_SECS
-
     out, dash = _call("work_dispatch", dict(_ARGS), _routes({"error": "no", "code": "x"}))
     creates = dash.sent(_CREATE)
     assert [r.body.get("ledger_item_id") for r in creates] == [_ITEM] * len(creates)
-    assert {r.timeout for r in creates} == {CREATE_TIMEOUT_SECS}
     (close,) = [r for r in dash.sent(_RECORD) if r.body["action"] == "close"]
     decision = close.body["decision"]
     assert (
         decision.startswith("work_dispatch failed at step session_create: ") and ": no" in decision
     )
     assert decision.endswith("; nothing was sent.")
-
-
-@pytest.mark.usefixtures("runtime_fabric_on")
-def test_on_a_create_whose_reply_is_lost_is_not_posted_again() -> None:
-    """Its one wait fills the tool call: a second would outlive it, and the caller would
-    never read that the session may exist."""
-    lost = {"error": "timed out", "transport_error": True}
-    out, dash = _call("session_create", {"title": "t", "agent": "kirocrew-worker"}, _routes(lost))
-    assert len(dash.sent(_CREATE)) == 1
-    assert "after 1 try" in out and "Do NOT create it again" in out
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")

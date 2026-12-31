@@ -560,10 +560,10 @@ def test_a_dry_run_answers_as_the_create_it_previews_would(tmp_path, monkeypatch
 
 
 def test_the_wait_fits_the_post_and_the_post_fits_the_tool_call():
-    from kiro_crew.dashboard_tools_fabric import CREATE_TIMEOUT_SECS
+    from kiro_crew.mcp_session_once import CALL_BUDGET_SECS
     from kiro_crew.validation_parts.input_bounds import KIRO_CLI_MCP_TIMEOUT_MS
 
-    assert rlf.TOOL_CALL_WAIT_SECS < CREATE_TIMEOUT_SECS < KIRO_CLI_MCP_TIMEOUT_MS / 1000
+    assert rlf.TOOL_CALL_WAIT_SECS < CALL_BUDGET_SECS < KIRO_CLI_MCP_TIMEOUT_MS / 1000
 
 
 def test_a_tool_calls_create_is_not_queued_behind_a_workflows_longer_wait():

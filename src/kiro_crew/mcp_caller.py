@@ -924,6 +924,9 @@ def current_caller() -> "CallerContext | None":
 
 
 _CURRENT_TOOL_CALL_ID: ContextVar[str] = ContextVar("kirocrew_current_tool_call_id", default="")
+_CURRENT_TOOL_CALL_RECEIVED_AT: ContextVar[float | None] = ContextVar(
+    "kirocrew_current_tool_call_received_at", default=None
+)
 
 
 def set_current_tool_call_id(tool_call_id: str) -> None:
@@ -934,6 +937,16 @@ def set_current_tool_call_id(tool_call_id: str) -> None:
 def current_tool_call_id() -> str:
     """Return the current MCP call's harness-generated correlation id, if any."""
     return _CURRENT_TOOL_CALL_ID.get()
+
+
+def set_current_tool_call_received_at(received_at: float | None) -> None:
+    """Install when the dispatcher received the current MCP call."""
+    _CURRENT_TOOL_CALL_RECEIVED_AT.set(received_at)
+
+
+def current_tool_call_received_at() -> float | None:
+    """Return when the dispatcher received the call, or ``None`` outside it."""
+    return _CURRENT_TOOL_CALL_RECEIVED_AT.get()
 
 
 #: Longest phase word a long tool's heartbeat carries.

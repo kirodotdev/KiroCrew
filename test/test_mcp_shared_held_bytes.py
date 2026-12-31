@@ -154,7 +154,7 @@ def test_a_call_leaving_the_queue_frees_its_bytes_once_and_never_below_zero(f):
         f.take_next(collections.deque([b]), lambda _p: None, set(), lambda *a: None, lambda _p: "")
         is b
     )
-    assert f.pending_total == 0 and f.pending_since == {}
+    assert f.pending_total == 0 and f.pending_bytes == {}
 
 
 def test_a_parked_call_that_ends_frees_its_bytes(f, monkeypatch):

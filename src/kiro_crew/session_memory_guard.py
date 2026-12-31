@@ -194,6 +194,9 @@ class MemoryGuardState:
     seen: dict[int, Seen] = field(default_factory=dict)
     #: Kernel OOM reports still being told, held so the loop keeps them alive.
     oom_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
+    #: Whether the last pass chose a tree or job to stop; None while one runs or
+    #: after one failed. The idle pressure recycle acts only on False.
+    last_found: bool | None = None
 
 
 def _safe_label(raw: bytes) -> str:
@@ -1056,6 +1059,7 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     loop = asyncio.get_running_loop()
     from kiro_crew import session_memory_guard_hold
 
+    state.last_found = None  # unknown until this pass ends on a verdict
     inputs = await guard_inputs(manager)
     # The loop watchdog's step reads these when this loop is the thing that is silent.
     session_memory_guard_hold.publish(inputs)
@@ -1070,6 +1074,7 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         relieve = getattr(manager, "memory_guard_job_relief", None)
         if relieve is not None and trigger == "critical":
             if await relieve(_was_low(status, trigger)):
+                state.last_found = True
                 return
         if not state.unsupported_warned:
             state.unsupported_warned = True
@@ -1078,6 +1083,7 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
                 "read tool process trees, so nothing was stopped",
                 status.available_gb,
             )
+        state.last_found = False
         return
     now = time.monotonic()
     items = await loop.run_in_executor(executor, bound_items, manager, candidates, tenants, acp_ids)
@@ -1096,13 +1102,16 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         remember(state, again or [], time.monotonic(), tenants, acp_ids, items, inputs.unheld)
         growing = pick_growing(candidates, again or [])
         if growing is None:
+            state.last_found = False
             return  # memory falls, but no Crew tree is the one growing
         chosen, grew_mb = growing
     else:
         picked = pick(candidates, state.stopped_at, now)
         if picked is None:
+            state.last_found = False
             return
         chosen = picked
+    state.last_found = True
     identity = (chosen.root_pid, chosen.root_start)
     can_stop = can_stop_trees()
     first = identity not in state.handled

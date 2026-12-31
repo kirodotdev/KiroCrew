@@ -198,4 +198,4 @@ def test_each_queued_call_is_ranked_once_and_the_order_holds() -> None:
     workers = [i for i in range(200) if i not in origins]
     assert order == [170, 190, 150, 180, workers[0], 200, *workers[1:]]
     assert len(reads) == 201
-    assert fabric.pending_ranks == {} and fabric.pending_since == {}
+    assert fabric.pending_ranks == {} and fabric.pending_bytes == {}

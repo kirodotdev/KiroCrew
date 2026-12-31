@@ -50,8 +50,8 @@ def _take_next_call(
     _pending_calls: Any,
     _req_caller: Callable[[dict[str, Any]], "CallerContext | None"],
     _ranks: dict[int, int],
-) -> dict[str, Any]:
-    """The queued call to run next: a person's, then a conductor's, then any; oldest first.
+) -> tuple[dict[str, Any], float]:
+    """The queued call to run next, with when it was received: a person's, then a conductor's, then any; oldest first.
 
     One backend serves every session of the gateway, so a person's call
     (memory, ``send_message``) otherwise waited behind every worker call
@@ -69,7 +69,7 @@ def _take_next_call(
         return _pending_calls.popleft()
 
     best_index, best_rank = 0, len(ORIGINS)
-    for index, queued in enumerate(_pending_calls):
+    for index, (queued, _received_at) in enumerate(_pending_calls):
         rank = _ranks.get(id(queued))
         if rank is None:
             params = queued.get("params") if isinstance(queued, dict) else None
@@ -81,6 +81,6 @@ def _take_next_call(
             best_index, best_rank = index, rank
             if rank == 0:
                 break
-    queued = _pending_calls[best_index]
+    chosen = _pending_calls[best_index]
     del _pending_calls[best_index]
-    return queued
+    return chosen

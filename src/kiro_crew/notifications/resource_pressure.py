@@ -536,6 +536,11 @@ class ResourcePressureNotifier:
         # Publishes the guard's inputs for the loop watchdog's off-loop step, on the
         # loop, every sample (``session_memory_guard_hold.publish``). None until wired.
         self.guard_inputs: Callable[[ResourceStatus], None] | None = None
+        # ``session_pressure_recycle.observe``, after the guard hand-off; ``guard`` is
+        # what that hand-off returned this sample, or None. None until wired.
+        self.pressure_recycle: (
+            Callable[[ResourceStatus, bool | None, float | None, object], None] | None
+        ) = None
         # Free memory (GB) and worst disk free space (%) the next step is measured
         # from: the reading at the last posture wake, never raised by a recovery.
         self._worsen_ref: tuple[float, float | None] = (0.0, None)
@@ -681,6 +686,7 @@ class ResourcePressureNotifier:
             psi_for_fall = self._fall_rate
             self._fall_rate = None
             self._maybe_guard(status, trigger, fall_rate=psi_for_fall)
+            self._maybe_pressure_recycle(status, trigger)
         except Exception:
             logger.debug("resource-pressure sample failed", exc_info=True)
 
@@ -871,6 +877,21 @@ class ResourcePressureNotifier:
             self._guard_pass = guard(status, psi, trigger)
         except Exception:
             logger.warning("memory guard request failed", exc_info=True)
+
+    def _maybe_pressure_recycle(self, status: ResourceStatus, trigger: str | None) -> None:
+        """Hand every sample to the idle pressure recycle. Never raises."""
+        hook = self.pressure_recycle
+        if hook is None:
+            return
+        stall = self._view_share if self._view_share is not None else self._psi
+        guard = self._guard_pass if trigger is not None else None
+        armed: bool | None = trigger is not None
+        if not armed and self._view_reading is not None and self._view_share is None:
+            armed = None  # the cgroup baseline was only rebuilt: nothing was measured
+        try:
+            hook(status, armed, stall, guard)
+        except Exception:
+            logger.debug("pressure recycle hook failed", exc_info=True)
 
     def observe(self, status: ResourceStatus, now: float) -> None:
         """Advance the episode state machine with one bell-posture reading."""

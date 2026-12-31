@@ -119,8 +119,8 @@ class LoopFabric:
         # Read from its owner when the loop starts: the ``mcp_shared`` facade patches it there.
         self.step_workers = step_workers or mcp_shared_calls.DEFERRED_STEP_WORKERS
         self.pending_wait_max_secs = pending_wait_max_secs
-        #: ``id(request)`` -> when it was buffered (for the wait bound) and its wire bytes.
-        self.pending_since: dict[int, tuple[float, int]] = {}
+        #: ``id(request)`` -> the wire bytes a buffered call holds.
+        self.pending_bytes: dict[int, int] = {}
         #: ``id(request)`` -> its place in the queue, read once (``_take_next_call``).
         self.pending_ranks: dict[int, int] = {}
         self.pending_total = 0
@@ -215,14 +215,12 @@ class LoopFabric:
     # -- the buffered queue ----------------------------------------------------------
 
     def note_pending(self, req: Any) -> None:
-        self.pending_since[id(req)] = (time.monotonic(), _size(req.get(WIRE_BYTES, 0)))
-        self.pending_total += self.pending_since[id(req)][1]
+        self.pending_bytes[id(req)] = _size(req.get(WIRE_BYTES, 0))
+        self.pending_total += self.pending_bytes[id(req)]
 
-    def forget_pending(self, req: Any) -> float | None:
+    def forget_pending(self, req: Any) -> None:
         self.pending_ranks.pop(id(req), None)
-        since, size = self.pending_since.pop(id(req), (None, 0))
-        self.pending_total -= size
-        return since
+        self.pending_total -= self.pending_bytes.pop(id(req), 0)
 
     def take_next(
         self,
@@ -231,12 +229,13 @@ class LoopFabric:
         cancelled_ids: set,
         sel_audit: Callable[..., None],
         req_caller_key: Callable[..., str],
-    ) -> "dict[str, Any] | None":
+    ) -> "tuple[dict[str, Any] | None, float]":
         """The buffered call to run next (a person's, then a conductor's, then any, oldest
-        first), or ``None`` when it waited past the server's bound and was answered busy."""
-        req = _take_next_call(pending, req_caller, self.pending_ranks)
-        since = self.forget_pending(req)
-        waited = time.monotonic() - since if since is not None else 0.0
+        first) and when it was received; no call when it waited past the server's bound and
+        was answered busy."""
+        req, received_at = _take_next_call(pending, req_caller, self.pending_ranks)
+        self.forget_pending(req)
+        waited = time.monotonic() - received_at
         # Waits as long as its caller does (a cancel drops it), unless the server
         # bounds it (``pending_wait_max_secs``).
         if (
@@ -245,8 +244,8 @@ class LoopFabric:
             and isinstance(req, dict)
             and _answer_waited_too_long(req, waited, cancelled_ids, sel_audit, req_caller_key)
         ):
-            return None
-        return req
+            return None, received_at
+        return req, received_at
 
     # -- the parked calls ------------------------------------------------------------
 

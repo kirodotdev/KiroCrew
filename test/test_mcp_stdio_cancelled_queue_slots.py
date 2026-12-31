@@ -165,7 +165,7 @@ def _buffered_times(harness) -> dict:
     for frame in sys._current_frames().values():
         while frame is not None:
             if frame.f_code.co_name == "_run_stdio_dispatch_loop":
-                return frame.f_locals["fabric"].pending_since
+                return frame.f_locals["fabric"].pending_bytes
             frame = frame.f_back
     raise AssertionError("the dispatch loop is not running")
 
