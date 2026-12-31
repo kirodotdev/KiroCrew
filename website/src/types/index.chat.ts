@@ -144,6 +144,12 @@ export interface McpSessionReport {
   /** Server name -> its redacted failure reason, when one was reported. */
   failures: Record<string, string>
   /**
+   * Server name -> the case, command and technical step behind its `failures`
+   * text, when Kiro Crew named the cause itself: the row's "Ask the agent" prompt
+   * carries it. Optional because an older gateway sends no such key.
+   */
+  failure_details?: Record<string, string>
+  /**
    * Failed servers whose reason reads as a credential they did not have when
    * they started: a new session loads them once the credential exists.
    * Optional because an older gateway sends no such key.
