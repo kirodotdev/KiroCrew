@@ -1216,17 +1216,57 @@ row's failed write stops no other row's fact. A turn's end not yet stored on its
 kept in the file `mcp-watch-turn-ends.jsonl` beside `events.db`, one end per line and
 every kept end written (written atomically, off the event loop, under the HIDDEN `events`
 leaf), and replayed at the next bind; a torn, overlong or unknown line is passed over on
-its own, and an end its row already stored changes nothing, so it counts once. A failed read resets the quiet streak, as the gate does. A turn that
-errors or times out counts toward the five-in-a-row stand-down (one the owner stops counts
-neither way), with the cause the chat turn tells (`slot._last_turn_cause`), as the loop reads
-it: a turn that never got a model session counts toward its own five-in-a-row stand-down
-(`session_start_failures`), a spent usage limit stands the watch down at once
-(`consecutive_failures`), and a refused one stops it as `model_refused`; a cause counts only
-on a failed turn, so one the owner stopped or one held for an approval counts neither way.
+its own, and an end its row already stored changes nothing, so it counts once. A failed read resets the quiet streak, as the gate does. A wake
+turn counts only by the cause its exception arm leaves (`slot._last_turn_cause`), and the
+loop's own report reads the same predicate (`recovery.cycle_failure_kind`, asked by
+`_note_cycle_failure` and by both terminal arms of `turn_failures`), so the two cannot count differently: a turn that
+reached a session and then died (`failed`: a backend error after retries, a prompt timeout)
+counts toward the five-in-a-row stand-down (`consecutive_failures`), a turn that never got a
+model session toward its own (`session_start_failures`), a spent usage limit stands the watch
+down at once, a structural rejection stops it at once (`structural_terminal`, as the loop's
+fire guard stops a loop), and a refused one stops it as `model_refused`. A fault before
+dispatch (`memory_unavailable`, `materialization_changed`, read from the error row's meta)
+counts neither way, and so does a turn with no cause, whatever its stop reason: one the
+owner stopped, one held for an approval, and one left for an empty-response retry or a
+recovery. Both streaks start again only from the branch of
+`stop_recovery._turn_persist_and_settle` that tells the loop a turn landed
+(`notify_cycle_landed`), which no turn with a cause reaches except a refused one, so no turn
+both clears and counts. That branch leaves a mark for the turn's conversation
+(`mcp_watch_turns.landed`); any landed turn there counts, a person's too, and a tab that
+shows another conversation now clears none of the first's. While MCP event subscriptions
+are on (read as the broker reads them, `config_in_force`) and a live gated row (the kind
+with streaks) wakes that conversation, the turn waits for the mark to be in the kept-ends
+file, at most `LANDED_WRITE_SECS` (2 s); it never waits for a row lock or a row write,
+which the next flush makes. Past the limit, or when the write fails, the turn goes on, a
+warning is logged, and the mark stays in memory for the next flush to write. The file has
+one writer task, which every caller awaits shielded, so a waiter timed out or cancelled
+never cuts a write short and no second write can start beside it. No other wait of a
+chat turn reaches that file: a turn's admission (`mcp_watch_turns.admitted`) stores only a
+wake turn's own start on its rows, and leaves every other kept fact, and the file, to the
+background flush, which keeps their order; a turn that took no wake waits for nothing
+there. Each conversation keeps
+its turn ends and marks in one list, in the order they happened
+(`mcp_watch_turns._FACTS`, numbered by one process counter, `mcp_watch_rows.next_seq`, never
+by a clock), applied strictly in that order and only up to the first entry that cannot be
+stored yet; two marks merge only when no end lies between them, the newer as a new entry,
+so a flush still applying the older one cannot take the newer away. A refusal counted under
+the sender's row lock applies the newest mark of its chat first (a row that refuses has no
+end waiting: its flight would still be held). The list is kept in
+`mcp-watch-turn-ends.jsonl`, one line per end or mark (`{"landed": <inbox>}`) in that order,
+and a restart reads it back in that order, in front of anything of the new process (the
+previous reader passes a mark's line over). At start the source reads its rows, then stores
+the kept list before any row polls or sends (`WatchRows.journal`); a conversation whose list
+cannot be stored yet holds back only its own watch rows (an ordinary subscription there
+polls and sends), and is tried again every `RESUME_RETRY_SECS` until it is stored: then
+every send it held back goes, a stopped row's last one too, whether or not a row of that
+chat polls again. None
+while MCP event subscriptions are off, and none for a conversation no live row wakes.
+One limit stays: a hard kill after a mark is applied but before the file is rewritten
+replays it at the next start, which can clear a failure stored in between (the watch stops
+a little later).
 The start-failure stand-down tells its owner in its own words (the loop's stop notice has
 none for it), and that notice waits on the person (`waits_on_person`, `loop_waits`) as every
-other stop of the loop does, since the watch stays stopped until someone arms it again. Any landed turn in the conversation the row wakes, a person's too, clears both
-streaks; a tab that shows another conversation now clears none of them. Unlike the loop, a start failure defers no
+other stop of the loop does, since the watch stays stopped until someone arms it again. Unlike the loop, a start failure defers no
 next wake: the row wakes only at a tick, which already waits its interval. A tool approval left unanswered in the row's chat holds the row
 (`pr_watch_gated.hold`), as `timers.notify_approval_stalled` holds a gated loop: held, it
 fires nothing and spends neither its cycle cap nor its runtime budget, reads its pull
