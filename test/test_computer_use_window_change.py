@@ -107,7 +107,7 @@ def _stage_reads(
     asked: list[AppRef] = []
     pending = list(reads)
 
-    def app_windows(app: AppRef) -> DriverResult:
+    def app_windows(app: AppRef, max_secs: "float | None" = None) -> DriverResult:
         asked.append(app)
         answer = pending.pop(0)
         return DriverResult(ok=answer is not None, apps=answer or ())
@@ -236,7 +236,7 @@ class TestNothingChangesWithoutTwoReads:
     ) -> None:
         reads = iter([DriverResult(ok=True, apps=(FAKE_FILES_APP,))])
 
-        def app_windows(app: AppRef) -> DriverResult:
+        def app_windows(app: AppRef, max_secs: "float | None" = None) -> DriverResult:
             answer = next(reads, None)
             if answer is None:
                 raise RuntimeError("window list read failed")
@@ -274,7 +274,9 @@ class TestCompare:
         asked: list[AppRef] = []
 
         class _Service:
-            def app_windows(self, app: AppRef) -> "tuple[AppRef, ...]":
+            def app_windows(
+                self, app: AppRef, max_secs: "float | None" = None
+            ) -> "tuple[AppRef, ...]":
                 asked.append(app)
                 return (app,)
 

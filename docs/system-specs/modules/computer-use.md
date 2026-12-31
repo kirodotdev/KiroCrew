@@ -674,6 +674,8 @@ data only and the line cannot be written twice.
 | `Effect: confirmed (read back from the element).` | a readback through the element the driver wrote, on a native surface, shows the written state |
 | `Effect: no change seen (the element reads back as before).` | the same kind of readback shows the state from before the action; advisory, never `Error:` |
 | `Effect: could not confirm (<reason>); <next>.` | everything else, with one reason from the closed set below |
+| `Effect: the window changed: <words>.` | an action that read nothing back, once its window was walked again and shows a difference |
+| `Effect: no change seen in this window: the action did nothing, or something that does not show here.` | the same with no difference. A switch that stayed is named with its state, and a tree that was cut reads `in the part of this window that was read` |
 
 | Reason | When | `<next>` |
 |---|---|---|
@@ -689,6 +691,67 @@ handle, an inconclusive read, a document window, a surface it does not know), so
 field can lift what another took away, and `confirmed` needs a readback bound to the
 written handle on a native surface. The test pins the whole table over every code,
 unknown ones included, and that weakening any one field never raises the value.
+
+**What an action changed is read from the walk that follows it** (`what_changed.Watch`, worded
+by `effect.seen`). Most actions read nothing back, and `could not confirm (no readback for this
+action)` leaves the agent with two whole trees to compare. So `tools._run` keeps the snapshot this
+session was last shown of the window, and the refreshed walk is compared with it. Only the line
+that rests on no readback is replaced. A readback says more than the window does, so its line
+stays, and one of a page or a document keeps its warning. An action that timed out, or whose
+readback failed, keeps its reason and gets `The window changed: ...` after it.
+
+- **What is said**, at most `MOST` (4) things in this order: the pressed control's new state, or
+  that it is gone; another window title, place or size; a menu or a dialog that opened or closed; other
+  controls and texts that read otherwise; how many rows are new or gone, with the first text;
+  another selected text, without a word of it (one that is gone can be one the app did not give, so then nothing is claimed); the focus. A move of rows alone is said as one. A control has its new index.
+- **It says what is different, not what the action did.** A clock or a chat goes on by itself,
+  and the shown state can be a minute old. So the words are "the window changed", never
+  `confirmed`.
+- **Which rows are the same** (of rows with one name nothing is said one by one, once rows came,
+  went or moved) is told by role, subrole and name, by a text's own words where it
+  has no name. As many rows of the same roles in the place of others are the same rows with
+  another text, as the display of a calculator is.
+- **A page that is loading is not gone.** When the window showed a page and shows none now, it is
+  waited for like a change, and without it the line stays `could not confirm`. So it does for a
+  page on another desktop that shows no change, since a page is drawn late there.
+- **What a walk did not reach is not said to be gone**, nor to be new when the walk before did
+  not reach it: a tree that was cut proves neither, and no menu is said to have closed on one.
+  It does not prove that nothing changed either: with anything different in the part that was
+  read, as the mark in an open combo box, the line stays `could not confirm`.
+  When more rows lie between two differences than are compared (`MAX_COMPARED`), it says only that
+  some rows are different.
+- **No text of a field is quoted**, only that it changed or is empty. What stands inside a field
+  is left out too: a web page has the typed text there once more, also for a password field that
+  shows its text for a moment. A password field is never compared; that the focus went into one
+  is said without its name. Some apps name a field by what it holds, so a field is named by its
+  number alone, and so are a cell and a document that is only shown. A value is quoted only of a role that
+  shows one (`_SHOWS`): a cell, or a control an app drew itself, can hold what was typed. A row the reply leaves out has no number,
+  since the next call may not use it. The words come from `render.cleaned` records and pass
+  `policy.redact_result` with the rest of the head. A text in them is cut at `LABEL_LIMIT`, whatever
+  the `text_limit` of the rows is, as a refusal's is, and a double quote in it is shown as a
+  single one, so that no text of a page reads as words of the tool. What a browser draws around its page is no
+  field, although Chrome gives its window and each group and button there a value that can be
+  set (measured on macOS): in a walk with a web area that mark counts in the page only (`_plain`).
+- **The wait is bounded.** An app can apply an action a moment after it answered. After a click,
+  an action or a key whose driver read nothing back, the window is walked again every
+  `POLL_SECS` until it shows what was waited for: the other state of a switch, no more menu once
+  an item of it was picked, any difference for the rest. It ends `WAIT_SECS` (0.6 s) after the
+  first walk began, and no walk starts that the last one says would end later. On macOS
+  such a walk ends with that time: no read of it is sent any more (`SnapshotRequest.max_secs`,
+  `macos_ffi.ax_read_scope`), and each is given no more than the time that is left. It waits
+  for no app to show more of itself: a browser that shows no page at that moment gives no walk. The walk
+  before it is shown then, and the line stays `could not confirm`, since the change may have come
+  meanwhile. The Windows and Linux drivers cannot end a walk that way (`ends_walk_in_time`), so
+  there the window is walked once. An arrow key goes on from its element, and a right click opens a menu: neither presses
+  it, so any difference ends their wait. A change that is there at once waits for nothing. Only the last
+  walk is cached (`service.snapshot`), since no other call may name a row of a tree that nobody
+  was shown. The app's windows are listed once more
+  after the wait, so a dialog that came up meanwhile is named. That is done in what is left of the
+  0.6 s (`app_windows(max_secs=)`), and not at all when nothing is, so all that is read for
+  a change adds no more than that to a reply, also when the app hangs. A fast run waits by itself, and a
+  new window is where to look, so neither waits here.
+
+`test_computer_use_what_changed.py` and, for macOS, `test_computer_use_menu_confirm_macos.py` pin this.
 
 **A proven no-op is a refusal, not an Effect.** When a readback through the written
 handle still shows the old value after the rereads, on a native or a document surface,
@@ -3040,6 +3103,16 @@ specifically rather than the window's `has_secure`, because a window may hold a
 password field while the caret sits in an ordinary search box — refusing there would
 withhold something that is not sensitive.
 
+**A switch, a check box and a radio button say `(on)`, `(off)` or `(mixed)` on macOS**, in an app
+and on a web page. Their state is an `AXValue` that is a number, and the walk takes only a text
+for a row's value, so without this a row looks the same in both states and an agent cannot tell
+whether its press turned the control on. `macos_ffi.ax_switch_opt` reads it for each element
+that `ElementRec.toggles`: 1 is on, 0 off and 2 a box that is ticked in part. A tab is a radio
+button there (`AXTabButton`): the open one reads `(selected)` and the others say nothing. A
+control that gave no state shows none. Windows and Linux show `1` or `0` as the value, and
+`(mixed)` for a box that is ticked in part (on Linux `STATE_INDETERMINATE`, whatever else is set). The words of a fast run (`render.record_words`) do not have
+it, since that run reads `Row.on`.
+
 **A row leaves out two macOS actions and an empty frame; the record keeps them.**
 `render._render_record` lists every action but `render.UNLISTED_ACTIONS`
 (`AXShowMenu` and `AXScrollToVisible`), and prints no frame that rounds to `0x0`,
@@ -4088,6 +4161,30 @@ same result then reports. An unreadable `AXFrontmost` gets the caveat too, worde
 Plain keys get no caveat and read no menu.
 The `computer_get_state` tree stays window-scoped: `menu_bar_macos` is the one reader
 of `AXMenuBar`, so a menu item is never an `element_index` target.
+
+**Return, Enter or Space on an item of an open menu picks it.** On macOS the driver presses the
+item, which is what the key is for: sent as a key to an open list in Chrome, it chose nothing
+(measured). An item that takes no press gets the key, and nothing around it is pressed. A menu closes once an
+item is picked, so a model that confirms its own click names an item that is gone. On every
+platform that is an answer and no error (`what_changed.menu_closed`, in
+`tools._refusal_with_state`): nothing is sent, and the reply says that the menu has closed, over
+the window as it is now. It does not say that the item was picked: another control can show the
+same words, and a combo box what was typed. A menu that can be open still, a tree that was cut,
+and any other key get the drift refusal as before.
+
+By the next call the number of the item can be another element's: the reply to the pick shows the
+window without the menu. The key would go to what has the focus then, and Return on a list in a form
+sent the form off (measured). So the state keeps which numbers the items of a menu had that
+closed (`Snapshot.menu_was`), through reads and until the next action, and a key that confirms one of
+them gets the same kind of answer (`what_changed.was_item`). That is said once: the same call after
+it means the element that has the number now. A read that was to go less deep, or to fewer rows, than
+the one before does not tell that a menu closed.
+
+Chrome has an open list twice in its tree, in the page and as the menu that macOS draws. A press on
+the page's item sets the choice and leaves the menu open, and a second press takes the choice back
+(measured). So the key on an item of the page goes to the drawn item in the same place of a menu with
+the same items (`what_changed.drawn`), and the chosen item of a page's list without one is never
+pressed for a key (`what_changed.picks`).
 
 **An action that operates a control refuses on macOS when the control reports
 disabled right now.** The walk renders `(disabled)` from `AXEnabled`, but that value
@@ -6347,11 +6444,12 @@ incidental. Each was measured on Windows 11:
   title bar, an `Edit`) answered the not-supported sentinel.
 - **A check box or toggle switch shows its state as its value**, `1` on and `0` off,
   from `Toggle.ToggleState` (30086) in the walk's cache request
-  (`snapshot_windows._toggle_value`). The macOS walk shows `AXValue` on a check box
-  the same way. Without it a model had to toggle a control and read it back to learn
-  its state, and a second toggle undid the first. Read TRI-STATE: an `Indeterminate`
-  tri-state check box and the not-supported sentinel show no value, a value the
-  provider gives is kept, and a secure row's state is never read. The value is not in
+  (`snapshot_windows._toggle_state`). Without it a model had to toggle a control and read it back to
+  learn its state, and a second toggle undid the first. Read TRI-STATE: an `Indeterminate`
+  tri-state check box shows no value and `(mixed)`, and the not-supported sentinel nothing. A value
+  the provider gives is kept, and `(on)` or `(off)` stands behind it when it is not that state's
+  own, since a box can show `1` and be off (`snapshot_windows._switch`). A secure row's state is
+  never read. The value is not in
   the drift fingerprint, so a row that flipped after a toggle is the same control.
   Pinned by `TestToggleState` in `test_computer_use_snapshot_windows.py`.
 
@@ -12979,6 +13077,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/tools_args.py` | The tools' argument vocabulary (the `ARG_*` wire names) and the readers that turn a validated payload into values: the optional int, bool and coordinate arguments, and the click and drag requests with `auto` resolved to a concrete method |
 | `computer_use/dispatch_pool.py` | The bounded pool every dispatch runs on (`dispatch_executor`, four `mc-computer` workers), apart from the gateway's teardown pool and left out of the exit join; `run_dispatch`, the one entry, refuses a call the gateway's stop finds not yet started |
 | `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend, the one place that says the real pointer moved or keyboard focus was taken, the one place that adds the Effect line, the process-wide pointer lane a pointer-moving gesture holds (`_pointer_lane`), the point checks a coordinate gesture gets inside it right before the driver call (`_aimed`), and `live_frame`, one live-stream frame under the model's screenshot floors; no policy decisions |
+| `computer_use/what_changed.py` | What an action changed in the window it acted on, platform-free: the comparison of the walk after it with the state the model was last shown (`Watch`), the bounded wait for a change, the words for the Effect line, and the answer to a key that confirms an item of a menu that has closed (`menu_closed`). |
 | `computer_use/effect.py` | The Effect line's one owner, platform-free: the closed values and reasons, the downgrade rule (`resolve`), the line, the write-did-not-apply refusal and the bounded reread |
 | `computer_use/windows_driver.py` | `WindowsBackend`: observation + all seven input verbs — the UIA pattern ladder, pointer confinement, verified focus, and the closed `perform_action` vocabulary |
 | `computer_use/point_click.py` | A coordinate `auto` click resolved to the indexed control the backend's live hit test finds on top at the point, platform-free: the cached snapshot, the moved-window check, `PointHit`, the containment check, the match by role, title and frame, each refusal, and the `accessibility` request with `resolved_from` set |
