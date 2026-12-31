@@ -271,14 +271,19 @@ __all__ = sorted(
 
 if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     from kiro_crew.sandbox_aliases import (  # noqa: F401
+        _ALIAS_SCAN_DEADLINE_SECS,
+        _ALIAS_SCAN_SLOTS,
         _ALIAS_WALK_MAX_ENTRIES,
         _CREW_ALIAS_CHAIN_DEGRADE_LEAVES,
         _CREW_ALIAS_TOLERATED_LEAVES,
         _CREW_HARDLINK_REFUSED_LEAVES,
+        AliasCheckUnavailable,
+        _alias_scan,
         _AliasMask,
         _app_data_dir_settled,
         _app_declared_leaves,
         _app_declared_readonly_leaves,
+        _bounded_alias_scan,
         _establish_app_readonly_dirs,
         _first_linked_component_below,
         _hardlink_refused_leaves,
@@ -289,9 +294,14 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _masked_leaf_alias_search_hint,
         _masked_leaf_multilink_detail,
         _masked_leaf_pathonly_alias_detail,
+        _may_have_another_name,
+        _name_check_targets,
         _referent_identity,
         _refuse_aliased_masked_leaves,
         _refuse_multilinked_credential_leaves,
+        _same_entry,
+        _tree_holds,
+        credential_alias_refused,
         masked_credential_leaf_aliases,
     )
     from kiro_crew.sandbox_argv import (  # noqa: F401
