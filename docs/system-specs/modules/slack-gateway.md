@@ -1238,8 +1238,10 @@ take the hold in `cli.main` after argument parsing.
     dashboard slot: the provider and the channel queue are filed under the
     session key (`effective_session_key`, `dashboard:<slot>` or a channel-born
     slot's channel key) and the slot task under the slot key, and
-    `work_holders.slot_names` maps the first onto the second. Unnamed work is an
-    entry with an empty name and a `count`.
+    `work_holders.slot_names` maps the first onto the second. One turn shows at the
+    provider, at the slot task and at the session task, so the census counts it once
+    for its session key; a turn with no known session key always counts. Unnamed
+    work is an entry with an empty name and a `count`.
   - **Ages.** Only a script or command cron has a `since_secs`, from the cron
     service: `cron_svc.running_since` for the start and `cron_svc.get_job`
     (cache-only) for the name. A run in `_running_script_ids` that the service cannot
@@ -1454,7 +1456,10 @@ take the hold in `cli.main` after argument parsing.
   the counts and the named holders (`utils/workInFlight`) in one confirm dialog (`askAppConfirm`) on `409
   work_in_flight`, and sends `force: true` only after "Restart anyway"; a "no"
   rejects with a `WorkConfirmDeclined`, which every caller treats as a quiet
-  cancel (no error shown). The desktop app's own restart, which stops and
+  cancel (no error shown). The dialog never shows a slot key: `utils/workHolderTitles`
+  reads the chat list (and the Bot roster for a Bot's chat) and puts the chat's title or
+  the Bot's name in its place, and a chat neither list answers for within 3 s keeps its
+  kind alone ("chat turn"). The desktop app's own restart, which stops and
   respawns the gateway instead of calling `POST /api/restart`, asks the same
   dialog first through `confirmRestartIfWorkRunning` (`GET /api/restart`; a read
   that fails asks nothing, as the POST restarts on an unreadable census, but a 409,
@@ -2517,11 +2522,14 @@ Triggers in-place ACP `/compact` on the current thread's session (`_handle_compa
    (`sessions.is_retiring`), not the busy text (see [session](session.md),
    "Account-identity retirement")
 2. Posts "Compacting context…"
-3. Runs `provider.compact()` bounded by `wait_for(..., 120)`, then
+3. Runs `messaging.commands.start_compaction(provider)`: `provider.compact()`
+   bounded by `COMPACT_PROMPT_TIMEOUT_SECS` (120 s). For a backend that keeps its
+   session (`keeps_session_on_unhelpful_compaction(provider)`, strands) the turn is
+   cancelled before the bound's `TimeoutError` is raised (see [messaging](messaging.md)). Then
    `provider.wait_for_compaction(timeout=sessions.compact_wait_budget_secs())`
    (the `session.compact_wait_secs` budget)
 4. Posts result (✅/❌, ⚠ on a timeout) + timing footer (no footer when `slack.show_timing_footer` is false)
-5. On an exception: `sessions.discard_conversation(session_key)` — kills the session and drops only the resume sid, so the next message cold-starts. The session-map ENTRY survives, keeping the thread↔session linkage `get_session_for_thread` routes later replies through; `destroy` here would fork the thread into a fresh session with none of its context. Housekeeping never removes a channel identity (see [session](session.md))
+5. On an exception: posts "❌ Compaction failed unexpectedly.". For every backend but one that keeps its session it then calls `sessions.discard_conversation(session_key)` — kills the session and drops only the resume sid, so the next message cold-starts. A backend that keeps its session (strands) keeps the conversation: `start_compaction` ended the turn, so nothing is wedged. The session-map ENTRY survives, keeping the thread↔session linkage `get_session_for_thread` routes later replies through; `destroy` here would fork the thread into a fresh session with none of its context. Housekeeping never removes a channel identity (see [session](session.md))
 
 ## Wedged-Session Recovery (`AcpPromptBusy`)
 

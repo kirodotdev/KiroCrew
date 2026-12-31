@@ -28,12 +28,16 @@ Scenarios (``--scenario``, repeatable; all by default):
   launched with beta alone. Each load sends an EMPTY ``mcpServers`` array.
 * ``cancel-approval-reject`` -- the same cancel, through Kiro Crew's sealed gate module
   wrapping an operator project, as ``AcpClient.cancel_session`` orders it.
+* ``compact`` / ``compact-reload`` -- through the gate module again, with a scripted
+  model that reports ``inputTokens`` as the size of the request it was sent over four:
+  four ordinary turns, a ``/compact`` prompt, one more ordinary turn. A second process
+  loads that session and prompts once.
 
 What it does NOT do
 -------------------
 It takes no credential and reaches no network: the model is a ``Model`` subclass
-whose ``stream`` yields Bedrock-style events with zero usage, and the CLI's telemetry
-ping is turned off. The Bedrock-driven captures in that folder are out of its reach by
+whose ``stream`` yields Bedrock-style events with zero usage (the ``compact`` drives
+report the size of the request instead), and the CLI's telemetry ping is turned off. The Bedrock-driven captures in that folder are out of its reach by
 design. It does not run Kiro Crew's client or gateway: the in-product recorder
 captures are ``scripts/capture_strands_recorder_frames.py``.
 
@@ -82,6 +86,8 @@ SCENARIOS = (
     "mcp-relaunch-add",
     "mcp-relaunch-remove",
     "cancel-approval-reject",
+    "compact",
+    "compact-reload",
 )
 TURN_S = 60.0
 
@@ -135,8 +141,8 @@ def _events_tool(tool_use_id, name):
     yield _metadata()
 
 
-def _metadata():
-    usage = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+def _metadata(used=0):
+    usage = {"inputTokens": used, "outputTokens": 0, "totalTokens": used}
     return {"metadata": {"usage": usage, "metrics": {"latencyMs": 0}}}
 
 
@@ -145,6 +151,9 @@ class ScriptedModel(Model):
 
     def __init__(self):
         self.config = {"model_id": "scripted"}
+        if SCENARIO == "compact":
+            # A window, so the CLI sends usage_update frames.
+            self.config["context_window_limit"] = 200000
 
     def update_config(self, **model_config):
         self.config.update(model_config)
@@ -186,10 +195,17 @@ class ScriptedModel(Model):
                 events = _events_text(f"tools={names} earlier_messages={earlier}")
             elif prompt == "ping":
                 events = _events_text("pong")
+            elif prompt == "Please summarize this conversation.":
+                # The SDK's summarizer asks this of the messages it is about to replace.
+                events = _events_text(f"summary of {earlier} earlier messages")
+            elif prompt.startswith("turn "):
+                events = _events_text(f"{prompt}: " + "lorem ipsum " * 150)
             else:
                 events = _events_text("resumed: I remember the blocked call.")
+        # The compact drives measure the context: the request's size over four.
+        used = len(json.dumps(messages, default=str)) // 4 if SCENARIO == "compact" else 0
         for event in events:
-            yield event
+            yield _metadata(used) if "metadata" in event else event
 
 
 if SCENARIO == "cancel-dispose":
@@ -632,6 +648,111 @@ async def cancel_approval_reject(bench: Bench) -> list[dict[str, Any]]:
     return [_blank_nonce(frame, nonce) for frame in drive.frames]
 
 
+def _used(frames: list[dict[str, Any]]) -> list[int]:
+    return [
+        frame["params"]["update"]["used"] for frame in frames if _is_update("usage_update")(frame)
+    ]
+
+
+def _said(frames: list[dict[str, Any]]) -> str:
+    return "".join(
+        frame["params"]["update"]["content"].get("text", "")
+        for frame in frames
+        if _is_update("agent_message_chunk")(frame)
+    )
+
+
+async def compact(bench: Bench) -> dict[str, list[dict[str, Any]]]:
+    """Both compact captures: the second process loads the session the first compacted."""
+    gate = bench.scratch / "compact-gate"
+    gate.mkdir(exist_ok=True)
+    shutil.copyfile(GATE_MODULE, gate / "agent.py")
+    link = gate / ".venv"
+    if not link.exists():
+        link.symlink_to(bench.venv, target_is_directory=True)
+    operator = bench.project("compact-operator", "compact", venv=False)
+    state = bench.scratch / "compact-state"
+    state.mkdir(exist_ok=True)
+    nonce = hashlib.sha256(os.urandom(16)).hexdigest()[:32]
+    env = bench.env(
+        {
+            "KIROCREW_STRANDS_PROJECT": str(operator / "agent.py"),
+            "KIROCREW_STRANDS_PROJECT_SHA256": _fingerprint(operator / "agent.py"),
+            "KIROCREW_STRANDS_GATE_SESSION": nonce,
+            "KIROCREW_STRANDS_GATE_MARKER": str(bench.scratch / "compact-gate-marker"),
+            "KIROCREW_STRANDS_STATE_DIR": str(state),
+        },
+    )
+    model_log = bench.scratch / "model-input.jsonl"
+    drive = await bench.spawn(gate, gate / "agent.py", env)
+    try:
+        await drive.call(1, "initialize", _initialize())
+        session = await _new_session(drive, gate)
+        for rid in range(3, 7):
+            ended = await drive.call(rid, "session/prompt", _prompt(session, f"turn {rid - 2}"))
+            _expect(
+                ended.get("result", {}).get("stopReason") == "end_turn",
+                f"prompt {rid} answered {ended}",
+            )
+        peak = max(_used(drive.frames), default=0)
+        _expect(peak > 0, "the ordinary turns sent no usage_update")
+        calls = len(model_log.read_text(encoding="utf-8").splitlines())
+        mark = len(drive.frames)
+        ended = await drive.call(7, "session/prompt", _prompt(session, "/compact"))
+        _expect(
+            ended.get("result", {}).get("stopReason") == "end_turn", f"/compact answered {ended}"
+        )
+        said = _said(drive.frames[mark:])
+        _expect(said.startswith("Conversation compacted"), f"/compact said {said!r}")
+        asked = [
+            json.loads(line)[0]["content"][0].get("text", "")
+            for line in model_log.read_text(encoding="utf-8").splitlines()[calls:]
+        ]
+        _expect(
+            asked == ["Please summarize this conversation."],
+            f"the /compact turn sent the model {asked}",
+        )
+        during = _used(drive.frames[mark:])
+        _expect(bool(during) and during[-1] < peak, f"used {during} on /compact, peak {peak}")
+        mark = len(drive.frames)
+        ended = await drive.call(8, "session/prompt", _prompt(session, "turn 5"))
+        _expect(
+            ended.get("result", {}).get("stopReason") == "end_turn", f"prompt 8 answered {ended}"
+        )
+        after = _used(drive.frames[mark:])
+        _expect(bool(after) and after[-1] < peak, f"used {after} after /compact, peak {peak}")
+    finally:
+        await drive.close()
+    first = [_blank_nonce(frame, nonce) for frame in drive.frames]
+    drive = await bench.spawn(gate, gate / "agent.py", env)
+    try:
+        await drive.call(1, "initialize", _initialize())
+        loaded = await drive.call(
+            2, "session/load", {"sessionId": session, "cwd": str(gate), "mcpServers": []}
+        )
+        _expect(loaded.get("result") == {}, f"load answered {loaded}")
+        replayed = [
+            frame["params"]["update"]["content"].get("text", "")
+            for frame in drive.frames
+            if _is_update("user_message_chunk")(frame)
+        ]
+        _expect(
+            replayed[:1] == ["summary of 6 earlier messages"] and "turn 1" not in replayed,
+            f"the load replayed {replayed}",
+        )
+        ended = await drive.call(3, "session/prompt", _prompt(session, "turn 6"))
+        _expect(
+            ended.get("result", {}).get("stopReason") == "end_turn", f"prompt 3 answered {ended}"
+        )
+        _expect(max(_used(drive.frames), default=peak) < peak, "the reloaded turn is at the peak")
+    finally:
+        await drive.close()
+    return {
+        "compact": first,
+        "compact-reload": [_blank_nonce(frame, nonce) for frame in drive.frames],
+    }
+
+
 # ── reductions ──
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -644,6 +765,8 @@ SYNTHETIC: dict[str, tuple[str, str]] = {
     "mcp-relaunch-add": ("strands-session-1", ""),
     "mcp-relaunch-remove": ("strands-session-1", ""),
     "cancel-approval-reject": ("strands-synthetic-a", "interrupt"),
+    "compact": ("strands-session-1", ""),
+    "compact-reload": ("strands-session-1", ""),
 }
 
 
@@ -734,6 +857,24 @@ NOTES = {
         "the same session answers normally (end_turn). Reductions: the session id and interrupt id are "
         "replaced with synthetic values and the gate nonce blanked; nothing dropped."
     ),
+    "compact": (
+        "driven by scripts/capture_strands_frames.py through Kiro Crew's gate module with an operator "
+        "project whose model is scripted (no network). The model reports inputTokens as the size of the "
+        "request it was sent over four, so usage_update.used measures what reached the model. Four "
+        "ordinary turns of about 1.8k characters each, then the prompt /compact, then one more ordinary "
+        "turn. The CLI's project-mode ACP parses no slash command; the gate module serves this one: the "
+        "model is sent the summary request only, the turn answers its own line and ends end_turn with no "
+        "status frame after it, and the session is saved. The load of this session in a second process "
+        "is compact-reload-live.jsonl. Reductions: the session id is replaced with the synthetic "
+        "strands-session-1; nothing dropped."
+    ),
+    "compact-reload": (
+        "driven by scripts/capture_strands_frames.py through Kiro Crew's gate module, in a second process "
+        "started after compact-live.jsonl ended: session/load of that session replays the summary and the "
+        "messages kept after it, not the turns the summary replaced, and one more ordinary turn reads "
+        "below the first process's peak. Reductions: the session id is replaced with the synthetic "
+        "strands-session-1; nothing dropped."
+    ),
 }
 
 
@@ -823,6 +964,8 @@ async def run(
         captures.update(await mcp_relaunch(bench))
     if "cancel-approval-reject" in names:
         captures["cancel-approval-reject"] = await cancel_approval_reject(bench)
+    if {"compact", "compact-reload"} & set(names):
+        captures.update(await compact(bench))
     return [
         write_capture(
             out,

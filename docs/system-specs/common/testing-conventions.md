@@ -5175,6 +5175,18 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   in 34 s with real-time scanning off. Building the filler lines in memory and writing them in one `_store`
   call brought the test to 23-24 s, 24 of 24 green, scanning on. Grow only what the
   test is about one event at a time; write the background state whole.
+- **A fixture that fills a SQLite store row by row pays one fsync per commit.**
+  `_fill` in `test/test_knowledge_agent_search.py` adds 2,000 chunks through
+  `KnowledgeStore.add_item`, which commits each row, and then stamps each row in an
+  autocommit `UPDATE`: some 4,000 durable WAL commits. They took 10 s of the 11 s test
+  on a c6i.2xlarge box and about 20 s on CI's large runners, but ran past the 180 s
+  `--timeout` on every `kirocrew-windows-4-core` shard 7 that ran both filled-library
+  tests at once. Pricing each durable commit at 40 ms reproduced the timeout 40 of 40
+  times, in `_fill`, as on CI. When the rows are background, not the subject, turn the
+  fsync off on the filling connection (`PRAGMA synchronous=OFF`) and restore the
+  previous value in a `finally` before the test body runs; the store's own commit path
+  is unchanged. With that, `_fill` took 0.7 s and both tests passed 40 of 40 under the
+  same pricing.
 
 - **A PRODUCTION write budget sitting on the assertion's path.** `gate.decide` bounds
   its off-loop append of the call row with `asyncio.wait_for(shield(append), _LOG_BUDGET_SECS)`
@@ -5553,6 +5565,38 @@ def counting(path=".", *args, **kwargs):
 
 monkeypatch.setattr(os, "scandir", counting)
 ```
+
+**A cancelled task does not stop its thread, and a spy on `open` counts that thread.**
+Cancelling `asyncio.to_thread(...)` ends the await; the function goes on to its end.
+`task.cancel()` followed by `gather` therefore proves nothing about the thread. Since
+[#62792](https://github.com/kirodotdev/KiroCrew/pull/62792) a start ends with a search of
+every transcript (`ConversationLog.search_state_lines`) on such a thread.
+`test_each_archived_chat_is_opened_once` counted `builtins.open` of every `.jsonl` until
+the restore returned and its tasks were cancelled, so on a slow macOS runner the search's
+reads fell into the count (`chat-28-28: 2 != 1`,
+[#63074](https://github.com/kirodotdev/KiroCrew/issues/63074)). The same search also
+asked a test's stuck file and stretched a wait measured on the test's clock. Filtering by
+thread does not help when the code under test reads on worker threads too. When the
+background work is not the subject, keep it from starting, and leave its own tests to
+prove it:
+
+```python
+# Wrong: the search's thread outlives the cancel and reads into the count.
+with monkeypatch.context() as m:
+    m.setattr(builtins, "open", counting)
+    await _restore(state)
+
+# Right: the start does not search (test/restore_window_helpers.py).
+no_search_after_the_restore(monkeypatch)
+with monkeypatch.context() as m:
+    m.setattr(builtins, "open", counting)
+    await _restore(state)
+```
+
+A change that adds threaded work to a start or a shutdown path forces it to matter before
+it merges: make the path wait for that work, and run the test files that reach the path.
+In [#63091](https://github.com/kirodotdev/KiroCrew/pull/63091) that run found the two
+tests above and a third that expected the search to be still running.
 
 **A reload or a `sys.modules` eviction leaves the parent package pointing somewhere
 else.** A string target (`monkeypatch.setattr("kiro_crew.agent_state.config_dir", ...)`)
