@@ -967,7 +967,7 @@ def build_permission_event(
         return None, None
     # A float id is kept exactly as the frame sent it, so the answer echoes it.
     request_id = cast("str | int", msg.id)
-    from kiro_crew.acp.kas_approve_for_me import auto_approval_by
+    from kiro_crew.acp.kas_approve_for_me import auto_approval_by, flagged_reason
 
     params = msg.params or {}
     tool_call = params.get("toolCall", {})
@@ -1794,5 +1794,6 @@ def build_permission_event(
         ),
         # The engine's own verdict, read only off a KAS request; Crew's checks decide.
         kas_auto_approval=auto_approval_by(params) if kas_consent_meta else "",
+        kas_flagged=flagged_reason(params) if kas_consent_meta else "",
     )
     return event, recorded

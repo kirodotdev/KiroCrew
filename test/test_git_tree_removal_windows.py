@@ -297,7 +297,7 @@ _GIT_TREE_SITES = [
     ("apps/registry_pipeline/install_rollback.py", "_unpoison_rejected_checkout", "pkg_dir"),
     ("apps/registry_pipeline/install_clone.py", "_clone_build_app_locked", "pkg_dir"),
     ("apps/routes_uninstall.py", "_run_uninstall", "ws_dir"),
-    ("dashboard/handlers/themes.py", "_do_install", "tmp_root"),
+    ("dashboard/handlers/themes_install.py", "_do_install", "tmp_root"),
     # A restored component tree can hold a git checkout (`workspace/` usually does).
     ("snapshot_restore.py", "_clear_store_directories", "entry"),
     ("snapshot_restore.py", "_do_replace_mutations", "d"),

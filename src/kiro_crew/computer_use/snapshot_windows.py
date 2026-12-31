@@ -474,8 +474,9 @@ def _role_and_name(element: Any, reads: "_WalkReads") -> "tuple[str, str]":
     return role, _text(name)
 
 
-def _read(element: Any, reads: "_WalkReads") -> "tuple[str, str, str, bool]":
-    """*element*'s role, name, value and secure verdict, as :func:`build_snapshot` reads them.
+def _read(element: Any, reads: "_WalkReads") -> "tuple[str, str, str, bool, int]":
+    """*element*'s role, name, value, secure verdict and ``ToggleState`` (``-1`` for none), as
+    :func:`build_snapshot` reads them.
 
     The secure flag is read LIVE, never from the cache (see the module docstring and
     ``windows_ffi.is_secure_element``), and a secure element's value is never read.
@@ -483,9 +484,10 @@ def _read(element: Any, reads: "_WalkReads") -> "tuple[str, str, str, bool]":
     role, name = _role_and_name(element, reads)
     secure = _secure_for_role(element, role)
     if secure:
-        return role, name, "", True
+        return role, name, "", True, -1
     value = _text(windows_ffi.cached_prop(element, windows_ffi.UIA_ValueValuePropertyId))
-    return role, name, value or _toggle_value(element), False
+    state = _toggle_state(element)
+    return role, name, value or _TOGGLE_VALUES.get(state, ""), False, state
 
 
 #: ``ToggleState`` -> the value a check box or toggle switch shows on its row: ``1`` on,
@@ -497,18 +499,27 @@ _TOGGLE_VALUES: "dict[int, str]" = {
 }
 
 
-def _toggle_value(element: Any) -> str:
-    """*element*'s ``ToggleState`` as a row value, from the walk's cache; ``""`` when none.
+def _toggle_state(element: Any) -> int:
+    """*element*'s ``ToggleState`` from the walk's cache, ``-1`` when it has none.
 
     Without it a Windows check box or toggle switch showed no state, so a model had to
-    toggle it and read it back, and a second toggle undid the first. Read TRI-STATE: a
-    provider without ``TogglePattern`` answers the not-supported sentinel, which is not
-    an ``int`` state, and ``Indeterminate`` is not on or off, so both give ``""``.
+    toggle it and read it back, and a second toggle undid the first. A provider without
+    ``TogglePattern`` answers the not-supported sentinel, which is not an ``int`` state.
     """
     state = windows_ffi.cached_prop(element, windows_ffi.UIA_ToggleToggleStatePropertyId)
-    if type(state) is not int:
-        return ""
-    return _TOGGLE_VALUES.get(state, "")
+    return state if type(state) is int else -1
+
+
+def _switch(state: int, value: str) -> "tuple[bool | None, bool]":
+    """``ElementRec.on`` and ``mixed`` of the row that shows *value*, by its ``ToggleState``.
+
+    Only what *value* does not say: a control can show a value of its own there, which is no
+    sign of its state and can even look like another one.
+    """
+    if state == windows_ffi.ToggleState_Indeterminate:
+        return None, True
+    says = _TOGGLE_VALUES.get(state, value)
+    return (None if says == value else state == windows_ffi.ToggleState_On), False
 
 
 class _WalkReads:
@@ -647,7 +658,7 @@ def _chain(
     at = walk.parents[rec.walk_position]
     while at is not None:
         element = walk.elements[at]
-        role, name, value, live = _read(element, reads)
+        role, name, value, live, _state = _read(element, reads)
         index = None
         # ``secure=`` as in :func:`build_snapshot`: a secure container is listed there.
         if not _is_elidable(role, name, value, secure=live):
@@ -908,7 +919,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                         element = walk.elements[at]
                         parent = walk.parents[at]
                         containers = () if parent is None else inner[parent]
-                        role, name, value, secure = _read(element, reads)
+                        role, name, value, secure, state = _read(element, reads)
                         if secure:
                             saw_secure = True
                         if _is_elidable(role, name, value, secure=secure):
@@ -918,6 +929,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                             inner[at] = containers
                             continue
                         inner[at] = (index, *containers)
+                        on, mixed = _switch(state, value)
                         enabled = windows_ffi.cached_prop(
                             element, windows_ffi.UIA_IsEnabledPropertyId
                         )
@@ -932,6 +944,8 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                                 subrole="",
                                 title=name,
                                 value=value,
+                                on=on,
+                                mixed=mixed,
                                 actions=_actions(element, secure=secure),
                                 depth=1 + len(containers),
                                 secure=secure,

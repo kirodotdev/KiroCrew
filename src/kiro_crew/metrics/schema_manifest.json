@@ -1073,11 +1073,11 @@
             "model.route",
             "nudge.wake",
             "other",
-            "skills.select",
-            "voice.addressed"
+            "skills.select"
           ],
           "deprecated_values": [
-            "tool.risk"
+            "tool.risk",
+            "voice.addressed"
           ]
         },
         "provider_kind": {

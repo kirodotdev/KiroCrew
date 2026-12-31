@@ -578,3 +578,16 @@ def _no_request_limit_gate():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _reset_given_up_engines():
+    """No test waits for the engine ends an earlier one left under way, on a closed loop."""
+
+    def clear() -> None:
+        hung_start = sys.modules.get("kiro_crew.acp.kas_hung_start")
+        getattr(hung_start, "_ENDING", {}).clear()
+
+    clear()
+    yield
+    clear()

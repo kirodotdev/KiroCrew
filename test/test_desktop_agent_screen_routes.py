@@ -1,15 +1,17 @@
-"""The desktop agent's drawing tools: who has them, their two routes, what ends a drawing.
+"""The desktop agent's drawing tools: who has them, their three routes, what ends a drawing.
 
 ``dashboard.handlers.desktop_agent_screen_routes`` answers a desktop agent chat's attested
 session alone, as the session tools' routes do, and on a Mac only. The handlers run behind
 the stand-in middleware of the session routes' tests, over a drawing on fakes. The hooks
-that end one (Stop, Computer Use off, the turn's end, the gateway's) run for real.
+that end one (Stop, Computer Use off, the gateway's end) run for real, and so do those that
+must not (Pause, a turn's end, another chat's ask, an action).
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,7 +24,7 @@ from test_desktop_agent_drawing import LINE, TEXT, _World
 from test_desktop_agent_sessions_routes import CALLERS, DESK, _app, _call, _State, _Who
 
 from kiro_crew import mcp_core, mcp_tools, platform_compat, session_environment
-from kiro_crew.computer_use import desktop_agent, enable_state
+from kiro_crew.computer_use import enable_state
 from kiro_crew.computer_use.desktop_agent import drawing
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.dashboard.handlers import computer_use_desktop_agent as cuda
@@ -37,7 +39,11 @@ _environment = session_routes_tests._environment
 _hold = session_routes_tests.hold
 
 DRAW = {"items": [LINE, TEXT]}
-STRICT = (("POST", routes.DRAW_PATH, DRAW), ("POST", routes.CLEAR_PATH, {}))
+STRICT = (
+    ("POST", routes.DRAW_PATH, DRAW),
+    ("POST", routes.CLEAR_PATH, {}),
+    ("POST", routes.CLEAR_ITEMS_PATH, {"ids": ["1.1"]}),
+)
 
 
 class _Gateway:
@@ -56,6 +62,7 @@ async def _open(who: _Who, state: _State, world: _World, *, macos: bool = True) 
     app: web.Application = _app(who, state, macos=macos)
     app.router.add_post(routes.DRAW_PATH, routes.api_desktop_agent_screen_draw)
     app.router.add_post(routes.CLEAR_PATH, routes.api_desktop_agent_screen_clear)
+    app.router.add_post(routes.CLEAR_ITEMS_PATH, routes.api_desktop_agent_screen_clear_items)
     client = TestClient(TestServer(app))
     await client.start_server()
     return _Gateway(client, who, state, world)
@@ -67,7 +74,7 @@ def world(monkeypatch) -> _World:
     monkeypatch.setattr(drawing.Drawings, "_start_watch", lambda self: None)
     monkeypatch.setattr(drawing, "_shared", made.drawings)
     monkeypatch.setattr(enable_state, "load_state", lambda: {})
-    monkeypatch.setattr(enable_state, "is_enabled", lambda _state: made.allowed)
+    monkeypatch.setattr(enable_state, "is_enabled", lambda _state: not made.off)
     return made
 
 
@@ -151,6 +158,30 @@ async def test_a_draw_answers_what_is_shown_and_a_clear_how_many_went(gateway) -
 
 
 @pytest.mark.asyncio
+async def test_a_clear_takes_the_ids_the_draw_answered(gateway) -> None:
+    _status, answer = await gateway.call(routes.DRAW_PATH, DRAW)
+    one = {"ids": answer["ids"][:1]}
+    assert await gateway.call(routes.CLEAR_ITEMS_PATH, one) == (200, {"ok": True, "cleared": 1})
+    assert gateway.world.on == answer["ids"][1:]
+    # None is not all, and what is no list of ids clears nothing.
+    assert await gateway.call(routes.CLEAR_ITEMS_PATH, {"ids": []}) == (
+        200,
+        {"ok": True, "cleared": 0},
+    )
+    for bad in ("1.2", [1], {}, None):
+        assert (await gateway.call(routes.CLEAR_ITEMS_PATH, {"ids": bad}))[0] == 400
+    assert gateway.world.on == answer["ids"][1:]
+
+
+@pytest.mark.asyncio
+async def test_a_clear_that_can_not_be_sure_says_so(gateway) -> None:
+    await gateway.call(routes.DRAW_PATH, DRAW)
+    gateway.world.child.hangs = True
+    status, answer = await gateway.call(routes.CLEAR_PATH, {})
+    assert (status, answer["code"]) == (409, "not_cleared") and "may still" in answer["error"]
+
+
+@pytest.mark.asyncio
 async def test_a_clear_before_anything_was_drawn_makes_nothing(gateway, monkeypatch) -> None:
     monkeypatch.setattr(drawing, "_shared", None)
     assert await gateway.call(routes.CLEAR_PATH, {}) == (200, {"ok": True, "cleared": 0})
@@ -180,7 +211,7 @@ async def test_while_the_person_holds_the_run_nothing_new_is_drawn(gateway, held
 
 @pytest.mark.asyncio
 async def test_computer_use_off_draws_nothing(gateway) -> None:
-    gateway.world.allowed = False
+    gateway.world.off = "off"
     status, answer = await gateway.call(routes.DRAW_PATH, DRAW)
     assert (status, answer["code"]) == (409, "not_drawn") and "off" in answer["error"]
 
@@ -223,24 +254,27 @@ async def test_a_call_whose_every_item_is_refused_is_audited_as_denied(
 
 
 @pytest.mark.asyncio
-async def test_a_chat_that_was_closed_may_not_keep_its_drawing(gateway, monkeypatch) -> None:
+async def test_a_chat_that_may_not_draw_any_more_is_told_why(gateway, monkeypatch) -> None:
     await gateway.call(routes.DRAW_PATH, DRAW)
-    assert gateway.world.drawings._allowed() is True
+    why_off = gateway.world.drawings.shown[0].why_off
+    assert why_off() == ""
     monkeypatch.setitem(session_environment._remote_workspaces, DESK, ("box", "/w"))
-    assert gateway.world.drawings._allowed() is False
+    assert why_off() == "its chat runs on another computer"
     monkeypatch.delitem(session_environment._remote_workspaces, DESK)
     monkeypatch.setattr(cuda, "preview_on", lambda: False)
-    assert gateway.world.drawings._allowed() is False
+    assert why_off() == "Ask Kiro Crew is off"
     monkeypatch.setattr(cuda, "preview_on", lambda: True)
 
     def unreadable(_state: Any) -> bool:
         raise OSError("no")
 
     monkeypatch.setattr(enable_state, "is_enabled", unreadable)
-    assert gateway.world.drawings._allowed() is False
+    assert why_off() == "Computer Use is off"
     monkeypatch.setattr(enable_state, "is_enabled", lambda _state: True)
     del gateway.state._slots["desk"]
-    assert gateway.world.drawings._allowed() is False
+    assert why_off() == "its chat is closed"
+    await gateway.world.look()
+    assert gateway.world.over
 
 
 @pytest.mark.asyncio
@@ -254,20 +288,16 @@ async def test_the_display_is_the_one_of_the_app_the_person_asked_about(gateway)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("how", ["act", "clear"])
-async def test_what_comes_while_the_caller_is_checked_ends_the_draw(
-    gateway, monkeypatch, how
+async def test_a_clear_that_comes_while_the_caller_is_checked_ends_the_draw(
+    gateway, monkeypatch
 ) -> None:
     check = routes.sessions_routes._desktop_caller
     hits: list[str] = []
 
     async def slow(request: Any, operation: str, **kw: Any) -> Any:
         if operation == routes.OP_DRAW and not hits:
-            hits.append(how)
-            if how == "act":
-                await asyncio.to_thread(desktop_agent.acting)
-            else:
-                assert (await gateway.call(routes.CLEAR_PATH, {}))[0] == 200
+            hits.append(operation)
+            assert (await gateway.call(routes.CLEAR_PATH, {}))[0] == 200
         return await check(request, operation, **kw)
 
     monkeypatch.setattr(routes.sessions_routes, "_desktop_caller", slow)
@@ -277,69 +307,165 @@ async def test_what_comes_while_the_caller_is_checked_ends_the_draw(
     assert (await gateway.call(routes.DRAW_PATH, DRAW))[0] == 200
 
 
-@pytest.mark.asyncio
-async def test_a_clear_that_can_not_be_sure_says_so(gateway) -> None:
-    await gateway.call(routes.DRAW_PATH, DRAW)
-    gateway.world.child.stuck = True
-    status, answer = await gateway.call(routes.CLEAR_PATH, {})
-    assert (status, answer["code"]) == (409, "not_cleared") and "may still" in answer["error"]
-
-
-@pytest.mark.asyncio
-async def test_a_turn_that_fails_calls_off_what_it_has_in_the_making(gateway) -> None:
-    from kiro_crew.dashboard.chat_turn import queue_cycle
-
-    slot = gateway.state._slots["desk"]
-    gateway.world.child.measuring = lambda: queue_cycle._end_desktop_agent_turn(
-        gateway.state, slot, failed=True
-    )
-    status, answer = await gateway.call(routes.DRAW_PATH, DRAW)
-    assert (status, answer["code"]) == (409, "not_drawn") and gateway.world.child.scenes == []
-
-
 # ── what ends one, through the real hooks ──
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("how", ["stop", "pause", "computer use off", "failed turn", "closed run"])
-async def test_the_gateways_own_hooks_take_a_drawing_down(gateway, how) -> None:
+@pytest.mark.parametrize("how", ["the panel's Stop", "the chat's Stop", "Computer Use off"])
+async def test_what_the_person_ends_takes_a_drawing_down(gateway, monkeypatch, how) -> None:
+    from kiro_crew.dashboard import chat_handlers
+
+    await gateway.call(routes.DRAW_PATH, DRAW)
+    assert gateway.world.on == ["1.1", "1.2"]
+    hold_mod.get_hold().turn_ended(DESK)  # it outlives its run
+    if how == "Computer Use off":
+        cuda.computer_use_turned_off()
+    elif how == "the panel's Stop":
+        request = SimpleNamespace(
+            app=gateway.client.server.app, get=lambda *_a: None, query={"lost": "1"}
+        )
+
+        async def passes(_request: Any, _operation: str) -> Any:
+            return gateway.agent, None
+
+        async def payload() -> dict:
+            return {}
+
+        monkeypatch.setattr(cuda, "_gate", passes)
+        monkeypatch.setattr(gateway.agent, "payload", payload)
+        # The app sends this one when the panel's page is gone, and nobody pressed.
+        await cuda.api_desktop_agent_stop(request)  # type: ignore[arg-type]
+        await gateway.world.settle()
+        assert gateway.world.on == ["1.1", "1.2"]
+        assert hold_mod.get_hold().snapshot().state == "stopped"
+        # A Stop sent again says when it was pressed. What was asked for since goes on, and what
+        # was drawn since stays; so does all of a run when only the drawing part is left.
+        gateway.agent.asked_at = time.time()
+        run = hold_mod.get_hold().start_run(DESK)
+        assert run.state == "running"
+        gateway.world.now += 60
+        for ago, more in ((3600, {}), (3600, {"drawn": "1"}), (30, {"drawn": "1"})):
+            request.query = {"pressed": str(int((time.time() - ago) * 1000)), **more}
+            await cuda.api_desktop_agent_stop(request)  # type: ignore[arg-type]
+            await gateway.world.settle()
+            assert gateway.world.over is (ago == 30)
+            assert hold_mod.get_hold().snapshot().state == "running"
+        await gateway.call(routes.DRAW_PATH, DRAW)
+        hold_mod.get_hold().turn_ended(DESK)
+        request.query = {}
+        await cuda.api_desktop_agent_stop(request)  # type: ignore[arg-type]
+    else:
+
+        async def stopped(*_a: Any, **_kw: Any) -> dict:
+            return {"ok": True}
+
+        monkeypatch.setattr(chat_handlers, "stop_slot_turn_for_person", stopped)
+        monkeypatch.setattr(chat_handlers, "deny_app_slot_access", lambda *_a: None)
+        monkeypatch.setattr(chat_handlers, "_app_cancel_denied", lambda *_a: None)
+        monkeypatch.setattr(chat_handlers, "_cancel_target", lambda _slot: DESK)
+        for who, over in (({"app": "x"}, False), ({"internal_auth": True}, False), ({}, True)):
+            request = SimpleNamespace(
+                app={"state": gateway.state},
+                match_info={"slot": "desk"},
+                query={},
+                get=lambda key, default=None, who=who: who.get(key, default),
+            )
+            await chat_handlers.api_chat_slot_stop(request)  # type: ignore[arg-type]
+            await gateway.world.settle()
+            assert gateway.world.over is over
+            # As after the panel's Stop, a routine that waits does not start right behind it.
+            assert (gateway.agent.stopped_at > 0) is over
+    await gateway.world.settle()
+    assert gateway.world.over
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "asked, pressed, stops, went_on",
+    [
+        (300, None, True, False),
+        (300, 200, True, False),
+        (100, 200, False, False),
+        (100, None, True, False),
+        (300, 200, False, True),
+        (300, None, True, True),
+    ],
+    ids=[
+        "the first try",
+        "sent again",
+        "sent again, asked for since",
+        "the first try, just asked",
+        "sent again, for a run that is over: one that was set aside goes on since",
+        "the first try, for one that was set aside and goes on",
+    ],
+)
+async def test_a_stop_goes_by_when_the_request_was_made_not_by_when_its_run_began(
+    gateway, monkeypatch, asked, pressed, stops, went_on
+) -> None:
+    """The run begins some time after its request, here after the press."""
+
+    async def passes(_request: Any, _operation: str) -> Any:
+        return gateway.agent, None
+
+    async def payload() -> dict:
+        return {}
+
+    def ends(agent: Any, _run: Any, **_more: Any) -> None:
+        agent.stop = SimpleNamespace(work=asyncio.get_running_loop().create_future())
+        agent.stop.work.set_result(None)
+
+    monkeypatch.setattr(cuda, "_gate", passes)
+    monkeypatch.setattr(cuda, "begin_stop", ends)
+    monkeypatch.setattr(gateway.agent, "payload", payload)
+    gateway.agent.asked_at = time.time() - asked
+    hold = hold_mod.get_hold()
+    assert hold.start_run(DESK).state == "running"
+    if went_on:
+        waits = hold.turn_left_helpers(hold.snapshot().run_id)
+        hold.start_run("dashboard:desk-2", past=waits.run_id)
+        hold.turn_ended("dashboard:desk-2")
+        await gateway.agent.goes_on(gateway.state._slots["desk"])
+        assert hold.snapshot().session_key == DESK
+    query = {} if pressed is None else {"pressed": str(int((time.time() - pressed) * 1000))}
+    request = SimpleNamespace(app=gateway.client.server.app, get=lambda *_a: None, query=query)
+    await cuda.api_desktop_agent_stop(request)  # type: ignore[arg-type]
+    assert (hold.snapshot().state == "stopped") is stops
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "how", ["pause", "taken back", "turn over", "another chat's ask", "a routine's time is over"]
+)
+async def test_what_only_moves_the_run_leaves_the_drawing(gateway, how) -> None:
     from kiro_crew.dashboard.chat_turn import queue_cycle
 
     slot, hold = gateway.state._slots["desk"], hold_mod.get_hold()
     await gateway.call(routes.DRAW_PATH, DRAW)
-    assert gateway.world.child.up
-    if how == "stop":
-        hold.stop()
-    elif how == "pause":
+    if how == "pause":
         hold.pause()
-    elif how == "computer use off":
-        hold.turn_ended(DESK)  # it outlives its run, so the hold alone would miss it
-        cuda.computer_use_turned_off()
-    elif how == "failed turn":
-        await queue_cycle._end_desktop_agent_turn(gateway.state, slot, failed=True)
-    else:
+    elif how == "taken back":
+        hold.pause(hold_mod.REASON_TAKEOVER)
+    elif how == "turn over":  # also one that failed: its end has one path
+        await queue_cycle._end_desktop_agent_turn(gateway.state, slot)
+        assert hold.snapshot().state == "idle"
+    elif how == "another chat's ask":
         hold.start_run("dashboard:next")
+    else:
+        hold.stop()
     await gateway.world.settle()
-    assert not gateway.world.child.up
+    await gateway.world.look()
+    assert gateway.world.on == ["1.1", "1.2"]
 
 
 @pytest.mark.asyncio
-async def test_a_turn_that_completed_leaves_it_and_the_gateways_end_does_not(world) -> None:
-    from kiro_crew.dashboard.chat_turn import queue_cycle
-
+async def test_the_gateways_end_ends_it(world) -> None:
     gateway = await _open(_Who(), _State(), world)
     try:
         await gateway.call(routes.DRAW_PATH, DRAW)
-        # The turn's own end, and then its queue's.
-        await queue_cycle._end_desktop_agent_turn(
-            gateway.state, gateway.state._slots["desk"], failed=False
-        )
-        await queue_cycle._end_desktop_agent_turn(gateway.state, gateway.state._slots["desk"])
-        await world.settle()
-        assert hold_mod.get_hold().snapshot().state == "idle" and world.child.up
+        assert world.child.up
     finally:
         await gateway.client.close()
-    assert not world.child.up
+    assert world.over
 
 
 # ── the tools ──
@@ -467,10 +593,14 @@ def test_the_tools_send_the_arguments_and_tell_the_answer(posted) -> None:
         {"ok": True, "drawn": 2},
         {"ok": True, "cleared": 2},
         {"ok": True, "cleared": 0},
+        {"ok": True, "cleared": 1},
     ]
     assert json.loads(mcp_tools.dispatch("screen_draw", DRAW)) == {"drawn": 2}
-    assert mcp_tools.dispatch("screen_clear", {}) == "The screen is clear."
-    assert tools.screen_clear("screen_clear", {}) == "Nothing was drawn on the screen."
+    assert mcp_tools.dispatch("screen_clear", {}) == "Your drawing is off the screen."
+    assert tools.screen_clear("screen_clear", {}) == "You had nothing on the screen."
+    some = mcp_tools.dispatch("screen_clear", {"ids": ["1.1", "1.2"]})
+    assert some == "1 of those items cleared; the rest of your drawing stays."
+    assert posted.calls[3] == (routes.CLEAR_ITEMS_PATH, {"ids": ["1.1", "1.2"]}, DESK)
     assert posted.calls[0] == (routes.DRAW_PATH, DRAW, DESK)
     assert posted.calls[1] == (routes.CLEAR_PATH, {}, DESK)
 
@@ -498,8 +628,22 @@ def test_a_session_that_is_not_verified_sends_nothing(posted, monkeypatch) -> No
 def test_the_argument_schema_takes_what_the_tool_declares() -> None:
     from kiro_crew.validation import MCP_CORE_SCHEMAS, ValidationError, validate_tool_args
 
-    full = {**DRAW, "app": "Editor", "display": 2, "seconds": 300}
+    full = {**DRAW, "app": "Editor", "display": 2, "seconds": 10**9}
     assert validate_tool_args(full, MCP_CORE_SCHEMAS["screen_draw"])["items"] == DRAW["items"]
-    for bad in ({}, {"items": [LINE] * 25}, {**DRAW, "seconds": 301}, {**DRAW, "x": 1}):
+    for bad in ({}, {"items": [LINE] * 25}, {**DRAW, "seconds": 0}, {**DRAW, "x": 1}):
         with pytest.raises(ValidationError):
             validate_tool_args(bad, MCP_CORE_SCHEMAS["screen_draw"])
+    assert validate_tool_args({"ids": ["1.1"]}, MCP_CORE_SCHEMAS["screen_clear"])["ids"] == ["1.1"]
+    for bad in ({"ids": [1]}, {"ids": ["1.1"] * 41}, {"x": 1}):
+        with pytest.raises(ValidationError):
+            validate_tool_args(bad, MCP_CORE_SCHEMAS["screen_clear"])
+
+
+def test_the_tools_say_what_ends_a_drawing_and_when_to_clear_it() -> None:
+    draw, clear = (tool["description"] for tool in tools.schemas())
+    for word in ("screen_clear", "Stop", "Computer Use or Ask Kiro Crew", "chat closed", "hidden"):
+        assert word in draw, word
+    assert "by your own judgement" in clear and "Not merely because a turn" in clear
+    seconds = tools.schemas()[0]["inputSchema"]["properties"]["seconds"]
+    assert "maximum" not in seconds and "stay until cleared" in seconds["description"]
+    assert "when a new request begins" in clear

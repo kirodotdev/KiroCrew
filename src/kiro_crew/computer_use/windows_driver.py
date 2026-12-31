@@ -105,6 +105,7 @@ from kiro_crew.computer_use import (
     floors,
     keymap,
     launch_windows,
+    line_breaks,
     live_capture_windows,
     point_click_windows,
     point_hit_windows,
@@ -701,7 +702,7 @@ class WindowsBackend(ComputerUseBackend):
 
         return _guarded("snapshot", run)
 
-    def app_windows(self, app: AppRef) -> DriverResult:
+    def app_windows(self, app: AppRef, *, max_secs: "float | None" = None) -> DriverResult:
         """The windows of *app*'s program (:func:`apps_windows.windows_of`), never its pid's."""
 
         def run() -> DriverResult:
@@ -1245,24 +1246,30 @@ class WindowsBackend(ComputerUseBackend):
 
         def run() -> DriverResult:
             nonlocal focused
+            words, left_out = line_breaks.without_edges(
+                line_breaks.typed(text), line_breaks.WHY_LINES_UNKNOWN
+            )
             if rec is not None:
                 refusal, focused = self._focus(app, rec, budget, instead=_SET_VALUE_STILL_WRITES)
                 if refusal is not None:
                     return refusal
             with windows_ffi.dpi_awareness_scope():
                 # Raises when Windows accepted none of the records: nothing was typed.
-                sent = windows_ffi.send_text(text)
+                sent = windows_ffi.send_text(words)
             target = "the focused element" if rec is None else f"element {rec.index}"
-            if sent < len(text):
+            if sent < len(words):
                 # A short accept means the system input queue rejected the tail, so
                 # the field may hold a PARTIAL value, even at 0 whole characters.
                 # Reporting success would leave the model believing it typed something
                 # it did not.
-                return DriverResult(
-                    ok=False, text=_ERR_TEXT_SHORT.format(sent=sent, total=len(text))
-                )
+                short = _ERR_TEXT_SHORT.format(sent=sent, total=len(words))
+                counted = line_breaks.counted(text, words)
+                return DriverResult(ok=False, text=f"{short}. {counted}" if counted else short)
             return DriverResult(
-                ok=True, text=f"typed {len(text)} character(s) into {target}", app=app
+                ok=True,
+                text=f"typed {len(words)} character(s) into {target}"
+                f"{left_out}{line_breaks.as_characters(words)}",
+                app=app,
             )
 
         result = _guarded("type_text", run)

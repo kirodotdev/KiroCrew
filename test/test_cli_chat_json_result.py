@@ -104,6 +104,22 @@ def test_ok_and_error_kind_by_where_the_turn_ended(monkeypatch, tmp_path, capsys
     assert case != "prompt-timeout" or "Response timed out." in err
 
 
+@pytest.mark.parametrize(
+    "tail",
+    [
+        [_chunk(_TOOL_INTERRUPTED_MARKER), _done("", tool_interrupted=True)],
+        [AcpError("pipe closed")],
+    ],
+    ids=["interrupted", "failed"],
+)
+def test_a_turn_that_fails_right_after_a_bracket_keeps_it(monkeypatch, tmp_path, capsys, tail):
+    """The bracket could begin a steering note, so it is held until the next event."""
+    _provider(monkeypatch, tmp_path, [_chunk("Use items["), *tail])
+    code, result, _err = _run_json(capsys, "hi", None)
+    assert (code, result["error"]["kind"]) == (1, "backend")
+    assert result["text"].startswith("Use items[")
+
+
 @pytest.mark.parametrize("case", _TURNS, ids=list(_TURNS))
 def test_json_records_the_turn_when_plain_mode_does(monkeypatch, tmp_path, capsys, case):
     recorded = []

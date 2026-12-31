@@ -896,6 +896,20 @@ is not a fix for a slow call: the step time shows it, and the call is fixed in
 the code. Look for it first when a PowerShell call is fast in a terminal and
 slow on CI.
 
+### A git child on the Windows CI runner runs in the C locale
+
+The Windows backend shards set `LANG: C` (`backend-test-windows` in
+`.github/workflows/ci.yml`). The CodeBuild Windows runner is a process-isolated
+Windows Server 2022 container. There every Git for Windows start spent ~85 ms in
+`setlocale(LC_CTYPE, "")`, and ~430 ms when seven xdist workers started git at
+once. `hostname.exe` took 11 ms and `python -c pass` 21 ms. Under the C locale
+git takes ~8 ms, and a full shard ran 26-32% faster (probe PR #63099).
+`C.UTF-8` still costs ~23 ms, and `LC_MESSAGES=C` alone changes nothing. A test
+must therefore not need a UTF-8 locale in the inherited environment. A test of
+non-ASCII text through git or an msys tool sets the locale it needs on that
+child (`env={**os.environ, "LC_ALL": "C.UTF-8"}`). It does not drop `LANG` from
+the job.
+
 ### Shell stand-ins that trap a group signal
 
 A shell stand-in that must run a TERM/INT trap when the test signals its
@@ -5360,6 +5374,28 @@ To prove the fix, make the mock factory `async` and hold it 1.5 s. In
 the RIGHT form passes 13 of 13 with that test at 139 ms. Where the test is about the lazy
 load itself, do not preload: give that one wait a named, longer `timeout`.
 
+**Preload in `beforeAll` and keep the named timeout.** The preload takes the chunk's first
+load out of the wait. The timeout covers the render after it on a starved worker, and the
+`frontend-tests-are-deterministic` review rule asks for it on a wait behind a lazy boundary,
+so a preload is no reason to remove it. A change that turns a static import into
+`React.lazy` needs this in every test that renders the real child through the lazy
+boundary, including tests the change does not edit.
+
+```tsx
+// WRONG: the 1 s default covers the split view's first import
+await waitFor(() => expect(document.querySelector('[data-split-slot="slot-a"]')).not.toBeNull())
+
+// RIGHT: loaded before any test runs, and the wait names its boundary and limit
+beforeAll(async () => { await import('../components/SessionGridView') })
+// Waits for the lazy SessionGridView boundary.
+await waitFor(() => expect(document.querySelector('[data-split-slot="slot-a"]')).not.toBeNull(), { timeout: 5000 })
+```
+
+Measured on an 8-core Linux host with 16 busy loops, on `ChatPage.splitViewDrafts.test.tsx`
+with no preload and the 1 s default: its first split view test failed in 3 of 6 runs. With
+both halves it failed in 0 of 6. The numbers are for the two together and do not say what
+either gives alone.
+
 ### 3. Leaked async objects
 
 An `AsyncMock` standing in for a **synchronous** method (`StreamWriter.write`,
@@ -6221,6 +6257,35 @@ declares its own larger `pytest.mark.timeout` with the derivation beside it, whi
 the run rather than loosening a race. And its failure message quotes the elapsed time
 and the last state the wait observed. It bounds a broken run; it never decides a passing
 one, so it is never the thing a fix tunes.
+
+**A loop that waits for a task set to empty must yield on every pass.** A task leaves a
+`task.add_done_callback(tasks.discard)` set one event loop pass after it finishes. On
+Python 3.12, awaiting a `gather` whose tasks are all done does not yield, also through
+`asyncio.wait_for`, and neither does awaiting one finished task. So a loop that starts in
+that gap never gives the callback its turn and spins forever. No `asyncio` timeout can
+end it, because the loop itself never runs; only pytest-timeout does (#63211,
+`Timeout >180.0s` on macOS shards).
+
+```python
+# WRONG: hangs when every task is done and still in the set
+while tasks:
+    await asyncio.gather(*list(tasks))
+
+# RIGHT: gather everything in the set, then yield
+while tasks:
+    await asyncio.gather(*list(tasks))
+    await asyncio.sleep(0)  # let the discard callbacks run
+
+# ONLY when the test observes task failures some other way
+while pending := [t for t in tasks if not t.done()]:
+    await asyncio.gather(*pending)
+```
+
+The second form leaves out a task that failed before the wait started, so its exception
+never reaches the test. Prefer the first.
+
+`kiro_crew.testing.wait.await_until(asyncio.gather(*tasks))` also yields: it waits
+through `asyncio.wait`.
 
 ### 7. Data order and timestamp ties
 

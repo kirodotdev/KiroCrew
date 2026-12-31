@@ -368,6 +368,10 @@ async def steer_if_busy(
     has_active = getattr(provider, "has_active_turn", None)
     if has_active is not None and not has_active():
         return False
+    # Before the write too: a turn any text went into raises no change card.
+    from kiro_crew.slack.permission_cards import note_steered
+
+    note_steered(task)
     # Counted before the write: a backend can echo the steer before ``steer`` returns.
     count_landed_steer(task)
     if not is_owner(inbound.sender_id):

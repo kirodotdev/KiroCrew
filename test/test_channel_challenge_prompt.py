@@ -114,7 +114,7 @@ async def test_a_held_send_keeps_its_mark(env, monkeypatch, meta, marked):
         "kiro_crew.dashboard.queue_edit_hold.edit_hold_blocks_user_turn",
         "kiro_crew.dashboard.chat_turn.queue_hold.edit_hold_blocks_user_turn",
     ):
-        monkeypatch.setattr(target, lambda s: True)
+        monkeypatch.setattr(target, lambda s, **_: True)
 
     async def _no_drain(*_args, **_kwargs):
         return None

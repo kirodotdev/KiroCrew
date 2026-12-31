@@ -1541,6 +1541,8 @@ describe('owner tab and revision', () => {
     const line = await screen.findByTestId('guide-error')
     expect(line.textContent).toContain(L('error_moved'))
     expect(line.textContent).not.toContain('the guide changed')
+    // The page doesn't know what changed the guide: it can be this tab's own earlier report.
+    expect(line.textContent).not.toMatch(/tab/i)
   })
 
   it('the old tab stops once another tab takes the guide over', async () => {

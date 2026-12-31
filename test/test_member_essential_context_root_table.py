@@ -1,10 +1,10 @@
-"""A member turn reads its managed-root table once per document read, not once per path.
+"""A member build shares a fully admitted managed-root table across its checks.
 
-Every warm turn of a V2 crewmate DM rebuilds the essentials envelope, and every
-path that build checks went through ``_refuse_managed_source``, which re-read the
-config and re-resolved every admin and workspace root each time: ~37 checks and
-~0.6 s per turn on a real store. The table is now read once per
-``documents_for_member`` call, and read again on the next turn.
+Every warm turn of a V2 crewmate DM rebuilds the essentials envelope. A table
+whose roots all pass the path screen is read once per build. A table with a
+lexical fallback is shared only within its outermost document read, so the next
+document retries the root. A ``documents_for_member`` call outside a build reads
+one table, and the next turn reads its tables again.
 """
 
 from collections import Counter
@@ -56,7 +56,7 @@ def test_a_warm_member_turn_resolves_each_root_once_per_document_read(env, monke
     assert "Project rules: run the review checks." in message
     assert reads["documents"] >= 1
     assert calls, "the managed-source check must still resolve its roots"
-    # One table per documents_for_member call: each root resolved once per read.
+    # One table for the build's document reads: each root resolved at most once per read.
     assert max(calls.values()) <= reads["documents"], calls
 
 
@@ -77,6 +77,60 @@ def test_a_managed_source_is_still_refused_inside_one_read(env):
             pass
         else:
             raise AssertionError("managed member state was admitted as a project resource")
+
+
+def test_a_build_retries_an_unadmitted_table_at_the_next_document(env, monkeypatch, tmp_path):
+    lexical = mec.config_dir()
+    admitted = tmp_path / "admitted-admin"
+    candidate = admitted / "member-rules" / "rule.md"
+    admitted_calls: Counter = Counter()
+    table_reads = 0
+    real_table = mec._managed_root_table
+
+    def admitted_root(root):
+        admitted_calls[root] += 1
+        if root == lexical:
+            return None if admitted_calls[root] == 1 else admitted
+        return root
+
+    def counted_table(**kwargs):
+        nonlocal table_reads
+        table_reads += 1
+        return real_table(**kwargs)
+
+    monkeypatch.setattr(mec, "_admitted_root", admitted_root)
+    monkeypatch.setattr(mec, "_managed_root_table", counted_table)
+
+    with mec._managed_roots_scope(lazy=True):
+        mec._refuse_managed_source(candidate)
+        with mec._managed_roots_scope():
+            with pytest.raises(mec._ManagedEssentialSourceError):
+                mec._refuse_managed_source(candidate)
+
+    assert table_reads == 2
+    assert admitted_calls[lexical] == 2
+
+
+def test_a_build_reuses_a_fully_admitted_table_across_document_reads(env, monkeypatch):
+    table_reads = 0
+    real_table = mec._managed_root_table
+
+    def counted_table(**kwargs):
+        nonlocal table_reads
+        table_reads += 1
+        return real_table(**kwargs)
+
+    monkeypatch.setattr(mec, "_admitted_root", lambda root: root)
+    monkeypatch.setattr(mec, "_managed_root_table", counted_table)
+    managed = mec.config_dir() / "members" / "writer" / "SOUL.md"
+
+    with mec._managed_roots_scope(lazy=True):
+        for _ in range(3):
+            with mec._managed_roots_scope():
+                with pytest.raises(mec._ManagedEssentialSourceError):
+                    mec._refuse_managed_source(managed)
+
+    assert table_reads == 1
 
 
 _DECLARED = {"resources": ["file://.kiro/steering/**/*.md", "file://declared-guide.md"]}
