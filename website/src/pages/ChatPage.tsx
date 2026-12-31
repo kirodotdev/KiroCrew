@@ -131,7 +131,7 @@ import { linkSlotKey } from '../utils/sessionKeys'
 import { openPinnedMemory, PinnedMemoryRevealContext } from './chat/PinnedMemoryTab'
 import { FilePopoutHost } from '../components/FilePopoutHost'
 import WorkViewSwitch, { type WorkView } from './chat/page/WorkViewSwitch'
-import { GAP_PX, ONE_VIEW_BELOW, workWidthWithoutList, useWindowWidth } from './chat/workLayout'
+import { GAP_PX, ONE_VIEW_BELOW, viewAfterPanelEdge, workWidthWithoutList, useWindowWidth } from './chat/workLayout'
 import { useRailWidth } from '../hooks/useRailWidth'
 import { readPanelHint } from './chat/sidePanelMount'
 import { useSafeAreaSideX } from '../lib/safeAreaSideX'
@@ -1325,13 +1325,16 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   useEffect(() => { if (!oneView) setWorkView('chat') }, [oneView])
   // Opening the panel from its own toggle (or a link that opens it) shows it in the box's place;
   // closing it brings the chat back. Without this, a panel opened while the chat view is up stays hidden.
+  // A window resize that crosses into one-view (or the phone form) keeps the chat as the main view:
+  // the panel's own open/close edge right after it is the layout's, not a toggle (viewAfterPanelEdge).
+  const layoutChangedAt = useRef(0)
+  useEffect(() => { layoutChangedAt.current = Date.now() }, [oneView, isMobile])
   const wasPanelOpen = useRef(activityOpen)
   useEffect(() => {
     const was = wasPanelOpen.current
     wasPanelOpen.current = activityOpen
-    if (!oneView) return
-    if (activityOpen && !was) setWorkView('panel')
-    else if (!activityOpen && was && workView === 'panel') setWorkView('chat')
+    const next = viewAfterPanelEdge(oneView, was, activityOpen, workView, Date.now() - layoutChangedAt.current)
+    if (next) setWorkView(next)
   }, [activityOpen, oneView, workView])
   useEffect(() => {
     if (!oneView) return

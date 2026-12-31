@@ -24,6 +24,24 @@ export const FOLD_LIST_BELOW_PANE_CLOSED = 480
 /** Below this C (chat 400 + panel 320) the box shows one view at a time. */
 export const ONE_VIEW_BELOW = 720
 
+/** How long after a layout change (a resize crossing one-view, or the phone form) a panel open/close
+ *  edge is taken as the layout's own doing, not a person's toggle. */
+export const LAYOUT_SETTLE_MS = 1000
+
+/**
+ * The one-view page to show when the panel's open flag flips, or null to leave it. Only a person's
+ * toggle while ALREADY in one-view moves it (open shows the panel, close returns to chat). A flip
+ * within LAYOUT_SETTLE_MS of a layout change (the window crossing into or out of one-view) never does:
+ * the chat stays the main view and the panel stays open in state, offered by the switch.
+ */
+export function viewAfterPanelEdge(
+  oneView: boolean, wasOpen: boolean, open: boolean, view: 'chat' | 'panel' | 'list', sinceLayoutChangeMs: number,
+): 'chat' | 'panel' | null {
+  if (!oneView || wasOpen === open || sinceLayoutChangeMs < LAYOUT_SETTLE_MS) return null
+  if (open) return 'panel'
+  return view === 'panel' ? 'chat' : null
+}
+
 /** C with the list folded away (the window minus rail and the two outer gaps). */
 export function workWidthWithoutList(winW: number, insetX: number, railW: number): number {
   return winW - insetX - railW - 2 * GAP_PX
