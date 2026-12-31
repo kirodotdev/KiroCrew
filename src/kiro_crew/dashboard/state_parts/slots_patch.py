@@ -96,6 +96,12 @@ def push_slot_patch(self: DashboardState, key: str, fields: Iterable[str]) -> No
             # The rename itself must still publish; a closed-creator label then
             # keeps the last title a full frame recorded.
             logger.debug("could not remember the patched title of %s", key, exc_info=True)
+    if runtime_fabric_on():  # a sliced pass in flight builds this row again
+        from kiro_crew.fabric_slots_push import (  # noqa: PLC0415 -- on only
+            note_restated,
+        )
+
+        note_restated(self, (key,))
     if self._has_legacy_slots_audience():
         self.push_slots_update(legacy_only=True)
     if not self._has_slot_patch_clients():
@@ -106,12 +112,6 @@ def push_slot_patch(self: DashboardState, key: str, fields: Iterable[str]) -> No
     for field in field_names:
         if field in row:
             patch[field] = row[field]
-    if runtime_fabric_on():  # a sliced pass in flight builds this row again
-        from kiro_crew.fabric_slots_push import (  # noqa: PLC0415 -- on only
-            note_restated,
-        )
-
-        note_restated(self, (key,))
     self._send_slot_patch({"slots": [patch]})
 
 

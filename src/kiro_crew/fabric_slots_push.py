@@ -10,7 +10,8 @@ slot-patch or a sub-agent patch re-states while a pass runs are noted here, so t
 pass builds those rows again (:func:`note_restated`, :func:`note_subagent_rows`).
 The window after a pass is stretched by the pass's own time
 (:func:`pass_interval`). A chat-list comparison a patch asks for waits out such a window
-too, and the next broadcast makes it where one comes first (:func:`compare_later`).
+too, in its place among the queued lines; a broadcast that comes first fills that place
+(:func:`compare_later`).
 
 Instance fields of ``DashboardState`` this module reads and writes:
 ``_slots_last_pass_secs``, ``_slots_pass_owed``, ``_slots_pass_patched``,
@@ -24,7 +25,6 @@ import contextvars
 import logging
 import weakref
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.cpu_lane import person_frame_wait
@@ -229,67 +229,69 @@ def slots_broadcast_interval_for(frame_bytes: int, pass_secs: float = 0.0) -> fl
 def pass_interval(
     self: DashboardState, frame_len: int, pass_started: float, bare_secs: float
 ) -> float:
-    """Record how long this pass held the loop; the window that follows it. The broadcast
-    that asks compares the chat list next, so no comparison is owed any more."""
-    if (owed := _COMPARES.get(self)) is not None:
-        owed.asked, owed.broadcasts = False, owed.broadcasts + 1
+    """Record how long this pass held the loop; the window that follows it."""
     self._slots_last_pass_secs = _slots_push._pass_clock() - pass_started + bare_secs
     return slots_broadcast_interval_for(frame_len, self._slots_last_pass_secs)
 
 
-@dataclass
-class _Compare:
-    """The chat-list comparison one state owes for edits no broadcast has compared."""
-
-    asked: bool = False
-    #: Broadcasts so far: one during a pass of ours compared newer rows than it built.
-    broadcasts: int = 0
-    task: asyncio.Task[None] | None = None
+#: By state, the comparison an edit took a place for and no list has filled yet.
+_PLACES: weakref.WeakKeyDictionary[Any, asyncio.Future[Callable[[], None]]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
-_COMPARES: weakref.WeakKeyDictionary[Any, _Compare] = weakref.WeakKeyDictionary()
-
-
-def compare_later(self: DashboardState, compare: Callable[[Any, list[dict]], None]) -> bool:
+def compare_later(self: DashboardState) -> bool:
     """Take over a comparison an edit asked for (``crew_api_chat_list_events.observe_soon``).
 
     A worker's title, parent and close each ask for one, and each rebuilds every row on
-    the loop: at 700 chats that was a quarter of it. So over a long list it waits one
-    window (:func:`slots_broadcast_interval_for`), a broadcast meanwhile makes it, and else
-    ``compare(self, rows)`` gets the rows of one sliced pass. ``False``: the list is
-    short, and the caller compares on the next loop step.
+    the loop: at 700 chats that was a quarter of it. So over a long list the edits of one
+    window (:func:`slots_broadcast_interval_for`) share one. It takes its place among the
+    queued lines now, so what is queued after the edit, a turn's start above all, is
+    written after it. ``False``: the list is short, and the caller compares on the next
+    loop step.
     """
+    from kiro_crew.dashboard import crew_api_chat_list_events as list_events
+
     if len(self._slots) < _SLICED_PASS_MIN_ROWS:
         return False
-    owed = _COMPARES.setdefault(self, _Compare())
-    owed.asked = True
-    if owed.task is None or owed.task.done():
-        owed.task = asyncio.get_running_loop().create_task(_compare_owed(self, owed, compare))
+    if self not in _PLACES:
+        _PLACES[self] = given = asyncio.get_running_loop().create_future()
+        list_events._chain(self, lambda: _compare_in_place(self, given), on_loop=True)
     return True
 
 
-async def _compare_owed(
-    self: DashboardState, owed: _Compare, compare: Callable[[Any, list[dict]], None]
+def fill_place(self: DashboardState, compare: Callable[[], None]) -> bool:
+    """Have a broadcast's comparison made in the place an earlier edit took, if one did."""
+    given = _PLACES.pop(self, None)
+    if given is None:
+        return False
+    given.set_result(compare)
+    return True
+
+
+async def _compare_in_place(
+    self: DashboardState, given: asyncio.Future[Callable[[], None]]
 ) -> None:
-    while owed.asked:
-        await asyncio.sleep(slots_broadcast_interval_for(0, self._slots_last_pass_secs))
-        if not owed.asked:
-            return
-        if self._slots_pass_task is not None:  # its broadcast compares; one that fails does not
-            continue
-        owed.asked, broadcasts = False, owed.broadcasts  # an edit from here on asks again
-        restated = self._slots_pass_patched = set()
-        try:
+    """Make the comparison of one place: a broadcast's, or after a window one of our own."""
+    from kiro_crew.dashboard import crew_api_chat_list_events as list_events
+    from kiro_crew.dashboard import tab_restore
+
+    try:
+        await tab_restore.until_jobs_may_start(self)
+        while not given.done():
+            window = slots_broadcast_interval_for(0, self._slots_last_pass_secs)
+            await asyncio.wait({given}, timeout=window)
+            # A pass in flight fills the place as it broadcasts; one that fails does not.
+            if given.done() or self._slots_pass_task is not None:
+                continue
+            del _PLACES[self]  # an edit from here on takes a place of its own
             rows, _busy = await _sliced_rows(self)
-        except Exception as exc:  # noqa: BLE001 - a list event never fails its caller
-            logger.warning("Crew API chat list not read: %s", type(exc).__name__)
-            continue
-        finally:
-            if self._slots_pass_patched is restated:
-                self._slots_pass_patched = None
-        if owed.broadcasts != broadcasts:
-            continue  # it compared newer rows
-        if self._slots_pass_task is None:
-            compare(self, rows)
-        else:  # that pass took the notes of what was re-stated: these rows may be old
-            owed.asked = True
+            book, owner_id = list_events._book(self), str(getattr(self, "owner_id", "") or "")
+            slots, partial = dict(self._slots), self.slot_list_rebuilding is True
+            given.set_result(
+                lambda: list_events._compare(book, owner_id, rows, slots, partial=partial)
+            )
+        await list_events.stream_write(given.result())
+    finally:
+        if _PLACES.get(self) is given:
+            del _PLACES[self]

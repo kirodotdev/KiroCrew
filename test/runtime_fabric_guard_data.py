@@ -904,6 +904,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # L9-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.dashboard.slot_registry", "SlotRegistry.creator_slot_count"),
         ("kiro_crew.dashboard.slot_registry", "SlotRegistry.live_slot_count"),
+        ("kiro_crew.dashboard.crew_api_chat_list_events", "observe"),
         ("kiro_crew.dashboard.crew_api_chat_list_events", "observe_soon"),
         ("kiro_crew.dashboard.state_parts.dashboard_services", "run_background_turn"),
         ("kiro_crew.dashboard.state_parts.dashboard_state", "DashboardState.__init__"),

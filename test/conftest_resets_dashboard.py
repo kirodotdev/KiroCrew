@@ -128,10 +128,10 @@ def _forget_chat_list_event_books():
             module._SERVED.clear()
             module._SOON.clear()
             module._STARTED.clear()
-        # The comparisons the Runtime Fabric owes those lists (fabric_slots_push), by state.
-        owed = _if_loaded("kiro_crew.fabric_slots_push")
-        if owed is not None:
-            owed._COMPARES.clear()
+        # The places the Runtime Fabric holds for those lists (fabric_slots_push), by state.
+        places = _if_loaded("kiro_crew.fabric_slots_push")
+        if places is not None:
+            places._PLACES.clear()
         # The live turn stream's records (crew_api_chat_stream), keyed by state too.
         stream = _if_loaded("kiro_crew.dashboard.crew_api_chat_stream")
         if stream is not None:

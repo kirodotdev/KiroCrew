@@ -4482,10 +4482,12 @@ The owners, lowest layer first:
   With the fabric on and at least `_SLICED_PASS_MIN_ROWS` slots, the comparison a title,
   lineage or close patch asks of the Crew API's chat-list events (`observe_soon`) also keeps
   to such a window (`fabric_slots_push.compare_later`), because each builds every row: a
-  fleet's worker titles and closes took a quarter of the loop. Edits within one window share
-  one comparison, a broadcast meanwhile makes it, and otherwise its rows are built in slices
-  as a sliced pass builds them, so a chat opened meanwhile is in them. A shorter list, and
-  every list with the fabric off, is compared on the next loop step.
+  fleet's worker titles and closes took a quarter of the loop. The first edit of a window
+  takes the comparison's place among the queued event lines, so a line queued after the edit
+  (a turn's start, above all) is written after it and waits up to one window. The window's
+  other edits share that place, a broadcast meanwhile fills it, and otherwise its rows are
+  built in slices as a sliced pass builds them, so a chat opened meanwhile is in them. A
+  shorter list, and every list with the fabric off, is compared on the next loop step.
   The startup restore holds no such block, so a turn, an approval card or a new chat
   sends its list while chats still come back. What a restored chat's own build asks for
   is dropped instead (`drop_slots_push`, which covers the block's own code only), and
