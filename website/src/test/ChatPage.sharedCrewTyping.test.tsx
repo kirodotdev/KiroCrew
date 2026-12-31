@@ -11,7 +11,7 @@ import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
 import type { ReactNode } from 'react'
-import chatReducer, { createSlot, setActiveSlot } from '../store/chatSlice'
+import chatReducer from '../store/chatSlice'
 import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import { ThemeProvider } from '../hooks/useTheme'
@@ -69,13 +69,13 @@ import { composerTypingSignal } from '../pages/chat/shared-crew/typingSignal'
 
 type SlotState = 'idle' | 'streaming' | 'tool_running' | 'stopping' | 'compacting'
 
-function makeStore(opts: { slotRunning: boolean; slotStopping: boolean; slotState: SlotState; approvalId?: string; otherSlot?: string }) {
+function makeStore(opts: { slotRunning: boolean; slotStopping: boolean; slotState: SlotState; approvalId?: string }) {
   return configureStore({
     reducer: { dashboard: dashboardReducer, chat: chatReducer, notifications: notificationsReducer },
     preloadedState: {
       dashboard: {
         status: null,
-        slots: ['slot-a', ...(opts.otherSlot ? [opts.otherSlot] : [])].map(key => ({ key, messages: 1, running: opts.slotRunning, mode: '', pending_approval: false, waiting_for_input: false, last_activity_ts: undefined })),
+        slots: [{ key: 'slot-a', messages: 1, running: opts.slotRunning, mode: '', pending_approval: false, waiting_for_input: false, last_activity_ts: undefined }],
         unreadSlots: [], refreshTrigger: 0, approvalMode: 'normal',
         subagentRunning: {}, subagentDetails: {}, subagentText: {},
       } as unknown as RootState['dashboard'],
@@ -94,7 +94,7 @@ function makeStore(opts: { slotRunning: boolean; slotStopping: boolean; slotStat
   })
 }
 
-async function renderWithState(opts: { slotRunning: boolean; slotStopping: boolean; slotState: SlotState; approvalId?: string; otherSlot?: string }, qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+async function renderWithState(opts: { slotRunning: boolean; slotStopping: boolean; slotState: SlotState; approvalId?: string }, qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   const store = makeStore(opts)
   await act(async () => {
     render(
@@ -135,27 +135,6 @@ describe('ChatPage: Shared Crew typing signal', { timeout: 15_000 }, () => {
       await waitFor(() => expect(heard).toHaveBeenCalledTimes(2))
       // The only thing a listener hears is whether the draft is now empty.
       for (const call of heard.mock.calls) expect(call).toEqual([false])
-    } finally {
-      off()
-    }
-  })
-
-  it('signals no typing in the chat a plain New is leaving, and does again in one switched to meanwhile', async () => {
-    const heard = vi.fn()
-    const off = composerTypingSignal.subscribe(heard)
-    try {
-      const store = await renderWithState({ slotRunning: false, slotStopping: false, slotState: 'idle', otherSlot: 'slot-b' })
-      const type = (value: string) => { fireEvent.change(screen.getByLabelText('Message input'), { target: { value } }) }
-      heard.mockClear()
-      await act(async () => { store.dispatch(createSlot.pending('new-1', {})) })
-      type('for the new chat')
-      expect(heard).not.toHaveBeenCalled()
-
-      await act(async () => { store.dispatch(setActiveSlot('slot-b')) })
-      expect(store.getState().chat.foregroundCreateId).toBe('new-1')
-      await waitFor(() => expect(screen.getByLabelText('Message input')).toBeTruthy())
-      type('for this chat')
-      expect(heard).toHaveBeenCalledTimes(1)
     } finally {
       off()
     }

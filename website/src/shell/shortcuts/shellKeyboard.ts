@@ -11,7 +11,7 @@ import { createChatForView, reportCreateFailure, showCreatedChat } from '../../l
 import { useAskingNavigate } from '../../components/NavigationLeaveGuard'
 import { pendingSlotSwitch, pendingSlotSwitchTarget, performSlotSwitch } from '../../lib/slotSwitch'
 import { performAgentSlotSwitch } from '../../lib/agentSwitch'
-import { focusComposerDuringCreate, focusComposerElement, queryComposerOrExpand } from '../../pages/chat/composerFocus'
+import { focusComposerElement, queryComposerOrExpand } from '../../pages/chat/composerFocus'
 import { agentSwitchErrorNotice, agentSwitchFailureNotice, modelSwitchDeferredMessage } from '../../utils/agentSwitchFeedback'
 import { api } from '../../api/client'
 import { pickRefusalNotice, slotApprovalMode } from '../../utils/slotApprovalMode'
@@ -93,11 +93,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
   const commandPalette = useCommandPalette({ enabled: !chordsOff })
   const newChatMutation = useMutation({
     // The active chat's folder wins over the default folder (#16041).
-    mutationFn: (args: ReturnType<typeof newChatShortcutArgs>) => {
-      const created = createChatForView(dispatch, appStore.getState, args)
-      focusComposerDuringCreate()
-      return created
-    },
+    mutationFn: (args: ReturnType<typeof newChatShortcutArgs>) => createChatForView(dispatch, appStore.getState, args),
     onError: (err, args) => {
       // The one failure a folder create adds: the folder's project directory
       // is gone. The folder "+" says so under the folder header; the shortcut

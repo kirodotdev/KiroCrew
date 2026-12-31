@@ -1,9 +1,12 @@
 /**
  * Composer focus after creating a session.
  *
- * There is exactly ONE composer element and it is bound to whichever slot is
- * ACTIVE. A plain New focuses it at once (`focusComposerDuringCreate`), as what is
- * typed before the new chat opens moves to it; every other create waits for it.
+ * The bug this locks: there is exactly ONE composer element and it is bound to
+ * whichever slot is ACTIVE. Focusing it while `createSlot` is still in flight
+ * puts the caret on the OLD session, so anything typed in that window becomes
+ * the old slot's draft and is lost when the new slot activates. The collapsed
+ * sidebar's flyout originally dispatched and focused on the next frame without
+ * waiting, which is that window.
  *
  * Locks the contract:
  *  (1) `focusComposerAfter` does NOT focus before the promise fulfils.
@@ -20,7 +23,7 @@ import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, extname, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { COMPOSER_EXPAND_EVENT, focusComposer, focusComposerAfter, focusComposerDuringCreate, focusComposerForOpenedSession, focusComposerForResumedSession, focusComposerNow, queryComposer, revealComposer, revealComposerIn, releaseComposerForKeyboardSwitch, consumeComposerRelease } from '../pages/chat/composerFocus'
+import { COMPOSER_EXPAND_EVENT, focusComposer, focusComposerAfter, focusComposerForOpenedSession, focusComposerForResumedSession, focusComposerNow, queryComposer, revealComposer, revealComposerIn, releaseComposerForKeyboardSwitch, consumeComposerRelease } from '../pages/chat/composerFocus'
 
 let touch = false
 vi.mock('../utils/isTouchDevice', () => ({ isTouchDevice: () => touch }))
@@ -45,62 +48,6 @@ beforeEach(() => {
   document.body.appendChild(composer)
 })
 afterEach(() => { composer.remove() })
-
-describe('focusComposerDuringCreate', () => {
-  it('takes the focus from the New button at once, with the caret after an old draft', () => {
-    const button = document.body.appendChild(document.createElement('button'))
-    onTestFinished(() => button.remove())
-    composer.value = 'an old draft'
-    composer.setSelectionRange(2, 2)
-    button.focus()
-
-    focusComposerDuringCreate()
-
-    expect(document.activeElement).toBe(composer)
-    expect(composer.selectionStart).toBe('an old draft'.length)
-  })
-
-  it('leaves a draft with something staged alone: it stays in the old chat, and so would the letters', () => {
-    const box = document.body.appendChild(document.createElement('div'))
-    onTestFinished(() => box.remove())
-    box.setAttribute('data-composer-staged', '')
-    box.appendChild(composer)
-    focusComposerDuringCreate()
-    expect(document.activeElement).not.toBe(composer)
-  })
-
-  it('leaves the box of a crew window over the page alone: it sends to the other machine', () => {
-    const cover = document.createElement('div')
-    onTestFinished(() => cover.remove())
-    cover.setAttribute('data-crew-cover', '')
-    const crewBox = cover.appendChild(document.createElement('textarea'))
-    crewBox.setAttribute('data-composer-input', '')
-    // The page draws the cover ahead of its own composer.
-    document.body.prepend(cover)
-    focusComposerDuringCreate()
-    expect(document.activeElement).toBe(document.body)
-  })
-
-  it('leaves a field the person types in, a touch device and split panes alone', () => {
-    const field = document.body.appendChild(document.createElement('input'))
-    onTestFinished(() => field.remove())
-    field.focus()
-    focusComposerDuringCreate()
-    expect(document.activeElement).toBe(field)
-    field.blur()
-
-    touch = true
-    focusComposerDuringCreate()
-    expect(document.activeElement).not.toBe(composer)
-    touch = false
-
-    const pane = document.body.appendChild(document.createElement('div'))
-    onTestFinished(() => pane.remove())
-    pane.setAttribute('data-chat-pane', 'focused')
-    focusComposerDuringCreate()
-    expect(document.activeElement).not.toBe(composer)
-  })
-})
 
 describe('focusComposer', () => {
   it('focuses the composer on the next frame', async () => {

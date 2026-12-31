@@ -24,7 +24,7 @@
  * Radix DropdownMenu cannot be opened by mouse in jsdom (needs PointerEvent),
  * so the trigger is activated by keyboard -- the path jsdom does handle.
  */
-import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -200,51 +200,6 @@ describe('create-button caret menu: private chats', () => {
     // Agent-less: the roster's default crewmate is not the default for a new
     // session; the server stamps the default custom agent (a template).
     expect(call[ARG_AGENT]).toBeUndefined()
-  })
-
-  // Until the private chat is there, the message box belongs to the chat that is open, or
-  // to none: Enter would send the private text to a normal chat, and a failed create
-  // would leave it in one's draft. A plain New takes the box at once.
-  it.each([
-    ['Incognito', 'new-incognito-chat', true],
-    ['Incognito', 'new-incognito-chat', false],
-    ['Temporary', 'new-temporary-chat', true],
-    ['Temporary', 'new-temporary-chat', false],
-  ])('%s (%s) takes the message box only once its chat is there (created: %s)', async (_name, row, works) => {
-    const box = document.body.appendChild(document.createElement('textarea'))
-    onTestFinished(() => box.remove())
-    box.setAttribute('data-composer-input', '')
-    const focused = vi.fn()
-    box.addEventListener('focus', focused)
-    let settle = () => {}
-    mocks.createChatSlot.mockReturnValue(new Promise((resolve, reject) => {
-      settle = () => { if (works) resolve({ key: 'chat-new-1' }); else reject(new Error('refused')) }
-    }))
-    renderSidebar()
-    openCreateMenu()
-    fireEvent.click(await screen.findByTestId(row))
-    await waitFor(() => expect(mocks.createChatSlot).toHaveBeenCalledTimes(1))
-    expect(focused).not.toHaveBeenCalled()
-
-    settle()
-    if (works) await waitFor(() => expect(focused).toHaveBeenCalled())
-    else {
-      expect(await screen.findByText('refused')).toBeInTheDocument()
-      expect(focused).not.toHaveBeenCalled()
-    }
-  })
-
-  it('a plain New takes the message box as it is sent', async () => {
-    const box = document.body.appendChild(document.createElement('textarea'))
-    onTestFinished(() => box.remove())
-    box.setAttribute('data-composer-input', '')
-    const focused = vi.fn()
-    box.addEventListener('focus', focused)
-    mocks.createChatSlot.mockReturnValue(new Promise(() => {}))
-    renderSidebar()
-    openCreateMenu()
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'New chat' }))
-    await waitFor(() => expect(focused).toHaveBeenCalled())
   })
 
   it('applies the configured fallback to the plain "New chat" entry', async () => {

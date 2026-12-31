@@ -14,7 +14,7 @@ import { sidePanelFillWidth } from '../LazySidePanel'
 import { useSafeAreaSideX } from '../../../lib/safeAreaSideX'
 import { useSidePanelDock } from '../../../hooks/useSidePanelDock'
 import { parseStoredSidebarWidth, SIDEBAR_MAX } from '../sidebarWidth'
-import { focusComposerAfter, focusComposer, focusComposerDuringCreate } from '../composerFocus'
+import { focusComposerAfter, focusComposer } from '../composerFocus'
 import { resolveFolderAgent, resolveFolderProjectDir, isStaleProjectDirError } from '../../../utils/folderAgent'
 import { PanelLeftLight, PanelLeftSolid } from '../../../components/icons/panels'
 import { sidePanelDockMotion } from '../sidePanelMount'
@@ -261,11 +261,11 @@ export function usePanelLayout({
 }: PanelLayoutOptions) {
   const flyoutNew = useCallback(() => {
     flyout.close()
-    // Now, for what is typed before the chat is there, and once more when it is:
-    // opening it can move the focus. See the module.
+    // `focusComposerAfter`, not a bare dispatch + rAF: there is one composer and
+    // it is bound to the ACTIVE slot, so focusing before creation fulfils puts
+    // the caret on the old session and loses whatever is typed. See the module.
     // Agent-less: the server stamps the default custom agent (a template).
     const created = dispatch(createSlot({ mode: mode || '', defaultFolder: true, crewModeDefault: true, previousProject: true })).unwrap()
-    focusComposerDuringCreate()
     focusComposerAfter(created)
     // A failed create must not be a silent no-op: `createSlot.rejected` only
     // clears the pending flag and `focusComposerAfter` swallows the rejection

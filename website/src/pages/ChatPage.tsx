@@ -685,7 +685,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     messages, isStreaming, turnRunning: !!slotRunning, pendingQuestion, activeSlot, inputRef, setInput, prefillEdited, setPrefillEdited,
   })
   // Shared Crew typing presence: the user's own edit happened, never what it was.
-  const composerUserEdit = useComposerEditWithTyping(followUpUserEdit, useCallback(() => selectNewChatOpening(boundStore.getState()), [boundStore]))
+  const composerUserEdit = useComposerEditWithTyping(followUpUserEdit)
   const {
     dashCfg, splitFeatureEnabled, linkPreviewsOn, socialShareOn, jevAutoConsented, connectionsUiOn, openActivePopout, focusActivePopout, returnSelfToMain, activePoppedOut, planTaskId,
   } = usePageFlags({

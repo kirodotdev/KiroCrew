@@ -40,16 +40,6 @@ describe('composer focus probe', () => {
     expect(screen.getByLabelText('Message input').closest('.input-area')).toHaveAttribute('data-composer-draft')
   })
 
-  // A plain New leaves such a draft its focus (`focusComposerDuringCreate`).
-  it.each([
-    ['text alone', {}, false],
-    ['a file', { pendingFiles: ['/w/plan.md'] }, true],
-    ['a linked session', { pendingSessions: [{ key: 'chat-9', title: 'Release notes', messages: 12 }] }, true],
-  ])('marks its box as holding something staged: %s', (_what, props, marked) => {
-    renderWithProviders(<ChatInput value="Hello" onChange={vi.fn()} onSend={vi.fn()} {...props} />)
-    expect(screen.getByLabelText('Message input').closest('.input-area')?.hasAttribute('data-composer-staged')).toBe(marked)
-  })
-
   it('with two panes mounted, resolves the composer of the pane holding focus', async () => {
     await act(async () => {
       renderWithProviders(
