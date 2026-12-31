@@ -547,18 +547,27 @@ def _policy_denied(payload: Any) -> bool:
     return isinstance(payload, dict) and payload.get("code") == DENIED_CODE
 
 
+#: What the agent is told when its chat goes on by itself later (``browser_continue``).
+_CONTINUES_TEXT = "You start again by yourself once they hand it back; nobody has to tell you."
+
+
+def _held_too_long_text(continues: bool) -> str:
+    minutes = int(budgets.HOLD_TIMEOUT_S // 60)
+    ending = _CONTINUES_TEXT if continues else "Continue when they say they are done."
+    return (
+        f"Error: user_in_control -- the user has held the browser for {minutes} minutes "
+        "without handing it back. Do not retry in a loop; tell them you are waiting "
+        f"and end your turn. {ending}"
+    )
+
+
 def _error_text(code: str, detail: str) -> str:
     if code == DENIED_CODE:
         return _POLICY_DENIED_TEXT
     if code == "not_installed":
         return _NOT_INSTALLED_TEXT
     if code == "user_in_control":
-        minutes = int(budgets.HOLD_TIMEOUT_S // 60)
-        return (
-            f"Error: user_in_control -- the user has held the browser for {minutes} minutes "
-            "without handing it back. Do not retry in a loop; tell them you are waiting "
-            "and end your turn. Continue when they say they are done."
-        )
+        return _held_too_long_text(False)
     detail = _redacted(detail or "the browser op failed")[:2000]
     return f"Error ({code}): {detail}" if code else f"Error: {detail}"
 
@@ -690,7 +699,7 @@ class _HandbackWait(DeferredTool):
         if _policy_denied(payload):
             return _POLICY_DENIED_TEXT
         if status == 200 and isinstance(payload, dict) and payload.get("hold_over") is True:
-            return _error_text("user_in_control", "") + _handed_back_text(
+            return _held_too_long_text(payload.get("continues") is True) + _handed_back_text(
                 payload.get("handed_back")
             )
         released = status == 200 and isinstance(payload, dict) and payload.get("released") is True
@@ -887,6 +896,10 @@ _ASK_OUTCOME_TEXT = {
     "asking again; never repeat a payment or purchase without checking.",
     "timed_out": "the user did not answer in time. Tell them what you need and end your turn.",
 }
+#: Beside ``timed_out`` in a chat whose card can open the ask again.
+_ASK_AGAIN_TEXT = (
+    " They can open it again on the live card, and you are then started again to ask once more."
+)
 
 
 _TAKE_OVER = "ask the user to take over the browser instead"
@@ -984,8 +997,8 @@ def _ask_wait(
 class _AskWait(DeferredTool):
     """The parked ``ask`` op: polls ``/api/browser/ask/poll`` until the person answers.
 
-    Sliced and kept alive exactly like :class:`_HandbackWait`. Past the longest
-    ask's bound (plus a margin for the gateway's own lazy expiry) it answers
+    Sliced and kept alive exactly like :class:`_HandbackWait`. Past the longest an ask
+    can last (its time, and that time again from a takeover for it) it answers
     ``timed_out`` itself.
     """
 
@@ -994,7 +1007,9 @@ class _AskWait(DeferredTool):
         self.body_key = body_key
         self.session_header = session_header
         now = mcp_core.time.monotonic()
-        self.deadline = now + budgets.ASK_TIMEOUT_S + budgets.SHIM_MARGIN_S
+        # The gateway ends the ask, and starts its time again at a takeover for it; this
+        # later bound is only for a gateway that stopped answering.
+        self.deadline = now + 2 * budgets.ASK_TIMEOUT_S + budgets.SHIM_MARGIN_S
         self.next_poll = now
         self.next_keepalive = now + HOLD_KEEPALIVE_SECS
 
@@ -1028,7 +1043,8 @@ class _AskWait(DeferredTool):
         if status != 200 or not isinstance(payload, dict) or payload.get("done") is not True:
             return None
         outcome = str(payload.get("outcome") or "")
-        return _ask_text(outcome if outcome in _ASK_OUTCOME_TEXT else "cancelled")
+        text = _ask_text(outcome if outcome in _ASK_OUTCOME_TEXT else "cancelled")
+        return text + _ASK_AGAIN_TEXT if payload.get("again") is True else text
 
 
 def _card_wait(

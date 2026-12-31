@@ -68,6 +68,8 @@ def _chinese(text: str) -> bool:
 class NovaConversation(NovaSession):
     """See :class:`~kiro_crew.platform.interfaces_conversation.ConversationSession`."""
 
+    _lasts_secs = 480
+
     def __init__(self, setup: ConversationSetup) -> None:
         super().__init__()
         self._setup = setup

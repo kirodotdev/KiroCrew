@@ -71,6 +71,18 @@ describe('the approval card for a call the safety check flagged', () => {
     expect(screen.getByTestId('safety-flag').textContent).toBe(says)
   })
 
+  it.each([
+    ['the main chat', <ChatInput {...defaultProps} safetyReasonAbove />],
+    ["a Bot's chat", <CrewComposer {...defaultProps} />],
+  ])("says in %s that a sub-agent's call was flagged, which comes with no reason", (_, view) => {
+    const state = stateWithApproval()
+    const card = state.chat!.messages[1]
+    card.meta = { ...card.meta, safety_flagged: '1' }
+    renderWithProviders(view, { store: createTestStore(state) })
+    expect(screen.getByTestId('approval-card')).toContainElement(screen.getByTestId('safety-flag'))
+    expect(screen.getByTestId('safety-flag').textContent).toBe("Kiro's safety check flagged this step.")
+  })
+
   it('says why in the main chat too when the card is older than the loaded page', () => {
     const state = stateWithApproval()
     const { tool_input } = state.chat!.messages[1].meta!

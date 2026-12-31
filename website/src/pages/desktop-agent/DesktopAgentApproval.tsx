@@ -35,7 +35,8 @@
  * card that fits keeps the two side by side (`useTooTall`).
  *
  * Nothing in the card takes the focus when it comes, so a stray Enter allows
- * nothing. Allow, the two scopes and a rule's one answer take no press for `ARM_MS` after the
+ * nothing. The click that brings the panel its keys counts on the card once it was in sight for a
+ * second and the pointer came onto it since (`firstClickCounts`). Allow, the two scopes and a rule's one answer take no press for `ARM_MS` after the
  * control appears, moves or comes into view (`usePressArm`), so the scopes wait out
  * the time again once they show; Deny and Choose how to allow always take
  * one, but for Deny the rest of a double-click that began on Allow or a scope. From the person's Stop on, the card is locked
@@ -58,6 +59,7 @@ import { isToolPurposeKey } from '../../utils/toolPurpose'
 import { ArmFade, COMMITS, usePressArm, type PressArm } from '../../components/pressArm'
 import { CARD_BUTTON, CARD_BUTTON_SM, CARD_BUTTON_TONE, CARD_FOCUS, CARD_ROOT } from '../../components/compactCard'
 import { edgeAttrs, edgeMask } from '../../components/chat-input/CuedScrollBox'
+import { desktopAgentBridge } from '../../hooks/useDesktopAgent'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { i18nT } from '../../i18n/t'
 import type { DesktopAgentPanel } from './useDesktopAgentPanel'
@@ -69,6 +71,8 @@ export type Approval = ReturnType<typeof useToolApproval>
  *  once, in its box. */
 function approvalTitle(approval: Approval): string {
   if (approval.approvalDenyRule) return denyOverrideFamilyLine(approval.approvalDenyFamily)
+  // The chat's card already joined the call's words and the agent's own.
+  if (approval.approvalStep) return showInvisible(approval.approvalTitle)
   const task = helperTask(approval)
   return task ? i18nT('desktopAgent.panel.start_helper', { task: task.short }) : approval.approvalLabel
 }
@@ -106,6 +110,7 @@ function helperTask(approval: Approval): { short: string; whole: string } | null
  *  name what is done. '' when the title says it. */
 function approvalCall(approval: Approval): string {
   if (approval.approvalDenyRule) return approval.approvalDenyCommand ? '' : approval.approvalLabel
+  if (approval.approvalStep) return showInvisible(approval.approvalPurposeLine)
   const { approvalLabel: label, approvalLabelRaw: raw, approvalPurpose: purpose } = approval
   const boxed = (approval.approvalIsShell || namesAccount(approval)) && approvalBoxes(approval).length > 0
   return !boxed && purpose && label === purpose.trim() && raw !== label ? raw : ''
@@ -115,8 +120,12 @@ function approvalCall(approval: Approval): string {
  *  the call resolved to, which every form of the card shows (`aws_card_mark`). */
 const namesAccount = (approval: Approval): boolean => approval.pendingApproval?.meta?.aws_first_use === '1'
 
-/** Why the engine's own safety check left this call to the person, or undefined. */
-const flagReason = (approval: Approval): unknown => approval.pendingApproval?.meta?.safety_flag_reason
+/** Whether the engine's own safety check left this call to the person, and why, which a
+ *  sub-agent's call comes without. */
+const safetyFlag = (approval: Approval): { flagged: unknown; reason: unknown } => {
+  const { safety_flagged: flagged, safety_flag_reason: reason } = approval.pendingApproval?.meta ?? {}
+  return { flagged, reason }
+}
 
 /** *payload* with no word on why the agent makes the call (`isToolPurposeKey`): it
  *  is no argument of the tool, and the title says it. '' with nothing left. */
@@ -142,7 +151,7 @@ function approvalBoxes(approval: Approval): { name: string; text: string }[] {
   if (approval.approvalDenyRule) return approval.approvalIsShell && approval.approvalDenyCommand ? [args(approval.approvalDenyCommand)].filter(box => box.text) : []
   if (namesAccount(approval)) return [{ name: label, text: input }]
   // A flagged call shows what it does with, as the chat's card shows of any call.
-  if (!approval.approvalIsShell) return flagReason(approval) ? [args('')].filter(box => box.text) : []
+  if (!approval.approvalIsShell) return safetyFlag(approval).flagged ? [args('')].filter(box => box.text) : []
   const titled = label === command && showInvisible(command) === command
   return [
     { name: i18nT('components.chatInput.approval_command_key'), text: titled ? '' : command },
@@ -152,7 +161,8 @@ function approvalBoxes(approval: Approval): { name: string; text: string }[] {
 
 /** What the page says as the card comes: its title, the call it names, then why it was flagged. */
 export function approvalSaid(approval: Approval): string {
-  return [approvalTitle(approval), approvalCall(approval), safetyFlagText(flagReason(approval))].filter(Boolean).join(' ')
+  const { reason, flagged } = safetyFlag(approval)
+  return [approvalTitle(approval), approvalCall(approval), safetyFlagText(reason, flagged)].filter(Boolean).join(' ')
 }
 
 /** A scope's look: a full-width row whose words wrap, so a long scope reads
@@ -287,7 +297,7 @@ export interface ApprovalCardProps {
  *  it (`edgeMask`): a cut never reads as the end of what the person is asked
  *  to allow. */
 export function ApprovalCard({ approval, panel, lead, quiet = false }: ApprovalCardProps) {
-  const arm = usePressArm()
+  const arm = usePressArm(0, desktopAgentBridge()?.pointerAt)
   const [scopes, setScopes] = useState(false)
   const { approvalDenyRule: denyRule, approvalDenyFamily: family, approvalDenyCommand: command, approvalDenyDetail: detail, approvalDenyOnly: only, approvalSessionAllow: sessionAllow } = approval
   const covers = sessionAllowLabel(sessionAllow)
@@ -344,7 +354,7 @@ export function ApprovalCard({ approval, panel, lead, quiet = false }: ApprovalC
             </details>
           )}
           {risky && <div role={quiet ? undefined : 'alert'} className="pt-1 pr-2.5 pl-(--da-words) text-[12px] leading-4 text-text" data-testid="desktop-agent-approval-risk"><HighRiskLine why={approval.approvalSoftConfirmWhy} session={!!covers} /></div>}
-          <SafetyFlagReason reason={flagReason(approval)} className="pt-1 pr-2.5 pl-(--da-words)" />
+          <SafetyFlagReason {...safetyFlag(approval)} className="pt-1 pr-2.5 pl-(--da-words)" />
           {approval.approvalSpawnReason && <p className="m-0 pt-1 pr-2.5 pl-(--da-words) text-[12px] leading-4 break-words text-warn-text" data-testid="desktop-agent-approval-spawn">{approval.approvalSpawnReason}</p>}
           {denyRule && only ? (
             <OverrideAnswer arm={arm} only={only} words={only === 'once' ? i18nT('components.chatInput.allow_once') : denyOverrideSessionScope(family, approval.approvalDenySession)} locked={locked} onPick={decide} deny={tall ? null : denyButton} />

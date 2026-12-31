@@ -11,6 +11,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { screen, fireEvent, waitFor } from '@testing-library/react'
+import { cutReasons } from './approvalCardFixtures'
 import { renderWithProviders } from './helpers'
 import CollapsibleToolGroup from '../pages/chat/CollapsibleToolGroup'
 import { i18nT } from '../i18n/t'
@@ -175,6 +176,21 @@ describe('CollapsibleToolGroup batch multi-select (Req 4.1-4.4)', () => {
     fireEvent.click(screen.getByText(T('approve')))
     await waitFor(() => expect(onApprove).toHaveBeenCalled())
     expect(onApproveBatch).not.toHaveBeenCalled()
+  })
+
+  it('a reason opened on one request is closed on the next', () => {
+    cutReasons()
+    const group = (id: string, reason: string) => (
+      <CollapsibleToolGroup count={1} hasPermission permissionMeta={{ approval_id: id, tool_input: id, safety_flagged: '1', safety_flag_reason: reason }} onApprove={() => {}}>
+        <div>zzq-child</div>
+      </CollapsibleToolGroup>
+    )
+    const { rerender } = renderWithProviders(group('ap-1', 'It sends a message.'))
+    fireEvent.click(screen.getByTestId('safety-flag-toggle'))
+    expect(screen.getByTestId('safety-flag-toggle')).toHaveAttribute('aria-expanded', 'true')
+    rerender(group('ap-2', 'It deletes a note.'))
+    expect(screen.getByTestId('safety-flag')).toHaveTextContent('It deletes a note.')
+    expect(screen.getByTestId('safety-flag-toggle')).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('renders a placeholder row for a pending call with no derivable command, so N rows == N approvals', () => {

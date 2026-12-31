@@ -1118,6 +1118,24 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             # Already so: nothing changes, so a running turn is no reason to refuse.
             # A pick of it is still this chat's own (All chats then leaves it alone).
             if enabled:
+                if getattr(slot, "_panel_mode", None) == "":
+                    # Picked here, it goes on after the app's Quit: saved first, as a new pick.
+                    if not await mode_scope.save_widening(
+                        state, [slot], mode, owner_set=True, pick=undo_pick
+                    ):
+                        overtaken = not undo_pick.is_newest()
+                        undo_pick()
+                        if overtaken:
+                            return mode_scope.superseded_response()
+                        return mode_scope.not_saved_response()
+                    if admitted is not None and not admitted():
+                        await mode_scope.undo_saved(state, undo_pick)
+                        return teammate_access_ended()
+                    if session_key not in keys:
+                        # Ended for every chat while this one was saved.
+                        await mode_scope.undo_saved(state, undo_pick)
+                        return mode_scope.superseded_response()
+                    mode_scope.note_panel_pick(state, slot, mode)
                 await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick, mode=mode)
                 state.push_slots_update()
             else:
@@ -1171,6 +1189,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             return teammate_access_ended()
         if enabled:
             keys.add(session_key)
+            mode_scope.note_panel_pick(state, slot, mode)
         else:
             keys.discard(session_key)
         if not await _restart_for_approve_for_me(state, slot, session_key):

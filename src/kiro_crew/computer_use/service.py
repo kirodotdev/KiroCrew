@@ -648,7 +648,7 @@ class ComputerUseService:
             # credential, and the tree under the refusal shows it.
             seen = None
             if now is not None:
-                seen = f"another {render.describe_record(replace(now, title=''))}"
+                seen = f"another {render.describe_record(replace(now, title='', described=False))}"
             raise self._drifted(app, rec, seen, session_key=session_key) from None
 
     def _drifted(

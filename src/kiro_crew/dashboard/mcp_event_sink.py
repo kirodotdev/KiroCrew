@@ -261,6 +261,7 @@ async def start_mcp_events(
             source,
             store_path(home).parent / mcp_watch_turns.ENDS_FILE,
             mcp_watch_turns.held_notice(orch),
+            events_on=functools.partial(_events_switch, orch),
         )
         await source.start()
         await bots.start()
@@ -270,6 +271,14 @@ async def start_mcp_events(
         raise
     state._mcp_events = found
     return found
+
+
+def _events_switch(orch: Any) -> bool:
+    """MCP event subscriptions as the broker reads them (``config_in_force``: the live
+    snapshot, else the boot config when its ``mcp_gateway`` section is degraded)."""
+    from kiro_crew.dashboard.mcp_subscription_switches import config_in_force
+
+    return bool(config_in_force(orch).mcp_gateway.event_subscriptions.enabled)
 
 
 # -- the agent's calls ------------------------------------------------------

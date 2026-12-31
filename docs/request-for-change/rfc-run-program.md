@@ -448,6 +448,9 @@ text, which is capped at 500 characters (`_ASK_MAX_QUESTION_LEN` in
 `validation_parts/ask_question_card.py`), so the browser ask refuses a call longer
 than `SHOWN_MAX` (500). `QuestionCard.tsx` also draws the
 question as plain text, which drops line breaks, indentation and hidden characters.
+(**As built, 2026-12-30:** a browser step's card shows a call of up to 20,200 characters whole,
+with its line breaks and hidden characters drawn, and the answer route takes that question. An
+agent's own question keeps the 500.)
 So Phase 1 gives the ask a program field. The question stays one short fixed line.
 The program goes in its own field, drawn by the approval card's input view
 (`ApprovalInputText.tsx`): monospace, whitespace kept, and hidden characters drawn,

@@ -148,6 +148,9 @@ _SANDBOX_BACKEND_PROBE_TIMEOUT_SECS: float = 5.0
 # failure identifies no mechanism — a harness failure, a non-Linux host, or a
 # deferred on-loop probe.
 REMEDY_APPARMOR_USERNS = "apparmor_userns"  # Ubuntu >= 23.10 restricted profile
+#: The same restriction, met inside a container: the profile belongs on the host, and
+#: ``kirocrew service install`` cannot put it there.
+REMEDY_CONTAINER_APPARMOR_USERNS = "container_apparmor_userns"
 REMEDY_MAX_USER_NAMESPACES = "max_user_namespaces"  # the cap, or momentary pressure
 #: The cap read as 0: user namespaces are disabled on this host. Set only by the
 #: probe parent (``_probe_parent_sequence``), never by ``_remedy_for_step``.
@@ -170,7 +173,8 @@ def _remedy_for_step(label: str, err: int) -> str:
     A NEWNS denial is only reachable AFTER NEWUSER succeeded, which is the
     signature of Ubuntu's restricted-profile restriction rather than of userns
     being unavailable — the distinction that decides whether the fix is an
-    AppArmor profile or a sysctl.
+    AppArmor profile or a sysctl. Inside a container that profile has to be loaded
+    on the host and named when the container starts, so it is a token of its own.
 
     A refused propagation mount is only reachable after BOTH unshares succeeded:
     the process holds every capability inside its new user namespace, so the
@@ -183,7 +187,9 @@ def _remedy_for_step(label: str, err: int) -> str:
     if label == _PROBE_STEP_MOUNT_PRIVATE:
         return REMEDY_MOUNT_DENIED if err in (errno.EACCES, errno.EPERM) else ""
     if label == _PROBE_STEP_NEWNS:
-        return REMEDY_APPARMOR_USERNS if err == errno.EPERM else ""
+        if err != errno.EPERM:
+            return ""
+        return REMEDY_CONTAINER_APPARMOR_USERNS if is_docker_container() else REMEDY_APPARMOR_USERNS
     if label != _PROBE_STEP_NEWUSER:
         return ""
     if err in (errno.ENOSPC, errno.EUSERS):
@@ -196,6 +202,12 @@ def _remedy_for_step(label: str, err: int) -> str:
         return REMEDY_USERNS_DENIED
     return ""
 
+
+#: The Docker guide section with the host profile a container needs on such a host.
+CONTAINER_APPARMOR_GUIDE_URL = (
+    "https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/docker.md"
+    "#hosts-that-restrict-user-namespaces"
+)
 
 # Concrete, mechanism-specific first line for the ``no_backend`` guidance in a
 # SandboxUnavailableError message. Kept as prose here (rather than only as a
@@ -216,6 +228,16 @@ _LINUX_REMEDY_GUIDANCE = {
         "than failing. The desktop app reuses a gateway already listening on the "
         "port, so installing the service covers that install too. Do NOT set the "
         "sysctl to 0 — that removes a kernel-wide protection to satisfy one app. "
+    ),
+    REMEDY_CONTAINER_APPARMOR_USERNS: (
+        "The host of this container restricts unprivileged user namespaces, the "
+        "default on Ubuntu 23.10 or newer, so the mount namespace was denied. The "
+        "fix is on the host, not in the container: load the small kirocrew-docker "
+        "AppArmor profile there, then start the container with "
+        "`--security-opt apparmor=kirocrew-docker` in place of its current apparmor "
+        "option. Keep the seccomp option. Do NOT set the sysctl to 0: that removes a "
+        "kernel-wide protection to satisfy one app. Commands: "
+        f"{CONTAINER_APPARMOR_GUIDE_URL} "
     ),
     REMEDY_MAX_USER_NAMESPACES: (
         "User namespace creation hit the per-user cap, which usually means "

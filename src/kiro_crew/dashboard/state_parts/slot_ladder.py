@@ -302,7 +302,7 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # the same reason as that verdict.
     self._last_turn_model_refused_loop_id = ""
     self._last_turn_model_refused_loop_gen = 0
-    # What ended the last turn, for any turn (``recovery.turn_cause``, a refusal):
+    # What ended the last turn, for any turn (``recovery.cycle_failure_kind``, a refusal):
     # a pull request watch's wake turn reads it when it ends. Cleared like the pair above.
     self._last_turn_cause = ""
     # Poisoned-conversation escalation (cross-cycle). Both cells below are

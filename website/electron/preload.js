@@ -493,6 +493,13 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
       return ipcRenderer.invoke("desktop-agent:state", state);
     },
     hidePanel: (toDashboard) => ipcRenderer.send("desktop-agent:hide", toDashboard === true),
+    // Nothing in the panel is to be typed in: the keys go back to where the person was.
+    giveKeys: () => ipcRenderer.send("desktop-agent:give-keys"),
+    // The click that activated the panel (`onFirstClick`) is to do what any click does.
+    // Resolves whether it does.
+    pressAgain: () => ipcRenderer.invoke("desktop-agent:press-again"),
+    // Where the pointer is, in CSS pixels from the page's corner, also outside the window; or null.
+    pointerAt: () => ipcRenderer.invoke("desktop-agent:pointer-at"),
     // The pointer is over a clear corner of the panel's window (true), or not.
     passClicks: (on) => ipcRenderer.send("desktop-agent:pass-clicks", on === true),
     getMicStatus: () => ipcRenderer.invoke("desktop-agent:mic-status"),
@@ -505,9 +512,9 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
     // Whether it is in view now, for a page that comes: this app also loads it hidden.
     isPanelShown: () => ipcRenderer.invoke("desktop-agent:is-panel-shown"),
     // Where the click that activated the panel's window went down (`down`) and
-    // came up, in CSS pixels. The page got no event of the press.
+    // came up, in CSS pixels, and when. The page got no event of the press.
     onFirstClick: (cb) => {
-      const heard = (_event, at) => cb({ down: at?.down === true, x: Number(at?.x), y: Number(at?.y) });
+      const heard = (_event, at) => cb({ down: at?.down === true, x: Number(at?.x), y: Number(at?.y), when: Number(at?.when) });
       ipcRenderer.on("desktop-agent:first-click", heard);
       return () => ipcRenderer.removeListener("desktop-agent:first-click", heard);
     },

@@ -77,17 +77,21 @@ from kiro_crew import browser_host_trust
 from kiro_crew.browser_harness import frame_check
 from kiro_crew.browser_harness import ops as _ops
 from kiro_crew.browser_harness import pointer_ops, upload_copy
+from kiro_crew.browser_harness.daemon_line import expression_fits
 from kiro_crew.browser_harness.frames import split_frame_ref
 from kiro_crew.mcp_sent_file import NOT_OPENED_HINT, not_copied_hint
 from kiro_crew.platform_compat import lstat_is_name_surrogate
 
 logger = logging.getLogger(__name__)
 
-#: Largest total one ``upload`` sends. A test fixture or a document is far below it.
+#: Largest total one ``upload`` sends. The browser reads the files itself, so the bound is
+#: the copy that is made on the way (``upload_copy``): the chat's side has
+#: ``mcp_sent_file._COPY_TIMEOUT_SECS`` (20 s) to read and seal it, which 200 MiB meets on a
+#: disk that gives 10 MiB/s, and for a moment it stands on the disk three times.
 #: shortcut: one fixed cap; make it a setting if real apps need larger files.
-UPLOAD_MAX_BYTES = 25 * 1024 * 1024
-#: Most entries in ``path``.
-UPLOAD_MAX_FILES = 10
+UPLOAD_MAX_BYTES = 200 * 1024 * 1024
+#: Most entries in ``path``: as many as the files one call sends at most.
+UPLOAD_MAX_FILES = 100
 #: Most files one call sends once folders and globs are expanded
 #: (``helper_worker._MAX_FILES`` is the same, kept equal by a test).
 UPLOAD_MAX_TREE_FILES = 100
@@ -97,9 +101,14 @@ UPLOAD_MAX_WALK = 10_000
 #: the stack of every recursive step the staged copy later meets (``shutil.rmtree``).
 UPLOAD_MAX_DEPTH = 64
 #: Staged copies kept for the page to read when its form submits: the newest
-#: :data:`UPLOAD_KEEP`, none older than :data:`UPLOAD_KEEP_S`.
+#: :data:`UPLOAD_KEEP`, none older than :data:`UPLOAD_KEEP_S`. Those older than
+#: :data:`UPLOAD_FRESH_S` are together at most :data:`UPLOAD_KEEP_BYTES`, what 20 uploads of
+#: 25 MiB took before one could be larger. A younger one has its form open or is still on its
+#: way to the page: it is neither dropped nor counted for its size.
 UPLOAD_KEEP = 20
+UPLOAD_KEEP_BYTES = 500 * 1024 * 1024
 UPLOAD_KEEP_S = 24 * 3600
+UPLOAD_FRESH_S = 600
 #: The three ways a page takes files.
 VIAS = ("input", "chooser", "drop")
 
@@ -549,8 +558,27 @@ def _owner_only_dir(directory: Path) -> None:
         pass
 
 
-def _prune(upload_dir: Path, now: float) -> None:
-    """Drop staged copies past :data:`UPLOAD_KEEP_S`, then all but the newest few."""
+def prune_by_size(upload_dir: Path) -> None:
+    """After a copy reached its page: the copies kept are bounded by size too."""
+    _prune(upload_dir, time.time(), staging=False)
+
+
+def prune_behind(upload_dir: Path) -> None:
+    """Now, and again once the newest copy is too old to be kept for its open form alone.
+    After an upload, and as the gateway starts, since the timer ends with the one before."""
+    loop = asyncio.get_running_loop()
+
+    def prune() -> None:
+        loop.run_in_executor(None, prune_by_size, upload_dir)
+
+    prune()
+    loop.call_later(UPLOAD_FRESH_S + 1, prune)
+
+
+def _prune(upload_dir: Path, now: float, *, staging: bool = True) -> None:
+    """Drop staged copies past :data:`UPLOAD_KEEP_S`, then all but the newest few, by count
+    and by size. *staging*: before a copy is made, which needs one place and keeps every
+    earlier copy whatever its size, as the copy may fail."""
     try:
         entries = sorted(
             (p for p in upload_dir.iterdir() if p.is_dir() and not p.is_symlink()),
@@ -559,10 +587,17 @@ def _prune(upload_dir: Path, now: float) -> None:
         )
     except OSError:
         return
+    total = 0
     for index, entry in enumerate(entries):
         try:
-            # shortcut: a form left unsubmitted past the 20th later upload loses its copy.
-            if index >= UPLOAD_KEEP - 1 or now - entry.stat().st_mtime > UPLOAD_KEEP_S:
+            age = now - entry.stat().st_mtime
+            if not staging and age > UPLOAD_FRESH_S:
+                found = (f.lstat() for f in entry.rglob("*"))
+                total += sum(f.st_size for f in found if stat.S_ISREG(f.st_mode))
+            full = index >= UPLOAD_KEEP - staging or total > UPLOAD_KEEP_BYTES
+            # shortcut: a form left unsubmitted past the later uploads that fill either
+            # bound loses its copy.
+            if full or age > UPLOAD_KEEP_S:
                 shutil.rmtree(entry, ignore_errors=True)
         except OSError:
             continue
@@ -702,7 +737,7 @@ def _files(ctx: _ops.OpContext, entries: list[Any], *, strict: bool) -> tuple[li
     hides: that one goes on the person's card, and the gateway reads it once allowed.
     """
     try:
-        return _from_chat(ctx, strict)
+        groups, skipped = _from_chat(ctx, strict)
     except _PathRefused as refused:
         hidden = [_hidden(entry) for entry in entries]
         if refused.code == NEEDS_CARD or not any(hidden):
@@ -712,7 +747,13 @@ def _files(ctx: _ops.OpContext, entries: list[Any], *, strict: bool) -> tuple[li
         groups, skipped = expand(entries, strict=strict, read_allowed=ctx.read_allowed)
         if not all(_strict_hidden(source) for group in groups for source, _rel in group.files):
             raise
-        return groups, skipped
+    # The browser is handed every copy's path in one request (:func:`stage` makes them).
+    copies = (f"{ctx.upload_dir}/{'0' * 16}/{i}/{group.name}" for i, group in enumerate(groups))
+    if not expression_fits('", "'.join(copies)):
+        raise _PathRefused(
+            "too_many_files", "the names of these files are too long for one call; send fewer"
+        )
+    return groups, skipped
 
 
 def stage(
@@ -733,6 +774,8 @@ def stage(
     from kiro_crew import hooks
 
     _owner_only_dir(upload_dir)
+    # By size only once a copy reached its page (:func:`prune_by_size`): a failed one keeps
+    # every earlier copy.
     _prune(upload_dir, time.time() if now is None else now)
     folder = upload_dir / secrets.token_hex(8)
     _owner_only_dir(folder)
@@ -1072,6 +1115,8 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         _audit_all(staged, code)
         return _ops.refusal(code, error)
     _audit_all(staged, "ok")
+    # Not awaited: the page has its files, and a slow disk must not make that a timeout.
+    prune_behind(upload_dir)
     out: dict[str, Any] = (
         {"ok": True, "ref": ref} if ref else {"ok": True, "at": [found["x"], found["y"]]}
     )

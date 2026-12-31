@@ -375,6 +375,11 @@ def _mark_identity_epoch(self: SessionManager) -> None:
     self._pool.mark_identity_epoch()
 
 
+def prestart_stamp(self: SessionManager) -> tuple[float, int]:
+    """Delegate the mark a session started ahead is judged by (``SessionPool``)."""
+    return self._pool.prestart_stamp()
+
+
 async def drain_warm_pool(self: SessionManager) -> list:
     """Remove and return all queued warm providers."""
     return await self._pool.drain_warm_pool()

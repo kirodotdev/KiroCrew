@@ -25,6 +25,7 @@ races a writer only if the test left one running.
 from __future__ import annotations
 
 import ast
+import weakref
 from pathlib import Path
 
 import pytest
@@ -54,7 +55,7 @@ def _called(node: ast.Call) -> str | None:
 
 
 class Scan:
-    """The scanned tree: each module parsed once, and the functions in it that read."""
+    """The scanned tree: what each module imports, and the functions in it that read."""
 
     def __init__(self, root: Path, files: list[Path] | None = None) -> None:
         self.root = root
@@ -64,17 +65,20 @@ class Scan:
             by_stem.setdefault(path.stem, []).append(path)
         # A stem two modules share names neither: an import of it is not followed.
         self.modules = {stem: paths[0] for stem, paths in by_stem.items() if len(paths) == 1}
-        self._trees: dict[Path, ast.Module | None] = {}
+        self._last: tuple[Path, ast.Module | None] | None = None
         self._helpers: dict[Path, set[str]] = {}
         self._imported: dict[Path, tuple[dict[str, tuple[Path, str]], dict[str, Path]]] = {}
 
     def tree(self, path: Path) -> ast.Module | None:
-        if path not in self._trees:
+        """The module at ``path``. Only the last one is kept: a tree of every module the scan
+        parses is 1.5 GiB, which stays in the worker, and few modules are parsed twice."""
+        if self._last is None or self._last[0] != path:
             try:
-                self._trees[path] = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+                tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
             except (OSError, SyntaxError, ValueError):
-                self._trees[path] = None
-        return self._trees[path]
+                tree = None
+            self._last = (path, tree)
+        return self._last[1]
 
     def _imports(self, path: Path) -> tuple[dict[str, tuple[Path, str]], dict[str, Path]]:
         """``({local name: (module, its name there)}, {local alias: module})`` for scanned modules."""
@@ -319,3 +323,21 @@ def test_the_scan_follows_imports_to_any_depth_and_ends_on_a_cycle(tmp_path: Pat
         "src/pkg/tests/test_deep.py:3",
         "src/pkg/tests/test_method.py:7",
     ]
+
+
+def test_the_scan_keeps_one_tree_at_a_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for number in range(9):
+        case = tmp_path / "test" / f"test_{number}.py"
+        case.parent.mkdir(exist_ok=True)
+        case.write_text("async def test_it():\n    await async_wait_until(f)\n", encoding="utf-8")
+    parse, trees, alive = ast.parse, weakref.WeakSet(), []
+
+    def parsed(source: str) -> ast.Module:
+        trees.add(tree := parse(source))
+        alive.append(len(trees))
+        return tree
+
+    with monkeypatch.context() as patched:  # pytest parses too, for the report of a failure
+        patched.setattr(ast, "parse", parsed)
+        assert Scan(tmp_path).offenders() == []
+    assert alive == [1] + [2] * 8  # the one before is let go once the next is there

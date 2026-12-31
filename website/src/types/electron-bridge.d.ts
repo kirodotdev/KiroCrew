@@ -309,6 +309,9 @@ declare global {
     /** *toDashboard*: the person goes on in the main window, so the app they came
      *  from is not brought forward. An app that predates it takes no notice. */
     hidePanel: (toDashboard?: boolean) => void
+    /** Nothing in the panel is to be typed in: the keys go back to where the person was,
+     *  and the panel stays in view. Absent in an app that predates it. */
+    giveKeys?: () => void
     /** Clicks go to what lies under the panel's window (true) while the pointer is
      *  over one of its clear corners. Absent in an app that predates it. */
     passClicks?: (on: boolean) => void
@@ -329,9 +332,17 @@ declare global {
      *  before the person opens it. Absent in an app that predates it. */
     isPanelShown?: () => Promise<boolean>
     /** Where the click that activated the panel's window went down (`down`), then came
-     *  up, in CSS pixels: the page gets no event of the press. Absent in an app that
-     *  predates it. */
-    onFirstClick?: (cb: (at: { down: boolean; x: number; y: number }) => void) => () => void
+     *  up, in CSS pixels, and when (`Date.now()`): the page gets no event of the press. Absent in
+     *  an app that predates it. */
+    onFirstClick?: (cb: (at: { down: boolean; x: number; y: number; when: number }) => void) => () => void
+    /** The click `onFirstClick` told of is to do what any click does: the page gets its
+     *  press now, and its release as it comes. Resolves whether it does. Absent in an app
+     *  that predates it. */
+    pressAgain?: () => Promise<boolean>
+    /** Where the pointer is on the screens, in CSS pixels from the page's top-left corner, or
+     *  null while the panel does not show. The page hears nothing of a pointer that was there
+     *  as the page came under it. Absent in an app that predates it. */
+    pointerAt?: () => Promise<{ x: number; y: number } | null>
     /** The panel started listening: a dashboard window's dictation stops. */
     onStopOtherVoice: (cb: () => void) => () => void
     /** The panel takes the microphone; the app tells every other window. */
