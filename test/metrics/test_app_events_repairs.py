@@ -137,7 +137,7 @@ def test_an_explicit_empty_unit_is_not_a_count():
     assert parsed is None and errors
 
 
-@pytest.mark.parametrize("minimum", ["", "0.18.9", "nonsense"])
+@pytest.mark.parametrize("minimum", ["", "0.19.9", "nonsense"])
 def test_signed_telemetry_requires_the_signing_version_floor(minimum):
     manifest = AppManifest.from_dict(
         {
@@ -155,7 +155,7 @@ def test_signed_telemetry_requires_the_signing_version_floor(minimum):
 
 @pytest.mark.parametrize(
     "signed, block, minimum",
-    [(True, BLOCK, "0.19.0"), (True, BLOCK, "1.0.0"), (False, BLOCK, ""), (True, None, "")],
+    [(True, BLOCK, "0.20.0"), (True, BLOCK, "1.0.0"), (False, BLOCK, ""), (True, None, "")],
 )
 def test_signing_version_floor_preserves_compatible_manifests(signed, block, minimum):
     manifest = AppManifest.from_dict(
