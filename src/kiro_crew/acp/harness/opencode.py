@@ -137,7 +137,7 @@ def _opencode_version_check_remedy() -> str:
         "Kiro Crew runs this check with a time limit and, when one is on, its sandbox, "
         "so it can fail on a busy computer even when a tested release is installed. "
         "Send the message again to retry. If it keeps failing, run "
-        f"'{OPENCODE_BIN} {' '.join(_OPENCODE_VERSION_ARGS)}' and install a tested release "
+        f"'{OPENCODE_BIN} {' '.join(_OPENCODE_VERSION_ARGS)}' and reinstall "
         f"with '{OPENCODE_INSTALL_COMMAND}' if that command fails too."
     )
 
