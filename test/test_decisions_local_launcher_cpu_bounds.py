@@ -857,7 +857,7 @@ def test_laya_slot_clock_times_only_the_admitted_decision() -> None:
 
 def test_plumb_attest_answers_with_the_slot_age_while_a_decision_runs() -> None:
     inference = _Inference()
-    clock = _SteppedClock()
+    clock = _ManualClock()
     gate, _ = _plumb_gate(_jevk5_shaped_handler(inference), _BOUND_SECS, clock=clock)
 
     class Attested(gate):  # type: ignore[misc,valid-type]
@@ -880,7 +880,7 @@ def test_plumb_attest_answers_with_the_slot_age_while_a_decision_runs() -> None:
         inference.release.set()
         held.join(_BOUND_SECS)
 
-    assert busy is not None and int(busy) >= 50000
+    assert busy == "50000"
 
 
 def test_plumb_logs_every_request_but_the_attest_probe() -> None:
