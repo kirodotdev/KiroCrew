@@ -3924,6 +3924,11 @@
       "refresh": "Actualizar",
       "rejected": "Rechazadas",
       "remedy_apparmor_service_install": "Instala {{productName}} como servicio. También escribe un perfil de AppArmor restringido (kirocrew-userns) que concede únicamente el permiso de espacio de nombres de usuario, y solo al servicio de {{productName}} — nada más en la máquina queda menos protegido.",
+      "remedy_container_apparmor_compose": "Si tienes un <code>compose.yaml</code> para este contenedor, cambia su línea apparmor a <code>{{line}}</code>. Luego ejecuta esto en su carpeta.",
+      "remedy_container_apparmor_guide": "Guía de Docker: Compose, Kubernetes o tus propias opciones",
+      "remedy_container_apparmor_run": "Si no, ejecuta esto para iniciar un contenedor nuevo. Conserva tus volúmenes y el contenedor anterior (detenido, como <code>kirocrew-old</code>). Añade las demás opciones que usaste.",
+      "remedy_container_apparmor_start": "En el mismo host, inicia el contenedor con ese perfil.",
+      "remedy_container_apparmor_userns": "En una terminal del host de Docker, fuera del contenedor, carga este perfil de AppArmor (necesita sudo).",
       "remedy_max_user_namespaces": "La creación de espacios de nombres de usuario alcanzó el límite por usuario, lo que normalmente significa que user.max_user_namespaces es 0 en un host endurecido. Aumenta el valor y consérvalo en /etc/sysctl.d/ para que sobreviva a un reinicio.",
       "remedy_userns_cap_zero": "Aumenta el límite y luego consérvalo en /etc/sysctl.d/ para que sobreviva a un reinicio.",
       "userns_cap_zero_body": "Los espacios de nombres de usuario están desactivados en este host: user.max_user_namespaces es 0. Muchas imágenes reforzadas según CIS y administradas por TI lo configuran a propósito. Consulta con quien administre este host antes de aumentarlo.",
@@ -20238,6 +20243,7 @@
         "aws_cli_refused": "No se comprobaron tus credenciales de AWS. {{diagnosis}}",
         "aws_check_no_sandbox": "No se pudo ejecutar la comprobación de AWS porque este equipo no tiene un sandbox para el comando aws. No se comprobaron tus credenciales. Ejecuta kirocrew doctor en una terminal para ver la solución y vuelve a comprobar.",
         "aws_check_apparmor_userns": "No se pudo ejecutar la comprobación de AWS porque un ajuste de AppArmor de este equipo impide el sandbox para el comando aws. No se comprobaron tus credenciales. Para solucionarlo, ejecuta este comando en una terminal de este equipo (te pedirá tu contraseña de sudo), luego reinicia {{productName}} y vuelve a comprobar.",
+        "aws_check_container_apparmor_userns": "La comprobación de AWS no se ejecutó: el host de Docker bloquea el sandbox en el que se ejecuta.",
         "aws_check_outer_sandbox": "La comprobación de AWS no se ejecutó: otro sandbox ya confina a {{productName}}. Inicia {{productName}} fuera de ese sandbox y vuelve a comprobar.",
         "aws_check_sandbox_busy": "No se pudo ejecutar la comprobación de AWS porque el sandbox del comando aws alcanzó un límite temporal. No se comprobaron tus credenciales. Vuelve a comprobar en un momento.",
         "aws_check_userns_cap_zero": "La comprobación de AWS no se ejecutó: los espacios de nombres de usuario están desactivados en este host (user.max_user_namespaces es 0). Ejecuta kirocrew doctor en una terminal para ver la solución.",
@@ -24375,6 +24381,7 @@
     "step": {
       "an_app": "una app",
       "list_apps": "Ver las apps abiertas",
+      "end_turn": "Terminar de usar tus apps",
       "launch_app": "Abrir {{app}}",
       "get_state": "Mirar {{app}}",
       "click": "Hacer clic en {{app}}",
@@ -24397,7 +24404,14 @@
       "draw": "Dibujar en la pantalla",
       "own": "Usar {{productName}}",
       "connector": "Usar {{app}}",
-      "tool": "Usar una herramienta"
+      "tool": "Usar una herramienta",
+      "click_control": "Hacer clic en «{{control}}» en {{app}}",
+      "type_text_control": "Escribir en «{{control}}» en {{app}}",
+      "press_key_control": "Pulsar {{key}} en «{{control}}» en {{app}}",
+      "set_value_control": "Rellenar «{{control}}» en {{app}}",
+      "scroll_control": "Desplazarse en «{{control}}» en {{app}}",
+      "perform_action_control": "Usar «{{control}}» en {{app}}",
+      "control_unknown": "{{step}}, botón o campo sin identificar"
     },
     "shortcut": {
       "error_reserved": "Otro atajo ya usa esta combinación",

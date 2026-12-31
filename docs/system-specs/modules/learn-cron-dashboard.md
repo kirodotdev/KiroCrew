@@ -9765,7 +9765,10 @@ still refresh while the dashboard body is blocked. On a new gateway it:
    from the gateway's own account (`service install` installs for whoever runs it), so a
    user without sudo asks an administrator to grant this account sudo for it, above
    `kirocrew service install`, a line the full-page sandbox
-   screen's AppArmor remedy also carries; on an AppImage launch, which has no
+   screen's AppArmor remedy also carries; when it is `container_apparmor_userns`, two
+   steps for the Docker host in place of `service install`: load the host profile, then
+   start the container with it, by Compose or by a `docker run` that keeps the volumes of
+   the old container (`agentHarness/ContainerHostProfile.tsx`, shared with that screen); on an AppImage launch, which has no
    `kirocrew` on the PATH, the status's `sandbox_fix_command` replaces both commands:
    the bundled CLI's `sandbox install-profile` for `apparmor_userns`, else its
    `doctor`), and for KAS missing

@@ -3849,6 +3849,11 @@
       "refresh": "Aktualisieren",
       "rejected": "Abgelehnt",
       "remedy_apparmor_service_install": "Installiere {{productName}} als Dienst. Dabei wird außerdem ein eng begrenztes AppArmor-Profil (kirocrew-userns) geschrieben, das ausschließlich dem {{productName}}-Dienst die Berechtigung für User-Namespaces erteilt — nichts anderes auf dem Rechner wird gelockert.",
+      "remedy_container_apparmor_compose": "Wenn du eine <code>compose.yaml</code> für diesen Container hast, ändere darin die apparmor-Zeile zu <code>{{line}}</code>. Führe dann diesen Befehl in ihrem Ordner aus.",
+      "remedy_container_apparmor_guide": "Docker-Anleitung: Compose, Kubernetes oder eigene Optionen",
+      "remedy_container_apparmor_run": "Andernfalls führe das hier aus, um einen neuen Container zu starten. Deine Volumes und der alte Container (gestoppt, als <code>kirocrew-old</code>) bleiben erhalten. Füge weitere Optionen hinzu, die du verwendet hast.",
+      "remedy_container_apparmor_start": "Starte den Container auf demselben Host mit diesem Profil.",
+      "remedy_container_apparmor_userns": "Lade in einem Terminal auf dem Docker-Host, außerhalb des Containers, dieses AppArmor-Profil (benötigt sudo).",
       "remedy_max_user_namespaces": "Das Erstellen des User-Namespace hat das Limit pro Benutzer erreicht, was in der Regel bedeutet, dass user.max_user_namespaces auf einem gehärteten Host 0 ist. Erhöhe den Wert und hinterlege ihn dauerhaft in /etc/sysctl.d/, damit er einen Neustart übersteht.",
       "remedy_userns_cap_zero": "Erhöhe das Limit und hinterlege den Wert dann dauerhaft in /etc/sysctl.d/, damit er einen Neustart übersteht.",
       "userns_cap_zero_body": "User-Namespaces sind auf diesem Host deaktiviert: user.max_user_namespaces ist 0. Viele nach CIS gehärtete und von der IT verwaltete Images setzen das absichtlich. Sprich mit der Person, die diesen Host verwaltet, bevor du den Wert erhöhst.",
@@ -19766,6 +19771,7 @@
         "aws_cli_refused": "Deine AWS-Anmeldedaten wurden nicht geprüft. {{diagnosis}}",
         "aws_check_no_sandbox": "Die AWS-Prüfung konnte nicht laufen, weil dieser Computer keine Sandbox für den Befehl aws hat. Deine Anmeldedaten wurden nicht geprüft. Führe kirocrew doctor in einem Terminal aus, um die Lösung zu sehen, und prüfe dann erneut.",
         "aws_check_apparmor_userns": "Die AWS-Prüfung konnte nicht laufen, weil eine AppArmor-Einstellung auf diesem Computer die Sandbox für den Befehl aws verhindert. Deine Anmeldedaten wurden nicht geprüft. Führe zur Behebung diesen Befehl in einem Terminal auf diesem Computer aus (er fragt nach deinem sudo-Passwort), starte dann {{productName}} neu und prüfe erneut.",
+        "aws_check_container_apparmor_userns": "Die AWS-Prüfung lief nicht: Der Docker-Host blockiert die Sandbox, in der sie läuft.",
         "aws_check_outer_sandbox": "Die AWS-Prüfung lief nicht: Eine andere Sandbox schränkt {{productName}} bereits ein. Starte {{productName}} außerhalb dieser Sandbox und prüfe dann erneut.",
         "aws_check_sandbox_busy": "Die AWS-Prüfung konnte nicht laufen, weil die Sandbox für den Befehl aws an eine vorübergehende Grenze gestoßen ist. Deine Anmeldedaten wurden nicht geprüft. Prüfe gleich noch einmal.",
         "aws_check_userns_cap_zero": "Die AWS-Prüfung lief nicht: User-Namespaces sind auf diesem Host deaktiviert (user.max_user_namespaces ist 0). Führe kirocrew doctor in einem Terminal aus, um die Lösung zu sehen.",
@@ -23834,6 +23840,7 @@
     "step": {
       "an_app": "einer App",
       "list_apps": "Offene Apps ansehen",
+      "end_turn": "Arbeit in deinen Apps beenden",
       "launch_app": "{{app}} öffnen",
       "get_state": "{{app}} ansehen",
       "click": "In {{app}} klicken",
@@ -23856,7 +23863,14 @@
       "draw": "Auf den Bildschirm zeichnen",
       "own": "{{productName}} verwenden",
       "connector": "{{app}} verwenden",
-      "tool": "Ein Tool verwenden"
+      "tool": "Ein Tool verwenden",
+      "click_control": "„{{control}}“ in {{app}} anklicken",
+      "type_text_control": "In „{{control}}“ in {{app}} tippen",
+      "press_key_control": "{{key}} in „{{control}}“ in {{app}} drücken",
+      "set_value_control": "„{{control}}“ in {{app}} ausfüllen",
+      "scroll_control": "In „{{control}}“ in {{app}} scrollen",
+      "perform_action_control": "„{{control}}“ in {{app}} verwenden",
+      "control_unknown": "{{step}}, Schaltfläche oder Feld nicht benannt"
     },
     "shortcut": {
       "error_reserved": "Ein anderes Tastenkürzel nutzt diese Kombination schon",

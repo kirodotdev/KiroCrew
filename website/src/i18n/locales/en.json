@@ -10365,6 +10365,7 @@
     "step": {
       "an_app": "an app",
       "list_apps": "Look at open apps",
+      "end_turn": "Finish using your apps",
       "launch_app": "Open {{app}}",
       "get_state": "Look at {{app}}",
       "click": "Click in {{app}}",
@@ -10387,7 +10388,14 @@
       "draw": "Draw on the screen",
       "own": "Use {{productName}}",
       "connector": "Use {{app}}",
-      "tool": "Use a tool"
+      "tool": "Use a tool",
+      "click_control": "Click \"{{control}}\" in {{app}}",
+      "type_text_control": "Type in \"{{control}}\" in {{app}}",
+      "press_key_control": "Press {{key}} in \"{{control}}\" in {{app}}",
+      "set_value_control": "Fill in \"{{control}}\" in {{app}}",
+      "scroll_control": "Scroll in \"{{control}}\" in {{app}}",
+      "perform_action_control": "Use \"{{control}}\" in {{app}}",
+      "control_unknown": "{{step}}, button or field not named"
     },
     "shortcut": {
       "error_reserved": "Another shortcut already uses this",

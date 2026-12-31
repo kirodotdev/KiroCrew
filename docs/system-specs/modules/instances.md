@@ -1948,7 +1948,10 @@ install`, or, on an AppImage launch, the bundled CLI by absolute path (plain
 `kirocrew` when that path cannot be found) running `sandbox install-profile
 --path <the AppImage>`, shell-quoted. The `error` and the setup alert name that
 command instead of `kirocrew doctor`, and the alert offers it to copy, saying it
-asks for a sudo password and needs a restart after it. When the
+asks for a sudo password and needs a restart after it. For
+`container_apparmor_userns` the fix is on the host of the container, so
+`fix_command` is null: the `error` links the Docker guide, and the alert shows the
+setup screen's two steps (`agentHarness/ContainerHostProfile.tsx`). When the
 preflight fails for any reason, its no-result line says the check did not run
 instead of "check your credentials".
 
