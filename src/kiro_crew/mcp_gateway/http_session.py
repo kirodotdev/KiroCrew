@@ -48,6 +48,11 @@ STUB_MODULE = "kiro_crew.mcp_gateway.stub"
 _GRANT_TIMEOUT_SECS = 10.0
 #: How long a turn waits to hear whether its session's stubs could leave (:func:`ready_on_front`).
 _READY_TIMEOUT_SECS = 2.0
+#: Most a session start waits for the next gatewayd (:func:`_start_grant`): a restart takes
+#: about 2 s, and longer after a few in a row.
+_DAEMON_WAIT_SECS = 10.0
+#: How often it asks meanwhile.
+_DAEMON_LOOK_SECS = 0.25
 _TOKEN_BYTES = 32
 #: The longest answer read from the daemon: every engine's handshake params come in one
 #: line (:func:`keep_handshakes`), each of them up to ``per_chat_record``'s bound.
@@ -331,6 +336,36 @@ async def _grant(
     return 0, 0, [], []
 
 
+async def _start_grant(
+    socket_path: str, frame: dict[str, Any]
+) -> tuple[int, int, list[str] | None, list[str]]:
+    """:func:`_grant` for a session start; while gatewayd is away it waits for the next one.
+
+    A start that kept its stubs then would run Kiro Crew's own servers under the engine,
+    which holds other chats too. Such a server cannot tell which chat calls it and refuses
+    every call, in the first turn at least (``acp.front_upgrade_fabric``). One wait per
+    absent daemon: the starts after it keep their stubs at once.
+    """
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    waited = False
+    while True:
+        try:
+            answer = await asyncio.wait_for(_grant(socket_path, frame), _GRANT_TIMEOUT_SECS)
+        except (ConnectionError, FileNotFoundError):
+            if not http_listener.next_daemon_due(socket_path):
+                raise
+            if loop.time() - began >= _DAEMON_WAIT_SECS:
+                http_listener.note_missed(socket_path)
+                raise
+        else:
+            if waited:
+                logger.info("http MCP grant waited %.1fs for gatewayd", loop.time() - began)
+            return answer
+        waited = True
+        await asyncio.sleep(_DAEMON_LOOK_SECS)
+
+
 class KeptStubs:
     """The stubs a session runs for servers the front could serve, as its start left them."""
 
@@ -509,9 +544,7 @@ async def _serve_over_http(
     elif any(_env_value(e, ORIGIN_ENV) == ORIGIN_CONDUCTOR for e in entries):
         frame["caller"]["origin"] = ORIGIN_CONDUCTOR
     try:
-        port, daemon_pid, served, per_chat = await asyncio.wait_for(
-            _grant(socket_path, frame), _GRANT_TIMEOUT_SECS
-        )
+        port, daemon_pid, served, per_chat = await _start_grant(socket_path, frame)
     except (OSError, ValueError, asyncio.TimeoutError) as exc:
         logger.info("http MCP grant failed (%s); the session keeps its stubs", type(exc).__name__)
         return entries

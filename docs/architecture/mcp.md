@@ -3494,7 +3494,13 @@ changed. KAS 0.66.111 and later honour the field (measured on
 0.66.111, 0.66.117 and 0.66.119: 0 listeners). 0.66.95 and 0.66.102, the engines
 kiro-cli 3.2.0 to 3.3.0 bundle, drop it: their elements still connect and keep one
 listener each, as without the pin. Anything short of a grant keeps the stubs, and an
-answer with no `served` list (an older daemon) converts the control plane only.
+answer with no `served` list (an older daemon) converts the control plane only. A start
+that finds no gatewayd, or one whose front is not up yet, asks again for up to 10 s
+(`http_session._start_grant`). A stub that finds no gatewayd runs its server under the
+engine, and an engine that holds several chats leaves Kiro Crew's own servers no way to
+tell which chat calls, so they refuse every call. The starts after one that waited in vain
+do not wait until a daemon is spawned again, and none waits when no daemon follows the one
+that stopped (`http_listener.next_daemon_due`; `test_mcp_http_grant_waits_for_daemon.py`).
 gatewayd always serves the control plane, told by its launch and not by its name: at the
 grant a server under one of Kiro Crew's own names is asked the check a spawn makes
 (`control_plane._spawns_own_control_plane`, or the answer the running backend already

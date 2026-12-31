@@ -68,6 +68,8 @@ class _Held:
         self.daemon_pid = 0
         #: When that daemon was last stopped for a restart or replaced (:func:`note_cut`).
         self.cut_at: float | None = None
+        #: Whether a session start waited for the next daemon and none came (:func:`note_missed`).
+        self.missed = False
         #: What closes its connections while no daemon is to come (:func:`refuse`).
         self.refusal: _Refusal | None = None
 
@@ -300,6 +302,7 @@ def note_spawned(socket_path: str, daemon_pid: int) -> None:
         if held.daemon_pid:
             note_cut(socket_path)
         held.daemon_pid = int(daemon_pid)
+        held.missed = False
 
 
 def note_cut(socket_path: str) -> None:
@@ -318,6 +321,21 @@ def refuse(socket_path: str) -> None:
     if held is not None and held.refusal is None:
         held.refusal = _Refusal(held.sock)
         held.refusal.start()
+
+
+def next_daemon_due(socket_path: str) -> bool:
+    """Whether a session start waits for a daemon when none answers on *socket_path* now.
+
+    The watchdog starts the next one within seconds. ``False`` when none follows
+    (:func:`refuse`), and from :func:`note_missed` until one is spawned."""
+    held = _HELD.get(socket_path)
+    return held is not None and held.refusal is None and not held.missed
+
+
+def note_missed(socket_path: str) -> None:
+    """Record that a session start waited for a daemon on *socket_path* and none came."""
+    if (held := _HELD.get(socket_path)) is not None:
+        held.missed = True
 
 
 def cut_ago(socket_path: str) -> float:
