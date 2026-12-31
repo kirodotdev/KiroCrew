@@ -302,7 +302,8 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
 #: what an agent may do: models, efforts, timeouts, budgets, display and
 #: background-work switches (``skills.extra_paths`` is the one entry listed for
 #: completeness only; see its note). Every editable path is in exactly one of this set,
-#: ``_SETTING_ORDER`` or ``_CODE_EXEC_SETTINGS``, so a new path is classified
+#: ``_SETTING_ORDER``, ``_CODE_EXEC_SETTINGS`` or ``change_card_catalog_plans``'s
+#: ``_EITHER_WAY_WIDENS_SETTINGS``, so a new path is classified
 #: before a card can show it.
 _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
     {

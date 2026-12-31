@@ -656,6 +656,13 @@ def test_every_editable_safety_key_is_the_owners() -> None:
     assert {key for key in editable if owner_rule_for_config_key(key) is None} == set()
 
 
+def test_the_loops_on_schedule_switch_is_the_owners() -> None:
+    """Off, new loops arm on the old engine, whose wakes take the chat's mode: which
+    rights the Crew's wakes run with is the owner's to choose."""
+    rule = owner_rule_for_config_key("channel_servers.loops_on_schedule")
+    assert rule is not None and rule.action == "config.security"
+
+
 def test_a_row_its_handler_holds_still_passes_the_owner_gate() -> None:
     """The handler also admits this machine's own tailnet user, which a path cannot tell."""
     request = make_mocked_request(
