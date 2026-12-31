@@ -12,6 +12,7 @@ import { KasLoginEmbedded, SignInBackContext, SignInOwnerOnly, type SignInBack, 
 import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from './ui/dialog'
 import ErrorNotice from './ErrorNotice'
+import { providerLabelFromWire } from './kasProviderLabel'
 import { Btn, Card, IconButton } from './ui'
 
 /** Closes the dialog once the flow reports a working sign-in. */
@@ -49,9 +50,12 @@ export function KiroSignInFlow({
       renderAuthenticated={(status, { replaceWarning, hiddenProfiles }) =>
         renderSignedIn
           ? renderSignedIn(status)
-          : replaceWarning || hiddenProfiles > 0 || !onSignedIn
+          : replaceWarning || !onSignedIn
             ? null
-            : <CloseWhenSignedIn onDone={onSignedIn} />
+            : hiddenProfiles > 0
+              // The hidden line follows this one, so it reads as a sign-in that worked.
+              ? <p className="text-center text-sm font-semibold text-text-strong">{i18nT('app.signed_in_with', { provider: providerLabelFromWire(status.provider) })}</p>
+              : <CloseWhenSignedIn onDone={onSignedIn} />
       }
     />
   )

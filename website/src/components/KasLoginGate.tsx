@@ -1389,11 +1389,6 @@ function KasLoginFlow({
     const unsettledLoginId = flow.unsettledLoginId
     return (
       <>
-        {flow.hiddenProfiles > 0 ? (
-          <p role="status" className="mb-3 text-[13px] text-muted" data-testid="kas-login-hidden-profiles">
-            {i18nT('components.kasLogin.choose_profile_hidden', { hidden: flow.hiddenProfiles })}
-          </p>
-        ) : null}
         {flow.replaceWarning ? (
           // askAgent on: nothing here is a draft, and a vault entry that could
           // not be deleted is a store/permissions fault the agent can diagnose.
@@ -1425,6 +1420,11 @@ function KasLoginFlow({
           />
         ) : null}
         {renderAuthenticated ? renderAuthenticated(status, { reauth: flow.startReauth, replaceWarning: flow.replaceWarning, hiddenProfiles: flow.hiddenProfiles }) : children}
+        {flow.hiddenProfiles > 0 ? (
+          <p role="status" className="mt-2 text-center text-[13px] text-muted" data-testid="kas-login-hidden-profiles">
+            {i18nT('components.kasLogin.choose_profile_hidden', { hidden: flow.hiddenProfiles })}
+          </p>
+        ) : null}
       </>
     )
   }

@@ -630,6 +630,7 @@ describe('KasLoginGate', () => {
     if (hidden) {
       const notice = await screen.findByTestId('kas-login-hidden-profiles')
       expect(notice).toHaveAttribute('role', 'status')
+      expect(screen.getByText('Signed in with Company SSO')).toBeInTheDocument()
       expect(notice).toHaveTextContent("Kiro profiles that don't allow sign-in with a code are hidden (1).")
       expect(screen.getAllByTestId('kas-login-hidden-profiles')).toHaveLength(1)
       expect(onSignedIn).not.toHaveBeenCalled()
