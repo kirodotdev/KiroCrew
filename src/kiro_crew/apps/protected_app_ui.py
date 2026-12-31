@@ -386,6 +386,23 @@ def record_registration(apps_root: Path, app_name: str) -> str | None:
     return None
 
 
+def copy_failure_note(reason: str) -> str:
+    """Say what a failed copy of a registration's scripts means for its UI.
+
+    While the setting is on no scripts are served until a copy succeeds; while it
+    is off the folder is served, so the UI still loads. Blocking (a config read).
+    """
+    if enabled():
+        return (
+            f"could not keep a copy of its UI scripts ({reason}); "
+            "its UI does not load until it is registered again"
+        )
+    return (
+        f"could not refresh the protected copy of its UI scripts ({reason}); "
+        "its UI is still served from its folder while agent.apps_ui_protected_copy is off"
+    )
+
+
 def _recover_set_aside(app_name: str) -> None:
     """Put back the copy :func:`record` set aside when a hard stop came between its renames.
 

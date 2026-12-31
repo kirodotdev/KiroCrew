@@ -1790,10 +1790,8 @@ async def install_from_registry(
                 log_lines.extend(ignored)
                 outcome["warnings"] = list(ignored)
             if ui_copy_error:
-                outcome.setdefault("warnings", []).append(
-                    f"its UI scripts were not copied ({ui_copy_error}); its UI does not "
-                    "load until it registers again"
-                )
+                note = await asyncio.to_thread(protected_app_ui.copy_failure_note, ui_copy_error)
+                outcome.setdefault("warnings", []).append(note)
             return outcome
 
         # Managed by Kiro Crew: copy to ~/.kiro/crew/apps/ and register resources

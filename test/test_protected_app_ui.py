@@ -457,6 +457,43 @@ async def test_a_failed_ui_copy_still_answers_the_committed_registration(app_hom
     assert resp.status == 201
     assert body["secret"]
     assert body["code"] == "app_ui_copy_failed"
+    assert "does not load until it is registered again" in body["warning"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_ui_copy_with_the_setting_off_says_the_folder_is_served(app_home):
+    """With the setting off the folder is served, so the warning names no outage."""
+    from kiro_crew.apps import protected_app_ui
+
+    def _full_disk(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    (apps_dir() / "self-app" / "ui").mkdir(parents=True)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(protected_app_ui, "record_folder", _full_disk)
+        mp.setattr(protected_app_ui, "enabled", lambda: False)
+        async with TestClient(TestServer(_make_routes_app(dashboard_user="owner"))) as client:
+            resp = await client.post(
+                "/api/apps/register",
+                json={"name": "self-app", "version": "1.0.0", "displayName": "Self App"},
+            )
+            body = await resp.json()
+    assert resp.status == 201
+    assert body["code"] == "app_ui_copy_failed"
+    assert "still served from its folder" in body["warning"]
+    assert "does not load" not in body["warning"]
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_copy_failure_note_follows_the_setting(monkeypatch, on):
+    """The note a registry install and an HTTP registration both report."""
+    from kiro_crew.apps import protected_app_ui
+
+    monkeypatch.setattr(protected_app_ui, "enabled", lambda: on)
+    note = protected_app_ui.copy_failure_note("disk full")
+    assert "disk full" in note
+    assert ("does not load until it is registered again" in note) is on
+    assert ("still served from its folder" in note) is not on
 
 
 @pytest.mark.asyncio

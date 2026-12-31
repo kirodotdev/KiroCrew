@@ -796,10 +796,8 @@ async def handle_register_external(request: web.Request) -> web.Response:
             if copy_failure is not None:
                 # The registration itself is committed, so it still answers as one;
                 # no scripts are served until a copy succeeds.
-                ui_copy_error = (
-                    f"registered {name}, but could not keep a copy of its UI scripts "
-                    f"({copy_failure}); its UI does not load until it is registered again"
-                )
+                note = await asyncio.to_thread(protected_app_ui.copy_failure_note, copy_failure)
+                ui_copy_error = f"registered {name}, but {note}"
             else:
                 # Its scripts were just replaced: an open dashboard reloads them.
                 _announce_app_ui_changed(request, name)
