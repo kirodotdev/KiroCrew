@@ -20,6 +20,7 @@ vi.mock('../api/client', () => ({
 
 import { interceptSlashCommand } from '../pages/chat/ChatInput'
 import { ApiError, AcceptedBodyUnreadable } from '../api/apiError'
+import { SESSION_LOADING_WAIT_MS } from '../api/sessionLoading'
 import { SEND_ABORT_MS } from '../chat-core/transport/sendTurn'
 import { sideClose, sseSideQueue, sseSideResult } from '../store/chatSlice'
 import { clearSideChatDrafts, readSideChatDraft } from '../chat-core/composer/sideChatDrafts'
@@ -130,7 +131,7 @@ describe('/side slash command interception', () => {
     // The COMPOSER's wording, not the panel's notice: nothing opened, so there is
     // no Retry button here, and copy that told the reader to press one would point
     // at a control they cannot see.
-    expect(result.intercepted && result.error).toMatch(/the command was not run\. Your message is still in the composer\./)
+    expect(result.intercepted && result.error).toMatch(/the command did not run\. Send your message again\. It is still in the composer\./)
     expect(result.intercepted && result.error).not.toMatch(/Retry before asking/)
     expect(mockSideTurn).not.toHaveBeenCalled()
     expect(store.getState().chat.slotSideRestored[SLOT]).toBeUndefined()
@@ -154,7 +155,7 @@ describe('/side slash command interception', () => {
     expect(settled).toBe(true)
     const result = await pending
     expect(result).toMatchObject({ intercepted: true, failed: true, stage: 'open' })
-    expect(result.intercepted && result.error).toMatch(/the command was not run\. Your message is still in the composer\./)
+    expect(result.intercepted && result.error).toMatch(/the command did not run\. Send your message again\. It is still in the composer\./)
     expect(mockSideTurn).not.toHaveBeenCalled()
     expect(store.getState().chat.activityTab).not.toBe('side')
   })
@@ -175,6 +176,19 @@ describe('/side slash command interception', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(await pending).toEqual({ intercepted: true, failed: true, stage: 'open' })
     expect(mockSideState).not.toHaveBeenCalled()
+    expect(mockSideTurn).not.toHaveBeenCalled()
+  })
+
+  it('says the chat is still loading after one try, and asks nothing later', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    mockSideOpen.mockRejectedValueOnce(new ApiError(409, 'Session is still loading', JSON.stringify({ error: 'Session is still loading', code: 'session_loading' })))
+    let said: unknown = null
+    void interceptSlashCommand('/side what word?', SLOT, store.dispatch).then(result => { said = result })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(said).toEqual({ intercepted: true, failed: true, error: 'Session is still loading', stage: 'open' })
+    await vi.advanceTimersByTimeAsync(SESSION_LOADING_WAIT_MS)
+    expect(mockSideOpen).toHaveBeenCalledTimes(1)
     expect(mockSideTurn).not.toHaveBeenCalled()
   })
 

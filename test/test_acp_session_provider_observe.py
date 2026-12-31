@@ -11,6 +11,9 @@ from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.runtime import AcpRuntimeDead, AcpRuntimeError
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider import AcpSessionProvider
+from kiro_crew.acp.types import EVENT_TEXT_CHUNK, AcpEvent
+
+A, B = (AcpEvent(kind=EVENT_TEXT_CHUNK, text=text) for text in "ab")
 
 
 def _provider(events=(), raises: BaseException | None = None):
@@ -38,8 +41,8 @@ async def _drain(provider, timeout=None):
 
 @pytest.mark.asyncio
 async def test_it_yields_the_observed_turn_and_releases_the_claim():
-    provider, seen = _provider(events=["a", "b"])
-    assert await _drain(provider, 12.0) == ["a", "b"]
+    provider, seen = _provider(events=[A, B])
+    assert await _drain(provider, 12.0) == [A, B]
     assert seen == [12.0]
     provider.reclaim.assert_called_once_with()
     provider._end_shared_turn.assert_awaited_once_with("claim-1")
@@ -47,15 +50,15 @@ async def test_it_yields_the_observed_turn_and_releases_the_claim():
 
 @pytest.mark.asyncio
 async def test_a_failed_reclaim_does_not_cost_the_turn():
-    provider, _ = _provider(events=["a"])
+    provider, _ = _provider(events=[A])
     provider.reclaim.side_effect = RuntimeError("stub gone")
-    assert await _drain(provider) == ["a"]
+    assert await _drain(provider) == [A]
 
 
 @pytest.mark.asyncio
 async def test_a_dead_runtime_is_translated_and_the_claim_still_released():
     dead = AcpRuntimeDead("process exited")
-    provider, _ = _provider(events=["a"], raises=dead)
+    provider, _ = _provider(events=[A], raises=dead)
     translated = AcpError("died")
     provider._translate_dead = MagicMock(return_value=translated)
     with pytest.raises(AcpError) as caught:

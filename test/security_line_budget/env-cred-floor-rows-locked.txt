@@ -1,0 +1,4 @@
++12
+The environment-credential rule id tuple moves into denied_rules_tables and joins
+the floor-enforced id set, so Settings renders those three always-on rows locked
+and the toggle API refuses their disable; the docstring names the second floor.

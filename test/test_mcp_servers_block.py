@@ -99,7 +99,7 @@ class TestRender:
 
     def test_only_a_failed_server_points_the_user_to_its_error(self):
         failed = render({"failed": ("broken",)})
-        assert "if the dashboard's MCP Servers page lists it, Test on its row" in failed
+        assert "if the dashboard's MCP Servers page lists it, Reconnect on its row" in failed
         assert "the chat menu's MCP servers list shows this session's error" in failed
         others = render(
             {"needs_sign_in": ("locked",), "disabled": ("off",), "registry_dropped": ("banned",)}
@@ -385,7 +385,7 @@ class TestBuiltTurn:
         assert MCP_SERVERS_HEADER not in second
         assert "failed to start: broken" in fresh
 
-    def test_a_turn_with_nothing_to_say_is_what_it_was(self, tmp_path: Path):
+    def test_a_turn_with_nothing_to_say_is_what_it_was(self, tmp_path: Path, frozen_prompt_clock):
         quiet = _builder(tmp_path, {})
         bare = ContextBuilder(memory=MemoryStore(workspace=tmp_path / "ws"))
 

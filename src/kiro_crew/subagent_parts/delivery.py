@@ -46,6 +46,10 @@ def _injection_notice_outcome(info: "SubagentInfo") -> str:
 
     Pure function of the record, unit-tested per branch.
     """
+    from kiro_crew.subagent_ending import START_REJECTED_NOTE
+
+    if getattr(info, "start_rejected", False) is True:
+        return START_REJECTED_NOTE
     never_ran = info._exec_started is None and not info.result and not info.result_path
     outcome = info.outcome
     if outcome == "stopped":
@@ -305,8 +309,8 @@ def delivery_is_parked(info: "SubagentInfo") -> bool:
     """True when this run's outcome has not reached its parent.
 
     Reads :data:`DELIVERY_ROUTING_FIELDS` rather than naming fields inline, so the
-    predicate and the classification cannot drift -- the drift is what let a parked
-    representation through on four separate rounds.
+    predicate and the classification cannot drift -- a drift would let a parked
+    representation through.
 
     The union is deliberately conservative. Answering True for a run whose delivery has in
     fact landed costs nothing: the gate only SKIPS an injection, and a run that already

@@ -14,8 +14,8 @@ that list grants (:func:`claude_agent_builtin_tools`). One built-in a spec's
 ``excludedTools`` names as ``@builtin/<Name>`` is turned off by a bare
 ``permissions.deny`` rule instead (:func:`claude_builtin_deny_rules`).
 
-Importing it loads no ACP module; the one ACP-layer read (KAS's tool tags)
-happens when :func:`excluded_builtin_rows` is called.
+Importing it loads no ACP module; each ACP-layer read (KAS's tool tags, an MCP
+server's rule, the spawn asks) happens only when the function that needs it is called.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ __all__ = [
     "claude_agent_builtin_tools",
     "claude_builtin_deny_rules",
     "claude_mcp_server_rule",
+    "claude_spawn_ask_rules",
     "claude_worker_builtin_tools",
     "excluded_builtin_rows",
 ]
@@ -46,11 +47,19 @@ def claude_mcp_server_rule(server: str) -> str:
     return _rule(server)
 
 
+def claude_spawn_ask_rules(session_key: str, agent: str, app: str = "") -> tuple[str, ...]:
+    """The sub-agent ask rules a claude session envelope built for *session_key*'s *agent*
+    under *app* carries (``acp.claude_spawn_asks.claude_spawn_ask_rules``, profile included)."""
+    from kiro_crew.acp.claude_spawn_asks import claude_spawn_ask_rules as _rules
+
+    return _rules(session_key, agent, with_profile=True, app=app)
+
+
 #: kiro-cli built-in -> every claude built-in that does its job. Kept apart from
 #: ``acp.harness_tool_names.CLAUDE_TOOL_IDS_BY_KIRO_TOOL`` (hook naming) because this
 #: one is pinned by the capture below, and its shell row lists every built-in that
 #: runs or stops a command. Captured on Claude Code
-#: 2.1.331: ``test/fixtures/acp_frames/claude/worker-native-tool-limits-live.jsonl``.
+#: 2.1.333: ``test/fixtures/acp_frames/claude/worker-native-tool-limits-live.jsonl``.
 CLAUDE_WORKER_BUILTINS_BY_KIRO_TOOL: dict[str, tuple[str, ...]] = {
     "fs_read": ("Read",),
     "grep": ("Grep",),

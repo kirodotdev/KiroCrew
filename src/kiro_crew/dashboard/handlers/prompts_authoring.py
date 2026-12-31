@@ -110,7 +110,7 @@ async def api_prompt_detail(request: web.Request) -> web.Response:
         # Canonicalize and refuse a sensitive target FIRST, so that refusal keeps
         # its own coded 403 rather than being folded into the gate's single
         # deliberately-uninformative None below.
-        resolved = validate_file_path(p["path"])
+        resolved = validate_file_path(_share_as_drive(p["path"]))
         if resolved is None:
             return p, "", "blocked"
         # Read through the hardlink-rejecting gate rather than by name, the same
@@ -131,7 +131,7 @@ async def api_prompt_detail(request: web.Request) -> web.Response:
             return p, "", "error"
         try:
             data = safe_read_file_bytes_nolink(
-                resolved,
+                _share_as_drive(resolved),
                 within_root=read_root,
                 max_bytes=MAX_PROMPT_BYTES,
             )

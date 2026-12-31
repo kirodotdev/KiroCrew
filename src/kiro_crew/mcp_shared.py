@@ -259,7 +259,7 @@ sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from kiro_crew.mcp_caller import set_current_tool_call_id  # noqa: F401
+    from kiro_crew.mcp_caller import CURRENT_CALL_META, set_current_tool_call_id  # noqa: F401
     from kiro_crew.mcp_shared_calls import (  # noqa: F401
         _ANSWER_CODE_CHARS,
         _ANSWER_CODE_MAX,
@@ -306,6 +306,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         StdioServer,
         _answer_early,
         _EarlyState,
+        _with_desktop_tools,
         caller_tool_policy,
         initialize_result,
         listable_tools,
@@ -329,6 +330,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         REGISTRY_LOCAL_CONTROL_PLANE_FIELD,
         ToolPolicy,
         _ambient_audit_session,
+        _desktop_tools_sessions,
         _excluded_tools_by_session,
         _failure_cause,
         _failure_count,
@@ -345,9 +347,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _policy_session_key,
         _resolve_excluded_tools,
         _resolve_tool_policy,
+        _result_tool_by_session,
         _retired_policy,
         _retired_policy_by_session,
         external_client_identity_note,
+        parse_result_tool,
         registry_identity_note,
         serves_managed_tools,
         spawned_without_gateway_identity,

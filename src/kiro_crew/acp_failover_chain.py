@@ -53,9 +53,14 @@ async def failover_successor(
     cache, not a re-parse of ``config.json``.
     """
     from kiro_crew.acp_backends import backend_from_stored
-    from kiro_crew.acp_failover import failover_policy, next_failover_backend
+    from kiro_crew.acp_failover import (
+        canonical_chain_name,
+        failover_policy,
+        next_failover_backend,
+    )
 
     policy = failover_policy(await asyncio.to_thread(_failover_block))
+    raw = canonical_chain_name(raw)
     if not policy.enabled or raw not in policy.chain or verdict not in policy.triggers:
         return None, ()
     current, seen = raw, {raw}
@@ -95,13 +100,18 @@ def runtime_verdict(exc: BaseException) -> str | None:
     Read from typed data, never from the prose: ``usage_limit`` is the tag
     ``acp.transport_errors._raise_acp_error`` sets from the raw frame for a spent
     allowance, and ``auth`` is every sign-in refusal ``llm_helpers.acp_error_needs_sign_in``
-    recognizes, the harness signed out at session start included.
+    recognizes, the harness signed out at session start included, a refusal under a
+    valid sign-in (``signed_in_refused``), and a sign-in that could not be renewed
+    (``sign_in_not_renewed``).
     """
     from kiro_crew.llm_helpers import acp_error_needs_sign_in
 
     if getattr(exc, "usage_limit", False) is True:
         return "usage_limit"
-    if acp_error_needs_sign_in(exc):
+    if acp_error_needs_sign_in(exc) or any(
+        getattr(exc, tag, False) is True
+        for tag in ("signed_in_refused", "sign_in_not_renewed", "organization_blocked")
+    ):
         return "auth"
     return None
 

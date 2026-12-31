@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 
 import pytest
+from model_registry_row_helpers import add_claude_only_row
 
 from kiro_crew import model_registry as mr
 from kiro_crew import model_scope
@@ -254,6 +255,24 @@ class TestVocabularyIsNotEntitlement:
         """The same shape with a codex id, which is NOT kiro vocabulary."""
         monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {"codex": list(CODEX_SERVES)})
         assert model_scope.pin_applies(CODEX_PIN, "acp", advertised=self.KIRO_LIVE) is False
+
+    @pytest.mark.parametrize("pin", ["claude-opus-5-6", "claude-sonnet-5.6"])
+    def test_a_5_6_pin_missing_from_an_older_list_still_applies(
+        self, monkeypatch: pytest.MonkeyPatch, pin: str
+    ) -> None:
+        """A list cached before Kiro turned 5.6 on must not make the pin read as Claude's."""
+        monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {"acp": list(self.KIRO_LIVE)})
+        assert model_scope.pin_applies(pin, "acp") is True
+        assert model_scope.pin_applies(pin, "acp", advertised=self.KIRO_LIVE) is True
+
+    def test_a_claude_only_registry_row_is_held_back_from_kiro(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A row with no kiro id: a kiro session that has a list holds the pin back."""
+        monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
+        pin = add_claude_only_row(monkeypatch)
+        assert model_scope.pin_applies(pin, "acp", advertised=self.KIRO_LIVE) is False
+        assert model_scope.pin_applies(pin, "claude_code") is True
 
     def test_a_harness_is_never_foreign_to_itself(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Two namespaces list one model family, so the owner set must exclude self.

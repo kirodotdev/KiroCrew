@@ -27,7 +27,7 @@ import pytest
 
 from kiro_crew import agent
 from kiro_crew import context as ctx
-from kiro_crew import worker_grill_preview as grill
+from kiro_crew import worker_grill as grill
 from kiro_crew.agent_materialization.conductor_agents import with_conductor_ask
 from kiro_crew.agent_materialization.worker_agent import worker_prompt
 from kiro_crew.context_assembly import output_contract, turn
@@ -112,9 +112,7 @@ def test_f4_the_grill_chip_rides_only_a_reply_that_asks(monkeypatch) -> None:
         ctx.live,
         "snapshot",
         lambda: SimpleNamespace(
-            dashboard=SimpleNamespace(
-                feature_previews={"worker_grill": True}, dynamic_dashboard_cards=False
-            )
+            dashboard=SimpleNamespace(feature_previews={}, dynamic_dashboard_cards=False)
         ),
     )
     shipped = "".join(

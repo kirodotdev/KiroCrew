@@ -28,7 +28,9 @@ _TAB_LABEL_KEY_RE = re.compile(r"\{\s*key:\s*'[a-z-]+',[^}]*?\blabel:\s*i18nT\('
 
 # `Settings`, an arrow (→, ->, › or >), then capitalised words. `\s` spans a
 # line wrap, and bold markers around either part are ignored.
-_PATH_RE = re.compile(r"\bSettings\**\s*(?:→|->|›|>)\s*\**\s*([A-Z][\w/]*(?:[ \t]+[A-Z/][\w/]*)*)")
+_PATH_RE = re.compile(
+    r"\bSettings\**\s*(?:→|->|›|>)\s*\**\s*" r"([A-Z][\w/]*(?:[ \t]+(?:&[ \t]+)?[A-Z/][\w/]*)*)"
+)
 
 # The word right before `Settings` when the path is inside another app.
 _OTHER_APPS = frozenset({"Discord", "GitHub", "Slack", "System", "Windows", "Xcode"})

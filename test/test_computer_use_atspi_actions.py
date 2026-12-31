@@ -31,11 +31,13 @@ from kiro_crew.computer_use import atspi_actions as aa
 from kiro_crew.computer_use import atspi_tree as at
 from kiro_crew.computer_use.atspi_tree import AtspiClient, Node, Ref, WalkRefs
 from kiro_crew.computer_use.types import (
+    READBACK_MATCHED,
     REFUSAL_SECURE_TARGET,
     SCROLL_DOWN,
     SCROLL_LEFT,
     SCROLL_RIGHT,
     SCROLL_UP,
+    SURFACE_NATIVE,
     ComputerUseError,
 )
 from kiro_crew.dbus_client import DBusConnectionLost, DBusTimeout
@@ -122,6 +124,7 @@ class World:
             refs=tuple(n.ref for n in walk.nodes),
             roles=tuple(n.role for n in walk.nodes),
             names=tuple(n.name for n in walk.nodes),
+            surfaces=(SURFACE_NATIVE,) * len(walk.nodes),
             toolkit=walk.toolkit,
             captured_at=START,
         )
@@ -1085,7 +1088,9 @@ def test_a_refused_named_scroll(clock: ManualClock) -> None:
 def test_a_scroll_bar_below_the_element_moves_by_a_page_share(clock: ManualClock) -> None:
     world = World(clock, pane({at.STATE_VERTICAL}, value=50.0))
     result = do_scroll(world, "/pane", SCROLL_DOWN, 2)
-    assert result == aa.ScrollResult(moved=True, via=aa.VIA_SCROLL_BAR, edge="")
+    assert result == aa.ScrollResult(
+        moved=True, via=aa.VIA_SCROLL_BAR, edge="", readback=READBACK_MATCHED
+    )
     assert world.obj("/bar").value == pytest.approx(70.0)
     assert [c[1] for c in world.bus.members("Set")] == ["/bar"]
 

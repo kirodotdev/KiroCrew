@@ -24,6 +24,7 @@ from kiro_crew.dashboard.theme_validate import (
     _theme_asset_descriptor,
     _validate_audio_manifest,
     _validate_overlay_decls,
+    _validate_overlay_html,
     _validate_overrides_css,
     _validate_theme_dir,
     _validate_topbar_decls,
@@ -353,6 +354,37 @@ class TestOverridesLayoutDenylist:
         css = '.bar{content:"a;b";z-index:12345}'
         assert _validate_overrides_css(css) is not None
 
+    @pytest.mark.parametrize(
+        ("css", "named", "line"),
+        [
+            (".a { color: red; }\n.b { color: blue; }\n@import url(x.css);\n", "@import", 3),
+            # The comment spans two lines, so the rule's line must count them.
+            (
+                ".a { color: red; }\n/* a\n note */\n.b { color: blue; }\n.foo { display: none }\n",
+                "'.foo'",
+                5,
+            ),
+            # A statement before the rule is not part of it.
+            ('@charset "UTF-8";\n\n.foo { display: none }\n', "'.foo'", 3),
+        ],
+    )
+    def test_install_refusal_names_the_failing_rule_and_line(
+        self, tmp_path: Path, css: str, named: str, line: int
+    ) -> None:
+        # The refusal names what it found and where, so the pack's author can fix
+        # the file in one pass.
+        d = _make_tiered(tmp_path, level=1, extra={"styles/overrides.css": css})
+        summary, err = _validate_theme_dir(d, installing=True)
+        assert summary is None and err is not None
+        assert named in err and f"line {line}" in err, err
+
+
+def test_overlay_html_refusal_names_the_pattern_and_line() -> None:
+    err = _validate_overlay_html(
+        "<div>x</div>\n<script>document.cookie</script>", "overlays/a.html"
+    )
+    assert err is not None and "document.cookie" in err and "line 2" in err, err
+
 
 class TestThemeAssetDescriptor:
     """The frontend descriptor surfaces manifest-declared placement/behaviour."""
@@ -581,6 +613,40 @@ class TestFontRoleRejectedAtInstall:
         summary, err = _validate_theme_dir(d, installing=True)
         assert summary is None
         assert err is not None
+
+
+class TestSettingsTilesKey:
+    """theme.json `settingsTiles` opts a pack's Settings tiles into its palette.
+    Install accepts only "fixed" (the default) and "palette", at any level; a
+    re-read keeps an unknown value loading, the same install-only rule as a
+    font's `role`, and the detail route then treats it as fixed."""
+
+    def _pack(self, tmp_path: Path, **extra: object) -> Path:
+        d = tmp_path / "tiles-pack"
+        d.mkdir(parents=True, exist_ok=True)
+        manifest = {"slug": "tiles-pack", "name": "Tiles", "level": 0, "formatVersion": 1}
+        _write(d / "theme.json", {**manifest, **extra})
+        _write(d / "variables.json", _VALID_VARS)
+        return d
+
+    @pytest.mark.parametrize(
+        "extra", [{}, {"settingsTiles": "fixed"}, {"settingsTiles": "palette"}]
+    )
+    def test_absent_fixed_and_palette_install(self, tmp_path: Path, extra: dict) -> None:
+        summary, err = _validate_theme_dir(self._pack(tmp_path, **extra), installing=True)
+        assert err is None, err
+        assert summary is not None
+
+    @pytest.mark.parametrize("bad", ["Palette", "neon", "", None, True, 1, ["palette"], {}])
+    def test_any_other_value_is_refused_at_install(self, tmp_path: Path, bad: object) -> None:
+        summary, err = _validate_theme_dir(self._pack(tmp_path, settingsTiles=bad), installing=True)
+        assert summary is None
+        assert err is not None and "'settingsTiles' must be 'fixed' or 'palette'" in err
+
+    def test_an_unknown_value_still_loads_on_re_read(self, tmp_path: Path) -> None:
+        summary, err = _validate_theme_dir(self._pack(tmp_path, settingsTiles="neon"))
+        assert err is None, err
+        assert summary is not None
 
 
 class TestOverridesFontPin:

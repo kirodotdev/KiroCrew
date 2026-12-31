@@ -1,0 +1,161 @@
+# Bot subscription parity: what must hold before a Bot owns what it listens to
+
+A Bot can be the target of an MCP event subscription, but the session that subscribed owns
+it. This spec states how messages and events reach a Bot, who may control each path, and
+the test that pins each fact. A change that moves ownership to the Bot, or moves Slack onto
+the same path, keeps every row here or changes the row and its test in the same commit.
+
+The mechanisms are owned elsewhere: [channel-host.md](channel-host.md) for the channel
+servers, the shims and the Bot handler, and
+[rfc-mcp-events.md](../../request-for-change/rfc-mcp-events.md) for the event protocol.
+
+## Verdict
+
+- **The address outlives the session. Control does not.** `bot:<slug>` survives a new
+  chat, a restart and a rename. Listing and cancelling need the session key that
+  subscribed.
+- **Slack v2 has a pinned baseline.** Its order (store, then acknowledge), its routing and
+  its trust rules each name a test below. What only a live workspace can show is listed at
+  the end.
+- **One source needs one reader.** Nothing removes a repeat across two readers, because
+  each reader has its own event ids and its own cursor.
+
+## Who owns a subscription
+
+`McpSource` in `events/mcp_source.py` holds the rows. `row_id_of` builds a row's id from the
+session key, the address, the server, the event and the arguments.
+
+| Case | What happens | Kind |
+| --- | --- | --- |
+| The Bot's thread, not linked, same memory store | Same session key, full control | keep |
+| Restart under the same key | The row is listed and can be cancelled | keep |
+| The thread is linked to a channel session, or its memory store changes | Another session key | fact |
+| Changed key, old row | It still delivers to the Bot's inbox. The Bot cannot list or cancel it | **gap** |
+| Changed key, same subscription made again | A second row. One event gives two inbox deliveries, which may share one turn | **gap** |
+| Same subscription, new arguments | A second row. The first keeps listening | **gap** |
+| Same subscription, new text | The row is kept and its text replaced | keep |
+| A Bot is deleted and another adopts its memory store, no fresh check in between | The new Bot inherits the row | **gap** |
+| The same, with a fresh check that finds the Bot gone in between | The row ends | keep |
+
+All of these are in `test/test_bot_subscription_parity.py`. A gap is what ownership by the
+Bot is meant to close. The check is `McpSource._may`. It reuses its answer for `CHECK_SECS`
+unless asked for a fresh one. The row ends only when a fresh check finds the Bot gone.
+Nothing schedules that check when the cache expires, so the adoption gap has no time bound.
+Two deliveries need not mean two turns: `BotInbox.read` groups a waiting batch with
+`wake_batch.plan`.
+
+A same-named Bot created without adopting gets a new id, so it inherits nothing:
+`test_a_same_named_create_without_asking_still_starts_fresh` in
+`test/test_member_memory_adopt.py`.
+
+## Every reader, and when it acknowledges
+
+| Reader | Source | Acknowledges | Its cursor |
+| --- | --- | --- | --- |
+| `SocketFeed` (`kirocrew_channel_slack/socket_feed.py`) | Slack Socket Mode | To Slack, after the journal is synced to disk | Its own row number |
+| `RelayFeed` (`kirocrew_channel_slack/relay_feed.py`) | The gateway's relay door | Saves the gateway's number after the rows | The gateway's number |
+| `EventsShim` (`channel_host/shim.py`) | A channel server's stream | Saves its cursor after `deliver` took the event | The server's row number |
+| `SpecEventsShim` (`channel_host/shim.py`) | Any MCP server's poll | Saves its cursor after the whole page was taken | The server's own, opaque |
+| `EventHolder` (`mcp_gateway/event_holder.py`) | A local MCP server's poll or stream | `on_page` stores the cursor and the events in one step | The server's own, opaque |
+| `BotInbox` (`channel_host/bot_inbox.py`) | The `bot:` inbox | Removes the row once the Bot's chat holds the message | The inbox's order |
+| Built-in Slack (`slack/events.py`) | Slack Socket Mode | To Slack, **before** it routes the message | None |
+
+`SpecEventsShim` runs only for a chat whose harness does not read MCP events itself
+(`_wanted` in `channel_host/auto_boot.py`).
+
+An event is recognised as a repeat by a different key in each place:
+
+| Place | Key |
+| --- | --- |
+| Slack journal | Posts and mentions: channel and message `ts`. Reactions, Stop, title and interactive events: their own keys (`message_update`, `interactive_updates`) |
+| Channel server event | App, account and message key |
+| MCP event row | The server's `eventId`, the last `SEEN_MAX` per row |
+| `bot:` inbox | The row id and the `eventId` |
+
+## Slack routing
+
+`BotSpec.listens_in` and `ServerSpec.takes` in `channel_host/settings.py` decide.
+
+| Connection | Channel list | Takes | Pinned by |
+| --- | --- | --- | --- |
+| Direct | Empty | Every conversation, direct messages too | `test_no_list_and_an_empty_list_are_every_conversation` |
+| Direct | Has channels | Those channels and every direct message | `test_a_list_is_asked_per_conversation` |
+| Shared | Has channels | Those channels only | `test_each_bot_takes_only_its_own_channel_and_its_stop` |
+| Shared | Empty | What no other Bot lists, direct messages too | `test_the_bot_with_no_list_takes_direct_messages_and_what_no_bot_lists` |
+| Relay | Empty | Nothing. The entry is not started | `test_boot_skips_a_relay_entry_that_claims_no_channel` |
+| Relay | Has channels | Each listed channel that no earlier relay entry claims (`slack_relay.claims`), never a direct message | `test_a_channel_is_a_bot_s_only_when_its_conversation_list_names_it` |
+
+The tests are in `test/test_channel_host_conversations.py`,
+`test/test_channel_host_shared_connection.py` and `test/test_channel_host_slack_relay.py`.
+**An empty list means everything on a direct connection.** A Bot-owned model that starts
+with no subscriptions must never be read back as an empty list.
+
+A Bot that joins or leaves a shared connection starts from now:
+`test_a_bot_that_joins_or_leaves_a_shared_connection_starts_from_now`.
+
+## Whose message follows the Bot's Trust
+
+The table says whether a turn may inherit the chat's grants, its Trust and its chat YOLO.
+Only a plain Slack message that is live, from an admitted sender, to a connection bound to
+a Bot may. A reaction, or a connection bound to a session key by hand, never does:
+`test_an_entry_bound_to_a_session_key_by_hand_keeps_a_listed_sender_asking`.
+
+The launch flag `gateway --approval yolo` is not chat YOLO. Under it, even a listed sender's
+live Slack turn is marked untrusted:
+`test_the_launch_flag_s_yolo_grant_is_not_spent_on_the_owner_s_slack_message`.
+
+A separate reply grant (`reply_grant`) does not depend on turn trust. A message from an admitted
+sender on a vouched page marks its conversation, even one read back from the journal:
+`test_a_heard_message_marks_where_its_text_reply_may_go`. A text reply to that conversation
+through the Bot's own facade then runs with no card, unless a deny or confirmation rule
+applies. Files and other places do not get it. These are in
+`test/test_channel_reply_grant.py`: `test_only_a_text_reply_where_the_turn_came_from_is_allowed`,
+`test_an_untrusted_turn_s_reply_home_runs_with_no_card` and
+`test_a_deny_or_governance_refusal_still_wins`.
+
+| Sender | Where | Live | May inherit the grants | Pinned by |
+| --- | --- | --- | --- | --- |
+| Listed by id | Anywhere it is heard | Yes | Yes | `test_an_allowed_sender_who_is_not_the_owner_runs_a_tool_with_no_card` |
+| Listed by id | Anywhere it is heard | No | No | `test_an_allowed_sender_s_message_not_proven_live_still_asks` |
+| Through `*`, a person | A listed channel | Yes | Yes | `test_under_the_wildcard_a_person_in_a_listed_channel_runs_a_tool_with_no_card` |
+| Through `*`, a bot | A listed channel | Yes | Yes, up to the bot turn limit | `test_under_the_wildcard_a_bot_in_a_listed_channel_runs_a_tool_with_no_card` |
+| Through `*` | A direct message, or an empty list | Any | No | `test_the_wildcard_gives_no_grant_outside_a_live_message_in_a_listed_channel` |
+| An MCP event | The `bot:` address | n/a | No | `test_a_signed_event_wakes_the_bots_thread_as_an_untrusted_turn` |
+
+The Slack rows are in `test/test_channel_host_owner_turn.py`, the last in
+`test/test_bot_inbox.py`.
+
+**Live means this run of the server read it from Slack.** A message read from Slack's
+history after a reconnect is live. One read back from the server's own file is not:
+`test_a_listed_senders_backfilled_message_is_live_and_a_journal_row_is_not` in
+`test/channel_slack/test_channel_slack_server.py`. Live says where a message came from. It
+does not say how old it is.
+
+## Stop and restart
+
+| Case | Pinned by |
+| --- | --- |
+| Stop is answered while a message waits | `test_a_stop_press_does_not_wait_behind_a_held_message` |
+| A stopped message that waits never starts | `test_the_running_turn_goes_on_and_the_stopped_message_never_starts` |
+| A Stop replayed behind a message delivered on the same page stops nothing | `test_a_replayed_stop_after_a_restart_stops_nothing` |
+| An answered Stop is not answered again by a new reader | `test_a_stop_answered_while_held_is_not_answered_again_by_a_new_shim` |
+| A restart goes on from the stored cursor | `test_a_restart_resumes_from_the_stored_cursor` |
+| The Slack queue survives a restart | `test_the_queue_survives_a_restart` |
+| Across a crash, an unacknowledged send is retried with the same id and the inbox keeps one entry | `test_a_crash_between_any_two_steps_sends_each_event_once` |
+
+These are in `test/test_channel_host.py`, `test/test_channel_host_held_wait.py`,
+`test/test_channel_host_stream_mac.py`, `test/channel_slack/test_channel_slack_server.py`
+and `test/test_events_mcp_source.py`. An unanswered Stop that comes first on a replayed
+page, before any delivered message, is still delivered by `EventsShim._take`. For an
+admitted conversation the host then calls `stop_session` (`boot.py`), which ends a running
+turn. An MCP event subscription has no Stop of its own.
+
+## Not known
+
+Each needs a measurement before Slack traffic moves to another reader.
+
+- How long Slack sends an unacknowledged envelope again, and how far back a workspace's
+  history can be read. These bound how long a handover may take.
+- How often a real shared channel exceeds the daily wake limit of an MCP event row.
+- How long a Stop takes to end a turn on a busy Bot.
+- When the relay outside this repository gives up on a message the gateway refuses.

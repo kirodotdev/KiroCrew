@@ -34,6 +34,7 @@ from kas_engine_child_helpers import _handle as _session_handle
 from kas_engine_child_helpers import _own, _setting, _write
 
 import kiro_crew.dashboard.handlers.messaging as mod
+from kiro_crew import crew_pause
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.dashboard.state import _ChatSlot
 
@@ -108,6 +109,8 @@ def test_stop_all_reaches_the_running_turns_engine_children(tmp_path: Path) -> N
     assert state.sessions.stop_turn.await_args.args[0] == SESSION
     assert _payload(resp) == {"ok": True, "stopped": 0, "running": 0, "queued": 0, "engine": 1}
     assert slot.task.cancel.call_count == 0
+    # A person's Stop of the answer: Resume all does not continue it.
+    assert crew_pause.stop_pressed(slot)
 
 
 def test_a_second_stop_all_never_escalates_to_a_kill(tmp_path: Path) -> None:
@@ -264,6 +267,7 @@ async def _turn_with_an_open_child(state: Any, handle: Any, agent: str) -> _Chat
         _engine_dispatch_tasks={},
         _native_tracker=slot._native_subagent_tracker,
         _native_card_output={},
+        _native_card_output_len={},
         _turn_native_activity=False,
     )
     await cr._on_subagent_list(turn, AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=_roster()))

@@ -130,6 +130,104 @@ describe('MeasureFarm', () => {
     expect(record.mock.calls.map((c) => c[0])).toEqual([0])
     expect(renderItem.mock.calls.map((c) => c[0])).toEqual([0])
   })
+
+  /** Advances the pick tick n times without the measure frames between them. */
+  const runTicks = (n: number) => {
+    for (let i = 0; i < n; i++) act(() => { vi.advanceTimersByTime(FARM_TICK_MS + 1) })
+  }
+
+  it('stops walking a transcript whose rows are all measured, and resumes when it grows', () => {
+    // The pick had no cursor: every tick restarted at the origin and walked the
+    // whole list, so a tab holding thousands of measured rows re-asked for
+    // every one of them three times a second for as long as it stayed open.
+    // Pinned structurally -- the question count, not the wall clock.
+    const COUNT = 400
+    const ORIGIN = 200
+    const isMeasured = vi.fn(() => true)
+    const record = vi.fn(() => true)
+    const props = {
+      enabled: true,
+      originIndex: ORIGIN,
+      isMeasured,
+      keyAt: (i: number) => `k${i}`,
+      record,
+      renderItem: (i: number) => <span>row {i}</span>,
+      scrollerEl: scroller,
+      measureEl: () => 100,
+    }
+    const { rerender } = render(<MeasureFarm {...props} count={COUNT} />)
+
+    runTicks(1)
+    // One pass offers every row, up from the origin and then down, and finds
+    // nothing to measure.
+    expect(isMeasured).toHaveBeenCalledTimes(COUNT)
+    expect(isMeasured.mock.calls.map((c) => c[0]).slice(0, 3)).toEqual([ORIGIN, ORIGIN - 1, ORIGIN - 2])
+
+    isMeasured.mockClear()
+    runTicks(10)
+    // Both cursors are exhausted and nothing has changed: the farm asks nothing
+    // at all, whatever the row count.
+    expect(isMeasured).not.toHaveBeenCalled()
+    expect(record).not.toHaveBeenCalled()
+
+    // A row arrives: the sweep re-arms and walks again.
+    rerender(<MeasureFarm {...props} count={COUNT + 1} />)
+    runTicks(1)
+    expect(isMeasured.mock.calls.length).toBeGreaterThan(0)
+  })
+
+  it('sweeps again when the height scope changes while count and width stay put', () => {
+    // A switch to a cached session, or a resize that settles into a new width
+    // bucket after the sweep armed on the raw width, keeps the farm enabled and
+    // the row count and raw width the same while `isMeasured` now answers from
+    // another height cache. The scope is what says the sweep is stale.
+    const COUNT = 50
+    let measuredScope = 'a'
+    const isMeasured = vi.fn(() => measuredScope === 'a')
+    const props = {
+      enabled: true,
+      count: COUNT,
+      originIndex: 25,
+      isMeasured,
+      keyAt: (i: number) => `k${i}`,
+      record: vi.fn(() => true),
+      renderItem: (i: number) => <span>row {i}</span>,
+      scrollerEl: scroller,
+      measureEl: () => 100,
+    }
+    const { rerender } = render(<MeasureFarm {...props} scope="a" />)
+    runTicks(2)
+    isMeasured.mockClear()
+
+    measuredScope = 'b'
+    rerender(<MeasureFarm {...props} scope="b" />)
+    runTicks(1)
+    expect(isMeasured).toHaveBeenCalled()
+  })
+
+  it('offers a row again when the height cache refused its measurement', () => {
+    // A write dropped at commit time (identity moved between pick and measure)
+    // leaves the row unmeasured BEHIND the cursors, so the sweep starts over
+    // rather than falling quiet on a row it never measured.
+    const record = vi.fn(() => false)
+    render(
+      <MeasureFarm
+        enabled
+        count={3}
+        originIndex={2}
+        isMeasured={() => false}
+        keyAt={(i) => `k${i}`}
+        record={record}
+        renderItem={(i) => <span>row {i}</span>}
+        scrollerEl={scroller}
+        measureEl={() => 100}
+      />,
+    )
+    runCycle()
+    expect(record.mock.calls.map((c) => c[0])).toEqual([2, 1, 0])
+    runCycle()
+    expect(record.mock.calls.map((c) => c[0])).toEqual([2, 1, 0, 2, 1, 0])
+  })
 })
 
 describe('farmRecord identity revalidation (useVirtualChat)', () => {

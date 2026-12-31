@@ -125,6 +125,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "get_slack_link": ("function", False, "1ff511281524", "session_map_links"),
     "has_hint": ("function", False, "1eda252b53bd", "session_map"),
     "has_sid": ("function", False, "1eda252b53bd", "session_map"),
+    "may_resume": ("function", False, "1eda252b53bd", "session_map"),
     "has_mirror_row": ("function", False, "1eda252b53bd", "session_map_links"),
     "is_mirror_paused": ("function", False, "8f19901e86b9", "session_map_links"),
     "is_slack_paused": ("function", False, "1eda252b53bd", "session_map_links"),
@@ -139,11 +140,14 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "mirror_link_nonce": ("function", False, "f1d40e624ae4", "session_map_links"),
     # The counter the slots projection keys its link memo on.
     "mutation_generation": ("function", False, "fa6cfecd5574", "session_map"),
+    # Added for the edit routes: put a cleared resume id back when the save is refused.
+    "pointer_snapshot": ("function", False, "ffa13bebb6bc", "session_map"),
     "privacy_flagged_entries": ("function", False, "d9cba8aba682", "session_map"),
     "privacy_flags": ("function", False, "349ed17a0181", "session_map"),
     "prune": ("function", False, "fa6cfecd5574", "session_map"),
     "replace_mirror_link_if": ("function", False, "7cf643151494", "session_map_links"),
     "reserve_generation": ("function", False, "57eca86d38c3", "session_map"),
+    "restore_cleared_sid": ("function", False, "49cf5504fdc9", "session_map"),
     "set": ("function", False, "dff5acdd12f4", "session_map"),
     "set_agent_override": ("function", False, "f98e4973c29b", "session_map_selection"),
     "set_flag": ("function", False, "d2eaf01aaf84", "session_map"),

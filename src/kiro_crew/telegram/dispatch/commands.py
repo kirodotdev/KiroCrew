@@ -172,12 +172,15 @@ async def _handle_yolo(
     deny-by-default before dispatch ever runs, which is why the user id is
     trustworthy as the audited caller; only the owner (``_is_owner``) changes it.
     """
+    from kiro_crew.dashboard.chat_yolo import chat_app_refusal
+
     reply = await run_yolo_command(
         arg,
         source="telegram",
         caller=str(user_id),
         caller_is_owner=self._is_owner(user_id),
         phrasing=YOLO_PHRASING_PLAIN,
+        settings_refusal=chat_app_refusal,
     )
     await self._reply(chat_id, reply, thread=thread)
 
@@ -244,7 +247,11 @@ async def _handle_spawn(
         target=target,
     ):
         return
-    reply = await spawn_task_reply(arg, self.subagent_manager, key)
+    from kiro_crew.messaging import owner_grants
+
+    # A task someone else starts gets none of the owner's grants, as their turn's spawn.
+    with owner_grants.dispatching(user_id is None or not self._is_owner(user_id)):
+        reply = await spawn_task_reply(arg, self.subagent_manager, key)
     if reply is None:
         await self._reply(chat_id, "Usage: /spawn <task>  ·  /spawn list", thread=thread)
         return
@@ -290,7 +297,10 @@ async def _handle_task(
         target=target,
     ):
         return
-    reply = await task_arg_reply(arg, self.task_runner, session_key=key)
+    from kiro_crew.messaging import owner_grants
+
+    with owner_grants.dispatching(user_id is None or not self._is_owner(user_id)):
+        reply = await task_arg_reply(arg, self.task_runner, session_key=key)
     if reply is None:
         await self._reply(
             chat_id,

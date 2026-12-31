@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -25,6 +26,7 @@ import pytest
 from chat_test_helpers import _make_state
 from session_once_helpers import without_once_fields
 
+from kiro_crew.agent_files import WORKER_AGENT_FILENAME
 from kiro_crew.dashboard import chat_fork, create_rate_limit
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
@@ -313,6 +315,18 @@ def test_an_agent_fork_keeps_the_sources_color(tmp_path):
     assert state.get_slot(result["target"]).color_index == 4
 
 
+def test_an_agent_fork_of_a_worker_keeps_its_trigger_list(tmp_path):
+    """A worker splitting its own work keeps the skills its conductor listed for it,
+    as the Fork button's child does (``test_fork_keeps_worker_trigger_list.py``)."""
+    state = _make_state(tmp_path)
+    caller = _seed(state, "chat-1", agent=Path(WORKER_AGENT_FILENAME).stem)
+    caller.trigger_skills = ("pr-procedure",)
+
+    result = _fork(state, caller)
+
+    assert state.get_slot(result["target"]).trigger_skills == ("pr-procedure",)
+
+
 def test_an_unknown_folder_refuses_the_whole_fork(tmp_path):
     state = _make_state(tmp_path)
     caller = _seed(state, "chat-1")
@@ -339,9 +353,9 @@ def test_the_child_takes_the_callers_posture_and_nothing_narrower(tmp_path):
     assert not getattr(child, "_trust_scope", "")
 
 
-def test_a_card_scoped_trust_is_not_carried_into_a_fork(tmp_path):
-    """A conductor card's "Trust this crew member" covers that member's own tools
-    only (``trust_carries``), so a fork it opens starts without it."""
+def test_a_card_scoped_trust_is_carried_into_a_fork(tmp_path):
+    """A crew member trusted from its conductor's card starts the sessions it opens
+    trusted (``trust_carries``), and the fork's Trust is its own."""
     state = _make_state(tmp_path)
     caller = _seed(state, "chat-1")
     caller._trust = True
@@ -349,7 +363,7 @@ def test_a_card_scoped_trust_is_not_carried_into_a_fork(tmp_path):
 
     child = state.get_slot(_fork(state, caller)["target"])
 
-    assert child._trust is False
+    assert child._trust is True
     assert getattr(child, "_trust_card_scoped", False) is False
 
 
@@ -889,3 +903,53 @@ class TestTheSchema:
         for field in ("agent", "model", "mode", "direction"):
             with pytest.raises(ValidationError):
                 validate_tool_args({field: "x"}, SESSION_FORK_SCHEMA)
+
+
+def test_a_fork_titled_with_another_sessions_key_is_refused(tmp_path):
+    """The fork would make ``chat-1`` ambiguous to address."""
+    state = _make_state(tmp_path)
+    caller = _seed(state, "chat-1")
+    before = set(state._slots)
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _fork(state, caller, title="chat-1")
+
+    assert exc.value.code == "title_names_session"
+    assert set(state._slots) == before, "a refused fork mints no slot"
+    result = _fork(state, caller, title="follow-up on chat-1")
+    assert state.get_slot(result["target"]).title == "follow-up on chat-1"
+
+
+def test_pause_during_folder_confirmation_precedes_fork_title_collision(tmp_path, monkeypatch):
+    from kiro_crew import crew_pause
+
+    state = _make_state(tmp_path)
+    caller = _seed(state, "chat-1")
+    other = state.get_or_create_slot("chat-2")
+    folder_id = _folder(state, "fold0000work", "Work")
+    monkeypatch.setattr(crew_pause, "_path", lambda: tmp_path / "crew-pause.json")
+    read_folders = state.read_folders
+
+    async def read_then_pause(check):
+        result = await read_folders(check)
+        crew_pause.pause("chat-root", [caller.key], [])
+        return result
+
+    monkeypatch.setattr(state, "read_folders", read_then_pause)
+    with pytest.raises(sc.SessionControlError) as exc:
+        _fork(state, caller, title=other.key, folder_id=folder_id)
+
+    assert exc.value.code == "crew_paused"
+
+
+def test_a_refused_forker_does_not_learn_whether_its_title_is_a_live_key(tmp_path, monkeypatch):
+    """The caller gates answer first, so the title cannot probe for live keys."""
+    state = _make_state(tmp_path)
+    caller = _seed(state, "chat-1")
+    state.get_or_create_slot("chat-2")
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: False)
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _fork(state, caller, title="chat-2")
+
+    assert exc.value.code == "session_control_disabled"

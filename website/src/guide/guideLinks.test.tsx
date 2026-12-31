@@ -77,6 +77,12 @@ describe('what a link may open (B1-B4)', () => {
     expect(opened).toBeGreaterThan(0)
   })
 
+  it('opens a setting whose id a label rename moved, by its old id', () => {
+    const current = resolveGuideLink(guideLinkPath('setting', 'developer.kiro-agent-sub-agents'))
+    expect(current).not.toEqual({ ok: false, reason: 'unknown' })
+    expect(resolveGuideLink(guideLinkPath('setting', 'developer.kas-sub-agents'))).toEqual(current)
+  })
+
   it('says unknown for an id this build does not have', () => {
     expect(resolveGuideLink('/go/setting/no.such-setting')).toEqual({ ok: false, reason: 'unknown' })
     expect(resolveGuideLink('/go/place/no.such-place')).toEqual({ ok: false, reason: 'unknown' })

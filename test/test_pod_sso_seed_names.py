@@ -1,8 +1,8 @@
 """Nothing host-derived is staged into a pod's ``.aws/sso/cache``.
 
 The carve-out that keeps the pod's grant store writable would make copied host SSO
-tokens readable to agent shells, and sign-in comes from ``_runtime_auth_store_mappings()``, so
-the seeder creates the corridor and copies NOTHING into it.
+tokens readable to agent shells, so the seeder creates the corridor and copies NOTHING
+into it.
 """
 
 from __future__ import annotations
@@ -50,7 +50,6 @@ def test_windows_builds_the_tree_instead_of_refusing(
     """
     monkeypatch.setattr(rt.pinned_fs, "supports_pinned_walk", lambda: False)
     monkeypatch.setattr(rt, "IS_WINDOWS", True)
-    monkeypatch.setattr(rt, "_runtime_auth_store_mappings", lambda: [])
     os_home = tmp_path / "pod" / "os-home"
 
     rt._seed_pod_os_home(os_home)
@@ -79,7 +78,7 @@ def test_the_seeder_stages_nothing_from_the_host_sso_cache(tmp_path: Path, monke
     rt._seed_pod_os_home(os_home)
 
     corridor = os_home / ".aws" / "sso" / "cache"
-    assert corridor.is_dir(), "the pod's own kiro-cli needs this directory to exist"
+    assert corridor.is_dir(), "the pod's own MCP grants need this directory to exist"
     assert list(corridor.iterdir()) == [], "no host-derived file may be staged here"
 
 
@@ -98,9 +97,9 @@ def test_the_corridor_is_owner_only(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_boot_flushes_stdout_before_exec() -> None:
-    """The probe's own output must survive the exec into the gateway."""
+    """The boot's own output must survive the exec into the gateway."""
     source = Path(inspect.getsourcefile(rt._boot_unguarded) or "").read_text(encoding="utf-8")
-    probe_at = source.index("_probe_pod_child_bootstrap(pod_env,")
-    flush_at = source.index("sys.stdout.flush()", probe_at)
-    gateway_at = source.index('argv = ["gateway"]', probe_at)
-    assert probe_at < flush_at < gateway_at
+    env_at = source.index("pod_env = runtime.build_pod_env(")
+    flush_at = source.index("sys.stdout.flush()", env_at)
+    gateway_at = source.index('argv = ["gateway"]', env_at)
+    assert env_at < flush_at < gateway_at

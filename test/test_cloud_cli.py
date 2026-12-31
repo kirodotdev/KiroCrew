@@ -10,6 +10,7 @@ import shutil
 import sys
 
 import pytest
+from test_ssh_proxycommand_path import _GATEWAY_UID, _THIRD_PARTY_UID, _tree_owned_by
 
 from kiro_crew import cli_cloud, platform_compat
 from kiro_crew.cloud import connect as connect_mod
@@ -859,6 +860,91 @@ class TestDoctor:
         for folder in (link_dir, binary.parent):
             owned = f"executable parent is owned by another user (uid {uid})"
             assert f"Refused: {os.path.realpath(folder)}: {owned}" in out
+
+    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="POSIX ownership semantics")
+    def test_doctor_names_every_file_and_folder_the_check_refuses_for_the_cli(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """The aws CLI row lists the refused folders too, as the plugin row does."""
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        cli = tmp_path / "pkg" / "aws"
+        cli.parent.mkdir()
+        cli.write_text("#!/bin/sh\n")
+        cli.chmod(0o755)
+        link_dir = tmp_path / "bin"
+        link_dir.mkdir()
+        (link_dir / "aws").symlink_to(cli)
+        empty_bin = tmp_path / "emptybin"
+        empty_bin.mkdir()
+        monkeypatch.setenv("PATH", str(empty_bin))
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(engine, "_REFUSED_AWS_BIN_DIRS", set())
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # A third account owns every file and folder this test made, and the gateway's uid
+        # is pinned: as root the real owner is 0, which the check accepts.
+        owned_by_another = _tree_owned_by(_THIRD_PARTY_UID, tmp_path)
+        monkeypatch.setattr(github_runner, "Path", owned_by_another)
+        monkeypatch.setattr(platform_compat, "Path", owned_by_another)
+        monkeypatch.setattr(os, "geteuid", lambda: _GATEWAY_UID)
+        monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-west-2"))
+        monkeypatch.setattr(cli_cloud.ssm, "session_manager_plugin_installed", lambda: True)
+        monkeypatch.setattr(cli_cloud.ssm, "session_manager_plugin_left_off", lambda: None)
+        monkeypatch.setattr(
+            cli_cloud.iam,
+            "reachability_check",
+            lambda profile, region: {"reachable": False, "note": ""},
+        )
+
+        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 1
+        out = capsys.readouterr().out
+        assert f"aws CLI found at {link_dir / 'aws'} but refused: executable is owned" in out
+        owned = f"executable parent is owned by another user (uid {_THIRD_PARTY_UID})"
+        for folder in (link_dir, cli.parent):
+            assert f"Refused: {os.path.realpath(folder)}: {owned}" in out
+
+    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="POSIX install dirs")
+    def test_doctor_reports_aws_s_copy_of_two_refused_ones_and_names_the_other(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """The row reports AWS's link into its install tree, the one the steps repair."""
+        from kiro_crew.deploy.engine import AwsToolRefusal
+
+        prefix = tmp_path / "sessionmanagerplugin"
+        (prefix / "bin").mkdir(parents=True)
+        (prefix / "bin" / "session-manager-plugin").write_text("#!/bin/sh\n")
+        (tmp_path / "local-bin").mkdir()
+        aws_link = tmp_path / "local-bin" / "session-manager-plugin"
+        aws_link.symlink_to(prefix / "bin" / "session-manager-plugin")
+        aws_copy = str(aws_link)
+        homebrew = "/opt/homebrew/bin/session-manager-plugin"
+        owned = "executable is owned by another user (uid 1501)"
+        folder = "executable parent is owned by another user (uid 1501)"
+        monkeypatch.setattr(cli_cloud.ssm, "_AWS_PKG_PLUGIN_PREFIX", str(prefix))
+        monkeypatch.setattr(cli_cloud.ssm, "_AWS_PKG_PLUGIN_LINK", aws_copy, raising=False)
+        monkeypatch.setattr(
+            cli_cloud.ssm,
+            "resolve_aws_tool_bin_with_refusals",
+            lambda _name: (
+                "session-manager-plugin",
+                (AwsToolRefusal(homebrew, owned), AwsToolRefusal(aws_copy, folder)),
+            ),
+        )
+        monkeypatch.setattr(cli_cloud.ssm, "session_manager_plugin_installed", lambda: False)
+        monkeypatch.setattr(cli_cloud, "resolve_aws_bin", lambda: sys.executable)
+        monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-west-2"))
+        monkeypatch.setattr(
+            cli_cloud.iam,
+            "reachability_check",
+            lambda profile, region: {"reachable": False, "note": ""},
+        )
+
+        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 1
+        out = capsys.readouterr().out
+        assert f"session-manager-plugin found at {aws_copy} but refused: {folder}" in out
+        assert f"Also refused: {homebrew}: {owned}" in out
 
     @pytest.mark.parametrize(
         ("code", "next_step"),

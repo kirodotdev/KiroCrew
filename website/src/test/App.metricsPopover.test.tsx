@@ -345,6 +345,30 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     expect(card.querySelector('[title]')).toBeNull()
   })
 
+  it('shows the host battery on its own row, tinted only while the host is on battery', async () => {
+    localStorage.setItem('mc-topbar-metrics', '1')
+    vi.mocked(api.system).mockReset().mockResolvedValue({
+      mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0,
+      battery_pct: 18, on_battery: true,
+    })
+    const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    const readout = (await screen.findByText(/CPU 25%/)).closest('button')!
+    fireEvent.mouseEnter(readout)
+
+    const card = await screen.findByRole('tooltip', { name: /System metrics/ })
+    await waitFor(() => expect(card.textContent).toMatch(/40\/100\s*GB\s*\d+%\s*BAT\s*On battery\s*18%/))
+    expect(within(card).getByText('18%').className).toContain('text-warn')
+
+    // Wall power: the same row, untinted however low the charge.
+    vi.mocked(api.system).mockResolvedValue({
+      mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0,
+      battery_pct: 18, on_battery: false,
+    })
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['system-metrics'] }) })
+    await waitFor(() => expect(card.textContent).toContain('Plugged in'))
+    expect(within(card).getByText('18%').className).toContain('text-muted')
+  })
+
   it('shows no identity footer for a frame that names no machine', async () => {
     localStorage.setItem('mc-topbar-metrics', '1')
     renderWithProviders(<App />, { route: '/chat' })

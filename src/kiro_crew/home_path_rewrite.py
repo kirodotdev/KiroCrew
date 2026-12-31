@@ -22,7 +22,7 @@ import os
 import stat
 import tempfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
@@ -30,6 +30,8 @@ from typing import BinaryIO
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.history_derivation import TRANSCRIPT_HEADER_MAX_BYTES
+from kiro_crew.history_state_line import rows_only, state_of, with_state
+from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
 from kiro_crew.user_json import exceeds_nesting, strip_utf8_bom
 
 #: The largest ``config.json`` or manifest this reads, as the import's settings cap.
@@ -120,16 +122,44 @@ def archive_home(staged: Path) -> tuple[str, ...] | None:
 def _archive_paths(staged: Path) -> list[str]:
     """Every absolute path the rewrite would look at, for :func:`archive_home`."""
     found = [p for name in _PATH_FILES if (p := _read_path_file(staged / name))]
+    found += _project_paths(staged).values()
+    return [p for p in found if p.startswith("/")]
+
+
+def _project_paths(staged: Path) -> dict[str, str]:
+    """Each config's ``dashboard.default_project`` and each chat's ``project``, as saved.
+
+    Keyed by the staged file that saves it: the config's file name, or the chat's
+    transcript name (as :attr:`PathRewrite.cleared_chats` names it).
+    """
+    found: dict[str, str] = {}
     for name in _CONFIG_FILES:
         config = _read_json_object(staged / name)
         dashboard = config.get("dashboard") if config else None
         if isinstance(dashboard, dict) and isinstance(dashboard.get("default_project"), str):
-            found.append(dashboard["default_project"])
+            found[name] = dashboard["default_project"]
     for transcript in _transcripts(staged):
         header = _read_header(transcript)
         if header is not None and isinstance(header[0].get("project"), str):
-            found.append(header[0]["project"])
-    return [p for p in found if p.startswith("/")]
+            found[transcript.name] = header[0]["project"]
+    return found
+
+
+def unmoved_folders(folders: Iterable[str]) -> set[str]:
+    """The saved project *folders* that name no folder on this computer.
+
+    For an install whose home is unknown (Windows), where nothing is moved; asked once
+    the import has restored its trees, so a folder it restored is found. Each folder is
+    looked up once. A share path outside this gateway's own folders is neither looked
+    up nor kept: a lookup would open a connection to the host it names.
+    """
+    return {
+        value
+        for value in set(folders)
+        if value
+        and not (is_unc_shape(value) and not unc_probe_allowed(value))
+        and not os.path.isdir(os.path.expanduser(value))
+    }
 
 
 def _new_value(value: str, old_homes: tuple[str, ...], new_home: str) -> str | None:
@@ -296,26 +326,24 @@ def _transcripts(staged: Path) -> list[Path]:
 
 
 def _read_header(transcript: Path) -> tuple[dict, int] | None:
-    """The transcript's metadata header and its size in bytes, or ``None``."""
+    """The transcript's metadata header as saved and its size in bytes, or ``None``."""
     try:
         with _open_regular(transcript) as fh:
             line = fh.readline(TRANSCRIPT_HEADER_MAX_BYTES + 1)
-    except OSError:
+            if len(line) > TRANSCRIPT_HEADER_MAX_BYTES or not line.endswith(b"\n"):
+                return None
+            fields = json.loads(line)
+            if not isinstance(fields, dict) or fields.get("_type") != "metadata":
+                return None
+            return fields, len(line)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return None
-    if len(line) > TRANSCRIPT_HEADER_MAX_BYTES or not line.endswith(b"\n"):
-        return None
-    try:
-        fields = json.loads(line)
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        return None
-    if not isinstance(fields, dict) or fields.get("_type") != "metadata":
-        return None
-    return fields, len(line)
 
 
 def _replace_header(transcript: Path, fields: dict, old_size: int) -> None:
-    """Write *fields* as the transcript's first line, keeping the rest and its times.
+    """Write *fields* as the transcript's first line, keeping the messages and its times.
 
+    The new line has the chat's current state, which can be on a later line of the file.
     The staged file's times are the chat's own (the import copies them on), so they
     are put back after the swap.
     """
@@ -325,13 +353,14 @@ def _replace_header(transcript: Path, fields: dict, old_size: int) -> None:
         return
     with src:
         st = os.fstat(src.fileno())
+        if (state := state_of(src)) is not None:
+            fields = with_state(fields, state)
         fd, tmp = tempfile.mkstemp(dir=transcript.parent, prefix=".rewrite-", suffix=".tmp")
         try:
             with os.fdopen(fd, "wb") as out:
                 out.write(json.dumps(fields).encode("utf-8") + b"\n")
                 src.seek(old_size)
-                while chunk := src.read(1 << 20):
-                    out.write(chunk)
+                out.writelines(rows_only(iter(lambda: src.read(1 << 20), b"")))
             src.close()  # Windows cannot replace a file while its read handle is open.
             os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
             os.replace(tmp, transcript)

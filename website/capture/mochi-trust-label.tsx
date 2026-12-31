@@ -17,11 +17,11 @@
  * chrome, labelled as such, so each frame shows which command produced the label.
  *
  *   ?cmd=api_config|api_secrets|spaced|quoted
+ *   ?scene=history  the REAL ChatPanel with a stored chat
  */
 import { createRoot } from 'react-dom/client'
 
 import { initI18n } from '../src/i18n'
-import { Bubble } from '../src/apps/mochi/src/renderer/ChatPanel'
 import { applyTheme } from '../src/apps/mochi/src/shared/themes'
 import '../src/index.css'
 
@@ -77,10 +77,29 @@ const message = {
   timestamp: Date.now(),
 }
 
+const history = params.get('scene') === 'history'
+if (history) {
+  const row = (role: string, content: string, ago: number) => ({ role, content, ts: new Date(Date.now() - ago * 60_000).toISOString() })
+  const messages = [row('user', 'Which day is the release?', 12), row('assistant', 'Thursday.', 12), row('user', 'Who writes the notes?', 3), row('assistant', 'Dana does.', 3)]
+  const realFetch = window.fetch.bind(window)
+  window.fetch = async (input, init) => {
+    const { pathname } = new URL(input instanceof Request ? input.url : String(input), location.href)
+    if (!pathname.startsWith('/api/')) return realFetch(input, init)
+    return Response.json(pathname === '/api/chat/slots/mochi' ? { messages } : { state: 'idle' })
+  }
+  // A socket that opens and stays silent, or the panel says that Kiro Crew is disconnected.
+  class QuietSocket { onopen = () => {}; send() {} close() {} constructor() { queueMicrotask(() => this.onopen()) } }
+  window.WebSocket = QuietSocket as unknown as typeof WebSocket
+}
+// Loaded after the stand-ins above: the panel's modules open their socket on import.
+const { Bubble, ChatPanel } = await import('../src/apps/mochi/src/renderer/ChatPanel')
+
 /** 320 = BASE_PANEL_WIDTH (mochiApi.ts): the shipped chat column. The label is a
  *  width-sensitive change, so the evidence must render at the width the product
  *  actually has — padding is inside the 320 so the content box matches. */
-createRoot(document.getElementById('root')!).render(
+createRoot(document.getElementById('root')!).render(history ? (
+  <div data-capture-root style={{ background: 'var(--bg)', color: 'var(--text)', width: 320, height: 420, display: 'flex' }}><ChatPanel /></div>
+) : (
   <div data-capture-root style={{ background: 'var(--bg)', color: 'var(--text)', padding: 12, width: 320, boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: 10 }}>
     {/* Harness chrome: names the command whose label is under test.
         whiteSpace:'pre-wrap' for the same reason the row under test carries it —
@@ -90,5 +109,5 @@ createRoot(document.getElementById('root')!).render(
       <span>the agent wants to run: </span>{cmd}
     </div>
     <Bubble message={message} animate={false} />
-  </div>,
-)
+  </div>
+))

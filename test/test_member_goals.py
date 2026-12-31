@@ -58,6 +58,7 @@ from kiro_crew.dashboard import goal_reminder, mate_welcome
 from kiro_crew.dashboard.handlers import guide as guide_routes
 from kiro_crew.dashboard.handlers import member_goals as goal_routes
 from kiro_crew.dashboard.handlers import member_self as self_routes
+from kiro_crew.testing.links import make_dir_link
 
 # ── the record ──
 
@@ -200,9 +201,9 @@ def test_a_symlinked_goal_directory_never_redirects_the_gateways_write(
             child.rename(home / f"moved-{child.name}")
         records.rmdir()
         (sealed / member_goals.GOALS_DIR_NAME).mkdir()
-        records.symlink_to(sealed, target_is_directory=True)
+        make_dir_link(records, sealed)
     else:
-        (records / member_goals.GOALS_DIR_NAME).symlink_to(sealed, target_is_directory=True)
+        make_dir_link(records / member_goals.GOALS_DIR_NAME, sealed)
     with pytest.raises(member_goals.GoalsUnreadable):
         member_goals.set_goal(slug, ORDINARY, "Ship it", by="user")
     with pytest.raises(member_goals.GoalsUnreadable):
@@ -647,6 +648,48 @@ def test_a_token_a_kept_emoji_would_split_is_cleaned_as_before_and_masked() -> N
     assert TOKEN[12:] not in shown and shown.startswith("rotate ")
 
 
+def test_goals_tab_saves_and_goal_cards_name_the_invisible_characters_taken_out(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A Goals tab save answers each control, joiner or bidi control its cleaning took out,
+    by code point, and a clean text answers none; ``set_goal`` and ``set_key_results``
+    name them to the Bot whose card shows the text without them."""
+    _seed()
+    slug = _slug(ORDINARY)
+    state = _reminder_state(tmp_path)
+    path = f"/api/members/{slug}/goals"
+    goal = {"member": ORDINARY, "long_term": "Ship\u200d the badge\u202e"}
+    status, body = _owner(state, "PUT", f"{path}/long-term", goal)
+    assert (status, _goal(body), body.get("dropped_characters")) == (
+        200,
+        "Ship the badge",
+        ["U+200D", "U+202E"],
+    )
+    items = [{"text": "docs\u2066", "target": "40\x7f"}]
+    status, body = _owner(state, "PUT", f"{path}/key-results", {"member": ORDINARY, "items": items})
+    (kr,) = body["key_results"]
+    assert (status, kr["text"], kr["target"]) == (200, "docs", "40")
+    assert body.get("dropped_characters") == ["U+2066", "U+007F"]
+    status, body = _owner(state, "PUT", f"{path}/long-term", {"member": ORDINARY, "long_term": "x"})
+    assert status == 200 and "dropped_characters" not in body
+
+    seen = _capture_proposals(monkeypatch)
+    slot = _thread(state, ORDINARY)
+    monkeypatch.setattr(mcp_mate, "_strict_session_key", lambda: (f"dashboard:{slot.key}", ""))
+    monkeypatch.setattr(
+        mcp_mate, "_post", lambda _path, body, session_key: _call(state, PROPOSE, body, slot.key)[1]
+    )
+    out = json.loads(mcp_mate._call_tool("set_goal", {"long_term": "Ship\u200d the badge\u2067"}))
+    assert out.get("warnings") == ["the goal was kept without U+200D, U+2067"]
+    assert catalog.validate_params(seen[-1]["kind"], seen[-1]["params"])["long_term"] == (
+        "Ship the badge"
+    )
+    items = [{"text": "docs\u2066", "target": "40"}, {"text": "pages", "target": "12"}]
+    out = json.loads(mcp_mate._call_tool("set_key_results", {"items": items}))
+    assert out.get("warnings") == ["key result 1 was kept without U+2066"]
+    assert "warnings" not in json.loads(mcp_mate._call_tool("set_goal", {"long_term": "Plain"}))
+
+
 def _capture_proposals(monkeypatch) -> list[dict]:
     from kiro_crew.dashboard.handlers import change_cards as card_routes
 
@@ -742,7 +785,12 @@ def test_each_check_in_is_dispatched_as_a_plain_hidden_turn(
     assert asyncio.run(goal_reminder.fire(state, Job())) == "started"
     ((args, kwargs),) = sent
     assert args[1] is slot
-    assert kwargs == {"human_seen": False, "mirror_reply_only": False, "sound_automation": True}
+    assert kwargs == {
+        "human_seen": False,
+        "mirror_reply_only": False,
+        "sound_automation": True,
+        "goal_checkin": True,
+    }
 
 
 @pytest.mark.parametrize("cadence", ["daily", "weekly", "monthly", "heartbeat"])
@@ -794,7 +842,7 @@ def test_hidden_turn_language_reads_the_configured_dashboard_language(
     ("change", "outcome"),
     [
         ("turn", "skipped: the Bot is busy"),
-        ("queue", "skipped: the Bot is busy"),
+        ("queue", "skipped: the Bot's queued messages wait to run"),
         ("reopen", "skipped: the Bot's thread is not open"),
     ],
     ids=["a-turn-started", "a-message-queued", "the-thread-was-reopened"],
@@ -1425,6 +1473,7 @@ def test_the_reminder_fires_one_hidden_turn_in_the_crewmates_own_thread(_floor_m
         "human_seen": False,
         "mirror_reply_only": False,
         "sound_automation": True,
+        "goal_checkin": True,
     }
     prompt = args[2]
     assert "Keep docs current" in prompt
@@ -1520,6 +1569,8 @@ def test_the_daily_reminder_asks_for_a_page_only_while_there_is_none(
 
     _floor_monkeypatch.setattr(dashboard_agentic, "bound_package", _bound)
     _floor_monkeypatch.setattr(dashboard_agentic, "tab_shows_suggestions", lambda _s: True)
+    # The out-of-date line reads the page too; test_dashboard_stale_fields.py owns it.
+    _floor_monkeypatch.setattr(dashboard_agentic, "stale_fields_enabled", lambda: False)
 
     class Job:
         managed_by = goal_reminder.managed_key(slug)
@@ -1703,3 +1754,20 @@ def test_a_hidden_turn_may_raise_a_card_only_for_servers_the_gateway_runs(
     ):
         status, body = _call(state, PROPOSE, ask(draft), slot.key)
         assert (status, body["code"]) == (403, "not_user_turn"), draft
+
+
+def test_a_report_recorded_after_a_backward_clock_step_lists_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The reports list sorts by ``at`` and pages after a slug, so a pointer stamped
+    # before one a client holds would never be listed.
+    slug = _slug(ORDINARY)
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(member_goals, "_now", lambda: now[0])
+    member_goals.record_report(slug, ORDINARY, kind="weekly", artifact="first", title="One")
+    now[0] -= 3600
+    member_goals.record_report(slug, ORDINARY, kind="weekly", artifact="second", title="Two")
+    reports = member_goals.read_goals(slug, ORDINARY)["reports"]
+    ordered = sorted(reports, key=lambda r: float(r["at"]))
+    assert [r["slug"] for r in ordered] == ["first", "second"]
+    assert float(ordered[1]["at"]) > float(ordered[0]["at"])

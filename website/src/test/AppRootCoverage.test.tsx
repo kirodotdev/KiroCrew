@@ -144,7 +144,7 @@ describe('App — header capsule resource posture', () => {
   it('flags a critical host posture with the free-memory reason and subagent cap', async () => {
     vi.mocked(api.system).mockResolvedValue({
       mem_used_gb: 15, mem_total_gb: 16, cpu_pct: 95, disk_total_gb: 100, disk_free_gb: 5,
-      resource_posture: 'critical', resource_available_gb: 1.25, subagent_cap: 2,
+      memory_pill: { level: 'critical', available_gb: 1.25 }, subagent_cap: 2,
     } as never)
     renderWithProviders(<App />, { route: '/chat' })
 
@@ -156,7 +156,7 @@ describe('App — header capsule resource posture', () => {
   it('flags a tight host posture', async () => {
     vi.mocked(api.system).mockResolvedValue({
       mem_used_gb: 12, mem_total_gb: 16, cpu_pct: 60, disk_total_gb: 100, disk_free_gb: 30,
-      resource_posture: 'tight', resource_available_gb: 3,
+      memory_pill: { level: 'tight', available_gb: 3 },
     } as never)
     renderWithProviders(<App />, { route: '/chat' })
 
@@ -166,10 +166,10 @@ describe('App — header capsule resource posture', () => {
     expect(screen.queryByText(/cap:/)).toBeNull()
   })
 
-  it('leaves the capsule clean when the host has ample headroom', async () => {
+  it('leaves the capsule clean when the gateway asks for no pill, whatever the posture', async () => {
     vi.mocked(api.system).mockResolvedValue({
-      mem_used_gb: 2, mem_total_gb: 16, cpu_pct: 5, disk_total_gb: 100, disk_free_gb: 90,
-      resource_posture: 'ample', resource_available_gb: 12,
+      mem_used_gb: 12, mem_total_gb: 16, cpu_pct: 5, disk_total_gb: 100, disk_free_gb: 90,
+      resource_posture: 'tight', resource_available_gb: 3.6, memory_pill: null,
     } as never)
     renderWithProviders(<App />, { route: '/chat' })
 

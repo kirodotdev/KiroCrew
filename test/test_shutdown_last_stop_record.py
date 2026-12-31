@@ -36,7 +36,7 @@ async def test_shutdown_records_the_chats_it_cuts_before_memory_or_sessions_stop
     orch.sessions = _mock_sessions()
     orch.sessions.close_all = AsyncMock(side_effect=lambda *_a, **_k: order.append("close"))
     monkeypatch.setattr(
-        restart_resume, "write_last_stop", lambda names: order.append(f"record {names}")
+        restart_resume, "write_last_stop", lambda names, **_kw: order.append(f"record {names}")
     )
 
     await orch._shutdown()
@@ -56,7 +56,7 @@ async def test_a_stop_before_the_desktop_relaunch_records_a_planned_restart(monk
         restart_resume, "write_intent", lambda names: order.append(f"boot record {names}")
     )
     monkeypatch.setattr(
-        restart_resume, "write_last_stop", lambda names: order.append(f"record {names}")
+        restart_resume, "write_last_stop", lambda names, **_kw: order.append(f"record {names}")
     )
     monkeypatch.setattr(crew_api_approvals, "finish_writes_before_restart", AsyncMock())
     orch = _make_orchestrator()

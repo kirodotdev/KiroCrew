@@ -7,9 +7,8 @@ launches gets them and never the gateway's secrets: cloud credentials, proxy
 settings and tokens are absent by construction, and so is ``NO_AT_BRIDGE``, which
 would start the app with its accessibility bridge off. A toolkit switch that can
 also turn the bridge off is copied only with the value that keeps it on
-(:data:`BRIDGE_ON_VALUES`). The downloaded driver's child environment starts from
-the same allowlist (``driver_runtime/env.py``), both Linux launch paths go
-through :func:`launch_linux.spawn_env`, and the Windows launch
+(:data:`BRIDGE_ON_VALUES`). Both Linux launch paths go through
+:func:`launch_linux.spawn_env`, and the Windows launch
 (:func:`launch_windows.spawn_detached`) calls :func:`desktop_env` on ``os.environ``
 and adds :data:`WINDOWS_LAUNCH_NAMES`.
 """

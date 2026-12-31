@@ -38,7 +38,8 @@ tiers that follow who owns the field:
   the ask; the gateway fixes the kind and the member. The outcome reaches the
   crewmate on its next turn, the way every card outcome does. They need a turn
   the user sent, except that the gateway's own Monthly review of this crewmate
-  may raise ``set_goal`` and ``set_key_results``.
+  may raise ``set_goal`` and ``set_key_results``. Their answer names what the card's
+  cleaning took out of a goal or a key result, as ``update_self``'s does.
 
 Why its own server
 ------------------
@@ -160,6 +161,7 @@ def _render(result: dict[str, Any], *, indent: int | None = 2) -> str:
 _CLEANED_ARGS: dict[str, tuple[tuple[str, str], ...]] = {
     "update_self": (("display_name", "display name"), ("description", "description")),
     "key_result_progress": (("current", "reading"),),
+    "set_goal": (("long_term", "goal"),),
 }
 
 
@@ -168,17 +170,30 @@ def _cleaning_warnings(name: str, raw_args: dict[str, Any]) -> tuple[str, ...]:
 
     Read from the arguments as the Bot wrote them: the argument pass
     (:func:`_validate_args`) drops most of these before the gateway sees the text,
-    and the save drops the rest, so neither alone could name them all.
+    and the save drops the rest, so neither alone could name them all. A
+    ``set_key_results`` item reaches the card as written, since that pass cleans no
+    text inside a list, so only the card's cleaning takes anything out of it.
     """
     # Lazy, as every first-call import of a chat helper is (the helper-memory budget).
     from kiro_crew.control_chars import _named_dropped
 
-    return tuple(
-        f"the {label} was kept without {', '.join(named)}"
+    found = [
+        (f"the {label}", _named_dropped(raw_args[key], tool_args=True))
         for key, label in _CLEANED_ARGS.get(name, ())
         if isinstance(raw_args.get(key), str)
-        and (named := _named_dropped(raw_args[key], tool_args=True))
-    )
+    ]
+    items = raw_args.get("items") if name == "set_key_results" else None
+    found += [
+        (
+            f"key result {place}",
+            _named_dropped(
+                " ".join(v for v in (i.get("text"), i.get("target")) if isinstance(v, str))
+            ),
+        )
+        for place, i in enumerate(items if isinstance(items, list) else [], start=1)
+        if isinstance(i, dict)
+    ]
+    return tuple(f"{what} was kept without {', '.join(named)}" for what, named in found if named)
 
 
 def _with_warnings(d: dict[str, Any], warnings: tuple[str, ...]) -> dict[str, Any]:
@@ -193,6 +208,9 @@ def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 _TOOL_NAMES = frozenset(MCP_MATE_SCHEMAS)
+#: The decision card tools: their module is imported only for one of these names
+#: (``test_decision_cards_bot_tools.py`` pins them equal to its ``NAMES``).
+_DECISION_CARD_TOOLS = frozenset({"decision_card", "decision_card_withdraw", "decision_card_list"})
 
 #: Tool -> the gateway's request name for a card-backed ask.
 _PROPOSALS = {
@@ -275,6 +293,12 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
     ):
         return _goal_call(name, args, sk, warnings)
 
+    if name in _DECISION_CARD_TOOLS:
+        # Loaded only for a call: with the preview off the tools are not even listed.
+        from kiro_crew import mcp_mate_decision_cards
+
+        return redact(mcp_mate_decision_cards.call(name, args, sk, _post, _off_dashboard))
+
     if name == "save_notes":
         if not isinstance(args.get("text"), str):
             # The schema lets "" through, which clears the notes; a call that
@@ -299,7 +323,9 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
             session_key=sk,
         )
         refused = _error_for(name, d)
-        return refused or fit_page_reply(d, args.get("offset", 0), _render)
+        if refused:
+            return refused
+        return fit_page_reply(d, args.get("offset", 0), _render)
 
     if name == "find_capabilities":
         d = _post("/api/member/self/capabilities", {"query": args.get("query", "")}, session_key=sk)
@@ -352,9 +378,58 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
     if args.get("reason") is not None:
         body["reason"] = args["reason"]
     d = _post("/api/member/self/propose", body, session_key=sk)
+    if d.get("self_applied") is True:
+        # The owner lets this Bot make this change without a card
+        # (``agents.<name>.self_apply``): it is made, with the card's Undo (checked first:
+        # a card that could not be saved carries an ``error`` and the change is still made).
+        return _render(
+            {
+                **_with_warnings(d, warnings),
+                "next": str(d.get("next") or "This change is already made."),
+            }
+        )
+    if d.get("transport_error"):
+        # The gateway can have raised the card (or, for a goal change the owner lets
+        # this Bot apply, made it) before the reply was lost. "No card was shown"
+        # would make the Bot ask again and give the owner a second card.
+        check = (
+            "Read your goals with goal_read and look at this chat before you ask again."
+            if name in ("set_goal", "set_key_results")
+            else "Look at this chat for the card before you ask again; if it is there, "
+            "do not propose it again."
+        )
+        return _write_refused(name, d, "", check) or "Error: the outcome is unknown."
+    if d.get("code") == "card_not_returned":
+        # The card was shown; only handing it back to the owner could not be saved.
+        return redact(
+            f"Error: {d.get('error')} Tell your owner in one short line that the card "
+            "in this chat could not be handed back to them, and do not propose it again."
+        )
+    if d.get("id") and d.get("status") in ("failed", "partial"):
+        # The owner pressed Apply while the gateway was applying it for this Bot, and
+        # that Apply failed. The card was shown, so this is no proposal refusal.
+        failure = d.get("error")
+        why = failure.get("message") if isinstance(failure, dict) else failure
+        return _render(
+            {
+                **_with_warnings(d, warnings),
+                "next": "Your owner pressed Apply on this card and it did not go through"
+                + (f": {why}" if isinstance(why, str) and why else "")
+                + ". Say so in one short line, and do not propose it again.",
+            }
+        )
     refused = _error_for(name, d)
     if refused:
         return f"{refused}\nNo card was shown; answer in words."
+    if d.get("status") in ("cancelled", "applied", "undone"):
+        # The owner answered the card while the gateway was applying it for this Bot.
+        return _render(
+            {
+                **_with_warnings(d, warnings),
+                "next": f"Your owner already answered this card: it is {d['status']}. "
+                "Say so in one short line, and do not propose it again.",
+            }
+        )
     if name == "propose_memory_changes":
         return _render(
             {
@@ -366,9 +441,9 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
         )
     return _render(
         {
-            **d,
-            "next": "The card is in this chat above your reply. Refer to its button "
-            "once and end your turn; nothing changes until the user presses it.",
+            **_with_warnings(d, warnings),
+            "next": "The card is in this chat above your reply. Say in one short line "
+            "what you proposed on it, and end your turn.",
         }
     )
 

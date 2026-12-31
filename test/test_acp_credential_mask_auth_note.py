@@ -16,7 +16,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from kiro_crew.acp.client import AcpAuthRequired, AcpError
-from kiro_crew.acp.runtime import AcpRuntimeError
+from kiro_crew.acp.runtime import AcpRuntimeDead, AcpRuntimeError
+from kiro_crew.acp.runtime_reader_loop import _runtime_rpc_exception
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.transport_errors import _raise_acp_error
 from kiro_crew.acp.types import ACP_BACKEND_CODEX, ACP_BACKEND_KIRO, ACP_BACKEND_OPENCODE
@@ -29,6 +30,12 @@ from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 _AUTH_RPC_ERROR = "RPC error: {'code': -32000, 'message': 'Authentication required'}"
 _AWS_STDERR = "ERROR codex: failed to load AWS credentials"
+_CODEX_SIGNED_OUT = host_auth.signed_out_message(ACP_BACKEND_CODEX)
+
+
+def _auth_refusal() -> AcpRuntimeError:
+    """The error a real refused request raises: the raw text, with its frame attached."""
+    return _runtime_rpc_exception({"code": -32000, "message": "Authentication required"})
 
 
 def _home(*leaf: str) -> str:
@@ -105,21 +112,17 @@ async def _start_error(runtime: MagicMock, backend: str = ACP_BACKEND_CODEX) -> 
 
 @pytest.mark.asyncio
 async def test_an_auth_answer_at_initialize_names_the_mask_once():
-    error = await _start_error(
-        _runtime(stderr=_AWS_STDERR, spawn_exc=AcpRuntimeError(_AUTH_RPC_ERROR))
-    )
-    assert isinstance(error, AcpRuntimeError)
+    error = await _start_error(_runtime(stderr=_AWS_STDERR, spawn_exc=_auth_refusal()))
+    assert isinstance(error, AcpAuthRequired)
     text = str(error)
-    assert text.startswith(_AUTH_RPC_ERROR)
+    assert text.startswith(_CODEX_SIGNED_OUT)
     assert text.count(_note()) == 1
 
 
 @pytest.mark.asyncio
 async def test_an_auth_answer_at_session_new_names_the_mask_once():
-    error = await _start_error(
-        _runtime(stderr=_AWS_STDERR, session_exc=AcpRuntimeError(_AUTH_RPC_ERROR))
-    )
-    assert isinstance(error, AcpRuntimeError)
+    error = await _start_error(_runtime(stderr=_AWS_STDERR, session_exc=_auth_refusal()))
+    assert isinstance(error, AcpAuthRequired)
     assert str(error).count(_note()) == 1
 
 
@@ -127,14 +130,14 @@ async def test_an_auth_answer_at_session_new_names_the_mask_once():
 async def test_an_auth_answer_at_the_respawn_after_a_dead_runtime_names_the_mask_once():
     dead = _runtime()
     dead.is_alive = MagicMock(return_value=False)
-    respawned = _runtime(stderr=_AWS_STDERR, spawn_exc=AcpRuntimeError(_AUTH_RPC_ERROR))
+    respawned = _runtime(stderr=_AWS_STDERR, spawn_exc=_auth_refusal())
     runtimes = iter([dead, respawned])
     provider = _provider()
     with (
         patch("kiro_crew.providers.acp.AcpRuntime", side_effect=lambda **kw: next(runtimes)),
         patch("kiro_crew.metrics.provider.get_recorder", return_value=MagicMock()),
     ):
-        with pytest.raises(AcpRuntimeError) as caught:
+        with pytest.raises(AcpAuthRequired) as caught:
             await provider._start_kiro_runtime()
     respawned.spawn.assert_awaited_once()
     assert str(caught.value).count(_note()) == 1
@@ -156,9 +159,9 @@ async def test_the_stderr_signature_names_the_mask_on_the_signed_out_path():
 
 @pytest.mark.asyncio
 async def test_an_unmasked_spawn_gets_no_note():
-    runtime = _runtime(hidden=(), stderr=_AWS_STDERR, spawn_exc=AcpRuntimeError(_AUTH_RPC_ERROR))
+    runtime = _runtime(hidden=(), stderr=_AWS_STDERR, spawn_exc=_auth_refusal())
     error = await _start_error(runtime)
-    assert str(error) == _AUTH_RPC_ERROR
+    assert str(error) == _CODEX_SIGNED_OUT
 
 
 @pytest.mark.asyncio
@@ -168,10 +171,39 @@ async def test_a_failure_that_is_not_an_auth_answer_gets_no_note():
 
 
 @pytest.mark.asyncio
-async def test_a_generic_auth_answer_with_no_aws_cause_gets_no_note():
-    # A codex signed out of a non-AWS provider answers with the same -32000 text.
-    error = await _start_error(_runtime(spawn_exc=AcpRuntimeError(_AUTH_RPC_ERROR)))
-    assert str(error) == _AUTH_RPC_ERROR
+@pytest.mark.parametrize("failing", ["spawn_exc", "session_exc"])
+async def test_a_signed_out_codex_shows_its_sign_in_and_no_note(failing: str):
+    # Nothing on stderr: the JSON-RPC answer alone says codex is signed out. An AWS
+    # credential that does not load draws the same answer, so the text names both.
+    error = await _start_error(_runtime(**{failing: _auth_refusal()}))
+    assert isinstance(error, AcpAuthRequired)
+    assert str(error) == _CODEX_SIGNED_OUT
+    assert "Codex is not signed in" in str(error) and "AWS credentials" in str(error)
+    # The first message waits in this chat's queue: a new chat would never run it, and
+    # sending it again would run it twice.
+    assert "then resume this chat." in str(error)
+    assert "new chat" not in str(error) and "send your message" not in str(error)
+    assert error.backend == ACP_BACKEND_CODEX and error.auth_required is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc",
+    [
+        AcpRuntimeDead("process exited: npm: authentication required"),
+        _runtime_rpc_exception(
+            {
+                "code": -32603,
+                "message": "Internal error",
+                "data": "407 Proxy Authentication Required",
+            }
+        ),
+    ],
+    ids=["process-death", "proxy-407"],
+)
+async def test_other_text_that_says_authentication_required_is_not_a_sign_out(exc):
+    error = await _start_error(_runtime(session_exc=exc))
+    assert error is exc
 
 
 @pytest.mark.asyncio
@@ -179,7 +211,7 @@ async def test_a_harness_without_the_config_exposure_gets_no_note():
     runtime = _runtime(
         backend=ACP_BACKEND_OPENCODE,
         stderr=_AWS_STDERR,
-        spawn_exc=AcpRuntimeError(_AUTH_RPC_ERROR),
+        spawn_exc=_auth_refusal(),
     )
     error = await _start_error(runtime, ACP_BACKEND_OPENCODE)
     assert str(error) == _AUTH_RPC_ERROR
@@ -187,9 +219,7 @@ async def test_a_harness_without_the_config_exposure_gets_no_note():
 
 @pytest.mark.asyncio
 async def test_a_startup_auth_failure_names_every_top_level_store_the_mask_hides():
-    runtime = _runtime(
-        hidden=_COOKIE_MASK, stderr=_AWS_STDERR, spawn_exc=AcpRuntimeError(_AUTH_RPC_ERROR)
-    )
+    runtime = _runtime(hidden=_COOKIE_MASK, stderr=_AWS_STDERR, spawn_exc=_auth_refusal())
     text = str(await _start_error(runtime))
     for store in ("~/.midway", "~/.ssh", "~/.aws,"):
         assert store in text
@@ -200,7 +230,7 @@ async def test_a_startup_auth_failure_names_every_top_level_store_the_mask_hides
 def test_the_note_for_the_real_codex_mask_names_the_cookie_and_key_stores():
     hidden = adapter_hidden_credential_dirs(ACP_BACKEND_CODEX)
     runtime = _runtime(hidden=hidden, stderr=_AWS_STDERR)
-    cause = AcpRuntimeError(_AUTH_RPC_ERROR)
+    cause = _auth_refusal()
     text = _with_credential_mask_note(runtime, _AUTH_RPC_ERROR, cause)
     for store in (".aws", ".midway", ".ssh", ".gnupg"):
         assert _home(store) in hidden
@@ -209,7 +239,7 @@ def test_the_note_for_the_real_codex_mask_names_the_cookie_and_key_stores():
 
 def test_the_note_is_never_added_twice():
     runtime = _runtime(stderr=_AWS_STDERR)
-    cause = AcpRuntimeError(_AUTH_RPC_ERROR)
+    cause = _auth_refusal()
     once = _with_credential_mask_note(runtime, _AUTH_RPC_ERROR, cause)
     twice = _with_credential_mask_note(runtime, once, cause)
     assert twice == once
@@ -217,7 +247,7 @@ def test_the_note_is_never_added_twice():
 
 
 def _kiro_runtimes(path: str, *, signed_out: bool) -> list[MagicMock]:
-    exc = AcpRuntimeError(_AUTH_RPC_ERROR)
+    exc = _auth_refusal()
     if path == "initialize":
         return [_runtime(backend=ACP_BACKEND_KIRO, spawn_exc=exc, signed_out=signed_out)]
     if path == "session_new":
@@ -307,6 +337,93 @@ async def test_an_aws_auth_failure_at_a_turn_names_the_cookie_store_the_mask_hid
     text = str(error)
     assert "~/.midway" in text
     assert text.count(_note(hidden=_COOKIE_MASK)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason",
+    [
+        # Captured from codex-acp 2.15.0 over codex 0.177.4 and 0.179.0, with
+        # ``aws.credential_export`` exiting 3 or never answering.
+        "stream disconnected before completion: failed to load AWS credentials: "
+        "AWS credential export command exited with exit status: 3",
+        "stream disconnected before completion: failed to load AWS credentials: "
+        "AWS credential export command timed out after 30000 ms",
+    ],
+    ids=["exit", "hang"],
+)
+async def test_a_failed_credential_export_at_a_turn_gets_the_export_note_once(reason):
+    # The error the session handle raises for that turn (the reason, written as
+    # the turn's text; test_codex_terminal_error_fidelity replays the frames).
+    frame = {"code": -32603, "message": "Internal error", "data": reason}
+    error = await _turn_error(_turn_provider(frame, hidden=_COOKIE_MASK))
+    text = str(error)
+    export_note = acp_runtime_start.credential_mask_export_note(ACP_BACKEND_CODEX, _COOKIE_MASK)
+    assert text.startswith(reason)
+    assert text.count(export_note) == 1
+    # The credential_process advice is not this user's fix.
+    assert _note(hidden=_COOKIE_MASK) not in text
+
+
+def test_the_export_note_names_the_hidden_stores_and_both_steps():
+    note = acp_runtime_start.credential_mask_export_note(ACP_BACKEND_CODEX, _COOKIE_MASK)
+    assert "~/.midway" in note
+    assert "~/.aws (all but ~/.aws/config)" in note
+    # A bot's pin outranks the default, and a chat keeps the harness it was made on.
+    assert "For a bot, pick another Agent harness in that bot's settings." in note
+    assert note.endswith(
+        "For other chats, pick another harness in Settings \u2192 Agent Harness, "
+        "then start a new chat."
+    )
+    assert "credential_process" not in note
+
+
+# Not captured: the captured export reason came as turn text, not stderr. This is
+# the same reason as a stderr line, to pin the order rule the tail uses.
+_EXPORT_STDERR = (
+    "ERROR codex: stream disconnected before completion: failed to load AWS credentials: "
+    "AWS credential export command exited with exit status: 3"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stderr, expected",
+    [
+        # An earlier export failure, then this start's own credential-load failure.
+        (f"{_EXPORT_STDERR}\n{_AWS_STDERR}", "auth"),
+        # An earlier credential-load failure, then this start's export failure.
+        (f"{_AWS_STDERR}\n{_EXPORT_STDERR}", "export"),
+    ],
+    ids=["export-then-auth", "auth-then-export"],
+)
+async def test_the_newest_stderr_failure_picks_the_note(stderr, expected):
+    error = await _start_error(
+        _runtime(hidden=_COOKIE_MASK, stderr=stderr, session_exc=AcpRuntimeError(_AUTH_RPC_ERROR))
+    )
+    text = str(error)
+    export_note = acp_runtime_start.credential_mask_export_note(ACP_BACKEND_CODEX, _COOKIE_MASK)
+    auth_note = _note(hidden=_COOKIE_MASK)
+    assert text.count(export_note if expected == "export" else auth_note) == 1
+    assert (auth_note if expected == "export" else export_note) not in text
+
+
+@pytest.mark.asyncio
+async def test_the_failures_own_text_outranks_an_older_stderr_line():
+    # The tail's last line is an export failure, but this start's own error
+    # names a credential-load failure: the error decides.
+    error = await _start_error(
+        _runtime(
+            hidden=_COOKIE_MASK,
+            stderr=_EXPORT_STDERR,
+            session_exc=AcpRuntimeError(f"{_AUTH_RPC_ERROR}: failed to load AWS credentials"),
+        )
+    )
+    text = str(error)
+    assert text.count(_note(hidden=_COOKIE_MASK)) == 1
+    assert (
+        acp_runtime_start.credential_mask_export_note(ACP_BACKEND_CODEX, _COOKIE_MASK) not in text
+    )
 
 
 @pytest.mark.asyncio

@@ -49,6 +49,7 @@ from kiro_crew.acp.kas_subagent_targets import (
     _withhold_session_hooks,
     audit_subagent_policy,
     deny_every_subagent,
+    spawn_instead_line,
 )
 from kiro_crew.acp.kas_tool_limits import with_switched_off_tools
 
@@ -69,16 +70,48 @@ _SPAWN_TOOLS = frozenset({("kirocrew-core", "spawn_sub_agents"), ("kirocrew-core
 #: it. Only this sentence changes; a prompt that does not hold it (a person's own
 #: ``prompt.md``) is left as it is.
 SPAWN_SUB_AGENTS_SENTENCE = (
+    "`spawn_sub_agents` blocks for inline results and takes no model or backend; use only "
+    "when the user asks you to wait for them or you cannot end the turn without them."
+)
+#: An older release's wording of it, which a ``prompt.md`` copied from that release holds.
+_OLDER_SUB_AGENTS_SENTENCE = (
     "`spawn_sub_agents` blocks for inline results; use only if you cannot end the "
     "turn without them."
 )
-#: The first words of the shipped contract's three orchestration steps, which name
-#: ``spawn_run`` and its completion events; the chats that drop it read
-#: :data:`ENGINE_STEPS` in their place.
-_SPAWN_STEP_STARTS = (
-    "1. Submit all independent tasks in ONE `spawn_run(tasks=[…])` batch.",
-    "2. Report the dispatch and **END YOUR TURN**.",
-    "3. Results arrive as `[Subagent completion event]` messages.",
+_STEP_1 = (
+    "1. Submit all independent tasks in ONE `spawn_run(tasks=[…])` batch. Each task states "
+    "its goal, ready inputs, file/worktree ownership, verifiable output and stop condition. "
+    "Never dispatch a task that needs a still-running result; serialize overlapping writers "
+    "and shared services"
+)
+_STEP_2_END = (
+    " Do not poll or duplicate child work. `spawn_continue` always means yield immediately."
+)
+#: The shipped contract's three orchestration steps, which name ``spawn_run`` and its
+#: completion events; the chats that drop it read :data:`ENGINE_STEPS` in their place. Each
+#: holds this release's line first, then an older one, which a ``prompt.md`` copied from
+#: that release holds. The lines are whole, so a step a person edited stays theirs.
+_SPAWN_STEPS: tuple[tuple[str, ...], ...] = (
+    (
+        f"{_STEP_1}, or give writers on one repository their own tree with "
+        '`isolate: "worktree"`.',
+        f"{_STEP_1}.",
+    ),
+    (
+        "2. Report the dispatch. When the spawn receipt says parent work is supported, go on "
+        "with your own ready work that no child has, for as long as there is any. Then, or at "
+        "once without such a receipt, **END YOUR TURN**: results reach you only after it."
+        f"{_STEP_2_END}",
+        "2. Report the dispatch and **END YOUR TURN**. Only when the spawn receipt says parent "
+        "work is supported may you keep one independent task yourself and first finish at most "
+        f"one minute of it.{_STEP_2_END}",
+    ),
+    (
+        "3. Results arrive as `[Subagent completion event]` messages. Wait for the whole batch "
+        "before spawning again. Read actual outcomes: a dispatch receipt or a child's success "
+        "claim is not completion, and failed/cancelled runs are not success. Inspect side "
+        "effects before retrying, and say work is still in progress while any remains.",
+    ),
 )
 #: The orchestration steps for a mounted chat, which drops ``spawn_run``.
 ENGINE_STEPS = (
@@ -88,7 +121,8 @@ ENGINE_STEPS = (
     f"2. Each call's result comes back in this turn as the tool's own result: read "
     "the actual outcome before you answer; a failed or refused call is not success.\n"
     f"3. When `{KAS_SUBAGENT_TOOL}` is not in your tool list, submit the tasks in ONE "
-    "`spawn_run(tasks=[…])` batch instead, report the dispatch and END YOUR TURN, then "
+    "`spawn_run(tasks=[…])` batch instead, report the dispatch, do what its receipt "
+    "allows of your own ready work, and END YOUR TURN, then "
     "wait for the whole batch's `[Subagent completion event]` messages before you "
     "answer."
 )
@@ -97,6 +131,21 @@ ENGINE_STEPS = (
 SPAWN_RUN_LEAD = (
     "`spawn_run`: background subagents, `tasks` array for parallel work; follow the "
     "lifecycle below. "
+)
+#: What the bullet says of an agent the person names. Claude Code's own agent tool lists
+#: only its own types, so without it a session there said the agent does not exist. A
+#: mounted chat loses it: there the engine's tool does run the person's agents.
+NAMED_AGENT_SENTENCE = (
+    " When the user names an agent, it is a Kiro Crew agent: start it with `spawn_run` and "
+    "its `agent` field, never with the harness's own agent tool, which does not know it. "
+    "`spawn_list` shows the installed ones."
+)
+#: How the delegation rule says to start the helper a person asks for, and what it says
+#: in a mounted chat.
+SPAWN_RUN_ORDER = "start one with `spawn_run`, however small the task."
+ENGINE_ORDER = (
+    f"start one with `{KAS_SUBAGENT_TOOL}` (with `spawn_run` when that is not in your tool "
+    "list), however small the task."
 )
 #: The bullet that replaces that lead and sentence in a mounted chat. It names its
 #: condition, so a chat whose mount was refused (a remote workspace, a helper name
@@ -298,21 +347,30 @@ def _with_engine_steps(prompt: str) -> str:
     """
     lines = prompt.split("\n")
     for i in range(len(lines) - 2):
-        if all(lines[i + n].startswith(_SPAWN_STEP_STARTS[n]) for n in range(3)):
+        if all(lines[i + n].rstrip() in _SPAWN_STEPS[n] for n in range(3)):
             return "\n".join([*lines[:i], ENGINE_STEPS, *lines[i + 3 :]])
     return prompt
+
+
+def sub_agents_sentence(prompt: str) -> str:
+    """The shipped ``spawn_sub_agents`` sentence *prompt* holds, in either wording, else ``""``."""
+    shipped = (SPAWN_SUB_AGENTS_SENTENCE, _OLDER_SUB_AGENTS_SENTENCE)
+    return next((sentence for sentence in shipped if sentence in prompt), "")
 
 
 def with_engine_sentence(prompt: str) -> str:
     """*prompt* with its one ``spawn_sub_agents`` sentence naming the engine's tool first.
 
-    The shipped three ``spawn_run`` steps become :data:`ENGINE_STEPS` too.
+    The shipped three ``spawn_run`` steps become :data:`ENGINE_STEPS` too, and the
+    delegation rule's order becomes :data:`ENGINE_ORDER`.
     """
-    prompt = _with_engine_steps(prompt)
-    lead = SPAWN_RUN_LEAD + SPAWN_SUB_AGENTS_SENTENCE
-    if lead in prompt:
-        return prompt.replace(lead, ENGINE_ONLY_SUB_AGENT_SENTENCE, 1)
-    return prompt.replace(SPAWN_SUB_AGENTS_SENTENCE, ENGINE_ONLY_SUB_AGENT_SENTENCE, 1)
+    prompt = _with_engine_steps(prompt).replace(NAMED_AGENT_SENTENCE, "", 1)
+    prompt = prompt.replace(SPAWN_RUN_ORDER, ENGINE_ORDER, 1)
+    sentence = sub_agents_sentence(prompt)
+    if not sentence:
+        return prompt
+    lead = SPAWN_RUN_LEAD + sentence
+    return prompt.replace(lead if lead in prompt else sentence, ENGINE_ONLY_SUB_AGENT_SENTENCE, 1)
 
 
 def _helper_file_exists(work_dir: str | Path | None) -> bool:
@@ -724,6 +782,7 @@ def with_engine_subagents(
     mounted_out: list[str] | None = None,
     own_agents: Callable[[], tuple[list[dict[str, Any]], str]] | None = None,
     own_agents_keep_servers: bool = False,
+    as_parent: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """*custom_agents* with the session agent's entry mounted and the helper appended.
 
@@ -739,6 +798,9 @@ def with_engine_subagents(
     called only once the mount is accepted. *own_agents_keep_servers* is
     :func:`own_agents_keep_their_servers`'s answer for the session: without it, each
     keeps only the MCP servers it shares with the session agent.
+
+    *as_parent* gives the session agent's entry as it is with sub-agents beside it
+    (``kas_user_only_skills.as_subagent_parent``). Called once, on an accepted mount.
 
     The helper runs inside the session agent's turn, so that agent's own spec
     PreToolUse hooks meet its requests: its entry withholds auto-approval for what
@@ -766,6 +828,9 @@ def with_engine_subagents(
         logger.info("KAS sub-agents stay off for %s: %s", agent, unmirrored)
         return custom_agents
     # Before the helper is built, so it excludes their servers as a target's.
+    if as_parent is not None:
+        bare, parent = parent, as_parent(parent)
+        custom_agents = [parent if a is bare else a for a in custom_agents]
     children = _held_children(own_agents, parent, own_agents_keep_servers)
     custom_agents = [*custom_agents, *children]
     # The helper holds its parent's servers. Every other entry's own servers can
@@ -812,6 +877,7 @@ def with_engine_subagents(
 __all__ = [
     "DEFAULT_MEMBER",
     "ENGINE_ONLY_SUB_AGENT_SENTENCE",
+    "NAMED_AGENT_SENTENCE",
     "ENGINE_STEPS",
     "SPAWN_RUN_LEAD",
     "SPAWN_SUB_AGENTS_SENTENCE",
@@ -824,6 +890,8 @@ __all__ = [
     "kas_subagents_preview_on",
     "parent_refuses_helper",
     "unmirrored_restriction",
+    "spawn_instead_line",
+    "sub_agents_sentence",
     "with_engine_sentence",
     "with_engine_subagents",
 ]

@@ -1,10 +1,10 @@
 ---
 title: An owner-named tab parent — nest a tab in the sidebar without giving its parent any reach
-status: draft
+status: accepted
 author: rnoack1
 created: 2026-12-07
-doc-pr: null
-implementation-prs: []
+doc-pr: 48697
+implementation-prs: [54479]
 tracking-issues: [48348]
 supersedes: []
 superseded-by: []
@@ -12,7 +12,12 @@ superseded-by: []
 
 # RFC: An owner-named tab parent — nest a tab in the sidebar without giving its parent any reach
 
-**Status:** draft. Nothing built. Measured against `main` at `7d9ab02898`; paths are under `src/kiro_crew/`.
+**Status:** accepted. Maintainer iamwhatever accepted this design on 2026-12-14 by approving and
+merging this document's pull request, [#48697](https://github.com/kirodotdev/KiroCrew/pull/48697).
+Phase 1 is built in [#54479](https://github.com/kirodotdev/KiroCrew/pull/54479); Phase 2 is not.
+The current state below was measured before Phase 1, against `main` at `7d9ab02898`; paths are
+under `src/kiro_crew/`. The open questions below are still open and are settled before the phase
+they affect is built.
 
 ## Summary
 
@@ -25,8 +30,12 @@ agent gains no right over the new tab.
 
 ### Current state
 
-- The sidebar nests a row by its `parent`, which `_attach_slot_parents`
-  (`dashboard/state_parts/slots_frame.py`) builds from `lineage_parents`
+- The sidebar's conductor view (the `conductor` lane in `website/src/pages/chat-sidebar/lanes.ts`,
+  labelled "sessions nested under the session that opened them") nests a row by its `parent`. The
+  folder and flat views do not nest, but their "Group by kind" sections read the same `parent`:
+  `makeKindOf` (`website/src/pages/chat-sidebar/kindSections.tsx`) files a row in the "From bots"
+  section when its `parent` chain reaches a Bot's row. The `parent` comes from `_attach_slot_parents`
+  (`dashboard/state_parts/slots_frame.py`), which builds it from `lineage_parents`
   (`dashboard/session_memory.py`). That join reads the crew-log fold, and before a child's
   first turn it falls back to the row's own `created_by`, gated on `lineage_minted`.
 - `created_by` is `slot._created_by`. At mint, `session_create` and its fork path set it to the caller
@@ -51,21 +60,22 @@ work tab, that opens helper tabs for that work through `POST /api/chat/slots` wi
 dashboard token. One example is a review loop where a tab working on a change opens one tab to
 review it and one to fix what the review finds.
 
-**What they see today.** When the work tab's agent opens a helper with `session_create`, the
-helper sits under the work tab in the sidebar. When the script opens the same helper, it lands as a
-top-level row, among every other open tab. With a few work tabs each opening helpers, the sidebar
-is a flat list, and the person cannot tell which helper belongs to which work tab without opening
-each one. The script cannot fix this itself. `POST /api/chat/slots` takes no parent, and
-`session_create` binds to the calling session's own agent, so a script started from a tab cannot
-speak for that tab. So the tooling keeps its own parent record, while the sidebar, the Sessions
-table and the slot frame's `parent` stay flat.
+**What they see today.** In the sidebar's conductor view, a helper the work tab's agent opens with
+`session_create` sits under the work tab. A helper the script opens lands there as a top-level row,
+among every other open tab. With a few work tabs each opening helpers, the conductor view is a flat
+list for exactly the tabs it exists to group, and the person cannot tell which helper belongs to
+which work tab without opening each one. The script cannot fix this itself.
+`POST /api/chat/slots` takes no parent, and `session_create` binds to the calling session's own
+agent, so a script started from a tab cannot speak for that tab. So the tooling keeps its own
+parent record, while the sidebar, the Sessions table and the slot frame's `parent` stay flat.
 
 **Why a folder does not cover it.** Folders can nest (`parent_id` in `create_folder_record`,
 `dashboard/chat_folders_records.py`), and a new tab can be filed into one (`folder_id`), so a
 script could make a folder per work tab. That gives a different tree from the one asked for:
 
 - The work tab would sit beside its helpers inside a made-up folder, not above them. Nesting puts
-  the helpers under the work tab's own row, the same place `session_create` puts them.
+  the helpers under the work tab's own row in the conductor view, the same place `session_create`
+  puts them.
 - A folder is not just a label. A chat's project directory and steering come from its folder chain
   (`_resolve_folder_project_dir` and `_resolve_folder_steering_dirs` in
   `dashboard/chat_folders_paths.py`), so a folder per work tab adds a layer the person did not
@@ -83,9 +93,9 @@ would follow it. That is a new right, which the issue rules out.
 
 ## Goals
 
-- The host owner's request can name an open tab as the new tab's parent, and the sidebar nests it
-  there. The Sessions table nests it once Phase 2's fold carries the edge, because its rows carry no
-  slot fields for the Phase 1 rule to read (see the `lineage_parents` docstring in
+- The host owner's request can name an open tab as the new tab's parent, and the sidebar's
+  conductor view nests it there. The Sessions table nests it once Phase 2's fold carries the edge,
+  because its rows carry no slot fields for the Phase 1 rule to read (see the `lineage_parents` docstring in
   `dashboard/session_memory.py`).
 - The named parent's agent gains nothing: no session-control reach, no approval inheritance, no
   lineage or attribution edge.
@@ -175,6 +185,8 @@ that approval inheritance and crew-log attribution find no parent.
     is open, the row's `parent` is `{"slot": <parent>, "key": <its creator>, "ancestor": true}`.
 
 ### Phase 2 — survive a restart
+
+Blocked on open questions 1 and 5.
 
 - The `session/opened.nest` field, the fold reading it, the restore check, and a nest branch in
   `reconfirm_restored_creators` (`dashboard/session_control_parts/session_revive.py`), which today

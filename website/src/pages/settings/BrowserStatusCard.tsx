@@ -101,6 +101,9 @@ export function BrowserStatusCard({
       : null
   // A hint the gateway gives while disconnected (what to click, what to turn on).
   const serverHint = state === 'disconnected' || state === 'waiting_allow' ? status.detail : null
+  // Why the order fell back to Kiro's Chromium (a WSL gateway skips the Windows
+  // browsers), verbatim from the gateway; not over a red state's own failure.
+  const choiceReason = !red && kind === 'kiro_chromium' ? (status.browser?.reason || null) : null
 
   // What the browser IS, for the tip beside the title.
   const tip = state === 'waiting_allow'
@@ -152,6 +155,9 @@ export function BrowserStatusCard({
           )}
           {serverHint && (
             <div className="text-[12px] text-text" data-testid="browser-status-detail">{serverHint}</div>
+          )}
+          {choiceReason && (
+            <div className="text-[12px] text-muted break-words" data-testid="browser-choice-reason">{choiceReason}</div>
           )}
         </div>
         <div className="shrink-0">

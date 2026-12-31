@@ -1,0 +1,30 @@
+{
+  "_comment": "Tip ids, best first, ordered by the share of machines that clicked the tip among those shown it (pulled toward the mean so a tip with a handful of clicks is not ranked on noise). tips_rotation.py shows the unseen tip nearest the front first. A tip not listed here (new, edition-owned, or given a button since) ranks in the middle. Regenerate from fresh data rather than editing by hand; the steps are in the Feature Tips guide, Regenerating the tip order.",
+  "order": [
+    "agent-browsing",
+    "role-models",
+    "mcp-gateway",
+    "computer-use",
+    "system-monitor",
+    "auto-skills",
+    "language-picker",
+    "warm-pool",
+    "custom-agent",
+    "app-store",
+    "interface-cli-mode",
+    "add-mcp-server",
+    "split-view",
+    "project-steering",
+    "web-terminal",
+    "knowledge-source",
+    "reusable-workflow",
+    "remote-crew",
+    "command-palette",
+    "hooks-automation",
+    "artifacts-library",
+    "secrets-vault",
+    "focus-mode",
+    "shortcuts-help",
+    "schedule-repeated-work"
+  ]
+}

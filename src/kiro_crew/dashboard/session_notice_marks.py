@@ -57,6 +57,9 @@ def notice_row_shown(slot: Any, text: str) -> bool:
         if row.get("role") == "notice" and row.get("content") == text
     ]
     if not rows:
-        return bool(getattr(slot, "_disk_older_count", 0))
+        # The second count also holds the rows a size rotation archived.
+        return bool(
+            getattr(slot, "_disk_older_count", 0) or getattr(slot, "_disk_older_durable_count", 0)
+        )
     replacing = {id(row) for row in getattr(getattr(slot, "_regenerate_target", None), "rows", ())}
     return any(id(row) not in replacing for row in rows)

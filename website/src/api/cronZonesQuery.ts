@@ -7,6 +7,8 @@ export interface CronZones {
   hostTz: string | null
   /** What a job with no zone of its own follows: the configured zone, or 'local'. */
   defaultTz: string
+  /** True only on an edition with a host sign-in: a new agent job offers its wait switch. */
+  hostSignIn: boolean
 }
 
 /**
@@ -19,7 +21,7 @@ export interface CronZones {
 export const cronZonesQuery = {
   queryKey: ['crons', 'zones'] as const,
   queryFn: (): Promise<CronZones> =>
-    api.crons().then((r) => ({ hostTz: r.host_tz ?? null, defaultTz: r.default_tz || 'local' })),
+    api.crons().then((r) => ({ hostTz: r.host_tz ?? null, defaultTz: r.default_tz || 'local', hostSignIn: r.host_sign_in === true })),
   staleTime: 60_000,
   refetchInterval: 60_000,
 }

@@ -236,6 +236,14 @@ def test_audit_omits_unrelated_skills(loader):
     assert loader.audit()["clusters"] == []
 
 
+def test_audit_keeps_a_hindi_word_whole_across_its_vowel_signs(loader):
+    # Split at vowel signs and virama, the triggers are consonants: {ट, स} and {स, ट, शन}.
+    _live(loader, "run-tests", "सारे टेस्ट चलाता है", "टेस्ट")
+    _live(loader, "station-taxi", "स्टेशन के लिए टैक्सी बुक करता है", "स्टेशन")
+
+    assert loader.audit()["clusters"] == []
+
+
 def test_audit_compares_live_skills_with_each_other(loader):
     _live(loader, "deploy-live", "deploy static service", "publish demo")
     _live(loader, "publish-live", "deploy static website", "ship preview")

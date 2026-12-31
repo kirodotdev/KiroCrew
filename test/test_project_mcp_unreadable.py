@@ -84,13 +84,16 @@ async def test_boot_continues_while_the_scan_runs(home, tmp_path, monkeypatch):
 
     seen: dict[str, bool] = {}
 
-    async def checkpoint():
+    def checkpoint(_step):
         seen["settled"] = approvals._MIGRATION_SETTLED.is_set()
         raise ServicesCheckpoint
 
     monkeypatch.setattr(approvals, "_migrate", _slow_migrate)
     gateway = SimpleNamespace(
-        _slack_enabled=False, _warn_if_kiro_cli_outdated=checkpoint, _background_tasks=set()
+        _slack_enabled=False,
+        _warn_if_kiro_cli_outdated=None,
+        _after_ready_steps=SimpleNamespace(append=checkpoint),
+        _background_tasks=set(),
     )
     with pytest.raises(ServicesCheckpoint):
         await GatewayOrchestrator._init_services(gateway)

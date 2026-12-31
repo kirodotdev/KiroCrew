@@ -37,6 +37,8 @@ describe('a queued turn is in flight, not running', () => {
     expect(openedSessionRunning(slots, 'root')).toBe(false)
     const started = [slots[0], { ...slots[1], admission_queued: false }] as unknown as ChatSlot[]
     expect(openedSessionRunning(started, 'root')).toBe(true)
+    const batch = [slots[0], { key: 'w1', created_by: 'root', running: false, subagents_running: true }] as unknown as ChatSlot[]
+    expect(openedSessionRunning(batch, 'root')).toBe(true)
   })
 
   it("memberState: a queued member is not 'working' even in the sidebar's wider running set", () => {

@@ -82,11 +82,14 @@ EXPECTED_LAUNCH_REGISTRY = {
     # DCR) with a client secret, so visible as "needs configuration" while
     # launch-gated, like the Google cards.
     "slack",
+    # Figma's own hosted server admits the Kiro Agent engine's client, so it is
+    # not vendor-pending; launch-gated until the manual gate checks its revoke surface.
+    "figma",
 }
 # Tier 3: the vendor admits OAuth clients from an allowlist or waitlist, so no
 # amount of local verification can pass the gate until Kiro is admitted. They
 # are excluded from get_all_providers() as well as from the grid.
-VENDOR_APPROVAL_PENDING = {"canva", "dropbox", "figma", "square"}
+VENDOR_APPROVAL_PENDING = {"canva", "dropbox", "square"}
 # Registered so the OAuth banner allowlist stays registry-derived, but held back
 # from the Connect grid: GitHub until the Kiro app is registered, Superhuman until
 # a logged-in check records its revoke surface and walks the consent flow, and
@@ -120,6 +123,7 @@ LAUNCH_GATED = {
     "railway",
     "quo",
     "slack",
+    "figma",
 } | VENDOR_APPROVAL_PENDING
 
 
@@ -476,11 +480,11 @@ def test_client_id_must_be_a_non_empty_string_when_present(tmp_path, bad):
 def test_unknown_fields_are_still_rejected(tmp_path):
     """Optional client_id must not widen the schema to arbitrary keys."""
     payload = get_all_registry_providers()
-    payload[0]["client_secret"] = "nope"
+    payload[0]["client_password"] = "nope"
     registry_path = tmp_path / "registry.json"
     registry_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    with pytest.raises(RegistryValidationError, match="unknown fields: client_secret"):
+    with pytest.raises(RegistryValidationError, match="unknown fields: client_password"):
         _load_registry(registry_path)
 
 

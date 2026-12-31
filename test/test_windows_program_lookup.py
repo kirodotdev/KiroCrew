@@ -165,6 +165,36 @@ def test_config_edit_starts_the_editor_with_the_users_environment(monkeypatch, t
     assert seen["env"] == dict(os.environ)
 
 
+@pytest.mark.parametrize("windows", [False, True])
+@pytest.mark.parametrize("kind", ["unresolved", "with-arguments", "folder", "not-executable"])
+def test_an_editor_that_cannot_start_prints_one_line_and_exits_1(
+    monkeypatch, tmp_path, capsys, windows, kind
+):
+    folder = tmp_path / "an-editor-folder"
+    folder.mkdir()
+    plain = tmp_path / "not-executable"
+    plain.write_text("")
+    editor = {
+        "unresolved": "qrnoexist",
+        "with-arguments": "qrnoexist --wait",
+        "folder": str(folder),
+        "not-executable": str(plain),
+    }[kind]
+    # An empty PATH, so a bare name resolves nowhere whatever this host has installed.
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    monkeypatch.setattr(pc, "IS_WINDOWS", windows)
+
+    with pytest.raises(SystemExit) as exc:
+        cli_config._run_editor(editor, tmp_path / "config.json")
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1
+    assert repr(editor) in err
+    assert "Set EDITOR to one program on PATH with no arguments" in err
+    assert err.rstrip().endswith("e.g. notepad" if windows else "e.g. vi")
+
+
 def _record_writes(monkeypatch, events: list[tuple[str, ...]]) -> None:
     """From here on, record the setting's ``os.unsetenv``/``os.putenv`` calls instead.
 

@@ -45,20 +45,21 @@ describe('the run time limit in the job form', () => {
   })
 
   it('sends a changed limit in seconds', () => {
-    const f = { ...parseJobDefaults(makeJob()), timeLimitMin: 90 }
-    expect(buildBody(f, 'UTC', () => {}, true)!.timeout_secs).toBe(5400)
+    const opened = parseJobDefaults(makeJob())
+    expect(buildBody({ ...opened, timeLimitMin: 90 }, 'UTC', () => {}, { ...opened, tz: null })!.timeout_secs).toBe(5400)
   })
 
   it('sends nothing for an unchanged limit, on create and edit alike', () => {
     expect(buildBody({ ...parseJobDefaults(undefined), name: 'n', message: 'm' }, 'UTC', () => {})!.timeout_secs).toBeUndefined()
-    expect(buildBody(parseJobDefaults(makeJob({ timeout_secs: 7200 })), 'UTC', () => {}, true)!.timeout_secs).toBeUndefined()
+    const opened = parseJobDefaults(makeJob({ timeout_secs: 7200 }))
+    expect(buildBody({ ...opened, name: 'renamed' }, 'UTC', () => {}, { ...opened, tz: null })!.timeout_secs).toBeUndefined()
   })
 
   it('leaves a limit set in seconds alone when something else is edited', () => {
     // 1000 s shows as 17 minutes; saving a rename must not store 1020 s.
-    const f = { ...parseJobDefaults(makeJob({ timeout_secs: 1000 })), name: 'renamed' }
-    expect(f.timeLimitMin).toBe(17)
-    expect(buildBody(f, 'UTC', () => {}, true)!.timeout_secs).toBeUndefined()
+    const opened = parseJobDefaults(makeJob({ timeout_secs: 1000 }))
+    expect(opened.timeLimitMin).toBe(17)
+    expect(buildBody({ ...opened, name: 'renamed' }, 'UTC', () => {}, { ...opened, tz: null })!.timeout_secs).toBeUndefined()
   })
 
   it('names a stored limit that is not a whole number of minutes', () => {
@@ -85,8 +86,8 @@ describe('the run time limit in the job form', () => {
   })
 
   it('offers the limit on a script job too: it bounds every kind of run', () => {
-    const f = { ...parseJobDefaults(makeJob({ script: '~/.kiro/crew/crons/f.py:run', message: '' })), timeLimitMin: 45 }
-    expect(buildBody(f, 'UTC', () => {}, true)!.timeout_secs).toBe(2700)
+    const opened = parseJobDefaults(makeJob({ script: '~/.kiro/crew/crons/f.py:run', message: '' }))
+    expect(buildBody({ ...opened, timeLimitMin: 45 }, 'UTC', () => {}, { ...opened, tz: null })!.timeout_secs).toBe(2700)
   })
 
   it.each(['vertical', 'horizontal'] as const)('edits the limit through the %s layout', async layout => {

@@ -446,7 +446,7 @@ def test_the_in_gateway_path_clears_inside_the_lock_via_the_live_map(tmp_path):
         "would decline; the in-gateway path must use the live map"
     )
 
-    lock_open = handler.index("async with app_lifecycle_lock(name):")
+    lock_open = handler.index("app_lifecycle_lock(name):")
     # The lock body is indented past its ``async with``; the first line back at that
     # statement's own indent ends the block.
     lock_end = handler.index("\n    if not result.ok:", lock_open)
@@ -879,7 +879,7 @@ async def test_a_flush_that_fails_does_not_abandon_the_rest_of_the_uninstall(
             return_value=MagicMock(ok=True, to_dict=lambda: {"ok": True}),
         ),
         patch("kiro_crew.apps.routes.stop_app_backend", return_value=None),
-        patch("kiro_crew.apps.routes.deregister_app", return_value=None),
+        patch("kiro_crew.apps.routes.deregister_app", return_value=bridges.RegistrationResult()),
         patch(
             "kiro_crew.apps.teardown.on_app_disable",
             new_callable=AsyncMock,
@@ -1000,7 +1000,7 @@ async def test_a_teardown_that_raises_still_leaves_the_suppression_durable(tmp_p
             return_value=MagicMock(ok=True, to_dict=lambda: {"ok": True}),
         ),
         patch("kiro_crew.apps.routes.stop_app_backend", return_value=None),
-        patch("kiro_crew.apps.routes.deregister_app", return_value=None),
+        patch("kiro_crew.apps.routes.deregister_app", return_value=bridges.RegistrationResult()),
         patch(
             "kiro_crew.apps.teardown.on_app_disable",
             new_callable=AsyncMock,

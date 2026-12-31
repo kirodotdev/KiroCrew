@@ -274,6 +274,8 @@ def yolo_grant_fields() -> dict[str, Any]:
     An in-memory read, so it stays on the loop. Not in ``status_snapshot``: that
     snapshot also rides the Tier-0 frame every app socket receives.
     """
+    from kiro_crew.dashboard import chat_yolo, yolo_migration
+
     grant = safety_override().status()
     # Whole seconds: the deadline's wall-clock conversion moves by microseconds on
     # every read, and a value that changes each push defeats the client's skip of
@@ -290,4 +292,10 @@ def yolo_grant_fields() -> dict[str, Any]:
         # config, or ad-hoc under yolo_duration: until_shutdown).
         # ``yolo_remaining_secs`` is -1 and ``yolo_expires_at`` empty then.
         "yolo_until_shutdown": grant.permanent,
+        # Where YOLO applies (Settings > Security): "off", "gateway" or "chat".
+        "yolo_scope": chat_yolo.scope(),
+        # The one-time banner for an old YOLO that became Trust on all chats.
+        "yolo_migration_notice": yolo_migration.notice_pending(),
+        # That banner's other text: the policy denies Trust, so the chats stayed Normal.
+        "yolo_migration_kept_normal": yolo_migration.notice_kept_normal(),
     }

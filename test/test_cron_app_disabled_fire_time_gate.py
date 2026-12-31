@@ -14,12 +14,15 @@ from __future__ import annotations
 import logging
 from unittest.mock import patch
 
+import governance_chokepoints_helpers as governance
 import pytest
 from test_cron_gateway_integration import (
     _make_command_job,
     _make_gw,
     _run_command_callback,
 )
+
+_isolate = governance._isolate  # the fixture: no policy of another test
 
 _APP = "ops-mission-control"
 _OK = {"status": "ok", "output": "hello\n", "exit_code": 0}
@@ -91,6 +94,31 @@ class TestDisabledAppCronIsSkipped:
         assert job.last_status == "ok"
         assert result is not None
         mock_run.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_a_job_of_an_app_the_policy_excludes_is_skipped_and_kept(self):
+        """The app is on. The job runs again as soon as the policy admits it."""
+        gw = _make_gw()
+        job = _app_owned_job()
+        cap, cmd = _allow_other_gates()
+        policy = {"version": 1, "boot": {"fail_closed": True}}
+        with (
+            cap,
+            cmd,
+            patch("kiro_crew.apps.manager.app_enabled_state", return_value=True),
+        ):
+            governance._install({**policy, "apps": {"mode": "deny", "deny": [_APP]}})
+            result, mock_run = await _run_command_callback(gw, job, _OK)
+            assert result is None
+            mock_run.assert_not_called()
+            assert "not let run by the host's policy" in (job.last_error or "")
+            gw.cron_svc.remove_job_async.assert_not_called()
+            assert job.enabled is True and job.fire_time_denied is True
+            assert job.consecutive_failures == 0, "no failure of the job: it is never paused for it"
+            governance._install({**policy, "apps": {"mode": "deny", "deny": ["another-app"]}})
+            result, mock_run = await _run_command_callback(gw, job, _OK)
+            mock_run.assert_called_once()
+            assert job.last_status == "ok"
 
     @pytest.mark.asyncio
     async def test_unreadable_app_state_is_skipped_too(self):

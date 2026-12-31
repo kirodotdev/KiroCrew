@@ -16,7 +16,7 @@ import pytest
 
 import kiro_crew.cli_commands_usage as cli_usage_mod
 import kiro_crew.dashboard.handlers.usage as usage_mod
-import kiro_crew.dashboard.handlers.usage_series as series_mod
+import kiro_crew.usage_rows as rows_mod
 from kiro_crew import cli_commands, cli_parser_gateway
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -100,11 +100,11 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     clock = ManualClock(start=FROZEN_LOCAL.timestamp())
     clock.install(monkeypatch, usage_mod, time=False, datetime=True)
-    clock.install(monkeypatch, series_mod, time=True, datetime=True)
+    clock.install(monkeypatch, rows_mod, time=True, datetime=True)
     clock.install(monkeypatch, cli_usage_mod, time=False, datetime=True)
-    monkeypatch.setattr(series_mod, "_SCAN_CACHE", None)
-    monkeypatch.setattr(series_mod, "_SCAN_CACHE_KEY", None)
-    monkeypatch.setattr(series_mod, "_SCAN_CACHE_TS", 0.0)
+    monkeypatch.setattr(rows_mod, "_SCAN_CACHE", None)
+    monkeypatch.setattr(rows_mod, "_SCAN_CACHE_KEY", None)
+    monkeypatch.setattr(rows_mod, "_SCAN_CACHE_TS", 0.0)
     shard_dir = tmp_path / "home" / "usage" / "tokens"
     shard_dir.mkdir(parents=True)
     (shard_dir / f"{FROZEN_LOCAL.date().isoformat()}.jsonl").write_text(
@@ -163,7 +163,7 @@ def test_the_spend_report_is_unchanged_beside_the_view(home, capsys):
     assert {row["key"]: row["credits"] for row in by_model["rows"]} == {
         "model-a": 11.0,
         "model-b": 3.0,
-        series_mod.UNATTRIBUTED_KEY: 0.0,
+        rows_mod.UNATTRIBUTED_KEY: 0.0,
     }
 
 

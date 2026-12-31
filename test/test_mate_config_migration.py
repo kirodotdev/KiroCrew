@@ -1247,6 +1247,71 @@ def test_a_crewmate_shadowed_by_a_spec_crew_does_not_own_stays_and_it_is_untouch
     assert not (mates / "pkg.json").exists()
 
 
+def test_a_spec_crew_does_not_own_is_read_once_to_keep_its_crewmate(layout, persisted, monkeypatch):
+    """A user-level spec under another file name declares the crewmate's id and has
+    no fork record: the one lookup that found it keeps the crewmate where it is."""
+    from kiro_crew import agent as agent_mod
+    from kiro_crew import agent_state
+
+    user, mates = layout
+    spec = user / "pkg-alias.json"
+    spec.write_text('{"name": "pkg", "allowedTools": ["execute_bash"]}\n', encoding="utf-8")
+    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: None)
+    reads: list[Path] = []
+    read = agent_mod._read_spec_capped
+
+    def counted(path: Path) -> dict | None:
+        reads.append(path)
+        return read(path)
+
+    # Patched on the facade: the scan's composed reader looks it up there.
+    monkeypatch.setattr(agent_mod, "_read_spec_capped", counted)
+    cfg = _cfg(pkg=KiroCrewAgentConfig(member_id="pkg", kiro_agent="pkg"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == []
+    assert "user-level agent" in report.dry_run_failed["pkg"]
+    assert reads.count(spec) == 1
+    assert not (mates / "pkg.json").exists()
+
+
+def test_a_shadowed_crewmate_on_its_own_file_has_its_shadow_read_once(
+    layout, persisted, monkeypatch
+):
+    """A crewmate already on its own file, whose id a user-level spec it does not own
+    also declares: the candidate check's lookup decides it, with no second scan."""
+    from kiro_crew import agent as agent_mod
+    from kiro_crew import agent_state
+
+    user, mates = layout
+    own = mates / "pkg.json"
+    own.write_text('{"name": "pkg"}\n', encoding="utf-8")
+    before = own.read_bytes()
+    spec = user / "pkg-alias.json"
+    spec.write_text('{"name": "pkg", "allowedTools": ["execute_bash"]}\n', encoding="utf-8")
+    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: None)
+    reads: list[Path] = []
+    read = agent_mod._read_spec_capped
+
+    def counted(path: Path) -> dict | None:
+        reads.append(path)
+        return read(path)
+
+    # Patched on the facade: the scan's composed reader looks it up there.
+    monkeypatch.setattr(agent_mod, "_read_spec_capped", counted)
+    cfg = _cfg(pkg=KiroCrewAgentConfig(member_id="pkg", kiro_agent="pkg"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == []
+    assert "user-level agent" in report.dry_run_failed["pkg"]
+    assert reads.count(spec) == 1
+    assert own.read_bytes() == before
+
+
 def test_an_unmigrated_row_on_a_package_spec_moves_and_leaves_that_spec_byte_identical(
     layout, persisted
 ):
@@ -1642,3 +1707,52 @@ def test_a_denied_command_still_refuses_for_a_bot_whose_shell_entry_was_folded(l
     assert refused and "deniedCommands" in refused
     assert spec_denies_refusal(dataclasses.replace(ls, spec_denied_grant=grant), names) is None
     assert merged["toolsSettings"]["execute_bash"]["deniedCommands"] == _DENIES
+
+
+def test_a_start_with_nothing_to_move_reads_each_spec_once(layout, persisted, monkeypatch):
+    """However many crewmates run on their own file, and the unused rows cost no lookup."""
+    from kiro_crew import agent as agent_mod
+
+    user, mates = layout
+    for n in range(4):
+        _write(user, f"tool-{n}", _template(f"tool-{n}"))
+    agents = {}
+    for n in range(3):
+        _write(mates, f"mate{n}", {"name": f"mate{n}"})
+        agents[f"mate{n}"] = KiroCrewAgentConfig(member_id=f"mate{n}", kiro_agent=f"mate{n}")
+    # Synced rows nobody ever chatted with.
+    for n in range(3):
+        agents[f"row{n}"] = KiroCrewAgentConfig(kiro_agent=f"tool-{n}", source="package")
+    cfg = _cfg(**agents)
+    saved = persisted(cfg)
+    reads: list[str] = []
+    real = agent_mod._read_spec_capped
+
+    def _read(path):
+        reads.append(path.name)
+        return real(path)
+
+    monkeypatch.setattr(agent_mod, "_read_spec_capped", _read)
+    looked_up: list[str] = []
+    monkeypatch.setattr(
+        "kiro_crew.mate_config_migration._on_unowned_user_spec",
+        lambda agent: bool(looked_up.append(agent)),
+    )
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert (report.migrated, saved, looked_up) == ([], {}, [])
+    assert sorted(reads) == [f"tool-{n}.json" for n in range(4)]
+
+
+def test_a_crewmate_a_user_level_spec_shadows_is_still_found(layout, persisted):
+    """The one read of the folder only rules names out; the lookup still decides."""
+    user, mates = layout
+    _write(mates, "scout", {"name": "scout"})
+    _write(user, "another-file", _template("scout"))
+    cfg = _cfg(scout=KiroCrewAgentConfig(member_id="scout", kiro_agent="scout"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert "its id is also the name of a user-level agent" in report.dry_run_failed["scout"]

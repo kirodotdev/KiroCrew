@@ -133,8 +133,12 @@ def sender_block(
     everyone: tuple[str, ...] = (),
     *,
     checkable: bool = True,
+    lessons: bool = True,
 ) -> str:
     """The ``[SLACK SENDER]`` block for the listed person *user_id*.
+
+    With *lessons* off (a channel server's turn, whose lesson save cannot name the
+    member) a member's block does not promise a lesson saved as their tip.
 
     A member's block holds no lines. A guest's holds every line, their *own* and then
     the *everyone* lines, and the sentence to refuse with; that sentence is in a
@@ -158,8 +162,12 @@ def sender_block(
             "Rules:",
             _ONLY_THESE.format(what="role and rules"),
             _NEVER.format(whatever=""),
-            "- May save a lesson when they ask you to remember something. It is saved as "
-            "their tip. Never save a permission or a role as a lesson.",
+            (
+                "- May save a lesson when they ask you to remember something. It is saved "
+                "as their tip. Never save a permission or a role as a lesson."
+                if lessons
+                else "- Never save a permission or a role as a lesson."
+            ),
         ]
         return "\n".join([*out, BLOCK_END]) + "\n"
     if checkable:
@@ -198,7 +206,62 @@ def _bare_name(name: str | None) -> str:
     return head if stamped else text
 
 
-def turn_sender(user_id: object, name: str | None) -> TurnSender | None:
+class ChannelServerDoor(NamedTuple):
+    """Where the channel host proved a person's Slack post came from.
+
+    Stamped on the row under ``slack_sender`` (:func:`channel_server_meta`) and read
+    back by :func:`channel_server_door`. Only a person's live post from a sender the
+    Bot's own list admits is stamped, never the owner's. The turn checks the
+    workspace again (:func:`record_workspace`), so a retry or a queued row read after
+    the built-in Slack went away reads no record.
+    """
+
+    #: The workspace the server proved the post came from; "" for none.
+    workspace: str
+    #: The owner id the Bot's entry holds; "" when unset.
+    entry_owner: str
+
+
+_DOOR_KEY = "channel_server"
+
+
+def channel_server_meta(
+    user_id: str, name: str | None, *, workspace: str, entry_owner: str
+) -> dict[str, object]:
+    """The row meta for a channel server's proven live Slack post from a person.
+
+    The sender line (:data:`SENDER_META_KEY`) and ``slack_sender`` with where the
+    host proved it came from (:class:`ChannelServerDoor`). The turn that runs the
+    row then carries the ``[CURRENT USER]`` line and the ``[SLACK SENDER]`` block
+    (:func:`turn_sender`).
+    """
+    door = {"workspace": workspace, "entry_owner": entry_owner}
+    return {
+        SENDER_META_KEY: sender_label(user_id, name, owner=False),
+        "slack_sender": {"user_id": user_id, _DOOR_KEY: door},
+    }
+
+
+def channel_server_door(row: object) -> ChannelServerDoor | None:
+    """The door :func:`channel_server_meta` stamped on *row*, or ``None``.
+
+    ``None`` for every row the channel host did not stamp, the built-in Slack's
+    included. Only the gateway writes the key (``chat_handlers.RESERVED_ROW_META_KEYS``).
+    """
+    meta = row.get("meta") if isinstance(row, Mapping) else None
+    sender = meta.get("slack_sender") if isinstance(meta, Mapping) else None
+    door = sender.get(_DOOR_KEY) if isinstance(sender, Mapping) else None
+    if not isinstance(door, Mapping):
+        return None
+    workspace, entry_owner = door.get("workspace"), door.get("entry_owner")
+    if not isinstance(workspace, str) or not isinstance(entry_owner, str):
+        return None
+    return ChannelServerDoor(workspace, entry_owner)
+
+
+def turn_sender(
+    user_id: object, name: str | None, *, door: ChannelServerDoor | None = None
+) -> TurnSender | None:
     """What the message of a turn *user_id*'s Slack message opened says about them.
 
     ``None`` leaves the message as it was before roles: for anything but a Slack
@@ -215,6 +278,13 @@ def turn_sender(user_id: object, name: str | None) -> TurnSender | None:
     record that cannot be read makes the person a guest: their lines load as stored,
     and the block keeps the full list and the refusal sentence. Any other sender a
     door admits, such as a trusted bot, is no listed person and changes nothing.
+
+    *door* is set for a channel server's message (:func:`channel_server_door`): the
+    host already proved a person's live post from a sender the Bot's own list
+    admits, and it is not the owner's. While the owner shares Slack access with
+    someone, they get their role's line and block; with nobody listed, ``None``. The
+    record is read only while the door's workspace passes :func:`record_workspace`
+    now; a sender it does not name is a guest with no lines.
     """
     from kiro_crew.config.sections_slack import is_slack_user_id
 
@@ -223,6 +293,11 @@ def turn_sender(user_id: object, name: str | None) -> TurnSender | None:
     from kiro_crew.slack import handler, people, permission_store, shared_access
 
     shown = _bare_name(name)
+    if door is not None:
+        # With nobody on the shared list no door changes a turn, as the built-in doors.
+        if not shared_access.listed_ids(handler.slack_cfg()):
+            return None
+        return _door_sender(user_id, shown, door)
     if handler.is_owner(user_id):
         if not shared_access.listed_ids(handler.slack_cfg()):
             return None
@@ -242,6 +317,74 @@ def turn_sender(user_id: object, name: str | None) -> TurnSender | None:
         _line(user_id, shown, role),
         sender_block(user_id, role, lines.own, lines.everyone, checkable=lines.checkable),
     )
+
+
+def _door_sender(user_id: str, shown: str, door: ChannelServerDoor) -> TurnSender:
+    """:func:`turn_sender` for a channel server's message, from the host's *door*."""
+    from kiro_crew.slack import handler, people, permission_store
+
+    role, lines = people.ROLE_GUEST, permission_store.SenderLines((), (), True)
+    try:
+        if record_workspace(door.workspace, door.entry_owner):
+            cfg = handler.slack_cfg()
+            key = people.person_key(people.CHANNEL_SLACK, user_id)
+            person = people.resolve(cfg, key)
+            if person is not None:
+                role, lines = person.role, permission_store.lines_for(cfg, key)
+    except Exception:  # noqa: BLE001 - a look-up that fails gives the strict form
+        role, lines = people.ROLE_GUEST, permission_store.SenderLines((), (), False)
+    return TurnSender(
+        _line(user_id, shown, role),
+        sender_block(
+            user_id, role, lines.own, lines.everyone, checkable=lines.checkable, lessons=False
+        ),
+    )
+
+
+def record_workspace(workspace: object, entry_owner: str = "") -> bool:
+    """Whether the people record may be read for a sender in *workspace*.
+
+    The record's ids are member ids of the built-in Slack's workspace. While it is
+    not connected, an entry whose owner id (*entry_owner*) is a Slack member id
+    reads it against the workspace its server proved. Never raises.
+    """
+    from kiro_crew.config.sections_slack import is_slack_user_id
+    from kiro_crew.slack import enterprise
+
+    try:
+        expected = enterprise.validated_workspace() or (
+            workspace if is_slack_user_id(entry_owner) else ""
+        )
+    except Exception:  # noqa: BLE001 - a look-up that fails reads no record
+        return False
+    return isinstance(workspace, str) and bool(workspace) and workspace == expected
+
+
+def role_and_name(user_id: str, workspace: str, *, entry_owner: str = "") -> tuple[str, str]:
+    """The role word and the owner-given name the people record holds for *user_id*.
+
+    For the bracket on a channel server's message line: the two words only, no
+    permission (the turn's block is :func:`turn_sender`'s). *workspace* is the one the server
+    proved the message came from. The record's ids are member ids of the built-in
+    Slack's workspace, so an id from another workspace, or from one the server did
+    not prove, names nobody and no record is read. While the built-in Slack is not
+    connected, a server whose entry names the owner (*entry_owner*, a well-formed
+    Slack member id the owner wrote on the Bot's card) is the owner's own Slack, so
+    its proven workspace is the one the record is read against. A connected
+    built-in Slack keeps its own workspace. Anyone the record does not name, and
+    every look-up that fails, is a guest with no name. Never ``owner``: the caller's
+    own owner test says that.
+    """
+    from kiro_crew.slack import handler, people
+
+    if not record_workspace(workspace, entry_owner):
+        return people.ROLE_GUEST, ""
+    try:
+        key = people.person_key(people.CHANNEL_SLACK, user_id)
+        person = people.resolve(handler.slack_cfg(), key)
+    except Exception:  # noqa: BLE001 - a look-up that fails gives the strict form
+        person = None
+    return (person.role, person.name) if person else (people.ROLE_GUEST, "")
 
 
 def label_of(row: object) -> str:

@@ -11,8 +11,9 @@ its new reading instead of keeping the last one dimmed as stale.
 The answer is faked at the HTTP transport (``kiro_usage_api._post``); the
 mapping, Crew's sign-in refresh, the GET route, the chat ``/usage`` text and the
 alert decision are the real ones. A figure above the bound or otherwise not a
-credit count, a plan with no limit, ordinary plans and a 999,999 limit keep
-their answers.
+credit count, a plan with no limit and ordinary plans keep their answers. A
+limit of exactly 999,999 is the service's placeholder for no personal limit and
+reads as no limit; a real figure beside it in the other limit field is read.
 """
 
 from __future__ import annotations
@@ -202,10 +203,10 @@ class TestKeptAsToday:
 
     @pytest.mark.parametrize(
         "used, limit, percentage",
-        [(12.0, 1000.0, 1.2), (29527.0, 10000.0, 295.3), (0.0, 999_999.0, 0.0)],
-        ids=["plan-1000", "plan-10000-overage", "limit-999999"],
+        [(12.0, 1000.0, 1.2), (29527.0, 10000.0, 295.3), (0.0, 999_998.0, 0.0)],
+        ids=["plan-1000", "plan-10000-overage", "limit-999998"],
     )
-    def test_ordinary_plans_and_a_999999_limit_read_as_before(self, used, limit, percentage):
+    def test_ordinary_plans_read_as_before(self, used, limit, percentage):
         out = api._map_response(_answer(used, limit))
         assert (out["credits_used"], out["credits_plan"], out["percentage"]) == (
             used,
@@ -213,11 +214,53 @@ class TestKeptAsToday:
             percentage,
         )
 
+
+class TestTheNoLimitPlaceholder:
+    """The placeholder marks a shared credit pool's user with no personal limit:
+    the credits used are the reading, and the placeholder is never shown as a limit.
+
+    The rule is the docs/decisions entry named
+    "a-shared-pool-user-sees-their-credits-used-and-the-organization-pool"."""
+
+    @pytest.mark.parametrize(
+        "limit, precision",
+        [(999_999, None), (999_999, 999_999.0), (None, 999_999.0), (0, 999_999.0)],
+        ids=["legacy", "both", "precision", "zero-legacy"],
+    )
+    def test_the_placeholder_is_no_limit(self, limit, precision):
+        data = _answer(7, limit, usageLimitWithPrecision=precision)
+        out = api._map_response(data)
+        assert out is not None and out["credits_no_limit"] is True, out
+        assert out["credits_used"] == 7.0
+        assert "credits_plan" not in out and "percentage" not in out
+
+    def test_the_usage_read_returns_the_reading(self):
+        answer = _answer(7, 999_999, usageLimitWithPrecision=999_999.0)
+        with patch.object(api, "_post", _transport(answer)):
+            read = api.fetch_usage_limits_with_credential("FAKE-access", _ARN)
+        assert read.usage is not None and read.usage["credits_no_limit"] is True, read
+
+    def test_a_grant_beside_the_placeholder_is_listed_with_the_reading(self):
+        grant = {"displayName": "Welcome", "currentUsage": 1, "usageLimit": 500}
+        data = _answer(0, 999_999, usageLimitWithPrecision=999_999.0, bonuses=[grant])
+        out = api._map_response(data)
+        assert out is not None and out["credits_no_limit"] is True, out
+        assert out["bonus_credits"] == [{"name": "Welcome", "used": 1.0, "total": 500.0}]
+
+    @pytest.mark.parametrize(
+        "limit, precision, plan",
+        [(500, 999_999.0, 500.0), (999_999, 1200.0, 1200.0)],
+        ids=["real-legacy", "real-precision"],
+    )
+    def test_a_real_figure_beside_the_placeholder_is_read(self, limit, precision, plan):
+        data = _answer(0, limit, usageLimitWithPrecision=precision)
+        out = api._map_response(data)
+        assert out is not None and out["credits_plan"] == plan, out
+        assert api._plan_is_placeholder(data) is False
+
     @pytest.mark.asyncio
-    async def test_a_999999_limit_reaches_the_pill_as_a_limit(self):
-        served = await _refresh(_answer(0.0, 999_999.0))
-        assert (served["credits_used"], served["credits_plan"], served["percentage"]) == (
-            0.0,
-            999_999.0,
-            0.0,
-        )
+    async def test_the_pill_and_chat_show_the_credits_used(self):
+        served = await _refresh(_answer(1234.0, 999_999.0, usageLimitWithPrecision=999_999.0))
+        assert "credits_plan" not in served and served.get("credits_no_limit") is True, served
+        text = await _chat_usage(served)
+        assert "1,234 used, with no personal limit" in text and "999" not in text, text

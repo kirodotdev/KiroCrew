@@ -8,7 +8,8 @@
  * open detail, then the sheet), and the next press reaches the layer below.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -18,6 +19,7 @@ import type { Notification } from '../types'
 import { LocalOverlayRoot } from '../components/overlayRoot'
 import { NotificationSheet, useNotificationSheet } from '../shell/notifications/notificationSheet'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 
 /** A lower Escape layer, as the sidebar flyout registers one. */
 function FlyoutBelow({ log }: { log: string[] }) {
@@ -112,11 +114,27 @@ describe('bell sheet Escape on the Escape stack', () => {
     expect(log).toEqual([])
   })
 
-  it('an Escape on an armed Clear control disarms it and keeps the sheet', () => {
+  it('one Escape closes the sheet once Smart notification goes off with a card open', () => {
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={new QueryClient()}><Provider store={createTestStore()}><MemoryRouter>{children}</MemoryRouter></Provider></QueryClientProvider>
+    )
+    const { result, rerender } = renderHook(({ smart }) => useNotificationSheet(smart), { wrapper, initialProps: { smart: true } })
+    act(() => { result.current.toggle() })
+    act(() => { result.current.setInboxOpenId('note:1') })
+    expect(result.current.inboxOpenId).toBe('note:1')
+
+    rerender({ smart: false })
+    expect(result.current.inboxOpenId).toBeNull()
+    escape()
+    expect(result.current.open).toBe(false)
+  })
+
+  it('an Escape on an armed Clear control disarms it and keeps the sheet', async () => {
     const log: string[] = []
     const { sheet } = mount(log)
     act(() => { sheet().toggle() })
-    const clear = screen.getByRole('button', { name: /Clear all notifications/i })
+    // The feed loads with the sheet's first opening.
+    const clear = await screen.findByRole('button', { name: /Clear all notifications/i }, LAZY_ROUTE_CHUNK)
     fireEvent.click(clear)
     expect(clear).toHaveAttribute('data-armed')
 

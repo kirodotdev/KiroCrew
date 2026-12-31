@@ -1080,6 +1080,16 @@ export default defineConfig({
         main: fileURLToPath(new URL('./index.html', import.meta.url)),
         ...appWindowEntries(),
       },
+      // rolldown's "avoid redundant chunk loads" pass moves a lazy page's small
+      // shared modules into a bigger chunk the page then has to load whole. Once the
+      // Knowledge graph drew with the Memory graph's parts, it put optimisticRemoval,
+      // telemetryRange and useReturnCount into the Overview chunk, so the lazy
+      // Knowledge, Telemetry and Memory graph pages each pulled ~800 KB more, and it
+      // re-cut the excalidraw and office chunks over their budgets. With it off,
+      // main's build has the same 901 chunks and every lazy page the same size;
+      // `mergeCommonChunks` stays on. Turning off all chunkOptimization
+      // instead puts first-load-3 at 1.27 MB, over its budget.
+      experimental: { chunkOptimization: { avoidRedundantChunkLoads: false } },
       output: {
         // Split the heaviest eager vendor libraries out of the ~6MB main
         // `index` chunk into named, long-term-cacheable vendor chunks. This
@@ -1125,6 +1135,17 @@ export default defineConfig({
         // cause. Measured: 0 cycles here, 2 with it off.
         codeSplitting: {
           groups: [
+            {
+              // Vite's preload helper (`__vitePreload`, wrapped around every lazy
+              // `import()`) in a tiny chunk of its own on the first load. Without this rule
+              // the first group whose library makes an `import()` (vendor-graph-gl,
+              // via cosmos.gl) pulls the helper in as a dependency, and since main
+              // imports the helper, that lazy graph chunk and vendor-d3 join the first
+              // load (+0.9 MB with vite 8.4.4).
+              name: 'vite-preload-helper',
+              priority: 60,
+              test: (id: string) => id.includes('vite/preload-helper'),
+            },
             {
               // React + all context-carrying singletons in ONE chunk so a single
               // module instance is guaranteed and provider/init ordering is

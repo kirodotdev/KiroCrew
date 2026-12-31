@@ -216,6 +216,13 @@ class RunningMarker:
     #: The writing image's id (:data:`_IMAGE`); ``None`` on a marker an older
     #: build wrote.
     image: str | None = None
+    #: How the run was started (the history row's ``trigger``), which the row a
+    #: next start files for a cut run copies. ``"scheduled"`` on a marker an
+    #: older build wrote, as the row read before the field existed.
+    trigger: str = "scheduled"
+    #: The run began as a routine that works in apps (``CronJob.routine_at_start``). ``False`` on
+    #: a marker an older build wrote.
+    routine: bool = False
     #: There is no run-token field: the token that keys a marker to its run is
     #: carried by the file NAME alone (see :func:`marker_path`), which is where
     #: :func:`clear_marker` needs it and :attr:`run_token` reads it.
@@ -316,9 +323,14 @@ def write_marker(
     run: str,
     phase: str = "running",
     notice: CutRunNotice | None = None,
+    trigger: str = "scheduled",
+    routine: bool = False,
 ) -> None:
     """Record that *job_id* is executing in this process, or with ``phase``
     :data:`JITTER_PHASE` that its claimed run is waiting out jitter. Best-effort.
+
+    ``trigger`` is how the run was started, so the row a next start files for
+    a cut run says so (:attr:`RunningMarker.trigger`). ``routine``: it began as a routine.
 
     ``notice`` is a cut run's :class:`CutRunNotice`. A payload it would take past
     the reader's cap is written without its channel fields, or without it:
@@ -347,6 +359,8 @@ def write_marker(
             "pid_start": pid_start,
             "phase": phase,
             "image": _IMAGE,
+            "trigger": trigger,
+            "routine": routine,
         }
         text = json.dumps(payload)
         if notice is not None:
@@ -418,7 +432,19 @@ def _marker_from(data: dict[str, Any], path: Path) -> RunningMarker:
         phase=str(data.get("phase") or "running"),
         notice=_notice_from(data.get("notice")),
         image=data["image"] if isinstance(data.get("image"), str) else None,
+        trigger=_trigger_from(data.get("trigger")),
+        routine=data.get("routine") is True,
     )
+
+
+def _trigger_from(raw: object) -> str:
+    """The trigger a marker payload names, or ``"scheduled"`` for none or a
+    shape this module never writes (a short lower-case word); a bad trigger
+    never makes the marker itself unreadable."""
+    if isinstance(raw, str) and 0 < len(raw) <= 32 and raw.isascii():
+        if raw.replace("_", "").isalpha() and raw.islower():
+            return raw
+    return "scheduled"
 
 
 def read_markers(base_dir: Path) -> list[RunningMarker]:

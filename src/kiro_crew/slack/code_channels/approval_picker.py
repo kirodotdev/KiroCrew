@@ -457,11 +457,13 @@ async def _apply(
     an unverified ``_created_by``. Only the channel session's own change raises.
     """
     from kiro_crew.dashboard.chat_handlers import apply_approval_mode
+    from kiro_crew.dashboard.mode_scope import until_kept_is_read
     from kiro_crew.safety_override import approval_mode_permitted
 
     # The governance check ``POST /api/chat/mode`` makes before it mutates.
     if not await asyncio.to_thread(approval_mode_permitted, mode):
         return False, "the approval-modes policy does not allow it"
+    await until_kept_is_read(state)
     if still_live is not None and not still_live():
         return False, STALE_REASON
     resp = await apply_approval_mode(

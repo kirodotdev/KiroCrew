@@ -14,8 +14,8 @@ const PAGE_REQUEST_CHAIN = () => namedCeiling('PAGE_REQUEST_CHAIN', 5000)
  *
  * Each case here used to fail with no message: a refused bulk archive or delete
  * put the rows back with nothing said, a failed list read rendered onboarding or
- * "no matches", and a failed entity read rendered "No items found". Each now
- * renders an ErrorNotice carrying the server's reason.
+ * "no matches". Each now renders an ErrorNotice carrying the server's reason.
+ * (A failed entity read is the graph's own list now: KnowledgeGraphCoverage.test.tsx.)
  *
  * The heavy children are stubbed, as in KnowledgeIndexCoverage.test.tsx: the
  * contract under test is the page's own.
@@ -49,7 +49,6 @@ const FLAT_ITEM = {
 let mutationError: Error | null
 let countsError: Error | null
 let searchError: Error | null
-let entityItemsError: Error | null
 let countsEmpty: boolean
 
 function api(path: string): Promise<unknown> {
@@ -57,7 +56,6 @@ function api(path: string): Promise<unknown> {
   if (p.startsWith('/items/')) return mutationError ? Promise.reject(mutationError) : Promise.resolve({ ok: true })
   if (p.startsWith('/items')) return searchError ? Promise.reject(searchError) : Promise.resolve({ items: [FLAT_ITEM], total: 1 })
   if (p.startsWith('/source-counts')) return countsError ? Promise.reject(countsError) : Promise.resolve(countsEmpty ? { counts: {}, total: 0 } : { counts: { s1: 1 }, total: 1 })
-  if (p.startsWith('/entities/by-name/')) return entityItemsError ? Promise.reject(entityItemsError) : Promise.resolve([])
   if (p === '/sources') return Promise.resolve([{ id: 's1', name: 'Notes', source_type: 'local_folder', uri: '/n', sync_status: 'synced', item_count: 1 }])
   if (p === '/stats') return Promise.resolve({ items: 1, entities: 0, relations: 0, sources: 1 })
   if (p === '/config') return Promise.resolve({ enabled: true, supported_formats: ['.md'] })
@@ -85,7 +83,6 @@ beforeEach(() => {
   mutationError = null
   countsError = null
   searchError = null
-  entityItemsError = null
   countsEmpty = false
   mockKnowledgeApi.mockImplementation((path: string) => api(path))
 })
@@ -149,17 +146,6 @@ describe('KnowledgePage — failed requests are shown', () => {
     const notice = await screen.findByTestId('knowledge-list-load-error', {}, PAGE_REQUEST_CHAIN())
     expect(notice).toHaveTextContent('search backend down')
     expect(screen.queryByText('No items match your search')).not.toBeInTheDocument()
-  })
-
-  it('a failed entity read is not shown as "No items found"', async () => {
-    entityItemsError = new Error('entity lookup failed')
-    renderPage()
-    await userEvent.click(await screen.findByRole('tab', { name: /Graph/ }, PAGE_REQUEST_CHAIN()))
-    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-pick' }, PAGE_REQUEST_CHAIN()))
-    const notice = await screen.findByTestId('knowledge-entity-items-error', {}, PAGE_REQUEST_CHAIN())
-    expect(notice).toHaveTextContent("Couldn't load the items for this entity")
-    expect(notice).toHaveTextContent('entity lookup failed')
-    expect(screen.queryByText('No items found')).not.toBeInTheDocument()
   })
 
   it('a bulk failure that lands after the selection empties is still shown', async () => {

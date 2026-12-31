@@ -357,13 +357,13 @@ class TestDeletedCopy:
         assert mod.check(ns, texts, f"App repo: {MEETINGS}#7", _unasked) == []
 
     def test_a_live_copy_keeps_the_app_repo_rule(self) -> None:
-        backend, _frontend = mod.wheel_copy_dirs("dev-fleet")
+        backend, _frontend = mod.wheel_copy_dirs("aws-control")
         ns = _ns(("M", f"{backend}server.py"), ("A", f"{backend}new.py"))
-        texts = [_table(_row("dev-fleet"))]
+        texts = [_table(_row("aws-control"))]
         assert mod.check_resurrections(ns, texts, _unasked) == []
         errors = mod.check(ns, texts, "", _unasked)
-        assert len(errors) == 1 and errors[0].startswith("dev-fleet:") and "new.py" in errors[0]
-        body = f"App repo: KiroCrewCaptain/kirocrew-app-dev-fleet@{SHA}"
+        assert len(errors) == 1 and errors[0].startswith("aws-control:") and "new.py" in errors[0]
+        body = f"App repo: KiroCrewCaptain/kirocrew-app-aws-control@{SHA}"
         assert mod.check(ns, texts, body, _unasked) == []
 
     def test_a_row_without_deleted_copy_is_unaffected(self) -> None:

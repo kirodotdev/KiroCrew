@@ -122,6 +122,12 @@ export type LabelCandidate = { id: string; at: Point; text: string; rank: number
   kept?: boolean
   /** The label's lines when it wraps (a topic's name, topicLines); one line when unset. */
   lines?: string[]
+  /** Shortened on purpose, ending in "…" (a Knowledge entity's name with no break that fits):
+   *  placed like any other name, where a memory's or topic's "…" is never shown. */
+  cut?: boolean
+  /** A Knowledge entity's name: told apart by `id`, not by its text (two entities may share a
+   *  shortened name), and shown even when the name itself holds a "…". */
+  byId?: boolean
   /** A topic's disc, its diameter on screen in px: a name the disc can hold is always shown. */
   room?: number
   /** A topic's name in the memories view: the id of the memory it stands on (scanOnScreen).
@@ -356,7 +362,8 @@ function marksUnder(box: LabelBox, marks: ScreenMark[], own: string): number {
 
 /**
  * Up to `max` labels, highest `rank` first, none within `LABEL_GAP` pixels of
- * another, none off screen, and no text twice. `widthOf` measures a label in
+ * another, none off screen, and no text twice (no id twice for a `byId`
+ * candidate). `widthOf` measures a label in
  * pixels at its size; the height is one line of 1.5 times that size.
  *
  * A candidate with `mark` (its mark's size in px) sits beside that mark,
@@ -372,7 +379,7 @@ export function placeLabels(cands: LabelCandidate[], size: Size, max: number, wi
   const out: PlacedLabel[] = []
   // Screen areas no label may cover (the zoom controls), held like placed labels.
   const held = avoid.map(box => ({ box }))
-  const seen = new Set<string>()
+  const seen = new Set<string>(), seenIds = new Set<string>()
   // One topic name per grid cell (by its anchor), so names cover the whole view.
   const taken = new Set<number>()
   const cellOf = (at: Point) => grid ? Math.floor(at.y / (size.height / grid.rows)) * grid.cols + Math.floor(at.x / (size.width / grid.cols)) : -1
@@ -395,8 +402,8 @@ export function placeLabels(cands: LabelCandidate[], size: Size, max: number, wi
     })
   for (const { c, lines, width, height, roomy } of sorted) {
     if (!roomy && counted >= max) break
-    if (seen.has(c.text) || c.text.includes('…')) continue
-    if (!lines.length || lines.some(line => line.includes('…'))) continue
+    if (c.byId ? seenIds.has(c.id) : seen.has(c.text) || (!c.cut && c.text.includes('…'))) continue
+    if (!lines.length || (!c.byId && !c.cut && lines.some(line => line.includes('…')))) continue
     let box: LabelBox | undefined
     if (c.mark !== undefined) {
       const y = c.at.y - height / 2, reach = c.mark / 2 + MARK_GAP - LABEL_PAD
@@ -421,7 +428,7 @@ export function placeLabels(cands: LabelCandidate[], size: Size, max: number, wi
     if (grid && c.centred) taken.add(cellOf(c.at))
     if (roomy) roomyIds.add(c.id)
     else counted++
-    seen.add(c.text)
+    if (c.byId) seenIds.add(c.id); else seen.add(c.text)
     out.push({ ...c, box })
   }
   return out

@@ -36,10 +36,8 @@ from typing import Any
 
 from kiro_crew.atomic_write import atomic_write, text_bytes
 from kiro_crew.computer_use.types import (
-    DRIVER_AUTO,
-    DRIVER_CHOICES,
     STATE_FILE_NAME,
-    STATE_KEY_DRIVER,
+    STATE_KEY_DESKTOP_AGENT_SCREENSHOTS,
     STATE_KEY_ENABLED,
     STATE_KEY_KEEP_SCREEN_AWAKE,
     STATE_KEY_VIRTUAL_DESKTOP,
@@ -48,6 +46,7 @@ from kiro_crew.computer_use.types import (
 from kiro_crew.config import live as config_live
 from kiro_crew.config import loader as config_loader
 from kiro_crew.config import loosening_provenance
+from kiro_crew.config.loader_document import _config_write_lock
 from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
@@ -202,18 +201,6 @@ def locked_by_edition() -> bool:
     return scope_locked_by_edition(_GOVERNANCE_SCOPE)
 
 
-def driver_choice(state: "dict | None" = None) -> str:
-    """Which desktop driver the owner chose: ``auto``, ``native`` or ``upstream``.
-
-    Kept in the keystone (not ``config.json``) because ``upstream`` runs a
-    downloaded third-party binary, which is the owner's call, not the agent's. An
-    absent or unknown value reads as ``auto``, the per-platform default.
-    """
-    data = load_state() if state is None else state
-    value = data.get(STATE_KEY_DRIVER)
-    return value if value in DRIVER_CHOICES else DRIVER_AUTO
-
-
 def keep_screen_awake(state: "dict | None" = None, *, audit_tool: str = "") -> bool:
     """Whether the owner turned on keeping the screen awake while Computer Use acts.
 
@@ -239,6 +226,23 @@ def virtual_desktop(state: "dict | None" = None) -> bool:
     """
     data = load_state() if state is None else state
     return data.get(STATE_KEY_VIRTUAL_DESKTOP) is True
+
+
+def desktop_agent_screenshots(state: "dict | None" = None) -> bool:
+    """Whether the owner let the desktop agent's ``computer_*`` results carry screenshots.
+
+    Kept in the keystone (not ``config.json``) because it decides whether pixels of the
+    operator's screen reach the model for a chat the desktop agent runs, which is the
+    owner's call, not the agent's. Only a real JSON ``true`` turns it on: an absent
+    leaf, any other value, and a file that cannot be read all keep screenshots off.
+    Never raises.
+    """
+    try:
+        data = load_state() if state is None else state
+        return isinstance(data, dict) and data.get(STATE_KEY_DESKTOP_AGENT_SCREENSHOTS) is True
+    except Exception:
+        logger.debug("desktop agent screenshot switch read failed", exc_info=True)
+        return False
 
 
 def keep_screen_awake_locked_by_policy(*, audit_tool: str = "") -> bool:
@@ -299,11 +303,15 @@ def save_state(state: dict, *, resolving_pending: bool = False) -> None:
     # the enabled switch it just saved and drops one written directly inside a sandbox
     # (the per-file read-only bind stops covering this file after a rename), and
     # nothing landed on the name around the rename is endorsed. The same bytes are
-    # published, so the copy equals the file on every platform.
-    with loosening_provenance.endorsing(
-        loosening_provenance.LEAF_COMPUTER_USE, text, resolving_pending=resolving_pending
-    ):
-        atomic_write(path, text, mode=_STATE_FILE_MODE)
+    # published, so the copy equals the file on every platform. Under the file's sidecar
+    # lock, so a gateway starting beside this save (the CLI) does not take it for one that
+    # was interrupted (loosening_provenance.adopt_interrupted_save). Beside *path* itself,
+    # never a link's target: the rename replaces the link.
+    with _config_write_lock(path):
+        with loosening_provenance.endorsing(
+            loosening_provenance.LEAF_COMPUTER_USE, text, resolving_pending=resolving_pending
+        ):
+            atomic_write(path, text, mode=_STATE_FILE_MODE)
     with _save_listeners_lock:
         listeners = list(_save_listeners)
     for listener in listeners:

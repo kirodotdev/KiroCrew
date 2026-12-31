@@ -90,8 +90,8 @@ def browser_choice_resolution(value: object) -> str:
 def browser_isolation_resolution(value: object) -> str:
     """The isolation ``browser.isolation`` of *value* selects. Pure; never logs.
 
-    Anything outside :data:`BROWSER_ISOLATIONS` is ``shared``: the behaviour a
-    browser had before the key existed.
+    Anything outside :data:`BROWSER_ISOLATIONS` is ``shared``: every chat's tabs in
+    the browser's default context.
     """
     if value in BROWSER_ISOLATIONS:
         return str(value)

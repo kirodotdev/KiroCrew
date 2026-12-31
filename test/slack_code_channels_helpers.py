@@ -141,6 +141,12 @@ class FakeState:
     def get_linked_slot(self, ts: str) -> Any:
         return self.linked.get(ts)
 
+    def is_yolo_active(self) -> bool:  # as ``DashboardState.is_yolo_active``
+        from kiro_crew.dashboard import chat_yolo
+        from kiro_crew.safety_override import safety_override
+
+        return bool(safety_override().is_active()) or chat_yolo.any_live()
+
     def get_or_create_slot(self, *_a: Any, **_k: Any) -> Any:  # presence marks a dashboard
         raise AssertionError("create_bound_session is faked in these tests")
 

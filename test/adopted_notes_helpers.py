@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from real_data_home import refuse_real_home
+
 from kiro_crew import sandbox
 from kiro_crew.config.paths import config_dir
 
@@ -24,9 +26,13 @@ NOTES_MANIFEST = {"name": NOTES, "version": "1.0.3", "credentialMasks": ["state/
 
 def install_adopted_notes(home: Path | None = None) -> Path:
     """Write the adopted Notes manifest under *home* (the live data home by default)."""
-    app = (home if home is not None else config_dir()) / "apps" / NOTES
-    app.mkdir(parents=True, exist_ok=True)
+    if home is None:
+        refuse_real_home()  # before ``config_dir()``, which creates the data home
+        home = config_dir()
+    app = home / "apps" / NOTES
     manifest = app / "app.json"
+    refuse_real_home(manifest)
+    app.mkdir(parents=True, exist_ok=True)
     manifest.write_text(json.dumps(NOTES_MANIFEST), encoding="utf-8")
     return manifest
 

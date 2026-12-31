@@ -209,23 +209,33 @@ def read_intent_summary(self: ConversationLog, key: str) -> tuple[dict | None, b
     "this feature is broken" while a stale one reads as "not regenerated
     yet", which is the truth for the transcript the summary was cut from. A
     payload cut from another transcript under the same key reads as no
-    summary.
+    summary, and so does one that cannot be read
+    (:func:`read_intent_summary_strict` tells the two apart).
     """
     try:
-        raw = self._intent_summary_cache_path(key).read_text(encoding="utf-8")
-        data = json.loads(raw)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return read_intent_summary_strict(self, key)
+    except (OSError, ValueError):
+        return None, False
+
+
+def read_intent_summary_strict(log: ConversationLog, key: str) -> tuple[dict | None, bool]:
+    """:func:`read_intent_summary` that raises ``OSError`` or ``ValueError`` for a summary
+    that is there and cannot be read. None saved, and one cut from another transcript, are
+    no fault: ``(None, False)``."""
+    try:
+        data = json.loads(log._intent_summary_cache_path(key).read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return None, False
     if not isinstance(data, dict) or not isinstance(data.get("intents"), list):
+        raise ValueError("the saved summary has another shape")
+    if _cut_from_another_transcript(log, key, data):
         return None, False
-    if _cut_from_another_transcript(self, key, data):
-        return None, False
-    sig = self.session_mtime(key)
+    sig = log.session_mtime(key)
     fresh = (
         sig is not None
         and data.get("sig") == sig
-        and data.get("gen", 0) == self.rotation_generation(key)
-        and not _archive_moved(self, key, data)
+        and data.get("gen", 0) == log.rotation_generation(key)
+        and not _archive_moved(log, key, data)
     )
     return data, not fresh
 

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import source_corpus
 
 from kiro_crew import dbus_client, gh_keyring_handoff, platform_compat
 
@@ -144,11 +145,15 @@ def test_off_linux_nothing_is_read(
 
 
 class _Conn:
-    def __init__(self, items: list[str], secret: object, *, locked: bool = False) -> None:
+    def __init__(
+        self, items: list[str], secret: object, *, locked: bool = False, reply: object = None
+    ) -> None:
         self.calls: list[tuple[str, str, str, tuple]] = []
         self.items = items
         self.secret = secret
         self.locked = locked
+        # A whole GetSecret reply body, instead of the (oayays) struct around *secret*.
+        self.reply = reply
         self.closed = False
 
     def call(
@@ -160,6 +165,8 @@ class _Conn:
         if member == "SearchItems":
             return ([], self.items) if self.locked else (self.items, [])
         if member == "GetSecret":
+            if self.reply is not None:
+                return (self.reply,)
             return (("/s", b"", self.secret, "text/plain"),)
         return ()
 
@@ -198,9 +205,10 @@ def test_a_secret_that_is_not_a_token_is_dropped(
     assert _REAL_KEYRING_TOKEN("github.com", {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/b"}) == ""
 
 
-def test_no_bus_means_no_token(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("error", ["DBusConnectError", "DBusNoListener"])
+def test_no_bus_means_no_token(error: str, monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(address: str, **kw: Any) -> Any:
-        raise dbus_client.DBusConnectError("nothing")
+        raise getattr(dbus_client, error)("nothing")
 
     monkeypatch.setattr(dbus_client, "connect", refuse)
     assert _REAL_KEYRING_TOKEN("github.com", {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/b"}) == ""
@@ -218,6 +226,20 @@ def test_a_failing_bus_call_means_no_token(monkeypatch: pytest.MonkeyPatch) -> N
     assert conn.closed
 
 
+@pytest.mark.parametrize("reply", [("/s", b""), 5, {"a": "b"}], ids=["short", "int", "dict"])
+def test_a_reply_of_the_wrong_shape_means_no_token(
+    monkeypatch: pytest.MonkeyPatch, reply: object
+) -> None:
+    conn = _Conn(["/item"], b"gho", reply=reply)
+    _with_bus(monkeypatch, conn)
+    try:
+        token = _REAL_KEYRING_TOKEN("github.com", {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/b"})
+    except LookupError as exc:
+        pytest.fail(f"an unreadable reply escaped as {exc!r}")
+    assert token == ""
+    assert conn.closed
+
+
 # The gateway's own gh spawns carry it, and nothing else does.
 
 
@@ -229,10 +251,11 @@ def test_only_the_two_gateway_gh_spawns_ask_for_the_token() -> None:
 
     root = Path(gh_keyring_handoff.__file__).resolve().parent
     callers: set[str] = set()
-    for path in root.rglob("*.py"):
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=("gh_keyring_token_env",), skip_syntax_errors=False
+    ):
         if path.name == "gh_keyring_handoff.py":
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             name = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", None)
             if name == "gh_keyring_token_env":
