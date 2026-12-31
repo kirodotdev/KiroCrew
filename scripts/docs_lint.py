@@ -269,6 +269,13 @@ CODE_COUPLED_DOCS: dict[str, tuple[str, ...]] = {
         "website/src/pages/settings/VoicePanel.tsx",
     ),
     "src/kiro_crew/docs/connections.md": ("website/src/pages/settings/mcpManagementModel.ts",),
+    "src/kiro_crew/docs/dashboard.md": (
+        "website/src/pages/settings/ChatPanel.tsx",
+        "website/src/pages/settings/DisplayPanel.tsx",
+        "website/src/pages/settings/GeneralSettings.tsx",
+        "website/src/pages/settings/NotificationsPanel.tsx",
+        "website/src/pages/settings/SkillsPanel.tsx",
+    ),
     "src/kiro_crew/docs/discord-integration.md": ("website/src/pages/settings/DiscordPanel.tsx",),
     "src/kiro_crew/docs/feishu-integration.md": ("website/src/pages/settings/FeishuPanel.tsx",),
     "src/kiro_crew/docs/imessage-integration.md": ("website/src/pages/settings/IMessagePanel.tsx",),
