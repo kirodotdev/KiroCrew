@@ -168,7 +168,7 @@ function originOf(url) {
  *   reloading, its renderer died)
  * @param {() => void} [deps.onHidden] the panel's window hid, whatever hid it
  * @param {() => void} [deps.onShown] the panel's window shows, whatever showed it, or was placed again
- * @param {{ pressed: () => void, keysLeft: () => void, shown: () => void, hiding: (hasKeys: boolean) => unknown }} [deps.front]
+ * @param {{ looked: () => void, tookKeys: () => void, pressed: () => void, keysLeft: () => void, shown: () => void, hiding: (hasKeys: boolean) => unknown }} [deps.front]
  *   gives the front back to the app a click on the panel took it from (front-return.js)
  * @param {(line: string) => void} [deps.log]
  */
@@ -185,7 +185,7 @@ function createPanelWindow({
   onGone = () => {},
   onHidden = () => {},
   onShown = () => {},
-  front = { pressed: () => {}, keysLeft: () => {}, shown: () => {}, hiding: () => {} },
+  front = { looked: () => {}, tookKeys: () => {}, pressed: () => {}, keysLeft: () => {}, shown: () => {}, hiding: () => {} },
   log = () => {},
 }) {
   const dashboardOrigin = originOf(backendUrl);
@@ -348,7 +348,10 @@ function createPanelWindow({
         first = false;
         tell(false, mouse);
       }
-      if (mouse.type !== "mouseDown") return;
+      if (mouse.type !== "mouseDown") {
+        if (!hasKeys) front.looked();
+        return;
+      }
       front.pressed();
       const activates = !stopped && (!hasKeys || (owedSince !== null && recent(owedSince)));
       owedSince = null;
@@ -569,7 +572,11 @@ function createPanelWindow({
       }
       if (focus === true) {
         focusedAt = performance.now();
+        const had = panel.isFocused();
         panel.focus();
+        if (!had) front.tookKeys();
+      } else if (!panel.isFocused()) {
+        front.looked();
       }
       return panel;
     },
