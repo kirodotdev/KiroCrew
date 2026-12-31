@@ -150,7 +150,7 @@ export function useHideTip(on: boolean, face: string): HideTip {
  *  second sentence. During a run the shortcut stops it, so the menu bar comes first, and
  *  the shortcut is named for what it does; while only sub-agents work it opens the panel. */
 function hideWords(panel: DesktopAgentPanel, { shortcut, menuBar }: HideTip): string {
-  const does = i18nT(panel.listening || panel.speaking ? 'desktopAgent.panel.stop_and_hide' : 'desktopAgent.panel.hide_only')
+  const does = i18nT(panel.handsFree.talk ? 'desktopAgent.talk.end_and_hide' : panel.listening || panel.speaking ? 'desktopAgent.panel.stop_and_hide' : 'desktopAgent.panel.hide_only')
   const stops = panel.stoppable && !panel.helpersOnly
   const fromMenu = menuBar ? i18nT('desktopAgent.panel.reopen_menu_bar') : ''
   const withKeys = shortcut ? i18nT(stops ? 'desktopAgent.panel.stop_run_shortcut' : 'desktopAgent.panel.reopen_shortcut', { shortcut }) : ''
@@ -172,7 +172,7 @@ export function HideButton({ panel }: { panel: DesktopAgentPanel }) {
     <>
       <Button
         type="button"
-        aria-label={i18nT('desktopAgent.panel.hide')}
+        aria-label={i18nT(panel.handsFree.talk && !panel.live ? 'desktopAgent.talk.end' : 'desktopAgent.panel.hide')}
         aria-describedby={said}
         // No hint of the page or of macOS over the line.
         title=""

@@ -29,6 +29,7 @@ from kiro_crew.platform.interfaces import (
     DUPLEX_NO_ANSWER,
     DUPLEX_NO_PERMISSION,
     DUPLEX_NOT_READY,
+    DUPLEX_TOO_MANY,
     DuplexSession,
     Ended,
     Speech,
@@ -70,7 +71,13 @@ CODE_REVOKED = "duplex_provider_changed"
 CODE_OFF = "duplex_off"
 #: Why a provider did not start, where the page has words for it.
 START_CODES = frozenset(
-    {DUPLEX_NOT_READY, DUPLEX_NO_PERMISSION, DUPLEX_NO_ANSWER, DUPLEX_ACCOUNT_WAITS}
+    {
+        DUPLEX_NOT_READY,
+        DUPLEX_NO_PERMISSION,
+        DUPLEX_NO_ANSWER,
+        DUPLEX_ACCOUNT_WAITS,
+        DUPLEX_TOO_MANY,
+    }
 )
 
 SAID_DONE = "done"

@@ -643,7 +643,7 @@ By the owner's decision of 2026-12-30. In this mode the provider's model hears, 
 - **Choice: a sentence that claims a finish is not held back.** It is counted, in numbers alone. The model gets the real states as the person begins to speak, and with each tool answer. Words of several languages cannot decide what may be said.
 - **Choice: a task that operates apps is a request of the panel, one at a time.** Any other task is a chat, and several run at once.
 
-**Phases.** As built: the backend. No page asks for it yet. Then the page (the choice in Settings, Chinese read aloud), a spoken yes for ordinary cards, and direct steps in apps.
+**Phases.** As built: the backend, then the page (the choice in Settings, the voice and its transcript in the panel, Chinese read aloud, a task's card on the panel). Then a spoken yes for ordinary cards, and direct steps in apps.
 
 The shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md), **The live voice as a foreground agent.**
 

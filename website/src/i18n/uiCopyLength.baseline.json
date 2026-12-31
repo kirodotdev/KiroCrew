@@ -141,11 +141,6 @@
     "sharedCrew.refused_containment"
   ],
   "settings": [
-    "desktopAgent.card.live_voice_hears",
-    "desktopAgent.card.live_voice_tip",
-    "desktopAgent.card.nova_sonic_about",
-    "desktopAgent.card.nova_sonic_profile_hint",
-    "desktopAgent.card.nova_sonic_withdraw",
     "pages.settings.aboutPanel.applying_restart_note",
     "pages.settings.aboutPanel.arm_ended_without_update",
     "pages.settings.aboutPanel.arm_offer_withdrawn",

@@ -47,7 +47,7 @@ function clip(content: { px: number }) {
 }
 
 const panelOf = (over: Record<string, unknown> = {}) => ({
-  live: true, stoppable: true, run: 'running', stopping: false, listening: false, speaking: false, slot: 'desktop-1',
+  live: true, stoppable: true, run: 'running', stopping: false, listening: false, speaking: false, slot: 'desktop-1', handsFree: { talk: null },
   stop: vi.fn(), pause: vi.fn(), resume: vi.fn(), closePanel: vi.fn(), feed: { steps: [STEP], reply: '', replyLast: false, streaming: false }, ...over,
 }) as unknown as DesktopAgentPanel
 const ended = (reply = '') => panelOf({ live: false, stoppable: false, run: 'idle', feed: { steps: [STEP], reply, replyLast: true, streaming: false } })

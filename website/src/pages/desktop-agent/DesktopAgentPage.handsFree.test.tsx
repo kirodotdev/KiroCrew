@@ -91,8 +91,11 @@ describe('desktop agent panel: the hands-free session', () => {
     const speakingWord = i18nT('desktopAgent.panel.status_speaking')
     expect(field()).toHaveAttribute('placeholder', listeningWord)
     expect(field().tabIndex).toBe(0)
+    fx.level = 1
     act(() => { view.store.dispatch(setVoicePlaying(true)) })
     expect(field()).toHaveClass('sr-only')
+    // Its ring does not follow the microphone.
+    expect(screen.getByTestId('desktop-agent-ring').style.getPropertyValue('--da-ring-w')).toBe('2px')
     // Tab does not land on what nobody sees.
     expect(field().tabIndex).toBe(-1)
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(speakingWord)
