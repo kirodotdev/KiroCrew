@@ -18811,7 +18811,8 @@
           "nav_dot": "Fichiers de réglages modifiés en dehors de {{productName}}",
           "search_description": "Vérifie les modifications faites aux fichiers de réglages en dehors de {{productName}}, puis applique-les ou abandonne-les.",
           "read_failed": "Impossible de vérifier les fichiers de réglages modifiés en dehors de {{productName}}.",
-          "hint_soft_confirm": "Modifie les commandes cloud irréversibles qui s'exécutent sans demander d'abord."
+          "hint_soft_confirm": "Modifie les commandes cloud irréversibles qui s'exécutent sans demander d'abord.",
+          "hint_share_kiro_sign_in": "Donne à chaque tâche de script et de commande la clé d'API Kiro enregistrée."
         },
         "add": "Ajouter",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "Ajouter un motif de refus personnalisé (regex), ex. rm -rf /tmp/mine",

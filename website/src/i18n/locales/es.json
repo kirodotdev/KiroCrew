@@ -18811,7 +18811,8 @@
           "nav_dot": "Archivos de ajustes cambiados fuera de {{productName}}",
           "search_description": "Revisa los cambios hechos en los archivos de ajustes fuera de {{productName}} y luego aplícalos o descártalos.",
           "read_failed": "No se pudo comprobar si hay archivos de ajustes cambiados fuera de {{productName}}.",
-          "hint_soft_confirm": "Cambia qué comandos de la nube irreversibles se ejecutan sin preguntar antes."
+          "hint_soft_confirm": "Cambia qué comandos de la nube irreversibles se ejecutan sin preguntar antes.",
+          "hint_share_kiro_sign_in": "Da a cada trabajo de script y de comando la clave de API de Kiro guardada."
         },
         "add": "Añadir",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "Añade un patrón de denegación personalizado (regex), p. ej. rm -rf /tmp/mine",

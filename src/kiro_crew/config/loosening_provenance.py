@@ -1281,6 +1281,7 @@ _MAX_SHOWN_PATH = 200
 _CONFIG_SECURITY_KEYS = (
     "agent.sandbox",
     "agent.sandbox_allow_unsandboxed_exec",
+    "cron.share_kiro_sign_in",
     "agent.apps_allow_third_party",
     "hooks.auto_approve_tools",
     # The per-tool "Always allow" grants, which widen what runs the same way.

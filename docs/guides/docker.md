@@ -99,6 +99,16 @@ gateway starts — so they never sit in the long-lived gateway process's
 (same precedence the gateway itself applies), so changing a value in your
 compose `.env` and restarting updates the stored copy.
 
+Because `KIRO_API_KEY` is moved too, a script or command cron job that runs
+`kiro-cli` gets no key and its `kiro-cli` is not signed in. To give those jobs
+the stored key, run `kirocrew config set cron.share_kiro_sign_in true` in the
+container (for example with `docker exec`). It is off by default because the
+key is your model credential, and with it on every script and command job gets
+the key, including one an agent wrote. Where the inner sandbox seals
+`config.json`, a hand edit of it is held as a pending change until you apply it
+in Settings → Security; in a container without the inner sandbox, a hand edit
+takes effect at the next job start.
+
 Four channels are unavailable in the stock image. **Microsoft Teams** needs
 `PyJWT[crypto]==2.15.0` (the `teams` extra), **Feishu** needs
 `lark-oapi>=1.4,<2` (the `feishu` extra), and **WhatsApp** needs

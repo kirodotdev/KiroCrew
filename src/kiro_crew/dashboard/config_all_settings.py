@@ -96,6 +96,9 @@ READONLY_REASONS: dict[str, str] = {
     # Settings -> Security -> Browser.
     "browser.local_network_access": WHY_REACH,
     "agent.kas_api_key_sign_in": WHY_SIGN_IN,
+    # On, every script and command cron child gets the stored KIRO_API_KEY, so a
+    # job the agent wrote can read the owner's model credential (cron_script.py).
+    "cron.share_kiro_sign_in": WHY_SIGN_IN,
     # On, chats use KIRO_API_KEY ahead of the stored Kiro sign-in; Settings ->
     # Kiro account's key form writes it (kas_api_key.py).
     "agent.kas_api_key_first": WHY_SIGN_IN,

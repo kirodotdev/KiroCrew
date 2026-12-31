@@ -17887,7 +17887,8 @@
           "nav_dot": "{{productName}} 밖에서 변경된 설정 파일",
           "search_description": "{{productName}} 밖에서 설정 파일에 한 변경을 검토한 뒤 적용하거나 버리세요.",
           "read_failed": "{{productName}} 밖에서 변경된 설정 파일을 확인하지 못했습니다.",
-          "hint_soft_confirm": "되돌릴 수 없는 클라우드 명령 중 먼저 묻지 않고 실행되는 명령을 바꿉니다."
+          "hint_soft_confirm": "되돌릴 수 없는 클라우드 명령 중 먼저 묻지 않고 실행되는 명령을 바꿉니다.",
+          "hint_share_kiro_sign_in": "모든 스크립트 작업과 명령 작업에 저장된 Kiro API 키를 줍니다."
         },
         "add": "추가",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "사용자 지정 거부 패턴(정규식)을 추가하세요. 예: rm -rf /tmp/mine",

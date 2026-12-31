@@ -20665,6 +20665,7 @@
           "hint_sandbox_off": "İşlem korumalı alanını kapatır.",
           "hint_section": "Dosyanın bu bölümü güvenlik ayarlarını içerir.",
           "hint_soft_confirm": "Geri alınamayan hangi bulut komutlarının önce sormadan çalışacağını değiştirir.",
+          "hint_share_kiro_sign_in": "Her betik ve komut işine kayıtlı Kiro API anahtarını verir.",
           "hint_third_party_apps": "Üçüncü taraf uygulamaların çalışmasına izin verir.",
           "hint_unsandboxed_exec": "Ajanların korumalı alanın dışında komut çalıştırmasına izin verir.",
           "intro": "Bu düzenleme henüz yürürlükte değil. Kullanmak için uygulayın veya {{productName}} tarafından son kaydedilen sürümü geri yüklemek için atın.",
