@@ -262,7 +262,13 @@
       "agent.subagent_result_ttl_secs",
       "agent.completion_keep",
       "agent.completion_keep_chars",
-      "agent.subagent_queue_max_wait_secs"
+      "agent.subagent_queue_max_wait_secs",
+      "agent.session_start_concurrency",
+      "agent.admit_wait_secs",
+      "agent.task_dispatch_window",
+      "agent.recovery_backoff_base_secs",
+      "agent.recovery_backoff_max_secs",
+      "agent.approval_mode"
      ]
     ]
    ],

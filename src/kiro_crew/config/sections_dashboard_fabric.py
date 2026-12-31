@@ -19,8 +19,8 @@ HELP: dict[str, str] = {
         "days to history, hourly, and post a notification. Pinned sessions, app "
         "sessions, the open session, sessions with a running turn, a pending "
         "approval or sub-agents, crew worker sessions and sessions an auto-nudge "
-        "loop drives are kept. 0 = never. With the runtime_fabric feature preview"
-        " on, worker sessions bound to an open work item are not counted toward "
-        "the 450."
+        "loop drives are kept. 0 = never. A change applies at the next hourly "
+        "pass. With the runtime_fabric feature preview on, worker sessions bound "
+        "to an open work item are not counted toward the 450."
     ),
 }
