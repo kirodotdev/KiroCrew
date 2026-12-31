@@ -113,6 +113,22 @@ def test_a_skill_load_hands_the_hook_file_the_skill_name(payloads):
     assert asked == {"id": "skill::obsidian-notes"}
 
 
+def test_a_skill_load_hands_the_hook_file_its_response_as_text(payloads):
+    # The engine's hooks get the load's text, its ``Skill directory:`` line first, which
+    # is the line a skill-usage counter credits the load by.
+    (payload,) = payloads(SKILL_COUNTER, "disclose_context", {"id": "skill::obsidian-notes"})
+    assert payload["tool_response"] == (
+        "Skill directory: /home/u/skills/obsidian-notes\n# Obsidian Notes"
+    )
+
+
+def test_another_tool_keeps_its_response_object(payloads):
+    (payload,) = payloads(EVERY_TOOL, "fs_write", {"path": "/tmp/x", "text": "y"})
+    assert payload["tool_response"] == spec_hook_output(
+        "Skill directory: /home/u/skills/obsidian-notes\n# Obsidian Notes", False
+    )
+
+
 def test_the_anchored_matcher_runs_for_the_skill_tool_only(payloads):
     assert payloads(SKILL_COUNTER, "fs_write", {"path": "/tmp/x", "text": "y"}) == []
 

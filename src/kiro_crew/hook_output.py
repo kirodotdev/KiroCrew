@@ -35,6 +35,20 @@ def spec_hook_output(text: str, cut: bool) -> dict[str, object]:
     return {"output": text, "truncated": cut, "output_length": len(text)}
 
 
+def skill_load_response(tool_name: str, response: dict) -> object:
+    """*response* (:func:`spec_hook_output`) as a hook Kiro Crew runs gets it for *tool_name*.
+
+    ``kiro-cli chat --agent-engine v3`` hands a ``disclose_context`` PostToolUse hook
+    its ``tool_response`` as the load's text, its ``Skill directory: <dir>`` line
+    first, and a skill-usage counter credits the load by that line (AIM's Kiro hook
+    reads only a string). So a KAS skill load gets the text. Every other tool keeps
+    the object: what the engine hands those is not pinned here.
+    """
+    if tool_name == KAS_SKILL_TOOL and isinstance(response.get("output"), str):
+        return response["output"]
+    return response
+
+
 def keep_post_tool_input(
     inputs: dict[str, dict | None], event: object, *, permission_request: bool = False
 ) -> None:
