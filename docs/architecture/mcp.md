@@ -5331,7 +5331,9 @@ answers `tools/list` from):
   create or rotate answer and nowhere else. A send that fails after it left the tool says
   the change may have happened, because the answer that held the token is lost. Refused to a channel agent
   (`channel_dispatch_verbs.py`) and not mounted on an app's turn
-  (`mate_worker_app_turns.py`), as `register_hook` is
+  (`mate_worker_app_turns.py`), as `register_hook` is. The `list` tool also shows the
+  connections that send to the chat, with no token, and names this remove on the rows
+  the session made ([channel-host](../system-specs/modules/channel-host.md))
 - **App-declared tools:** whatever a first-party app declares in its manifest
   `agentTools` block, and the tools of a third-party app's block that the owner
   approved, such as Design Tweak's `design_tweak_update_thread`, Issue
