@@ -1613,17 +1613,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "chat.history-expanded",
-    "label": "History Expanded",
-    "labelKey": "pages.settings.chatPanel.history_expanded",
-    "tab": "chat",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "sessions"
-    }
-  },
-  {
     "id": "chat.idle-compaction-minimum-context",
     "label": "Idle Compaction Minimum Context (%)",
     "labelKey": "pages.settings.chatPanel.idle_compaction_min_context",

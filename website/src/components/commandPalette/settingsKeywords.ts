@@ -186,7 +186,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.folder-suggestions': ['suggest a folder', 'folder suggestion for a new chat', 'sort chats into folders'],
   'chat.follow-up-bar-layout': ['suggested replies layout', 'follow up suggestions', 'suggestion chips layout', 'multiline', 'single line suggestions', 'scrollable suggestions'],
   'chat.hide-empty-folders': ['hide folders with no chats', 'empty folders', 'clean up sidebar folders', 'list view'],
-  'chat.history-expanded': ['expand history', 'history section open', 'show history by default'],
   'chat.idle-compaction-minimum-context': ['summarize', 'save credits'],
   'chat.include-subfolder-contents-in-folder-counts': ['folder count', 'nested folder count', 'subfolder sessions count'],
   'chat.jump-to-the-bottom-when-you-send': ['scroll to bottom', 'auto scroll', 'stay at the bottom', 'jump to latest message', 'scroll on send'],
