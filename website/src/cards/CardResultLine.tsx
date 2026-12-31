@@ -24,6 +24,8 @@ import { MemoryChangesBody, memoryRows } from './MemoryChangesBody'
 import { MemorySendOutcome } from './MemorySendOutcome'
 import { isOneShot, oneShotWhen } from './oneShot'
 import { fmtCardCron } from './scheduleText'
+import { isRestarting, restartedShort, restartSummary } from './RestartCardBody'
+import { RESTART_CARD_KIND } from '../api/cards'
 
 interface CardResultLineProps {
   card: Card
@@ -54,6 +56,7 @@ export function resultSummary(card: Card): string {
 
 /** What an applied card now IS, by kind: "Reminder set: …", "Schedule created: …". */
 function appliedSummary(card: Card, title: string): string {
+  if (card.kind === RESTART_CARD_KIND) return restartSummary(card)
   const name = typeof card.params.name === 'string' && card.params.name.trim() ? card.params.name.trim() : null
   if (card.kind === 'schedule.create' && name) {
     if (isOneShot(card)) {
@@ -80,8 +83,11 @@ const CardResultLine = forwardRef<HTMLDivElement, CardResultLineProps>(function 
   const detailsId = useId()
   const settled = card.status === 'undone' || card.status === 'cancelled'
   const undoable = (card.status === 'applied' || card.status === 'partial') && !!card.plan.undo?.length
-  const Icon = card.status === 'partial' ? AlertTriangle : settled ? (card.status === 'undone' ? RotateCcw : X) : CheckCircle2
-  const tone = card.status === 'partial' ? 'text-warn' : settled ? 'text-muted' : 'text-ok'
+  // A restart card reads Restarting until the next boot reports, and warns when it did not restart or a joined setting did not take.
+  const restarting = card.kind === RESTART_CARD_KIND && isRestarting(card)
+  const short = card.status === 'partial' || (card.kind === RESTART_CARD_KIND && restartedShort(card))
+  const Icon = restarting ? LoaderCircle : short ? AlertTriangle : settled ? (card.status === 'undone' ? RotateCcw : X) : CheckCircle2
+  const tone = restarting ? 'text-muted animate-spin' : short ? 'text-warn' : settled ? 'text-muted' : 'text-ok'
   const changes = cardChanges(card)
   // A memory card's rows are left out of `cardChanges`: its body draws them.
   const bodyRows = memoryRows(card).length > 0

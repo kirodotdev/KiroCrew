@@ -421,6 +421,183 @@ reaps what a cut close left running. `_restart_gateway` also logs each step at
 INFO as it starts, with the time since the first one, so a restart that stalls
 names its step.
 
+**A planned restart keeps a chat's once-a-session answers**
+(`dashboard/kept_session_yeses.py`, [session](session.md),
+[2026-12-28](../../decisions/2026-12-28-a-planned-restart-keeps-a-sessions-yeses.md)).
+The planned restarts are the press of a restart card (`pending_restart.pressed` holds
+it) and the overnight update (`capture(overnight=True)`); `kept_session_yeses.keeps_yeses`
+is the one test. They copy each open chat's Trust answers and the mode's AWS confirms
+before they close the sessions, and write them to a signed kept record as the step right
+before the wake marks, the last before the exec or exit. The next boot gives them back
+to each restored chat still on the same session; a crash earlier in the sequence writes
+nothing. Every other restart (Settings' Restart, a bare `POST /api/restart`, a bind
+refresh, Slack's `/kirocrew restart`) keeps none, so Trust asks once more after it, as
+[2026-12-21](../../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)
+says.
+
+**A change that needs a restart is one restart card** (`change_card_restart.py`,
+`dashboard/pending_restart.py`). A `setting.change` an
+agent proposes on a path the config schema marks `restart=True` writes nothing when it
+is asked for: it opens or joins the gateway's one pending `restart.gateway` card. The
+kind is the gateway's own, so `propose_change` naming it is refused 403
+`use_setting_change`. The card's record lives in the first chat that asked;
+`params.changes` holds the joined writes (a later change to the same setting replaces
+the earlier one and is the later chat's, and a write whose setting already has its
+value, made some other way while the card waited, leaves it at the next join or
+Refresh preview (`pending_restart.refresh`), so its "already has that value" does not
+refuse the rest), `params.asked_by[i]` names the chat that asked
+for `changes[i]`, and `params.asking` maps each asking chat to the note its agent left
+(`propose_change`'s `after_restart_note`, at most 1,000 characters). A join revises the
+card (`CardStore.revise(joined=True)`), so its revision moves and a press of the list as
+it was is refused 409, and each other asking chat gets a card row of its own. A chat
+that asks again while it already holds a row, the one that raised the card included,
+meets the card again at the end of its chat, below its ask, as a repeated proposal
+does (`chat_cards.record_change_asked_again`; the decision of 2026-11-14): its first
+place reads "shown again below", and a row it declined earlier stays declined in its
+record, never live again, since every later outcome folds into the newest row. One join
+runs at a time per store (`pending_restart._join_lock`, held from the read of the
+pending card to its save), so two chats that ask at once land on one card with both
+changes; the join passes the revision it read before its build, so a card a Decline or
+another write moved meanwhile is refused, not written over. The card keeps, per joined
+chat, whether that chat's ask came on a person's turn (`PERSON_ASKS_KEY`, private), so
+the gateway's turn that continues the card in that chat may raise the next card its
+request needs (`guide_turn_origin`, `change_card_restart.asked_on_persons_turn`). That
+flag is worked out once, in `change_cards_propose.propose_in_slot`, from
+`guide_turn_origin.turn_carries_a_persons_request` when the caller passes none, so a
+card raised from a reconnect (`connect_card_raise`) or any other site records it too. The card
+is each asking chat's (`change_card_restart.shown_in`): every one of them lists it, holds
+an open card while it waits, reads it with `get_change_status`, keeps it from being
+retired until all of them are closed, and hears its outcome once (`heard_in`, beside
+the first chat's `reported_status`). Every status the store publishes, and each join's
+new title, is folded into each asking chat's row and told once to that chat's crew log
+(`chat_cards`), so the row draws the live card (`ConversationCard` matches it through
+`cardSlots`) and reads applied, cancelled or expired with it. The browser files each
+update under every asking chat, so a press in one reaches them all. An agent reads the
+card as its own chat sees it (`change_card_restart.agent_view`): its own note only, no
+`asked_by`, and, when the card holds a change another chat asked for, `shared_card`, a
+sentence saying so and naming this chat's own lines, which `propose_change` puts first
+in its `next`. Any outcome but an applied one continues each asking chat
+(`card_continuation`). The dashboard words the title (`title_restart_setting`,
+`title_restart_settings`) and the Restart row (`restart_row_*`, keeping the gateway's
+reason) in the reader's language; the setting rows and the reasons the agents gave stay
+the gateway's text, as on every `setting.change` card. **Each row says which chat asked
+for it.** Every setting row carries `asked_in`, and `params.reasons` maps each asking
+chat to the first reason its agent gave (at most 500 characters). While one chat asks,
+its reason is the card's `reason`; once another joins, the card's `reason` is empty and
+the dashboard draws the rows per asking chat (`website/src/cards/RestartCardRows.tsx`):
+an "Asked in" row naming the chat ("This chat", or the other chat's title, which opens
+it), that chat's reason beside its own rows only, then its rows, and the Restart row
+last. Each chat's reason is labelled with whoever asked there: the Bot whose chat it is
+(`cardProposer(chat, roster)`), else the product name. Read in one of the asking chats, each other chat's "Asked in" row adds "Stays on
+the card if you decline here" (`asked_in_stays`), and Apply names every chat it answers
+for: "Apply for both chats and restart" (`primary_restart_both`) or, past two, "Apply
+for all chats and restart" (`primary_restart_all`). An agent's view drops `asked_in` and `reasons`, so no chat reads another's.
+**A Decline in one asking chat takes only that chat's lines off the card**
+(`pending_restart.leave`, from `POST /api/cards/{id}/cancel` with `slot`). Under
+`_join_lock`, the reverse of a join, it drops that chat's changes, note and reason,
+rebuilds the card (its revision moves, so a stale press is refused 409), hands the
+record to the next asking chat when the declining one held it, and keeps that chat's
+own title (`DECLINED_IN_KEY`, private). The declining chat hears "declined" once with
+its own title (`change_cards_records.outcome_of`), its row reads declined
+(`chat_cards.record_change_left`) and its agent continues (`card_continuation.after_leaving`);
+the other chats see the revised card redrawn, as on a join. The button reads
+"Decline this chat's changes" there (`decline_restart_own`). A Decline with no `slot`,
+or one that would leave no other chat's line still to make (a setting that already has its value, set by hand, is not, as at a join), cancels the whole card as before. A card already being applied is not joined: the next change opens a new one. The plan is each
+joined write, then `POST /api/restart {"force": true}`, so the press restarts under
+running work without the "Work is still running" dialog and the work it cuts resumes as
+below. When `_resolve_restart_target(probe=True)` refuses, the card names the reason in
+a row and has no Apply. Its risk and `widen` are the joined changes' (its
+`build_preview`), so a teammate presses it as the owner does unless a joined change
+widens or writes a setting the config route keeps for the owner (`change_cards_press_rules`,
+below), and it has no Undo. The card hook runs the restart
+step through `pending_restart.run_restart_step`, which holds the card and its asking
+chats' notes for the restart (`pending_restart.pressed`); the restart writes them into
+the same signed `kept_grants.SESSION_YESES_RECORD` as the session yeses
+(`restart_card`), read at that write, so nothing is written before the press. A restart
+that ends with the gateway still serving (refused, or called off) lets go of that hold
+(`pending_restart.restart_ended`, from `_restart_gateway`'s exit), so a later restart is
+no card's and keeps no yeses. The next
+boot's session restore takes that record (`kept_session_yeses.take`, the one guard of
+both), and `restart_resume.resume_after_restart` calls
+`pending_restart.continue_after_restart`, which reads each joined setting back, adds
+`result.restart` (`restarted: true` and those checks) to the card, and gives each asking
+chat exactly one hidden `card_result` gateway turn (`pending_restart.PROMPT`,
+`[Restart card]`) whose row names the card (`CARD_IDS_META_KEY`). Each chat's turn waits
+as a card answer's does (`gateway_wake.turn_when_idle`, "A card's outcome continues the
+asking chat"): it starts only once the chat is idle, so a message the person queued
+after the restart goes first, and a Stop pressed in the chat after the restart (the
+slot's or the session's Stop count moved) or a spent usage limit holds it. A chat being
+resumed after the restart cut it waits for that resumed turn too
+(`resume_comes_first`); every other one starts waiting once the boot apply is done. That
+turn says when the card also held another chat's change and which lines were this
+chat's, and names any setting that does not read back as the card set it.
+**A press that wrote the settings but did not restart says so.** The restart step is
+answered 200 before the restart runs, so `run_restart_step` watches the restart task:
+a refusal after the 200 (another restart's claim, the target, the admission's drain or
+fence, an app update still applying, an error; `state._gateway_restart_refusal`) writes
+`result.restart = {"restarted": false, "reason": …}`, and each asking chat gets one
+`card_result` turn, `pending_restart.NOT_RESTARTED_PROMPT` ("the settings were written
+but Kiro Crew did not restart: <reason>"). A refusal met while the press is still
+saving the card is told once the card is applied (`pending_restart.after_press`), from
+`card_continuation.after_outcome` once, and that press starts no turn of its own in any
+chat or Bot thread (no `[User action]` note either), so a card only Bot threads asked
+for is settled and each thread hears the reason in one turn. At boot, every applied restart card that still has no
+`result.restart` (no record came back: none was written, a user stop ended it, it was
+over 30 minutes old, or its seal failed) is read back as the kept card is: each joined
+setting's value is checked (`_checks`), and the card gets
+`result.restart = {"restarted": true, "checks": …, "code": "restarted_later"}`. Each
+asking chat gets one `card_result` turn, `pending_restart.LATER_PROMPT`, naming the
+settings that read as set and those that do not, which the user can apply by restarting
+from Settings; no chat's note comes back. The dashboard words the code through the
+catalog (`result_restarted_later*`): "… started again later, and … changed", and for
+each one not set, "Restart Kiro Crew from Settings to apply …". An exec the kernel refuses ends the record again
+(`kept_session_yeses.withdraw`).
+The overnight update's restart leaves a pending card pending and writes nothing for it.
+The chats and jobs a press would cut are not in the card's record, which is broadcast:
+`quiescence.Census.named_holders` leaves the gateway only through the owner-gated
+`GET /api/restart`, which the card (`website/src/cards/RestartCardBody.tsx`) reads while
+it is pending, every ten seconds, to show "Restarting stops: …" (`restart_stops`, at most
+five names, then a count) in body text just above the buttons, since the press's restart
+is forced and stops that work. A holder whose name is a slot key (kind `turn`, `queued`,
+`approval` or `background_job`) is named by its chat's title, and one with no chat in the
+list (a background job's own slot) by its kind alone; a scheduled job keeps its job name.
+The update dialog and a Remote Crew's update keep the gateway's names
+(`workInFlight.runningNowLine`). Apply waits for the census's first read
+(`useRestartCensus` in `RestartCardBody.tsx`, used by `ChangeCard`), and "Checking running
+work…" (`restart_census_checking`) stands where the line goes meanwhile. A read that fails
+(`cardsApi.restartCensus` throws rather than answering that nothing runs) shows
+"Couldn't check what the restart would stop." in an `ErrorNotice` with the gateway's own
+reason, such as the 409 of an unreadable policy file, and Retry (`restart_census_failed`,
+`restart_census_retry`; no hand-off, beside the chat's draft), and leaves Apply to the
+person, since the press checks again and reads "Didn't restart" with the reason when it
+cannot. The read runs while the browser calls itself offline too (`networkMode:
+'always'`): the gateway is on this computer. The press notes the restart for the reconnect before its first
+step (`noteGatewayRestart`, cleared again when the gateway refuses); the card then reads
+Restarting until `result.restart` arrives, then Restarted, or "Restarted, but these aren't as the card set them: …"
+(`result_restarted_unset`) for a setting that does not read back as set, or "Didn't restart" with the reason, with no spinner. The `card_result` turn's
+folded row reads "Card answered · result sent to the agent". Pinned
+by `test/test_restart_card.py`, `test/test_restart_card_chats.py`,
+`test/test_restart_card_chat_lines.py`, `test/test_restart_card_joined_asks.py`,
+`test/test_restart_card_refusals.py`, `test/test_kept_session_yeses.py`,
+`website/src/cards/RestartCardBody.test.tsx`, `website/src/cards/RestartCardRows.test.tsx`
+and `website/src/cards/ConversationCard.test.tsx`.
+
+**The restart card restarts through every way Kiro Crew runs**
+(`test/test_restart_card_launchers.py`). Its press is `POST /api/restart`, so it ends
+as `_restart_gateway` does on that launcher. A terminal, a systemd user service and a
+launchd agent replace the process in place (`os.execv`), so the pid a service manager
+tracks stays. So does the desktop app's own gateway on macOS and Linux; the app sets no
+`KIROCREW_DESKTOP_RESTARTS` there, its window waits for the gateway and reloads, and
+its liveness monitor starts the gateway again if the new image does not answer in
+time. On Windows `execv` starts a new process, and the desktop app's own child exits
+with `platform_compat.DESKTOP_RESTART_EXIT_CODE` for the app to start it again. Every
+ending comes after the record holding the notes and the session yeses is on disk, and
+only a user-stop mark or an exec the kernel refuses ends it, so whichever process
+starts next reads both. The card does not use the
+desktop app's own Restart (`gateway:restart`): that stop records the chats it cuts as
+a stop's, which a start on the same build does not resume, and writes no session
+yeses.
+
 **A stop during a restart wins.** Right before the exec `_restart_gateway` asks whether a
 stop came since: the shutdown event, or a `POST /api/shutdown` already answered 200, which
 marks the dashboard state at once (`_shutdown_accepted`) and sets the event a moment later.
@@ -517,6 +694,11 @@ restart too: it sends
 the dashboard state, and `_shutdown` then writes the planned restart's record
 (`stop=False`) instead, so the next start resumes those chats on any build, also when
 the relaunch comes back on the version it left (`test_shutdown_last_stop_record.py`).
+The overnight update's relaunch adds `"overnight": true` (`restartKind()` reads
+`"overnight"` after `noteOvernightRelaunch`), which sets `_shutdown_is_overnight`, and
+that stop also keeps the session yeses as the in-place overnight restart does
+([session](session.md), "A chat's once-a-session answers are kept across a planned
+restart"). The first stage passes both marks to the whole application.
 
 An update reaches its new code through such a stop: the desktop app stops the
 gateway before it installs, a service restart follows `kirocrew update`, and the
@@ -1219,7 +1401,7 @@ ran. The `wakesCrew` grouping above is unchanged: a member-captured sequence sti
 - Cron expression type: `schedule.validate_cron_expr` reads a non-string as invalid, so `PATCH /api/crons/{id}` with a number, list or object `cron` answers 400 `Invalid cron expression` and writes nothing. Pinned by `test/test_cron_patch_cron_expr_type.py`.
 - Random cron fields: croniter draws a fresh value for an `R` field (`R`, `R(0-29)`, `R/15`) on every read, so an unpinned `R 9 * * *` ran at a different minute on each check. `schedule.pin_random_cron_fields(expr, job_id)` replaces each `R` field with croniter's `H` hash of the job id (a bare `R` day of the month hashes within 1-28, a day every month has), so the expression is still accepted, the same job always gets the same pick, and two jobs with one expression can still differ. `fields.build_job` and `fields.apply_job_update` store the pick, and the store load applies it to a job already stored with `R`, so the due check, the preview and the once-a-day gate agree. A schedule change card previews an update's pick with the target job's id, and a create card shows no next run for an `R` field, since the new job's id does not exist yet. A caller comparing an incoming expression with a stored job (`onboarding_import._same_schedule` for import dedup, `apps.bridges_crons._overwritten_fields` for an app re-sync, `change_card_catalog_plans.build_preview` for a schedule update card) pins the incoming one with that job's id first, so the same `R` schedule matches. An expression without `R` (month and day names included) is unchanged. Pinned by `test/test_cron_random_field_pinned.py`.
 - Stored ack list: `store._job_from_record` loads a non-list `acked_items` (null, a number, a string, an object) as no items, as it already loads `acked_item_ids`, so a later ack builds on an empty list instead of answering 500. A list loads as stored. Pinned by `test/test_cron_acked_items_load_guard.py`.
-- History rows the routes serve: each run record stores its job's `job_name` as well as its `job_id`. A job that removed itself (a one-time job after its run, a script job whose run returned Done) keeps its runs in History on purpose, among the newest runs the index keeps, so `GET /api/crons/history` and `kirocrew cron history --all` name a run by the live job's name, else by the name the run stored (`cron_history.history_job_name`), else by its id (a row written before the field). Pinned by `test/test_cron_history_removed_job_name.py`. The three `CronHistoryStore` readers (`get_job_history`, `get_all_history`, `get_run_detail`) skip a row whose `job_name`, `summary`, `error` or `trace` is present but not a string, as they skip a line that is not JSON, because the history routes redact those fields with string scanners. The rewrite paths (trim, delete) still parse with `parse_json_object_line`, so no such row is dropped from disk. Pinned by `test/test_cron_history_non_string_text.py`. `get_all_history(job_ids=None)` serves the shared index, leaving out a row whose `job_id` or `run_id` is set to something other than a string (a `null` reads as unset), which `GET /api/crons/history` and `kirocrew cron history --all` would otherwise fail on when they name the row's job (pinned by `test/test_cron_history_all_non_string_job_id.py`); given `job_ids` it serves each job's own file merged with that job's index rows (one row per `run_id`, a row whose `job_id` or `run_id` is not a string left out, `trace` dropped, newest first by `finished_at`, filtered before paging), so a job whose runs a busier job pushed out of the capped index still lists every run its file keeps. A job id that escapes the directory or names `_index` adds no file rows. Pinned by `test/test_cron_history.py` (`test_job_filtered_history_serves_runs_that_left_the_index`) and `test/test_cron_history_non_string_text.py` (`test_a_non_string_id_row_is_left_out_of_the_job_filtered_history`). `kirocrew cron history` reads through the same three readers and applies the routes' redaction. `get_run_detail` (and `has_run_sync`, which start-up's stall breaker calls) decodes only the lines that hold the run id's text, so opening one run does not decode the other runs' traces; from the first line holding a `\u00XX` escape of one of the id's characters, and for an id with a character other than printable ASCII or with `"`, `\` or `/` from the start, every line is decoded in order, so the row served is always the first match a full scan finds. Pinned by `test/test_cron_history.py` (`test_a_run_detail_decodes_only_the_row_that_holds_its_id`, `test_a_run_detail_answers_as_a_full_scan_does`).
+- History rows the routes serve: each run record stores its job's `job_name` as well as its `job_id`. A job that removed itself (a one-time job after its run, a script job whose run returned Done) keeps its runs in History on purpose, among the newest runs the index keeps, so `GET /api/crons/history` and `kirocrew cron history --all` name a run by the live job's name, else by the name the run stored (`cron_history.history_job_name`), else by its id (a row written before the field). A row of `GET /api/crons/history` also says in `job_exists` whether its job is still stored, so the Executions view does not call a check-in deleted that the job list leaves out. Pinned by `test/test_cron_history_removed_job_name.py`. The three `CronHistoryStore` readers (`get_job_history`, `get_all_history`, `get_run_detail`) skip a row whose `job_name`, `summary`, `error` or `trace` is present but not a string, as they skip a line that is not JSON, because the history routes redact those fields with string scanners. The rewrite paths (trim, delete) still parse with `parse_json_object_line`, so no such row is dropped from disk. Pinned by `test/test_cron_history_non_string_text.py`. `get_all_history(job_ids=None)` serves the shared index, leaving out a row whose `job_id` or `run_id` is set to something other than a string (a `null` reads as unset), which `GET /api/crons/history` and `kirocrew cron history --all` would otherwise fail on when they name the row's job (pinned by `test/test_cron_history_all_non_string_job_id.py`); given `job_ids` it serves each job's own file merged with that job's index rows (one row per `run_id`, a row whose `job_id` or `run_id` is not a string left out, `trace` dropped, newest first by `finished_at`, filtered before paging), so a job whose runs a busier job pushed out of the capped index still lists every run its file keeps. A job id that escapes the directory or names `_index` adds no file rows. Pinned by `test/test_cron_history.py` (`test_job_filtered_history_serves_runs_that_left_the_index`) and `test/test_cron_history_non_string_text.py` (`test_a_non_string_id_row_is_left_out_of_the_job_filtered_history`). `kirocrew cron history` reads through the same three readers and applies the routes' redaction. `get_run_detail` (and `has_run_sync`, which start-up's stall breaker calls) decodes only the lines that hold the run id's text, so opening one run does not decode the other runs' traces; from the first line holding a `\u00XX` escape of one of the id's characters, and for an id with a character other than printable ASCII or with `"`, `\` or `/` from the start, every line is decoded in order, so the row served is always the first match a full scan finds. Pinned by `test/test_cron_history.py` (`test_a_run_detail_decodes_only_the_row_that_holds_its_id`, `test_a_run_detail_answers_as_a_full_scan_does`).
 - Idle runs: a script run that ends in `Skip()` sets the runtime-only `CronJob.idle_run`, and its history row carries `idle: true` (only when the run's status is `success`; older rows have no `idle` and read as not idle). `GET /api/crons/{id}/history?hide_idle=1` drops idle rows whose `trigger` is not `manual` before paging, so `total` counts what is shown and `idle_hidden` counts what was dropped; without the parameter every row is served and `idle_hidden` is 0. A script job's Logs tab (`JobLogsView`, `canHideIdle`) offers a **Hide idle runs** checkbox, off by default and remembered per browser under `kc-cron-logs-hide-idle`, and shows the hidden count beside it. Pinned by `test/test_cron_history_hide_idle.py` and `website/src/test/JobLogsView.hideIdle.test.tsx`.
 - Script run output: `run_script_sandboxed` returns what the script printed as `output` (absent when it printed nothing) on every outcome that reached the child's exit, and on a timeout from what the post-kill drain (`cron_script_procs._drain_after_kill`, which returns the streams) read, or, when the launcher had already exited (**Timeout** below), from what was read up to the timeout and what its pipes still held then: its stdout without the launcher's status line, then its stderr under `stderr:`, granted values scrubbed over the whole capture and each stream kept as its redacted last `_MAX_SCRIPT_OUTPUT_TAIL` chars (`cron_script_redaction._output_tail`: a cut is marked `...` within the limit and starts at a line, unless the kept end is one line longer than the limit). The gateway's script callback puts it on the runtime-only `CronJob.run_output`, reset at each run start before the jitter wait, and the run's history row carries it as its `trace` ahead of any `Done`/`Report` message, so the Logs tab's run detail shows it for a successful and a failed run alike; the row's `summary` is unchanged. An ungranted run's pipes are read as bytes, and `cron_script._script_text` reads each line whole: as UTF-8, else in the locale's encoding (`locale.getencoding`, the ANSI code page on Windows), else as UTF-8 with U+FFFD in place of what UTF-8 cannot read. A line holding both the script's UTF-8 and a program's ANSI bytes is not split; it takes the first of those reads that succeeds. A granted run is read in text mode with no encoding given: UTF-8 when the gateway runs in Python's UTF-8 mode, else the locale's encoding. Pinned by `test/test_cron_script_run_output.py` and `test/test_cron_script_output_encoding.py`.
 - Full disk: a command cron whose shell probe could not start for lack of space (`ENOSPC`, `EDQUOT`) says that the disk is full. The probe is not remembered as failed, so the next run after space is free works, and a job counts at most one such failure toward its auto-pause per `cron_script._POSIX_STRICT_RETRY_SECS`.
@@ -2908,6 +3090,10 @@ shape they were written with and the next trim applies the new retention.
 attribute the store compares against is in bytes. The directory decision above is
 NOT re-run — usability is a property of the filesystem, not of these caps.
 
+**A run's text keeps its messages apart.** `stream_and_collect` puts a blank line where the
+model goes on after a tool call, unless a line already ends there, so a summary does not
+run the last sentence before the call into the first one after it.
+
 **The summary cut keeps the facts (`truncate_summary`).** `append()` is the ONE
 place a summary is truncated: the run recorder in `cron.py` passes the full
 summary, because a cut on the way in would land before the configured cap could
@@ -3173,7 +3359,11 @@ one dismissable notice per save with the server's message, worded "wasn't saved"
 when the server refused it (a 4xx) and "may or may not have been saved" when
 nothing confirmed the outcome. While the dialog holds typed work the page refuses
 an in-app leave or browser Back, and Escape, a press outside the dialog, its X and
-Cancel ask first (`DiscardJobDraftDialog.tsx`), except while a save is in flight.
+Cancel ask first (`DiscardJobDraftDialog.tsx`), except while a save is in flight. The
+Logs tab asks too, as it takes the form away. Pause, Resume, Run now, Cancel run and an
+answer about a script's secrets leave a form with typed work open; without any they
+close the dialog. The four buttons change in place then, so the repeats of a double
+press and of a held Enter on them are dropped.
 Typed work is a field the person moved, so a job changed elsewhere under an
 untouched form does not count.
 
@@ -3694,6 +3884,7 @@ specified compatibility change.
 - `slot_retention.py` — keeps the live slot count under `MAX_LIVE_SLOTS` (500) without a click. The open-tab restore builds tabs newest first and stops building ordinary ones at `RESTORE_SLOT_BUDGET` (400); pinned tabs, tabs in a folder (the recent-sessions restore rebuilds those whatever their age), tabs an armed auto-nudge loop drives, crew worker tabs bound to an open work item (`crew_bound_on_disk`; `ledger_wake.worker_closed` reads a worker with no slot as ended) tabs a restart record names (`restart_resume.recorded_slot_names`, read without consuming it; the resume acts only on built tabs) and tabs someone asked for during the restore (`owed_tabs.ask`) are always built, and the rest stay in history, unrestored and undeleted. If the loop store cannot be read the restore applies no budget. `idle_slot_sweep_loop` runs hourly and, only while the count is at or above `SWEEP_HIGH_WATER` (450, above the restore budget so a fresh boot has headroom), archives slots idle longer than `dashboard.idle_slot_sweep_days` (default 7; 0 turns off this rule only) through `close_slot`, the tab-✕ path. A slot whose folder sets a Chat expiry time (`chat_expiry_hours`, whole hours 1-87600; a folder without one uses the nearest ancestor's, the walk `project_dir` inherits by) follows that instead, at any count, in either direction (`folder_expiry_cutoffs`); the loop starts whatever `idle_slot_sweep_days` says, a pass with no folder expiry in effect and the count below the mark returns before reading any store, and the re-check also keeps a slot filed in another folder since the selection, and every slot while a folder save is still being written. Those archives post no notification: the person set that expiry on the folder, as they would close the tab. Whenever the restore leaves tabs in history or the high-water rule archives some, one `agent` notification (`notify_left_in_history`) says how many and links to `/chat?history=1`. `select_idle_slot_keys` is the one idle selection, shared with the Clean up sessions button (`POST /api/chat/slots/cleanup`): pinned, loop-driven, other-app and unknown-activity slots are kept, and so is an app caller's own slot that runs on another session or transcript (`app_owns_slot_session`, the per-slot checkpoint's rule). So is a slot whose session holds an MCP resource subscription (`resource_subscribed_slot_keys`), and every slot while the subscription store cannot be read. The sweep also keeps running and app-owned slots (closing an app slot tells the app the person dismissed it), any slot holding a paused loop (a resume can land while `close_slot` waits to remove it), a slot a connected owner dashboard reports in the foreground (its `slot_focused` frame, cleared on blur and disconnect), a slot with a pending approval of its own or a coordinator approval routed to it (`pending_coordinator_approvals`, which writes no transcript row and does not set `running`), a slot with attached sub-agent work, and a crew worker tab bound to an open work item. The sub-agent check is the shared fail-closed probe the session spec's idle cleanup uses (see session.md "Idle cleanup"): a probe that cannot answer keeps the slot. The selection and the synchronous re-check ask its in-memory half (running children and deliveries in flight); the sweep asks the full `subagents_attached_async` probe, queued children included, right before that re-check. The re-check runs right before `close_slot`, whose first step retires the slot's loop, and again before the pop. The sweep archives nothing while the auto-nudge service is not running. Past the restore budget a tab whose local metadata is unreadable or absent takes the normal path, so an unreadable tab, or a remote-only one after a remote authority restore, stays in the reopen seed.
 - `chat_utils.py` + `chat_utils_<role>.py` — the shared chat helpers. `dashboard/chat_utils.py` is their only import path: a mirror facade (`kiro_crew._facade_mirror`) that serves every name its owners bind and sends a patch of `chat_utils.<name>` to every owner holding it; owners never import it. The facade keeps the stream chunks, tool and compaction events and slash commands a turn emits, the deprecated model aliases and the transient-notice tokens. **Where new code goes**: `chat_utils_slots.py` (a slot's session, history and transcript keys, and its memory mode across a handover and on its prompts), `chat_utils_display.py` (display redaction, and preparing stored rows for the wire), `chat_utils_turn_text.py` (promise-only closers, unfinished-progress claims, deferred follow-up promises, leaked tool-call markup), `chat_utils_injected_rows.py` (the rows the runner injects, their kinds, the queue's next message), `chat_utils_turn_recovery.py` (stop reasons, empty-turn causes, continuation decisions, reset causes and requeues), `chat_utils_awaits.py` (cancellation-safe awaits for handlers that must finish a write), `chat_utils_completion.py` (the end of a turn: attached sub-agent probes, whether background work will wake the session, the done payload) and `chat_utils_slack_options.py` (Slack option controls and paused mirrors).
 - `change_cards.py` + `change_cards_<role>.py` — the gateway-owned change cards. `dashboard/change_cards.py` is their only import path: a mirror facade (`kiro_crew._facade_mirror`) that serves every name its owners bind and sends a patch of `change_cards.<name>` to every owner holding it; owners never import it, and they log under its logger name. The facade keeps the persisted store: `CardStore`, its locked file write and `card_store_for`. **Where new code goes**: `change_cards_records.py` (a card record's statuses, limits and error codes, `CardError`, the reason and parameter text checks, the derived fields and `rebuild_record`), `change_cards_settings.py` (the settings a card targets: a setting's current value, the settings-registry lookup, `find_settings`, the settings diagnosis and the value checks) and `change_cards_readers.py` (the current-state readers `read_state` and `read_context`, the comparable snapshot and the undo checks, and `build`). `rebuild_record` also accepts a `crewmate.goal` card whose stored `editable` list is `["long_term"]` (stored before its Heartbeat checkbox), so those cards keep their history and Undo. A resumed Undo step is admitted only for kinds whose later steps carry their own compare-and-set (`resumed_undo_is_stale`): the crewmate-creating kinds, `crewmate.capabilities`, and `crewmate.goal`, whose Undo turns the Heartbeat the card turned on off before it takes the goal back (crew-mode.md, the goal card's Heartbeat checkbox).
+- `card_continuation.py` — the turn a change card's outcome starts in the chat that asked for it, and a Bot's own thread's `[User action]` note in its place ("A card's outcome continues the asking chat"). `gateway_wake.py` — the idle wait that turn, the one a finished terminal command starts and each restart card asking chat's turn after the restart share: one wake per kind and chat, started under the slot's lock once the chat is idle, still needed and not held, the Stop and limit hold the card answer and the restart turn take (`turn_when_idle`), and the gateway's turn itself (`start_turn`).
 - `chat_tags.py` + `chat_tags_<role>.py` — the session tags. `dashboard/chat_tags.py` is their only import path: a mirror facade (`kiro_crew._facade_mirror`) that serves every name its owners bind and sends a patch of `chat_tags.<name>` to every owner holding it; owners never import it, and they log under its logger name. The facade keeps slot tag assignment, the sidebar column routes and the column drop. **Where new code goes**: `chat_tags_policy.py` (the agent tag policy: a tag's grant and policy, the refusal an agent's tag change meets, the principal a slot tag write is attributed to, and a board's tags), `chat_tags_store.py` (the vocabulary's per-state write lock, the folder tag-id filter, the snapshot write and its reconciliation, and creating a tag definition) and `chat_tags_vocabulary.py` (the `/api/chat/tags` list, create, adopt, update and delete routes). A new or renamed tag is stored in its NFC spelling; older ones stay as they are. Create, rename and the auto-tagger look a name up with `_tag_by_name`: upper and lower case count as the same, and its own spelling goes first, else the same composed one. The agents' tag tools look it up in the same order. A column write's `order` that `int()` cannot read is ignored, and one that parses as infinity (`1e400`) is refused `invalid_column_payload`, leaving the column as stored.
 - `tag_vocabulary_read.py` — the one read of the tag vocabulary that every persisted-tag filter uses: the slot metadata restore (`slot_persistence/metadata_codec.py`), the folder and channel inheritance filter (`validate_folder_tag_ids`) and the sidebar-column boot read in `load_tags`. `known_tag_ids` returns `None` for an UNKNOWN vocabulary (fail open), an empty set for KNOWN-EMPTY; `prune_tag_ids` applies the shape guards in every state. The persisted reads (a chat's metadata line, read by the slot codec and by a channel chat's surface in `channel_slots.surface_channel_session`, and a sidebar column) do not prune: `split_tag_ids` splits the stored value into the ids shown and the well-shaped ids the vocabulary does not list, and the caller keeps the hidden ones (`ChatSlot._hidden_tag_ids`, a column's hidden list) and writes them back on every save, so a restored or stale `tags.json` hides a tag until the vocabulary lists it again instead of removing it. `prune_tag_ids` stays the filter for ids about to be applied, such as a folder's tags a new chat inherits. A rule change for a stale-but-readable store goes here, once. A leaf module, so `state_parts/` and `slot_persistence/` import it without a cycle.
 - `session_directive_apply.py` + `session_directive_apply_<role>.py` — applying a decoded session directive. `dashboard/session_directive_apply.py` is their only import path: a mirror facade (`kiro_crew._facade_mirror`) that serves every name its owners bind and sends a patch of `session_directive_apply.<name>` to every owner holding it; owners never import it, and they log under its logger name. The facade keeps the dispatcher, `apply_session_directive` and `apply_session_directive_outcome`, with its audit. **Where new code goes**: `session_directive_apply_outcome.py` (the outcome record, the directive families and the notices an arm refusal or success surfaces), `session_directive_apply_monitor.py` (the monitor and autonudge directives and their stale-wake refusals) and `session_directive_apply_slot.py` (the slot-targeted directives: project, conversation reset, chat tag, follow-up suggestion, and the quiet end).
@@ -5328,6 +5519,19 @@ The cut waits for the next text because the echo can arrive before the steer's r
 is written. An echo with no text, or one fanned out to every session on the
 process, cuts nothing.
 
+Kiro Agent gives a running turn the notices about work that runs beside it the same
+way: a workflow's step or end, a background job's end or check-in. Their ids start
+with `notify-` (`kas_background_jobs.is_side_notice`, `AcpEvent.side_notice`), and the
+turn reads one only when the text before it is complete, so that text is the whole
+answer to the person. The turn holds that in `turn._answer_before_notice`; the next
+cut (`_cut_segment`, at new text or at a tool call) or a compaction's flush writes
+`meta.answer_before_notice: true` on the row. A steer or another note read after the
+notice, before new text, leaves the mark. The page keeps the first such row of a
+turn out of the "Worked through N steps" fold (`TurnBlock.findPinnedRows`), so the
+answer stays in view beside what the agent says about the notice. Each later one is
+about a notice, and folds. A person's steer and a hook's note mark nothing
+(`test_answer_before_notice.py`, `TurnBlock.answerBeforeNotice.test.tsx`).
+
 **Backend — segment cut before a stuck-turn notice.** The turn also publishes
 `slot._notice_segment_cut` (`turn_reply_seams._notice_segment_cut`, same
 lifecycle). The stuck-turn notice (`session_events._on_stuck_turn`) calls it
@@ -5400,7 +5604,8 @@ click. The call runs after the steer RPC returns, so
 the backend already holds the steer when the rejection wakes the runner. A
 peer's, an app's, a channel's or an automation's steer leaves the card open,
 and so does a Shared Crew teammate's, who cannot decide approvals on the card
-either. A steer already consumed never settles a card opened after it, and a
+either. A hands-free phrase of the desktop agent (`meta.spoken`) leaves an approval card
+open and cancels only a question. A steer already consumed never settles a card opened after it, and a
 steer taken back after it was written leaves its card settled. The rejection
 covers the rest of the batch the card was in, and no later call: the group ends
 when the backend reports the steer read (`EVENT_STEER_CONSUMED`) and no call of
@@ -5798,6 +6003,39 @@ Contract:
   message of the user ends a sleep and not a schedule, and keep a second `wait` for a session
   whose `schedule` is missing or refused, and for a state nothing checks (`_WAIT_AGAIN`).
   A cancelled sleep returns no text.
+- **A conductor's kept pause** (`dashboard/kept_pause.py`). A `queued` end of a conductor's
+  sleep would leave the step it put off to nobody, as the turn the message starts answers the
+  message. So the gateway stores the rest of the pause as a one-shot wake-up of the chat
+  ([channel-host](channel-host.md), "Schedules a chat sets for itself"): due when the sleep
+  would have ended, with the wait's own `reason`, read from the running turn's open `wait`
+  call and never from the ping. The ping must come from an attested session, and the wake-up
+  has the rights `schedule` would give it on that turn (`wake_rights.setter_follows`), so no
+  card is added and none is saved. The reply then carries `{"end_wait_kept": true}`, and the
+  tool's text says that a new turn starts here in `<n>`s, so the agent ends its turn, answers
+  the message in the next one and waits for nothing. One pause has one wake-up: a later `wait`
+  of the chat that is interrupted too takes a kept pause into its own, with both reasons, when
+  that one is not due yet, ends at most 60 s before and 15 s after it, has the same signed rights,
+  and all reasons fit (`_joins`, 8 of 500 characters). Every other pause keeps its own wake-up.
+  So does a `schedule` the conductor sets itself, and a pause whose step a later `wait` or an
+  early request already did: its turn looks back at each step by itself, finds this one settled,
+  and ends with a line when none is open. The text also has the turn `cancel` a one-time
+  `schedule` that asks only for one of its steps and is due within about a minute of it, as that
+  one stands for the same pause; one for another time stays.
+  A `wait` with an `until_pid` is not kept, since it can end before its time. A person's Stop
+  of the chat calls off every kept pause that began before it, one whose event already waits
+  for a running turn included: from its first moment none starts a turn (`hold`), and once it
+  takes, its time is written down (`drop`, [channel-host](channel-host.md), "A kept pause"), so
+  that holds over a restart too. The Stop answers once that is on the disk, or after 1 s
+  (`dropped`). The jobs leave the schedules' store afterwards, and nothing waits for that. A
+  Stop that a compaction declines leaves the pauses (`undo`). A turn that a Stop is still ending
+  keeps nothing new (`crew_pause.stopping`), and one that is being stored counts from the
+  moment its `wait` ended.
+  Pause all, a closed chat, a busy chat and a restart treat it as any wake-up. The text asks for
+  one short line when the step is done or called off already. When it cannot be
+  stored within 3.5 s (schedules are off, the chat has 20, the store refuses) the text sends
+  the conductor back to `wait`. Only a chat in Conductor mode (`crew_mode.runs_crew_mode`):
+  any other is told to use `schedule`.
+  The agent, its kind, the mode and the Conductor mode stamp are the chat's own.
 - **`until_pid`** (optional int) ends the sleep when that process exits. A
   negative pid is refused; 0 and 1, which agents send when they have no process to
   watch, are taken and ignored, so the sleep runs its plain duration. The
@@ -6305,7 +6543,8 @@ this sends no `preview` and opens at once. **A page over 300px tall is refused**
 `decision_card_checks.EVIDENCE_MAX`) before anything is saved, so there is no card and no draft, and the refusal says how
 tall it is and how much to take out. A drawing is measured in its picture, at a phone's width and at a computer's, on
 every open, the second one and one without `preview` too; `DRAWN_SLACK` (8px) allows for the other fonts of the person's
-browser. A drawing with no picture cannot be measured, so it opens and scrolls inside the card. A plain page is refused
+browser. The whole drawn card is measured there too, its question and answers laid out with the tray's sizes: over
+680px (`CARD_MAX`, the tray's `OPEN_MAX_H`) and the same 8px it is refused, and the refusal says what each part takes. A drawing with no picture cannot be measured, so it opens and scrolls inside the card. A plain page is refused
 by a height worked out from its lines, with 40px allowed (`PLAIN_SLACK`). Pictures, a chart and what the answers say
 have limits of their own and are not measured. A stored card is never measured again. Tests:
 `test_decision_card_picture.py`, `test_decision_card_height.py`.
@@ -6431,7 +6670,8 @@ roll nothing back: their change stays pending for the next write.
 **Real pictures.** `images` (1 to 4 of `{path, caption? ≤ 24 units}`, a caption on each from two on) shows real
 pictures, and an answer's `picture` may be a path too. The Bot's own tool process reads each file
 (`mcp_mate_decision_cards._read_picture`: an absolute path, first through the read gate a chat's pictures use,
-`hooks.safe_read_file_bytes_nolink`, then no link; 15 MB each, 20 MB a card), so the gateway gets bytes and never opens a path a Bot wrote.
+`hooks.safe_read_file_bytes_nolink`, then no link; 15 MB each, 20 MB a card; on a shared server the Bot's own stub
+reads it, `mcp_sent_file`, see [mcp](../../architecture/mcp.md), "Files a call names"), so the gateway gets bytes and never opens a path a Bot wrote.
 `decision_card_images.take` tells each by its first bytes, refuses one over 16 million pixels from its header (the Bot is
 told to shrink it first, and to what size), and writes it
 again as a WebP of at most 6 million pixels (1 million on an answer) and 4 MB, turned as its camera says, on white, with none
@@ -6851,12 +7091,19 @@ in the shell up to z 63 and under a dialog: most stand at `body`, over the shell
 it `tray.css` lowers the tray while one is open. It comes and goes by these rules:
 
 - A page starts with the tray minimized, whatever cards already wait.
-- A new card brings it up, without taking the focus, unless the owner is using a chat's input box
-  (`composerUse.ts`): a box on screen holds a draft (`data-composer-draft`), or it was pressed or
+- With the setting "Auto-open new cards" on, a new card brings it up, without taking the focus, unless the
+  owner is using a chat's input box (`composerUse.ts`), has a dialog open (`dialogOpen`) or is in another
+  tab. A box is in use while one on screen holds a draft (`data-composer-draft`), or it was pressed or
   typed in and still has the cursor. A cursor the page put there by itself is not use.
-- A card that comes while the box is in use only raises the count, and brings the tray up once the
-  box is not. A card, by its id and `created_at`, does so once, and not at all if the owner has had
-  the tray open since.
+- A card that comes while one of these is so only raises the count, and brings the tray up once none is.
+  A card, by its id and `created_at`, does so once, and not at all if the owner has had the tray open
+  since, in this tab or another of the same browser (`arrival.ts`, `kirocrew.decisionTray.opened.v1`,
+  the last 200). A reload or a reconnect does not make a card new.
+- On a phone the new card itself opens, and it also waits while any field has the cursor, a frame has the
+  focus (the page cannot see a field in it), the keyboard is up or a finger is on the page, and for 500 ms
+  after a field, the keyboard or a finger was last heard of (`PageStill`). The focus it takes goes to its
+  title, never to Send or an answer.
+- With the setting off a new card only raises the count, which is read out; a phone's pill also moves a little.
 - A press on the icon opens it at any time. Minimize, Escape (after it has closed an open card), a
   press outside the tray, typing in a chat, and the last answer put it away. An answer picked and not
   sent is kept for as long as its card waits. A press on the dimmed page with the tray's settings open
@@ -6868,6 +7115,8 @@ read is its default):
 
 - New cards first (default) or last. While a card is open or leaving the row keeps its order, and
   a card that comes then waits at the far end.
+- Auto-open new cards. It is stored only once the owner sets it; until then it is on for a computer or a
+  tablet and off for a phone.
 
 A bar gives the icon a place by mounting `DecisionBarSlot` (`barSlot.tsx`) and knows nothing else
 of the tray. The icon (`TrayBarIcon`), the same pill with up to three Bots' faces and the count, and the thin line that sets it apart from the bar's own
@@ -6881,8 +7130,8 @@ that fills the window) the pill stands in the tray's own slot (`data-place="page
 dialogs, 6 px under the first of these on screen (`pageTitle`) and on its centre line: the Bot's name chip, the chat's title row, the
 page's title (`PageHeader`), the top bar, the window's top. Where a field or a button stands right under a page's title and none
 beside it, the pill stands beside the title, under the bar. It follows a title that moves or scrolls away, and never goes above the bar.
-What a minimized tray has to say (a list that could not be read, a refused answer) stands under the top bar too, and a pill that
-hangs stands under that.
+What a minimized tray has to say (a list that could not be read) stands under the top bar too, as a refused answer's line
+always does, and a pill that hangs stands under that.
 
 On a phone's Bots page the pill hangs under the Bot's name chip (`data-bar-hangs`) at every width, with all its
 faces. A chat's bar has little room (`fitIcon`): there the pill drops faces, the last one first, until the
@@ -6916,6 +7165,12 @@ than 420) and the card on it, so the
 cards beside it move in the same frames; a card the row's end would cut scrolls the row,
 pushing the cards on its left to the left. On a narrow phone it stands centred, an edge of the card before and
 after it showing at 0.94; on a wider one the next card stands whole beside it (`phoneRow`, `phoneCentre`).
+An open card is at most 680 px high (`OPEN_MAX_H`) and stays under the page's title. Its share of the window follows the
+window's height (`openShare`): 62% up to 640 px, 85% from 800 px on, and evenly between.
+On a phone an open card keeps the window it opened in while the browser's bars come and go (`TrayStand.openHeight`), and
+takes the new one when the phone is turned or a keyboard makes the window shorter. A drawing with a `viewBox` that
+misses that room by a little is drawn up to a tenth smaller, never smaller than on the narrowest card (`CardScroll`), so
+it shows whole; past that, and in a card with no more room than a low window gives, it scrolls at its own size.
 In a window too short for a card's answers, such as a phone on its side, the card is 336 px high
 (`OPEN_ANSWERS_H`), over the page's title too. On a phone a switch to a card further away than
 the one beside slides the whole row through the cards between, each drawn as its open face
@@ -7037,7 +7292,7 @@ eight days after the last change, when no card that old is open. They go out as 
 answer does, under the answer id `_typed`, which no Bot's answer can have: the send's `message`
 is then the answer, sent on exactly as typed after the card's tag (`decision_cards_gate.turn_text`).
 In the chat the answered card then marks none of its answers and shows the words as "Your reply"
-(`AnsweredCard`). A row whose pick is none of its answers, as a Later pressed while cards had one, shows its text. It is drawn from the row's
+(`AnsweredCard`). An answered card marks the picked answer "Chosen" and no answer "Recommended". A row whose pick is none of its answers, as a Later pressed while cards had one, shows its text. It is drawn from the row's
 `meta.decisionCardFace` (`decision_card_face.answered_face`): every part of the card's record but
 those `NOT_SHOWN` names and the answers' `send` texts, so a part a card gains later is kept with no
 change there. The same marks ride the `steer_push` and `queue_pop` frames (`frame_card_meta`), so a
@@ -7060,8 +7315,8 @@ person unless the card marks an answer `recommended`; that answer is picked firs
 the name's room. The name keeps the chip's full width and wraps to two lines before it is
 cut; a screen reader reads the whole name. A stored card longer than
 the limits still draws and can be answered. An open card grows to at most
-`min(62vh, 540px)` and the room above the row, and scrolls inside with the answer row in
-view.
+680px, its share of the window (`openShare`) and the room above the row, and scrolls inside
+with the answer row in view.
 
 An answer goes to the card's own chat and Bot from any page, whether or not that chat is
 open: the `POST /api/chat` send above. The gateway answers only into a thread it holds, so a
@@ -7074,8 +7329,11 @@ card stays in its place and says so at once: the pressed button reads "Sending�
 takes a press, and a card closed meanwhile (another card opened, Escape) says "Sending…" in
 its subtitle's place. It stays there while a newer gateway list no longer holds it. The tray
 says "Sent" only once the gateway took that card's answer. A refused card never moved: it is
-answerable again with its pick kept, and a line says why, inside the card while it stands
-open (it covers the line over the tray), else over the tray; when a newer list had
+answerable again with its pick kept, and a line says why: inside the card while it stands
+open, else under the top bar with the card's title, until it is closed or an answer is pressed.
+A tall card open beside it makes room for that line (`readPage`). In a short window the line scrolls
+inside itself, and on a phone on its side it stands over the top bar, so the card's answers stay in
+reach (`refusedBox`). When a newer list had
 dropped it, it keeps its place until the list read after the refusal says whether it is still
 open. One refused as withdrawn or already answered leaves as such a card does. The open is
 matched by `card_id` and `open_id`, so a new open of the same card shows, ready to answer.
@@ -7738,6 +7996,13 @@ not ownership evidence: only a canonical slot carrying the persisted
 as `research-notes`, and user-created canonical lookalikes such as
 `research-deadbeef`, are ordinary dashboard slots and retain remove-on-stop
 behavior.
+
+**`/goal` and the message limit.** `/goal` puts its own instructions around the goal and arms
+the loop without the authorizer, so it holds the message it built against the same
+`MAX_NUDGE_MESSAGE_CHARS`. Over it, no loop is armed, a goal that runs stays as it was, its
+stop file included, and the reply says how many characters to cut from the goal. A goal typed
+in a linked Slack thread gets this refusal in the thread too, unless replies to that thread are
+paused; the other `/goal` replies stay in the dashboard's chat.
 
 **AutoNudge owners** (`autonudge.py` and `autonudge_service/`): `AutoNudgeService`
 is defined in `autonudge.py`, which stays the import and patch surface — every name it
@@ -8609,7 +8874,7 @@ The turn's text loses kiro-cli's complete `[STEERING steer-…]` acks (`messagin
 - **What ends a queued message.** A `webhook_message` entry names its connection. It is dropped, never run, once that connection is removed, paused or expired, its app loses the grant or the chat or Bot it sends to (a person's Bot can take the id), the switch for all webhooks goes off, or a rotation stops the old secret at once (`dashboard/webhook_queue.py`). A pause, such a rotation and the switch each store a new `cut_at`, later than the one before even when the clock stepped back (`webhooks.next_cut`). An entry holds what those were when it was admitted (`webhookCut`, a `webhooks.cut_mark` read before the token is checked) and never runs once they are another value, also after the connection or the switch is on again. An app's grant and its target's owner are read at the drain only; each new message reads them too. The change drops at once in the process that makes it, and the queue drain asks the store again before each turn, which covers an expiry and another process's write. A store, a watch file or a Bot roster that cannot be read says nothing about an entry, so it neither runs nor goes (`webhook_queue.hold_unread`): it moves behind the rest of the queue, the chat gets one `webhook_message_waiting` notice, and the drain is tried again for about an hour (`RETRY_SECONDS`), then at the chat's next turn end. An app's grant that cannot be read is a grant it lost, because the grant's seal reads the same for both. A turn that already runs is not stopped.
 - **A waiting webhook message across a restart (`channel_servers.webhook_inbox`, off by default, read at gateway start).** Off, a queued message lives in the chat's queue in memory only and a restart loses it. On, `dashboard/webhook_inbox.py` keeps exactly the messages the route would answer `queued`: for a chat or Bot that exists and is busy (running, something queued, or something already waiting on disk), the admitted message (framed, cleaned, with its containment snapshot, chat key, transcript key and target) is written to the SQLite provider of `portable_events` (`webhooks/inbox.db`, hidden by the sandbox with the tokens; one account `webhooks:<chat key>` per chat, event type `kiro.webhook.message`, text compressed when the stored event would not fit 32 KiB) before the 202. A message whose turn starts at once, in an idle chat or a `new` one, is delivered as with the setting off. One an existing idle chat could not start is written the same way before the answer; one a `new` chat could not start (memory still being prepared, say) is taken back, the chat it opened is released, nothing is stored and the answer is 503 `try_again`. A write that fails, an inbox that is starting, could not open or has stopped answers 503 `try_again` (413 `too_large_to_keep` when the stored event does not fit) and keeps nothing; the 429 cap counts the chat's queue and what waits on disk together. One rule decides what runs: a stored message starts a turn only if nothing in `webhooks/inbox-drops.db` says it was dropped. A person's cancel of the webhook card (`chat_api/prompt_queue.py`) writes "dropped" for its id before the card goes, and a cancel whose write fails keeps the card and answers 503 `queue_cancel_not_saved`; a hard Stop (`chat_api/turn_stop.py`) notes a cutoff for the chat at the moment it empties the queue and writes it once the turn is stopped, and a Stop whose write fails still stops and answers `webhook_messages_not_cleared`. The rule is read right before each delivery, whoever held the row's lease, and read again in memory at the insert itself (`Origin.admit`, asked in `session_deliver._queue_entry` with nothing between), so a Stop or cancel during the delivery's awaits wins. A rewind that discards the queue marks its webhook cards dropped in memory and writes them at once. A drop store that cannot be read leaves the message waiting; it never counts as a failed delivery. Switched off, cancel and Stop have nothing to record; switched on but not open (starting, failed, or stopped at shutdown), they report not saved. A webhook card cannot be edited (`queue_edit_by_id` refuses gateway-prompt kinds), so there is no edit case. `dispatch_one` settles each chat's head: still in the chat's queue, it waits; its row is in the chat, it is acked once one `flush_slot_now` try puts it on disk (a gateway killed after the turn's start and before that save puts the row back from the turn-in-flight marker, which carries the message's id, or finds the row itself when it was too long for the marker and so was saved before the model got it, so the turn shows as interrupted and the message does not run again); dropped, or its connection removed, paused, expired or cut off since (its stored `cut` mark is no longer the current one), it is acked and never runs; its chat is closed, it is put in the bell with its whole text and then acked (`slot_close_handoff.tell_closed_chat`; a chat that is still closing, or whose file cannot be read this time, makes it wait; a message whose row the chat's file holds and a deleted chat ring nothing); otherwise it goes into the chat with its stored frame and snapshot (a turn, or the chat's one webhook card), unless the chat holds its row on disk or another chat has taken the key. A check that may pass later is retried and the row parked after `dispatch_one`'s limit. A gateway start removes the rows, inbox and account of every chat with nothing left waiting, and its drop records. Not in an LTS build.
 - **Manage, owner.** POST `/api/webhooks/tokens` with `target` (`{label, target, instruction?, require_signature?}`, signing off unless asked), and `/rotate` `{overlap_seconds?}` (0 to 3600), which keeps every other field and lets the old bearer and signing secret work for the overlap. Both are owner-only and answer the secret and `url` once. An expired connection is listed until it is removed or the next create prunes it; a rotate, or a PATCH that turns it on, is 409 `expired`. At most 100 connections, counted apart from the 20 one-shot tokens. GET `/api/webhooks` carries `url` (the one-shot address), `send_url` and each token's `target`, `instruction`, `created_by`, `expires_at`, `rotated_at` and `previous_until`. Every address is the gateway's as this caller reaches it (`origin.caller_origin`): `https` behind an HTTPS proxy on this computer.
-- **Manage, agent.** `/api/webhook-connections` (GET, POST, `/rotate`, `/remove`), strict internal routes behind the `webhook_connection` tool: a session makes connections to ITSELF only, for 1 to 720 hours (default 168), at most 5, and lists, rotates and removes only its own (409 `expired` for a rotate past the end). A Bot's own chat is stored as the Bot, not as the chat. A session with no dashboard chat of its own, a sub-agent, an app's turn, an Incognito or Temporary chat and a turn that does not follow the chat's own mode (`not_the_owners_turn`) are refused.
+- **Manage, agent.** `/api/webhook-connections` (GET, POST, `/rotate`, `/remove`), strict internal routes behind the `webhook_connection` tool: a session makes connections to ITSELF only, for 1 to 720 hours (default 168), at most 5, and lists, rotates and removes only its own (409 `expired` for a rotate past the end). A Bot's own chat is stored as the Bot, not as the chat. A session with no dashboard chat of its own, a sub-agent, an app's turn, an Incognito or Temporary chat and a turn that does not follow the chat's own mode (`not_the_owners_turn`) are refused. The chat's `list` tool shows the connections that send to it, and names this remove on the rows the session made ([channel-host](channel-host.md), "Webhook connections in `list`").
 - **Manage, app.** `ctx.webhook_connections`, for the app's own chats and Bots ([App Kit](app-kit-platform.md)).
 - **UI.** Settings > Webhooks (`WebhooksPanel.tsx`, `pages/webhooks/ConnectionDialogs.tsx`) holds the switch, the connections and the ten newest calls. Its Advanced button opens the Webhooks page for one-shot tokens, contexts and the full run history. Neither is behind a preview flag.
 
@@ -11191,6 +11456,56 @@ the loaded value and a touched one keeps its edit; a touched goal over a goal th
 load changed is fenced at once, so its save is refused instead of replacing a goal
 the owner never saw.
 
+**The wake-up list.** The popover also reads the chat's schedules, the ones its agent
+set with the `schedule` tool (Scheduling, `ChatWakes`), from
+`GET /api/chat-schedules/slot/{slot}` (`dashboard/handlers/chat_schedules.py`), again
+every 15 s while open and every 60 s for the chip. A chat with no schedule keeps the
+views above, with one addition: while it holds neither a goal loop nor a watch, an
+"Add a wake-up" line under the form offers Pull request watch, with a line on what it
+does (the form is already the goal loop; the list's Add line offers both). It is the way
+to the bounded form, and it is not shown once either exists, as a chat holds one.
+A chat with a schedule opens on a list (`components/wakeups/`): one row per wake-up,
+its goal loop or watch first, each with one worded action (Run now, or Resume while it
+waits) and More (Pause, Edit, Stop and remove behind a `Dialog`), and the chip shows the
+radar and the count. A held goal loop's row says why under it (the editor's own words), and
+its Resume, like a watch's whose restart drops extra pull requests, opens the editor
+instead. In a crew or member chat only the loop and watch writes are off; a schedule can
+still be run, paused or removed. A failed schedules read shows a read notice with Retry, in
+the list and above today's editor (there with no hand-off, beside an unsaved goal), and
+steps aside for the connection banner; a failed loop read shows in the list too, and the
+list offers Add only once that read proved nothing is armed. The removal Dialog warns of a
+wake-up already on its way only when the schedules read says one is (`pending`, never for a
+quiet-time one, whose sent wake-up goes with it). While a running guide's step points at
+the editor's Pause or Stop monitor the popover opens on the editor; "All wake-ups" still
+shows the list. Each
+row's writes come from its kind (`useWakeupActions`): a goal loop uses
+`/api/autonudge/{id}` (fire, `active`, clear), a watch uses the monitor routes (no
+Run now, Pause is stop, Resume is restart, Stop and remove stops and clears), and a
+schedule uses `PATCH|DELETE /api/chat-schedules/slot/{slot}/{id}` (body `{active}`)
+and `POST …/{id}/run`. A schedule row has no Edit: its grant is signed over its text
+and time (#62134). Edit opens the row in the views above with an "All wake-ups" link
+back. A new kind of row is a `WakeupKind`, a row builder in `wakeupRows.ts` and an
+entry in that table. The schedule routes have the owner gate of the `/api/autonudge/*`
+writes (`_require_owner_or_own_app_slot`), act only on a schedule of the chat in the
+path (404 otherwise), refuse Run now on a paused schedule (409), answer a busy store with
+503 `store_busy`, and audit Run now `critical` before the engine's manual run (503 when
+the audit cannot be written); the run sends the schedule's own signed wake-up, with the
+right its grant holds, as an occurrence of its own (`channel-host.md`, Run now). A removal
+names the person and `dashboard` in the job store's audit.
+
+Row text: a row's name shows at most two lines and its status line always wraps. A loop or
+watch row opens its editor, which shows the whole text (a chevron says so); a schedule row
+whose name the two lines cut is a button (`aria-expanded`) that shows the whole name in
+place and folds it again. A stopped watch's pull request wraps in its view, as its URL
+field is hidden there. On a phone (`useIsMobile`) every view, the list, the goal editor
+and the watch view, draws in one modal bottom sheet (`wakeups/WakeupsSurface.tsx`, the
+`sheet` variant of `ui/dialog`) instead of the popover: it dims and blocks the page,
+closes by its X, a tap on the page and Escape (a close the editor refuses, an unsaved
+edit, keeps it open), and gives focus back to the chip. Its title row stays in sight while
+it scrolls. A "..." or Add menu in it is modal and leaves the sheet its close
+(`WakeupsMenu`), as Radix menu and dialog each bundle their own dismissable layer: Escape
+then closes the menu and the sheet stays. A wide screen keeps the popover.
+
 ### Security Enforcement
 
 Denied-command rules are managed in Settings → Security and enforced at the
@@ -11374,6 +11689,45 @@ Start on, and `propose_change` only offers a change card the owner must
 approve; no auto-granted tool navigates or writes a configuration on its own.
 `guide_cancel` is auto-granted too, so cancelling needs no approval: it removes
 this conversation's pointer and undoes nothing the owner already saved.
+
+**Who may ask for a change card, and who presses it** (rfc-agent-self-change). A card
+(`propose_change`, the Bot's card-raising tools, `request_server`, `propose_hook`) is
+raised from a turn a person sent, or from the turn the gateway starts in the asking chat
+after a press (`card_continuation`, `injectKind: card_result`). That turn is not the
+person's (`_turn_user_sent` stays False, so no person-only grant reaches it), yet it
+carries their request: its row names the cards it continues (`cardIds`), and each card
+records, privately, whether the turn that raised it carried a person's request
+(`raised_on_person_turn`). A Bot thread's `[User action]` turn after a press carries
+the same ids, bound to that turn alone ("A card's outcome continues the asking chat").
+`guide_turn_origin.turn_carries_a_persons_request` admits it
+for the card-raising operations alone (`CARD_RAISING_OPERATIONS`); every other operation
+only a person's turn runs still refuses it, and so does any continuation another voice
+was steered into: `chat_delivery.steer_into_running_turn`, the one place every steer
+passes with its origin known, marks the running turn for any text that is not the
+person's (`guide_turn_origin.note_other_voice`: a peer chat's, a loop's, a script
+cron's, an app's), whichever kind of continuation it is. It does so with the Shared
+Crew preview off too, where such text leaves the chat's mode alone
+(`deny_override.note_steer`). The gateway's own notices (a refused call's correction, pinned memory) are not such text.
+A cron run, a workflow step, a job wake, a loop or nudge, a sub-agent,
+a conductor's worker, an MCP event or webhook wake, a Dashboard card's reply and an app
+are refused (`not_user_turn`, `unattended_caller`, `subagent_caller`, `app_caller`), and
+every card tool says one sentence for those four codes
+(`change_card_asks.NO_PERSON_ASKED`). A Bot's own thread keeps what it raised before from
+a turn the user did not send: its own-work cards and a capabilities card that only adds
+servers the gateway runs (`member_self.OWN_GOAL_PROPOSALS`, `_gateway_servers_only`).
+No approval mode presses a card: YOLO, Trust and Approve-for-me answer tool calls, and
+only the press (`handlers/change_cards.py`) and the owner's own `agents.<name>.self_apply`
+list (`member_self_apply.py`) admit a card step (`test_no_mode_presses_a_card.py`). A
+Shared Crew teammate presses a card as the owner does, except the Apply of a card that
+widens what an agent may do (risk `widen`, or the `widen` flag):
+`change_cards_press_rules.press_refusal` keeps it for the machine owner under the
+`OWNER_RULES` row `change_card.widen_press`, and the card reads that row through
+`useOwnerOnlyAction`. A card whose plan writes a setting the config route keeps for the
+owner (`owner_rule_for_config_key`, a joined restart card included) is refused the same
+way before its first step, with the route's own reason
+(`teammate_access.owner_only_config_key_refusal`): a teammate's press writes nothing and
+the card stays pending for the owner, where the route would have refused that step after
+the earlier ones were written. It adds no rule the config route does not hold.
 
 The owner browser reads `/api/guide/pending` and explicitly claims a guide before
 navigation or prefill. Claim, progress, heartbeat, cancel, dismiss, replay, refuse and
@@ -11694,3 +12048,56 @@ Only the non-interactive
 arrow and outline overlay a target. Missing controls stop the guide instead of
 falling back to another element. Existing form drafts and navigation guards remain
 in force.
+
+### A card's outcome continues the asking chat
+
+A change card's press starts no turn of its own, so the agent that asked heard how
+the card ended only with the person's next message (`[CHANGE CARD RESULTS]`, built
+by `chat_turn/turn_dispatch_gates` from `CardStore.take_unreported`). The card's
+outcome now continues that chat by itself (`dashboard/card_continuation.py`):
+
+- **Where it is told.** The two places that settle a card for the person, a card
+  step through the card hook (`handlers/change_cards._note_card_step`, read by
+  `mate_user_actions.step_outcome`) and a Decline (`api_cards_cancel`), each make one
+  call, `card_continuation.after_outcome`. An applied restart card's refusal met while
+  the press saved it is settled there first, once, before any chat or Bot thread
+  (`pending_restart.after_press`). A card raised in a Bot's own pinned
+  thread keeps its `[User action]` note exactly as before ([crew-mode](crew-mode.md), "The user's
+  answer reaches the Bot"), and that note's hidden turn carries the card's id as a
+  card-result turn's row does: `mate_user_actions.note_card` queues it
+  (`guide_turn_origin.queue_answered_card`), `mate_thread_wakes._flush` binds the ids to
+  the turn it dispatches (`note_card_answer_turn`, keyed on that turn's task), and
+  `turn_carries_a_persons_request` reads them for that turn alone, so the Bot may raise
+  the next card the person's request needs. Every other chat (a plain chat, a conductor chat, a chat
+  linked to a channel thread, a Bot's worker) gets the turn below.
+- **Which outcomes.** An Apply that applied, partly applied or failed, and an Undo
+  that undid. A Decline starts nothing: the person is there, and it reaches their
+  next turn. An apply whose route already woke the chat (`REQ_CARD_OWN_WAKE`) adds
+  no second turn. An applied restart card starts none either, as the restart would cut
+  it: each asking chat continues after the restart ("A change that needs a restart is
+  one restart card").
+- **One turn, once idle.** The wait is `dashboard/gateway_wake.py`, the one the turn a
+  finished terminal command starts uses too, through `turn_when_idle`, which each
+  restart card asking chat's turn after the restart takes as well: it looks a second after the outcome, so
+  cards answered together share the turn, and starts only once the chat is idle (no
+  turn, its linked channel's included, no queued message, no open approval or
+  question, no sub-agent holding messages, no Pause). One wake per kind and chat; a
+  second outcome joins the waiting one. It starts nothing when no outcome is left
+  unheard (`CardStore.unheard_ids`, the same test as `take_unreported`): a turn the
+  person or anything else started first took the results, and an Undo that failed or
+  an Apply that failed again leaves the block nothing new.
+- **Not after a Stop.** A Stop in the chat or its linked channel after the outcome
+  (the slot's or the session's Stop count moved), a spent usage limit, a closed or
+  replaced chat, a stopping gateway and a restart start none; the results wait for
+  the chat's next turn.
+- **The gateway's turn.** It is `card_continuation.PROMPT` (`[Change card result]`,
+  [injected-messages](../common/injected-messages.md)) through `gateway_wake.start_turn`: an `inject` row
+  (`injectKind: card_result`, drawn as a folded note), `_turn_actor="gateway"`, no
+  person's authority, and the chat's own Trust or YOLO, like every turn the gateway
+  starts ([2026-12-21](../../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)).
+  Regenerate on its answer refuses, as on a terminal run's: the results it answered
+  were told once and are not in its row.
+
+Pinned by `test/test_card_continuation.py` (the outcomes, the idle wait, the Stop
+and limit holds, the Bot thread, the linked thread and one real turn whose model
+message carries the block) and `test/test_gateway_wake.py` (the shared wait).

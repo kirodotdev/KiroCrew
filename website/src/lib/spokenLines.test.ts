@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  PERSON_WAIT_MS,
   _resetSpoken,
-  lastHeard,
   noteAudible,
   noteReplyComplete,
   noteReplyStart,
@@ -9,34 +9,11 @@ import {
   noteVoiceCut,
   noteVoiceIdle,
   onReplyPlayed,
+  personPauses,
   playedSince,
+  setPersonSpeaks,
   type ReplyPlayed,
 } from './spokenLines'
-
-describe('spokenLines', () => {
-  afterEach(() => _resetSpoken())
-
-  it('what the agent said last is its last line handed to speech, trimmed, until one plays', () => {
-    noteSpoken('  First line. ')
-    noteSpoken('Second line?')
-    expect(lastHeard()).toBe('Second line?')
-    noteAudible('First line.', 1_000)
-    expect(lastHeard()).toBe('First line.')
-  })
-
-  it('ignores a blank line', () => {
-    noteSpoken('Kept.')
-    noteSpoken('   ')
-    noteSpoken('')
-    expect(lastHeard()).toBe('Kept.')
-  })
-
-  it('says nothing before a reply\'s first line', () => {
-    noteSpoken('Old reply.')
-    noteReplyStart()
-    expect(lastHeard()).toBeNull()
-  })
-})
 
 describe('spokenLines: what plays', () => {
   afterEach(() => _resetSpoken())
@@ -46,7 +23,6 @@ describe('spokenLines: what plays', () => {
     noteAudible('Line 1.', 1_000)
     for (let i = 2; i <= 12; i++) noteSpoken(`Line ${i}.`)
     expect(playedSince(1_500)).toEqual(['Line 1.'])
-    expect(lastHeard()).toBe('Line 1.')
   })
 
   it('a line only queued has not played', () => {
@@ -241,5 +217,22 @@ describe('spokenLines: a reply that played to its end', () => {
     noteVoiceIdle(1_000)
     expect(listener).not.toHaveBeenCalled()
     expect(heard).toHaveLength(1)
+  })
+})
+
+describe('spokenLines: the wait for the end of a phrase', () => {
+  afterEach(() => { setPersonSpeaks(null); vi.useRealTimers() })
+
+  it('spokenLines ends the longest wait at one deadline, though its looks come late', async () => {
+    vi.useFakeTimers()
+    setPersonSpeaks(() => true)
+    const over = vi.fn()
+    void personPauses()?.then(over)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(over).not.toHaveBeenCalled()
+    // The page was busy for the rest of the wait, and looks once more.
+    vi.setSystemTime(Date.now() + PERSON_WAIT_MS)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(over).toHaveBeenCalledWith(false)
   })
 })

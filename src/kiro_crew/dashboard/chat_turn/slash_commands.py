@@ -46,6 +46,7 @@ from kiro_crew.dashboard.state import (
 )
 from kiro_crew.dashboard.turn_dispatch import release_turn_limit
 from kiro_crew.messaging.commands import compact_unsupported_backend, compact_unsupported_reply
+from kiro_crew.monitoring.models import MAX_NUDGE_MESSAGE_CHARS
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt
 from kiro_crew.quick_prompts import user_quick_prompt
 from kiro_crew.security import redact
@@ -71,6 +72,7 @@ if TYPE_CHECKING:
         _run_chat,
         capabilities_of,
         data_home,
+        effective_session_key,
         get_instance,
         logger,
         sel,
@@ -443,6 +445,7 @@ async def _handle_goal_command(state: "DashboardState", slot: "_ChatSlot", messa
     _goal_svc = get_instance()
     _parts = message.split(None, 1)
     _rest = _parts[1].strip() if len(_parts) > 1 else ""
+    _outcome, _error = "ok", ""
     if _goal_svc is None:
         body = (
             "Goal loops are unavailable (AutoNudge is disabled). "
@@ -485,25 +488,30 @@ async def _handle_goal_command(state: "DashboardState", slot: "_ChatSlot", messa
             _objective = _m.group(2).strip()
         elif _rest.startswith("--max"):
             _objective = ""
+        _slug = re.sub(r"[^A-Za-z0-9._-]", "_", slot.key)
+        _sentinel = str(data_home() / "goal-stop" / f"{_slug}.stop")
+        _nudge = (
+            f"Goal: {_objective}\n"
+            "Each idle cycle, in order: "
+            f'(1) if the file {_sentinel} exists -> autonudge_stop(reason="sentinel") and stop; '
+            "(2) if the goal is fully met by concrete evidence (a passing test, a built file, "
+            'command output — not a guess) -> autonudge_stop(reason="goal met"), post a one-line '
+            "summary citing the evidence, and stop; "
+            "(3) else do ONE atomic step (<=5 tool calls) and make the deliverable durable "
+            "(write the file / run the check) before claiming progress.\n"
+            "Guardrails: never git push; never read credential files. Hard blocker -> state it once and "
+            f'autonudge_stop(reason="blocked"). Budget {_max_cycles} cycles (service stops at '
+            "the cap). One short progress line per cycle."
+        )
         if not _objective:
             body = "Usage: `/goal <objective>` or `/goal --max N <objective>`."
+        elif (_over := len(_nudge) - MAX_NUDGE_MESSAGE_CHARS) > 0:
+            # Measured as built, since the loop stores and sends the instructions too.
+            _outcome = "denied"
+            _error = f"message too long (max {MAX_NUDGE_MESSAGE_CHARS} chars)"
+            body = f"Goal not set: {_error}. Characters to cut from the goal: {_over}."
         else:
-            _slug = re.sub(r"[^A-Za-z0-9._-]", "_", slot.key)
-            _sentinel = str(data_home() / "goal-stop" / f"{_slug}.stop")
             Path(_sentinel).unlink(missing_ok=True)
-            _nudge = (
-                f"Goal: {_objective}\n"
-                "Each idle cycle, in order: "
-                f'(1) if the file {_sentinel} exists -> autonudge_stop(reason="sentinel") and stop; '
-                "(2) if the goal is fully met by concrete evidence (a passing test, a built file, "
-                'command output — not a guess) -> autonudge_stop(reason="goal met"), post a one-line '
-                "summary citing the evidence, and stop; "
-                "(3) else do ONE atomic step (<=5 tool calls) and make the deliverable durable "
-                "(write the file / run the check) before claiming progress.\n"
-                "Guardrails: never git push; never read credential files. Hard blocker -> state it once and "
-                f'autonudge_stop(reason="blocked"). Budget {_max_cycles} cycles (service stops at '
-                "the cap). One short progress line per cycle."
-            )
             await _goal_svc.add(
                 slot.key,
                 message=_nudge,
@@ -532,11 +540,20 @@ async def _handle_goal_command(state: "DashboardState", slot: "_ChatSlot", messa
         source="dashboard",
         tool_name="/goal",
         tool_kind="slash_command",
-        outcome="ok",
+        outcome=_outcome,
+        error=_error,
         metadata={"slot": slot.key},
     )
     _append_command_reply(slot, body)
     state.push_slots_update()
+    if _outcome == "denied" and slot._turn_channel_origin is True:
+        # The turn ends before the reply mirror, so the thread the goal was typed
+        # in is told directly: its sender does not see the dashboard's row. A paused
+        # link stays silent, as for every answer: a person chose "Replies paused" in
+        # the dashboard, whose row still shows this one, and a refusal must not undo it.
+        await _deliver_linked_slack_message(
+            state, slot, getattr(state, "sessions", None), effective_session_key(slot), body
+        )
 
 
 def _refuse_blocked_slash(turn) -> None:

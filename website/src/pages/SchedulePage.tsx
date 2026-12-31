@@ -633,9 +633,9 @@ export default function SchedulePage() {
     // Searchable by the label the row shows as well as the internal name.
     const crewmateText = row ? `${row.name} ${crewDisplayName(row)}` : ''
     return (!activeCrewmate || crewmate === activeCrewmate.name) &&
-      (!cronFilter || (j.name+' '+j.safeMessage+' '+(j.agent||'')+' '+crewmateText+' '+(j.model||'')+' '+(j.session_key||'')).toLowerCase().includes(cronFilter.toLowerCase()))
+      (!cronFilter.trim() || (j.name+' '+j.safeMessage+' '+(j.agent||'')+' '+crewmateText+' '+(j.model||'')+' '+(j.session_key||'')).toLowerCase().includes(cronFilter.trim().toLowerCase()))
   }), [sanitizedJobs, cronFilter, activeCrewmate, roster])
-  const filterActive = !!cronFilter || !!activeCrewmate
+  const filterActive = !!cronFilter.trim() || !!activeCrewmate
   const scheduleComparators = useMemo(() => ({
     name: (a: CronJob, b: CronJob) => compareText(a.name, b.name),
     // Clock time first, so `9:00 AM` precedes `1:00 PM` -- the label sorts wrongly
@@ -1112,7 +1112,7 @@ export default function SchedulePage() {
               <TableBody>{jobs.length === 0
               ? <TableRow className="hover:bg-transparent"><TableCell colSpan={SCHEDULE_COLUMNS}><EmptyState icon={<ClipboardList className="lucide-inline" />} title={i18nT('pages.schedulePage.no_cron_jobs')} /></TableCell></TableRow>
               : sortedScheduleJobs.length === 0
-              ? <TableRow className="hover:bg-transparent"><TableCell colSpan={SCHEDULE_COLUMNS}><FilteredEmpty query={cronFilter || (activeCrewmate ? crewDisplayName(activeCrewmate) : '')} onClear={() => { setCronFilter(''); setCrewmateFilter('') }} noun={i18nT('pages.schedulePage.jobs_noun')} /></TableCell></TableRow>
+              ? <TableRow className="hover:bg-transparent"><TableCell colSpan={SCHEDULE_COLUMNS}><FilteredEmpty query={cronFilter.trim() || (activeCrewmate ? crewDisplayName(activeCrewmate) : '')} onClear={() => { setCronFilter(''); setCrewmateFilter('') }} noun={i18nT('pages.schedulePage.jobs_noun')} /></TableCell></TableRow>
               : <ScheduleBotSections jobs={sortedScheduleJobs} roster={roster} colSpan={SCHEDULE_COLUMNS} filterActive={filterActive} collapsed={collapsedBots} onToggleCollapse={toggleBotCollapse} renderJobs={(list, withFolders) => {
                 const groups = groupJobsByFolder(list, withFolders ? cronFolders : [], { omitEmpty: filterActive })
                 const hasFolders = withFolders && cronFolders.length > 0
@@ -1793,10 +1793,28 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
   const onSaved = () => { onChanged(); if (live.current) onClose() }
   const dirty = useRef(false)
-  const [askDiscard, setAskDiscard] = useState(false)
+  const tabNow = useRef(detailTab)
+  tabNow.current = detailTab
+  // After Pause, Run now and the like the dialog closes, but never over typed work or a tab opened since the press.
+  const onActed = () => { onChanged(); if (live.current && !dirty.current && tabNow.current === detailTab) onClose() }
+  // One press at a time. The next one starts from what the last ones did: the refreshed job comes later, or not at all when its read fails.
+  const [acting, setActing] = useState(false)
+  const [did, setDid] = useState<Pick<Partial<CronJob>, 'enabled' | 'is_running'> | null>(null)
+  useEffect(() => { setDid(null) }, [job])
+  const { enabled, is_running } = { ...job, ...did }
+  const act = async (send: () => Promise<{ ok?: boolean } | undefined>, next: typeof did, refused = '') => {
+    setActing(true)
+    setPanelError(null)
+    try {
+      if ((await send())?.ok === false && refused) setPanelError(refused)
+      else { setDid(prev => ({ ...prev, ...next })); onActed() }
+    } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) }
+    finally { setActing(false) }
+  }
+  const [askDiscard, setAskDiscard] = useState<'close' | 'logs' | null>(null)
   // Escape, a press outside, the X and Cancel. During a save the strip above the
   // footer says what closing means, so nothing is asked then.
-  const leave = () => { if (dirty.current && !saving) setAskDiscard(true); else onClose() }
+  const leave = () => { if (dirty.current && !saving) setAskDiscard('close'); else onClose() }
   if (leaveRef) leaveRef.current = leave
   // A live form shows its own error; a closed one hands it to the page.
   const onSubmitError = (message: string, confirmed: boolean, name = '', report?: ErrorReport) => { if (!live.current) onLateFailure({ name, message, confirmed, report }) }
@@ -1817,14 +1835,18 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
                 { key: 'logs' as const, label: i18nT('pages.schedulePage.logs_tab'), disabled: saving },
               ]}
               value={detailTab}
-              onChange={setDetailTab}
+              // Logs takes the form away, and what was typed with it.
+              onChange={tab => { if (tab === 'logs' && dirty.current) setAskDiscard('logs'); else setDetailTab(tab) }}
               layoutId="panel-tab"
             />
-            <RoutineStart job={job}>{startHeld => <div className="flex gap-2">
-              <Btn {...uiLocation('schedule.pause')} disabled={startHeld && !job.enabled} onClick={async () => { try { if ((await api.toggleCron(job.id, !job.enabled))?.ok === false) setPanelError(job.enabled ? i18nT('hooks.useCronActions.failed_to_pause_job') : i18nT('hooks.useCronActions.failed_to_resume_job')); else onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{job.enabled ? i18nT('pages.schedulePage.pause') : i18nT('pages.schedulePage.resume')}</Btn>
-              {job.is_running
-                ? <Btn danger {...uiLocation('schedule.cancel-run')} onClick={async () => { try { await api.cancelCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{i18nT('pages.schedulePage.cancel_run')}</Btn>
-                : <SendBtn {...uiLocation('schedule.run-now')} disabled={startHeld} onClick={async () => { try { await api.runCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{i18nT('pages.schedulePage.run_now')}</SendBtn>}
+            {/* The dialog can stay open, with Resume where Pause was. So a double press (`detail` counts its
+                clicks) and a held Enter (it clicks on each key repeat) do what their first press does. */}
+            <RoutineStart job={job}>{startHeld => <div role="presentation" className="flex gap-2" onClickCapture={e => { if (e.detail > 1) e.stopPropagation() }} onKeyDown={e => { if (e.repeat && e.key === 'Enter') e.preventDefault() }}>
+              <Btn {...uiLocation('schedule.pause')} busy={acting} disabled={startHeld && !enabled} onClick={() => act(() => api.toggleCron(job.id, !enabled), { enabled: !enabled }, enabled ? i18nT('hooks.useCronActions.failed_to_pause_job') : i18nT('hooks.useCronActions.failed_to_resume_job'))}>{enabled ? i18nT('pages.schedulePage.pause') : i18nT('pages.schedulePage.resume')}</Btn>
+              {is_running
+                ? <Btn danger {...uiLocation('schedule.cancel-run')} busy={acting} onClick={() => act(() => api.cancelCron(job.id), { is_running: false })}>{i18nT('pages.schedulePage.cancel_run')}</Btn>
+                // A Btn too, with SendBtn's look: React then keeps the one button, and its focus, when the two swap.
+                : <Btn primary className="btn-sweep border-none rounded-lg px-4 min-h-9 text-sm font-semibold hover:shadow-[0_0_20px_var(--accent-glow)] disabled:after:hidden aria-disabled:after:hidden" {...uiLocation('schedule.run-now')} busy={acting} disabled={startHeld} onClick={() => act(() => api.runCron(job.id), { is_running: true })}>{i18nT('pages.schedulePage.run_now')}</Btn>}
             </div>}</RoutineStart>
           </div>
         )}
@@ -1852,7 +1874,7 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
             {/* No hand-off: JobForm draft */}
             <ErrorNotice message={panelError} testId="schedule-job-panel-error" />
             {job?.script && <ScriptSourcePanel jobId={job.id} />}
-            {job && job.script && <JobSecretsPanel job={job} onSaved={onSaved} />}
+            {job && job.script && <JobSecretsPanel job={job} onSaved={onActed} />}
             {job && <JobRunText job={job} />}
             {job?.last_run_ts && (
               <div className="flex flex-col gap-1.5">
@@ -1905,7 +1927,7 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
           </SendBtn>
         </div>
       </DialogFooter>
-      <DiscardJobDraftDialog open={askDiscard} isEdit={!!job} onKeep={() => setAskDiscard(false)} onDiscard={onClose} />
+      <DiscardJobDraftDialog open={!!askDiscard} isEdit={!!job} onKeep={() => setAskDiscard(null)} onDiscard={() => { setAskDiscard(null); if (askDiscard === 'logs') setDetailTab('logs'); else onClose() }} />
       {/* Nested confirm. `z-[110]` clears the parent dialog's z-[101] — the same
           stacking the Crews page uses for its create-dialog-over-detail case. */}
       {job && (

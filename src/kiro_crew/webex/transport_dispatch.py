@@ -93,6 +93,7 @@ from kiro_crew.messaging.commands import (
     note_user_stop,
     recycle_backend,
     recycle_warning_should_send,
+    start_compaction,
 )
 from kiro_crew.messaging.conversation import reserve_new_generation
 from kiro_crew.messaging.dispatch import (
@@ -1492,10 +1493,7 @@ class WebexDispatcher:
         """
         self._compacting.add(session_key)
         try:
-            await asyncio.wait_for(
-                provider.compact(focus) if focus else provider.compact(),
-                timeout=_COMPACT_TIMEOUT_S,
-            )
+            await start_compaction(provider, focus, timeout=_COMPACT_TIMEOUT_S)
             result = await provider.wait_for_compaction(
                 timeout=self.sessions.compact_wait_budget_secs()
             )

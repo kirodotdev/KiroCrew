@@ -1024,7 +1024,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 "tool",
                 tool_row("refused", f"{_deny_title} — {_deny_msg}"),
                 "msg msg-tool",
-                meta=_cron_fork_offer_meta(turn, tool_result, _tool_meta(event)),
+                meta=_cron_fork_offer_meta(turn, tool_result, _tool_meta(event, refusal=True)),
             )
             # Broadcast a visible activity event (mirrors the
             # auto-approve branch) so the block isn't silent.
@@ -1969,7 +1969,7 @@ async def _refuse_overridden_call(turn: _ChatTurn, event: Any, reason: str, *, w
         "tool",
         tool_row("refused", f"{title} — {shown_reason}"),
         "msg msg-tool",
-        meta=_tool_meta(event),
+        meta=_tool_meta(event, refusal=True),
     )
     turn.state.broadcast_ws(
         "activity_event",

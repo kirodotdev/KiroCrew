@@ -40,6 +40,7 @@ LIGHT_TOKENS: Final[dict[str, str]] = {
     "--border": "#e4e4e7",
     "--border-strong": "#d4d4d8",
     "--accent": "#047558",
+    "--accent-fg": "#fff",
     "--accent-hover": "#059669",
     "--accent-subtle": "rgba(4,117,88,.12)",
     "--ok": "#16a34a",

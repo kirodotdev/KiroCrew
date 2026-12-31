@@ -7,8 +7,8 @@
  * the text a step types or sets: that stays in the chat's History. A call of
  * any other tool is a step that says only what kind of work it is
  * (`StepFamily`), and for a connector its name: no argument, path or title.
- * Steps in a
- * row that read the same show as one row with a count (`stepRows`). A step whose
+ * The panel lists no steps: how the last one went says how a run ended, and its
+ * words (`stepLabel`) say what did not get done. A step whose
  * call did not do what it asked (its approval denied, the gateway refused it, or
  * it answered with an error) says so, whatever `meta.done` says: a returned
  * call is not a done one. The reply is the words the chat shows for its row:
@@ -308,35 +308,6 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
   const asked = start > 0 ? messages[start - 1] : undefined
   const request = asked ? [asked.ts ?? '', asked.content ?? ''].join('\u0000') : ''
   return { steps, reply, replyLast, streaming, ending, request, ...(routine ? { routine } : {}) }
-}
-
-/** One row of the step list: a run of consecutive steps that read the same
- *  (the same tool, app and key, and the same mark: returned or not, done or
- *  not done), shown once with how many it stands for. It keeps the first
- *  step's id, so the row stays put while the run grows. */
-export interface DesktopAgentStepRow extends DesktopAgentStep {
-  /** How many steps the row stands for, at least 1. */
-  count: number
-}
-
-function sameRow(row: DesktopAgentStepRow, step: DesktopAgentStep): boolean {
-  return row.tool === step.tool && row.app === step.app && row.key === step.key
-    && row.done === step.done && (row.failed || row.error === true) === (step.failed || step.error === true)
-}
-
-/** *steps* as the list shows them: each run of steps that read the same folds
- *  into one row with its count. */
-export function stepRows(steps: readonly DesktopAgentStep[]): DesktopAgentStepRow[] {
-  const rows: DesktopAgentStepRow[] = []
-  for (const step of steps) {
-    const last = rows[rows.length - 1]
-    if (last && sameRow(last, step)) {
-      rows[rows.length - 1] = { ...last, count: last.count + 1 }
-    } else {
-      rows.push({ ...step, count: 1 })
-    }
-  }
-  return rows
 }
 
 /** The words a step shows, in the reader's language. */

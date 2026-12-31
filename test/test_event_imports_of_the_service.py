@@ -49,6 +49,16 @@ ALLOWED = {
         "kiro_crew.autonudge_service.model",
         "terminal_wake_line",
     ): "inside a function: the [monitor finished] line of a gated watch's final turn",
+    (
+        "events/pr_watch_gated.py",
+        "kiro_crew.autonudge_service.model",
+        "credit_held_runtime",
+    ): "inside a function: a released approval hold hands its span back, as the loop's does",
+    (
+        "events/pr_watch_gated.py",
+        "kiro_crew.autonudge_service.model",
+        "SUBJECT_READ_SECS",
+    ): "inside a function: how often a held gated row reads its pull request, as a held loop",
 }
 
 #: ``model`` names Event may read only inside a function, never at module level.

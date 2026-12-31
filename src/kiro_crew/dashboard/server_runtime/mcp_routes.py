@@ -311,6 +311,10 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/desktop-agent-screen/clear", _deferred(_screen, "api_desktop_agent_screen_clear")
     )
+    app.router.add_post(
+        "/api/desktop-agent-screen/clear-items",
+        _deferred(_screen, "api_desktop_agent_screen_clear_items"),
+    )
     # Asked by the tool servers before a call that names no session starts work
     # (``remote_turn.unidentified_refusal``): one boolean. Strict internal.
     app.router.add_get(
@@ -952,6 +956,18 @@ def _register_mcp_routes(app: web.Application) -> None:
     # _STRICT_INTERNAL_API_PATHS -- a browser is its only caller, so it stays on
     # the same cookie auth as GET /api/autonudge.
     app.router.add_get("/api/monitor-contract", api_monitor_contract)
+    # A chat's schedules, for the nudge popover's list: the owner gate of the routes above.
+    from kiro_crew.dashboard.handlers.chat_schedules import (
+        api_chat_schedule_delete,
+        api_chat_schedule_run,
+        api_chat_schedule_update,
+        api_chat_schedules_get,
+    )
+
+    app.router.add_get("/api/chat-schedules/slot/{slot_key}", api_chat_schedules_get)
+    app.router.add_patch("/api/chat-schedules/slot/{slot_key}/{job_id}", api_chat_schedule_update)
+    app.router.add_delete("/api/chat-schedules/slot/{slot_key}/{job_id}", api_chat_schedule_delete)
+    app.router.add_post("/api/chat-schedules/slot/{slot_key}/{job_id}/run", api_chat_schedule_run)
 
     # Agent questions. The MCP ask_question tool opens a BLOCKING card through
     # /api/agent-ask/* (strict internal paths, the caller's attested session

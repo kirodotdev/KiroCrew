@@ -43,6 +43,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import template_mcp_additions as _additions
+from kiro_crew.change_card_asks import NO_PERSON_ASKED, NO_PERSON_ASKED_CODES
 from kiro_crew.dashboard.guide_runs import GuideError
 from kiro_crew.dashboard.handlers.guide import _audit, _deny, _json_body, _resolve_agent_caller
 
@@ -94,22 +95,11 @@ def _managed_set_entry(template: str, server: Any, *, mount_only: bool) -> dict[
 #: What each caller refusal tells the agent: the reason, in this tool's words, so
 #: it can tell the user plainly instead of retrying from a turn nobody sees.
 _CALLER_REFUSALS: dict[str, str] = {
-    "subagent_caller": (
-        "a subagent cannot raise a card; tell your parent session which server the "
-        "work needs and let it ask"
-    ),
-    "unattended_caller": (
-        "a scheduled run has nobody watching to approve a card; say in your result "
-        "which server the work needs"
-    ),
+    # Automation and apps: only a person asks for a change (``change_card_asks``).
+    **dict.fromkeys(NO_PERSON_ASKED_CODES, NO_PERSON_ASKED),
     "channel_caller": (
         "this message came from a messaging channel, and a card is approved only in "
         "the dashboard; tell the user which server the work needs"
-    ),
-    "not_user_turn": (
-        "only a message the user sent in the dashboard can raise this card, not a "
-        "patrol, a wake, a schedule or another session's message; say which server "
-        "the work needs and ask when the user writes next"
     ),
     "no_dashboard_turn": "this request did not come from a message sent in the dashboard",
     "no_live_slot": "this session is not open in a dashboard tab, so nobody would see the card",
