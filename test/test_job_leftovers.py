@@ -413,7 +413,8 @@ def test_program_names_come_from_executables_and_redact_before_capping(monkeypat
         seen.append(path)
         return f"/bin/{name} (deleted)"
 
-    monkeypatch.setattr(jl.os, "readlink", readlink)
+    # The module's own binding, not the stdlib's: no other caller adds to *seen*.
+    monkeypatch.setattr(jl, "os", SimpleNamespace(readlink=readlink, path=os.path))
     actual = jl._program(tmp_path, 42, 100)
     assert seen == [tmp_path / "42" / "exe"]
     assert actual == bt.one_line(name, 64)
@@ -439,6 +440,29 @@ def test_command_line_text_never_appears_in_a_leftover(monkeypatch, tmp_path):
     )
     (left,) = jl._scan("test-args", None, tmp_path).left
     assert left.pid == 42 and left.cmd == "python3" and secret not in left.cmd
+
+
+@linux_only
+def test_a_kiro_crew_hook_process_is_not_a_leftover(monkeypatch, tmp_path):
+    # Kiro Crew starts hook processes with the session id too; they are not the job's.
+    hook, job = tmp_path / "41", tmp_path / "42"
+    hook.mkdir()
+    job.mkdir()
+    (hook / "environ").write_bytes(
+        b"KIRO_SESSION_ID=test-hook\0KIROCREW_HOOK_EVENT=postToolUse\0"
+    )
+    (job / "environ").write_bytes(b"KIRO_SESSION_ID=test-hook\0")
+    monkeypatch.setattr(jl.os, "readlink", lambda path: "/usr/bin/sleep")
+    monkeypatch.setattr(
+        platform_compat,
+        "read_proc_stat",
+        lambda *a, **kw: SimpleNamespace(ppid=1, state="S", start_ticks=100),
+    )
+    monkeypatch.setattr(  # flake-ok: process age is fixture metadata, not a wait.
+        platform_compat, "process_age_secs", lambda ticks: 0
+    )
+    found = jl._scan("test-hook", None, tmp_path)
+    assert found.checked and [p.pid for p in found.left] == [42]
 
 
 @linux_only
@@ -554,7 +578,13 @@ def test_a_scan_timeout_demotes_every_stopped_job(monkeypatch, session_id):
         awaitable.close()
         raise asyncio.TimeoutError
 
-    monkeypatch.setattr(background_settle.asyncio, "wait_for", timed_out)
+    monkeypatch.setattr(
+        background_settle,
+        "asyncio",
+        SimpleNamespace(
+            wait_for=timed_out, to_thread=asyncio.to_thread, TimeoutError=asyncio.TimeoutError
+        ),
+    )
     confirmed = {"j1", "j2"}
     left = {}
     assert asyncio.run(

@@ -10,7 +10,9 @@ What counts as left (:func:`find_left`), read from ``/proc`` on Linux only:
 
 * the process belongs to the gateway's user and has not finished running;
 * its environment carries ``KIRO_SESSION_ID=<the job's session>``, which KAS puts in
-  every command it runs for that session (and a child inherits);
+  the commands it runs for that session (and a child inherits), and no
+  ``KIROCREW_HOOK_EVENT``: Kiro Crew sets the session id on its own hook processes
+  too (``hook_runtime.script_hooks``), and those are not the job's;
 * it is outside the engine's process tree, where a still running command's own
   processes are; a stopped command's detached child has been reparented out of it;
 * it started no earlier than the job's command did (:func:`job_call_start`), so a
@@ -41,8 +43,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: The variable KAS sets on each command it runs to the ACP id of the session.
+#: The variable KAS sets on the commands it runs to the ACP id of the session.
 SESSION_ENV = "KIRO_SESSION_ID"
+
+#: Set on every hook process Kiro Crew starts (``hook_runtime.script_hooks``), which
+#: carries the session id as well; such a process is Kiro Crew's own, never a job's.
+_HOOK_ENV_PREFIX = b"KIROCREW_HOOK_EVENT="
 
 #: KAS moves a call still running after this long to the background, and names that
 #: moment as the job's start: its command started this much earlier.
@@ -203,7 +209,8 @@ def _scan(session_id: str, engine: int | None, proc_root: Path) -> LeftCheck:
             environ = (proc_root / str(pid) / "environ").read_bytes()
         except OSError:  # gone, or not the gateway's to read
             continue
-        if marker in environ.split(b"\0"):
+        entries = environ.split(b"\0")
+        if marker in entries and not any(e.startswith(_HOOK_ENV_PREFIX) for e in entries):
             found.append((pid, stat.start_ticks))
     if not parents:
         return LeftCheck(False)

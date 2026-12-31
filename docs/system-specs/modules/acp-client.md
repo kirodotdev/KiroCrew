@@ -5482,8 +5482,10 @@ with background jobs on read such a turn. Design record:
   Crew stops none of them: such a process may be meant to stay (a server), and nothing
   says which job started it. It says one is left instead (`agent_sdk/job_leftovers`), on
   Linux only, from `/proc`: a process of the gateway's user, not finished, whose
-  environment carries `KIRO_SESSION_ID=<the job's session>` (KAS sets it on each
-  command), outside the engine's process tree, and started no earlier than the job's
+  environment carries `KIRO_SESSION_ID=<the job's session>` (KAS sets it on the
+  commands it runs) and no `KIROCREW_HOOK_EVENT` (Kiro Crew sets the session id on its
+  own hook processes too, `hook_runtime/script_hooks`, and skips them), outside the
+  engine's process tree, and started no earlier than the job's
   command (`job_call_start`: the minimum observed start from the end's `durationMs`,
   a person's move or the running call; only without those, the job start minus 60 s). A
   person's Stop, one job or all, answers that row `confirmed: false` with
