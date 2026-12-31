@@ -19,6 +19,7 @@ import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnrea
 import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
 import { isNotSignedIn, noteNotSignedIn } from './signInState'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
+import { isEmbeddedPane } from '../lib/embedded'
 import { sendWhileSessionLoads } from './sessionLoading'
 import { holdRead, noteTransportRejection, noteTransportResponse, transportEpoch } from './transportHealth'
 import {
@@ -431,6 +432,10 @@ export function removeAuthBanner(): void {
 // Reactive warm-path recovery: background-poll 403s funnel here, through the
 // shared single-flight refreshOnce(). True if the 30-day cookie rotated.
 let _silentRefreshExhausted = false
+// When the refresh chain was last refused for good. A pane retries after
+// PANE_REFRESH_RETRY_MS, so a pane whose cause was repaired recovers without a reload.
+let _silentRefreshExhaustedAt = 0
+const PANE_REFRESH_RETRY_MS = 30_000
 // One hub hand-off per pane DOCUMENT. Without this every 403 from every
 // background poll posts another `mc-auth-expired`, and the hub answers each one
 // with an SSH token mint (rate-limited, never stopped) — a mint storm behind a
@@ -466,7 +471,10 @@ export function attemptSilentRefresh(): Promise<boolean> {
       return true
     }
     // 401 = terminal (chain revoked / no cookie) → latch to banner; 5xx is transient.
-    if (res.status === 401) _silentRefreshExhausted = true
+    if (res.status === 401) {
+      _silentRefreshExhausted = true
+      _silentRefreshExhaustedAt = Date.now()
+    }
     return false
   })
 }
@@ -879,6 +887,9 @@ export function checkSessionExpired(r: Response): Response {
     // every ask with a mint, so an unrepairable session used to produce one mint
     // per rate-limit window for as long as the window stayed open.
     if (window.parent && window.parent !== window) {
+      if (_silentRefreshExhausted && Date.now() - _silentRefreshExhaustedAt >= PANE_REFRESH_RETRY_MS) {
+        _silentRefreshExhausted = false
+      }
       if (!_silentRefreshExhausted) {
         void attemptSilentRefresh().then((ok) => {
           if (ok) removeAuthBanner()
@@ -1013,7 +1024,10 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
   // A framed pane cannot complete a sign-in inside itself and its message already
   // says where to go, so only a top-level document raises the notice.
   if (edgeOutcome === 'challenged') showEdgeChallengeBanner()
-  const message = staleOwnerSession
+  // A pane has no banner and no paste field, so it gets the pane's own sentence.
+  const message = (staleOwnerSession || authRequired) && isEmbeddedPane()
+    ? i18nT('api.client.pane_sign_in_not_renewed')
+    : staleOwnerSession
     ? signInSentence(i18nT('api.client.stale_owner_session_sign_in_again'))
     : authRequired
       ? signInSentence(i18nT('api.client.session_expired_sign_in_again'))

@@ -984,7 +984,7 @@ an embedded pane's credential without tearing the tunnel down: proactively at
 ~80% of the TTL for a non-active pane, and reactively when an embedded dashboard
 posts `mc-auth-expired` for the active pane (rate-limited client-side to one
 re-mint per instance per 10s so a persistently-rejecting remote cannot spin a
-reload storm). `embed-token` exists because a hub chaining through us has no key of
+reload storm). A pane whose own silent refresh was refused for good words an auth denial for a pane (`api.client.pane_sign_in_not_renewed`, no banner or paste step) and asks for a silent refresh again after 30 s, so a pane whose cause was repaired recovers without a reload. `embed-token` exists because a hub chaining through us has no key of
 its own for the crew behind us, so we mint with the hub's embed-parent port and hand
 the result back (§17.3), and because our own page served through a forward on another
 port needs a token naming that port (§4). The invariant is the same on all three: the

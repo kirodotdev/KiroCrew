@@ -219,6 +219,7 @@
       "browser_not_signed_in": "Este navegador no ha iniciado sesión.",
       "session_expired": "La sesión ha caducado.",
       "session_expired_sign_in_again": "Para iniciar sesión, ejecuta kirocrew token en una terminal y pega la URL de inicio de sesión en el banner de la parte superior de esta página.",
+      "pane_sign_in_not_renewed": "No se pudo renovar el inicio de sesión de esta crew. Este panel lo reintenta por sí solo. Si sigue fallando, recarga esta página.",
       "stale_owner_session": "Esta sesión es anterior al propietario configurado. Vuelve a iniciar sesión.",
       "stale_owner_session_sign_in_again": "Esta sesión es anterior al propietario configurado (se inició antes de establecer KIROCREW_OWNER_ID). Ejecuta kirocrew token en una terminal y pega la URL de inicio de sesión en el banner de la parte superior de esta página para volver a iniciar sesión.",
       "stream_ended_without_completion": "La transmisión terminó sin completarse",
