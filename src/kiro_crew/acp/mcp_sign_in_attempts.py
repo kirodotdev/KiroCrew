@@ -48,10 +48,7 @@ _SPELLINGS_KEPT = 2
 
 def link_digest(url: str) -> str:
     """The digest a consent link is known by here and in ``kas_mcp_lazy_sign_in``."""
-    # An equality key, never a stored credential. CodeQL's name heuristic reads the
-    # ``oauthUrl`` key ("oauth") as a password; its own URL exclusion misses camelCase.
-    data = url.encode("utf-8", "surrogatepass")
-    return hashlib.sha256(data).hexdigest()  # lgtm[py/weak-sensitive-data-hashing]
+    return hashlib.sha256(url.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 @dataclass
