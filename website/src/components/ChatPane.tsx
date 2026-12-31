@@ -1433,6 +1433,7 @@ export default function ChatPane({
                       statusLabel={paneEnvironmentStart}
                       running={running || !!paneSlot?.running}
                       admissionQueued={!!paneSlot?.admission_queued}
+                      sessionStarting={!!paneSlot?.session_starting}
                       stopping={stopUnderWay}
                       state={streamState}
                       lastRole={messages[messages.length - 1]?.role ?? ''}

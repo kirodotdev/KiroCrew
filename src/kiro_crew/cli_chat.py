@@ -22,6 +22,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     is_sandbox_init_failure,
 )
 from kiro_crew.agent_sdk.host_auth import for_terminal
+from kiro_crew.agent_sdk.start_tries import given_up_engines_ended
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
 from kiro_crew.cli_chat_result import BACKEND, SANDBOX, TIMEOUT, ChatResult, ChatTurnFailed
 from kiro_crew.cli_chat_run_session import CLI_SESSION_KEY as _CLI_SESSION_KEY
@@ -1781,6 +1782,8 @@ async def _interactive(
         # would race for the user's keystrokes, so the session ends here instead
         # of silently losing lines to it.
         _require_usable_stdin()
+        # The prompt blocks this loop, and with it the end of an engine a start gave up.
+        await given_up_engines_ended()
         try:
             message = input("you> ").strip()
         except (EOFError, KeyboardInterrupt):

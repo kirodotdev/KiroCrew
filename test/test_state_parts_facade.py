@@ -695,6 +695,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_session_not_found_retry_used": ("value", "False"),
     "_session_notice_marks": ("value", "[]"),
     "_session_requested_model": ("value", "None"),
+    "_session_starting": ("value", "False"),
     "_side": ("value", "None"),
     "_slack_channel": ("value", "''"),
     "_slack_linked": ("value", "False"),

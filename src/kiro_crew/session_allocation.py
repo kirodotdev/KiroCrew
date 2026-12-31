@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew import keepalive_route as _keepalive_route
 from kiro_crew.agent_sdk.kas_default_model import serve_kiro_cli_default_model
+from kiro_crew.agent_sdk.start_tries import StartEnd
 from kiro_crew.agent_spec_format import iter_agent_spec_files
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
 from kiro_crew.messaging.queue_drain import entry_channel, wake_other_drains
@@ -63,7 +64,7 @@ ProviderFactory = Callable[..., LLMProvider]
 
 #: An eager start's announcement: the event it sets when it returns, its start
 #: priority, whether it is a resume prefetch, its reservation token and its task.
-SpeculativeStart = tuple[asyncio.Event, StartPriority, bool, object, "asyncio.Task[Any] | None"]
+SpeculativeStart = tuple[StartEnd, StartPriority, bool, object, "asyncio.Task[Any] | None"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -601,6 +602,18 @@ class SessionAllocationService:
         folded = self._owner._fold_key(key)
         self.state.cwd_retracted_reservations.update(self._allocation_reservations.get(folded, ()))
 
+    def past_spawn_door(self, key: str) -> bool:
+        """Whether a start for *key* is under way, its session not registered yet.
+
+        False for a claim that only waits: for another turn, a replay or an ending. True also
+        while the start queues for the runtime's own spawn permit.
+        """
+        spawning = self.state.spawning_reservations
+        folded = self._owner._fold_key(key)
+        return bool(spawning) and any(
+            token in spawning for token in self._allocation_reservations.get(folded, ())
+        )
+
     def spawn_in_flight(self, key: str) -> str | None:
         """Why a cold start under *key* is a process the ending caller must name, or None.
 
@@ -620,10 +633,7 @@ class SessionAllocationService:
         """
         reasons: list[str] = []
         folded = self._owner._fold_key(key)
-        spawning = self.state.spawning_reservations
-        if spawning and any(
-            token in spawning for token in self._allocation_reservations.get(folded, ())
-        ):
+        if self.past_spawn_door(key):
             reasons.append("refused at registration, its provider hard-killed there")
         refused = self.state.refused_spawns.get(folded, 0)
         if refused:
