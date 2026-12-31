@@ -13398,7 +13398,7 @@
         "card_summary_runs_without_asking": "Algumas ferramentas podem rodar sem perguntar",
         "missing_agent_summary": "Não encontra um agente?",
         "bots_title": "Harness de cada Bot",
-        "bots_scope": "Escolha o harness que cada Bot usa no próprio chat. Em canais de mensagens como o Slack, os Bots usam o padrão.",
+        "bots_scope": "Escolha o harness que cada Bot usa no próprio chat. As mensagens do Slack e de outros canais de mensagens usam o padrão, a menos que cheguem a esse chat.",
         "default_title": "Harness padrão",
         "default_scope": "Selecione o harness para novos chats e para Bots que não têm um próprio. Vá para <0>Configurar harnesses</0> para adicionar mais.",
         "default_status": "Padrão. {{status}}",
@@ -13420,8 +13420,8 @@
         "bots_filter": "Filtrar Bots",
         "bots_no_match": "Nenhum Bot corresponde ao seu filtro",
         "bots_read_failed": "Não foi possível carregar seus Bots.",
-        "bots_use_legacy": "Herdado do config.json ({{harness}})",
-        "bots_legacy_note": "O padrão acima ainda não se aplica a estes Bots, porque o config.json define {{harness}} para todos os Bots. Para usar o padrão, remova member_acp_backend desse arquivo."
+        "bots_use_legacy": "Herdado do seu arquivo de configuração ({{harness}})",
+        "bots_legacy_note": "Os Bots sem escolha própria ainda não usam o padrão acima, porque o seu arquivo de configuração define {{harness}} para eles. Para usar o padrão, remova member_acp_backend do config.json ou do config.local.json."
       },
       "debugToolsTab": {
         "overlays_the_chat_with_live_scroll_and_anchor_dia": "Sobrepõe ao chat um diagnóstico ao vivo de rolagem e âncoras",
@@ -20640,7 +20640,7 @@
       "watchesSection": {
         "new_watch": "Nova vigilância",
         "none": "Nenhuma vigilância ainda",
-        "hint": "Uma vigilância avisa um agente quando algo muda, como um arquivo ou um projeto do GitHub.",
+        "hint": "Uma vigilância avisa um agente quando algo muda, como um arquivo ou um pull request do GitHub.",
         "switched_off": "Os webhooks estão desativados. As vigilâncias não são executadas.",
         "checked": "Verificado {{when}}",
         "not_checked": "Ainda não verificado",

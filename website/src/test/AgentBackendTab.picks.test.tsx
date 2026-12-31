@@ -264,9 +264,9 @@ describe('Bot harnesses', () => {
     readout = { ...readout, harness: 'claude', source: 'legacy' }
     await ready()
     expect(screen.getByTestId('bots-harness-legacy')).toHaveTextContent(
-      "The default above doesn't apply to these bots yet, because config.json sets Claude Code for all bots. To use the default, remove member_acp_backend from that file.",
+      "Bots without their own choice don't use the default above yet, because your config file sets Claude Code for them. To use the default, remove member_acp_backend from config.json or config.local.json.",
     )
-    expect(shows('atlas')).toBe('Inherited from config.json (Claude Code)')
+    expect(shows('atlas')).toBe('Inherited from your config file (Claude Code)')
     expect(within(picker('atlas')).queryByText(/^Default/)).toBeNull()
   })
 

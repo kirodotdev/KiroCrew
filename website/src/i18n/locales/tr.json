@@ -13920,7 +13920,7 @@
         "strands": "Strands",
         "word_not_offered": "Sunulmuyor",
         "bots_title": "Bot altyapıları",
-        "bots_scope": "Her Bot'un kendi sohbetinde kullanacağı altyapıyı seçin. Slack gibi mesajlaşma kanallarında Bot'lar varsayılanı kullanır.",
+        "bots_scope": "Her Bot'un kendi sohbetinde kullanacağı altyapıyı seçin. Slack ve diğer mesajlaşma kanallarından gelen iletiler, o sohbete gitmedikçe varsayılanı kullanır.",
         "default_title": "Varsayılan altyapı",
         "default_scope": "Yeni sohbetler ve kendi altyapısı olmayan Bot'lar için altyapıyı seçin. Daha fazla eklemek için <0>Altyapıları kurun</0> bölümüne gidin.",
         "default_status": "Varsayılan. {{status}}",
@@ -13942,8 +13942,8 @@
         "bots_filter": "Bot'ları filtrele",
         "bots_no_match": "Filtrenizle eşleşen Bot yok",
         "bots_read_failed": "Bot'larınız yüklenemedi.",
-        "bots_use_legacy": "config.json dosyasından devralındı ({{harness}})",
-        "bots_legacy_note": "config.json tüm Bot'lar için {{harness}} ayarladığından yukarıdaki varsayılan henüz bu Bot'lara uygulanmıyor. Varsayılanı kullanmak için o dosyadan member_acp_backend değerini kaldırın."
+        "bots_use_legacy": "Yapılandırma dosyanızdan devralındı ({{harness}})",
+        "bots_legacy_note": "Kendi seçimi olmayan Bot'lar yukarıdaki varsayılanı henüz kullanmıyor, çünkü yapılandırma dosyanız onlar için {{harness}} ayarlıyor. Varsayılanı kullanmak için config.json veya config.local.json dosyasından member_acp_backend değerini kaldırın."
       },
       "debugToolsTab": {
         "overlays_the_chat_with_live_scroll_and_anchor_dia": "Sohbetin üzerine canlı kaydırma ve çapa tanılama bilgilerini bindirir",
@@ -21902,7 +21902,7 @@
       "watchesSection": {
         "new_watch": "Yeni izleme",
         "none": "Henüz izleme yok",
-        "hint": "İzleme, bir dosya veya GitHub projesi gibi bir şey değiştiğinde bir ajana haber verir.",
+        "hint": "İzleme, bir dosya veya GitHub pull request'i gibi bir şey değiştiğinde bir ajana haber verir.",
         "switched_off": "Webhook'lar kapalı. İzlemeler çalışmıyor.",
         "checked": "Kontrol: {{when}}",
         "not_checked": "Henüz kontrol edilmedi",

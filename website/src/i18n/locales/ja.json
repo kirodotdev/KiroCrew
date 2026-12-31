@@ -12718,7 +12718,7 @@
         "card_summary_runs_without_asking": "一部のツールは確認なしで実行される場合があります",
         "missing_agent_summary": "エージェントが見つかりませんか？",
         "bots_title": "Bot のハーネス",
-        "bots_scope": "各 Bot が自分のチャットで使うハーネスを選びます。Slack などのメッセージングチャネルでは、Bot はデフォルトを使います。",
+        "bots_scope": "各 Bot が自分のチャットで使うハーネスを選びます。Slack などのメッセージングチャネルからのメッセージは、そのチャットに届く場合を除き、デフォルトを使います。",
         "default_title": "デフォルトのハーネス",
         "default_scope": "新しいチャットと、個別の設定がない Bot のハーネスを選びます。追加するには<0>ハーネスの設定</0>に移動します。",
         "default_status": "デフォルト。{{status}}",
@@ -12740,8 +12740,8 @@
         "bots_filter": "Bot を絞り込む",
         "bots_no_match": "条件に一致する Bot はありません",
         "bots_read_failed": "Bot を読み込めませんでした。",
-        "bots_use_legacy": "config.json から継承（{{harness}}）",
-        "bots_legacy_note": "config.json がすべての Bot に {{harness}} を設定しているため、上のデフォルトはこれらの Bot にまだ適用されません。デフォルトを使うには、そのファイルから member_acp_backend を削除してください。"
+        "bots_use_legacy": "設定ファイルから継承（{{harness}}）",
+        "bots_legacy_note": "設定ファイルが {{harness}} を設定しているため、個別に選択していない Bot は上のデフォルトをまだ使いません。デフォルトを使うには、config.json または config.local.json から member_acp_backend を削除してください。"
       },
       "debugToolsTab": {
         "overlays_the_chat_with_live_scroll_and_anchor_dia": "チャットにスクロールとアンカーの診断情報をリアルタイムで重ねて表示します",
@@ -19700,7 +19700,7 @@
       "watchesSection": {
         "new_watch": "新しい監視",
         "none": "監視はまだありません",
-        "hint": "監視は、ファイルや GitHub プロジェクトなどに変更があったときに、エージェントに知らせます。",
+        "hint": "監視は、ファイルや GitHub のプルリクエストなどに変更があったときに、エージェントに知らせます。",
         "switched_off": "Webhook はオフです。監視は動いていません。",
         "checked": "確認: {{when}}",
         "not_checked": "未確認",

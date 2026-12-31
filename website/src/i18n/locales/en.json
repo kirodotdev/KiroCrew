@@ -5586,7 +5586,7 @@
         "crewmate_harness_fallback": "Bots can't run on {{settings}} and use {{harness}} instead. To give one bot a different agent, change it in that bot's settings.",
         "crewmate_harness_settings_kept": "Bots use {{harness}} too, except {{bots}}: their own settings keep them on {{kas}}. To give one bot a different agent, change it in that bot's settings.",
         "bots_title": "Bot harnesses",
-        "bots_scope": "Choose the harness each bot uses in its own chat. In messaging channels such as Slack, bots use the default.",
+        "bots_scope": "Choose the harness each bot uses in its own chat. Messages from Slack and other messaging channels use the default, unless they go to that chat.",
         "default_title": "Default harness",
         "default_scope": "Select the harness for new chats and for bots without one of their own. Jump to <0>Set up harnesses</0> to add more.",
         "default_status": "Default. {{status}}",
@@ -5615,8 +5615,8 @@
         "card_summary_runs_without_asking": "Some tools may run without asking",
         "missing_agent_summary": "Don't see an agent?",
         "bots_read_failed": "Could not load your bots.",
-        "bots_use_legacy": "Inherited from config.json ({{harness}})",
-        "bots_legacy_note": "The default above doesn't apply to these bots yet, because config.json sets {{harness}} for all bots. To use the default, remove member_acp_backend from that file."
+        "bots_use_legacy": "Inherited from your config file ({{harness}})",
+        "bots_legacy_note": "Bots without their own choice don't use the default above yet, because your config file sets {{harness}} for them. To use the default, remove member_acp_backend from config.json or config.local.json."
       },
       "debugToolsTab": {
         "overlays_the_chat_with_live_scroll_and_anchor_dia": "Overlays the chat with live scroll and anchor diagnostics",
@@ -9253,7 +9253,7 @@
       "watchesSection": {
         "new_watch": "New watch",
         "none": "No watches yet",
-        "hint": "A watch tells an agent when something changes, such as a file or a GitHub project.",
+        "hint": "A watch tells an agent when something changes, such as a file or a GitHub pull request.",
         "switched_off": "Webhooks are off. Watches are not running.",
         "checked": "Checked {{when}}",
         "not_checked": "Not checked yet",

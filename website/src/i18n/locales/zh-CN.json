@@ -12718,7 +12718,7 @@
         "card_summary_runs_without_asking": "部分工具可能不经询问就运行",
         "missing_agent_summary": "找不到某个代理？",
         "bots_title": "Bot 运行框架",
-        "bots_scope": "选择每个 Bot 在自己的聊天中使用的运行框架。在 Slack 等消息渠道中，Bot 使用默认设置。",
+        "bots_scope": "选择每个 Bot 在自己的聊天中使用的运行框架。来自 Slack 和其他消息渠道的消息使用默认设置，除非它们进入该聊天。",
         "default_title": "默认运行框架",
         "default_scope": "为新聊天和没有单独选择的 Bot 选择运行框架。前往<0>设置运行框架</0>可添加更多。",
         "default_status": "默认。{{status}}",
@@ -12740,8 +12740,8 @@
         "bots_filter": "筛选 Bot",
         "bots_no_match": "没有符合筛选条件的 Bot",
         "bots_read_failed": "无法加载你的 Bot。",
-        "bots_use_legacy": "继承自 config.json（{{harness}}）",
-        "bots_legacy_note": "上面的默认设置尚未应用于这些 Bot，因为 config.json 为所有 Bot 设置了 {{harness}}。要使用默认设置，请从该文件中删除 member_acp_backend。"
+        "bots_use_legacy": "继承自你的配置文件（{{harness}}）",
+        "bots_legacy_note": "没有单独选择的 Bot 尚未使用上方默认设置，因为你的配置文件为它们设置了 {{harness}}。要使用默认设置，请从 config.json 或 config.local.json 中删除 member_acp_backend。"
       },
       "debugToolsTab": {
         "overlays_the_chat_with_live_scroll_and_anchor_dia": "在聊天上叠加实时滚动与锚点诊断信息",
@@ -19700,7 +19700,7 @@
       "watchesSection": {
         "new_watch": "新建监视",
         "none": "还没有监视",
-        "hint": "当文件或 GitHub 项目等内容发生变化时，监视会告诉代理。",
+        "hint": "当文件或 GitHub 拉取请求等内容发生变化时，监视会告诉代理。",
         "switched_off": "Webhook 已关闭。监视未运行。",
         "checked": "检查于 {{when}}",
         "not_checked": "尚未检查",

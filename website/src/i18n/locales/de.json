@@ -13058,7 +13058,7 @@
         "card_summary_runs_without_asking": "Manche Tools können ohne Rückfrage laufen",
         "missing_agent_summary": "Fehlt ein Agent?",
         "bots_title": "Harness für jeden Bot",
-        "bots_scope": "Wähle den Harness, den jeder Bot in seinem eigenen Chat nutzt. In Nachrichtenkanälen wie Slack nutzen Bots den Standard.",
+        "bots_scope": "Wähle den Harness, den jeder Bot in seinem eigenen Chat nutzt. Nachrichten aus Slack und anderen Nachrichtenkanälen nutzen den Standard, außer sie gehen an diesen Chat.",
         "default_title": "Standard-Harness",
         "default_scope": "Wähle den Harness für neue Chats und für Bots ohne eigenen. Gehe zu <0>Harnesses einrichten</0>, um weitere hinzuzufügen.",
         "default_status": "Standard. {{status}}",
@@ -13080,8 +13080,8 @@
         "bots_filter": "Bots filtern",
         "bots_no_match": "Keine Bots passen zu deinem Filter",
         "bots_read_failed": "Deine Bots konnten nicht geladen werden.",
-        "bots_use_legacy": "Aus config.json übernommen ({{harness}})",
-        "bots_legacy_note": "Der Standard oben gilt für diese Bots noch nicht, weil config.json für alle Bots {{harness}} festlegt. Entferne member_acp_backend aus dieser Datei, um den Standard zu nutzen."
+        "bots_use_legacy": "Aus deiner Konfigurationsdatei übernommen ({{harness}})",
+        "bots_legacy_note": "Bots ohne eigene Auswahl nutzen den Standard oben noch nicht, weil deine Konfigurationsdatei für sie {{harness}} festlegt. Entferne member_acp_backend aus config.json oder config.local.json, um den Standard zu nutzen."
       },
       "debugToolsTab": {
         "overlays_the_chat_with_live_scroll_and_anchor_dia": "Blendet Live-Diagnose zu Scrollposition und Ankern über dem Chat ein",
@@ -20170,7 +20170,7 @@
       "watchesSection": {
         "new_watch": "Neue Beobachtung",
         "none": "Noch keine Beobachtungen",
-        "hint": "Eine Beobachtung sagt einem Agenten Bescheid, wenn sich etwas ändert, zum Beispiel eine Datei oder ein GitHub-Projekt.",
+        "hint": "Eine Beobachtung sagt einem Agenten Bescheid, wenn sich etwas ändert, zum Beispiel eine Datei oder ein GitHub-Pull-Request.",
         "switched_off": "Webhooks sind aus. Beobachtungen laufen nicht.",
         "checked": "Geprüft {{when}}",
         "not_checked": "Noch nicht geprüft",

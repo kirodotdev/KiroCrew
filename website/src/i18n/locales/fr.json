@@ -13398,7 +13398,7 @@
         "card_summary_runs_without_asking": "Certains outils peuvent s’exécuter sans demander",
         "missing_agent_summary": "Un agent manque ?",
         "bots_title": "Harness de chaque Bot",
-        "bots_scope": "Choisis le harness que chaque Bot utilise dans son propre chat. Dans les canaux de messagerie comme Slack, les Bots utilisent le harness par défaut.",
+        "bots_scope": "Choisis le harness que chaque Bot utilise dans son propre chat. Les messages de Slack et des autres canaux de messagerie utilisent le harness par défaut, sauf s’ils vont dans ce chat.",
         "default_title": "Harness par défaut",
         "default_scope": "Choisis le harness pour les nouveaux chats et pour les Bots qui n’en ont pas un à eux. Va à <0>Configurer les harness</0> pour en ajouter.",
         "default_status": "Par défaut. {{status}}",
@@ -13420,8 +13420,8 @@
         "bots_filter": "Filtrer les Bots",
         "bots_no_match": "Aucun Bot ne correspond à ton filtre",
         "bots_read_failed": "Impossible de charger tes Bots.",
-        "bots_use_legacy": "Hérité de config.json ({{harness}})",
-        "bots_legacy_note": "Le harness par défaut ci-dessus ne s’applique pas encore à ces Bots, car config.json définit {{harness}} pour tous les Bots. Pour utiliser le harness par défaut, supprime member_acp_backend de ce fichier."
+        "bots_use_legacy": "Hérité de ton fichier de configuration ({{harness}})",
+        "bots_legacy_note": "Les Bots sans choix propre n’utilisent pas encore le harness par défaut ci-dessus, car ton fichier de configuration définit {{harness}} pour eux. Pour utiliser le harness par défaut, supprime member_acp_backend de config.json ou config.local.json."
       },
       "debugToolsTab": {
         "overlays_the_chat_with_live_scroll_and_anchor_dia": "Superpose au chat un diagnostic en direct du défilement et des ancres",
@@ -20640,7 +20640,7 @@
       "watchesSection": {
         "new_watch": "Nouvelle surveillance",
         "none": "Aucune surveillance pour l'instant",
-        "hint": "Une surveillance prévient un agent quand quelque chose change, comme un fichier ou un projet GitHub.",
+        "hint": "Une surveillance prévient un agent quand quelque chose change, comme un fichier ou une pull request GitHub.",
         "switched_off": "Les webhooks sont désactivés. Les surveillances ne tournent pas.",
         "checked": "Vérifié {{when}}",
         "not_checked": "Pas encore vérifié",
