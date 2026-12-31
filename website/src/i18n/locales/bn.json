@@ -23730,6 +23730,7 @@
   },
   "desktopAgent": {
     "ask": "{{productName}}-কে জিজ্ঞাসা করো",
+    "icon_size": "আইকনের আকার",
     "open_ask_app": "খোলো",
     "open_ask_app_failed": "“{{productName}}-কে জিজ্ঞাসা করো” খোলা যায়নি",
     "talk": {

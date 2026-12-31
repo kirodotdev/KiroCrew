@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, renderHook } from '@testing-library/react'
 import { api } from '../../api/client'
-import { COUNT_WAIT_MS, useKeysBack, type KeysBackInputs, type KeysStillHere } from './useKeysBack'
+import { COUNT_WAIT_MS, useKeysBack, type KeysBackInputs } from './useKeysBack'
 
 const giveKeys = vi.fn()
 const letGo = vi.fn()
@@ -29,7 +29,8 @@ async function mount(first: KeysBackInputs) {
   await settle()
   return {
     set: async (next: KeysBackInputs) => { view.rerender(next); await settle() },
-    click: () => view.result.current as KeysStillHere,
+    click: () => view.result.current.keysStillHere,
+    lend: () => view.result.current.lendKeys(),
   }
 }
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0) })
@@ -242,6 +243,55 @@ describe('useKeysBack: the click that brings the keys again', () => {
     pressed = 8
     await expect(comes()()).resolves.toBe(true)
     pressed = 9
+    expect(comes()()).toBeNull()
+  })
+})
+
+describe('useKeysBack: keys on loan to one press', () => {
+  it.each([['with a card up', CARD], ['with words in the field', HELD]])('go back as it ends, %s, and the next click is as any other', async (_what, run) => {
+    const { click: comes, lend } = await mount(run)
+    const giveBack = lend()
+    await settle()
+    expect(giveKeys).not.toHaveBeenCalled()
+    giveBack(0)
+    expect(giveKeys).toHaveBeenCalledTimes(1)
+    pressed = 8
+    await expect(comes()()).resolves.toBe(true)
+  })
+
+  it('the count holds what the person pressed here meanwhile, and nothing pressed elsewhere', async () => {
+    const { click: comes, lend } = await mount(CARD)
+    const giveBack = lend()
+    await settle()
+    giveBack(1)
+    pressed = 9
+    await expect(comes()()).resolves.toBe(true)
+    const again = lend()
+    await settle()
+    again(1)
+    pressed = 12
+    await expect(comes()()).resolves.toBe(false)
+  })
+
+  it('a count that is not here as the press ends is none', async () => {
+    let answer = (_count: number) => {}
+    const { click: comes, lend } = await mount(CARD)
+    count = () => new Promise(resolve => { answer = resolve })
+    const giveBack = lend()
+    giveBack(0)
+    expect(giveKeys).toHaveBeenCalledTimes(1)
+    answer(7)
+    await settle()
+    expect(comes()()).toBeNull()
+  })
+
+  it('go back with no count while no run works', async () => {
+    const { click: comes, lend } = await mount(IDLE)
+    const giveBack = lend()
+    await settle()
+    giveBack(0)
+    expect(giveKeys).toHaveBeenCalledTimes(1)
+    expect(api.desktopAgentPresses).not.toHaveBeenCalled()
     expect(comes()()).toBeNull()
   })
 })

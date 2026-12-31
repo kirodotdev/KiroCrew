@@ -24270,6 +24270,7 @@
   },
   "desktopAgent": {
     "ask": "Pergunte ao {{productName}}",
+    "icon_size": "Tamanho do ícone",
     "open_ask_app": "Abrir",
     "open_ask_app_failed": "Não foi possível abrir “Pergunte ao {{productName}}”",
     "talk": {

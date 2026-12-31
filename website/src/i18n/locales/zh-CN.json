@@ -23190,6 +23190,7 @@
   },
   "desktopAgent": {
     "ask": "问问 {{productName}}",
+    "icon_size": "图标大小",
     "open_ask_app": "打开",
     "open_ask_app_failed": "无法打开“问问 {{productName}}”",
     "talk": {

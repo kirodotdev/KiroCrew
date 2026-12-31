@@ -23730,6 +23730,7 @@
   },
   "desktopAgent": {
     "ask": "{{productName}} fragen",
+    "icon_size": "Symbolgröße",
     "open_ask_app": "Öffnen",
     "open_ask_app_failed": "„{{productName}} fragen“ konnte nicht geöffnet werden",
     "talk": {
