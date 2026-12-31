@@ -23,7 +23,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any, Protocol
 
-from kiro_crew.channel_host import chat_gone, inbox_worker, wake_batch, wake_owed, wake_rights
+from kiro_crew.channel_host import (
+    chat_gone,
+    held_text,
+    inbox_worker,
+    wake_batch,
+    wake_owed,
+    wake_rights,
+)
 from kiro_crew.channel_host.wake_notes import WakeNotes
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.portable_events.worker import Message, NotNow
@@ -38,15 +45,16 @@ CHATS_MAX = 1000
 _LOOK_SECS = 30.0
 
 
-def wake_line(message: Message, *, crew: bool, now: float) -> str:
-    """The line the model reads. *crew*: the wake has the right of the turn that set it."""
+def wake_line(message: Message, *, crew: bool, now: float, text: str | None = None) -> str:
+    """The line the model reads. *crew*: the wake has the right of the turn that set it.
+    *text*: the held text it names, read already (:mod:`.held_text`); else its own."""
     from kiro_crew.channel_host.deliver import _framed
 
     data = message.event.get("data") or {}
     due = chat_wakes.due_of(message.event, now)
     late = int(now - due)
     when = chat_wakes.utc(due) + (f", {late} s late" if late >= 60 else "")
-    said = data.get("text")
+    said = text if text is not None else data.get("text")
     text = _framed(said if isinstance(said, str) else "")
     if crew:
         return f"[Wake-up this chat scheduled for itself, due {when}] {text}"
@@ -487,6 +495,17 @@ class WakeReceiver:
     async def _row_settled(self, chat: Conversation, row: wake_batch.Row, turn: bool) -> None:
         await self._settle(chat, row.id, row.event, signed=row.signed is not None, turn=turn)
 
+    @staticmethod
+    async def _held(chat: Conversation, event: dict[str, Any]) -> held_text.Resolved:
+        """The held text *event* names (:mod:`.held_text`): the one its look read, else
+        read once now, off the loop."""
+        if held_text.held_of(event) is None or held_text.hands_over(event):
+            return None
+        read = held_text.given.get({}).get(str(event.get("id")))
+        if read is not None:
+            return read
+        return await asyncio.to_thread(held_text.resolve, event, chat.inbox)
+
     async def _settle(
         self,
         chat: Conversation,
@@ -499,6 +518,8 @@ class WakeReceiver:
     ) -> None:
         """The row *row_id* of *chat* left the inbox: its turn started (*turn*), or it went
         with none. A schedule's row owes Scheduling its end, written before this returns."""
+        # A text it names is not needed any more (the turn's own row holds it now).
+        await asyncio.to_thread(held_text.let_go, event)
         if event.get("type") != wake_rights.WAKE_TYPE:
             return  # Only a schedule's rows end a schedule's wait.
         running = None
@@ -538,9 +559,23 @@ class WakeReceiver:
         settle = str(message.event["id"]) if signed is not None else store_id
         if state is not None and await asyncio.to_thread(self.bot_is_deleted, chat):
             return await self._drop_for_deleted_bot(chat, message, crew, settle, signed is not None)
+        held = await self._held(chat, message.event) if signed is not None else None
+        if held is held_text.WAIT:
+            return NotNow("its text cannot be read yet")
+        if held is held_text.GONE:
+            await asyncio.to_thread(held_text.lost, message.event, chat.inbox)
+            await self._settle(chat, settle, message.event, signed=True, turn=False)
+            return None  # Its text is gone: taken with no turn, never an empty one.
         # An outside sender's event is shown by the inbox's own formatter, whole.
         line = (
-            wake_line(message, crew=crew or listed, now=time.time()) if signed is not None else None
+            wake_line(
+                message,
+                crew=crew or listed,
+                now=time.time(),
+                text=held if isinstance(held, str) else None,
+            )
+            if signed is not None
+            else None
         )
         meta = row_meta(line, [line]) if line is not None else None
         loop = self._wakes.loops.wake(chat, message.event["id"]) if signed is not None else None

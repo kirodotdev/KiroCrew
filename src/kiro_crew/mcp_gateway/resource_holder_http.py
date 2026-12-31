@@ -84,6 +84,7 @@ from kiro_crew.mcp_gateway.resource_holder_sse import (  # noqa: F401 -- re-expo
 from kiro_crew.mcp_gateway.resource_holder_stored import (  # noqa: F401 -- re-exported
     _session_binding,
     entry_for_provider,
+    remote_names_for_provider,
     stored_entry,
 )
 
@@ -1104,6 +1105,10 @@ class _RemoteLink:
 
     def _unwatch(self, holder: "RemoteResourceHolder") -> None:
         unwatch = getattr(self._tokens, "unwatch", None)
+        # A session's resource holder and its Event rows' holder share one owner name
+        # on this reader: the entry stops vouching only once neither is on the link.
+        if any(other.owner == holder.owner for other in self._holders if other is not holder):
+            return
         if unwatch is not None:
             unwatch(holder.owner)
 
