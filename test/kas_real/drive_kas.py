@@ -42,8 +42,9 @@ TURN_S = float(os.environ.get("KAS_E2E_TURN_S", "120"))
 #: Bounds on one engine step (spawn, a session's create or load) and on its kill.
 STEP_S = 180.0
 KILL_S = 60.0
-#: ``plain`` (one turn, no user config), ``stdio-env`` (scenario_env.py), or
-#: ``load`` (turn one, a session load in a new engine, then the stdio-env turn).
+#: ``plain`` (one turn, no user config), ``stdio-env`` (scenario_env.py),
+#: ``load`` (turn one, a session load in a new engine, then the stdio-env turn), or
+#: ``oauth`` (a remote server's sign-in, scenario_oauth.py).
 SCENARIO = os.environ.get("KAS_E2E_SCENARIO", "plain")
 
 
@@ -173,6 +174,26 @@ async def two_turns_across_a_load(first: str, second: str, server: str) -> dict:
     return seen
 
 
+async def oauth_sign_in(fake) -> dict:
+    """A session, then Crew's sign-in for the user's remote OAuth server."""
+    import drive as probe  # noqa: E402 - harness_probe/drive.py, same argv contract
+    import scenario_oauth
+
+    from kiro_crew.acp.runtime import AcpRuntime
+
+    seen: dict = {}
+    runtime = AcpRuntime(work_dir=WORK, acp_backend="kas")
+    try:
+        await asyncio.wait_for(runtime.spawn(), timeout=STEP_S)
+        handle = await asyncio.wait_for(
+            runtime.create_session(cwd=WORK, session_key=probe.SESSION_KEY), timeout=STEP_S
+        )
+        seen.update(await scenario_oauth.sign_in(runtime, handle.session_id, fake))
+    finally:
+        await _kill(runtime, seen)
+    return seen
+
+
 def main() -> None:
     refuse_a_real_home()
     LOGS.mkdir(parents=True, exist_ok=True)
@@ -182,7 +203,9 @@ def main() -> None:
     import drive as probe  # noqa: E402 - harness_probe/drive.py
     import engine_root
     import fake_service
+    import oauth_fake
     import scenario_env
+    import scenario_oauth
 
     from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
     from kiro_crew.testing.fake_kas_engine import seed_placeholder_sign_in
@@ -197,6 +220,8 @@ def main() -> None:
         value = scenario_env.new_value()
         scenario_env.write_config(Path(os.environ["KIRO_HOME"]), LOGS, value)
         server, responder = scenario_env.SERVER, scenario_env.responder
+    elif SCENARIO == "oauth":
+        fake, redirect = oauth_fake.OAuthFake(), ""
     elif SCENARIO != "plain":
         raise SystemExit(f"unknown KAS_E2E_SCENARIO {SCENARIO!r}")
     service = fake_service.FakeService(
@@ -220,7 +245,13 @@ def main() -> None:
         os.environ[BUNDLED_KAS_DIR_ENV] = str(wrap)  # flake-ok: a driver process of its own
         os.environ["CLOUD_CONFIG_ENDPOINT"] = url  # flake-ok: a driver process of its own
         out["sandbox_stand_in"] = probe.stand_in_for_the_sandbox()
-        if SCENARIO == "load":
+        if SCENARIO == "oauth":
+            origin = fake.start()
+            # Picked once both fakes are listening, so neither can be handed this port.
+            redirect = scenario_oauth.redirect_uri(scenario_oauth.free_loopback_port())
+            scenario_oauth.write_config(Path(os.environ["KIRO_HOME"]), origin, redirect)
+            turns = oauth_sign_in(fake)
+        elif SCENARIO == "load":
             turns = two_turns_across_a_load(LOAD_FIRST, scenario_env.PROMPT, server)
         else:
             turns = one_turn(prompt, server)
@@ -231,6 +262,8 @@ def main() -> None:
         out["traceback"] = traceback.format_exc()[-3000:]
     finally:
         service.stop()
+        if SCENARIO == "oauth":
+            fake.stop()
     out["operations"] = service.operations()
     out["unknown"] = service.unknown()
     out["unexpected"] = service.unexpected()
@@ -245,6 +278,8 @@ def main() -> None:
         out["first_turn_in_later_requests"] = scenario_env.earlier_turn_comes_back(
             service.calls, LOAD_FIRST, REPLY
         )
+    if SCENARIO == "oauth":
+        out.update(scenario_oauth.findings(fake, redirect, Path(os.environ["KIROCREW_HOME"])))
     if SCENARIO in ("stdio-env", "load"):
         out.update(scenario_env.findings(value, service.calls, ROOT))
     (ROOT / "out.json").write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")
