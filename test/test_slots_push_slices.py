@@ -1189,6 +1189,32 @@ async def test_after_a_list_that_cannot_be_read_readers_resync_and_the_next_edit
 
 
 @pytest.mark.asyncio
+async def test_comparisons_the_writer_does_not_take_are_bounded(
+    monkeypatch, built, clock, compared
+):
+    """Each holds a whole list's rows, and a disk that stops writing holds them all."""
+    state = await _served(monkeypatch, built, clock, compared)
+    lost: list[bool] = []
+    monkeypatch.setattr(turn_events, "_lose_unwritten", lambda: lost.append(True))
+    writes = asyncio.Event()
+    list_events._chain(state, writes.wait, on_loop=True)
+
+    for _ in range(list_events.QUEUE_MAX + 3):  # an edit, then the broadcast that fills it
+        list_events.observe_soon(state)
+        list_events.observe(state, [{"key": "chat-0"}])
+        built.clear()
+    assert slots_push_fabric._COMPARISONS[state].queued == list_events.QUEUE_MAX
+    writes.set()
+    await _written(state)
+
+    assert lost and len(compared) <= list_events.QUEUE_MAX + 3
+    compared.clear()
+    list_events.observe_soon(state)  # a place again
+    await _written(state)
+    assert compared == [list(state._slots)]
+
+
+@pytest.mark.asyncio
 async def test_a_short_list_is_compared_on_the_next_loop_step(monkeypatch, built, clock, compared):
     monkeypatch.setattr(slots_push_fabric, "_SLICED_PASS_MIN_ROWS", SLOTS + 1)
     state = await _served(monkeypatch, built, clock, compared)

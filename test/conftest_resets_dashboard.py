@@ -132,6 +132,7 @@ def _forget_chat_list_event_books():
         places = _if_loaded("kiro_crew.fabric_slots_push")
         if places is not None:
             places._PLACES.clear()
+            places._COMPARISONS.clear()
         # The live turn stream's records (crew_api_chat_stream), keyed by state too.
         stream = _if_loaded("kiro_crew.dashboard.crew_api_chat_stream")
         if stream is not None:

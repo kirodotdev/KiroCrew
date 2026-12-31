@@ -40,6 +40,7 @@ from kiro_crew.dashboard.state import (
 )
 
 if TYPE_CHECKING:
+    from kiro_crew.dashboard.crew_api_chat_list_events import Lines
     from kiro_crew.dashboard.state import DashboardState
 
 logger = logging.getLogger("kiro_crew.dashboard.state")
@@ -238,6 +239,15 @@ def pass_interval(
 _PLACES: weakref.WeakKeyDictionary[Any, asyncio.Future[Callable[[], None]]] = (
     weakref.WeakKeyDictionary()
 )
+#: By state, those places on the chain: each holds one list's rows until it is written, so
+#: they are bounded as the other lines are.
+_COMPARISONS: weakref.WeakKeyDictionary[Any, Lines] = weakref.WeakKeyDictionary()
+
+
+def _lose_unwritten() -> None:
+    from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
+
+    turn_events._lose_unwritten()
 
 
 def compare_later(self: DashboardState) -> bool:
@@ -247,16 +257,22 @@ def compare_later(self: DashboardState) -> bool:
     the loop: at 700 chats that was a quarter of it. So over a long list the edits of one
     window (:func:`slots_broadcast_interval_for`) share one. It takes its place among the
     queued lines now, so what is queued after the edit, a turn's start above all, is
-    written after it. ``False``: the list is short, and the caller compares on the next
-    loop step.
+    written after it. It reports what the window's edits came to, as the comparison after
+    a slots broadcast does for every edit of that broadcast's window: a chat renamed and
+    then closed is reported closed. ``False``: the list is short, and the caller compares
+    on the next loop step.
     """
     from kiro_crew.dashboard import crew_api_chat_list_events as list_events
 
     if len(self._slots) < _SLICED_PASS_MIN_ROWS:
         return False
     if self not in _PLACES:
-        _PLACES[self] = given = asyncio.get_running_loop().create_future()
-        list_events._chain(self, lambda: _compare_in_place(self, given), on_loop=True)
+        given: asyncio.Future[Callable[[], None]] = asyncio.get_running_loop().create_future()
+        lines = _COMPARISONS.setdefault(
+            self, list_events.Lines("chat list comparison", lambda: _lose_unwritten())
+        )
+        if lines.put(self, lambda: _compare_in_place(self, given), on_loop=True) is not None:
+            _PLACES[self] = given
     return True
 
 
