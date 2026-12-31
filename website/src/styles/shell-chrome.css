@@ -108,12 +108,12 @@
    panel openers in under its name chip, at every phone width. So while the
    stack is in the bar (`data-bar-stack`) the pill hangs under the bar at its
    trailing edge, beside the hanging name chip and as deep, over the page, and
-   the row keeps only the bell. Like the stack, it steps out while a sheet or a
-   drawer opens under the bar (`data-covered`). */
+   the row keeps only the bell. While a sheet or drawer opens under the bar
+   (`data-covered`), the pill steps out and leaves the tab order; the stack
+   stays focusable. */
 .topbar.topbar-single:has([data-bar-stack]) .tb-update-slot{position:absolute;top:calc(100% + 6px);right:6px}
 .topbar.topbar-single:has([data-bar-stack]) .tb-update-slot [data-testid='update-pill']{box-shadow:var(--shadow-float);background:linear-gradient(var(--accent-subtle),var(--accent-subtle)) var(--bg)}
-.topbar.topbar-single:has([data-bar-stack][data-covered]) .tb-update-slot{opacity:0;pointer-events:none}
-.topbar.topbar-single:has([data-bar-stack][data-covered]) .tb-update-slot *{pointer-events:none}
+.topbar.topbar-single:has([data-bar-stack][data-covered]) .tb-update-slot{visibility:hidden}
 
 /* Each side group is a size-query container. Inline-size containment also stops
    the group contributing its content width to the track it sits in, which is
