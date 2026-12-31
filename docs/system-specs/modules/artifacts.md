@@ -2796,6 +2796,22 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   the origin model and `connect-src 'none'` are unchanged. A published widget
   (`publish_sync.wrap_widget_html`) gets neither the kit nor the chart libraries
   yet: it draws a kit fragment with Tailwind only, and a chart stays empty.
+  The `widgets` skill (`builtin_skills/widgets/SKILL.md` and its `references/`)
+  teaches the kit: every widget it writes opens with the `kc` root, and it says
+  the kit draws in the chat frame only. Its lint (`scripts/lint.py`) draws a kit
+  fragment with the kit, the `KC` runtime, d3 and Plot when it charts, and its
+  Lucide icons inlined, at 800 px light and dark and 390 px, with reduced
+  motion, and saves the three drawings with `--shots`. Besides the geometry and
+  contrast faults it reports `script-error` (a throw, or a script file that did
+  not load), `csp-refused`, `wider-than-frame`, `unknown-icon`,
+  `icon-from-script` (an icon a script writes, which the frame never inlines)
+  and `no-kc-root`. An installed package has no web source, so the build emits
+  the lint's copies beside the chart libraries
+  (`website/vite.config.ts`'s `vendorRuntimePlugin`): `vendor/widget-kit/kit.css`,
+  `runtime.js` and `lucide-icons.json`, each Lucide name mapped to the path list
+  `iconNodeFor` reads (`website/scripts/lib/lucideIconsFile.mjs`). No page loads
+  them, and the dev server does not serve them. Without a built bundle the lint
+  says on stderr what it drew without.
 - **A `data-action` button in an html or widget artifact fills the composer of the
   chat on the same page**, on the artifact page (Agent chat open beside it) and in
   the side panel, and never sends. Only the artifact in view may do it, not a hidden
