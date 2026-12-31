@@ -3,9 +3,8 @@
 Two judges send the ``endpoint`` frame. The semantic one (``stt.endpointing``,
 default off) asks a background model whether a stable transcript reads as a
 finished request. The model-free one serves a stream opened with
-``?endpoint=vad``: the desktop agent's hands-free session, whose speech must
-not reach any model before its addressee check, ends each utterance on the
-capture's own silence instead. Served through
+``?endpoint=vad``: the desktop agent's hands-free session, which sends each
+phrase as it ends, ends it on the capture's own silence instead. Served through
 :mod:`kiro_crew.dashboard.stt_stream`, which stays the import path.
 """
 
@@ -223,8 +222,7 @@ class _VadEndpointer:
     """Model-free end of utterance for a stream opened with ``?endpoint=vad``.
 
     Same interface as :class:`_Endpointer`, and no model anywhere: the frame
-    comes from silence alone, so a hands-free capture's words stay on this
-    machine until the addressee check has judged them. One stream carries many
+    comes from silence alone. One stream carries many
     utterances, so each frame resets what was heard.
 
     - The local recogniser finalises an utterance only after ``stt.silence_ms``

@@ -1,0 +1,2 @@
+#62131
+app.json agentHomeMasks (home paths hidden from the app's own agents) and agentWritableDirs (the only home folders they write) are enforced; a host below 132 ignores both keys and runs the agents without them.

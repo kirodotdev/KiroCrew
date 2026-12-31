@@ -3102,6 +3102,9 @@ note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it
 - `task_run` sends its spec's text to the gateway with the file's real path (`content` on
   `POST /api/taskrunner`), so the run uses what the chat read. A spec with another hard
   link is refused, as the Task Runner's own reader does. An inline spec names no file.
+- `decision_card` (on `kirocrew-mate`) may name a file in more than one place, so each
+  place has a copy of its own. The child stops at a file it cannot give, or past the 20 MB
+  one card may hold, as the tool does. A card that names no picture starts no child.
 - A browser `upload` ends in the gateway, not in the server, so its copy is a kind of its
   own (`browser_harness/upload_copy.py`): one sealed file with every file the call names,
   under the same token. The `browser` tool passes the token on and removes the copy when
@@ -4736,7 +4739,11 @@ with `use_request_server`, and `request_server` raises `mcp.server` instead) sho
 everything Apply sends: the full launch line
 (`shlex.join` of command and args, or the url; the row wraps), every env and
 header value (`KEY=value`, `Name: value`), and any other spec field, each passed
-through the credential redactor as a second line of defence. `list_change_kinds`, `find_setting`, `get_member_capabilities`, `diagnose_settings`, `propose_change` and `get_change_status` are exact
+through the credential redactor as a second line of defence. An `mcp.install` card
+sends only the provider and id, so its server lands switched off: the card shows
+`Enabled: false`, and the kind's summary tells the agent to send the user to the MCP
+Servers page after Apply, to review the launch and turn the server on there. A `capability` package is installed switched on and has no such row. A card
+stored without the row is kept and shows it (`rebuild_record`). `list_change_kinds`, `find_setting`, `get_member_capabilities`, `diagnose_settings`, `propose_change` and `get_change_status` are exact
 `allowedTools` grants on every agent (`agent._GUIDE_AUTO_GRANTS`)
 because none of them can change anything: the strict-internal
 `/api/cards/agent/*` routes use the guide's caller checks and only create or read
@@ -5331,7 +5338,9 @@ answers `tools/list` from):
   create or rotate answer and nowhere else. A send that fails after it left the tool says
   the change may have happened, because the answer that held the token is lost. Refused to a channel agent
   (`channel_dispatch_verbs.py`) and not mounted on an app's turn
-  (`mate_worker_app_turns.py`), as `register_hook` is
+  (`mate_worker_app_turns.py`), as `register_hook` is. The `list` tool also shows the
+  connections that send to the chat, with no token, and names this remove on the rows
+  the session made ([channel-host](../system-specs/modules/channel-host.md))
 - **App-declared tools:** whatever a first-party app declares in its manifest
   `agentTools` block, and the tools of a third-party app's block that the owner
   approved, such as Design Tweak's `design_tweak_update_thread`, Issue

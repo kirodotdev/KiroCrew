@@ -941,6 +941,12 @@ def build_preview(
                 if detail.get("repo_url")
                 else []
             ),
+            # This card's install lands switched off (``mcp_discover``), so the card says it.
+            *(
+                [{"field": "enabled", "label": "Enabled", "after": False}]
+                if p["provider"] != "capability"
+                else []
+            ),
         ]
         out["risk"] = RISK_CODE_EXEC
         out["apply"] = [step("POST", "/api/mcp/discover/install", dict(p))]

@@ -833,8 +833,8 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   const totalRuns = hooks.reduce((s, h) => s + h.run_count, 0)
   const lastErr = hooks.filter(h => h.last_status === 'error').length
   const filtered = useMemo(
-    () => hooks.filter(h => !filter || (h.name + ' ' + h.event + ' ' + h.command + ' ' + h.matcher)
-      .toLowerCase().includes(filter.toLowerCase())),
+    () => hooks.filter(h => !filter.trim() || (h.name + ' ' + h.event + ' ' + h.command + ' ' + h.matcher)
+      .toLowerCase().includes(filter.trim().toLowerCase())),
     [hooks, filter],
   )
   const hookComparators = useMemo(() => ({

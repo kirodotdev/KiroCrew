@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Ask {{productName}}, a voice desktop agent in its own Mac app
 
-**Status:** Draft. Acceptance requested from a maintainer: no maintainer has accepted this RFC as a whole. The owner decisions below are the maintainer's, restated on #54695. Built and on `main`: Part A, the Ask app and its Settings row (Phase 1), in #54957, with the Ask app's Quit ending the panel's listening in #56322; Part B, the permissions card and the guide (Phase 2), in #54855; and D.5 to D.8, the hands-free session (the voice half of Phase 3), in #54861. D.10, the place for a duplex voice provider, is built with no provider in it. Part C is built as C.0 changes it: the agent draws in an ordinary turn. Not built: D.2 (provider prewarm), D.3's stable partials, D.4 (early planning), Part C's Show, Note and Guide moves, and Part E apart from `voice.addressed`'s Model too slow row. #54861 took out, back to `main`'s behaviour, the provider prewarm and its warm at summon, the shared threshold module (E.5) and declared speeds for edition decision models (E.2); each can come back in its own pull request. For the built parts this RFC keeps the design intent and the reasons, and each section points to the spec that owns the shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md) ("The desktop agent (macOS)", "The hands-free voice session", "The permissions card and the guide"), [`decisions.md` section 18](../system-specs/modules/decisions.md#18-the-desktop-agents-addressee-check-voiceaddressed) and [`stt-streaming.md`](../system-specs/modules/stt-streaming.md) ("The model-free endpoint"). Current state describes `main` before those pull requests, read at d59b8ba8e5, dcb669c3bf and 261733827d; the pointers were checked at e029a1d964. The one-contact rule is read from `computer-use.md` on `main` after #54882. The status moves to `partial` when a maintainer records acceptance here. This RFC amends the accepted [Computer Use desktop agent RFC](rfc-computer-use-desktop-agent.md), "the desktop RFC" from here on. Section G lists each amendment.
+**Status:** Draft. Acceptance requested from a maintainer: no maintainer has accepted this RFC as a whole. The owner decisions below are the maintainer's, restated on #54695. Built and on `main`: Part A, the Ask app and its Settings row (Phase 1), in #54957, with the Ask app's Quit ending the panel's listening in #56322; Part B, the permissions card and the guide (Phase 2), in #54855; and D.5 to D.8, the hands-free session (the voice half of Phase 3), in #54861. D.10, the place for a duplex voice provider, is built with no provider in it. Part C is built as C.0 changes it: the agent draws in an ordinary turn. Not built: D.2 (provider prewarm), D.3's stable partials, D.4 (early planning), Part C's Show, Note and Guide moves, and Part E apart from `voice.addressed`'s Model too slow row. #54861 took out, back to `main`'s behaviour, the provider prewarm and its warm at summon, the shared threshold module (E.5) and declared speeds for edition decision models (E.2); each can come back in its own pull request. For the built parts this RFC keeps the design intent and the reasons, and each section points to the spec that owns the shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md) ("The desktop agent (macOS)", "The hands-free voice session", "The permissions card and the guide"), [`stt-streaming.md`](../system-specs/modules/stt-streaming.md) ("The model-free endpoint"). Current state describes `main` before those pull requests, read at d59b8ba8e5, dcb669c3bf and 261733827d; the pointers were checked at e029a1d964. The one-contact rule is read from `computer-use.md` on `main` after #54882. The status moves to `partial` when a maintainer records acceptance here. This RFC amends the accepted [Computer Use desktop agent RFC](rfc-computer-use-desktop-agent.md), "the desktop RFC" from here on. Section G lists each amendment.
 
 **Changed since, not signed off:** on 2026-12-22 the owner decided that no build ships the Ask app (Part A) for now, because an install or an update must not bring a second app that the person was not told about. The panel opens from the shortcut and the menu bar item. The source stays in the repository.
 
@@ -52,6 +52,8 @@ Decided by the owner on 2026-12-28: the public edition may let the person set up
 Decided by the owner on 2026-12-25, not signed off on this page yet: "the Orb says it can not draw on the screen; I want it to write and draw on the whole screen". The agent draws in an ordinary turn, for D3, when the person asks it to write, draw, mark or point, or asks where something is or how to find it on the screen. This changes Part C, whose only way to draw was a move of a loop that is not built, and one Non-goal. C.0 holds the change.
 
 Decided by the owner on 2026-12-28, not signed off on this page yet: in a voice conversation, the first sentence after the person starts it needs no name, and neither does the next one after a reply, when no decision model answers. Known and accepted: words said to somebody else in that time may go to the agent. This changes D.8's fail-closed rule and one answer of D.9.
+
+Decided by the owner on 2026-12-30 ([record](https://github.com/kirodotdev/KiroCrew/pull/62828#issuecomment-8218242168)): "都去掉 用户不想要自然会说" (remove them all; if the user does not want it, they will say so). A drawing stays until the person ends it, and the agent may clear its own when it no longer helps. This changes C.4 and C.6; C.0 holds the change.
 
 | # | Decision |
 |---|---|
@@ -342,13 +344,15 @@ The agent draws in an ordinary turn, when the person asks it to write, draw, mar
 |---|---|---|
 | C.1 | A ring and a caption from a move of the loop. No tool | A closed list of kinds (text, line, arrow, circle, box, path, ring), colours, widths and sizes, named by the model. The loop does not exist, and the owner asked the agent itself to draw |
 | C.3 | One window above the target | One window per display, at a level over application windows and under the panel, menus, notifications and macOS's own alerts, so those cover a drawing without a rule |
-| C.4 | Marks ordered above the target window | Marks of a window share the display's layer, so they go when that window moves, hides or is covered there, and when the person scrolls, clicks or types anywhere. An element is read again first, and refused when it is not surely the same |
+| C.4 | Marks ordered above the target window | Marks of a window share the display's layer, so they follow that window, and are hidden while it is away or covered there. An element is read again first, and refused when it is not surely the same |
 | C.5 | One line of 80 characters on a pill | Three lines of 80, with an edge and no pill: nothing is ever filled. Each text, and each call's strokes, carry the ghost |
-| C.6 | One drawing, 6 s, gone with the turn | A call adds, and sets one end for all that is shown: 15 s by default and 5 minutes at most. The agent's next action clears it, so it draws last. A turn that ends as it should leaves it, since the reply that says "look here" ends the turn |
-| C.8 | Reads and draws on System Settings | Strokes only. No text over it, and nothing at all while a password field has the focus (macOS says that secure keyboard entry is on) or a macOS security or permission window is open |
+| C.6 | One drawing, 6 s, gone with the turn | A call adds items. They have no time unless the call gives one, and that has no upper limit. As built since 2026-12-30, see below |
+| C.8 | Reads and draws on System Settings | Strokes only. No text over it, and everything is hidden while a password field has the focus (macOS says that secure keyboard entry is on) or a macOS security or permission window is open |
 | C.9 | Notes at a screen edge that fade under the pointer | Text where the agent puts it. The process reads no pointer; clicks go through |
-| - | Not said | No approval card for the two tools in this chat, in any mode but one that runs only proven reads. Decided on 2026-12-25. The bounds make it safe, not consent: clicks go through, the ghost, timed clearing, no text over System Settings |
+| - | Not said | No approval card for the two tools in this chat, in any mode but one that runs only proven reads. Decided on 2026-12-25. The bounds make it safe, not consent: clicks go through, the ghost, an end by a clear and by Stop, hidden beside a password field or a prompt, no text over System Settings |
 | C.10 | No model-facing drawing tool, since the Computer Use row would expose a 12th tool | The tools are no `computer_*` tools and that row does not expose them. The policy of one chat gives them, and the 11 stay frozen |
+
+**As built since 2026-12-30: what ends a drawing.** Until then a drawing also ended at the agent's next action, at Pause, at another chat's ask, when a turn failed, when the screen was locked or its displays changed, when the window moved or the person clicked, typed or scrolled, and half a second after the last read of the screen. The owner saw a ring of 60 s go at once and decided ([record](https://github.com/kirodotdev/KiroCrew/pull/62828#issuecomment-8218242168)): "都去掉 用户不想要自然会说" (remove them all; if the user does not want it, they will say so). So C.6 no longer holds, and neither does the last rule of C.4. A drawing ends by the person ("clear it", Stop, Computer Use or Ask {{productName}} turned off, the chat closed), with its display, or with the gateway. The agent may clear its own drawing too when it no longer helps. A time ends it only when the call gave one. No time by default follows from these words; the owner did not spell it out: the first cut had 15 s by default and an hour at most, which nobody had asked for. A mark on a window follows it and is hidden while the window is away. One exception is for safety: beside a password field or a macOS security or permission window every drawing is hidden, and comes back.
 
 #### C.1 What is drawn and who decides
 
@@ -419,7 +423,7 @@ There is one live drawing per gateway, and the latest Show wins. It clears on:
 - stdin EOF;
 - the 30 s idle backstop.
 
-A drawing that was hidden is never shown again.
+A drawing that was hidden is never shown again. (Not as built: C.0.)
 
 #### C.7 Captures and clicks
 
@@ -519,10 +523,10 @@ The shipped behaviour: [`computer-use.md`, "The hands-free voice session"](../sy
 - **Barge-in.** Speech over a playing reply stops the reply, and listening goes on.
 - **Self-echo guard.** Words that are the reply's own sound never stop the reply and are never sent by themselves: they are kept for a click, as a none is (D.8). Only words that played count, never a line still waiting to play. The check is a token overlap, with no regex.
 - When the guard finds that the echo canceller is not holding on a device, barge-in by voice turns off for that session, and the press keeps working. This is never worse than press-only.
-- **During a live run.** An utterance meant for the agent goes in as a steer, as typed words do, and nothing pauses the run. A pause is sticky until Resume and refuses every action, so a spoken correction would leave the run unable to act on it.
+- **During a live run.** An utterance meant for the agent goes in as a steer, as typed words do, and nothing pauses the run. A pause is sticky until Resume and refuses every action, so a spoken correction would leave the run unable to act on it. As built, one said while an approval card is open waits for the card's answer and does not decline it.
 - **Until the send.** Otherwise the words are a request, and the session that judged them owns them until the request is sent. A session that ends first sends nothing and puts the words back in the field.
 
-The shipped behaviour: the same section, **Full duplex.** and **What each answer does.**
+The shipped behaviour: the same section, **Full duplex.** and **What happens to it.**
 
 #### D.8 Speech meant for the agent
 
@@ -532,6 +536,7 @@ Every ended utterance in a hands-free session, apart from the name alone (below)
 - Anything else goes to the decision model at a new point, `voice.addressed`, with one Choice over act, reply and none. It needs the strict `desktop_text` consent (E.1), and it asks only a decision model fast enough to answer in time. Act's bar sits well above reply's, so a wrong act is much rarer than a missed one.
 - It fails closed: no consent, no fast enough model, no answer in time, a low score or any error counts as **none**. A session then still takes each utterance that starts with the name and each follow-up.
 - **Changed by the owner on 2026-12-28.** Recognizers often write "Kiro" as another word, so the name alone is a weak sign, and the person's own press to start is a stronger one. As built: when no decision model answered (no consent, no fast enough model, no answer in time, an error), the first utterance that begins within 8 s after the person started listening goes to the agent without the name. So does the first one within 8 s after a whole reply, whatever it ended with. The window takes one utterance, the echo rule stays ahead of it, and a capture the session starts by itself opens none. A low score of a model is still **none**.
+- **Reversed by the owner on 2026-12-30.** This part is gone. The person opens the session and sees that it listens, so everything said in it is for the agent. In one conversation of 4 minutes the check answered 25 times about words that were all meant for the agent; the bars above would have held 15 of them, and a wrong **none** came at 0.85. As built: no model and no rule judges an utterance. Each phrase is sent as it ends, and what the person says next joins the same request. Only the agent's own voice (D.7) is not sent: it is dropped, and the ghost pulses once. The decision point `voice.addressed`, its `desktop_text` scope, its Settings row, the windows and the button for kept words are removed. Accepted cost: words said to somebody else in the room reach the agent; tool approvals still apply, and Stop listening ends it.
 
 What each answer does:
 - **act** and **reply** become the person's send, exactly as a typed send. Every refusal, risk stop and "Needs you" applies. A reply skips the planner (Phase 4) and goes to Plan. Until Phase 4 builds the planner, an act is a send to Plan as well.
@@ -539,7 +544,7 @@ What each answer does:
 - **none** leaves no trace. It is kept only briefly in the panel's memory, and it is never sent to the session LLM, never stored in history and never logged.
 - After a none, the ghost pulses once, and for a short while one button shows the kept words. A press on it takes that utterance as meant for the agent. No row gains a control.
 
-The shipped behaviour: the same section, **Who an utterance is for.** and **What each answer does.**, and [`decisions.md` section 18](../system-specs/modules/decisions.md#18-the-desktop-agents-addressee-check-voiceaddressed).
+The shipped behaviour: the same section, **Who an utterance is for.** and **What happens to it.**
 
 #### D.9 Self-grill
 
@@ -555,7 +560,7 @@ The shipped behaviour: the same section, **Who an utterance is for.** and **What
 - **Choice: full duplex in v1, with the self-echo guard.**
   - Objection: echo cancellation differs by device, so the agent may hear itself and stop its own reply.
   - Why it survives: the owner asked for duplex (D10). Chromium's canceller has the reply as its reference, the guard keeps the reply's own words from stopping the reply or being sent by themselves, and a device where the canceller fails falls back to the press for that session.
-- **Choice: the addressee check fails closed to none.**
+- **Choice: the addressee check fails closed to none.** Reversed by the owner on 2026-12-30 (D.8).
   - Objection: a person who does not say the name may be ignored.
   - Why it survives: an action nobody asked for moves the person's apps, and a missed one costs a repeat with the name. The pulse and click recover a miss.
   - Changed on 2026-12-28 (D.8): a model's **none** still holds the words. With no model to answer, one sentence after the person's start and one after each reply now go through without the name, so that a request is not ignored because its name was heard wrong. The owner accepted that a sentence said to somebody else in that time may go too. Every refusal, risk stop and "Needs you" of a send still applies.
@@ -895,7 +900,7 @@ The owner asked that a report is spoken or written in the chat, not shown in a n
 
 - **The planner's `say` line can be steered by text in the target window.** This is bounded by: plain text, 80 characters, the fixed Kiro Crew style with the agent glyph, the same line in the panel, and no action taken from it.
 - **Any local program can show the panel and focus its field through the summon link, and end its listening through the quit link.** It can do nothing else: neither link listens or sends, and neither stops a run.
-- **An utterance from another person or a recording that starts with the name is taken as meant for the agent, unless the self-echo guard holds it.** This is bounded by every refusal, risk stop and "Needs you" of a send, by the island in view, and by Stop. With no decision model, the same is true without the name for the one sentence of a turn window (D.8).
+- **An utterance from another person or a recording that starts with the name is taken as meant for the agent, unless the self-echo guard holds it.** This is bounded by every refusal, risk stop and "Needs you" of a send, by the island in view, and by Stop. Without the name the same is true of everything said while a session is open (D.8, as reversed on 2026-12-30).
 - **A click into the panel may still activate Kiro Crew.** This is desktop RFC open question 1.
 - **Some display setups never draw protected windows,** so marks do not show there.
 
@@ -927,7 +932,7 @@ The owner asked that a report is spoken or written in the chat, not shown in a n
 - **Acting on a stable partial.** Rejected (D.9).
 - **Press-only interruption in v1.** Rejected: the owner asked for duplex (D10), and the self-echo guard falls back to the press per session (D.7).
 - **A session-LLM turn to judge every utterance.** Rejected (D.9).
-- **Answering only when the name is said.** Kept, with the follow-ups and the turn window, as the floor when no decision model answers, not the design (D.8).
+- **Answering only when the name is said.** Rejected: the person's own press to start says who the words are for (D.8, as reversed on 2026-12-30).
 - **Qualifying a decision model by provider name.** Rejected: speed is read from declared values only.
 - **A session-LLM lane for `computer.task`.** Rejected: that lane carries the judge's separate authority.
 - **A System Settings refusal in `_dispatch`.** Rejected: it reverses the recorded behavior.
