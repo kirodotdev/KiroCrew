@@ -620,9 +620,14 @@ def test_reinstall_stops_when_the_old_agent_cannot_be_booted_out(mac):
     with _run(fake):
         mac.install()
     before = len(fake.calls)
+    # The running job's launcher must stay as it is: a respawn would run a new one.
+    mac.LIVE_PROGRAM.unlink()
     with _refusing(fake, "bootout", USER), pytest.raises(svc_macos.ServiceInstallError) as caught:
-        mac.install()
+        mac.install(headless=True)
     assert f"launchctl bootout {USER}/{LAUNCHD_LABEL}" in str(caught.value)
+    # The retry it names keeps the mode that was asked for.
+    assert "kirocrew service install --headless again" in str(caught.value)
+    assert not mac.LIVE_PROGRAM.exists()
     assert not any(c[1] == "bootstrap" for c in fake.calls[before:]), fake.calls[before:]
     assert fake.loaded == {USER}
 

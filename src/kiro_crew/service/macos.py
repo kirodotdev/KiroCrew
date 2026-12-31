@@ -578,10 +578,7 @@ def install(*, headless: bool = False) -> None:
         raise ServiceInstallError(refusal)
     PLIST_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    # Write the launcher BEFORE loading: a loaded agent whose Program does not
-    # exist fails to spawn and KeepAlive would retry it in a tight loop.
     target = service_exec_path(_legacy_through_link(kirocrew_bin()))
-    write_live_program(render_live_program(target))
     # Boot out whatever launchd still holds, plist or not: a job whose plist is
     # gone (an earlier uninstall launchd refused, or a hand-deleted file) is
     # still loaded, and bootstrapping over it fails with "5: Input/output error".
@@ -594,8 +591,13 @@ def install(*, headless: bool = False) -> None:
             f"launchd refused to boot out the running agent ({held}), so nothing new "
             "was installed.\n"
             + "".join(f"   Run by hand: launchctl bootout {d}/{LAUNCHD_LABEL}\n" for d in refused)
-            + "   Then run kirocrew service install again."
+            + f"   Then run kirocrew service install {'--headless' if headless else '--no-headless'}"
+            " again."
         )
+    # Write the launcher BEFORE loading, but only once the old job is gone: a loaded
+    # agent whose Program does not exist fails to spawn and KeepAlive would retry it
+    # in a tight loop, and a job still running would respawn into the new launcher.
+    write_live_program(render_live_program(target))
     _write_plist_atomic(render_plist(headless=headless))
     domain, load_res = _bootstrap()
     if load_res.returncode != 0:
