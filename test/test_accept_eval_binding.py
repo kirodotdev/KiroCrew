@@ -10,11 +10,11 @@ passed on any path that existed, an empty stub or an old file included. Pinned h
 * ``pr_merged`` names the final head and merge commit; with ``head`` set, a PR that
   merged at another head fails.
 * ``file`` names size and modification time; the optional ``min_bytes`` and
-  ``newer_than`` pins hold the file to them, read through ``lstat`` only, so a
-  symbolic link swapped in after the path was screened lends no other file's
-  size or time.
-* Every bar written before these fields evaluates as it did, and the ledger's
-  concreteness mirror agrees with the evaluator on each new field.
+  ``newer_than`` pins hold the file to them. The ``verdict_line`` pin judges a
+  report by its first line and returns fixed evidence. A symbolic link swapped
+  in after the path was screened lends no other file's metadata or verdict.
+* Older bars evaluate as before. The ledger's concreteness mirror agrees with
+  the evaluator on the metadata pins and the pinned PR head.
 
 No network and no real ``gh``: ``subprocess.run`` is replaced. File times are set
 with ``os.utime``, never waited for.
@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 from skill_script_helpers import load_skill_script
 
+from conftest import requires_symlinks
 from kiro_crew import work_ledger as wl
 from kiro_crew import work_ledger_records as records
 from kiro_crew.skills import _BUILTIN_SKILLS_DIR
@@ -272,15 +273,83 @@ def test_a_link_swapped_in_after_screening_lends_no_size_or_time(tmp_path):
         assert "not a link" in evidence and "4096" not in evidence
 
 
-def test_the_file_kind_reads_no_content(tmp_path, monkeypatch):
-    """Metadata only: nothing in the ``file`` path opens the file."""
+def test_the_file_kind_reads_no_content_without_verdict_line(tmp_path, monkeypatch):
+    """A metadata-only bar still needs no permission to read the file."""
     mod = _load()
     path = _made(tmp_path)
     refuse = lambda *a, **k: pytest.fail("file content was read")  # noqa: E731
     monkeypatch.setattr("builtins.open", refuse)
     monkeypatch.setattr("io.open", refuse)  # ``Path.open`` / ``read_bytes`` route here
+    monkeypatch.setattr("os.open", refuse)
     spec = {"kind": "file", "path": str(path), "min_bytes": 1, "newer_than": "2025-01-01T00:00:00Z"}
     assert mod._evaluate({"accept": spec})[0] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("body", "verdict", "evidence"),
+    [
+        (b"verdict: pass\n\xff raw output", "pass", "verdict: pass"),
+        (b"verdict: pass\r\nraw output", "pass", "verdict: pass"),
+        (b"verdict: pass", "pass", "verdict: pass"),
+        (b"verdict: fail\nverdict: pass", "fail", "verdict: fail"),
+        (b"verdict: not needed\nraw output", "fail", "verdict: not needed"),
+        (b"", "fail", "no verdict line"),
+        (b"unrecognized report text\nverdict: pass", "fail", "no verdict line"),
+        pytest.param(
+            b"verdict: pass" + b" " * 4096 + b"report text",
+            "fail",
+            "no verdict line",
+            id="long-first-line",
+        ),
+    ],
+)
+def test_file_verdict_line_uses_only_the_first_line(tmp_path, body, verdict, evidence):
+    path = _made(tmp_path, body)
+    spec = {"kind": "file", "path": str(path), "exists": True, "verdict_line": True}
+    assert _load()._evaluate({"accept": spec}) == (verdict, evidence)
+
+
+@requires_symlinks
+def test_file_verdict_line_does_not_follow_a_symlink(tmp_path):
+    target = _made(tmp_path, b"verdict: pass\n")
+    link = tmp_path / "link.md"
+    link.symlink_to(target)
+    spec = {"kind": "file", "path": str(link), "exists": True, "verdict_line": True}
+    assert _load()._evaluate({"accept": spec}) == ("fail", "no verdict line")
+
+
+@pytest.mark.parametrize("name", [".", "missing.md"])
+def test_file_verdict_line_requires_a_regular_file(tmp_path, name):
+    spec = {"kind": "file", "path": str(tmp_path / name), "exists": True, "verdict_line": True}
+    assert _load()._evaluate({"accept": spec}) == ("fail", "no verdict line")
+
+
+@pytest.mark.parametrize(
+    "pins",
+    [
+        {"verdict_line": True},
+        {"verdict_line": True, "exists": False},
+        {"verdict_line": False, "exists": True},
+        {"verdict_line": None, "exists": True},
+        {"verdict_line": 1, "exists": True},
+        {"verdict_line": "true", "exists": True},
+    ],
+)
+def test_a_malformed_verdict_line_pin_is_a_per_item_error(tmp_path, pins):
+    path = _made(tmp_path, b"verdict: pass\n")
+    spec = {"kind": "file", "path": str(path), **pins}
+    document, code = _load().evaluate_document({"items": [{"accept": spec}]})
+    assert code == 0
+    result = document["results"][0]
+    assert result["verdict"] == "error"
+    assert "verdict_line" in result["evidence"]
+
+
+@pytest.mark.parametrize("pins", [{"min_bytes": 1024}, {"newer_than": "2026-02-01T00:00:00Z"}])
+def test_file_verdict_line_still_requires_other_pins_to_pass(tmp_path, pins):
+    path = _made(tmp_path, b"verdict: pass\n")
+    spec = {"kind": "file", "path": str(path), "exists": True, "verdict_line": True, **pins}
+    assert _load()._evaluate({"accept": spec}) == ("fail", "no verdict line")
 
 
 def test_a_pin_on_a_missing_file_fails_as_before(tmp_path):
@@ -333,11 +402,15 @@ def test_the_pins_need_no_new_command():
 
 
 def test_pinned_file_bars_end_to_end(tmp_path):
-    """Through the real script: a stub fails its floor beside a bare bar that passes."""
+    """The real script distinguishes a report or size check from mere presence."""
     path = _made(tmp_path, b"stub")
     items = [
         {"id": "floor", "accept": {"kind": "file", "path": str(path), "min_bytes": 1024}},
         {"id": "bare", "accept": {"kind": "file", "path": str(path)}},
+        {
+            "id": "report",
+            "accept": {"kind": "file", "path": str(path), "exists": True, "verdict_line": True},
+        },
     ]
     proc = subprocess.run(
         [sys.executable, str(SCRIPT)],
@@ -350,4 +423,4 @@ def test_pinned_file_bars_end_to_end(tmp_path):
     )
     assert proc.returncode == 0, proc.stderr
     out = {row["id"]: row["verdict"] for row in json.loads(proc.stdout)["results"]}
-    assert out == {"floor": "fail", "bare": "pass"}
+    assert out == {"floor": "fail", "bare": "pass", "report": "fail"}
