@@ -18,7 +18,7 @@ import { usePointerDrag } from '../../hooks/usePointerDrag'
 import { useSidePanelDock } from '../../hooks/useSidePanelDock'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { SIDE_PANEL_HEIGHT_KEY, SIDE_PANEL_WIDTH_KEY, loadSidePanelDim, ownDim, saveSidePanelDim } from './sidePanelWidth'
-import { SIDE_PANEL_MOTION_MS, sidePanelDimTransition } from './sidePanelMount'
+import { SIDE_PANEL_MOTION_MS, sidePanelDimTransition, writePanelHint } from './sidePanelMount'
 import { useSafeAreaSideX } from '../../lib/safeAreaSideX'
 import { GAP_PX, PANE_COLLAPSE_BELOW_W, PANE_MIN_W, paneCeiling, paneDefaultWidth } from './workLayout'
 
@@ -257,6 +257,10 @@ export function useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defau
   }, [])
   const effectiveWidth = sidePanelEffectiveWidth({ fillWidth, isMobile, expanded, width, maxW })
   const effectiveHeight = Math.max(MIN_H, Math.min(height, maxH))
+  // Remember the column the chat page should reserve on the next load (see `readPanelHint`).
+  useEffect(() => {
+    if (!isBottom && !isMobile && typeof effectiveWidth === 'number') writePanelHint(effectiveWidth + GAP_PX)
+  }, [isBottom, isMobile, effectiveWidth])
   // While the user drags the resize handle, every mousemove shifts the whole
   // panel's viewport position (the handle is on the LEFT edge; the right edge
   // is pinned to the window). Framer's layout projection on each Reorder.Item

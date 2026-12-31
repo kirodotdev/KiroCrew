@@ -245,7 +245,7 @@
    (`data-container-frame`) drops the right padding, so the two meet with no gap.
    The Bot page docks the same panel inside its own page, so this stays scoped to
    the actbar slot. */
-#activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] {
+#activity-bar-slot :is([data-testid="side-panel-root"], [data-testid="side-panel-loading"])[data-dock="right"] {
   margin: var(--g) var(--g) var(--g) 0; border-width: 1px; border-radius: 0 var(--container-radius) var(--container-radius) 0; background-color: var(--card);
 }
 #activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] [data-testid="side-panel-strip"] { border-top-left-radius: 0; border-top-right-radius: var(--container-radius); }
@@ -298,3 +298,9 @@
   background-color: var(--card); border: 1px solid var(--border); border-radius: var(--container-radius);
   --bg: var(--card);
 }
+
+/* While the slot list loads, the panel the last visit left open has not returned yet. Its column is
+   reserved at the stored width (`readPanelHint`), and the chat box wears the joined edge it will have, so
+   the first paint is already the final one. The real column replaces the hint the moment it mounts (the rules stand down while one exists). */
+[data-testid="dashboard-shell"]:not(:has(#activity-bar-slot [data-panel-docked])) [data-container-frame][data-panel-hint] { margin-right: var(--panel-hint-w); padding-right: 0; }
+[data-testid="dashboard-shell"]:not(:has(#activity-bar-slot [data-panel-docked])) [data-container-frame][data-panel-hint] [data-container="chat"] { border-right-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }

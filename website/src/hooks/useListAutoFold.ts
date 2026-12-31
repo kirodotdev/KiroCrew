@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { safeGetItem } from '../utils/safeStorage'
 
 /**
@@ -19,7 +19,9 @@ export function useListAutoFold({ active, fold, getPinned, setPinned, storageKey
 }): void {
   const wasFolded = useRef(false)
   const hid = useRef<{ stored: string | null } | null>(null)
-  useEffect(() => {
+  // A layout effect: the fold lands before the first paint, so a narrow window never shows the list
+  // docked for a frame and then folding it.
+  useLayoutEffect(() => {
     const now = active && fold
     if (now && !wasFolded.current) {
       wasFolded.current = true

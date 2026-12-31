@@ -131,7 +131,7 @@ describe('focus mode — shell layout', () => {
     // Not focus mode: the rows come from the Tailwind class and the style object
     // must not override them.
     expect(shell.style.gridTemplateRows).toBe('')
-    expect(shell.style.gridTemplateColumns).toMatch(/^220px /)
+    expect(shell.style.gridTemplateColumns).toMatch(/^216px /)
     expect(screen.queryByTestId('focus-peek-top')).toBeNull()
     expect(screen.queryByTestId('focus-peek-rail')).toBeNull()
     const content = document.querySelector('[style*="grid-area: content"]') as HTMLElement
@@ -848,11 +848,11 @@ describe('focus mode — shell layout', () => {
 
     const rail = screen.getByRole('navigation', { name: 'Main navigation' })
     const shell = screen.getByTestId('dashboard-shell')
-    expect(shell.style.gridTemplateColumns).toMatch(/^58px /)
+    expect(shell.style.gridTemplateColumns).toMatch(/^54px /)
 
     await act(async () => { fireEvent.click(toggle) })
-    // Collapsed overlay: the 58px track minus the 8px inset.
-    expect(rail.style.width).toBe('50px')
+    // Collapsed overlay: the 54px track minus the 8px inset.
+    expect(rail.style.width).toBe('46px')
 
     vi.useFakeTimers()
     try {
@@ -861,12 +861,12 @@ describe('focus mode — shell layout', () => {
       expect(rail.style.transform).toBe('translateX(0)')
       act(() => { fireEvent.click(screen.getByLabelText('Expand sidebar')) })
       // Expanded, still shown, and the preference written.
-      expect(rail.style.width).toBe('212px')
+      expect(rail.style.width).toBe('208px')
       expect(rail.style.transform).toBe('translateX(0)')
       expect(localStorage.getItem('mc-nav')).toBe('0')
 
       act(() => { fireEvent.click(screen.getByLabelText('Collapse sidebar')) })
-      expect(rail.style.width).toBe('50px')
+      expect(rail.style.width).toBe('46px')
       expect(localStorage.getItem('mc-nav')).toBe('1')
     } finally {
       vi.useRealTimers()

@@ -133,6 +133,7 @@ import { FilePopoutHost } from '../components/FilePopoutHost'
 import WorkViewSwitch, { type WorkView } from './chat/page/WorkViewSwitch'
 import { GAP_PX, ONE_VIEW_BELOW, workWidthWithoutList, useWindowWidth } from './chat/workLayout'
 import { useRailWidth } from '../hooks/useRailWidth'
+import { readPanelHint } from './chat/sidePanelMount'
 import { useSafeAreaSideX } from '../lib/safeAreaSideX'
 
 /**
@@ -1315,7 +1316,23 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const workW = workWidthWithoutList(oneViewWinW, oneViewInsetX, oneViewRailW)
   const oneView = !isMobile && !embedded && !popout && embedMode !== 'chat' && embedMode !== 'sessions' && workW < ONE_VIEW_BELOW
   const [workView, setWorkView] = useState<WorkView>('chat')
+  // The reserved panel column (`readPanelHint`) is held until the real panel returns, or 2.5s pass.
+  const [panelHintExpired, setPanelHintExpired] = useState(false)
+  useEffect(() => {
+    const t = setTimeout(() => setPanelHintExpired(true), 2500)
+    return () => clearTimeout(t)
+  }, [])
   useEffect(() => { if (!oneView) setWorkView('chat') }, [oneView])
+  // Opening the panel from its own toggle (or a link that opens it) shows it in the box's place;
+  // closing it brings the chat back. Without this, a panel opened while the chat view is up stays hidden.
+  const wasPanelOpen = useRef(activityOpen)
+  useEffect(() => {
+    const was = wasPanelOpen.current
+    wasPanelOpen.current = activityOpen
+    if (!oneView) return
+    if (activityOpen && !was) setWorkView('panel')
+    else if (!activityOpen && was && workView === 'panel') setWorkView('chat')
+  }, [activityOpen, oneView, workView])
   useEffect(() => {
     if (!oneView) return
     const root = document.documentElement
@@ -1335,6 +1352,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
       embedded={embedded} activeSlot={activeSlot} chatConfig={chatConfig} jiraSourceHosts={jiraSourceHosts} runInTerminalScope={runInTerminalScope} activitySlot={activitySlot}
       chatContainerRef={chatContainerRef} closedSessionActions={closedSessionActions} sidebarFolderActions={sidebarFolderActions}
       workView={oneView ? workView : undefined}
+      panelHintW={!isMobile && !embedded && !popout && !oneView && !panelHintExpired ? readPanelHint() : 0}
     >
       {oneView && <WorkViewSwitch value={workView} onChange={pickWorkView} left={oneViewRailW + GAP_PX} width={workW} />}
       <SessionsSidebarChrome

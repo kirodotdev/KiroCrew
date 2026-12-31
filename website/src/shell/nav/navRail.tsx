@@ -192,7 +192,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
         <div ref={attachRailContent} className="flex flex-col">
         {/* Menu row + primary destinations. The sidebar toggle lives HERE
             (menu row), not in the topbar. */}
-        <div className="shrink-0 flex flex-col gap-0.5 px-2 pt-2">
+        <div className="shrink-0 flex flex-col gap-0.5 pl-2 pr-1 pt-2">
           <RailBrandToggle effectiveCollapsed={effectiveCollapsed} toggleNav={toggleNav} avatar={avatar} branding={branding} botName={botName} />
           {/* Hairline under the expanded header (collapsed rail has none —
               the big logo alone separates well). */}
@@ -200,7 +200,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
           {advertisedNavItems.filter(n => n.group === 'Main').map(n => <div key={n.id}>{renderNavRow(n)}</div>)}
         </div>
         <DockMatesSection collapsed={effectiveCollapsed} isMobile={isMobile} sectionOpen={matesSectionOpen} onToggleSection={toggleMatesSection} onNavigate={closeMobileNav} onDragActiveChange={setMateDragActive} />
-        <div className="shrink-0 flex flex-col gap-0.5 px-2">
+        <div className="shrink-0 flex flex-col gap-0.5 pl-2 pr-1">
           {/* Apps section: the old single "Explore" header link split into two
               nav rows — Discover (the storefront, /apps) and Library
               (installed-app management, /apps/library). Expanded draws the
@@ -288,7 +288,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
         </div>
 
         {/* Apps list: the last part of the rail's scroll region. */}
-        <div className="shrink-0 px-2">
+        <div className="shrink-0 pl-2 pr-1">
           <RailSectionRows open={!appsRowsHidden} className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
             {(() => {
               const fullList = sortedAppGroup
@@ -373,7 +373,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
           const s = NAV_ITEMS.find(n => n.id === 'settings')!
           const cap = NAV_ITEMS.find(n => n.id === 'capabilities')!
           return (
-            <div className="shrink-0 grid grid-cols-[minmax(0,1fr)] gap-0.5 px-2 pt-1 pb-2">
+            <div className="shrink-0 grid grid-cols-[minmax(0,1fr)] gap-0.5 pl-2 pr-1 pt-1 pb-2">
               {terminalEnabled && (
                 <NavItem
                   path="#"
