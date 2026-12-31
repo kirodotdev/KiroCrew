@@ -131,6 +131,7 @@ import { isUntitledSession, sessionDisplayTitle } from '../utils/sessionDisplayT
 import { linkSlotKey } from '../utils/sessionKeys'
 import { openPinnedMemory, PinnedMemoryRevealContext } from './chat/PinnedMemoryTab'
 import { FilePopoutHost } from '../components/FilePopoutHost'
+import { useBotChatLinkRedirect } from '../lib/botChatLink'
 
 /**
  * The split view, loaded the first time a chat is split instead of with the
@@ -196,6 +197,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   } = useChatPageEnvironment({
     embedded, embedMode, popout,
   })
+  // A link to a Bot's chat opens it on the Bots page, at the message.
+  useBotChatLinkRedirect(searchParams, !!(embedded || popout || noUrlSync), activeSlot)
   // Tool-call ids already routed to a tab, so re-renders of the same app don't
   // yank focus back to the panel on every streaming update.
   useEffect(() => {

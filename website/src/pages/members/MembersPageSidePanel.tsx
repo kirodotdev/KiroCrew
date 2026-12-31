@@ -69,6 +69,8 @@ import type { ClosedSessionActions } from '../../components/markdown/contexts'
 import { hearConfirms } from '../../components/ConfirmDialog'
 import { useAppDispatch, type RootState } from '../../store'
 import { stageDashboardDraft } from './crewDashboardStage'
+import { useChatPins } from '../../hooks/useChatPins'
+import { requestMessageJump } from '../../lib/pendingMessageJump'
 
 /** The chat side panel's right-dock mount preset — module-pure, so one
  *  constant serves every render. */
@@ -227,6 +229,24 @@ export function useMembersPageSidePanel({
     else setOverlayOpen(true)
     return true
   }, [confirmedSlot, tabsCtl, beside, setDockedOpen, setOverlayOpen])
+  // The Pins tab of the bot's chat, fed by the same pins query its messages
+  // pin through. A pin's jump lands in the thread (`useCrewmateMessageJump`).
+  const { pins, loading: pinsLoading, unpinById, error: pinsError, clearError: clearPinsError } = useChatPins(confirmedSlot || undefined)
+  // A failed unpin from the tab shows in the thread's pin notices (`hostPinError`).
+  const hostPinError = useMemo(() => ({ error: pinsError, onDismiss: clearPinsError }), [pinsError, clearPinsError])
+  const openMemberPins = useCallback(() => {
+    if (!confirmedSlot) return
+    tabsCtl.openView('pins')
+    if (beside) setDockedOpen(true)
+    else setOverlayOpen(true)
+  }, [confirmedSlot, tabsCtl, beside, setDockedOpen, setOverlayOpen])
+  const jumpToPin = useCallback((messageTs: string, mid?: string) => {
+    if (!confirmedSlot) return
+    // As an overlay the panel covers the thread the jump lands in.
+    if (!beside) setOverlayOpen(false)
+    requestMessageJump({ slotKey: confirmedSlot, ts: messageTs, mid })
+  }, [confirmedSlot, beside, setOverlayOpen])
+  const unpin = useCallback((id: string) => { void unpinById(id).catch(() => {}) }, [unpinById])
   // Legacy-named ChatPane seam: the quiet-chat link opens Profile on Sessions,
   // where the sessions this crewmate is driving now live. Changing the card tab
   // remounts its pushed page, so a schedule draft takes the same guard as every
@@ -675,7 +695,8 @@ export function useMembersPageSidePanel({
   }, [activeMemberName, beside, closeOverlay, openProfile, navigate, schedAtStakeRef, schedGuardRef])
 
   return {
-    panelDefaultW, profileCardW, activeMemberKey, tabsCtl, projectDir, hiddenViews, openMemberSideChat,
+    panelDefaultW, profileCardW, activeMemberKey, tabsCtl, projectDir, hiddenViews, openMemberSideChat, openMemberPins, hostPinError,
+    pins, pinsLoading, jumpToPin, unpin,
     activeThreadRunning: activeLiveSlot?.running === true,
     openCrewWorkLog, openBotCapabilities, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
     threadsOn, openThreadMid, threadsQuery, closeReplyThread, threadHooks, setShownTabId,
@@ -730,6 +751,7 @@ export function MembersPageSidePanel({
     requestCloseOverlay, drivingSessions, openPanelSession, setOpenPanelSession, openSessionGuarded, slotsLoaded,
     setPanelSessionFocused, historySearchOpen, historySearchOnScreen, setHistorySearchHost, openHistorySearch, closeHistorySearch,
     browserFollowKeys, browserFollowTitles, watchSessionBrowser, sessionLinkKey, settleSessionLink, openBotCapabilities,
+    pins, pinsLoading, jumpToPin, unpin,
   } = sidePanel
   const { reduceMotion } = profileFlight
   const { openArtifactInPanel } = navigation
@@ -910,6 +932,10 @@ export function MembersPageSidePanel({
     onActiveTabChange: setShownTabId,
     // The + menu's Search: the bot chat's own history search.
     onOpenHistorySearch: openHistorySearch,
+    pins,
+    pinsLoading,
+    onJumpToPin: jumpToPin,
+    onUnpin: unpin,
     projectDir,
     onFileOpen: openFile,
     onOpenWorkingTreeDiff: openWorkingTreeDiff,

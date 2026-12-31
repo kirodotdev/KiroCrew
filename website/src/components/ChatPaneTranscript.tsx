@@ -1,5 +1,9 @@
-import { useState, useCallback, useMemo } from 'react'
-import { createTranscriptRenderers, type TranscriptRendererOptions } from '../pages/chat/transcriptRenderers'
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import { X } from 'lucide-react'
+import { createTranscriptRenderers, type CrewmateRowActions, type TranscriptRendererOptions } from '../pages/chat/transcriptRenderers'
+import { useChatPins } from '../hooks/useChatPins'
+import { useReplyUnreadMark } from '../pages/chat/page/replyUnreadMark'
+import { clearMessageJump, usePendingMessageJump } from '../lib/pendingMessageJump'
 import { admissionFields, useQueuedLabel, type AdmissionFields } from '../pages/chat/shared-crew/useQueuedLabel'
 import type { ComposerBusyMode } from './ChatInput'
 import type { CrewmateIdentity } from '../pages/chat/CrewmateMessage'
@@ -31,8 +35,75 @@ const SIGN_IN_IN_PLACE = () => {}
 
 const NO_ADMISSION = admissionFields(undefined)
 
-export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, admissionRows, admission = NO_ADMISSION, foldBefore, noSignIn = false, revealActions = false, linkPreviews = false, onSwitchProject, onOpenProjectPicker, resume: { continuable, interrupted, continuing, onContinue } }: {
+/** A Bot's chat lands on the message a jump names once the jump is for this
+ *  chat: a copied link, a pin in the Pins tab, the reply marked unread. */
+export function useCrewmateMessageJump(slotKey: string | undefined, show: (hit: { ts: string; mid?: string }) => void) {
+  const jump = usePendingMessageJump()
+  useEffect(() => {
+    if (!slotKey || !jump || jump.slotKey !== slotKey) return
+    clearMessageJump(jump)
+    show({ ts: jump.ts, mid: jump.mid })
+  }, [slotKey, jump, show])
+}
+
+/** Copy link, Pin and Mark unread for a Bot's chat (`slot`), through the same
+ *  pins query and unread mark the Sessions chat uses. The props stay the same
+ *  object until a pin or the marked reply changes, so a keystroke in the
+ *  composer does not redraw the rows. */
+function useCrewmateRowActions(slot: string | undefined, onShowPins?: () => void): { rowActions: CrewmateRowActions | undefined; pinError: PinError; clearPinError: () => void } {
+  const { pins, isPinned, pinMessage, unpinMessage, error: pinError, clearError: clearPinError } = useChatPins(slot)
+  const { markedReply, toggleUnreadReply } = useReplyUnreadMark(slot)
+  const live = useRef({ isPinned, pinMessage, unpinMessage, hasPins: false })
+  live.current = { isPinned, pinMessage, unpinMessage, hasPins: pins.length > 0 }
+  const pinnedMids = pins.map(p => p.mid).join('\n')
+  const rowActions = useMemo(() => slot ? {
+    slot,
+    // Keyed on `pinnedMids`: `isPinned` itself is a new function while the pins
+    // query has no data yet.
+    isPinned: (mid: string) => pinnedMids.split('\n').includes(mid),
+    onTogglePin: (mid: string, ts: string, role: 'user' | 'assistant', content: string) => {
+      const l = live.current
+      // A failure lands in the pins hook's `error`, drawn by PinFailureNotice.
+      if (l.isPinned(mid)) { void l.unpinMessage(mid).catch(() => {}); return }
+      void l.pinMessage({ mid, message_ts: ts, role, preview: content }).catch(() => {})
+      // A chat's first pin opens the Pins tab, as on the Sessions chat, so the
+      // pin has a place to be seen.
+      if (!l.hasPins) onShowPins?.()
+    },
+    onShowPins,
+    markedReply,
+    onToggleUnread: toggleUnreadReply,
+  } : undefined, [slot, pinnedMids, onShowPins, markedReply, toggleUnreadReply])
+  return { rowActions, pinError, clearPinError }
+}
+
+type PinError = ReturnType<typeof useChatPins>['error']
+
+/** A pin or unpin that failed in a Bot's chat, or the pin limit, worded and
+ *  drawn as on the Sessions chat (ChatPaneNotices). No hand-off: the pane's
+ *  composer below holds an unsent draft. */
+export function PinFailureNotice({ error, onDismiss }: { error: PinError; onDismiss: () => void }) {
+  if (!error) return null
+  if (error === 'pin_limit') return (
+    <div role="status" className="mx-4 mt-2 mb-0 bg-bg-elevated border rounded-lg pl-rail-offset-3 pr-rail-offset-3 py-3 flex items-center gap-3 animate-rise" style={{ borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}>
+      <span className="text-sm text-text flex-1">{i18nT('pages.chat.pins.pin_limit_reached')}</span>
+      <button onClick={onDismiss} aria-label={i18nT('app.dismiss')} className="text-muted hover:text-text leading-none p-0.5"><X className="w-4 h-4" /></button>
+    </div>
+  )
+  return (
+    <ErrorNotice
+      message={i18nT(error === 'pin' ? 'pages.chat.pins.pin_failed' : 'pages.chat.pins.unpin_failed')}
+      onDismiss={onDismiss}
+      className="mx-4 mt-2 mb-0 animate-rise"
+      testId="pin-error"
+    />
+  )
+}
+
+export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, admissionRows, admission = NO_ADMISSION, foldBefore, noSignIn = false, revealActions = false, linkPreviews = false, onSwitchProject, onOpenProjectPicker, onShowPins, resume: { continuable, interrupted, continuing, onContinue } }: {
   slotKey: string
+  /** A Bot's chat: open its Pins tab. */
+  onShowPins?: () => void
   busyMode: ComposerBusyMode
   onFileOpen?: ChatPaneProps['onFileOpen']
   onFolderOpen?: ChatPaneProps['onFolderOpen']
@@ -104,8 +175,10 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
     () => (queuedTs ? { ts: queuedTs, admissionQueued: admission.queued, workId: queuedLabel.workId } : undefined),
     [queuedTs, admission.queued, queuedLabel.workId],
   )
+  const { rowActions, pinError, clearPinError } = useCrewmateRowActions(crewmate ? slotKey : undefined, onShowPins)
   const baseRenderers = useMemo(
     () => createTranscriptRenderers({
+      rowActions,
       slot: slotKey,
       revealSlot: slotKey,
       queuedSend,
@@ -148,7 +221,7 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
       onSwitchProject,
       onOpenProjectPicker,
     }),
-    [slotKey, queuedSend, noSignIn, toolDisclosure, setToolDisclosureFor, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, continuable, interrupted, continuing, onContinue, onSpeak, revealActions, copyOnSelect, linkPreviews, onSwitchProject, onOpenProjectPicker],
+    [rowActions, slotKey, queuedSend, noSignIn, toolDisclosure, setToolDisclosureFor, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, continuable, interrupted, continuing, onContinue, onSpeak, revealActions, copyOnSelect, linkPreviews, onSwitchProject, onOpenProjectPicker],
   )
   const renderers = useMemo(() => {
     // A crewmate's chat keeps each turn's browser and Computer Use call as a card
@@ -162,7 +235,7 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
   // Every other chat the pane shows draws the Computer Use card through its turns, as
   // the chat page does, so each session that drives the desktop shows it in its chat.
   const liveSessionKey = crewmate ? undefined : slotKey
-  return { listMessages, renderers, unfold, liveSessionKey }
+  return { listMessages, renderers, unfold, liveSessionKey, pinError, clearPinError }
 }
 
 export function ChatPaneAboveRows({ slotKey, activeSlot, messages, paneMessages, crewmate, crewmateLive, running, slotDetailFailed, refetchSlotDetail, hideEmptyHint, crewmateQuietUnproven, onOpenCrewWorkLog, warmHasMore, pagesPane, onOpenFull, starters, onStarter }: {
