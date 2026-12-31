@@ -5783,6 +5783,39 @@ Contract:
   message of the user ends a sleep and not a schedule, and keep a second `wait` for a session
   whose `schedule` is missing or refused, and for a state nothing checks (`_WAIT_AGAIN`).
   A cancelled sleep returns no text.
+- **A conductor's kept pause** (`dashboard/kept_pause.py`). A `queued` end of a conductor's
+  sleep would leave the step it put off to nobody, as the turn the message starts answers the
+  message. So the gateway stores the rest of the pause as a one-shot wake-up of the chat
+  ([channel-host](channel-host.md), "Schedules a chat sets for itself"): due when the sleep
+  would have ended, with the wait's own `reason`, read from the running turn's open `wait`
+  call and never from the ping. The ping must come from an attested session, and the wake-up
+  has the rights `schedule` would give it on that turn (`wake_rights.setter_follows`), so no
+  card is added and none is saved. The reply then carries `{"end_wait_kept": true}`, and the
+  tool's text says that a new turn starts here in `<n>`s, so the agent ends its turn, answers
+  the message in the next one and waits for nothing. One pause has one wake-up: a later `wait`
+  of the chat that is interrupted too takes a kept pause into its own, with both reasons, when
+  that one is not due yet, ends at most 60 s before and 15 s after it, has the same signed rights,
+  and all reasons fit (`_joins`, 8 of 500 characters). Every other pause keeps its own wake-up.
+  So does a `schedule` the conductor sets itself, and a pause whose step a later `wait` or an
+  early request already did: its turn looks back at each step by itself, finds this one settled,
+  and ends with a line when none is open. The text also has the turn `cancel` a one-time
+  `schedule` that asks only for one of its steps and is due within about a minute, as that one
+  stands for the same pause; one for another time stays.
+  A `wait` with an `until_pid` is not kept, since it can end before its time. A person's Stop
+  of the chat calls off every kept pause that began before it, one whose event already waits
+  for a running turn included: from its first moment none starts a turn (`hold`), and once it
+  takes, its time is written down (`drop`, [channel-host](channel-host.md), "A kept pause"), so
+  that holds over a restart too. The Stop answers once that is on the disk, or after 1 s
+  (`dropped`). The jobs leave the schedules' store afterwards, and nothing waits for that. A
+  Stop that a compaction declines leaves the pauses (`undo`). A turn that a Stop is still ending
+  keeps nothing new (`crew_pause.stopping`), and one that is being stored counts from the
+  moment its `wait` ended.
+  Pause all, a closed chat, a busy chat and a restart treat it as any wake-up. The text asks for
+  one short line when the step is done or called off already. When it cannot be
+  stored within 3.5 s (schedules are off, the chat has 20, the store refuses) the text sends
+  the conductor back to `wait`. Only a chat in Conductor mode (`crew_mode.runs_crew_mode`):
+  any other is told to use `schedule`.
+  The agent, its kind, the mode and the Conductor mode stamp are the chat's own.
 - **`until_pid`** (optional int) ends the sleep when that process exits. The
   check is a local `platform_compat.pid_exists` call (a zombie counts as exited
   on Linux and macOS, `pid_is_zombie`) every `WAIT_PING_SECS` (5s), even on an

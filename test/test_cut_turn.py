@@ -42,6 +42,10 @@ WAKES = {
         _row("user", "wake", inboxDeliveryId=["sch_a_1", "sch_b_1"]),
         _row("assistant", "ok"),
     ],
+    "kept_pause": [
+        _row("user", "You waited for this", inboxDeliveryId="schp_a_1"),
+        _row("assistant", "read it"),
+    ],
     "quiet_time": [_row("user", "wake", inboxDeliveryId="schq_a_1"), _row("assistant", "ok")],
     "webhook": [_row("inject", "build failed", injectKind="webhook"), _row("assistant", "ok")],
     "cron": [_row("inject", "report", injectKind="cron"), _row("assistant", "ok")],
@@ -260,3 +264,13 @@ def test_the_kinds_and_ids_are_the_ones_the_writers_use(cut_turn):
         turn_marker._CLOSE_INTERRUPTION_KIND,
     }
     assert idle.ID_PREFIX in cut_turn._WAKE_ID_PREFIXES
+
+
+def test_every_prefix_of_a_chats_own_wake_up_is_known(cut_turn):
+    from types import SimpleNamespace
+
+    from kiro_crew.scheduling import chat_wakes
+
+    jobs = [("wake a", None), ("wake a", 60), (chat_wakes.PAUSE_PREFIX + "a", None)]
+    given = {chat_wakes._prefix_of(SimpleNamespace(name=name), every) for name, every in jobs}
+    assert given == set(cut_turn._WAKE_ID_PREFIXES)

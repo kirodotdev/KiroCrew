@@ -18,7 +18,7 @@ from aiohttp import web
 
 from kiro_crew import session_directive
 from kiro_crew.agent_sdk.mcp_problems import mcp_server_state
-from kiro_crew.dashboard import directive_queue
+from kiro_crew.dashboard import directive_queue, kept_pause
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
 from kiro_crew.dashboard.handlers._shared import (
@@ -558,6 +558,9 @@ async def api_session_keepalive(request: web.Request) -> web.Response:
     wait_id = str(body.get("wait_id") or "").strip()[:64]
     if wait_id:
         _service_wait_ping(state, session_key, wait_id, body, reply, provider)
+        slot = _displaying_slot(state, session_key)
+        if slot is not None:
+            await kept_pause.after_ping(request, state, slot, provider, body, reply)
     # The parked ``mcp_server_wait`` tool asks, on this same ping, what is true of
     # one of THIS session's MCP servers. A read of the session's own report.
     mcp_server = body.get("mcp_server")

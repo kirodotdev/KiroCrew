@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 from kiro_crew.channel_host import inbox_worker, wake_rights
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.scheduling import idle as idle_timing
+from kiro_crew.scheduling import pause_stops
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -66,6 +67,8 @@ _WAIT_FLOOR_SECS = 5
 #: How many taken event ids this process remembers, so a fire of one again ends at once.
 _DONE_MAX = 4096
 _NAME_PREFIX = "wake "
+#: The name of the one-shot that keeps the rest of a `wait` (``dashboard.kept_pause``).
+PAUSE_PREFIX = "pause "
 _LOCAL = {"path", "account"}
 _REMOTE = {"url", "token"}
 
@@ -200,6 +203,13 @@ def occurrence(job: CronJob, now: float) -> int:
     return int(now // 60 * 60)
 
 
+def _prefix_of(job: CronJob, every: int | None) -> str:
+    """How the event ids of *job* begin; *every* is its quiet time."""
+    if every is not None:
+        return idle_timing.ID_PREFIX
+    return pause_stops.ID_PREFIX if job.name.startswith(PAUSE_PREFIX) else "sch_"
+
+
 def due_of(event: dict[str, Any], now: float) -> float:
     """When *event* was due, or *now* when it does not say a time a clock can show: an
     outside sender writes what it likes."""
@@ -306,6 +316,8 @@ class ChatWakes:
         self._ends: set[asyncio.Task[None]] = set()
         self._lock = asyncio.Lock()
         self._stopping = False
+        #: Which kept pauses a person's Stop called off (:mod:`.pause_stops`).
+        self.stops = pause_stops.PauseStops()
         self._port: Port | None = None
         self._port_lock = threading.Lock()
         #: The quiet-time schedules' last turn ends and wake counts (:mod:`.idle`).
@@ -357,6 +369,7 @@ class ChatWakes:
         if cron._load_failed:
             cron.quarantined_store = await asyncio.to_thread(cron._quarantine_unreadable_locked)
         await asyncio.to_thread(cron._history.prepare)
+        await asyncio.to_thread(self.stops.load, directory)
         self.cron = cron
         self.reader.start()
         await self.cron.start()
@@ -364,6 +377,10 @@ class ChatWakes:
             await self.reclaim()
         except Exception:  # noqa: BLE001 - tried again when an inbox is refused as full
             logger.warning("chat wakes: could not reclaim the inboxes of gone chats", exc_info=True)
+        try:
+            await self._forget_stops()
+        except Exception:  # noqa: BLE001 - the next start does; one kept too long is a few bytes
+            logger.warning("chat wakes: could not clear the old stops", exc_info=True)
 
     async def reclaim(self) -> int:
         """Remove the inboxes of chats that are gone for good, so they stop counting toward
@@ -418,6 +435,8 @@ class ChatWakes:
         if chat is None:
             job.last_status, job.last_error = "error", "this schedule names no chat"
             return None
+        if job.name.startswith(PAUSE_PREFIX) and self.stops.cover(chat.inbox, job.created_ts):
+            return None  # A person's Stop called it off, and it is still in the store.
         key = await session_key_of(self._orch.dashboard_state, chat)
         if key is None:
             # As a send that did not start: a one-shot stays due and is tried again.
@@ -439,19 +458,13 @@ class ChatWakes:
             # by the reader, as the job is gone (``wake_batch``).
             self._retire(chat, job.id)
             return None
-        follows = await asyncio.to_thread(
-            wake_rights.grant_follows,
-            job.header,
-            chat.inbox,
-            job.name,
-            [job.message, time_rule(job)],
-        )
+        follows = await self.rights_of(chat, job)
         # A fire whose event no turn took yet waits for that one; it sends no second. Once
         # the chat took it, the next fire stands for its own occurrence again.
         event_id = self._pending.get(job.id, "")
         if not event_id or event_id in self._done:
             self._pending.pop(job.id, None)
-            prefix = idle_timing.ID_PREFIX if every is not None else "sch_"
+            prefix = _prefix_of(job, every)
             event_id = f"{prefix}{job.id}_{occurrence(job, time.time())}"
         if event_id in self._done:
             return None  # This occurrence ran already: the chat holds its row.
@@ -743,6 +756,55 @@ class ChatWakes:
             if job.target_session_key == chat.inbox
         ]
 
+    def kept_pauses(self, chat: Conversation, *, off: bool = False) -> list[CronJob]:
+        """The kept pauses of *chat* in the store; without *off* only those that no Stop called
+        off."""
+        jobs = self._jobs_of(chat) if self.cron is not None else []
+        return [
+            job
+            for job in jobs
+            if job.name.startswith(PAUSE_PREFIX)
+            and (off or not self.stops.cover(chat.inbox, job.created_ts))
+        ]
+
+    async def rights_of(self, chat: Conversation, job: CronJob) -> wake_rights.Follows:
+        """What the signed grant of *job* gives its wake-up."""
+        said = [job.message, time_rule(job)]
+        return await asyncio.to_thread(
+            wake_rights.grant_follows, job.header, chat.inbox, job.name, said
+        )
+
+    def pause_is_off(self, chat: Conversation, event_id: object) -> bool:
+        """Whether *event_id* names a kept pause of *chat* that a Stop called off. It is asked of
+        an unsigned row too: this gateway sends those itself while it has no signing key, and
+        an outside sender who writes such an id only gets that message dropped. It goes by when
+        the pause was due, the one time the id tells: a row waits here only from then on."""
+        due = pause_stops.due_of(event_id)
+        return due is not None and self.stops.cover(chat.inbox, due)
+
+    async def save_stops(self) -> None:
+        await self.stops.save(store_dir())
+
+    async def _forget_stops(self) -> None:
+        """Forget the Stops of chats with no kept pause left, in either store."""
+        if not self.stops:
+            return
+        port, waiting, after = await asyncio.to_thread(self._open), set(), None
+        while True:
+            page = await asyncio.to_thread(port.backlog, after=after)
+            waiting |= {str(box.get("key", "")) for box in page["inboxes"] if _holds(box)}
+            after = page["next"]
+            if after is None:
+                break
+        jobs = self.cron.list_jobs(include_disabled=True) if self.cron is not None else []
+        if self.stops.keep_only(waiting | {job.target_session_key for job in jobs}):
+            await self.save_stops()
+
+    async def remove_pauses(self, ids: list[str]) -> None:
+        for job_id in ids:
+            if self.cron is not None:
+                await self.cron.remove_job_async(job_id, actor="system", source="kept pause")
+
     async def schedule(
         self,
         chat: Conversation,
@@ -751,11 +813,13 @@ class ChatWakes:
         *,
         follows: wake_rights.Follows,
         lends: Callable[[], bool] = lambda: True,
+        pause_began: float | None = None,
     ) -> dict[str, Any]:
         """Store a schedule for *chat*: ``{id, next}``. *when* holds one of ``at_ts``,
         ``every_secs`` (a quiet-time schedule, :mod:`.idle`) or ``cron_expr``, with
         ``timezone``. *lends* is asked once the grant is signed: a no, for a turn that lost
-        the right *follows* meanwhile, stores the schedule with none. Raises ``ValueError``
+        the right *follows* meanwhile, stores the schedule with none. *pause_began* makes it a
+        kept pause (``dashboard.kept_pause``), one that began then. Raises ``ValueError``
         with words for the model when the schedule is not valid."""
         import sqlite3  # here: the tool listing imports this module and must not load it
 
@@ -773,7 +837,7 @@ class ChatWakes:
             raise ValueError(refused.removeprefix("Error: ") + ". Nothing was set.")
         # The store may be a service of somebody else.
         safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
-        name = _NAME_PREFIX + secrets.token_hex(6)
+        name = (_NAME_PREFIX if pause_began is None else PAUSE_PREFIX) + secrets.token_hex(6)
         # The chat's inbox exists before the schedule is confirmed, and before a first
         # schedule starts the engine: a store that is full or cannot be reached refuses it
         # now, with nothing set and no reader started.
@@ -833,9 +897,17 @@ class ChatWakes:
             )
             if not lends():
                 job.header = wake_rights.NO_GRANT
+            if pause_began is not None:
+                # Written down first: a Stop after a restart must know the chat has one.
+                job.created_ts = pause_began
+                self.stops.expect(chat.inbox)
+                await self.save_stops()
             await asyncio.to_thread(cron._persist_add_locked, job)
             cron._arm_timer()
-        milestones.record("scheduled-task")  # as ``add_job_async`` records it
+        if pause_began is not None:
+            self.stops.expect(chat.inbox)
+        else:
+            milestones.record("scheduled-task")  # as ``add_job_async`` records it
         return {"id": job.id, "next": compute_next_run_ts(job)}
 
     async def list(self, chat: Conversation) -> list[dict[str, Any]]:
