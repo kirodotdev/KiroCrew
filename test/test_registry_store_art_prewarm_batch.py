@@ -13,6 +13,7 @@ import contextlib
 import dataclasses
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -799,13 +800,21 @@ class TestBoundedPostBudgetCleanup:
         class _WaitSpy:
             """``asyncio`` for the prewarm's owner, recording each ``asyncio.wait``
             timeout so the test reads which budget bounds each phase, not how long
-            the phase took."""
+            the phase took, on a clock pinned so ``deadline - now`` is exact."""
 
             def __init__(self) -> None:
                 self.timeouts: list[float | None] = []
+                # A whole second, so ``now + budget - now`` is the budget exactly, and no
+                # later than the real clock, which the scan compares the deadline with.
+                self.now = float(int(asyncio.get_running_loop().time()))
 
             def __getattr__(self, name: str) -> Any:
                 return getattr(asyncio, name)
+
+            def get_running_loop(self) -> Any:
+                # Two real reads can be equal on a coarse clock (Windows), and their
+                # difference then rounds one step over the budget.
+                return SimpleNamespace(time=lambda: self.now)
 
             async def wait(self, fs, *, timeout=None, **kwargs):
                 self.timeouts.append(timeout)
@@ -857,9 +866,10 @@ class TestBoundedPostBudgetCleanup:
             # The listing waits out a budget at most as long as its own wait (None), the
             # batch phase waits the batch budget and the cleanup phase the cleanup
             # budget, each read from its own constant.
-            # The batch wait is what is left of the budget once the scan ran.
+            # The batch wait is what is left of the budget once the scan ran; on the
+            # pinned clock that is all of it.
             listing, batch_wait, cleanup = spy.timeouts
-            assert listing is None and 0 < batch_wait <= batch_budget, spy.timeouts
+            assert listing is None and batch_wait == batch_budget, spy.timeouts
             assert cleanup == cleanup_budget, (
                 "expected waits bounded by the batch then the cleanup budget, "
                 f"got {spy.timeouts}"

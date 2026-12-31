@@ -2486,6 +2486,16 @@
       "guidable": true
     },
     {
+      "id": "developer.recheck-scheduled-messages-that-wait",
+      "label": "Recheck scheduled messages that wait",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.wake_policy_at_claim",
+      "hint": "These are messages a chat scheduled for itself. Off, they are checked once, when sent at their set time.",
+      "configKey": "channel_servers.wake_policy_at_claim",
+      "searchWords": "wake-up permissions, scheduled message check, wake policy at claim, schedule policy check, governance check wake, cron capability at claim",
+      "guidable": true
+    },
+    {
       "id": "developer.remote-dispatch",
       "label": "Remote dispatch",
       "tab": "developer",
