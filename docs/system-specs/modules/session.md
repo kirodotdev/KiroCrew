@@ -6472,7 +6472,11 @@ for a command whose move failed,
 and for one whose job Kiro Crew's limits would stop at once. The
 unconsumed steer stays registered, so the cancelled turn's teardown requeues it
 once through `_requeue_unconsumed_steers` as protected priority on its existing
-row; a turn that ends during the grace requeues it the same way. The turn-end
+row; a turn that ends during the grace requeues it the same way. The cancelled
+turn's recovery reference (`responsive_chat._recovery_rows`) leaves that steer's
+row out while its `steerState` is still `written`: the steer is the request the
+next turn answers, so it never stands in the reference, framed as "not a new
+request", as the opener of the work the cancel cut. The turn-end
 tail, the next turn's start and `begin_close` drop a timer still waiting. A
 timer whose grace ended without a cancel lets a later send in the same turn arm
 a fresh one; once the cancel is claimed, later sends queue as today.
