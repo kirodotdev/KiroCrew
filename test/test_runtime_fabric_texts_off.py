@@ -340,7 +340,7 @@ MAINS_STATIC_FILE_SHAS = {
     "docs/configuration.md": "d273ba3096696ef95ad500b0dea4763724b7cb6f7df88751831ff071d1ab7001",
     "docs/dynamic-subagent-sizing.md": "9b0e976936f814e1cc33f3d3b4ee67a504bb42bbfb1c7e6b46fda259a27c2106",
     "docs/memory-and-learning.md": "37bd603dc5042e9e3661f46ec33cacd4e8e98b2847cd5affa35ec81cd28b8637",
-    "docs/session-control.md": "6575a51fc689ca17e980d6ae5d89e152487ee31d53a2b300fa57d56aa8889072",
+    "docs/session-control.md": "0815566a191292224217fd34ee7f3a6843fcae60f6970acbee203fe82a22ecde",
     "docs/subagents.md": "348ac0a3d0555e2e3d76498998c0e28481fa2066633d5d275b6cf94b7cb234b8",
     "docs/work-ledger.md": "5d55d09a12e0aed71ac2a918704c181c3112cc5d4b3a100ac9689ae3d585034c",
 }
