@@ -11729,6 +11729,9 @@
         "what_happened": "O que aconteceu?"
       },
       "quickAsk": {
+        "ran_out": "{{what}}: sem resposta a tempo.",
+        "ask_again": "Perguntar de novo",
+        "limit_reached": "Você atingiu o limite de uso. Tente novamente quando ele for redefinido.",
         "title_credentials": "Entrar em {{host}}",
         "title_text": "Digite seu {{what}}",
         "title_otp": "Digite seu código de {{n}} dígitos",

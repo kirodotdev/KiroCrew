@@ -9,7 +9,8 @@ Click the live view at any point to **take over** with your real mouse and
 keyboard; the same card grows and says "You are in control". Press Esc, or
 "Hand back", to give it back. That is how a sign-in, a CAPTCHA or a two-factor
 prompt gets handled: the agent stops, you do the step, it carries on. While you
-hold the browser, the agent waits.
+hold the browser, the agent waits. If you take longer than ten minutes, it says so and stops;
+when you hand back later, it goes on by itself, with nothing for you to write.
 
 As you hand back, a bar under the page lets you **tell the agent what you did**:
 pick one of a few answers (the agent's own, such as "I signed in", or Done,
@@ -293,6 +294,11 @@ approve one when you would trust the agent with your browser itself.
 
 It **never types a password**. A password field is refused, and the live view
 masks one, so a sign-in is always your step through takeover.
+
+**You came back late.** When the agent asks you for something on the live card (a sign-in, a
+code, a robot check, a confirm), it waits ten minutes. After that the card says that there was
+no answer in time and offers **Ask me again**: press it, and the agent looks at the page and asks
+once more, then goes on.
 
 **Trust one site instead of every tool.** The default agent runs browser steps
 without asking. When your agent asks before each one, there is more than

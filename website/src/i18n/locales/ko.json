@@ -11211,6 +11211,9 @@
         "what_happened": "어떻게 됐나요?"
       },
       "quickAsk": {
+        "ran_out": "{{what}}: 제시간에 답변이 없었습니다.",
+        "ask_again": "다시 물어보기",
+        "limit_reached": "사용 한도에 도달했습니다. 초기화된 후 다시 시도하세요.",
         "title_credentials": "{{host}}에 로그인",
         "title_text": "{{what}} 입력",
         "title_otp": "{{n}}자리 코드 입력",

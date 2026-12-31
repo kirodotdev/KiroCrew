@@ -997,10 +997,13 @@ async def _end_turn_tail(
     # gateway abort cannot leave a record behind to silence the next turn.
     slot._steer_audience_fences.clear()
     slot._steer_audience_fence_holders.clear()
-    # Before the marks go: a Continue of this turn rests on everyone it ran by its end.
+    # Before the marks go: a Continue of this turn rests on everyone it ran by its end, and
+    # so does what goes on by itself once the person is through with the browser.
+    from kiro_crew.dashboard import browser_continue
     from kiro_crew.shared_crew.turn_sender import row_noted_at_end
 
     row_noted_at_end(slot)
+    browser_continue.turn_ends(slot)
     if turn_exit.depth == 0:
         # A channel steer's narrowing of this turn's directive provenance ends
         # with the turn; the next turn's provenance is its own opener's.

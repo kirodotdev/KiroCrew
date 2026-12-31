@@ -11211,6 +11211,9 @@
         "what_happened": "结果如何？"
       },
       "quickAsk": {
+        "ran_out": "{{what}}：未在时限内回答。",
+        "ask_again": "再问我一次",
+        "limit_reached": "已达到用量上限。请在额度重置后再试。",
         "title_credentials": "登录 {{host}}",
         "title_text": "输入你的{{what}}",
         "title_otp": "输入你的 {{n}} 位验证码",

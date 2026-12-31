@@ -11211,6 +11211,9 @@
         "what_happened": "どうなりましたか？"
       },
       "quickAsk": {
+        "ran_out": "{{what}}: 時間内に回答がありませんでした。",
+        "ask_again": "もう一度質問する",
+        "limit_reached": "使用量の上限に達しました。リセット後にもう一度お試しください。",
         "title_credentials": "{{host}} にサインイン",
         "title_text": "{{what}}を入力",
         "title_otp": "{{n}} 桁のコードを入力",
