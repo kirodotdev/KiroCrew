@@ -313,8 +313,11 @@ describe('desktop agent panel: its faces', () => {
     await viewIs('pill')
     // New shows its word, not the icon alone.
     expect(screen.getByTestId('desktop-agent-new')).toHaveTextContent(/^New$/)
-    fireEvent.click(screen.getByTestId('desktop-agent-new'))
     expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(false)
+    fireEvent.click(screen.getByTestId('desktop-agent-new'))
+    // At the press, before a word: the gateway starts the next chat then.
+    expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(true)
+    expect(api.askDesktopAgent).not.toHaveBeenCalled()
     act(() => shortcut())
     await waitFor(() => expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(true))
     expect(screen.queryByTestId('desktop-agent-new')).toBeNull()

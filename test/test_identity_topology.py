@@ -1459,6 +1459,7 @@ def test_session_reads_require_and_reuse_strict_identity(
     monkeypatch.setattr(mcp_core, "_post", gateway)
 
     history = ConversationLog(base_dir=tmp_path / "sessions")
+    history.append(caller_key, "user", "a caller has a message to answer")
     history.update_metadata(caller_key, {"workspace": "child"})
     for key, workspace, body in (
         ("dashboard:target", "child", "CHILD-HISTORY sharedmarker"),

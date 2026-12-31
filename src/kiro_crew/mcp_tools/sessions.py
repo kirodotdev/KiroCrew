@@ -34,6 +34,7 @@ from kiro_crew.history_archive_tail import (
 )
 from kiro_crew.history_files import _sessions_dir
 from kiro_crew.history_search import (
+    _has_user_content,
     _searchable,
     search_coverage_note,
     search_window_hint,
@@ -867,6 +868,8 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
             continue
         if mcp_core._history_is_incognito(meta):
             continue  # incognito/temporary never surface
+        if not _has_user_content(cl, meta, indexed=True):
+            continue  # opened or started ahead, and never used: no title, no message
         if list_ws is not None:
             # list_sessions() rows omit `workspace`, so scope off the full
             # metadata line (mirrors search_chat_history). Runs in the MCP
