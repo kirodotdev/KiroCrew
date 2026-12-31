@@ -263,7 +263,7 @@ function SandboxUnavailable({
       ? i18nT('components.kiroPrerequisiteGate.the_check_hit_a_temporary_limit_and_was_not_cach')
       : failureKind === 'foreign_sandbox'
         ? i18nT('components.kiroPrerequisiteGate.another_sandbox_already_confines_kiro_crew_so_it')
-        : remedy === 'apparmor_userns'
+        : remedy === 'apparmor_userns' || remedy === 'container_apparmor_userns'
           ? i18nT('components.kiroPrerequisiteGate.this_host_allows_user_namespaces_but_the_kernel_d')
           : remedy === 'mount_denied'
             ? i18nT('components.kiroPrerequisiteGate.this_container_grants_namespaces_but_refuses_mount')

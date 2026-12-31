@@ -8675,6 +8675,7 @@
         "off_note": "Off: no one below can use this Crew from Slack.",
         "on_note": "On: the people below that Slack verified can use this Crew from Slack.",
         "warning_title": "Everyone you add acts as you",
+        "warning_short": "They can use your files, Git and cloud credentials, connected tools, other conversations, saved memory and what this Crew remembers.",
         "warning_acts_as_you": "They can drive work on this Crew as you, with your files, your Git and cloud credentials, and your connected tools.",
         "warning_threads": "They can see and act in any Slack thread they are part of.",
         "warning_memory": "They can also read your other conversations and this Crew's saved memory, and change what this Crew remembers.",
@@ -9964,7 +9965,8 @@
     "start_now_cost": "Runs your message now, ahead of the limit. Other waiting messages keep their place.",
     "start_now_detail": "Runs this turn over the limit it waits on, using one early start. Other queued turns keep their place. Up to two can start early at once.",
     "start_now_limit": "Two messages already started early. Try again when one ends. Until then, Start now is refused.",
-    "start_now_unknown": "The early-start count could not be read, so Start now may still be refused.",
+    "start_now_unknown": "May be refused: the number of early starts is not known. If refused, this turn stays in the queue. Otherwise it runs over the limit it waits on, using one early start. Other queued turns keep their place.",
+    "start_now_capacity_failed": "Could not check how many turns can start early.",
     "start_now_memory": "The host cannot confirm enough memory is available. Try again soon.",
     "start_now_failed": "Start now failed.",
     "started_ahead": "The Crew owner started a turn ahead of the queue.",
@@ -10277,6 +10279,7 @@
       "mode": "What {{provider}} does",
       "reads": "Dictate to the agent",
       "talks": "Talk and hand out work",
+      "talks_anyone": "Anyone near the microphone can allow ordinary steps.",
       "talks_listens": "While a task works it keeps listening, for an hour at most.",
       "talks_sends": "Chat names and the ends of replies go to your AWS account.",
       "talks_sends_to": "Chat names and the ends of replies go to {{provider}}."
@@ -10349,6 +10352,7 @@
     "step": {
       "an_app": "an app",
       "list_apps": "Look at open apps",
+      "end_turn": "Finish using your apps",
       "launch_app": "Open {{app}}",
       "get_state": "Look at {{app}}",
       "click": "Click in {{app}}",
@@ -10371,7 +10375,14 @@
       "draw": "Draw on the screen",
       "own": "Use {{productName}}",
       "connector": "Use {{app}}",
-      "tool": "Use a tool"
+      "tool": "Use a tool",
+      "click_control": "Click \"{{control}}\" in {{app}}",
+      "type_text_control": "Type in \"{{control}}\" in {{app}}",
+      "press_key_control": "Press {{key}} in \"{{control}}\" in {{app}}",
+      "set_value_control": "Fill in \"{{control}}\" in {{app}}",
+      "scroll_control": "Scroll in \"{{control}}\" in {{app}}",
+      "perform_action_control": "Use \"{{control}}\" in {{app}}",
+      "control_unknown": "{{step}}, button or field not named"
     },
     "shortcut": {
       "error_reserved": "Another shortcut already uses this",
