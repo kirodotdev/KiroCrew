@@ -320,6 +320,7 @@ class _ChatSlot:
         "_last_turn_structural_terminal_loop_gen",
         "_last_turn_model_refused_loop_id",
         "_last_turn_model_refused_loop_gen",
+        "_last_turn_cause",
         "_prestream_exhausted_cycles",
         "_poisoned_reset_used",
         "_overflow_images_stripped",
@@ -891,6 +892,7 @@ class _ChatSlot:
     _last_turn_structural_terminal_loop_gen: int
     _last_turn_model_refused_loop_id: str
     _last_turn_model_refused_loop_gen: int
+    _last_turn_cause: str
     _prestream_exhausted_cycles: float
     _poisoned_reset_used: bool
     _overflow_images_stripped: bool
