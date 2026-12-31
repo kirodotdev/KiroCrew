@@ -161,6 +161,9 @@ ENTRY_POINT_DOCS: tuple[str, ...] = (
 UNCURATED_PREFIXES: tuple[str, ...] = (
     "docs/task-specs/",
     "docs/archive/",
+    # A decision entry carries its own summary and is found by search, so no index
+    # lists it.
+    "docs/decisions/2",
     # Example app trees are curated by their own app README, and a SKILL.md is a
     # skill definition rather than documentation, so a leaf skill directory gets no
     # index of its own.
