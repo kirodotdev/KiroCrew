@@ -3294,6 +3294,39 @@ turn-boundary signal kiro-cli does not have:
    legitimate action. A secure record contributes only role/subrole/title, so
    fingerprinting never reads credential bytes.
 
+   **The control a card names.** A call numbers its control, so a card could say only
+   `Click in Messages` for the button that sends. The dashboard's card now reads the control's
+   name from this cache, in this process (`card_control.name_for`): no new walk, no wait, and
+   never the call's own words. It is the title, or the description of a control that has only that; a
+   field's value is content and never a name, also when the app gives it as the title too, and of a password field nothing is said. An
+   item of a list that Chrome opened on a Mac is named by its value, where its words are, and that is compared before the press. A cell of a list is known by what it shows, which an app on Linux gives as its title, so that is its name. Anything else that has its words only as its value has no name for the card: on a Mac, a cell of a table, and a filled field whose name is only a description. It is cut to 60 characters and shown in quotes, as another app's text
+   (`computerCallTitle` turns quote marks inside it into `'`). The app is named as a reply names it (`Snapshot.heading`),
+   also when the control is not known, since a call can name it by a window's title; an app to open and a window to read are named as the call names them. The card says `button or field not named` for
+   a click at a point, a control with no name, a Linux field whose name can be its text (`ElementRec.unread`), as some give that as their name too: its text did not answer, its name was another one when the walk read it again after the text, or it can be edited and its text was not read, as that of a cell without `Text` or without `EditableText` counts, an expired or missing snapshot, a sub-agent's call (it reads windows under a session the card does
+   not know) and a harness that does not mark such calls (`browser_host_trust.chats_own_call`:
+   Kiro CLI and the Kiro Agent engine do). Cards outside the chat and the panel keep their titles.
+
+   The window can be read again while the card is open, and the number then be another
+   control's, also one of the same name in another row. So the yes is for the one reading the call's number
+   is of (the window's key and the number of the walk, `card_control.reading_of`), also when that control has no name or the reading
+   expired. A call at a point has no number and is for that window alone: the same name can mean another app's window by then. It is held just
+   before the engine is told (`hold`, in `dashboard/computer_card.approve`), and the invoke route takes
+   it as the call comes, before the call waits for a worker (`release`), by the turn, the tool and the
+   arguments as validated, since not every engine sends an MCP server
+   an id of the call (Kiro Agent sends none); of two alike, the one allowed last, since an engine can
+   cancel a call that was allowed. The dispatch gets it with the call (`allowed`). When the
+   session's reading of that window is a newer one, or gone, or the call finds another window, it is refused once, with the
+   window as it is now (`ReadAgain`). So of two calls allowed for one window, the second is
+   refused once the first has acted. A call with no card, or at a point in a window that was never read, is checked as before. When no reading fits the name as the card is made (the sweep dropped it, or the driver knows the app by another name), the yes of a call with a number is for the readings the session has then, and for none taken later. A yes that was not sent holds nothing. A call
+   that the engine had sent when its turn was stopped can come after that turn: its yes is then for no reading, so it is refused too. Nothing tells it from another call just like it, so a yes is used up only in its own turn, and while one of an earlier turn is known, such a call runs only with a yes of the turn that runs (`EARLIER`). One that the gateway answers without such a card (Trust, Approve for me, a grant) gets a yes for that too, for the window as it is when the call comes (`waits_since_before`): one yes, one run, whichever of the two comes. So only a call that the engine runs without asking the gateway stays refused. The refusal says what stays open: another call, such as a click at a point, or a new chat. What no call came for stays known until the engine that had it is surely gone (`engine_gone`,
+   in `AcpProvider.shutdown`, however the session was ended: `reset`, which also restarts an engine that failed, `discard_conversation`, a deleted chat, a changed configuration; an end that was not confirmed, `_kas_shutdown_unconfirmed`, leaves it known, and what a new engine of the same chat was allowed stays too). The engine's report that it cancelled the call is no sign of that: the server runs a call it has taken to its end (`run_mcp_stdio_loop`), so the call can be on its way then. A session keeps at most `MAX_WAITING` (64) of these, and
+   1,024 sessions have any; past that the new yes is refused and not sent (`computer_card.NoRoom`), and none that is kept goes. `hold` and `release` meet in the gateway's own memory: a dispatch in
+   another process would check nothing. A yes later than the card's own wait is never kept for a
+   Computer Use call, in a chat, a routine or a sub-agent (`deferred_approvals.call_key` gives no call of this server a key). Where the app's name can mean several
+   windows the card names the one read last; when the driver takes another, the refusal reads that one, which is the last then. A part of a name that fits two apps names none, since each platform's driver
+   ranks those in its own way, and the yes is for the readings of both. Pinned by
+   `test_computer_use_card_control.py`.
+
    **A backend whose lookup checks drift makes no walk for it.** The native macOS
    and Windows drivers declare `lookup_checks_drift`. On macOS every element verb
    finds its element through `macos_driver._addressed`, which walks at the model's
@@ -3302,7 +3335,8 @@ turn-boundary signal kiro-cli does not have:
    walks at the driver's cached ceiling to the element's `walk_position` and stops
    there. Either compares `render.fingerprint` of the record it found with the
    addressed one before anything is pressed, focused, typed, set or scrolled, so
-   the check is made on the element the action would reach. On a mismatch, or no
+   the check is made on the element the action would reach. macOS compares the description too
+   of a control that was shown by that alone, as an icon button is: Play can be Pause by then. On a mismatch, or no
    element at the index or position (or a Windows record with no position, -1), it
    performs nothing and returns `lookup_drift.refused`, a `DriftResult` carrying
    `DriftFact(index, now)` (`now` is `None` when the element is gone; on Windows a
@@ -11054,7 +11088,7 @@ row and a card's. No slot glyph has an edge or Stop's classes
 panel in compact faces on the panel's columns, answered as in the chat. A question an
 approval took the face of comes back at the first question still open, its answers kept
 (`useQuestionCard` `resumes`). The approval
-(`DesktopAgentApproval.tsx`) shows the request in `--text-strong`, in full and never
+(`DesktopAgentApproval.tsx`) names a Computer Use call by what it does, to which control and where, in the words of the steps (`computerCallTitle`: `Click "Send" in Messages`; `Click in Messages, button or field not named` when the gateway has no name for it, see "The control a card names"), never by the tool's name alone, and so does the chat's card (a request whose server the gateway does not know, the chat's announcement and the cards outside the chat keep the title they get); the gateway's warning about a request it could not verify stays before the words, and a tool of the same name on another server keeps its own. It shows the request in `--text-strong`, in full and never
 cut, under a head row that holds the run's Stop and what the card is, `Needs your OK`
 (`card_needs_ok`; `Stopping` once a Stop is on its way), so a request long enough to hide its answers below still says that one is wanted; then Deny and Allow at the last row's right end. The request and its
 answers are one body that scrolls, so Stop stays in view. A card taller than the room
@@ -12556,8 +12590,10 @@ transcript is read again before each tool and each look for news, by the roster'
   refused and never cut. They
   carry what the recognizer heard, marked as that. A panel request made this way is never a fast
   run.
-- **No tool answers a card.** A card that waits is told, and a spoken yes to it does nothing. The card
-  that allows or denies a step of the chat's browser is one too, though it comes as a question.
+- **No tool answers a card.** The model has none, and its instructions say so. A spoken yes of the
+  person can answer an ordinary one, by code alone (`live_voice_cards.py`, below). The card that
+  allows or denies a step of the chat's browser is one too, though it comes as a question: it needs
+  a click.
 - **What goes to the provider**: the microphone's sound, the instructions, what was said, and
   tool answers and news: names, states and up to 600 characters of a chat's last reply, without the agent's steering
   notes. All text
@@ -12570,6 +12606,93 @@ transcript is read again before each tool and each look for news, by the roster'
 something, waits for a permission. It is told in a pause, one piece at a time, the newest of a
 task alone, and first what waits for the person. A card that was answered meanwhile is not told. News
 stays in the memory until the model spoke of it; one it says nothing to is given twice at most.
+
+**A spoken yes to a card.** An ordinary operation may be approved by saying yes
+([decision](../../decisions/2026-12-30-a-spoken-yes-may-approve-an-ordinary-operation.md)). The gateway writes one sentence from the card's own fields ("Task 2 wants to run the tests
+with pytest. Say go ahead to allow it.", in Chinese when the person spoke Chinese last) and sends it as a
+`reply` with `sound: false`, its own text as `spoken` and `confirm: true`, so the page's reader speaks it: the person hears
+exactly what they answer, and no word of the model comes between. The page says
+`{"type": "heard", "id"}` when that sentence was played to its end, and before that no yes counts;
+when it does not come within 25 s the card is told for a click.
+
+- **Which cards.** The task's own oldest one, when the sentence can say all of it. Three kinds:
+  running tests or a build with a tool the table knows; `npm run`, `pnpm run` or `yarn run` with a
+  script whose whole name is on a closed list (`test`, `tests`, `build`, `compile`, `lint`,
+  `typecheck`, `type-check`, `format:check`), since only its name is known; and a write of one plain
+  file in the project of the turn that asks (`own_project`, set on the card's row as it is opened,
+  since the chat's own project can change while the turn runs). The first two run the project's own
+  code, and the sentence names what runs. The command is compared with a table word by word, and an option
+  or an operand the table does not account for makes it a click. One name at most, since two read
+  aloud can pass for one that has "and" in it, and none with a word the sentence itself uses:
+  `report_in_docs` is read aloud as `report` in `docs`. What it runs on is said, and the folder too;
+  one more than two names deep needs a click.
+- **What needs a click.** All else. An install does: it runs the package's code, and a name that is
+  one letter off can not be heard. So does a command whose effect a setting of the project or the
+  person can change without a word in the command: `git fetch` can delete tags, a linter can write files,
+  `git commit` runs hooks. A pipe, a redirect, a variable, a second command (but for a `cd` in
+  front), a control character, and a card that does not show its command whole. A file with any
+  ending but that of a text or a program (a closed list), so a key, a setting and a build pipeline;
+  one whose name or folder starts with a dot, says "secret", "credential", "password", "token" or
+  "key", or is one that programs or agents obey (`_RESERVED`: `vite.config.ts`, `setup.py`,
+  `Package.swift`, `AGENTS.md`, `SOUL.md`, `sitecustomize.py`); a write that brings no text, since it empties the file or takes something out
+  (`own_text`, read from the call itself, since the card shows an edit as a diff). A file that is a folder, a pipe, a socket or a
+  device, or is under a link, and a folder or a file that a command names and that is or is under a link, since another
+  project's scripts can be behind it: looked at when the card is offered and again before a yes. A card with a mark this
+  module does not know has a rule of its own: a denied command, a held cloud command, a first use of
+  AWS, an organisation's rule, a yes for the whole session, a sub-agent, another computer's shell. A
+  call that Kiro Agent's safety check flagged: its yes counts only from a card that said so, and the
+  spoken question does not. A card of the task's crew, and a call that the agent's transport does
+  not prove to be the agent's own (`own_call`, set by `call_is_agents_own`).
+- **Which words.** One rule: all that the person said must be a plain yes or no and a politeness,
+  with 0.8 s of silence after its told end (`verdict`). A yes counts in the two languages the
+  question is asked in, English and Chinese: a yes of one language is another word in the next
+  ("fallo"). A no counts in any language of the dashboard. Anything else is speech for the voice
+  model as always, and the card is read again before a yes counts, so the end of a sentence with a
+  pause in it is none. "Yes, but not the backend" is such a one: the model can send it to the task,
+  which reads it after the card. "Just", "then", "那", "那就", "这个" and "请" stand in front of a yes only: "Yes,
+  just ..." goes on with a condition. So does "Kiro": "Okay, Kiro" can begin another wish or a no, so
+  alone it is unclear, and the person is asked for a clear answer. "I do it" ("我去做吧") is no yes, and neither is "that is okay",
+  which can mean "no, thanks". A word that can turn a yes into something else stands beside a no
+  alone ("可以吧" asks, "可以了" is "enough"). The end of speech is told 0.6 s late or more: with a pause of up
+  to 1 s before the "but" no yes counted alone (0 of 98, synthesized voices), with 1.2 s four of 14 did. Two that refuse are no
+  answer, as in "do not deny it", but for an order not to do it after a no ("No, don't approve it"). A yes
+  counts only when the person began to speak once since the question: the service can lose the words
+  of a part, and the lost one can be a "not". A bare sound and a question are no answer, and one
+  syllable of Chinese is no yes: a synthesized "否" (no) was written down as "好". What the service writes down
+  as a longer yes counts as one: one synthesized "行" came as "yes" (of 54 plays of one syllable), and none of 163 plays by people.
+- **From when to when.** The service tells the start of speech late, by a time nobody knows, so the
+  microphone's sound decides: the page sends it and `heard` on one line, in the order they came to
+  be. A yes counts only when the loudest 0.1 s since the question ended is more than five times
+  as loud as the loudest while it was read, up to and with the piece under way at its end
+  (`LOUDER`). Else it can have begun over the question, or be the question heard back, and the card
+  is read again. The last two pieces before the end are a soft start of the answer when they are
+  louder than twice the usual moment (the median) of the question's time, and than a hush. Then the
+  answer has to be more than 20 times as loud as they are (`LOUDER_THAN_END`). So a "go ahead" that
+  begins softly over the question and gets loud after it does not count, also with a pause in it,
+  and one that begins as soon as the question ends does. What comes after
+  the told end of their speech counts for neither, so a knock does not make an answer of it. Measured
+  on 142 short answers of people (23 speakers), each placed in four ways against the 0.1 s pieces, 568 tries, in a room
+  put together from the quiet pieces of each: 139 of the 142 were so much louder than their room, and none that began
+  0.2 s or more before the question's end was. Begun softly 0.2 s before it (an eighth as loud), 547 tries were held back
+  (498 without the soft-start rule), and 436 with a pause of 0.25 s after the soft part (31 without it). What that rule
+  costs an honest answer, begun 0.1 to 1.2 s after the end: 12 to 16 of the 568 tries are asked again, and 11 are without
+  it. On 28 other recordings with 0.7 s or more of their real room before the words, 112 tries, it is 4 with and without
+  it up to 0.3 s after the end, and 7 or 8 with it 0.5 to 0.8 s after it; one of the 28 begins so softly that it counts
+  from 0.4 s before the end. It has an end too:
+  15 s after the question or the hint was heard (`ANSWER_SECS`, with 1 s more for the service to tell that they began) the card is told for a click, since
+  a "yes" minutes later is said to somebody else. An answer that began by then counts.
+- **The hint.** After a bare sound, a yes in two parts, or 5 s with no word, the person hears once a card how to
+  answer: "Please answer in two or three words." It has no yes in it, is confirmed by `heard` as the
+  question is, and nothing that begins before its end is an answer. After it an answer that is not
+  clear has the card read again: the rest of a "mm ... do not ... approve it" is no yes.
+- **What it answers.** Only the card read last. The chat's own approve route is called with the
+  card's `request_id` and `request_mid`, as a press on it is, for this one call and with no trust,
+  after the grants were read again and the card was found unchanged. It is audited as
+  `desktop_agent.voice.card_yes` or `card_no`. The person hears what became of it.
+- **When it is asked again.** When its sentence was cut off, something else was said since, by the
+  person or the model, or the socket went; twice at most, then it waits for a click. From then on,
+  and after a yes that the gateway could not take, `get_task_status` says so too (`Desk.only_click`), as it does for a session that is no task of the
+  conversation. Other news waits 8 s for the answer, and once it is told a yes no longer means the card.
 
 **True words.** `create_task` answers "started, not finished" and `send_message` "passed on, not
 done yet". As the person begins to speak the model gets the ids and states of now, when they changed. Neither
@@ -12620,8 +12743,9 @@ English remark about its own state that it speaks beside it is not told. Each `s
 the other tools are. AWS allows 20 sessions at
 once in one account and region; one more, a 429, is `duplex_too_many`, and a renewal tries again.
 
-Pinned by `test_live_voice.py`, `test_live_voice_tasks.py`, `test_live_voice_route.py`,
-`test_live_voice_words.py` and `test_duplex_nova_conversation.py`. The page's
+Pinned by `test_live_voice.py`, `test_live_voice_tasks.py`, `test_live_voice_cards.py`, `test_live_voice_task_cards.py`,
+`test_live_voice_approvals.py`,
+`test_live_voice_route.py`, `test_live_voice_words.py` and `test_duplex_nova_conversation.py`. The page's
 side: `liveConversation.test.ts`, `useLiveConversation.test.tsx`, `DesktopAgentPage.liveTalk.test.tsx`
 and `LiveVoiceMode.test.tsx`.
 
@@ -13263,6 +13387,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/atspi_text.py` | Which parts of a long AT-SPI text a walk reads, and how they stand together |
 | `computer_use/credential_fields.py` | Takes credentials out of the texts of a tree or an app list, read whole and together, before any is cut |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
+| `computer_use/card_control.py` | The control an approval card names: its name in this session's last reading of the window (`name_for`), and the one reading an allowed call may act on (`hold`, `release`, `engine_gone`). `dashboard/computer_card.py` puts the name on the card and sends the yes |
 | `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, the shared index's sweep of expired entries, drift message, and `ReadAgain`, the drift or stale refusal after which the window is read again |
 | `computer_use/item_list_macos.py` | `ItemList`: the rows of the list of notes in Apple Notes that a macOS walk reads, when the others are slow |
 | `computer_use/tree_cut.py` | Which records a tree over `TREE_RESPONSE_BUDGET` shows: `wanted` (their order), `shown_lines` (the rows, and a line for each gap), platform-free |

@@ -50,6 +50,7 @@ from kiro_crew.computer_use import (
     ax_select_macos,
     capture_macos,
     chromium_page_macos,
+    credential_fields,
     cursor_motion,
     disabled_target,
     effect,
@@ -73,6 +74,7 @@ from kiro_crew.computer_use import (
     set_value_macos,
     snapshot_macos,
     structured,
+    stuck_windows,
     type_text_macos,
     web_text_macos,
     what_changed,
@@ -1358,7 +1360,17 @@ def _addressed(
         if element is None or found is None:
             yield lookup_drift.refused(rec.index, None)
             return
-        if render.fingerprint(found) != render.fingerprint(rec):
+        same = render.fingerprint(found) == render.fingerprint(rec)
+        if same and not rec.title.strip() and (rec.described or what_changed.is_menu_item(rec)):
+            # An icon button is known by its description alone, so that is its title, and an
+            # item of a page's list by its value. It is read for itself: a field that was
+            # filled in shows its text instead.
+            attribute = snapshot_macos.AX_DESCRIPTION if rec.described else AX_VALUE
+            text = macos_ffi.ax_str(element, attribute)
+            if macos_ffi.ax_read_timed_out():
+                raise stuck_windows.not_responding(app.bundle_id or app.name)
+            same = credential_fields.text_key(text) == render.known_by(rec)[1]
+        if not same:
             yield lookup_drift.refused(rec.index, found)
             return
         aim = structured.Aimed(
