@@ -8480,6 +8480,13 @@ as `research-notes`, and user-created canonical lookalikes such as
 `research-deadbeef`, are ordinary dashboard slots and retain remove-on-stop
 behavior.
 
+**`/goal` and the message limit.** `/goal` puts its own instructions around the goal and arms
+the loop without the authorizer, so it holds the message it built against the same
+`MAX_NUDGE_MESSAGE_CHARS`. Over it, no loop is armed, a goal that runs stays as it was, its
+stop file included, and the reply says how many characters to cut from the goal. A goal typed
+in a linked Slack thread gets this refusal in the thread too, unless replies to that thread are
+paused; the other `/goal` replies stay in the dashboard's chat.
+
 **AutoNudge owners** (`autonudge.py` and `autonudge_service/`): `AutoNudgeService`
 is defined in `autonudge.py`, which stays the import and patch surface — every name it
 defined before the split resolves there as its owner's own object, and so does every public

@@ -604,6 +604,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _trim_edges,
         normalize_unicode,
         sanitize_json_values,
+        sanitize_keeping_edges,
         sanitize_response,
         sanitize_string,
         strip_hidden_unicode,
