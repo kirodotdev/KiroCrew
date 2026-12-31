@@ -703,8 +703,10 @@ class TestRunScriptHook:
     async def test_pwsh_in_a_hook_sees_the_system_folders_and_its_module_path(self, tmp_path):
         # A real hook starts pwsh 7, which expands the machine PSModulePath's
         # %ProgramFiles% entry from the hook's own environment. With the four names
-        # kept, the hook sees the parent's values and the Program Files module
-        # folder, and no entry is left as unexpanded %...% text.
+        # kept, the hook sees the parent's values, no entry is left as unexpanded
+        # %...% text, and the Program Files module folder is there exactly when it
+        # is for the same pwsh started directly. That reference drops PSModulePath,
+        # which the hook does not get either, so both build it from the registry.
         import shutil
         import subprocess
 
@@ -723,20 +725,24 @@ class TestRunScriptHook:
             " (Join-Path $env:ProgramFiles 'WindowsPowerShell\\Modules'))\n",
             encoding="utf-8",
         )
-        argv = [
-            pwsh,
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(probe),
-        ]
+        flags = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
+        direct_env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+        direct = subprocess.run(
+            [pwsh, *flags, probe.name],
+            cwd=tmp_path,
+            env=direct_env,
+            capture_output=True,
+            text=True,
+            timeout=default_timeout(),
+            check=True,
+        )
         hook = ScriptHook(
             id="pwsh-env",
             name="pwsh-env",
             event=HOOK_EVENT_USER_PROMPT_SUBMIT,
-            command=subprocess.list2cmdline(argv),
+            # The script by its bare name from the hook's folder, and pwsh's path
+            # double-quoted, so no character of the test root reaches cmd.exe.
+            command=f'"{pwsh}" ' + " ".join([*flags, probe.name]),
             timeout=int(default_timeout()),  # flake-ok: ScriptHook.timeout is whole seconds
         )
 
@@ -748,7 +754,8 @@ class TestRunScriptHook:
             assert os.environ.get(name), name
             assert f"[{os.environ[name]}]" in result.stdout, (name, result.stdout)
         assert "percent_entries=0" in seen, result.stdout
-        assert "programfiles_entry=True" in seen, result.stdout
+        entry = [w for w in direct.stdout.split() if w.startswith("programfiles_entry=")]
+        assert entry and entry[0] in seen, (result.stdout, direct.stdout)
 
     def test_subprocess_env_caps_context_on_all_events(self):
         from kiro_crew.hooks import _hook_subprocess_env
