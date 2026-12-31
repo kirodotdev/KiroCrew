@@ -6597,7 +6597,7 @@
       "limit_range": "{{min}} से {{max}} तक की पूर्ण संख्या दर्ज करें।",
       "limit_range_duration": "{{min}} से {{max}} ({{duration}}) तक की पूर्ण संख्या दर्ज करें।",
       "maximum_agent_turns": "अधिकतम एजेंट चरण",
-      "maximum_provider_errors": "अधिकतम प्रदाता त्रुटियाँ",
+      "maximum_provider_errors": "अतिरिक्त पुल रिक्वेस्ट हटाने से पहले विफल रीड",
       "maximum_runtime": "सेकंड में अधिकतम रनटाइम",
       "maximum_tokens": "अधिकतम टोकन",
       "monitor_status": "मॉनिटर स्थिति: {{status}}",

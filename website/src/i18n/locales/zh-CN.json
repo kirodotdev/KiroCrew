@@ -6483,7 +6483,7 @@
       "limit_range": "请输入 {{min}} 到 {{max}} 之间的整数。",
       "limit_range_duration": "请输入 {{min}} 到 {{max}}（{{duration}}）之间的整数。",
       "maximum_agent_turns": "最大代理轮次",
-      "maximum_provider_errors": "最大提供商错误数",
+      "maximum_provider_errors": "额外拉取请求读取失败几次后移除",
       "maximum_runtime": "最大运行时间（秒）",
       "maximum_tokens": "最大令牌数",
       "monitor_status": "监控状态：{{status}}",

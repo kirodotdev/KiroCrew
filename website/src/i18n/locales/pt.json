@@ -6711,7 +6711,7 @@
       "limit_range": "Insira um número inteiro entre {{min}} e {{max}}.",
       "limit_range_duration": "Insira um número inteiro entre {{min}} e {{max}} ({{duration}}).",
       "maximum_agent_turns": "Máximo de turnos do agente",
-      "maximum_provider_errors": "Máximo de erros do provedor",
+      "maximum_provider_errors": "Leituras com falha antes de descartar um pull request extra",
       "maximum_runtime": "Tempo máximo de execução em segundos",
       "maximum_tokens": "Máximo de tokens",
       "monitor_status": "Status do monitor: {{status}}",

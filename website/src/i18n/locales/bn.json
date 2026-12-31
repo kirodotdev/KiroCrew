@@ -6597,7 +6597,7 @@
       "limit_range": "{{min}} থেকে {{max}}-এর মধ্যে একটি পূর্ণসংখ্যা লিখুন।",
       "limit_range_duration": "{{min}} থেকে {{max}} ({{duration}})-এর মধ্যে একটি পূর্ণসংখ্যা লিখুন।",
       "maximum_agent_turns": "এজেন্ট পর্বের সর্বোচ্চ সংখ্যা",
-      "maximum_provider_errors": "প্রোভাইডার ত্রুটির সর্বোচ্চ সংখ্যা",
+      "maximum_provider_errors": "অতিরিক্ত পুল রিকোয়েস্ট বাদ দেওয়ার আগে ব্যর্থ রিড",
       "maximum_runtime": "সেকেন্ডে সর্বোচ্চ চলার সময়",
       "maximum_tokens": "সর্বোচ্চ টোকেন",
       "monitor_status": "মনিটরের অবস্থা: {{status}}",
