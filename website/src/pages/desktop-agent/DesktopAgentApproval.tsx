@@ -277,6 +277,8 @@ export interface ApprovalCardProps {
   panel: DesktopAgentPanel
   /** The head row's first control, in the slot: the run's Stop. */
   lead?: ReactNode
+  /** A voice speaks: a screen reader reads no warning over it. */
+  quiet?: boolean
 }
 
 /** The card for `approval.pendingApproval`. Keyed by its request
@@ -284,7 +286,7 @@ export interface ApprovalCardProps {
  *  with its scrollbar hidden at rest, so it fades the edge that hides more of
  *  it (`edgeMask`): a cut never reads as the end of what the person is asked
  *  to allow. */
-export function ApprovalCard({ approval, panel, lead }: ApprovalCardProps) {
+export function ApprovalCard({ approval, panel, lead, quiet = false }: ApprovalCardProps) {
   const arm = usePressArm()
   const [scopes, setScopes] = useState(false)
   const { approvalDenyRule: denyRule, approvalDenyFamily: family, approvalDenyCommand: command, approvalDenyDetail: detail, approvalDenyOnly: only, approvalSessionAllow: sessionAllow } = approval
@@ -327,7 +329,7 @@ export function ApprovalCard({ approval, panel, lead }: ApprovalCardProps) {
               <span className="block font-normal text-text" data-testid="desktop-agent-approval-call">{approvalCall(approval)}</span>
             )}
           </p>
-          {denyRule && <DenyOverrideWarning compact rule={denyRule} family={family} detail={detail} command={command} irreversible={approval.approvalDenyIrreversible} className="pt-0.5 pr-2.5 pb-1.5 pl-(--da-words) leading-4" />}
+          {denyRule && <DenyOverrideWarning compact quiet={quiet} rule={denyRule} family={family} detail={detail} command={command} irreversible={approval.approvalDenyIrreversible} className="pt-0.5 pr-2.5 pb-1.5 pl-(--da-words) leading-4" />}
           {boxes.map(({ name, text }) => (
             <div key={name} className="pt-1 pr-2.5 pl-(--da-words)">
               {/* Two boxes say which is which; the box itself carries the name. */}
@@ -341,7 +343,7 @@ export function ApprovalCard({ approval, panel, lead }: ApprovalCardProps) {
               <CompactCommandBox command={helper.whole} label={i18nT('components.chatInput.approval_input_label')} />
             </details>
           )}
-          {risky && <div role="alert" className="pt-1 pr-2.5 pl-(--da-words) text-[12px] leading-4 text-text" data-testid="desktop-agent-approval-risk"><HighRiskLine why={approval.approvalSoftConfirmWhy} session={!!covers} /></div>}
+          {risky && <div role={quiet ? undefined : 'alert'} className="pt-1 pr-2.5 pl-(--da-words) text-[12px] leading-4 text-text" data-testid="desktop-agent-approval-risk"><HighRiskLine why={approval.approvalSoftConfirmWhy} session={!!covers} /></div>}
           <SafetyFlagReason reason={flagReason(approval)} className="pt-1 pr-2.5 pl-(--da-words)" />
           {approval.approvalSpawnReason && <p className="m-0 pt-1 pr-2.5 pl-(--da-words) text-[12px] leading-4 break-words text-warn-text" data-testid="desktop-agent-approval-spawn">{approval.approvalSpawnReason}</p>}
           {denyRule && only ? (
@@ -374,9 +376,10 @@ export function ApprovalCard({ approval, panel, lead }: ApprovalCardProps) {
 /** Why the last answer did not land, or what it did: under the card while it
  *  waits, and on the run's face once it is gone. Nothing at all without a
  *  notice, so the box around it stays empty and holds no width on the face.
+ *  *quiet*: a voice speaks, and a screen reader reads neither over it.
  *  The error is the panel's own sentence, which reads in full on two or three
  *  lines in every shipped language. */
-export function ApprovalNotices({ approval }: { approval: Approval }) {
+export function ApprovalNotices({ approval, quiet = false }: { approval: Approval; quiet?: boolean }) {
   const { approvalNotice: notice, approvalNoticeKind: noticeKind } = approval
   // The chat's own words for it name a console this window does not have.
   const failed = noticeKind === 'error' && notice ? i18nT('desktopAgent.panel.answer_not_sent') : null
@@ -387,8 +390,8 @@ export function ApprovalNotices({ approval }: { approval: Approval }) {
     // would load the chat page over this window. The card stays pending for
     // another try.
     <div className="shrink-0 pr-3 pb-2 pl-(--da-words)">
-      <ErrorNotice variant="inline" message={failed} onDismiss={() => approval.setApprovalNotice(null)} testId="desktop-agent-approval-error" />
-      {settled && <div className="text-[12px] text-muted" role="status" data-testid="desktop-agent-approval-status">{settled}</div>}
+      <ErrorNotice variant="inline" announce={!quiet} message={failed} onDismiss={() => approval.setApprovalNotice(null)} testId="desktop-agent-approval-error" />
+      {settled && <div className="text-[12px] text-muted" role={quiet ? undefined : 'status'} data-testid="desktop-agent-approval-status">{settled}</div>}
     </div>
   )
 }

@@ -115,6 +115,7 @@ import type { TrayFace } from './orbRuling'
 import { setDuplexPicked } from '../../lib/duplexVoice'
 import { useEnterOnceShown } from './useEnterOnceShown'
 import { useHandsFreeSession } from './useHandsFreeSession'
+import { useLiveConversation } from './useLiveConversation'
 import { afterFieldText, beforePhrases, type ParkedPhrases } from './handsFree'
 import { opensTurn } from '../chat/RecoveryCard'
 import { i18nT } from '../../i18n/t'
@@ -132,6 +133,10 @@ export const UNSENT_NEW_CHAT_STORAGE_KEY = 'mc-desktop-agent-unsent-new'
 
 /** The panel's mode toggle, matched on the letter the layout types. */
 export const MODE_TOGGLE_LETTER = 'd'
+
+/** Who hears the person by *state*, whether it talks by itself, and the number that changes with the
+ *  AWS account it runs in. */
+const pickedVoice = (state: DesktopAgentState | null) => `${state?.duplex_voice ?? ''} ${state?.voice_converses === true} ${state?.voice_consent ?? 0}`
 
 /** What the summon found, as the panel shows it. `settled`: the person took a chip out, and
  *  no read adds to this draft until it is sent, cleared or replaced by New. */
@@ -627,7 +632,7 @@ export function useDesktopAgentPanel() {
   const { disarmForSend, stopVoice, startVoice, sendWaits } = voice
   /** Words said in a hands-free session. */
   const deliverRef = useRef<(words: string) => void>(() => {})
-  const handsFree = useHandsFreeSession({
+  const typedSession = useHandsFreeSession({
     voice,
     textRef,
     setText,
@@ -642,7 +647,18 @@ export function useDesktopAgentPanel() {
   // Only a hands-free session runs over it, and that needs Computer Use.
   const duplexVoice = state?.duplex_voice ?? ''
   const duplexUsable = state?.available === true
-  useLayoutEffect(() => setDuplexPicked(duplexVoice, duplexUsable), [duplexVoice, duplexUsable])
+  const converses = state?.voice_converses === true
+  const consent = state?.voice_consent ?? 0
+  useLayoutEffect(() => setDuplexPicked(duplexVoice, duplexUsable, converses, consent), [duplexVoice, duplexUsable, converses, consent])
+  const handsFree = useLiveConversation(typedSession, {
+    provider: converses ? duplexVoice : '',
+    forgotten: state?.voice_forgotten ?? 0,
+    consent,
+    available: !state || (state.available && state.preview && state.voice_input !== false),
+    // A paused run waits for the person, who may be gone.
+    busy: live && run !== 'paused',
+    onOff: () => { setListeningEnded(true); void refetchState() },
+  })
   const { isOpen: sessionOpen, close: closeSession, openSession, escape: sessionEscape, onEndpoint: sessionEndpoint, handBack: sessionHandBack, sameSession: sessionStamp } = handsFree
   draftRef.current = handsFree.draft
   /** The shortcut sent a capture while the field was off the screen. */
@@ -672,7 +688,8 @@ export function useDesktopAgentPanel() {
   const listening = capturing || handsFree.open
   /** A reply is being read aloud: from its first sentence's synthesis to its
    *  end or a stop, also while its next sentence loads between two. */
-  const speaking = useAppSelector(s => s.chat.voicePlaying || s.chat.voicePreparing)
+  const reading = useAppSelector(s => s.chat.voicePlaying || s.chat.voicePreparing)
+  const speaking = reading || handsFree.talk?.speaking === true
   /** Words the shortcut sent that still wait for the end of their transcript: on their way too. */
   const lastWrite = sendsHeard && !live && !listening && voice.voice.streamEnabled && !voice.editedDuringCapture ? voice.lastWrite() : null
   const waitingWords = lastWrite?.value === text ? lastWrite.words.trim() : ''
@@ -1319,9 +1336,15 @@ export function useDesktopAgentPanel() {
       return
     }
     micAskRef.current = asked
+    const picked = pickedVoice(stateRef.current)
     const status = bridge ? await bridge.getMicStatus().catch(() => 'unknown' as const) : 'unknown'
     if (micAskRef.current === asked) micAskRef.current = null
     if (asked !== listenAskRef.current) return
+    // Another voice was picked meanwhile: what is said would go elsewhere than this press asked for.
+    if (picked !== pickedVoice(stateRef.current)) {
+      setListeningEnded(true)
+      return
+    }
     if (status !== 'granted') {
       setMicBlocked(true)
       focusField()
@@ -1548,12 +1571,15 @@ export function useDesktopAgentPanel() {
   // that plays, not with the sentences joined to it.
   // Off is off for this chat here, whatever Settings > Voice's auto-speak says.
   const speakReplies = state?.speak_replies
+  // Nor beside a voice that talks by itself: that one tells what came of it.
+  const talks = handsFree.talk !== null
   const spoke = useRef(false)
   useEffect(() => {
-    if (spoke.current && speakReplies === false) stopSpeaking()
+    // What is stopped is the reading of a chat's reply, and no voice that talks by itself.
+    if (spoke.current && speakReplies === false && !talks) stopSpeaking()
     spoke.current = speakReplies === true
-  }, [speakReplies])
-  useEffect(() => (speakReplies !== undefined && slot ? speakRepliesOf(slot, speakReplies ? { clientFallback: true, bySentence: true } : { silent: true }) : undefined), [speakReplies, slot])
+  }, [speakReplies, talks])
+  useEffect(() => (speakReplies !== undefined && slot ? speakRepliesOf(slot, speakReplies && !talks ? { clientFallback: true, bySentence: true } : { silent: true }) : undefined), [speakReplies, slot, talks])
 
   /** The way to voice input's setup once a voice start did not record, or ''. */
   const refused = voice.setup.reason === 'unavailable' ? voice.setup.providerNotice : null
@@ -1562,9 +1588,10 @@ export function useDesktopAgentPanel() {
   const voiceRefused = voice.setup.open && refused ? { failed: refused.error, words: speechProviderRefusal(refused.error ? null : refused.reason, refused.error ? '' : refused.action?.label) } : null
 
   // By the stream's code: the message is text in the language it failed in.
-  const voiceModelMissing = voice.voice.errorCode === 'stt_model_missing'
-  const liveVoiceNotReady = voice.voice.errorCode === 'duplex_not_ready'
-  const voiceNeedsSettings = voiceModelMissing || liveVoiceNotReady || [CODE_PROVIDER_UNAVAILABLE, 'stt_custom_model_unusable'].includes(voice.voice.errorCode)
+  const voiceErrorCode = handsFree.errorCode || voice.voice.errorCode
+  const voiceModelMissing = voiceErrorCode === 'stt_model_missing'
+  const liveVoiceNotReady = voiceErrorCode === 'duplex_not_ready'
+  const voiceNeedsSettings = voiceModelMissing || liveVoiceNotReady || [CODE_PROVIDER_UNAVAILABLE, 'stt_custom_model_unusable'].includes(voiceErrorCode)
 
   /** Settings > Voice, or Computer Use when Live conversation lacks a step, in
    *  the main window: this window keeps its one chat. Any
@@ -1635,7 +1662,7 @@ export function useDesktopAgentPanel() {
     openVoiceSettings,
     // With no speech model downloaded another try fails the same way, so the line
     // names the way out in place of the stream's "try again".
-    voiceError: voiceModelMissing ? i18nT('components.voiceDisabledModal.model_not_downloaded_open_settings') : voice.voice.error,
+    voiceError: handsFree.error || (voiceModelMissing ? i18nT('components.voiceDisabledModal.model_not_downloaded_open_settings') : voice.voice.error),
     /** The voice failed for that cause, or its provider cannot run until the person
      *  signs in or sets it up: the face offers Open settings, not Retry. */
     voiceNeedsSettings,
