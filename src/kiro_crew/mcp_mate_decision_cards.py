@@ -345,30 +345,29 @@ class _PictureError(Exception):
 
 
 def _read_picture(where: str, path: object, room: int) -> bytes:
-    """The bytes of the file at *path*, through the gate a chat's own pictures are read by
-    (``chat_attachments``): a regular file, no link, no second name, nothing sensitive."""
-    from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
+    """The bytes of the file at *path* as this chat reads it (``mcp_sent_file``), through the
+    gate a chat's own pictures are read by (``chat_attachments``): a regular file, no link, no
+    second name, nothing sensitive."""
+    from kiro_crew.hooks import FileTooLargeError
+    from kiro_crew.mcp_sent_file import LinkedFileError, NotCopiedError, read_chat_file
 
     path = path.strip() if isinstance(path, str) else ""
     if not os.path.isabs(path):
         raise _PictureError(f"{where} must be the absolute path of a picture file")
     big = f"{where} is too large: {{}} MB is the limit{{}}. Save a smaller copy and send that"
     try:
-        data = safe_read_file_bytes_nolink(path, max_bytes=SOURCE_MAX_BYTES)
+        data = read_chat_file(path, OPEN, where)
     except FileTooLargeError:
         raise _PictureError(big.format(SOURCE_MAX_BYTES // 1024**2, "")) from None
-    except (OSError, ValueError):
-        data = None
+    except LinkedFileError:
+        raise _PictureError(f"{where} is a link. Send the path of the file itself") from None
+    except NotCopiedError as exc:
+        raise _PictureError(f"{where}: {exc}") from None
     if data is None:
         raise _PictureError(
             f"{where} cannot be read: no such file, or not one you may read. Save a copy in your "
             "working folder and send that path"
         )
-    # The gate follows a link to a file it allows. A folder above may be a link; the file itself may not.
-    folder, name = os.path.split(path)
-    itself = os.path.join(os.path.realpath(folder), name)
-    if os.path.normcase(os.path.realpath(path)) != os.path.normcase(itself):
-        raise _PictureError(f"{where} is a link. Send the path of the file itself")
     if len(data) > room:
         raise _PictureError(big.format(SOURCES_MAX_BYTES // 1024**2, " for one card's together"))
     return data
