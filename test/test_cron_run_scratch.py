@@ -130,7 +130,7 @@ def test_the_script_child_joins_its_temp_dirs_job_and_is_then_resumed(monkeypatc
     order: list[object] = []
     monkeypatch.setattr(agent_scratch_job, "join", lambda tree, proc: order.append(tree))
     monkeypatch.setattr(
-        cron_script, "_resume_cron_child", lambda proc: order.append("resumed") or True
+        cron_script.platform_compat, "start_in_tree_job", lambda proc: order.append("resumed")
     )
 
     with pytest.raises(RuntimeError, match="the run stops here"):
@@ -139,17 +139,6 @@ def test_the_script_child_joins_its_temp_dirs_job_and_is_then_resumed(monkeypatc
     assert child.communicated == 1
     assert len(order) == 2 and order[1] == "resumed", order
     assert order[0] in {path.name for path in _scratch_entries()}
-
-
-def test_a_child_that_cannot_be_resumed_is_reaped_and_its_dir_removed(monkeypatch, wrap_calls):
-    child = _StubbedScriptChild(monkeypatch)
-    monkeypatch.setattr(cron_script, "_resume_cron_child", lambda proc: False)
-
-    result = run_script_sandboxed(f"{_script_path()}:run", "frozenjob", timeout=default_timeout())
-
-    assert result == {"status": "error", "error": cron_script._RESUME_ERROR}
-    assert child.killed == 1 and child.communicated == 0
-    assert _scratch_entries() == []
 
 
 def _script_path() -> Path:

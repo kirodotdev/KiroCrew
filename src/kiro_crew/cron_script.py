@@ -40,7 +40,6 @@ from typing import TYPE_CHECKING, Any, Callable
 from kiro_crew import _facade_mirror, platform_compat
 from kiro_crew.config.loader import config_dir
 from kiro_crew.cron_script_child_env import (
-    _RESUME_ERROR,
     _SCRATCH_OWNER_ERROR,
     _allocate_cron_scratch,
     _child_internal_secret,
@@ -50,7 +49,6 @@ from kiro_crew.cron_script_child_env import (
     _publish_script_session_token,
     _record_cron_scratch_owner,
     _resolve_dial_port,
-    _resume_cron_child,
     _secret_file_dir,
 )
 from kiro_crew.cron_script_grants import (
@@ -799,15 +797,11 @@ def run_script_sandboxed(
                 # reaped, so remove the dir here (rmtree never follows a link).
                 cron_scratch_used = False
                 return {"status": "error", "error": _SCRATCH_OWNER_ERROR}
-            # Only once the child is in its scratch tree's Job: the tree Job resumes it,
-            # and a child that ran before the scratch join could start a process
-            # outside that Job. Suspended, it has started nothing the tree Job misses.
+            # Only once the child is in its scratch tree's Job: the tree Job resumes it
+            # (and kills a child it cannot resume), and a child that ran before the
+            # scratch join could start a process outside that Job. Suspended, it has
+            # started nothing the tree Job misses.
             platform_compat.start_in_tree_job(proc)
-            if not _resume_cron_child(proc):
-                _kill_proc_group(proc)
-                _drain_after_kill(proc, job_id)
-                cron_scratch_used = False  # nothing ran in it
-                return {"status": "error", "error": _RESUME_ERROR}
             try:
                 raw_stdout, raw_stderr = proc.communicate(
                     input=(stdin_payload + "\n") if stdin_payload is not None else body_stdin,

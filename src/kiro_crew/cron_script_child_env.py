@@ -152,18 +152,6 @@ def _record_cron_scratch_owner(scratch: Path | None, proc: subprocess.Popen) -> 
     return True
 
 
-def _resume_cron_child(proc: subprocess.Popen) -> bool:
-    """Let a child spawned ``CREATE_SUSPENDED`` run; False means it is frozen and must be reaped.
-
-    The script child is created suspended on Windows so that it joins its
-    scratch tree's Job object (:func:`_record_cron_scratch_owner`) before it has
-    run an instruction: a venv's ``python.exe`` starts the real interpreter at
-    once, and a child started before the join would sit outside the job. Always
-    True on POSIX, where nothing is created suspended.
-    """
-    return not platform_compat.IS_WINDOWS or platform_compat.resume_process_main_thread(proc.pid)
-
-
 def _discard_unused_cron_scratch(scratch: Path | None) -> None:
     """Remove a scratch dir no child ever got.
 
@@ -177,7 +165,6 @@ def _discard_unused_cron_scratch(scratch: Path | None) -> None:
 _SCRATCH_OWNER_ERROR = (
     "Error: Cron run stopped: its temp dir owner marker could not be recorded safely"
 )
-_RESUME_ERROR = "Error: Cron run stopped: its script process could not be started"
 
 
 def _default_temp_dir() -> str:
