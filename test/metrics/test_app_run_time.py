@@ -22,8 +22,9 @@ from kiro_crew.acp.types import (
     AcpEvent,
     TurnUsage,
 )
-from kiro_crew.metrics import app_days, turns
+from kiro_crew.metrics import app_days
 from kiro_crew.metrics import feature_usage as fu
+from kiro_crew.metrics import turns
 
 
 class _Rec:
