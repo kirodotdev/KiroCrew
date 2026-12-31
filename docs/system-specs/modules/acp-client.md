@@ -5885,7 +5885,11 @@ with background jobs on read such a turn. Design record:
   since closing the chat ends a job or a `wait`. `sleep` is on the read-only list (`security/readonly_bash.py`), so the pause adds no
   approval card before a read. A run is not told this: no person writes to it, and before a
   command that a remembered grant covers the joined line can ask for an approval the command
-  alone does not need. While a command is on its way out, or was moved less than a tick ago, the
+  alone does not need. The chat's text also puts `date;` in front of a `sleep` or `Start-Sleep` command the
+  user wrote, and says that a result with an exit code and no job id is a command that has
+  ended: KAS answers one that begins with `sleep` with the exit code alone, and a chat that
+  took it for a started job never went on. While a command is on its way out, or was moved
+  less than a tick ago, the
   client's `steer_moving_command` is true, and a Bot's chat holds its cancel back
   ([session](session.md)); a command whose move failed does not count.
 - **How long a job runs, and how many.** A job runs for at most `MAX_RUN_SECS`, 2 hours

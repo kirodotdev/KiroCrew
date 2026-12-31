@@ -49,6 +49,7 @@ from kiro_crew.apps.registry import minimal_env
 from kiro_crew.apps.registry_pipeline.subprocess_env import (
     NPMRC_NOT_READ_HINT,
     isolated_user_config,
+    without_gateway_site_pythonpath,
 )
 from kiro_crew.apps.setup_mask import app_setup_mask_targets, sel_key_locations
 from kiro_crew.config.loader import config_dir
@@ -1172,6 +1173,10 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
             executable=python_bin,
         )
         cwd = str(root)
+
+    # The gateway's own package directories on an inherited PYTHONPATH would
+    # reach every Python program the backend starts ahead of its own packages.
+    without_gateway_site_pythonpath(env, cwd)
 
     # Provisioned-deps launch shim: PYTHONPATH entries are not site dirs, so
     # .pth files in the deps tree (editable installs, namespace shims, import
