@@ -8,6 +8,8 @@ session started it. Every other check of the single-session path still applies.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import ctypes
 import os
 import shlex
 import subprocess
@@ -26,6 +28,9 @@ from kiro_crew.acp.liveness import LivenessOracle, ProcessRow, ToolCallState
 from kiro_crew.acp.liveness_proc import strict_environ_value
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
+
+#: ``prctl``: orphans below this process come to it, not to PID 1.
+_PR_SET_CHILD_SUBREAPER = 36
 
 RUNTIME = 100
 SHELL = 200
@@ -368,10 +373,37 @@ def _live_pid(pid: int) -> bool:
         return False
 
 
+@contextlib.contextmanager
+def adopts_orphans() -> Iterator[None]:
+    """What a killed shell leaves comes to this process, for :func:`reap_group`: in a
+    container the first process may reap nothing."""
+    libc = ctypes.CDLL(None)
+    assert libc.prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+    try:
+        yield
+    finally:
+        libc.prctl(_PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)
+
+
+def reap_group(pgid: int) -> None:
+    """Reap what is left of group *pgid* below this process."""
+
+    def reaped() -> bool:
+        try:
+            while os.waitpid(-pgid, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            return True
+        return False
+
+    wait_until(reaped, describe=lambda: f"what process {pgid} left in its group")
+
+
 @pytest.mark.skipif(
     sys.platform != "linux" or os.sysconf("SC_CLK_TCK") <= 0,
     reason="requires Linux and a /proc tick rate",
 )
+@adopts_orphans()
 def test_real_shared_runtime_ends_only_this_sessions_shell(tmp_path: Path) -> None:
     """This test process stands in for the harness: two sessions' shells and an MCP
     server are its children. Session A's stall ends A's shell and its child only."""
@@ -450,3 +482,5 @@ def test_real_shared_runtime_ends_only_this_sessions_shell(tmp_path: Path) -> No
         for proc in procs:
             platform_compat.kill_popen_tree(proc)
             proc.wait(timeout=FALLBACK_TIMEOUT_SECS)
+        for proc in procs:
+            reap_group(proc.pid)
