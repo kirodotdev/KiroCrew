@@ -782,6 +782,44 @@ def test_kas_relay_set_mode_answers_then_reports_the_active_agent_roster(monkeyp
     ]
 
 
+def test_kas_relay_set_mode_sends_an_auto_select_that_judges_no_pin(monkeypatch):
+    """The host holds a new KAS session's first prompt until its ``model`` select
+    lands. The relay sends one with ``auto`` alone: the host takes it as the
+    session's served list, which ends that wait, and judges no pin against it."""
+    from types import SimpleNamespace
+
+    from kiro_crew.acp.session_handle_model_selection import (
+        kas_model_select_known,
+        model_select_envelope,
+        select_lists_only_its_current_model,
+    )
+
+    buf = _capture(monkeypatch)
+    sid = _kas_session(monkeypatch, buf)
+    buf.seek(0)
+    buf.truncate()
+    fake._handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "session/set_mode",
+            "params": {"sessionId": sid, "modeId": "kirocrew"},
+        }
+    )
+    updates = [m for m in _messages(buf) if m.get("method") == "session/update"]
+    assert len(updates) == 1, _messages(buf)
+    update = updates[0]
+    assert update["params"]["sessionId"] == sid
+    assert update["params"]["update"]["sessionUpdate"] == "config_option_update"
+    select = model_select_envelope(update["params"]["update"])
+    assert select is not None
+    assert select["currentModelId"] == "auto"
+    served = [m["modelId"] for m in select["availableModels"]]
+    assert served == ["auto"]
+    assert not select_lists_only_its_current_model(select)
+    assert not kas_model_select_known(SimpleNamespace(_kas_served_ids=served))
+
+
 def test_kas_relay_report_satisfies_the_host_readiness_barrier(monkeypatch):
     """The frames the fake emits are the ones KasMcpReadiness stops waiting on."""
     from kiro_crew.acp.mcp_session_report import KasMcpReadiness, required_managed_servers

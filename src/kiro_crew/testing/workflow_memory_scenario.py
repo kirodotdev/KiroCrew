@@ -35,6 +35,21 @@ def source(marker: str) -> str:
     )
 
 
+def one_step_source(marker: str) -> str:
+    """The canary's WORK call as a one-step workflow.
+
+    For a route that only decides where a run's steps land (authoring, a saved
+    definition, a nested start): parallel, warm and named step sessions are the
+    workflow engine's, and :func:`source` covers them on the routes that run it.
+    """
+    prompt = f"[[WF_E2E:WORK:{marker}]]"
+    return (
+        'META = {"name": "private workflow MCP canary step"}\n'
+        "async def workflow(ctx):\n"
+        f"    return await ctx.agent({prompt!r})\n"
+    )
+
+
 def respond(text: str, servers: list[dict[str, Any]], cwd: str) -> str | None:
     # Commands occupy their own line in real task/author prompts. A title
     # transcript quoting "User: [[WF_E2E:...]]" is data, not another execution.
@@ -43,7 +58,7 @@ def respond(text: str, servers: list[dict[str, Any]], cwd: str) -> str | None:
         return None
     operation, marker, target = matches[-1]
     if operation == "AUTHOR":
-        return source(marker)
+        return one_step_source(marker)
     from kiro_crew.agent_sdk.drivers.acp import projected_session_mcp_servers
 
     # Kiro reads its spec; adapted harnesses receive these same transports in
@@ -161,7 +176,7 @@ def respond(text: str, servers: list[dict[str, Any]], cwd: str) -> str | None:
                 nested = request(
                     2,
                     "tools/call",
-                    {"name": "workflow_run", "arguments": {"source": source(marker)}},
+                    {"name": "workflow_run", "arguments": {"source": one_step_source(marker)}},
                 )
                 spawned = request(
                     3,
