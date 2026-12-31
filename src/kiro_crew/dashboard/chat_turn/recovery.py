@@ -150,15 +150,36 @@ def _is_start_failure(exc: BaseException) -> bool:
     )
 
 
-def turn_cause(exc: BaseException) -> str:
-    """What ended a turn that raised *exc*, for any reader of its end (a pull request
-    watch's wake turn, ``mcp_watch_turns``): ``start_failure`` for a start that failed,
-    ``usage_limit`` for a spent plan allowance, else ""."""
+#: The row codes of a fault before dispatch: the turn never reached a session, so it is no
+#: failed cycle (``_note_cycle_failure``) and no failed wake turn.
+PRE_DISPATCH_CODES = ("memory_unavailable", "materialization_changed")
+
+
+def cycle_failure_kind(exc: BaseException, err_meta: object = None) -> str:
+    """What a turn that raised *exc* is to a monitoring loop's failure streaks, asked by the
+    loop (:func:`_note_cycle_failure`) and by a pull request watch's wake turn
+    (``mcp_watch_turns``) alike, so the two cannot count differently. *err_meta* is the
+    error row's meta the terminal arm resolved.
+
+    * ``start_failure``: it never got a model session; its own streak
+      (``notify_cycle_start_failed``).
+    * ``structural_terminal``: the backend refused the payload's shape; the loop stops at
+      once, with this as its stop reason.
+    * ``""``: a fault before dispatch (:data:`PRE_DISPATCH_CODES`); it counts neither way.
+    * ``usage_limit``: a spent plan allowance; the whole streak is charged.
+    * ``failed``: it reached a session and then died; one failed cycle.
+    """
+    from kiro_crew.autonudge_service.model import STRUCTURAL_TERMINAL_REASON
+
     if _is_start_failure(exc):
         return "start_failure"
+    if getattr(exc, "structural_terminal", False):
+        return STRUCTURAL_TERMINAL_REASON
+    if isinstance(err_meta, dict) and err_meta.get("code") in PRE_DISPATCH_CODES:
+        return ""
     if getattr(exc, "usage_limit", False) is True:
         return "usage_limit"
-    return ""
+    return "failed"
 
 
 def _note_cycle_start_failure(slot_key: str, exc: BaseException, *, self_wake: bool) -> None:
@@ -271,15 +292,9 @@ async def _note_cycle_failure(
     """
     if not self_wake:
         return
-    if _is_start_failure(exc):
-        return
-    if getattr(exc, "structural_terminal", False):
-        return
-    if isinstance(err_meta, dict) and err_meta.get("code") in (
-        "memory_unavailable",
-        "materialization_changed",
-    ):
-        return
+    kind = cycle_failure_kind(exc, err_meta)
+    if kind not in ("failed", "usage_limit"):
+        return  # A start failure, a structural rejection or a fault before dispatch.
     if not loop_id:
         # No fired loop identity (not a real self-wake fire): nothing to scope
         # the charge to, so there is nothing to record.
@@ -295,7 +310,7 @@ async def _note_cycle_failure(
                 slot_key,
                 loop_id=loop_id,
                 expected_generation=expected_generation,
-                spent_limit=getattr(exc, "usage_limit", False) is True,
+                spent_limit=kind == "usage_limit",
             )
     except Exception:
         logger.debug("autonudge.notify_cycle_failed failed", exc_info=True)
