@@ -22,7 +22,7 @@ stored it.
 
 The chat inbox file is readable inside the sandbox, so a remote row's wake text never goes
 there: its sender keeps it hidden until the chat took it, and the inbox gets a fixed line
-and a reference (:mod:`kiro_crew.events.remote_held_texts`,
+and a reference (:mod:`kiro_crew.mcp_gateway.remote_held_texts`,
 :mod:`kiro_crew.channel_host.held_text`).
 
 A row's outbox and its held texts hold at most :data:`OUTBOX_MAX` entries: past that an
@@ -58,6 +58,7 @@ from kiro_crew.mcp_gateway.event_holder import (
     event_key,
     valid_cursor,
 )
+from kiro_crew.mcp_gateway.remote_held_texts import HELD_FLAG, head_event
 from kiro_crew.mcp_gateway.resource_events_http import event_uri
 from kiro_crew.mcp_gateway.resource_holder import HolderPaused, bound_reason
 
@@ -82,8 +83,9 @@ REVIVE_MAX_SECS = 300.0
 REASON_MAX_CHARS = 300
 #: The most schema bytes checked here; a larger schema is left to the server.
 SCHEMA_CHECK_MAX_CHARS = 16 * 1024
-#: How long the names of a session's remote servers are reused.
+#: How long the names of a session's remote servers are reused, and for how many sessions.
 NAMES_SECS = 30.0
+NAMES_MAX = 256
 #: What a refusal says while remote events are off.
 REMOTE_OFF = (
     "{server!r} is a remote MCP server; turn on mcp_gateway.resource_subscriptions.enabled "
@@ -97,52 +99,62 @@ def _cut(text: object, limit: int = REASON_MAX_CHARS) -> str:
     return value if len(value) <= limit else value[: limit - 1] + "…"
 
 
-def _without_patterns(schema: Any) -> Any:
-    """*schema* with every ``pattern`` and ``patternProperties`` left out (and the
-    ``additionalProperties`` beside a ``patternProperties``, which reads its regexes)."""
-    if isinstance(schema, list):
-        return [_without_patterns(item) for item in schema]
-    if not isinstance(schema, dict):
-        return schema
-    out: dict[str, Any] = {}
-    for key, value in schema.items():
-        if key in ("pattern", "patternProperties"):
-            continue
-        if key == "additionalProperties" and "patternProperties" in schema:
-            continue
-        out[key] = _without_patterns(value)
-    return out
+#: Keywords that run a regex the server wrote. Wherever one appears, nested under any
+#: keyword, a ``$ref`` or a ``dependencies``, the check is left to the server.
+_REGEX_KEYS = frozenset({"pattern", "patternProperties"})
+
+
+def _runs_a_regex(schema: Any) -> bool:
+    """Whether *schema* holds a regex keyword anywhere. Every dict is read, schema node
+    or literal alike: a literal named ``pattern`` only costs the local check."""
+    stack = [schema]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if _REGEX_KEYS & node.keys():
+                return True
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return False
 
 
 def argument_problem(schema: Any, arguments: dict[str, Any]) -> str:
     """Why *arguments* do not match the event's *schema*, ``""`` when they do or when the
-    schema cannot be checked here (not an object, too large, or itself invalid)."""
+    schema cannot be checked here: not an object, too large, holding a ``pattern`` or
+    ``patternProperties`` anywhere, or any keyword the in-house checker does not check
+    exactly (``kiro_crew.config.schema_check``: a ``$ref`` among them, so nothing is
+    ever fetched). A top-level ``required`` is checked here; a nested one is left to the
+    server like the rest."""
     import json
 
-    from jsonschema import exceptions, validators
+    from kiro_crew.config import schema_check
 
     if not isinstance(schema, dict):
         return ""
     try:
-        if len(json.dumps(schema)) > SCHEMA_CHECK_MAX_CHARS:
+        if len(json.dumps(schema)) > SCHEMA_CHECK_MAX_CHARS or _runs_a_regex(schema):
             return ""
-    except (TypeError, ValueError):
-        return ""
-    checked = _without_patterns(schema)
-    try:
-        cls = validators.validator_for(checked)
-        cls.check_schema(checked)
-        error = exceptions.best_match(cls(checked).iter_errors(arguments))
-    except Exception:  # noqa: BLE001 - a schema this cannot read is the server's to check
-        return ""
-    if error is None:
+        required = schema.get("required", [])
+        if not isinstance(required, list) or not all(isinstance(n, str) for n in required):
+            return ""
+        # ``$schema`` names the dialect only: the keywords checked mean the same in each.
+        checked = {k: v for k, v in schema.items() if k not in ("required", "$schema")}
+        schema_check.check_schema(checked)  # ValueError: a keyword it does not check
+        if any(name not in arguments for name in required):
+            where, rule = "(the arguments)", "required"
+        else:
+            error = next(schema_check.SchemaChecker(checked).iter_errors(arguments), None)
+            if error is None:
+                return ""
+            where = "/".join(str(p) for p in error.absolute_path) or "(the arguments)"
+            rule = str(error.validator)
+    except Exception:  # noqa: BLE001 - a schema this cannot check is the server's to check
         return ""
     # Named by the argument's path and the rule's keyword only: the message would quote the
     # server's schema, which is outside text, into the row.
-    where = "/".join(str(p) for p in error.absolute_path) or "(the arguments)"
     return _cut(
-        f"arguments do not match the event's inputSchema at {where}: "
-        f"they fail its {error.validator!s} rule"
+        f"arguments do not match the event's inputSchema at {where}: they fail its {rule} rule"
     )
 
 
@@ -156,6 +168,9 @@ class _Row:
     first: asyncio.Event = field(default_factory=asyncio.Event)
     task: Optional["asyncio.Task[None]"] = None
     dropped: int = 0
+    #: Added by a subscribe call (not a restore): its start binds the row to the server
+    #: it is admitted for now, replacing a binding an earlier subscription left.
+    fresh: bool = False
 
 
 @dataclass
@@ -203,12 +218,26 @@ class RemoteEventHolder:
         caller. Run apart from its callers, so a ``list`` call's short wait never
         cancels a sign-in a later call needs."""
         task = self._opening
-        if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
-            task = self._opening = asyncio.ensure_future(self._admit_and_open())
+        failed = bool(
+            task is not None and task.done() and (task.cancelled() or task.exception() is not None)
+        )
+        # A member its link paused (signed out, its entry gone) serves nobody again: the
+        # next caller admits and opens a new one, rows or none.
+        paused = task is not None and task.done() and self._paused()
+        if task is None or failed or paused:
+            task = self._opening = asyncio.ensure_future(self._reopen())
         await asyncio.shield(task)
 
-    async def _admit_and_open(self) -> None:
-        await self.open(await self._owner._admit(self.session_key, self.server))
+    def _paused(self) -> bool:
+        return self._res is not None and bool(getattr(self._res, "paused_reason", ""))
+
+    async def _reopen(self) -> None:
+        """Admit afresh and open a new member of the link, the old one closed first."""
+        admitted = await self._owner._admit(self.session_key, self.server)
+        old, self._res = self._res, None
+        if old is not None:
+            await old.close()
+        await self.open(admitted)
 
     async def open(self, admitted: _Admitted) -> None:
         """Start this holder's member of the link for *admitted*."""
@@ -272,7 +301,7 @@ class RemoteEventHolder:
         what it started goes on for the next call."""
         loop = asyncio.get_running_loop()
         until = loop.time() + self._budget(timeout)
-        if self._fresh_listing() is not None and self._res is not None:
+        if self._fresh_listing() is not None and self._res is not None and not self._paused():
             return  # a listing answered from what was read moments ago needs no link
         try:
             await asyncio.wait_for(self._opened(), max(until - loop.time(), 0.0))
@@ -286,6 +315,8 @@ class RemoteEventHolder:
 
     def _fresh_listing(self) -> Optional[tuple[list[dict[str, Any]], bool]]:
         listed = self._listed
+        if self._paused():
+            return None  # its admission is withdrawn: nothing read under it is shown
         if listed is not None and time.monotonic() - listed[0] < LIST_CACHE_SECS:
             return listed[1], listed[2]
         return None
@@ -322,9 +353,15 @@ class RemoteEventHolder:
     async def _read_listing(
         self, pages: int, before_page: Optional[Callable[[], Awaitable[None]]]
     ) -> tuple[list[dict[str, Any]], bool]:
+        from kiro_crew.mcp_gateway.event_holder import NoEvents
+
         link = self._link()
+        member = self._res
         if link is None or not link.is_live:
             raise HolderPaused("the remote holder has no live session")
+        if not link._events.declared:
+            # A healthy server that serves resources only: not an event source.
+            raise NoEvents(f"{self.server!r} does not offer MCP events")
         found: list[dict[str, Any]] = []
         cursor: Optional[str] = None
         for page in range(pages):
@@ -332,7 +369,12 @@ class RemoteEventHolder:
                 await before_page()
             params: dict[str, Any] = {"cursor": cursor} if cursor else {}
             try:
-                reply = await link._request_fresh_on_401("events/list", params)
+                reply = await link._request_fresh_on_401(
+                    "events/list",
+                    params,
+                    # A renewed bearer that took this holder off the link sends nothing more.
+                    still_wanted=lambda: member is not None and not link._left(member),
+                )
             except HolderPaused:
                 raise
             except Exception as exc:  # noqa: BLE001 - said as the server's trouble
@@ -343,13 +385,19 @@ class RemoteEventHolder:
                 raise HolderPaused(bound_reason(f"{self.server!r} refused events/list"))
             result = reply.get("result")
             listed = result.get("events") if isinstance(result, dict) else None
-            found.extend(e for e in listed or [] if isinstance(e, dict))
+            found.extend(_push_only(e) for e in listed or [] if isinstance(e, dict))
             cursor = result.get("nextCursor") if isinstance(result, dict) else None
             if not valid_cursor(cursor):
-                self._listed = (time.monotonic(), found, True)
-                return found, True
-        self._listed = (time.monotonic(), found, False)
-        return found, False
+                return self._keep_listing(found, True, member)
+        return self._keep_listing(found, False, member)
+
+    def _keep_listing(
+        self, found: list[dict[str, Any]], whole: bool, member: Any
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Keep a listing read under *member* only while it still serves this holder."""
+        if member is not None and member is self._res and not self._paused():
+            self._listed = (time.monotonic(), found, whole)
+        return found, whole
 
     def add(
         self,
@@ -369,6 +417,8 @@ class RemoteEventHolder:
         if kept is not None:
             self.remove(row_id)
         row = _Row(name, dict(arguments), event_uri(name, arguments), cursor, opened)
+        # ``McpSource`` names the delivery on a subscribe only, never on a restore.
+        row.fresh = push is not None
         self._rows[row_id] = row
         row.task = self._spawn(self._start_row(row_id, row), f"mcp-remote-row-{row_id}")
         return row.first
@@ -380,6 +430,9 @@ class RemoteEventHolder:
         if row.task is not None and row.task is not asyncio.current_task():
             row.task.cancel()
         row.first.set()
+        link = self._link()
+        if link is not None and not self._owner.holds_event(link, row.name):
+            link._events.known.pop(row.name, None)
         if self._res is not None and not any(r.uri == row.uri for r in self._rows.values()):
             self._spawn(self._res.unsubscribe(row.uri), "mcp-remote-row-unsubscribe")
 
@@ -401,17 +454,68 @@ class RemoteEventHolder:
             await asyncio.sleep(delay)
             delay = min(delay * 2, REVIVE_MAX_SECS)
 
+    async def _marked(self, row_id: str, made: float, *, rebind: bool = False) -> None:
+        """Record that *row_id* (the subscription made at *made*) is remote before it
+        stores any event (a fault raises: the event is not stored, and the stream sends
+        it again). *rebind* replaces a binding an earlier subscription left."""
+        texts = self._owner.texts
+        admitted = self.admitted
+        if texts is None or admitted is None:
+            raise HolderPaused("the held texts of remote rows cannot be kept here")
+        await asyncio.to_thread(
+            texts.mark, row_id, admitted.url, admitted.sign_in, made, replace=rebind
+        )
+
     async def _start_once(self, row_id: str, row: _Row) -> bool:
         await self._opened()
-        if self._res is None:
+        if self._res is None or self.admitted is None:
             return False
+        # Bound to the url and sign-in it was first admitted with: a server that moved
+        # (another url, another account) gets none of its arguments or cursor.
+        current = await asyncio.to_thread(self._source._events.get, row_id)
+        if current is None or current["health"] in ("gone", "denied"):
+            self.remove(row_id)
+            return True
+        # A subscribe call binds the row now; a restored row must find the binding of this
+        # very subscription (its row's ``created``): one left by an earlier subscription of
+        # the same row id, or none (the gateway stopped before this one was bound), gets
+        # nothing.
+        texts = self._owner.texts
+        bound = await asyncio.to_thread(texts.binding, row_id) if texts is not None else None
+        made = float(current["created"])
+        here = (self.admitted.url, self.admitted.sign_in, made)
+        if not row.fresh and (bound is None or bound[2] != made):
+            await self._source.on_trouble(
+                [row_id],
+                f"which server {self.server!r} this subscription was made for was not "
+                "recorded before the gateway stopped; it waits: cancel it and subscribe again",
+            )
+            return False
+        if not row.fresh and bound != here:
+            await self._source.on_trouble(
+                [row_id],
+                f"{self.server!r} now names another url or sign-in than this subscription "
+                "was made for; it waits, and resumes if the entry names them again "
+                "(or cancel it and subscribe again)",
+            )
+            return False
+        await self._marked(row_id, made, rebind=row.fresh and bound != here)
+        row.fresh = False  # bound now: a retry of this start is held to it
         await self._res.wait_ready(LISTING_WAIT_SECS * 3)
         if not await self._source.may_stream(row_id):
             return self._rows.get(row_id) is not row  # stopped by the policy: done
+        # The position the row committed last, not the one it was added with: a revive
+        # after events were stored resumes from there.
+        current = await asyncio.to_thread(self._source._events.get, row_id)
+        if current is None or current["health"] in ("gone", "denied"):
+            self.remove(row_id)
+            return True
+        row.cursor = current["state"].get("cursor")
+        row.opened = bool(current["state"].get("accepted"))
         listed, _whole = await self.list_events(find=row.name)
         entry = next((e for e in listed if e.get("name") == row.name), None)
         problem = (
-            argument_problem(entry.get("inputSchema"), row.arguments)
+            await asyncio.to_thread(argument_problem, entry.get("inputSchema"), row.arguments)
             if isinstance(entry, dict)
             else ""
         )
@@ -423,14 +527,16 @@ class RemoteEventHolder:
         if problem:
             # A row that ran before (the server's schema changed since) ends; a new
             # one is refused, which is its subscribe's answer.
-            await self._refuse(row_id, problem, ENDING if row.opened else REFUSED)
-            return True
+            return await self._refuse(row_id, problem, ENDING if row.opened else REFUSED)
         link = self._link()
+        if link is not None and isinstance(entry, dict):
+            # The entry found in the whole listing admits its stream, past page one too.
+            link._events.known[row.name] = entry
         skipped = False
         if link is not None and (row.cursor is not None or row.opened):
             # A row that read before resumes from its own position; a new one starts
             # from now, with nothing owed (seeding it would read as a blind reopen).
-            skipped = link._events.adopt_rows(row.uri, row.cursor) and row.opened
+            skipped = link._events.adopt_rows(row.uri, row.cursor, self._res) and row.opened
         reply = await self._res.subscribe(row.uri)
         if "error" in reply:
             # Its code only: the server's message is outside text, kept out of the row.
@@ -440,8 +546,8 @@ class RemoteEventHolder:
                 f" (error {code})" if isinstance(code, int) and not isinstance(code, bool) else ""
             )
             reason = f"{self.server!r} refused the subscription{said}"
-            await self._refuse(row_id, reason, REFUSED)
-            return True
+            # A row that did not end (one that ran before) is tried again.
+            return await self._refuse(row_id, reason, REFUSED)
         link = self._link()
         state = link._events.state.get(row.uri) if link is not None else None
         cursor = state.cursor if state is not None else None
@@ -454,13 +560,15 @@ class RemoteEventHolder:
         row.first.set()
         return True
 
-    async def _refuse(self, row_id: str, reason: str, kind: str) -> None:
+    async def _refuse(self, row_id: str, reason: str, kind: str) -> bool:
+        """Tell the source; whether the row ended (else it is tried again)."""
         ended = await self._source.on_error(row_id, reason, kind)
         row = self._rows.get(row_id)
         if row is not None:
             row.first.set()
         if ended:
             self.remove(row_id)
+        return ended
 
     # -- what the link hands over (``HolderListener`` plus ``on_event``) ---------
 
@@ -471,7 +579,9 @@ class RemoteEventHolder:
         event_id = event.get("eventId")
         if not isinstance(event_id, str) or not event_id:
             return True  # no id to keep it by: as the local stream, it is not taken
-        taken = {**event, "eventId": event_key(event_id)}
+        # The entry carries its own hold: sent held even when the held-text store and its
+        # row marks are gone (a partial restore).
+        taken = {**event, "eventId": event_key(event_id), HELD_FLAG: True}
         stored = True
         for row_id in self._rows_on(uri):
             try:
@@ -488,18 +598,35 @@ class RemoteEventHolder:
         source = self._source
         if not await source.may_stream(row_id):
             return True  # stopped or ended: nothing more for it
-        owed = await asyncio.to_thread(source._events.outbox_size, row_id)
-        texts = self._owner.texts
-        if texts is not None:
-            # A text the inbox still holds a reference to counts as well.
-            owed += await asyncio.to_thread(texts.count, row_id)
-        if owed >= OUTBOX_MAX:
+        stored = await asyncio.to_thread(source._events.get, row_id)
+        if stored is not None and event["eventId"] in (stored["state"].get("seen") or []):
+            return True  # a replay of one it has: dropped by the row, never counted
+        if await asyncio.to_thread(self._owed, row_id) >= OUTBOX_MAX:
             return await self._drop_one(row_id, cursor)
+        if stored is None:
+            return True  # gone: nothing more for it
+        # Held whatever the switches say when it is sent (its own flag holds it too).
+        await self._marked(row_id, float(stored["created"]))
         answer = await source.on_page(row_id, [event], cursor, False)
         if answer == STOP:
             self.remove(row_id)
             return True
         return answer != AGAIN
+
+    def _owed(self, row_id: str) -> int:
+        """The distinct occurrences *row_id* still owes: its outbox, and the texts the
+        inbox holds references to, the one in flight between the two counted once (the
+        sender sends the head alone, so only it can be in both). Blocking."""
+        events = self._source._events
+        owed = events.outbox_size(row_id)
+        texts = self._owner.texts
+        if texts is None:
+            return owed
+        owed += texts.count(row_id)
+        ref, _event = head_event(events, row_id)
+        if ref and texts.has(ref):
+            owed -= 1
+        return owed
 
     async def _drop_one(self, row_id: str, cursor: Optional[str]) -> bool:
         """The row's outbox is full: this event is lost for it. Its cursor moves past the
@@ -563,6 +690,7 @@ class RemoteEventHolder:
     async def on_paused(self, reason: str, uris: list[str]) -> bool:
         """The link paused this holder (signed out, its entry gone, its tools off): only
         its rows say so, and it connects again on its own."""
+        self._listed = None  # nothing read under the withdrawn admission is shown again
         await self._source.on_trouble(self.rows, _cut(reason))
         self._revive_later()
         return True
@@ -586,19 +714,30 @@ class RemoteEventHolder:
             await asyncio.sleep(delay)
             delay = min(delay * 2, REVIVE_MAX_SECS)
             try:
-                admitted = await self._owner._admit(self.session_key, self.server)
-            except (Refused, NotAttached, HolderPaused, ConnectionError) as exc:
-                reason = exc.reason if isinstance(exc, Refused) else str(exc)
-                await self._source.on_trouble(self.rows, _cut(reason))
+                await self._opened()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - any fault: the rows wait and it tries again
+                reason = exc.reason if isinstance(exc, Refused) else str(exc) or type(exc).__name__
+                logger.warning("events: a remote holder could not connect again", exc_info=True)
+                try:
+                    await self._source.on_trouble(self.rows, _cut(bound_reason(reason)))
+                except Exception:  # noqa: BLE001 - only what the rows say is late
+                    logger.warning("events: remote rows could not say they wait")
                 continue
-            old, self._res = self._res, None
-            if old is not None:
-                await old.close()
-            await self.open(admitted)
             for row_id, row in list(self._rows.items()):
                 if row.task is None or row.task.done():
                     row.task = self._spawn(self._start_row(row_id, row), f"mcp-remote-row-{row_id}")
             return
+
+
+def _push_only(entry: dict[str, Any]) -> dict[str, Any]:
+    """*entry* as this gateway can read it from a remote server: by push only. An event
+    that offers no push then lists no delivery, so ``McpSource`` refuses it
+    ``unsupported_delivery`` before any row is made."""
+    delivery = entry.get("delivery")
+    pushes = isinstance(delivery, list) and "push" in delivery
+    return {**entry, "delivery": ["push"] if pushes else []}
 
 
 def _names(listed: list[dict[str, Any]], name: str) -> bool:
@@ -622,7 +761,7 @@ class RemoteEventHolders:
         self._source = source
         self._specs = specs
         #: The rows' held wake texts (``remote_held_texts.EventHeldTexts``), which the
-        #: outbox cap counts too.
+        #: outbox cap counts too, and where each row is marked remote.
         self.texts = texts
         #: The running resource subscription service, whose admission and sign-in serve.
         self._service = service
@@ -635,6 +774,54 @@ class RemoteEventHolders:
         self._lingering: dict[tuple[str, str], "asyncio.Task[None]"] = {}
         self._names: dict[str, tuple[float, frozenset[str]]] = {}
         self._lock = asyncio.Lock()
+
+    def on(self) -> bool:
+        """Whether remote events are served now (both remote switches, read live)."""
+        return bool(self._enabled())
+
+    def holds_event(self, link: Any, name: str) -> bool:
+        """Whether a live row of any holder on *link* holds event *name*."""
+        return any(
+            holder._link() is link and any(r.name == name for r in holder._rows.values())
+            for holder in self._holders.values()
+        )
+
+    async def refresh(self) -> None:
+        """Bring the running holders to the switches in force: turned off, every remote
+        stream stops now and its rows say why (what they already stored keeps its hidden
+        handling: the send holds a marked row's event whatever the switches say);
+        turned on again, every live remote row streams again."""
+        if not self.on():
+            async with self._lock:
+                holders, self._holders = list(self._holders.values()), {}
+                for task in self._lingering.values():
+                    task.cancel()
+                self._lingering.clear()
+            rows = [row_id for holder in holders for row_id in holder.rows]
+            await asyncio.gather(*(h.close() for h in holders), return_exceptions=True)
+            if rows:
+                await self._source.on_trouble(rows, "remote MCP events are turned off here")
+            return
+        texts = self.texts
+        if texts is None:
+            return
+        for row in await asyncio.to_thread(self._source._events.rows_of_kind, "mcp"):
+            if row["health"] in ("gone", "denied"):
+                continue
+            key = (str(row["made_by"]), str(row["source"].get("server")))
+            if key in self._holders and row["id"] in self._holders[key].rows:
+                continue
+            if not await asyncio.to_thread(texts.is_marked, row["id"]):
+                continue  # a local row: the local holders keep it
+            holder = await self.ensure(*key)
+            state, source = row["state"], row["source"]
+            holder.add(
+                row["id"],
+                source["event"],
+                source.get("arguments") or {},
+                state.get("cursor"),
+                opened=bool(state.get("accepted")),
+            )
 
     # -- which servers are remote ---------------------------------------------
 
@@ -652,15 +839,14 @@ class RemoteEventHolders:
         if provider is None:
             return frozenset()
         names = await asyncio.to_thread(remote_names_for_provider, provider, session_key)
-        self._names[session_key] = (time.monotonic(), names)
+        now = time.monotonic()
+        # Bounded: expired answers go, and past the cap the oldest one.
+        for key in [k for k, (at, _n) in self._names.items() if now - at >= NAMES_SECS]:
+            del self._names[key]
+        while len(self._names) >= NAMES_MAX:
+            del self._names[next(iter(self._names))]
+        self._names[session_key] = (now, names)
         return names
-
-    def is_remote_row(self, row: dict[str, Any]) -> bool:
-        """Whether *row* is one of these holders' (its remote spec is kept). Blocking."""
-        key = (str(row.get("made_by")), str(row["source"].get("server")))
-        if key in self._holders:
-            return True
-        return self._specs.load(key[0], key[1], _CONDITIONS) is not None
 
     async def holds(self, session_key: str, server: str) -> bool:
         """Whether (*session_key*, *server*) is this side's: a holder, a stored spec, or

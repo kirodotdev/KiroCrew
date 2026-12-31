@@ -584,11 +584,14 @@ class _RemoteLink:
             ):
                 # The current upstream session already confirmed this URI.
                 self._refs.setdefault(uri, set()).add(holder)
+                self._events.reopen_if_owed(uri, holder)
                 return {"jsonrpc": "2.0", "result": {}}
             # A server may send the first update before the subscribe's answer: it
             # is held for the pending holder and reported once the answer accepts.
             held = self._pending.setdefault(uri, {})
             held[holder] = ""
+            # Pending now, so a replay its row asked for reaches it.
+            self._events.reopen_if_owed(uri, holder)
             try:
                 reply = await self._hold_uri(
                     uri,

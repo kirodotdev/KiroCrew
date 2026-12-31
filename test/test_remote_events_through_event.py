@@ -379,7 +379,7 @@ async def test_a_held_text_reaches_its_turn_and_a_gone_one_starts_none(
     turn took it, and takes a reference whose text is gone with no turn, told once."""
     from kiro_crew.channel_host import held_text
     from kiro_crew.dashboard.mcp_event_sink import signed_event
-    from kiro_crew.events import remote_held_texts as rht
+    from kiro_crew.mcp_gateway import remote_held_texts as rht
 
     lost: list[str] = []
     texts = rht.EventHeldTexts(home / "events" / rht.FILENAME, on_lost=lost.append)
@@ -393,10 +393,23 @@ async def test_a_held_text_reaches_its_turn_and_a_gone_one_starts_none(
             "grant": "",
             "source": {"kind": "mcp", "server": SERVER, "event": COMMENTS},
         }
-        hold = rht.holding_builder(signed_event, lambda _row: True, texts)
-        kept = hold(row, "a" * 32, "SECRET-ONE", {"eventId": "e1"}, 1_800_000_000.0)
-        gone = hold(row, "b" * 32, "SECRET-TWO", {"eventId": "e2"}, 1_800_000_001.0)
-        texts.let_go(gone["id"])  # its text went before the chat took it
+        texts.mark(row["id"], "https://x", "s", 1.0)
+        built: list[dict[str, Any]] = []
+
+        async def keep(_address: str, event: dict[str, Any]) -> None:
+            built.append(event)
+
+        rows = SimpleNamespace(get=lambda _row_id: row)
+        hold = rht.holding_sender(keep, signed_event, texts, rows)
+        payload = {"server": SERVER, "event": COMMENTS}
+        for occurrence, text, due in (
+            ("a" * 32, "SECRET-ONE", 1.8e9),
+            ("b" * 32, "SECRET-TWO", 1.8e9 + 1),
+        ):
+            said = signed_event(row, occurrence, text, {**payload, "eventId": text}, due)
+            await hold(CHAT.inbox, said)
+        kept, gone = built
+        texts.let_go(gone["id"], CHAT.inbox)  # its text went before the chat took it
         send = sink.ChatInbox(lambda: wakes)
         assert "SECRET" not in str(kept) and "SECRET" not in str(gone)
         await send(CHAT.inbox, kept)
@@ -425,7 +438,7 @@ class _Store:
             raise OSError("database is locked")
         return self.texts.get(ref)
 
-    def let_go(self, ref: str) -> None:
+    def let_go(self, ref: str, address: str) -> None:
         self.let_go_refs.append(ref)
 
     def lost(self, ref: str, address: str) -> None:

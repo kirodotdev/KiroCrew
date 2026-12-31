@@ -44,7 +44,7 @@ _KIND_MAX = 64
 _REF_MAX = 512
 #: A kind's store opened on its first read when no sender registered one: ``module:func``,
 #: the function taking nothing and answering the store, or None when it keeps no file.
-_OPENERS = {"mcp-event": "kiro_crew.events.remote_held_texts:existing_store"}
+_OPENERS = {"mcp-event": "kiro_crew.mcp_gateway.remote_held_texts:existing_store"}
 
 
 class Gone:
@@ -76,8 +76,9 @@ class HeldTexts(Protocol):
         """The text held under *ref* for the inbox *address*; None when it has none."""
         ...
 
-    def let_go(self, ref: str) -> None:
-        """The inbox let go of the row: the text may go now."""
+    def let_go(self, ref: str, address: str) -> None:
+        """The inbox *address* let go of the row: the text held under *ref* for that
+        address may go now (one held for another address stays)."""
         ...
 
     def lost(self, ref: str, address: str) -> None:
@@ -121,15 +122,26 @@ def reference(kind: str, ref: str) -> dict[str, str]:
 
 
 def held_of(event: Any) -> Optional[tuple[str, str]]:
-    """``(kind, ref)`` an inbox event names, None when it carries its own text. No I/O."""
-    data = event.get("data") if isinstance(event, dict) else None
+    """``(kind, ref)`` an inbox event names, None when it names none it may use. No I/O.
+
+    A reference is bound to its event: its ref is the event's own id (which the
+    gateway's signature covers), and a schedule's wake or any event whose text is its
+    setter's own (``own``) names none, so outside text never enters a trusted wake. The
+    caller still checks the event is signed for the inbox it came from."""
+    from kiro_crew.channel_host.wake_rights import WAKE_TYPE
+
+    if not isinstance(event, dict):
+        return None
+    data = event.get("data")
     held = data.get(HELD_KEY) if isinstance(data, dict) else None
-    if not isinstance(held, dict):
+    if not isinstance(held, dict) or not isinstance(data, dict):
         return None
     kind, ref = held.get("kind"), held.get("ref")
     if not (isinstance(kind, str) and isinstance(ref, str)):
         return None
     if not (0 < len(kind) <= _KIND_MAX and 0 < len(ref) <= _REF_MAX):
+        return None
+    if ref != event.get("id") or event.get("type") == WAKE_TYPE or data.get("own") is True:
         return None
     return kind, ref
 
@@ -189,9 +201,9 @@ def read_all(events: list[tuple[str, Any]], address: str) -> dict[str, Resolved]
     }
 
 
-def let_go(event: Any) -> None:
-    """The inbox let go of *event*'s row: its kind's store may remove the text. A kind
-    with no store yet keeps it (its own age bound removes it)."""
+def let_go(event: Any, address: str) -> None:
+    """The inbox *address* let go of *event*'s row (signed for it: the caller checks):
+    its kind's store may remove the text. A kind with no store yet keeps it."""
     held = held_of(event)
     if held is None:
         return
@@ -199,8 +211,8 @@ def let_go(event: Any) -> None:
     if store is None:
         return
     try:
-        store.let_go(held[1])
-    except Exception:  # noqa: BLE001 - removed later by the store's own age bound
+        store.let_go(held[1], address)
+    except Exception:  # noqa: BLE001 - kept: a text is never removed on a guess
         logger.warning("held text: the %s store kept %s", held[0], held[1])
 
 

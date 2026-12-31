@@ -979,7 +979,7 @@ took it, and its text is kept until a turn took it:
 |---|---|---|
 | 1 | the row's outbox in Event, written with the cursor and the `eventId` | the chat inbox confirmed the write (`Port.send` returned) |
 | 2 | the chat inbox (`portable_events`) | a turn of the chat started with it and the chat's row that carries its delivery id is saved (`deliver_to_session`); a turn a restart cut is resumed |
-| 2, remote rows | the text in Event's hidden held store (`events/held-texts.db`); the inbox holds only a fixed line and a reference (`channel_host/held_text.py`) | the inbox let go of the row (`WakeReceiver._settle`), or 14 days passed (a missed notice) |
+| 2, remote rows | the text in Event's hidden held store (`events/held-texts.db`); the inbox holds only a fixed line and a reference (`channel_host/held_text.py`) | the inbox let go of the row (`WakeReceiver._settle`), for that address only; never by age. A notice missed in a crash keeps the text (it is never removed on a guess). A resend after the text went keeps none again |
 
 The condition at each step is "the next store confirmed the write", not "a file on this
 computer". An inbox served from another host (`portable_events.http`) keeps the rule as is.

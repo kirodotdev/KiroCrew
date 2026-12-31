@@ -23,7 +23,7 @@ a restart is made up by one "may have changed" for each restored key that delive
 event (it may be spurious). Upgrade when the event store tracks consumed wakes.
 
 A holder whose listener has ``on_event`` (an Event row's,
-:mod:`kiro_crew.events.remote_mcp_source`) is handed each event with its data and the
+:mod:`kiro_crew.mcp_gateway.remote_event_holder`) is handed each event with its data and the
 cursor after it, and stores both in one write before the shared position moves (RFC
 §12, "received means stored"). It drops a repeat by its own record, so it gets every
 frame; a resource holder still reads the key's shared seen list.
@@ -188,6 +188,11 @@ class EventStreams:
         self._active: set[str] = set()
         #: Keys whose position an Event row seeded (:meth:`adopt_rows`).
         self._row_keys: set[str] = set()
+        #: Event types an Event row's holder found in the server's whole listing.
+        self.known: dict[str, Any] = {}
+        #: Keys a row seeded while their stream ran, with the row's cursor and its holder:
+        #: reopened from it once that holder is on the key, so the replay reaches it.
+        self.reopen_owed: dict[str, tuple[Optional[str], Any]] = {}
 
     # -- per session -----------------------------------------------------------
 
@@ -316,6 +321,7 @@ class EventStreams:
         self._cancel(uri)
         self.state.pop(uri, None)
         self.gap_owed.discard(uri)
+        self.reopen_owed.pop(uri, None)
         self.ended.pop(uri, None)
         self._active.discard(uri)
         self._row_keys.discard(uri)
@@ -347,9 +353,12 @@ class EventStreams:
                     if isinstance(e, dict) and isinstance(e.get("name"), str)
                 }
                 break
-            if _pushes(self._types.get(name)):
+            if _pushes(self._types.get(name)) or _pushes(self.known.get(name)):
                 break
-        kind = (self._types or {}).get(name)
+        # An Event row's holder read the whole listing (past the first page) and names
+        # the entry it found, which wins over a first page read earlier; the resource path
+        # reads the first page as before.
+        kind = self.known.get(name) or (self._types or {}).get(name)
         if kind is None:
             return _error(f"{self._link.server!r} lists no event type {name!r}")
         if not _pushes(kind):
@@ -783,27 +792,47 @@ class EventStreams:
                 stored = False
         return stored
 
-    def adopt_rows(self, uri: str, cursor: Optional[str]) -> bool:
+    def adopt_rows(self, uri: str, cursor: Optional[str], holder: Any = None) -> bool:
         """Seed *uri*'s position from an Event row's stored *cursor*, before the row's
         holder subscribes it; whether the row must be told it may have missed events.
 
         A row must not miss events, so its cursor wins over a position a resource
         record restored (that holder is owed a gap, and keeps its seen ids, so a
         replay wakes it for nothing it had). The first row to seed a key sets it; a
-        later row on another cursor is told, and drops a replay by its own ids.
+        later row on another cursor is told, and drops a replay by its own ids. A stream
+        already running is reopened once *holder* (the row's) subscribes the key.
         """
         held = self.state.get(uri)
-        if held is None or (uri not in self._row_keys and not self.running(uri)):
+        if held is None or uri not in self._row_keys:
+            # The first row on the key: its position wins, also over a resource-only
+            # stream already running elsewhere (reopened from the row's cursor, so the
+            # row is replayed what it missed; the resource holders keep their seen ids).
             seen = list(held.seen) if held is not None else []
             self.state[uri] = EventState(cursor if isinstance(cursor, str) else None, seen)
             self._row_keys.add(uri)
             if held is not None and held.cursor != cursor:
-                for holder in list(self._link._refs.get(uri, ())):
-                    if not takes_events(holder):
-                        holder._listener.on_gap([uri])
+                for other in list(self._link._refs.get(uri, ())):
+                    if not takes_events(other):
+                        other._listener.on_gap([uri])
+                if self.running(uri):
+                    self.reopen_owed[uri] = (self.state[uri].cursor, holder)
             return False
-        self._row_keys.add(uri)
         return held.cursor != cursor
+
+    def reopen_if_owed(self, uri: str, holder: Any) -> None:
+        """Reopen *uri* from its seeded cursor if *holder*'s row asked for it
+        (:meth:`adopt_rows`): called once *holder* is pending or on the key, never sooner,
+        and never for another subscriber of the key."""
+        owed = self.reopen_owed.get(uri)
+        if owed is None or owed[1] is not holder:
+            return
+        cursor = self.reopen_owed.pop(uri)[0]
+        if self.running(uri):
+            # The stream ran on meanwhile: back to the row's cursor, keeping the ids seen
+            # since, so a resource holder is woken for none of them again.
+            held = self.state.get(uri)
+            self.state[uri] = EventState(cursor, list(held.seen) if held is not None else [])
+            self._reopen(uri)
 
     async def _save(self, uri: str, state: EventState, holders: Optional[list[Any]] = None) -> bool:
         """Write *state* to every holder's record (*holders*, else those on *uri* now);

@@ -675,7 +675,12 @@ class Batcher:
         """Read the held text of each signed row not already run, once, in one thread
         (``held_text``): *rows* with the texts on them, the ids whose text is gone (told
         once, dropped with no turn) and the ids that cannot be read yet (set aside)."""
-        asked = [(r.id, r.event) for r in rows if r.signed is not None and r.id not in ran]
+        # Only an untrusted wake signed for this chat reads outside text in.
+        asked = [
+            (r.id, r.event)
+            for r in rows
+            if r.signed is not None and not (r.trusted or r.listed) and r.id not in ran
+        ]
         if not any(held_text.held_of(event) is not None for _id, event in asked):
             return rows, set(), set()
         read = await asyncio.to_thread(held_text.read_all, asked, self._chat.inbox)

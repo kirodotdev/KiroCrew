@@ -518,8 +518,10 @@ class WakeReceiver:
     ) -> None:
         """The row *row_id* of *chat* left the inbox: its turn started (*turn*), or it went
         with none. A schedule's row owes Scheduling its end, written before this returns."""
-        # A text it names is not needed any more (the turn's own row holds it now).
-        await asyncio.to_thread(held_text.let_go, event)
+        # A text it names is not needed any more (the turn's own row holds it now). Only
+        # a delivery signed for this chat lets one go, and only this chat's.
+        if signed and held_text.held_of(event) is not None:
+            await asyncio.to_thread(held_text.let_go, event, chat.inbox)
         if event.get("type") != wake_rights.WAKE_TYPE:
             return  # Only a schedule's rows end a schedule's wait.
         running = None
@@ -559,7 +561,13 @@ class WakeReceiver:
         settle = str(message.event["id"]) if signed is not None else store_id
         if state is not None and await asyncio.to_thread(self.bot_is_deleted, chat):
             return await self._drop_for_deleted_bot(chat, message, crew, settle, signed is not None)
-        held = await self._held(chat, message.event) if signed is not None else None
+        # Outside text is read only into an untrusted wake signed for this chat: a trusted
+        # one (the chat's own, a listed sender's) shows its own fixed line.
+        held = (
+            await self._held(chat, message.event)
+            if signed is not None and not (crew or listed)
+            else None
+        )
         if held is held_text.WAIT:
             return NotNow("its text cannot be read yet")
         if held is held_text.GONE:
