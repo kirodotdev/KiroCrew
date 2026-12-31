@@ -346,6 +346,10 @@ class DashboardState:
     # without mistaking a transient preparation fence for a failed turn.
     memory_startup_task: "asyncio.Task[None] | None" = None
 
+    # Gateway-owned built-in skill sync. Whole exports and Replace imports wait
+    # for it because both read or remove the skills tree after the page is ready.
+    builtin_skills_sync_task: "asyncio.Future[list[tuple[str, Path]]] | None" = None
+
     resume_channel_agents: "Callable[[], None] | None" = None
 
     def __init__(
@@ -371,6 +375,7 @@ class DashboardState:
         # defer restored channel agents until its memory task completes.
         self.ready: bool = False
         self.memory_startup_task: "asyncio.Task[None] | None" = None
+        self.builtin_skills_sync_task: "asyncio.Future[list[tuple[str, Path]]] | None" = None
         # Wired by server.py after the gateway-owned prerequisite service is
         # constructed. The central chat runner reads this latch so every turn
         # entry path is protected, including task/workflow continuations.
@@ -403,6 +408,8 @@ class DashboardState:
         self._mcp_gateway_down: bool = False
         self._mcp_gateway_apply: Any = None  # async (enabled: bool) -> dict
         self._mcp_gateway_apply_stub: Any = None  # async () -> dict
+        # Runs the MCP declaration watch's pass now: async () -> bool (it ended in time).
+        self._mcp_declarations_apply: Any = None
         self._mcp_resolve_refresh: Any = None  # async () -> dict
         # Read by the restart handler: stops the broker this gateway owns before
         # the exec, so a successor never meets a daemon still owned by this pid.
@@ -422,6 +429,9 @@ class DashboardState:
         # relaunch): the graceful stop then records the chats it cuts as a planned
         # restart, which the next start resumes on any build.
         self._shutdown_is_restart = False
+        # With ``"overnight": true`` beside it, the relaunch is the overnight update's:
+        # that stop also keeps the session yeses (``kept_session_yeses``).
+        self._shutdown_is_overnight = False
         # Read by POST /api/restart/when-idle and the restart confirm: the shared quiescence
         # census, ``(*, quiet_window_secs) -> Quiescence``. None until wired.
         self._quiescence_probe: Any = None
@@ -898,6 +908,8 @@ class DashboardState:
         # Chats the boot's resume after restart took from the records and has not
         # handed to a resume run yet; a restart or stop records them as cut.
         self._boot_resume_held: list[str] = []
+        # Set once the boot's resume has ended: no run waits on a chat still held.
+        self._boot_resume_settled: bool = False
         self._dynamic_cards: Any = None
         # Gateway replacement is process-wide, not an ordinary repeatable
         # background mutation.  The task latch coalesces duplicate /api/restart
@@ -918,7 +930,10 @@ class DashboardState:
         self._bg_turns_running: int = 0
         self._bg_turns_waiting: int = 0
         self.no_crons: bool = False  # --no-crons flag: cron execution disabled
-        self.gateway_approval_mode: str = ""  # --approval, else agent.approval_mode
+        self.gateway_approval_mode: str = ""  # --approval; empty follows agent.approval_mode live
+        # The config this server booted with: what a live read keeps while a section of
+        # the document is degraded, as the gateway's readers keep its boot copy.
+        self.boot_config: Any = None
         self._hook_store: Any = None  # Lazy-init ScriptHookStore
         # Task refine state (background LLM spec generation)
         self._refine_status: str = "idle"  # idle, running, done, error, cancelled
@@ -1299,6 +1314,7 @@ class DashboardState:
     request_approval = _dashboard_services.request_approval
     pending_coordinator_approvals = _dashboard_services.pending_coordinator_approvals
     linked_session_busy = _dashboard_services.linked_session_busy
+    linked_session_provider = _dashboard_services.linked_session_provider
     _audit_and_broadcast_approval = _dashboard_services._audit_and_broadcast_approval
     _audit_approval = _dashboard_services._audit_approval
     resolve_state_approval = _dashboard_services.resolve_state_approval

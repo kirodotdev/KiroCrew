@@ -1646,6 +1646,7 @@ async def broadcast_to_targets(
                     if sent.get("steer_id")
                     else {}
                 ),
+                **({"fence_lift_unconfirmed": True} if sent.get("fence_lift_unconfirmed") else {}),
             }
         )
         if after_delivery is not None and answered is not None:

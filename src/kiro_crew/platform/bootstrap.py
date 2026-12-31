@@ -45,6 +45,7 @@ from kiro_crew.platform.defaults import (
     DefaultEmbeddingSource,
     DefaultExternalAccessPolicy,
     DefaultFeedbackTrackerProvider,
+    DefaultFrontVerifier,
     DefaultGatewayLifecycleProvider,
     DefaultIdentityProvider,
     DefaultImportSourceProvider,
@@ -567,7 +568,10 @@ def _public_tunnel_provider(cfg: "KiroCrewConfig") -> "TunnelProvider":
     from kiro_crew.edition_locks import relay_selected
 
     if not relay_selected(cfg):
-        return DefaultTunnelProvider()
+        # Marked as this choice, not an edition's: a restart after `on` builds the relay.
+        provider = DefaultTunnelProvider()
+        provider.kiro_relay_off_at_boot = True
+        return provider
     return LazyRelayTunnelProvider(cfg)
 
 
@@ -691,6 +695,7 @@ def build_default_context(
         # routes always and stays inert (404, no sign-in profile) while the crew_client
         # preview is off.
         dashboard=ManagedEnvDashboardContributor(),
+        front_verifier=DefaultFrontVerifier(),
         jail=DefaultJailProvider(),
         mobile_connect=DefaultMobileConnectProvider(),
         remote_provisioners=ManagedEnvProvisionerProvider(),

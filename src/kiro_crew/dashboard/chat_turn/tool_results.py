@@ -181,6 +181,14 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     )
     if _loop_notice:
         await _steer_repeat_loop_notice(client, _redact_tool_field(_loop_notice), slot)
+    _parse_hint = turn._shell_parse_hint.hint_for(
+        event.tool_output, is_shell=event.tool_call_id in _shell_tool_calls
+    )
+    # shortcut: a steer that timed out after it was written leaves the hint
+    # eligible, so a later refusal may repeat it once; upgrade if the steer
+    # helper ever reports written-but-unconfirmed apart from not written.
+    if _parse_hint and await _steer_repeat_loop_notice(client, _parse_hint, slot):
+        turn._shell_parse_hint.mark_sent()
     if event.tool_output_credentials and _tcid_identifies:
         # The call's own input (already redacted) names the source;
         # the fingerprints say which credentials it produced. An id
@@ -297,6 +305,9 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         if event.mcp_app is not None and _tcid_identifies
         else None
     )
+    # The record the seam below reads: the engine's id, else the marker. Taken
+    # before the seam strips the marker, for the lead row's reference.
+    _app_spool = _kas_app_spool or mcp_apps_render.find_marker(_out)
     _render = await mcp_apps_render.handle_tool_result(
         state,
         slot_key=slot.key,
@@ -339,6 +350,11 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # claim was already spent, which is how a row recovers after a
     # gateway death between the claim and this flag reaching disk.
     _app_on_row = _render.app_on_row
+    # The lead row's reference to its record, so a reload, a reopened chat or
+    # an unattended turn can rebuild the frame (`POST /api/mcp-apps/rebuild`,
+    # `mcp_apps_render.rebuild_frame`). An index only: the route re-checks the
+    # owner, the session and the claim before it returns anything.
+    _app_ref: dict[str, Any] = {"spool_id": _app_spool} if _app_on_row and _app_spool else {}
     # Session directive: a stateless session-bound tool
     # (monitor_start / monitor_update / autonudge_stop / set_project
     # / suggest_followup / ask_question) returns a directive marker
@@ -946,6 +962,8 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                     # needs no ordering comparison to read.
                     if not _app_flag_rows:
                         _row_flags["mcp_app_lead"] = True
+                        if _app_ref:
+                            _row_flags["mcp_app_ref"] = dict(_app_ref)
                     _meta.update(_row_flags)
                     _app_flag_rows.append(str(m.get("ts") or ""))
                 # A terminal frame carrying no renderable output states a
@@ -984,6 +1002,8 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
             _patch_meta: dict[str, Any] = {"mcp_app": True}
             if _i == 0:
                 _patch_meta["mcp_app_lead"] = True
+                if _app_ref:
+                    _patch_meta["mcp_app_ref"] = _app_ref
             try:
                 state.broadcast_ws(
                     "chat_message_update",
@@ -1231,6 +1251,8 @@ async def _render_subagent_app(turn: _ChatTurn, event) -> None:
         # Both flags in one update, as `_on_tool_result` writes its row's: a flush
         # snapshot never holds one without the other.
         flags.update({"mcp_app": True, "mcp_app_lead": True})
+        if spool_id or marker:
+            flags["mcp_app_ref"] = {"spool_id": spool_id or marker}
     else:
         # shortcut: a record whose render this row does not get (a claim another
         # call spent, as for a marker the sub-agent read back, or a claim error)

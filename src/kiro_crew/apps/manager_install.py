@@ -18,7 +18,7 @@ import os
 import shutil
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 
@@ -62,6 +62,7 @@ from kiro_crew.apps.manager_tree import (
     InstalledTreeRefused,
     _check_path_safety,
     _copy_app_tree,
+    _keep_mark,
     _lstat_pinned,
     _min_version_refusal_code,
     _move_in_new_entries,
@@ -90,6 +91,7 @@ from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.point_grants import grant_source
 from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.loop_lock import LoopBoundLock
+from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE, mkdirs_owner_only
 from kiro_crew.platform_compat import is_link_or_junction, rmtree_force
 from kiro_crew.sel import sel
 
@@ -346,37 +348,6 @@ def install_app(
     repairs = not _record_absent(dest / INSTALLED_META_FILENAME)
     earlier_install = install_id(name) if repairs else ""
 
-    # Ticked Bots that an earlier install under this name left behind go before
-    # this one exists; if they cannot be removed, nothing is installed.
-    # Deferred: an MCP server lists its tools without loading the Bot grant store.
-    from kiro_crew.apps.bot_grant_store import remove_granted_bots
-
-    try:
-        remove_granted_bots(name)
-    except (OSError, ValueError) as exc:
-        return AppResult(
-            ok=False, name=name, error=f"could not clear earlier Bot access for {name!r}: {exc}"
-        )
-    # Memory consent an earlier install under this name left behind goes too, before
-    # this one exists; if it cannot be removed, nothing is installed.
-    from kiro_crew.memory_provider.consent import revoke_app
-
-    try:
-        revoke_app(name)
-    except (OSError, ValueError) as exc:
-        return AppResult(
-            ok=False,
-            name=name,
-            error=f"could not clear earlier memory consent for {name!r}: {exc}",
-        )
-    # Browsing sites the owner added for an earlier install go too.
-    try:
-        protected_app_state.forget_owner_browser_sites(name)
-    except (OSError, ValueError) as exc:
-        return AppResult(
-            ok=False, name=name, error=f"could not clear earlier browsing sites for {name!r}: {exc}"
-        )
-
     source_repository = _effective_source_repository(source_repository)
     trust_denied = repository_bound_grant_denied(
         name, repository=market_coordinate or source_repository
@@ -455,22 +426,56 @@ def install_app(
             )
             return AppResult(ok=False, name=name, error=refusal)
 
-    # Kept data is set aside by a rename BEFORE the transaction: a rename Windows
-    # refuses (a file in data/ open) returns here with data/ untouched, never
-    # reaching the cleanup below that removes `dest`. Otherwise an owned tmp_data
-    # is the sole surviving copy from a prior crash, restored after the copy.
-    if existing_data and _owned_data_dir(existing_data):
-        try:
+    # What must be gone before the files are replaced. A refusal here puts back the note and
+    # the data, so the app of a killed update still comes back at the next start.
+    # The note goes first: a kill after the data moved would otherwise restore the app
+    # without it. The owner's browser sites go last: only a disk error in these three
+    # removals can lose a record, and then never the one that keeps a site off.
+    # Deferred: an MCP server lists its tools without loading these stores.
+    from kiro_crew.apps.bot_grant_store import remove_granted_bots
+    from kiro_crew.memory_provider.consent import revoke_app
+
+    note: str | None = None
+    data_moved = False
+    failing = f"cannot clear an interrupted update of {name!r}"
+    try:
+        # This install takes away files an older killed update left here, so no start may
+        # put back the rest of them any more.
+        note = protected_app_state._read_update_record(name)
+        protected_app_state.write_update_stem(name, None)
+        # Kept data is set aside by a rename BEFORE the transaction: a rename Windows
+        # refuses (a file in data/ open) returns here with data/ untouched, never
+        # reaching the cleanup below that removes `dest`. Otherwise an owned tmp_data
+        # is the sole surviving copy from a prior crash, restored after the copy.
+        failing = "cannot move the kept data aside"
+        if existing_data and _owned_data_dir(existing_data):
             rename_with_retry(existing_data, tmp_data)
-        except OSError as exc:
-            sel().log_api_access(
-                caller="app_install",
-                operation="install",
-                outcome="failed",
-                resources=f"name={name!r}",
-                error=f"data set-aside: {exc}",
-            )
-            return AppResult(ok=False, name=name, error=f"cannot move the kept data aside: {exc}")
+            data_moved = True
+        # What the owner decided for an earlier install under this name goes before this
+        # one exists; if it cannot be removed, nothing is installed.
+        failing = f"could not clear earlier memory consent for {name!r}"
+        revoke_app(name)
+        failing = f"could not clear earlier Bot access for {name!r}"
+        remove_granted_bots(name)
+        failing = f"could not clear earlier browsing sites for {name!r}"
+        protected_app_state.forget_owner_browser_sites(name)
+    except (OSError, ValueError) as exc:
+        try:
+            if data_moved:
+                rename_with_retry(tmp_data, dest / "data")
+            if note is not None:
+                protected_app_state.write_update_stem(name, note)  # both its lines
+        except (OSError, ValueError) as undo_exc:
+            logger.error("Failed to undo the refused install of app %s: %s", name, undo_exc)
+        error = f"{failing}: {exc}"
+        sel().log_api_access(
+            caller="app_install",
+            operation="install",
+            outcome="failed",
+            resources=f"name={name!r}",
+            error=error,
+        )
+        return AppResult(ok=False, name=name, error=error)
 
     try:
         if dest.exists():
@@ -491,11 +496,21 @@ def install_app(
                     f"cannot remove the leftover app folder: {(stuck or [str(dest)])[0]} stays"
                 )
         _copy_app_tree(source, dest)
+        # On disk before the record names it (``tree_sync``). Function-local, so this
+        # facade owner gains no module name (``_facade_mirror``).
+        from kiro_crew.apps.tree_sync import sync_record, sync_tree
+        from kiro_crew.atomic_write import fsync_dir
+
+        sync_tree(dest)
+        fsync_dir(dest.parent.parent)  # the first install creates ``apps/``
         # The scripts the dashboard will run: copied from the source this install
         # copies, never from the sandbox-writable tree (``protected_app_ui``).
         protected_app_ui.discard(
             protected_app_ui.record(name, source / "ui", source, allow_hardlinks=True)
         )
+        ui_copy = protected_app_ui.copy_root(name)
+        sync_tree(ui_copy)
+        fsync_dir(ui_copy.parent.parent)
         # The gateway's own root entries -- ``.app_secret`` and, when a preserved
         # directory is put back below, ``data`` -- are never the source's: a
         # source entry so named reaches the app directory verbatim only when the
@@ -605,6 +620,10 @@ def install_app(
         prior_grants_text = _approved_grants_snapshot(name)
         prior_startup_text = protected_app_state.read_startup_text(name)
         prior_held_text = protected_app_state.owner_held_snapshot(name)
+        try:
+            prior_secret = protected_app_state.read_secret(name)
+        except UnicodeDecodeError:
+            prior_secret = None  # no secret this gateway wrote; the new one replaces it
     except (OSError, ValueError) as exc:
         return AppResult(
             ok=False,
@@ -612,6 +631,9 @@ def install_app(
             error=f"could not read the approved permissions or startup approval of {name!r}: {exc}",
             error_code="app_install_approvals_unreadable",
         )
+    # circular import: token_auth -> dashboard -> bridges -> manager
+    from kiro_crew.dashboard.token_auth import generate_app_secret, write_app_secret
+
     record_written = False
 
     def _record_landed() -> None:
@@ -644,13 +666,14 @@ def install_app(
         _write_approved_grants(name, grants)
         if not manifest.ui.startup:
             protected_app_state.write_startup_text(name, None)
-        _write_installed(name, meta, on_written=_record_landed)
-
-        # Generate and write app secret for token-based auth (App Kit §5.1)
-        # circular import: token_auth -> dashboard -> bridges -> manager
-        from kiro_crew.dashboard.token_auth import generate_app_secret, write_app_secret
-
+        # The secret for token-based auth (App Kit §5.1), before the record: nothing gives
+        # an app that reads as installed a missing one.
         write_app_secret(name, generate_app_secret())
+        sync_record(protected_app_state.grants_path(name))
+        sync_record(protected_app_state.secret_path(name))
+        with contextlib.suppress(FileNotFoundError):  # an install may hold nothing back
+            sync_record(protected_app_state._owner_held_path(name))
+        _write_installed(name, meta, on_written=_record_landed, synced=True)
     except (OSError, ValueError) as exc:
         try:
             (dest / INSTALLED_META_FILENAME).unlink(missing_ok=True)
@@ -658,6 +681,10 @@ def install_app(
             protected_app_state.restore_owner_held(name, prior_held_text)
             _restore_approved_grants(name, prior_grants_text)
             protected_app_state.write_startup_text(name, prior_startup_text)
+            if prior_secret is not None:
+                protected_app_state.write_secret(name, prior_secret)
+            else:
+                protected_app_state.secret_path(name).unlink(missing_ok=True)
         except (OSError, ValueError) as undo_exc:
             logger.error("Failed to undo the install record of app %s: %s", name, undo_exc)
         # The record's write asked for a refresh that may have read it; ask again.
@@ -751,12 +778,17 @@ class AdoptionProvenance:
 
     ``baseline`` is set once the app's wheel copy is gone: the pin row's frozen copy,
     which the swap compares with and carries in place of the record's ``app.json``
-    copy and approved set (``builtin_adoption_baseline``).
+    copy and approved set (``builtin_adoption_baseline``). ``keep_old`` is set by
+    ``manager_adopt.readopt_record``: it allows a record already on *repository*, which
+    that function has checked, and moves the old app files there instead of deleting them.
+    ``kept`` then receives the path they ended up at.
     """
 
     repository: str
     commit: str
     baseline: GrantBaseline | None = None
+    keep_old: Path | None = None
+    kept: list[str] = field(default_factory=list)
 
 
 @holds_app_record_locks
@@ -946,7 +978,7 @@ def update_app(
 
     version_asks = asked_by_manifest(grant_widening)
     if _adoption is not None:
-        if not builtin_owned:
+        if not builtin_owned and _adoption.keep_old is None:
             return AppResult(
                 ok=False,
                 name=name,
@@ -1195,6 +1227,20 @@ def update_app(
             error=f"could not read the approved permissions or startup approval of {name!r}: {exc}",
         )
     prior_owner_disabled = protected_app_state.owner_disabled(name)
+    # The same for a recovery after a hard kill, which has only what is on disk.
+    from kiro_crew.apps import interrupted_updates  # noqa: PLC0415 - the listing's import budget
+
+    try:
+        prior = interrupted_updates.before_update(
+            name,
+            prior_grants_text,
+            prior_startup_text,
+            prior_owner_disabled,
+            new_grants=approved_grants,
+            turns_off=existing.enabled and not meta.enabled,
+        )
+    except (OSError, ValueError) as exc:
+        return AppResult(ok=False, name=name, error=f"could not read the UI scripts copy: {exc}")
 
     # BEFORE the transaction opens, too: the app directory is held for the whole
     # swap, so every listing and rename below names the directory checked here.
@@ -1231,12 +1277,6 @@ def update_app(
         previous_ui: Path | None = None
         ui_recorded = False
         try:
-            if existing.enabled and not meta.enabled:
-                # Turned off for consent. Decided here, from the record read
-                # before the swap: the swap leaves no record on disk for
-                # ``_write_installed`` to compare against. The rollback below
-                # puts the prior state back.
-                protected_app_state.set_owner_disabled(name, True)
             # The old manifest leaves the app directory below: its credential masks
             # and read-only directories must stand in their records first
             # (apps.credential_masks, apps.agent_readonly_dirs).
@@ -1247,7 +1287,10 @@ def update_app(
             ensure_update_staging_dir()
             # In gateway-protected state before anything moves: recovery after a hard
             # kill restores only the tree with this stem (``manager_adopt``).
-            protected_app_state.write_update_stem(name, stem)
+            protected_app_state.write_update_stem(name, stem, prior)
+            if _adoption is not None and _adoption.keep_old is not None:
+                # Before anything moves: the leftover sweep then never removes them.
+                _keep_mark(staging.parent, name, stem).touch(mode=OWNER_ONLY_FILE_MODE)
             copy_app_tree_as_installed(source, staging, data_preserved=preserved_data_awaits(name))
             # Everything above, the owner's yes included, was decided on the bytes read
             # first. Nothing locks the source folder, so the copied ones are compared.
@@ -1258,6 +1301,12 @@ def update_app(
                 )
             new_pin = pins.enter_context(contextlib.closing(_pin(staging)))
             _remove_in(new_pin, INSTALLED_META_FILENAME)
+            # On disk before the old files leave (``tree_sync``). Function-local, so this
+            # facade owner gains no module name (``_facade_mirror``).
+            from kiro_crew.apps.tree_sync import sync_record, sync_tree
+            from kiro_crew.atomic_write import fsync_dir
+
+            sync_tree(staging)
             out_pin = pins.enter_context(contextlib.closing(_new_pinned_dir(moving_out)))
             _move_out_old_entries(dest_pin, out_pin)
             _rename_pinned(out_pin, retired)
@@ -1280,10 +1329,22 @@ def update_app(
             # installs, never from the sandbox-writable tree (``protected_app_ui``).
             previous_ui = protected_app_ui.record(name, source / "ui", source, allow_hardlinks=True)
             ui_recorded = True
+            # Both under their final names, while the rollback can still put the old back.
+            ui_copy = protected_app_ui.copy_root(name)
+            sync_tree(ui_copy)
+            fsync_dir(ui_copy.parent.parent)
+            if existing.enabled and not meta.enabled:
+                # Turned off for consent. Decided here, from the record read
+                # before the swap: the swap leaves no record on disk for
+                # ``_write_installed`` to compare against. The rollback below
+                # puts the prior state back. Not before the old record is out, or a kill
+                # while the new files are copied leaves the old version off.
+                protected_app_state.set_owner_disabled(name, True)
             _write_approved_grants(name, approved_grants)
+            sync_record(protected_app_state.grants_path(name))
             if not manifest.ui.startup:
                 protected_app_state.write_startup_text(name, None)
-            _write_installed(name, meta, on_written=_record_landed)
+            _write_installed(name, meta, on_written=_record_landed, synced=True)
         except (OSError, shutil.Error, ValueError, InstalledTreeRefused) as exc:
             rollback_error = ""
             if record_written:
@@ -1299,7 +1360,7 @@ def update_app(
                 protected_app_state.write_startup_text(name, prior_startup_text)
                 protected_app_state.set_owner_disabled(name, prior_owner_disabled)
                 dest_pin.verify()
-                _write_installed(name, existing)
+                _write_installed(name, existing, synced=True)
                 with contextlib.suppress(OSError):  # a stale stem matches no later tree
                     protected_app_state.write_update_stem(name, None)
             except (OSError, shutil.Error, ValueError) as rollback_exc:
@@ -1329,7 +1390,32 @@ def update_app(
         assert out_pin is not None and new_pin is not None  # bound by the swap above
         with contextlib.suppress(OSError):  # the live record is back; a stale stem is inert
             protected_app_state.write_update_stem(name, None)
-        _remove_tree(out_pin)
+        if _adoption is not None and _adoption.keep_old is not None:
+            try:
+                mkdirs_owner_only(_adoption.keep_old.parent)
+                shutil.move(retired, _adoption.keep_old)
+                _adoption.kept.append(str(_adoption.keep_old))
+            except (OSError, shutil.Error):
+                # A name the leftover sweep does not read. A failed rename leaves them
+                # where they are, under the mark that keeps them.
+                kept = retired.with_name(f".{name}-kept-{_adoption.keep_old.name}")
+                try:
+                    rename_with_retry(retired, kept)
+                except OSError:
+                    kept = retired
+                _adoption.kept.append(str(kept))
+                logger.warning(
+                    "could not move the old files of %s to %s; they are in %s",
+                    name,
+                    _adoption.keep_old,
+                    kept,
+                    exc_info=True,
+                )
+            if _adoption.kept[-1] != str(retired):
+                with contextlib.suppress(OSError):  # a stale mark is swept
+                    _keep_mark(staging.parent, name, stem).unlink(missing_ok=True)
+        else:
+            _remove_tree(out_pin)
         _remove_tree(new_pin)
         protected_app_ui.discard(previous_ui)
 
@@ -1409,13 +1495,34 @@ def update_app(
                 resources=f"name={name!r}",
                 error="update added permissions.api/events entries; approve to grant them",
             )
+            # Deferred: it reaches crew_oauth, which the MCP listing path must not load.
+            from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
+                CONNECT_BLOCKED,
+                update_blocked_words,
+                update_step,
+            )
+
+            step = words = None
+            try:
+                step = update_step(name, manifest, grant_widening)
+                if step in CONNECT_BLOCKED:
+                    words = update_blocked_words(name, manifest, grant_widening)
+            except Exception:  # noqa: BLE001 - the update is already installed
+                logger.warning("Could not read which Connections are connected", exc_info=True)
+            asks = words or {
+                "connect": "this version adds tools of a Connection that is not connected; they "
+                "stay off until you connect it in Settings → Connections and approve them on the "
+                "app page",
+            }.get(
+                step or "",
+                "this version requests new permissions, which stay off until you "
+                "approve them on the app page",
+            )
             return AppResult(
                 ok=True,
                 name=name,
                 message=(
-                    f"updated {name} v{old_version} -> v{manifest.version}; "
-                    "this version requests new permissions, which stay off until you "
-                    "approve them on the app page" + startup_notice
+                    f"updated {name} v{old_version} -> v{manifest.version}; {asks}" + startup_notice
                 ),
                 warnings=warnings,
             )

@@ -157,8 +157,8 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
     // Muted-channel rows stay in history but hide behind the "Show muted"
     // disclosure (mute-doesn't-destroy semantics).
     if (!showMuted) list = list.filter(n => !n.silenced)
-    if (filter) {
-      const q = filter.toLowerCase()
+    if (filter.trim()) {
+      const q = filter.trim().toLowerCase()
       list = list.filter(n => {
         const { title, body } = noteText(n)
         return ((title || '') + (body || '')).toLowerCase().includes(q)
@@ -640,7 +640,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
         {showsCrewmate && !detailReportsRoster && <CrewmateRosterError className="mb-2 px-1" />}
         {showsLearnable && !detailReportsLearnable && <NoteFeedbackReadError className="mb-2 px-1" />}
         {filtered.length === 0 ? (
-          <EmptyState testId="notification-feed-empty" icon={<Bell className="lucide-inline" />} title={i18nT('components.notifications.notificationFeed.no_notifications')} subtitle={filter ? i18nT('components.notifications.notificationFeed.try_a_different_search') : undefined} />
+          <EmptyState testId="notification-feed-empty" icon={<Bell className="lucide-inline" />} title={i18nT('components.notifications.notificationFeed.no_notifications')} subtitle={filter.trim() ? i18nT('components.notifications.notificationFeed.try_a_different_search') : undefined} />
         ) : (
           Array.from(stackedGroups.entries()).map(([group, rows]) => {
             // A day's clear skips every approval: reading one does not resolve
@@ -963,7 +963,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                           {silenced ? (
                             <span className="text-[10px] text-muted italic flex items-center gap-1"><BellOff className="lucide-inline" /> {i18nT('components.notifications.notificationFeed.muted_2')}</span>
                           ) : !n.acked && !settled ? (
-                            <span className={`w-1.5 h-1.5 rounded-full animate-dot-breathe ${prio === 'critical' ? 'bg-danger' : 'bg-accent'}`} data-priority={prio} />
+                            <span className={`w-1.5 h-1.5 rounded-full ${prio === 'critical' ? 'bg-danger' : 'bg-accent'}`} data-priority={prio} />
                           ) : null}
                         </div>
                       </Clickable>

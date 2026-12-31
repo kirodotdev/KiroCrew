@@ -202,8 +202,10 @@ def _element_payload(elem: ElementRec) -> dict[str, Any]:
         "traits": elem.traits,
         "focused": elem.focused,
         "on": elem.on,
+        "mixed": elem.mixed,
         "described": elem.described,
         "walk_position": elem.walk_position,
+        "walk_place": elem.walk_place,
         "containers": elem.containers,
         "identity": elem.identity,
     }
@@ -219,6 +221,9 @@ def _element_from_payload(entry: Mapping[str, Any]) -> ElementRec:
     actions = entry.get("actions")
     traits = entry.get("traits")
     walk_position = entry.get("walk_position")
+    walk_place = entry.get("walk_place")
+    if not isinstance(walk_place, (list, tuple)):
+        walk_place = ()
     identity = entry.get("identity")
     containers = entry.get("containers")
     if not isinstance(containers, (list, tuple)):
@@ -239,8 +244,10 @@ def _element_from_payload(entry: Mapping[str, Any]) -> ElementRec:
         traits=tuple(str(t) for t in traits) if isinstance(traits, (list, tuple)) else (),
         focused=bool(entry.get("focused")),
         on=on if isinstance(on := entry.get("on"), bool) else None,
+        mixed=entry.get("mixed") is True,
         described=entry.get("described") is True,
         walk_position=walk_position if isinstance(walk_position, int) else -1,
+        walk_place=tuple(i for i in walk_place if isinstance(i, int)),
         containers=tuple(i for i in containers if isinstance(i, int)),
         identity=identity if isinstance(identity, tuple) and len(identity) == 2 else None,
     )

@@ -334,15 +334,18 @@ def test_permissions_added_on_the_way_are_asked_before_anything_is_replaced(
     async def take_down() -> None:
         steps.append("taken down")
 
-    log = sel_module.sel()
-    write = log.log_api_access
+    log_class = type(sel_module.sel())
+    write = log_class.log_api_access
 
-    def record(**row: Any) -> Any:
+    def record(self: Any, **row: Any) -> Any:
         if row.get("operation") == "update_permissions":
             steps.append(row["outcome"])
-        return write(**row)
+        return write(self, **row)
 
-    monkeypatch.setattr(log, "log_api_access", record)
+    # Patched on the class: a patch on the singleton instance is undone by setting
+    # the bound method back on the instance, which then hides every later class
+    # patch of this method for the rest of the worker.
+    monkeypatch.setattr(log_class, "log_api_access", record)
     monkeypatch.setattr(registry, "_run_app_build", build)
     monkeypatch.setattr(registry, "create_subprocess_limited", spawn)
     monkeypatch.setattr(dependencies, "resolve_dependencies", resolve)

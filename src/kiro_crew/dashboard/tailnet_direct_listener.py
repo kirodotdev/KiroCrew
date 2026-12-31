@@ -50,14 +50,18 @@ def _shared(cfg: KiroCrewConfig) -> SharedCrewConfig:
 def _install_access_set(cfg: KiroCrewConfig) -> None:
     """Publish Shared Crew's derived access set, seeding it once from the config list.
 
-    An unreadable tailnet section seeds nothing (the seed is taken only from a
-    list that was read), and a later start seeds from it then.
+    An unreadable tailnet section, or a list that did not read whole, seeds and
+    shrinks nothing (the seed is taken only from a list that was read), and a
+    later start seeds from it then. Until the next change it admits only the seed
+    entries the list loaded, as the same list taken live does
+    (``tailnet_live._narrow_shared_crew_seed``).
     """
+    from kiro_crew.config.sections_tailnet import allowlist_read_whole
     from kiro_crew.shared_crew import access_set
 
-    unknown = tailnet_identity_unknown(cfg.degraded_sections)
-    seed = None if unknown else tuple(cfg.dashboard.tailscale.allowed_logins)
-    access_set.install(seed)
+    tailscale = cfg.dashboard.tailscale
+    whole = allowlist_read_whole(tailscale) and not tailnet_identity_unknown(cfg.degraded_sections)
+    access_set.install(tuple(tailscale.allowed_logins), readable=whole)
 
 
 def _resolve_blocking(

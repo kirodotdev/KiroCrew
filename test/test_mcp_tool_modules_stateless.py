@@ -19,9 +19,7 @@ import source_corpus
 
 #: Written module globals that hold no caller data, by module, with what each holds.
 ALLOWED: dict[str, dict[str, str]] = {
-    "mcp_core.py": {
-        "_KNOWLEDGE_CACHE": "knowledge store keyed on the DB and config file signature",
-    },
+    "mcp_core.py": {},
     "mcp_core_parts/gateway.py": {
         "_API": "resolved gateway URL",
         "_API_PORT": "resolved gateway port",

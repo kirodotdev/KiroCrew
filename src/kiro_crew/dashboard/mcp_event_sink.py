@@ -76,9 +76,17 @@ def signed_event(
     )
 
 
-def _permitted_for(state: Callable[[], Any]) -> Callable[..., Any]:
+def _permitted_for(
+    state: Callable[[], Any], owned: frozenset[str] = frozenset()
+) -> Callable[..., Any]:
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str,
+        server: str,
+        binding: Any,
+        *,
+        audit: bool = False,
+        to: Optional[str] = None,
+        tool: Optional[str] = None,
     ) -> Optional[bool]:
         """The ``mcp`` ceiling for *server* with the maker's own agent and app, the ones it
         subscribed under (*binding*), so a row is judged as its maker whatever tab is open
@@ -94,7 +102,7 @@ def _permitted_for(state: Callable[[], Any]) -> Callable[..., Any]:
         agent, app = binding
         # *audit*: a fresh decision (a call, a restart, a changed answer) goes to the SEL
         # trail; a poll that only asks again does not repeat it.
-        return await asyncio.to_thread(
+        allowed = await asyncio.to_thread(
             functools.partial(
                 mcp_server_permitted,
                 session_key,
@@ -104,6 +112,16 @@ def _permitted_for(state: Callable[[], Any]) -> Callable[..., Any]:
                 audit=audit,
                 tool_name="mcp_event_subscription",
             )
+        )
+        if not allowed or server not in owned:
+            return allowed
+        # A server this gateway owns and offers reads with the owner's sign-in: a row of
+        # it stays only while its chat may still run a pull request watch
+        # (``mcp_owned_watch``).
+        from kiro_crew.dashboard.mcp_owned_watch import owned_watch_permitted
+
+        return await owned_watch_permitted(
+            state(), session_key, server, agent, app, audit=audit, to=to, tool=tool
         )
 
     return permitted
@@ -128,25 +146,6 @@ def binding_of(slot: Any) -> tuple[str, str]:
     return (binding[0], binding[3])
 
 
-def _gone_for(state: Callable[[], Any]) -> Callable[[str], Any]:
-    async def gone(address: str) -> bool:
-        """Whether the conversation *address* names was deleted or replaced for good."""
-        from kiro_crew.channel_host import bot_inbox
-        from kiro_crew.scheduling.chat_wakes import _GONE_SECS, _is_gone, conversation_in
-
-        slug = bot_inbox.slug_in(address)
-        if slug is not None:
-            # A Bot's address goes with its Bot: deleted for good, its rows end.
-            return await asyncio.to_thread(bot_inbox.bot_is_gone, slug)
-        current = state()
-        chat = conversation_in(address)
-        if current is None or chat is None:
-            return False
-        return await asyncio.to_thread(_is_gone, current, chat, float(_GONE_SECS))
-
-    return gone
-
-
 class McpEvents:
     """The MCP source of one gateway and the servers its sessions may ask about."""
 
@@ -155,15 +154,38 @@ class McpEvents:
         source: McpSource,
         holders: Any,
         servers: Callable[[], frozenset[str]],
+        owned: frozenset[str] = frozenset(),
         bots: Any = None,
+        events: Optional[LocalEvents] = None,
     ):
         self.source = source
+        #: The rows' store, which :meth:`forget` reads.
+        self.events = events
         self.holders = holders
         self.servers = servers
+        #: The servers the gateway owns and offers (``mcp_gateway.owned_targets``).
+        self.owned = owned
         #: The Bot handler, which takes what is sent to a Bot's address.
         self.bots = bots
 
+    async def forget(self, to: str) -> int:
+        """End every MCP event row that sends to the address *to*, with everything its
+        outbox still holds, through the source's own cancel, so its holder lets go too: how
+        many. The Receiver calls it for a chat that is gone; it decides nothing, and a second
+        call ends none."""
+        if self.events is None:
+            return 0
+        rows = await asyncio.to_thread(self.events.all_rows)
+        ended = 0
+        for row in rows:
+            if row["to"] == to and await self.source.cancel(row["made_by"], to, row["id"]):
+                ended += 1
+        return ended
+
     async def close(self) -> None:
+        from kiro_crew.dashboard import mcp_watch_turns
+
+        mcp_watch_turns.unbind(self.source)
         await self.source.close()
         await self.holders.close()
         if self.bots is not None:
@@ -176,9 +198,16 @@ async def start_mcp_events(
     servers: Callable[[], frozenset[str]],
     *,
     home: Path,
+    owned: frozenset[str] = frozenset(),
 ) -> Optional[McpEvents]:
-    """Start the MCP source on *orch*'s chat wakes; None when they are off."""
+    """Start the MCP source on *orch*'s chat wakes; None when they are off.
+
+    *owned* are the servers the gateway owns and offers (``mcp_gateway.owned_targets``):
+    a chat reaches one only through its own ``monitor_watch`` call
+    (``session_directive_apply_monitor``), never through ``subscribe``."""
     from kiro_crew.mcp_gateway.event_holder import EventHolders, HolderSpecStore
+    from kiro_crew.mcp_gateway.holder_launch import with_current_launch
+    from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
     from kiro_crew.scheduling.default_store import events_inbox
 
     no_crons = getattr(orch, "_no_crons", False)
@@ -190,18 +219,27 @@ async def start_mcp_events(
             "off); MCP event subscriptions stay off"
         )
         return None
+    from kiro_crew.channel_host import chat_gone
     from kiro_crew.channel_host.bot_inbox import BotInbox
 
     bots = BotInbox(orch, lambda: getattr(orch, "_wakes", None))
     inbox = ChatInbox(lambda: getattr(orch, "_wakes", None), bots)
     # Opened off the loop: another connection may hold the file's write lock.
     events = await asyncio.to_thread(LocalEvents, store_path(home), inbox)
+    from kiro_crew.dashboard import mcp_watch_turns
+
     source = McpSource(
         events,
         build_event=signed_event,
-        permitted=_permitted_for(lambda: orch.dashboard_state),
-        gone=_gone_for(lambda: orch.dashboard_state),
+        permitted=_permitted_for(lambda: orch.dashboard_state, owned),
+        # The Receiver decides whether the row's chat is gone.
+        gone=functools.partial(chat_gone.address_gone, lambda: orch.dashboard_state),
         async_send=inbox,
+        on_watch_stop=mcp_watch_turns.stop_notice(orch),
+        on_watch_notice=mcp_watch_turns.watch_notice(orch),
+        compose_wake=mcp_watch_turns.wake_body,
+        turn_running=mcp_watch_turns.holds,
+        on_watch_ended=mcp_watch_turns.watch_ended,
     )
     holders = EventHolders(
         socket_path,
@@ -209,10 +247,21 @@ async def start_mcp_events(
         source,
         servers=servers,
         shared=lambda: bool(orch._cfg.mcp_gateway.enabled),
+        current=lambda spec: with_current_launch(
+            spec, resolve_overlay_dir(orch._cfg.mcp_gateway.overlay_dir)
+        ),
     )
     source.bind(holders)
-    found = McpEvents(source, holders, servers, bots)
+    found = McpEvents(source, holders, servers, owned, bots, events)
+    # A pull request watch's wake turn reports its start and end to its row, through
+    # the one observer pair the process keeps: bound first, as a start sends the wakes
+    # its outbox kept.
     try:
+        await mcp_watch_turns.bind(
+            source,
+            store_path(home).parent / mcp_watch_turns.ENDS_FILE,
+            mcp_watch_turns.held_notice(orch),
+        )
         await source.start()
         await bots.start()
     except BaseException:
@@ -261,6 +310,28 @@ def _text_arg(body: dict[str, Any], name: str, limit: int) -> Optional[str]:
     return None
 
 
+#: The answer of the generic calls for a server the gateway owns.
+OWNED_REFUSAL = (
+    "Refused (use_monitor_watch): {server!r} is run by Kiro Crew for pull request watches, "
+    'and only monitor_watch with deliver: "events" subscribes to it.'
+)
+
+
+async def gateway_owned(state: Any, found: McpEvents, session_key: str) -> frozenset[str]:
+    """The servers *session_key* reaches as the gateway's own (``mcp_owned_watch``): an
+    offered name whose connection is not the user's own server of that name. A name
+    whose connection cannot be read counts as the gateway's."""
+    from kiro_crew.dashboard.mcp_owned_watch import registers_owned
+
+    return frozenset(
+        [
+            name
+            for name in found.owned
+            if await registers_owned(state, session_key, name) is not False
+        ]
+    )
+
+
 async def answer(
     state: Any,
     session_key: str,
@@ -274,14 +345,24 @@ async def answer(
     rights."""
     found: Optional[McpEvents] = getattr(state, "_mcp_events", None)
     if found is None:
-        return "MCP event subscriptions are off on this Kiro Crew."
+        from kiro_crew.scheduling.default_store import events_not_running
+
+        return await asyncio.to_thread(events_not_running)
     op = body.get("op")
+    # The generic calls never reach a server the gateway owns: its rows come from the
+    # chat's own monitor_watch call, which its tool limits have judged. Read only by the
+    # calls that name or list servers, so listing or cancelling rows waits on no daemon.
+    hidden: frozenset[str] = frozenset()
+    if found.owned and (op == "subscribe" or body.get("kind") in ("event", "sources")):
+        hidden = await gateway_owned(state, found, session_key)
     try:
         if op == "list" and body.get("kind") == "event":
             server = _text_arg(body, "server", 128)
             event = _text_arg(body, "event", 128)
             if server is None or event is None:
                 return "Name the MCP server and the event, as that server names them."
+            if server in hidden:
+                return OWNED_REFUSAL.format(server=server)
             if server not in found.servers():
                 return (
                     f"Refused (server_not_attached): {server!r} is not a server this gateway "
@@ -296,14 +377,14 @@ async def answer(
             after = _text_arg(body, "after", 128)
             if server is None:
                 page = await found.source.sources(
-                    session_key, found.servers(), after, binding=binding
+                    session_key, found.servers() - hidden, after, binding=binding
                 )
                 return _answer(_fitted(page, after), outside=True)
             # One server: *after* goes on through its event names. A name is checked as
             # every server is, fronted or not, so one it may not see and one that does
             # not exist take one path and answer alike, an empty page.
             page = await found.source.sources(
-                session_key, frozenset({server}), events_after=after, binding=binding
+                session_key, frozenset({server}) - hidden, events_after=after, binding=binding
             )
             return _answer(page, outside=True)
         if op == "list":
@@ -328,6 +409,8 @@ async def answer(
                     "may still come once."
                 )
             return "No such subscription wakes this chat."
+        if _text_arg(body, "server", 128) in hidden:
+            return OWNED_REFUSAL.format(server=body.get("server"))
         return await _subscribe(found, session_key, chat, body, binding, state)
     except Refused as refused:
         # A reason may quote the server, so it is outside data too.

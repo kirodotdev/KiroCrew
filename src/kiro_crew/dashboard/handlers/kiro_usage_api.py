@@ -103,7 +103,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from kiro_crew import hooks
+from kiro_crew import hooks, kiro_cps_hosts
 from kiro_crew import usage_limit_contract as contract
 
 # The kiro-cli store is also read in this process through the shim; one SQLite
@@ -112,6 +112,7 @@ from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.handlers.kiro_usage_fields import plan_fields, user_id_field, with_windows
 from kiro_crew.dashboard.handlers.kiro_usage_grants import (
     MAX_CREDITS,
+    NO_LIMIT_PLACEHOLDER,
     add_on_credits,
     bonus_grants,
     bonus_rows,
@@ -120,8 +121,10 @@ from kiro_crew.dashboard.handlers.kiro_usage_grants import bounded as _bounded
 from kiro_crew.dashboard.handlers.kiro_usage_grants import (
     paying,
 )
+from kiro_crew.dashboard.handlers.kiro_usage_grants import pool_limit as _pool_limit
 from kiro_crew.identity_stores import (
     AUTH_EXTERNAL_IDP_TOKEN_KEY,
+    AUTH_PROFILE_STATE_KEY,
     AUTH_TOKEN_KEYS,
     Trust,
     parse_token_expiry,
@@ -132,16 +135,12 @@ from kiro_crew.sqlite_uri import read_only_uri
 logger = logging.getLogger(__name__)
 
 # Kiro control-plane hosts (control 1): source literals, never config-derived.
-# The hosts kiro-cli sends GetUsageLimits and ListAvailableProfiles to, and the
-# same entries as sign-in's ``auth/login/control_plane._CPS_ENDPOINTS`` (a test
-# holds the two equal). A copy rather than an import, because importing
-# ``kiro_crew.auth`` here would load it and aiohttp at dashboard boot. A missing
-# ARN or a region outside this table falls back to us-east-1.
-_USAGE_ENDPOINTS = {
-    "us-east-1": "https://management.us-east-1.kiro.dev/",
-    "eu-central-1": "https://management.eu-central-1.kiro.dev/",
-    "eu-west-1": "https://management.eu-central-1.kiro.dev/",
-}
+# The hosts kiro-cli sends GetUsageLimits and ListAvailableProfiles to: sign-in's
+# own table, read from ``kiro_cps_hosts``, which imports nothing, so this module
+# still loads without ``kiro_crew.auth`` and aiohttp at dashboard boot. A missing
+# ARN falls back to us-east-1; a region outside this table falls back to its own
+# partition's default, never to another partition's host.
+_USAGE_ENDPOINTS = kiro_cps_hosts.CPS_ENDPOINTS
 _DEFAULT_USAGE_REGION = "us-east-1"
 _USAGE_ENDPOINT = _USAGE_ENDPOINTS[_DEFAULT_USAGE_REGION]
 _SVC = "com.amazon.aws.codewhisperer.runtime.AmazonCodeWhispererService"
@@ -284,7 +283,7 @@ _SQLITE_TOKEN_KEYS = AUTH_TOKEN_KEYS
 _SQLITE_AUDIT_READ_ID = "kiro_usage_api.sqlite_token"
 
 _MAX_CREDITS = MAX_CREDITS  #: The range guard, for the text reader's bonus bound.
-_NO_LIMIT_PLACEHOLDER = 999_999.0  #: The service's "no personal limit" stand-in; matched exactly.
+_NO_LIMIT_PLACEHOLDER = NO_LIMIT_PLACEHOLDER  #: The service's "no personal limit" stand-in.
 
 # Cap the usage response body so an oversized or indefinitely-streamed response
 # cannot exhaust memory or tie up a shared subprocess worker. The usage JSON is
@@ -415,8 +414,8 @@ def _unexpired(exp: object, now: datetime) -> bool:
     return _expiry_if_unexpired(exp, now) is not None
 
 
-def _token_from_json(read_id: str, now: datetime) -> tuple[str, datetime, str | None] | None:
-    """Return ``(accessToken, expiry)`` from a sanctioned JSON SSO cache read.
+def _token_from_json(read_id: str, now: datetime) -> _StoreToken | None:
+    """Return the live token from a sanctioned JSON SSO cache read.
 
     The bytes are read via ``hooks.safe_read_file_internal`` (not a direct
     ``~/.aws`` read) so the sensitive-path deny rule + SEL audit apply. The
@@ -442,16 +441,78 @@ def _token_from_json(read_id: str, now: datetime) -> tuple[str, datetime, str | 
     # IdC userId when the cache file carries it. Bounded; not a secret, not logged.
     uid_raw = data.get("userId") or data.get("user_id")
     user_id = uid_raw[:128] if isinstance(uid_raw, str) and uid_raw else None
-    return (tok, expiry, user_id)
+    token_type = TOKEN_TYPE_EXTERNAL_IDP if data.get("authMethod") == "external_idp" else ""
+    return _StoreToken(tok, expiry, user_id, token_type, _json_region(data))
 
 
 class _StoreToken(NamedTuple):
-    """One live token read from a SQLite store, with the ``TokenType`` its key implies."""
+    """One live token read from a store, with the ``TokenType`` its key implies."""
 
     token: str
     expiry: datetime
     user_id: str | None
     token_type: str = ""
+    region: str = ""
+
+
+def _region_of(blob: dict) -> str:
+    """The sign-in Region a stored token names, or ``""``."""
+    region = blob.get("region")
+    return region if isinstance(region, str) else ""
+
+
+def _arn_region(arn: object) -> str:
+    """The Region a profile ARN names, or ``""`` when *arn* is not one."""
+    parts = arn.split(":") if isinstance(arn, str) else []
+    return parts[3] if len(parts) >= 6 and parts[2] == "codewhisperer" else ""
+
+
+def _json_region(blob: dict) -> str:
+    """The Region an SSO cache file ties its token to, or ``""`` when nothing does.
+
+    Its own field, else its profile's. A Google or GitHub sign-in is commercial: that
+    service has no GovCloud side.
+    """
+    region = _region_of(blob) or _arn_region(blob.get("profileArn"))
+    if not region and blob.get("authMethod") == "social":
+        region = _DEFAULT_USAGE_REGION
+    return region
+
+
+def _state_value(con: sqlite3.Connection, key: str) -> str | None:
+    """One text value of kiro-cli's ``state`` table: ``""`` for no row, None when unreadable."""
+    try:
+        row = con.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return ""
+    return row[0] if isinstance(row[0], str) else None
+
+
+def _sqlite_region(con: sqlite3.Connection, key: str, blob: dict) -> str:
+    """The Region kiro-cli ties the token under *key* to, or ``""`` when nothing does.
+
+    An organization (External IdP) token names no Region. kiro-cli keeps the profile
+    selected for that sign-in beside it and picks its own hosts from that ARN, so the
+    ARN's Region is the token's. An SSO-OIDC token without a Region has it in
+    ``auth.idc.region``, and with neither it is a Builder ID one, which kiro-cli renews
+    in us-east-1. A Google or GitHub sign-in is commercial. No kind reads another
+    kind's row.
+    """
+    region = _region_of(blob)
+    if region:
+        return region
+    if key == AUTH_EXTERNAL_IDP_TOKEN_KEY:
+        try:
+            profile = json.loads(_state_value(con, AUTH_PROFILE_STATE_KEY) or "")
+        except ValueError:
+            return ""
+        return _arn_region(profile.get("arn")) if isinstance(profile, dict) else ""
+    if ":odic:" in key:
+        idc_region = _state_value(con, "auth.idc.region")
+        return "" if idc_region is None else idc_region or _DEFAULT_USAGE_REGION
+    return _DEFAULT_USAGE_REGION
 
 
 def _token_from_sqlite(db: Path, now: datetime) -> _StoreToken | None:
@@ -481,6 +542,7 @@ def _token_from_sqlite(db: Path, now: datetime) -> _StoreToken | None:
         hooks.emit_internal_read_audit(_SQLITE_AUDIT_READ_ID, "unreadable")
         return None
     try:
+        con.execute("BEGIN")
         audited = False
         for key in _SQLITE_TOKEN_KEYS:
             try:
@@ -519,7 +581,8 @@ def _token_from_sqlite(db: Path, now: datetime) -> _StoreToken | None:
                 token_type = (
                     TOKEN_TYPE_EXTERNAL_IDP if key == AUTH_EXTERNAL_IDP_TOKEN_KEY else ""
                 )
-                return _StoreToken(tok, expiry, user_id, token_type)
+                region = _sqlite_region(con, key, blob)
+                return _StoreToken(tok, expiry, user_id, token_type, region)
         # Audit-on-every-outcome: the DB was opened, so record the access even
         # when it yielded no usable token (missing rows / malformed blob / query
         # failure) — otherwise an opened credential store would leave no trail.
@@ -555,6 +618,8 @@ class _Candidate(NamedTuple):
     user_id: str | None = None
     # ``TokenType`` header for both control-plane calls made with this token.
     token_type: str = ""
+    # The sign-in Region the store names; decides the partition the token stays in.
+    region: str = ""
 
 
 def _candidate_tokens() -> list[_Candidate]:
@@ -590,23 +655,24 @@ def _candidate_tokens() -> list[_Candidate]:
     # Deduped by token value, keeping the latest expiry seen for it and ORing the
     # provenance: the same token can appear in more than one store, and if any of
     # them is kiro-cli's own store then it is kiro-cli's credential.
-    freshest: dict[str, tuple[datetime, bool, str | None, str]] = {}
+    freshest: dict[str, tuple[datetime, bool, str | None, str, str]] = {}
 
     def _add(
         found: tuple[str, datetime, str | None] | _StoreToken | None, *, from_cli_store: bool
     ) -> None:
         if not found:
             return
-        tok, exp, uid, tt = _StoreToken(*found)
+        tok, exp, uid, tt, region = _StoreToken(*found)
         current = freshest.get(tok)
         if current is None:
-            freshest[tok] = (exp, from_cli_store, uid, tt)
+            freshest[tok] = (exp, from_cli_store, uid, tt, region)
         else:
-            cur_exp, cur_cli, cur_uid, cur_tt = current
+            cur_exp, cur_cli, cur_uid, cur_tt, cur_region = current
             # OR provenance; prefer first non-None userId and the first non-empty
             # token type (same token = same user and sign-in).
             freshest[tok] = (max(exp, cur_exp), cur_cli or from_cli_store,
-                             cur_uid if cur_uid is not None else uid, cur_tt or tt)
+                             cur_uid if cur_uid is not None else uid, cur_tt or tt,
+                             cur_region or region)
 
     for read_id in _JSON_TOKEN_READ_IDS:
         _add(_token_from_json(read_id, now), from_cli_store=False)
@@ -616,7 +682,8 @@ def _candidate_tokens() -> list[_Candidate]:
         _add(_token_from_sqlite(db, now), from_cli_store=False)
     # (from_cli_store, expiry) descending: own-store tokens first, freshest first.
     ranked = sorted(freshest.items(), key=lambda kv: (kv[1][1], kv[1][0]), reverse=True)
-    return [_Candidate(tok, exp, own, uid, tt) for tok, (exp, own, uid, tt) in ranked]
+    return [_Candidate(tok, exp, own, uid, tt, region)
+            for tok, (exp, own, uid, tt, region) in ranked]
 
 
 def _anchor_user_id(candidates: list[_Candidate]) -> str | None:
@@ -649,17 +716,17 @@ def _load_bearer_token() -> str | None:
 def _region_from_arn(arn: str | None) -> str:
     """Return the CodeWhisperer region in ``arn``, or the commercial default.
 
-    Profile ARNs are ``arn:aws:codewhisperer:<region>:<account>:profile/<name>``.
-    A missing or malformed ARN, or a region not in :data:`_USAGE_ENDPOINTS`,
-    falls back to us-east-1 so the request still goes to a known AWS prod host.
+    Profile ARNs are ``arn:<partition>:codewhisperer:<region>:<account>:profile/<name>``.
+    A missing or malformed ARN falls back to us-east-1, and a region not in
+    :data:`_USAGE_ENDPOINTS` to its partition's default (us-gov-west-1 for a
+    GovCloud one), so the request still goes to a known prod host of its partition.
     """
     if not isinstance(arn, str) or not arn:
         return _DEFAULT_USAGE_REGION
     parts = arn.split(":")
     if len(parts) < 6 or parts[2] != "codewhisperer":
         return _DEFAULT_USAGE_REGION
-    region = parts[3]
-    return region if region in _USAGE_ENDPOINTS else _DEFAULT_USAGE_REGION
+    return kiro_cps_hosts.cps_region(parts[3])
 
 
 def _usage_endpoint(arn: str | None = None) -> str:
@@ -935,21 +1002,6 @@ def _pool_used(pool: dict) -> float | None:
     """A pool's used amount: the precision field when it is a valid number, else the legacy one."""
     used = _bounded(pool.get("currentUsageWithPrecision"))
     return used if used is not None else _bounded(pool.get("currentUsage"))
-
-
-def _pool_limit(pool: dict) -> float | None:
-    """A pool's limit: the precision field when it is a real limit, else the legacy one.
-
-    A precision value that is missing, unreadable, zero or below, or the no-limit
-    placeholder falls back to ``usageLimit``, so a zero precision field never hides
-    a legacy limit the service still sends.
-    """
-    limit = _bounded(pool.get("usageLimitWithPrecision"))
-    if limit is None or limit <= 0 or limit == _NO_LIMIT_PLACEHOLDER:
-        legacy = _bounded(pool.get("usageLimit"))
-        if legacy is not None:
-            return legacy
-    return limit
 
 
 def _limit_absent(node: object, depth: int = 0) -> bool:
@@ -1444,10 +1496,6 @@ def fetch_usage_limits(expected_arn: str | None) -> UsageResult:
         _note_api_outcome(False, "no live bearer token available")
         logger.debug("Kiro usage API: no live bearer token available")
         return UsageResult(None, AUTH_NO_CREDENTIAL)
-    # Resolve once from the whoami ARN so ListAvailableProfiles and
-    # GetUsageLimits hit the same regional host. Unknown/absent region stays
-    # on the us-east-1 default (control 1: the URL is still a file literal).
-    endpoint = _usage_endpoint(expected_arn)
     # Apply IdC userId ownership filter when the signed-in user's userId is
     # available from kiro-cli's own store. This is the third proof of ownership,
     # beyond ARN-anchored and source-anchored: two accounts on the same IdC org
@@ -1484,6 +1532,24 @@ def fetch_usage_limits(expected_arn: str | None) -> UsageResult:
             reason = f"aggregate deadline {_TOTAL_DEADLINE_SECS}s exceeded"
             logger.debug("Kiro usage API: %s; falling back to text scrape", reason)
             break
+        # A token never leaves its partition, so one that nothing ties to a Region
+        # is not sent at all.
+        # Resolved once per token from the whoami ARN so ListAvailableProfiles and
+        # GetUsageLimits hit the same regional host (control 1: still a file literal).
+        if not candidate.region:
+            reason = "a credential names no AWS partition"
+            logger.debug("Kiro usage API: skipping one: %s", reason)
+            continue
+        endpoint = _usage_endpoint(expected_arn)
+        govcloud = kiro_cps_hosts.is_govcloud(candidate.region)
+        # With no whoami ARN, an organization token's Region is its own profile's, so
+        # it names the host. An Identity Center Region need not be the profile's.
+        if not expected_arn and (govcloud or token_type == TOKEN_TYPE_EXTERNAL_IDP):
+            endpoint = _USAGE_ENDPOINTS[kiro_cps_hosts.cps_region(candidate.region)]
+        elif govcloud != kiro_cps_hosts.is_govcloud(_region_from_arn(expected_arn)):
+            reason = "a credential belongs to another AWS partition"
+            logger.debug("Kiro usage API: skipping one: %s", reason)
+            continue
         try:
             if not expected_arn and not candidate.from_cli_store:
                 # Source-anchored mode with nothing to prove this credential's

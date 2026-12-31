@@ -64,7 +64,7 @@ async def test_a_refresh_job_s_launch_carries_its_run_s_claim_reader() -> None:
         script=f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh",
         managed_by=page_refresh.managed_key("ada", "ci"),
     )
-    claim = SimpleNamespace(cancelled=False, withdraw=None)
+    claim = SimpleNamespace(cancelled=False, stopped=False, withdraw=None)
     previous = RUN_CLAIM.get()
     RUN_CLAIM.set((job.id, claim))
     try:
@@ -222,7 +222,7 @@ async def test_a_refresh_that_ended_on_a_recording_refusal_is_not_counted(
                 await cb(job)
     assert job.enabled is True and job.consecutive_failures == 0
     # A skipped run: its own row says why, and the previous outcome stands.
-    assert job.run_skipped is True
+    assert job.run_skipped is True and job.run_row == "success"  # it ran
     assert job.last_result.startswith("Skipped:") and code in job.last_result
 
 

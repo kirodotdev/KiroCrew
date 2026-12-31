@@ -9,7 +9,7 @@ import { api } from '../../api/client'
 import type { DesktopAgentContext } from '../../api/client/browserAndComputerUse'
 import { i18nT } from '../../i18n/t'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
-import { appendSlotMessage } from '../../store/chatSlice'
+import { appendSlotMessage, startServerTurn, syncSlotRunningFromServer } from '../../store/chatSlice'
 import { FORGET_AFTER_MS } from './DesktopAgentPage'
 import { INPUT_MODE_STORAGE_KEY, UNSENT_WORDS_STORAGE_KEY } from './useDesktopAgentPanel'
 
@@ -206,6 +206,51 @@ describe('desktop agent panel: what goes with a request', () => {
     // The attention ends first, and then the time runs.
     for (let i = 0; i < 2; i += 1) act(() => { vi.advanceTimersByTime(FORGET_AFTER_MS) })
     expect(vi.mocked(api.forgetDesktopAgentContext).mock.calls).toEqual(left === 'nothing' ? [[1]] : [])
+  })
+
+  it('while only sub-agents work the field takes a request too: the keys coming back read again, and it carries the chips', async () => {
+    const run = { state: 'running', reason: '', target_app: 'Notes' } as const
+    finds(BOTH)
+    const view = mount(state('running'))
+    await viewIs('island')
+    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('Two helpers are on it.') })) })
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('running'), run: { ...run, helpers: true } }) })
+    await viewIs('island')
+    act(goes)
+    act(comesBack)
+    await waitFor(() => expect(chips()).toHaveTextContent('budget.xlsx'))
+    await painted()
+    // One sub-agent reported: the chat's own turn takes words as guidance, which carries nothing.
+    act(() => { view.store.dispatch(startServerTurn({ slot: SLOT, epoch: view.store.getState().chat.runEpoch?.[SLOT] ?? 0 })) })
+    await waitFor(() => expect(chips()).toBeNull())
+    const before = calls.filter(call => call === 'summon').length
+    act(goes)
+    act(comesBack)
+    expect(calls.filter(call => call === 'summon')).toHaveLength(before)
+    act(() => { view.store.dispatch(syncSlotRunningFromServer({ slot: SLOT, running: false, stopping: false })) })
+    await waitFor(() => expect(chips()).toHaveTextContent('budget.xlsx'))
+    act(goes)
+    act(comesBack)
+    await waitFor(() => expect(calls.filter(call => call === 'summon')).toHaveLength(before + 1))
+    await painted()
+    await sends()
+    expect(api.askDesktopAgent).toHaveBeenCalledExactlyOnceWith(false, expect.any(String), undefined, BOTH)
+  })
+
+  it('opening the run while only sub-agents work reads the app again, though the panel kept the keys', async () => {
+    finds(BOTH)
+    fx.attends = false
+    const view = mount(state('running'))
+    await viewIs('mark')
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('running'), run: { state: 'running', reason: '', target_app: 'Notes', helpers: true } }) })
+    expect(calls).not.toContain('summon')
+    await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ askFirst: true })))
+    fireEvent.click(screen.getByTestId('desktop-agent-orb'))
+    await viewIs('island')
+    await waitFor(() => expect(chips()).toHaveTextContent('budget.xlsx'))
+    await painted()
+    await sends('summarize this selection')
+    expect(api.askDesktopAgent).toHaveBeenCalledExactlyOnceWith(false, expect.any(String), undefined, BOTH)
   })
 
   it('what a send finds and the panel never showed is not named', async () => {

@@ -147,6 +147,7 @@ from kiro_crew.security import (
     redact_local_paths,
 )
 from kiro_crew.sel import sel
+from kiro_crew.session import process_shutdown_requested
 
 # Imported from the kiro_crew.session_allocation facade rather than through kiro_crew.session:
 # this module deliberately types ``sessions`` as ``Any`` to stay off the session
@@ -1310,7 +1311,9 @@ class ChannelTurns:
                         _require_admitted()
                         sessions.begin_turn(session_key)
 
-                    closing_gate = turn_ceiling.gate(session_key, _begin_turn)
+                    closing_gate = turn_ceiling.gate(
+                        session_key, _begin_turn, admitted=asker.admitted
+                    )
                     # Asked again by the provider after its own pre-prompt awaits.
                     driver_extra = (
                         {} if asker.still_admitted is None else {"prompt_gate": _require_admitted}
@@ -1341,6 +1344,7 @@ class ChannelTurns:
                     is_new_session=is_new,
                     stopped=lambda: session_stop_generation(sessions, session_key)
                     != stop_gen_at_entry,
+                    gateway_exiting=lambda: process_shutdown_requested(sessions),
                     turn_awaited=(
                         None if monitor is not None else lambda: sessions.turn_awaited(session_key)
                     ),

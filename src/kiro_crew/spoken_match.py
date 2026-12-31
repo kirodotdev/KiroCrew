@@ -122,15 +122,28 @@ def _plain(text: str) -> bool:
         ends = bool(before.strip()) and (not rest or rest[0] == " ")
         if ch in _END_MARKS and ends:
             continue
+        # The end of a quote with Chinese or Japanese right after it: “OK!”就.
+        quoted = any(mark in _QUOTES for mark in text[i + 1 : len(text) - len(rest)])
+        if ch in _END_MARKS and _letter(before) and quoted and _spaceless(rest[:1]):
+            continue
         # Around words alone, so never an inch mark.
         left = text[:i].rstrip(" " + _QUOTES)[-1:]
         right = rest.lstrip(" ")[:1]
-        opens = ch in _QUOTES and before in ("", " ", *_QUOTES) and _letter(after)
-        closes = ch in _QUOTES and ends and (_letter(before) or before in _END_MARKS)
+        # Chinese and Japanese put no space around them either.
+        opens = before in ("", " ", *_QUOTES) or _spaceless(before)
+        opens = ch in _QUOTES and opens and _letter(after)
+        closes = _letter(before) or (bool(before) and before in _END_MARKS + _CJK_MARKS)
+        closes = ch in _QUOTES and closes and (ends or _spaceless(rest[:1]))
         if (opens and left not in tuple(_DIGITS)) or (closes and right not in tuple(_DIGITS)):
             continue
         return False
     return True
+
+
+def _spaceless(ch: str) -> bool:
+    """A letter or a mark of a script that puts no space between words."""
+    name = unicodedata.name(ch, "") if ch else ""
+    return ch in tuple(_CJK_MARKS) or name.startswith(("CJK UNIFIED", "HIRAGANA", "KATAKANA"))
 
 
 def _letter(ch: str) -> bool:

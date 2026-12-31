@@ -342,7 +342,8 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
     # A fresh read decides anew which rows of a list it reads.
     req = replace(req, rows=None)
     shown = other_space_macos.is_shown(app.window_id, app.pid)
-    with macos_ffi.ax_read_scope(), macos_ffi.ax_application(app.pid) as app_elem:
+    ends = None if req.max_secs is None else time.monotonic() + req.max_secs
+    with macos_ffi.ax_read_scope(ends), macos_ffi.ax_application(app.pid) as app_elem:
         if not app_elem:
             raise _no_connection(app)
 
@@ -364,7 +365,13 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                         window, req, window_bounds=bounds, focused=focused, app=app.bundle_id
                     )
 
-                if _needs_manual_accessibility(app, window, err, stats):
+                more = _needs_manual_accessibility(app, window, err, stats)
+                if req.max_secs is not None:
+                    if more or _needs_chromium_web_content(app, window, stats):
+                        # A page that is loading is not there yet. To make an app show more
+                        # takes seconds, which this read has not.
+                        return _unfinished(app)
+                elif more:
                     # Zero for the error trigger, so any window its wait finds is growth
                     # and only a stub trigger's wait is recorded.
                     stub_size = stats.visited
@@ -440,9 +447,24 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                     rows=stats.rows,
                     rows_unread=stats.rows_unread,
                 )
-                return other_space_macos.placed(snap, shown)
+                snap = other_space_macos.placed(snap, shown)
+                return _unfinished(app) if _out_of_time(req) else snap
+            except ComputerUseError:
+                if _out_of_time(req):
+                    return _unfinished(app)
+                raise
             finally:
                 macos_ffi.release_all([window] if window is not None else [])
+
+
+def _out_of_time(req: SnapshotRequest) -> bool:
+    """Whether the time *req* gives the read is up, so that its last answers may be none."""
+    return req.max_secs is not None and macos_ffi.ax_read_timed_out()
+
+
+def _unfinished(app: AppRef) -> Snapshot:
+    """A read that ran out of its time. Its caller has a whole one and drops this."""
+    return Snapshot(app=app, truncated=True, walk_stop=walk_stop.TIME)
 
 
 def _holds_page(app: AppRef, stats: WalkStats) -> bool:
@@ -1518,8 +1540,8 @@ def _walk(
                     )
                 )
                 if records[-1].toggles and not secure:
-                    on = macos_ffi.ax_switch_opt(element, AX_VALUE)
-                    records[-1] = replace(records[-1], on=on)
+                    on, mixed = macos_ffi.ax_switch_opt(element, AX_VALUE)
+                    records[-1] = replace(records[-1], on=on, mixed=mixed)
                 if macos_ffi.ax_read_timed_out():
                     # A read of this record's own fields timed out: drop the row. A
                     # node whose reads timed out has no children to show, so it is
@@ -1654,7 +1676,7 @@ def _no_window(app: AppRef, err: int) -> ComputerUseError:
         return ComputerUseError(ERR_WINDOW_UNCONFIRMED.format(app=app.name))
     if err == AX_WINDOW_NOT_LISTED:
         # Any other window would be filed under this one's cache key.
-        if app.other_space:
+        if app.other_space and other_space_macos.is_elsewhere(app.window_id):
             return ComputerUseError(ERR_OTHER_SPACE_UNREADABLE.format(app=app.name))
         return ComputerUseError(
             f"the window computer use resolved for '{app.name}' (pid "
@@ -1874,9 +1896,11 @@ def read_again(element: object, rec: ElementRec) -> ElementRec:
         value=value,
         described=described,
         on=None,
+        mixed=False,
     )
     if now.toggles and not secure:
-        now = replace(now, on=macos_ffi.ax_switch_opt(element, AX_VALUE))
+        on, mixed = macos_ffi.ax_switch_opt(element, AX_VALUE)
+        now = replace(now, on=on, mixed=mixed)
     return now
 
 

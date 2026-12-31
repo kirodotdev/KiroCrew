@@ -1019,6 +1019,11 @@ class LLMProvider(ABC):
         return None
 
     @property
+    def sandbox_level(self) -> str:
+        """The live process's recorded applied tier, or empty when unmeasured (H14)."""
+        return ""
+
+    @property
     def sandbox_mode(self) -> str | None:
         """The ``agent.sandbox`` tier the process this session runs on was spawned under.
 
@@ -1315,6 +1320,11 @@ class LLMProvider(ABC):
     def supports_effort(self) -> bool:
         """True when the current model accepts a reasoning-effort level. Default False."""
         return False
+
+    def harness_default_effort(self) -> str | None:
+        """The level Default runs when the harness chose it itself; ``None`` (the
+        default) when the session reports none."""
+        return None
 
     def ultracode_enabled(self) -> bool | None:
         """Whether the session's ultracode switch is on; ``None`` (the default) when

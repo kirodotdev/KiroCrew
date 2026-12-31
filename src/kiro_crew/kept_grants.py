@@ -19,7 +19,12 @@ ends them. This module is the store both kinds share:
   jobs that turn names (``dashboard.interrupted_job_turns``). A user stop leaves it,
   since the next start of another build wakes them as after any other stop. A user stop
   leaves :data:`CLOSED_CARDS_RECORD` too, which grants nothing either: it holds what agents
-  are to hear about the approval cards a stop closed (``dashboard.approval_news``).
+  are to hear about the approval cards a stop closed (``dashboard.approval_news``), as
+  :data:`OPEN_CARDS_RECORD` does for the cards open now, which a crash would close.
+  :data:`SESSION_YESES_RECORD` is written by a planned restart only, as one of its last
+  steps (``dashboard.kept_session_yeses``), so any other exit leaves none. It also
+  carries the restart card the restart ran for, with each asking chat's note for the
+  turn after it, which grants nothing.
 
 Everything lives in :data:`KEPT_GRANTS_LEAF` under the data home, a directory the
 agent sandbox masks in every mode (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and the
@@ -82,6 +87,12 @@ INTERRUPTED_WAKES_RECORD = "interrupted_wakes.json"
 #: What agents are still to hear about the approval cards a stop closed
 #: (``dashboard.approval_news``).
 CLOSED_CARDS_RECORD = "closed_cards.json"
+#: The same for the cards open and the background jobs running now, for a start after a crash
+#: (``dashboard.approval_news``, ``dashboard.crash_jobs``).
+OPEN_CARDS_RECORD = "open_cards.json"
+#: Trust's once-a-session answers and a mode's AWS confirms, kept by a planned restart
+#: alone, with the restart card it ran for (``dashboard.kept_session_yeses``).
+SESSION_YESES_RECORD = "session_yeses.json"
 
 #: Boot verdicts.
 VERDICT_USER_STOP = "user_stop"
@@ -619,6 +630,7 @@ def boot_verdict() -> str:
                     (CHAT_YOLO_RECORD, "chat_yolo"),
                     (MIGRATION_RECORD, "yolo_migration"),
                     (WAKE_MARKS_RECORD, "wake_marks"),
+                    (SESSION_YESES_RECORD, "session_yeses"),
                 ):
                     _cleared[name] = read_record(name, kind)
                     if not remove_record(name):

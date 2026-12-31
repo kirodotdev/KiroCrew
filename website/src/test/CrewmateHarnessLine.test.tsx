@@ -59,7 +59,8 @@ describe('CrewmateHarnessLine', () => {
     renderWithProviders(
       <CrewmateHarnessLine readout={{ ...ON_CLAUDE, kept_on_kas: [], bots_need_sign_in: false }} nameOf={nameOf} />,
     )
-    expect(screen.getByTestId('crewmate-harness')).toHaveTextContent('Bots use Claude Code too.')
+    // Nor of the harness itself: every bot follows the default, which the page already shows.
+    expect(screen.queryByTestId('crewmate-harness')).toBeNull()
     expect(screen.queryByTestId('crewmate-harness-sign-in')).toBeNull()
   })
 })

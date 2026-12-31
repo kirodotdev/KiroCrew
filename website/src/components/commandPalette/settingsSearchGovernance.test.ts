@@ -24,6 +24,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { Provider } from 'react-redux'
 
 import { api, ApiError } from '../../api/client'
+import * as basePath from '../../lib/basePath'
 import { createTestStore } from '../../test/helpers'
 import { updateInfoQuery } from '../../api/updateInfoQuery'
 import { useUpdateSubscription } from '../../hooks/useUpdateSubscription'
@@ -40,6 +41,7 @@ import {
   DECISIONS_SETTING_ID,
   DECISIONS_SETTING_IDS,
   ENABLE_REMOTE_CREWS_SETTING_ID,
+  FAVORITE_SESSIONS_SETTING_ID,
   FEATURE_TIPS_SETTING_ID,
   GATEWAY_AUTO_UPDATE_SETTING_ID,
   REOPEN_LAST_PAGE_SETTING_ID,
@@ -88,7 +90,7 @@ const CHANNELS_SETTING_ID = 'display.show-channels'
 
 /** Every id some governance answer can withhold. */
 const GOVERNED_IDS = new Set([
-  ...DECISIONS_SETTING_IDS, FEATURE_TIPS_SETTING_ID, GATEWAY_AUTO_UPDATE_SETTING_ID,
+  ...DECISIONS_SETTING_IDS, FAVORITE_SESSIONS_SETTING_ID, FEATURE_TIPS_SETTING_ID, GATEWAY_AUTO_UPDATE_SETTING_ID,
   KIRO_SIGN_IN_SETTING_ID, ENABLE_REMOTE_CREWS_SETTING_ID, AUTO_CONNECT_CREWS_SETTING_ID, CHANNELS_SETTING_ID,
   REOPEN_LAST_PAGE_SETTING_ID,
   TERMINAL_CTRL_COPY_PASTE_SETTING_ID,
@@ -517,6 +519,16 @@ describe('the palette provider honours it', () => {
   const ids = (results: { id?: string }[]) => results.map(r => r.id ?? '')
   const search = (g: SettingsSearchGovernance, q: string) =>
     createSettingsProvider(nav, g).search(q) as { id?: string }[]
+
+  it('withdraws Favorite sessions from relay keyword searches and the Chat listing', ({ onTestFinished }) => {
+    const relay = vi.spyOn(basePath, 'isRelayedPane').mockReturnValue(false)
+    onTestFinished(() => relay.mockRestore())
+    const id = `settings:${FAVORITE_SESSIONS_SETTING_ID}`
+    const queries = ['saved new chat presets', 'chat:']
+    for (const query of queries) expect(ids(search(ON, query))).toContain(id)
+    relay.mockReturnValue(true)
+    for (const query of queries) expect(ids(search(ON, query))).not.toContain(id)
+  })
 
   it('drops the entry from a full-corpus query under a pin', () => {
     // Typing its name is the obvious path to it.

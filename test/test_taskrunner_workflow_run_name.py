@@ -235,9 +235,9 @@ async def test_the_terminal_publication_ends_on_the_saved_name(
         if scenario != "skipped-checkpoint":  # what PATCH /api/projects/{id} does
             await runner._apersist_runs()
 
-    async def _finalize(project: Project) -> None:
+    async def _finalize(project: Project, *, duration_s: float = 0.0) -> None:
         hits.append("finalize")
-        await finalize(project)
+        await finalize(project, duration_s=duration_s)
 
     def _before(point: str, _name: object) -> None:
         if scenario == "skipped-checkpoint" and _named(runner, rename):

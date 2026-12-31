@@ -25,7 +25,8 @@ so an app used only through a hotkey window is counted. A copy of
   public id is ``private`` and a version is never taken from the page. A
   ``surface`` outside the closed list is ``other``; a span is cut to 24 hours,
   and one under a second is not counted;
-* nothing is written to disk, and the answer is ``204`` with no body.
+* the only thing written to disk is the date of the app's last use and view
+  (``metrics/app_days.py``, owner-only), and the answer is ``204`` with no body.
 
 With telemetry consent off the recorder is a no-op, so the route records nothing.
 """

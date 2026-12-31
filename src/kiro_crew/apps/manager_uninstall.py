@@ -296,6 +296,9 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         )
     trust_dropped = False
     try:
+        # A start brings an app without a record back from the tree a killed update left
+        # (``manager_adopt``), so what names that tree goes while the record stands.
+        protected_app_state.write_update_stem(name, None)
         # The approved set goes first, so a removal that fails leaves the execution
         # grant untouched; the disable stays until the uninstall commits.
         protected_app_state.forget_grants(name)
@@ -362,10 +365,10 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             ok=False,
             name=name,
             error=(
-                f"not uninstalling {name!r}: a grant it holds could "
-                f"not be removed ({exc}). The grant is keyed on the name, so removing "
-                f"the app while it stands would let any future app installed under "
-                f"this name run code without asking. Clear the cause and retry."
+                (
+                    f"A trust grant of {name} could not be removed ({exc}). Fix the cause,"
+                    " then retry the uninstall."
+                )
             ),
             error_code="trust_grant_not_removed",
         )

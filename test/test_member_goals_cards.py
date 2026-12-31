@@ -337,6 +337,12 @@ def test_a_check_ins_card_applies_and_undoes_through_the_card_hook(
     member_goals.set_schedules(
         slug, ORDINARY, {"monthly": True, "month_day": 12, "timezone": "UTC"}
     )
+    # The monthly switch has its job, as a switch turned on through the route does.
+    asyncio.run(
+        goal_reminder.sync_schedule(
+            state.crons, slug, ORDINARY, member_goals.read_goals(slug, ORDINARY)["schedules"]
+        )
+    )
 
     def schedules() -> dict[str, Any]:
         return dict(member_goals.read_goals(slug, ORDINARY)["schedules"])
@@ -375,6 +381,150 @@ def test_a_check_ins_card_applies_and_undoes_through_the_card_hook(
     assert schedules() == {**applied, "daily": False, "time": "09:00"}
     assert _schedules(state, slug, "daily") == []
     assert len(_schedules(state, slug, "monthly")) == 1
+
+
+def test_a_check_ins_card_turns_back_on_a_heartbeat_whose_job_was_removed(
+    tmp_path: Path, _card_owner
+) -> None:
+    """The card reads a Heartbeat with no job as off, so asking for it on turns it on."""
+    _seed()
+    slug = _slug(ORDINARY)
+    state = _CardState(tmp_path)
+    member_goals.set_goal(slug, ORDINARY, "Ship", by="user")
+    member_goals.set_schedules(slug, ORDINARY, {"heartbeat": True})
+    # The record says on, but no job runs it, as after a removal outside the tab.
+    assert _schedules(state, slug, "heartbeat") == []
+
+    card = _propose_check_ins(state, {"weekly": True, "heartbeat": True})
+    ((status, body),) = _run_card(state, card["id"], catalog.OP_APPLY)
+    assert status == 200, body
+    assert state._change_card_store.get(card["id"])["status"] == "applied"
+    sched = member_goals.read_goals(slug, ORDINARY)["schedules"]
+    assert (sched["weekly"], sched["heartbeat"]) == (True, True)
+    assert len(_schedules(state, slug, "heartbeat")) == 1
+    assert len(_schedules(state, slug, "weekly")) == 1
+
+
+def test_a_check_ins_card_turns_a_paused_heartbeat_back_on_with_the_same_job(
+    tmp_path: Path, _card_owner
+) -> None:
+    """The card reads a paused Heartbeat as off, as the tab does, and asking for it on resumes it."""
+    _seed()
+    slug = _slug(ORDINARY)
+    state = _CardState(tmp_path)
+    member_goals.set_goal(slug, ORDINARY, "Ship", by="user")
+    member_goals.set_schedules(slug, ORDINARY, {"heartbeat": True})
+    schedules = member_goals.read_goals(slug, ORDINARY)["schedules"]
+    label = goal_routes._label(KiroCrewConfig.load(), ORDINARY)
+    asyncio.run(goal_reminder.sync_schedule(state.crons, slug, label, schedules))
+    (job,) = _schedules(state, slug, "heartbeat")
+    assert state.crons.svc.enable_job(job.id, enabled=False)
+
+    card = _propose_check_ins(state, {"heartbeat": True})
+    assert state._change_card_store.get(card["id"])["before"]["schedules"]["heartbeat"] is False
+    ((status, body),) = _run_card(state, card["id"], catalog.OP_APPLY)
+
+    assert status == 200, body
+    assert state._change_card_store.get(card["id"])["status"] == "applied"
+    assert [(j.id, j.enabled) for j in _schedules(state, slug, "heartbeat")] == [(job.id, True)]
+    assert body["schedules"]["heartbeat"] is True
+
+
+def _resume_by_card(tmp_path: Path) -> tuple[_CardState, str, str, str]:
+    """A paused Heartbeat turned back on by an applied check-ins card: state, slug, card, job."""
+    _seed()
+    slug = _slug(ORDINARY)
+    state = _CardState(tmp_path)
+    member_goals.set_goal(slug, ORDINARY, "Ship", by="user")
+    member_goals.set_schedules(slug, ORDINARY, {"heartbeat": True})
+    schedules = member_goals.read_goals(slug, ORDINARY)["schedules"]
+    label = goal_routes._label(KiroCrewConfig.load(), ORDINARY)
+    asyncio.run(goal_reminder.sync_schedule(state.crons, slug, label, schedules))
+    (job,) = _schedules(state, slug, "heartbeat")
+    assert state.crons.svc.enable_job(job.id, enabled=False)
+    card = _propose_check_ins(state, {"heartbeat": True})
+    ((status, body),) = _run_card(state, card["id"], catalog.OP_APPLY)
+    assert status == 200, body
+    return state, slug, card["id"], job.id
+
+
+def test_undo_of_a_card_that_resumed_a_paused_heartbeat_pauses_the_same_job(
+    tmp_path: Path, _card_owner
+) -> None:
+    state, slug, card_id, job_id = _resume_by_card(tmp_path)
+
+    ((status, body),) = _run_card(state, card_id, catalog.OP_UNDO)
+
+    assert status == 200, body
+    assert [(j.id, j.enabled) for j in _schedules(state, slug, "heartbeat")] == [(job_id, False)]
+    assert member_goals.read_goals(slug, ORDINARY)["schedules"]["heartbeat"] is True
+    assert body["schedules"]["heartbeat"] is False
+
+
+def test_a_card_that_resumes_and_moves_a_paused_daily_undoes_to_the_same_paused_job(
+    tmp_path: Path, _card_owner
+) -> None:
+    _seed()
+    slug = _slug(ORDINARY)
+    state = _CardState(tmp_path)
+    member_goals.set_goal(slug, ORDINARY, "Ship", by="user")
+    member_goals.set_schedules(slug, ORDINARY, {"daily": True, "time": "09:00"})
+    schedules = member_goals.read_goals(slug, ORDINARY)["schedules"]
+    label = goal_routes._label(KiroCrewConfig.load(), ORDINARY)
+    asyncio.run(goal_reminder.sync_schedule(state.crons, slug, label, schedules))
+    (job,) = _schedules(state, slug, "daily")
+    assert state.crons.svc.enable_job(job.id, enabled=False)
+
+    card = _propose_check_ins(state, {"daily": True, "time": "07:15"})
+    ((status, body),) = _run_card(state, card["id"], catalog.OP_APPLY)
+    assert status == 200, body
+    assert [(j.id, j.enabled, j.schedule.cron_expr) for j in _schedules(state, slug, "daily")] == [
+        (job.id, True, "15 7 * * *")
+    ]
+    ((status, body),) = _run_card(state, card["id"], catalog.OP_UNDO)
+
+    assert status == 200, body
+    assert [(j.id, j.enabled, j.schedule.cron_expr) for j in _schedules(state, slug, "daily")] == [
+        (job.id, False, "0 9 * * *")
+    ]
+
+
+def test_undo_after_the_heartbeat_was_made_again_is_refused(tmp_path: Path, _card_owner) -> None:
+    state, slug, card_id, job_id = _resume_by_card(tmp_path)
+    # The job the card resumed is removed and a new one made, as a recreate does.
+    state.crons.svc.remove_job(job_id, actor="cli", source="cli")
+    schedules = member_goals.read_goals(slug, ORDINARY)["schedules"]
+    label = goal_routes._label(KiroCrewConfig.load(), ORDINARY)
+    asyncio.run(goal_reminder.sync_schedule(state.crons, slug, label, schedules))
+    (made,) = _schedules(state, slug, "heartbeat")
+
+    ((status, body),) = _run_card(state, card_id, catalog.OP_UNDO)
+
+    assert status == 409, body
+    assert [(j.id, j.enabled) for j in _schedules(state, slug, "heartbeat")] == [(made.id, True)]
+
+
+def test_a_check_ins_card_refuses_an_unreadable_cron_store(
+    tmp_path: Path, _card_owner, monkeypatch
+) -> None:
+    """No jobs listed from an unreadable store is not every check-in removed."""
+    from kiro_crew.dashboard import change_cards as cards
+
+    _seed()
+    slug = _slug(ORDINARY)
+    state = _CardState(tmp_path)
+    member_goals.set_goal(slug, ORDINARY, "Ship", by="user")
+    member_goals.set_schedules(slug, ORDINARY, {"heartbeat": True})
+
+    def unreadable() -> None:
+        raise ValueError("crons.json is unreadable")
+
+    monkeypatch.setattr(state.crons.svc, "raise_if_store_unreadable", unreadable)
+    kind = catalog.KIND_CREWMATE_CHECK_INS
+    p = catalog.validate_params(kind, {"member": ORDINARY, "heartbeat": False})
+    with pytest.raises(catalog.CardCatalogError) as err:
+        asyncio.run(cards.read_state(kind, p, [], state=state, app=None))
+    assert err.value.code == "schedules_unreadable"
 
 
 def test_a_heartbeat_card_turns_it_on_at_its_interval_and_undo_turns_it_off(
@@ -430,6 +580,12 @@ def test_a_heartbeat_card_at_the_default_interval_still_says_how_often(
         assert rows["heartbeat"]["after"] == "On, every 1 hr (up to 24 runs a day)"
     # Turning it off names no interval.
     member_goals.set_schedules(slug, ORDINARY, {"heartbeat": True})
+    # The Heartbeat has its job, as one turned on through the route does.
+    asyncio.run(
+        goal_reminder.sync_schedule(
+            state.crons, slug, ORDINARY, member_goals.read_goals(slug, ORDINARY)["schedules"]
+        )
+    )
     p = catalog.validate_params(kind, {"member": ORDINARY, "heartbeat": False})
     before = asyncio.run(cards.read_state(kind, p, [], state=state, app=None))
     preview = catalog.build_preview(kind, p, before, {"label": "Scout"})

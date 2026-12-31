@@ -4,8 +4,7 @@ Two routes back Settings > Kiro account's "Use a Kiro API key" form:
 
 ``POST /api/kas-login/api-key`` ``{key?, first?}``
     Saves *key* as ``KIRO_API_KEY`` in the data home's ``.env`` (0600), and turns on
-    what makes the engine sign in with it: ``agent.kas_bundle`` (the key signs in
-    Kiro Crew's own engine only), ``agent.acp_backend`` (KAS),
+    what makes the engine sign in with it: ``agent.acp_backend`` (KAS),
     ``agent.kas_api_key_sign_in``, and
     ``agent.kas_api_key_first`` set to *first* when supplied, otherwise unchanged.
     With no *key*, only the settings change, which needs a key already set.
@@ -29,8 +28,10 @@ config lock and the cross-process key-save lock the terminal saves take too
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
+from collections.abc import AsyncIterator
 from typing import Any
 
 from aiohttp import web
@@ -40,7 +41,6 @@ logger = logging.getLogger(__name__)
 #: The settings the form writes, in the ``agent`` section.
 _SIGN_IN = "kas_api_key_sign_in"
 _FIRST = "kas_api_key_first"
-_BUNDLE = "kas_bundle"
 _BACKEND = "acp_backend"
 
 #: A key is one token of printable ASCII, so it is one ``.env`` line that every
@@ -118,7 +118,7 @@ def _key_set() -> bool:
         return False
 
 
-def _locked(names: tuple[str, ...] = (_SIGN_IN, _FIRST, _BUNDLE)) -> bool:
+def _locked(names: tuple[str, ...] = (_SIGN_IN, _FIRST)) -> bool:
     """This build ignores a local value for one of the settings the form writes."""
     from kiro_crew.edition_locks import config_path_locked
 
@@ -126,7 +126,7 @@ def _locked(names: tuple[str, ...] = (_SIGN_IN, _FIRST, _BUNDLE)) -> bool:
 
 
 def settings_refusal_reason(
-    names: tuple[str, ...] = (_SIGN_IN, _FIRST, _BUNDLE),
+    names: tuple[str, ...] = (_SIGN_IN, _FIRST),
 ) -> tuple[str, str] | None:
     """``(code, sentence)`` when the build or the local overlay holds a setting. Blocking."""
     from kiro_crew.config.loader import overlay_pins
@@ -143,7 +143,7 @@ def settings_refusal_reason(
 
 
 def _settings_refusal(
-    names: tuple[str, ...] = (_SIGN_IN, _FIRST, _BUNDLE),
+    names: tuple[str, ...] = (_SIGN_IN, _FIRST),
 ) -> web.Response | None:
     """Refuse settings held by the build or local overlay before writing. Blocking."""
     reason = settings_refusal_reason(names)
@@ -153,14 +153,10 @@ def _settings_refusal(
 
 
 def sign_in_values(first: bool | None = None) -> dict[str, bool | str]:
-    """The ``agent`` settings a save writes: the engine, its harness, the key sign-in.
-
-    Enabling the bundle stops the loader remapping a stored CLI pick to KAS, so the
-    engine switch and its harness choice are written, and rolled back, together.
-    """
+    """The ``agent`` settings a save writes: the KAS harness and the key sign-in."""
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
 
-    values: dict[str, bool | str] = {_BUNDLE: True, _BACKEND: ACP_BACKEND_KAS, _SIGN_IN: True}
+    values: dict[str, bool | str] = {_BACKEND: ACP_BACKEND_KAS, _SIGN_IN: True}
     if isinstance(first, bool):
         values[_FIRST] = first
     return values
@@ -221,6 +217,25 @@ def _restore_agent_settings(before: dict[str, Any]) -> None:
     update_config_locked(mutate=_mutate)
 
 
+@contextlib.asynccontextmanager
+async def _engines_left_to_route() -> AsyncIterator[None]:
+    """The block a key route writes the sign-in in, then the watcher's cycle for it.
+
+    The route knows the sign-in before and after its write, so it retires the engines
+    itself, and only when that moved; the ``kas_engines`` restarter leaves a change
+    dispatched in here to it (``engines_retired_by_caller``). The cycle runs on the way
+    out, after the locks entered inside this block are released: one sweep per save.
+    """
+    from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
+    from kiro_crew.part_restarters import engines_retired_by_caller
+
+    with engines_retired_by_caller():
+        try:
+            yield
+        finally:
+            await _hot_apply_after_write()
+
+
 async def _commit(values: dict[str, bool | str], env: dict[str, str | None]) -> web.Response | None:
     """Write config, then ``.env``; undo config on failure under the shared lock."""
     from kiro_crew.dashboard.handlers import key_save_txn
@@ -279,7 +294,7 @@ async def api_kas_api_key_save(request: web.Request) -> web.Response:
         )
     key = (raw or "").strip()
     values = sign_in_values(first if isinstance(first, bool) else None)
-    async with agents._get_config_lock(), key_save_txn.held_async():
+    async with _engines_left_to_route(), agents._get_config_lock(), key_save_txn.held_async():
         # Only the settings this save writes: a pinned one it leaves alone refuses nothing.
         refusal = await asyncio.to_thread(_settings_refusal, tuple(values))
         if refusal is not None:
@@ -336,7 +351,7 @@ async def api_kas_api_key_remove(request: web.Request) -> web.Response:
     denied = await kas_login._require_machine_owner(request, operation)
     if denied is not None:
         return denied
-    async with agents._get_config_lock(), key_save_txn.held_async():
+    async with _engines_left_to_route(), agents._get_config_lock(), key_save_txn.held_async():
         refusal = await asyncio.to_thread(_settings_refusal)
         if refusal is not None:
             return refusal

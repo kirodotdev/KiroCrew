@@ -238,6 +238,7 @@ async def discard_conversation(
     teardown_reason: str = "",
     confirm_teardown: bool = False,
     unconfirmed_handle_out: list | None = None,
+    on_discarded: Callable[[], None] | None = None,
 ) -> bool:
     """Drop native conversation state while retaining channel linkage.
 
@@ -259,6 +260,7 @@ async def discard_conversation(
         teardown_reason=teardown_reason,
         confirm_teardown=confirm_teardown,
         unconfirmed_handle_out=unconfirmed_handle_out,
+        on_discarded=on_discarded,
     )
 
 
@@ -376,6 +378,11 @@ def stop_generation(self: SessionManager, key: str) -> int:
 def note_stop(self: SessionManager, key: str) -> bool:
     """Record a user Stop for *key* without cancelling anything."""
     return self._lifecycle_boundary().note_stop(key)
+
+
+def keep_stops_recordable(self: SessionManager, key: str) -> None:
+    """Count Stops for *key* from now on, with or without a live session."""
+    self._lifecycle_boundary().keep_stops_recordable(key)
 
 
 def open_replay_gap(self: SessionManager, key: str) -> None:

@@ -22,10 +22,11 @@ from aiohttp import WSServerHandshakeError, web
 from aiohttp.test_utils import TestClient, TestServer
 from teammate_caller import enable_teammates, publish_teammate
 
-from kiro_crew import speech_providers
+from kiro_crew import aws_consent, speech_providers
 from kiro_crew.computer_use.desktop_agent import voice_choice
 from kiro_crew.config import loader_locations
 from kiro_crew.dashboard import duplex_voice
+from kiro_crew.dashboard.handlers import aws_consent as consent
 from kiro_crew.dashboard.handlers import computer_use_desktop_agent as panel
 from kiro_crew.dashboard.handlers import desktop_agent_voice as mod
 from kiro_crew.platform.context import PlatformCompositionError
@@ -40,7 +41,7 @@ from kiro_crew.platform.interfaces import (
 )
 from kiro_crew.provider_checks import bounded
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 Patch = pytest.MonkeyPatch
 OWNER = "owner-subject"
@@ -177,6 +178,7 @@ class _Gw:
         app.router.add_get(SOCKET, mod.api_desktop_agent_voice)
         app.router.add_get(CHOICE, mod.api_voice_provider_get)
         app.router.add_put(CHOICE, mod.api_voice_provider_put)
+        app.router.add_post("/consent", consent.api_aws_consent_post)
         panel.bind_desktop_agent(app, is_macos=lambda: self.macos)
         return app
 
@@ -203,6 +205,8 @@ class _Gw:
 def provider(monkeypatch: Patch, tmp_path: Any) -> _Acme:
     acme = _Acme()
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    # Alone: core's own provider has its tests in ``test_duplex_nova.py``.
+    monkeypatch.setattr(speech_providers, "duplex_providers", lambda: speech_providers._duplex)
     monkeypatch.setattr(speech_providers, "_duplex", (acme,))
     monkeypatch.setattr(panel, "preview_on", lambda _cfg=None: True)
 
@@ -337,11 +341,12 @@ async def test_it_needs_macos_the_preview_computer_use_voice_input_and_a_choice(
 
 
 @pytest.mark.asyncio
-async def test_a_third_session_waits(gateway: _Gw) -> None:
-    first, second = await gateway.open(), await gateway.open()
+async def test_one_session_too_many_waits(gateway: _Gw) -> None:
+    """A conversation and its reader, twice: a page that is loaded again."""
+    all_open = [await gateway.open() for _ in range(4)]
     assert await gateway.refusal() == 503
-    await first.close()
-    await second.close()
+    for ws in all_open:
+        await ws.close()
 
 
 # ── the owner's choice ──
@@ -623,6 +628,46 @@ async def test_a_press_that_waits_for_its_provider_never_undoes_a_later_one(
     assert gateway.audits == [(panel.OP_VOICE_PROVIDER, "ok"), (panel.OP_VOICE_PROVIDER, "denied")]
 
 
+@pytest.mark.asyncio
+async def test_a_press_that_waited_in_the_page_changes_no_newer_choice(
+    gateway: _Gw, provider: _Acme, monkeypatch: Patch
+) -> None:
+    put, pick = gateway.client.put, {"provider": provider.name}
+    seen = (await (await gateway.client.get(CHOICE)).json())["presses"]
+    off = await (await put(CHOICE, json={"provider": "", "over": seen - 5})).json()
+    assert off == {"chosen": "", "presses": seen + 1}  # a Turn off is never refused
+    late = await (await put(CHOICE, json={**pick, "over": seen})).json()
+    assert (late["chosen"], "presses" in late, voice_choice.read().name) == ("", False, "")
+    # Made over that one, it is the newest. With no `over` it is one of now.
+    newest = await put(CHOICE, json={**pick, "over": seen + 1})
+    assert (await newest.json())["presses"] == seen + 2
+    assert (await (await put(CHOICE, json=pick)).json())["presses"] == seen + 3
+    assert [op for _, op in gateway.audits] == ["ok", "denied", "ok", "ok"]
+    for over in (True, "1", 1.5):
+        assert (await put(CHOICE, json={**pick, "over": over})).status == 400
+
+    # Nor does it take the turn of a newer one that still asks its provider.
+    asked, answers = asyncio.Event(), asyncio.Event()
+
+    async def slow(_config: Any) -> ProviderStatus:
+        asked.set()
+        await answers.wait()
+        return ProviderStatus(True)
+
+    assert (await put(CHOICE, json={"provider": ""})).status == 200
+    monkeypatch.setattr(provider, "check", slow)
+    newer = asyncio.ensure_future(put(CHOICE, json=pick))
+    await asyncio.wait_for(asked.wait(), FALLBACK_TIMEOUT_SECS)
+    older = asyncio.ensure_future(put(CHOICE, json={**pick, "over": seen + 4}))
+    await async_wait_until(
+        lambda: gateway.audits[-1] == (panel.OP_VOICE_PROVIDER, "denied"),
+        describe=lambda: "the older one refused",
+    )
+    answers.set()
+    assert ((await older).status, (await newer).status) == (200, 200)
+    assert voice_choice.read().name == provider.name
+
+
 @pytest.mark.parametrize("first", ["pick", "off"])
 @pytest.mark.asyncio
 async def test_the_later_of_two_presses_stands_while_the_first_still_writes(
@@ -631,12 +676,12 @@ async def test_the_later_of_two_presses_stands_while_the_first_still_writes(
     writes, go, choose = threading.Event(), threading.Event(), voice_choice.choose
     began: list[str] = []
 
-    def held(name: str, label: str = "") -> None:
+    def held(name: str, label: str = "", **more: bool) -> None:
         began.append(name)
         if len(began) == 1:  # before it has the file, as a worker that got no turn yet
             writes.set()
             go.wait(FALLBACK_TIMEOUT_SECS)
-        choose(name, label)
+        choose(name, label, **more)
 
     monkeypatch.setattr(voice_choice, "choose", held)
     names = [provider.name, ""] if first == "pick" else ["", provider.name]
@@ -1085,6 +1130,13 @@ async def test_markup_is_not_read(gateway: _Gw, provider: _Acme) -> None:
     assert await _said(ws, "a") == ([B64], "done")
     await _say(ws, "b", "[OPTIONS: Yes | No]")
     assert await _said(ws, "b") == ([], "done")
+    # The page splits at the full stop, so the quote that closes it comes alone.
+    await _say(ws, "c", "”")
+    assert await _said(ws, "c") == ([], "done")
+    # A sign, or plain quotes, can be the whole answer.
+    for answer in ("%", '"""'):
+        await _say(ws, "d", answer)
+        assert await _said(ws, "d") == ([], "fallback")
     assert provider.sessions[0].said == [("a", "It is done.")]
     await ws.close()
 
@@ -1334,3 +1386,118 @@ async def test_a_malformed_frame_ends_the_session(
     await (ws.send_bytes(frame) if isinstance(frame, bytes) else ws.send_str(frame))
     assert await _closed(ws)
     assert provider.sessions[0].said == [] and provider.sessions[0].closed == 1
+
+
+@pytest.mark.parametrize("how", ["withdrawn", "confirmed again"])
+@pytest.mark.asyncio
+async def test_a_changed_aws_confirmation_ends_cores_own_provider_alone(
+    monkeypatch: Patch, tmp_path: Any, how: str
+) -> None:
+    """The microphone goes to the account confirmed before, until the session ends."""
+
+    async def probe(_profile: str, _region: str, **_more: Any) -> aws_consent.Identity:
+        return aws_consent.Identity(ok=True, account="123456789012")
+
+    monkeypatch.setattr(aws_consent, "aws_consent_path", lambda: tmp_path / "consent.json")
+    monkeypatch.setattr(aws_consent, "probe_identity", probe)
+    monkeypatch.setattr(consent, "is_owner_dashboard_request", lambda _request: True)
+    body = {"service": aws_consent.SERVICE_BEDROCK_VOICE, "expectedAccount": "123456789012"}
+    for side in ("expected", "target"):
+        body |= {f"{side}Profile": "voice", f"{side}Region": "us-east-1"}
+    app = web.Application()
+    app.router.add_get("/consent", consent.api_aws_consent_get)
+    app.router.add_post("/consent", consent.api_aws_consent_post)
+    app.router.add_delete("/consent", consent.api_aws_consent_delete)
+    loop = asyncio.get_running_loop()
+    own, other = loop.create_future(), loop.create_future()
+    monkeypatch.setattr(mod, "_open", {own: speech_providers.DUPLEX_BUILTIN, other: "acme-live"})
+    async with TestClient(TestServer(app)) as client:
+        # It needs the account's name, and a region that has the model.
+        for bad in ({"targetProfile": ""}, {"targetRegion": "eu-west-1"}):
+            assert (await client.post("/consent", json={**body, **bad})).status == 400
+        assert not own.done()
+        # With no profile named there is no account to show, so AWS is not asked for one.
+        probe_was, asked = aws_consent.probe_identity, []
+        monkeypatch.setattr(aws_consent, "probe_identity", lambda *a, **_k: asked.append(a))
+        nothing = await client.get("/consent", params={"service": body["service"]})
+        assert (await nothing.json())["identityResolved"] is False and asked == []
+        monkeypatch.setattr(aws_consent, "probe_identity", probe_was)
+        if how == "withdrawn":
+            answer = await client.delete("/consent", params={"service": body["service"]})
+        else:
+            answer = await client.post("/consent", json=body)
+        assert answer.status == 200, await answer.text()
+    # The owner's own change: the page asks the same provider again the next time.
+    assert own.done() and own.result() == duplex_voice.CODE_REVOKED and not other.done()
+
+
+@pytest.mark.parametrize("waits", ["its target is read", "AWS answers"])
+@pytest.mark.parametrize("then", ["another account", "withdrawn"])
+@pytest.mark.asyncio
+async def test_an_older_aws_confirmation_that_ends_last_brings_no_account_back(
+    monkeypatch: Patch, tmp_path: Any, then: str, waits: str
+) -> None:
+    """The voice, and its bill, go to the account the person chose last."""
+    answered, asked = asyncio.Event(), asyncio.Event()
+    read_target = consent._effective_target
+
+    async def wait(profile: str, here: str) -> None:
+        if (profile, waits) == ("old", here):
+            asked.set()
+            await answered.wait()
+
+    async def target(service: str, requested: Any = None) -> tuple[str, str]:
+        found = await read_target(service, requested)
+        await wait(found[0], "its target is read")
+        return found
+
+    async def probe(profile: str, _region: str, **_more: Any) -> aws_consent.Identity:
+        await wait(profile, "AWS answers")
+        return aws_consent.Identity(ok=True, account="123456789012")
+
+    monkeypatch.setattr(consent, "_effective_target", target)
+    monkeypatch.setattr(aws_consent, "aws_consent_path", lambda: tmp_path / "consent.json")
+    monkeypatch.setattr(aws_consent, "probe_identity", probe)
+    monkeypatch.setattr(consent, "is_owner_dashboard_request", lambda _request: True)
+    voice = aws_consent.SERVICE_BEDROCK_VOICE
+
+    def press(profile: str) -> dict[str, str]:
+        body = {"service": voice, "expectedAccount": "123456789012"}
+        for side in ("expected", "target"):
+            body |= {f"{side}Profile": profile, f"{side}Region": "us-east-1"}
+        return body
+
+    app = web.Application()
+    app.router.add_post("/consent", consent.api_aws_consent_post)
+    app.router.add_delete("/consent", consent.api_aws_consent_delete)
+    async with TestClient(TestServer(app)) as client:
+        older = asyncio.ensure_future(client.post("/consent", json=press("old")))
+        await await_until(asked, what="the older confirmation waits")
+        if then == "withdrawn":
+            newer = await client.delete("/consent", params={"service": voice})
+        else:
+            newer = await client.post("/consent", json=press("new"))
+        assert newer.status == 200, await newer.text()
+        answered.set()
+        late = await await_until(older, what="the older confirmation's answer")
+        assert (late.status, (await late.json())["code"]) == (409, "aws_consent_stale_confirmation")
+    grant = aws_consent.read_grant(voice)
+    assert (grant.profile if grant else "") == ("" if then == "withdrawn" else "new")
+
+
+@pytest.mark.asyncio
+async def test_a_confirmation_replaced_by_hand_ends_cores_own_session(
+    provider: _Acme, monkeypatch: Patch
+) -> None:
+    """The watch compares the record with the one the session was let in with."""
+    provider.name = speech_providers.DUPLEX_BUILTIN  # type: ignore[misc]
+    voice_choice.choose(provider.name)
+    _write_stt({"enabled": True})
+    agent: Any = SimpleNamespace(read_facts=panel.read_facts)
+    session = SimpleNamespace(still_confirmed=lambda: stands)
+    ended: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    stands = True
+    assert mod._withdrawn(agent, provider.name, [], session) == ""
+    stands = False
+    await mod._end_with_grants(agent, provider.name, ended, session)
+    assert ended.result() == duplex_voice.CODE_REVOKED

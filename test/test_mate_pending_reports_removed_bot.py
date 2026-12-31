@@ -582,7 +582,11 @@ def test_the_fence_has_its_own_space_beside_the_report_cap(tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_fence_keys_past_the_durable_bound_stay_in_memory(woken, monkeypatch):  # noqa: F811
+async def test_a_hand_over_whose_fence_does_not_fit_the_record_is_refused(
+    woken, monkeypatch  # noqa: F811
+):
+    # Keys past the bound still fence in memory, but they would not outlive a restart,
+    # so the hand-over is not acknowledged.
     state = _State(running=True)
     state._slots["chat-w1"] = SimpleNamespace(key="chat-w1", _created_by=THREAD)
     state._slots["chat-w2"] = SimpleNamespace(key="chat-w2", _created_by=THREAD)
@@ -590,11 +594,43 @@ async def test_fence_keys_past_the_durable_bound_stay_in_memory(woken, monkeypat
     monkeypatch.setattr(store, "MAX_FENCED_KEYS", 1, raising=False)
     monkeypatch.setattr(store, "MAX_FENCE_KEY_CHARS", 8, raising=False)
 
-    assert await wakes.hand_over_thread(state, THREAD)
+    assert not await wakes.hand_over_thread(state, THREAD)
     await _settle()
 
     assert wakes._fenced_workers(state) == {"chat-w1", "chat-w2", "long-worker-key"}
     assert store.load_record(store.record_path())[1] == {"chat-w1"}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_hand_over_retried_once_the_fence_has_room_goes_through(
+    woken, monkeypatch  # noqa: F811
+):
+    state = _State(running=True)
+    state._slots["chat-other"] = SimpleNamespace(key="chat-other", _created_by="chat-old-bot")
+    state._slots["chat-w2"] = SimpleNamespace(key="chat-w2", _created_by=THREAD)
+    monkeypatch.setattr(store, "MAX_FENCED_KEYS", 1, raising=False)
+    assert await wakes.hand_over_thread(state, "chat-old-bot")
+    assert not await wakes.hand_over_thread(state, THREAD)
+
+    wakes.lift_fence(state, "chat-other")
+
+    assert await wakes.hand_over_thread(state, THREAD)
+    await _settle()
+    assert store.load_record(store.record_path())[1] == {"chat-w2"}
+
+
+@pytest.mark.asyncio
+async def test_a_lift_whose_write_landed_keeps_no_record_of_it(woken):  # noqa: F811
+    state = _State(running=True)
+    state._slots["chat-w5"] = SimpleNamespace(key="chat-w5", _created_by=THREAD)
+    assert await wakes.hand_over_thread(state, THREAD)
+    await _settle()
+
+    generation = wakes.lift_fence(state, "chat-w5")
+
+    assert generation is not None
+    assert await mate_pending_writer.written(state, generation)
+    assert "chat-w5" not in wakes._lift_generations(state)
 
 
 @pytest.mark.asyncio

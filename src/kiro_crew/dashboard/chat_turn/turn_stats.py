@@ -70,6 +70,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.background_compaction import (
         _start_background_summary,
     )
+    from kiro_crew.dashboard.chat_turn.context_cap import _schedule_idle_context_cap
     from kiro_crew.dashboard.chat_turn.file_changes import _turn_rows
     from kiro_crew.dashboard.chat_turn.mcp_session import _redact_acp_string
     from kiro_crew.dashboard.chat_turn.model_fallback import _backfill_canonical_model
@@ -375,6 +376,13 @@ class _FirstVisibleClock:
         if self._visible_t0 is not None:
             self.visible_ms = int((self._clock() - self._visible_t0) * 1000.0)
             self._visible_t0 = None
+
+    def restart(self) -> None:
+        """Start again from now; a reading that stopped or never ran stays as it is."""
+        if self._t0 is not None:
+            self._t0 = self._clock()
+        if self._visible_t0 is not None:
+            self._visible_t0 = self._clock()
 
 
 def _turn_clock(
@@ -1165,6 +1173,7 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         # Trusted: Crew sets it from the slot's app at allocation.
         owning_app=getattr(client, "owning_app", ""),
     )
+    turn._app_turn_counted = True
     if usage_has_billing(_u):
         # Claim the turn's single usage row BEFORE the persist await
         # below, then SHIELD the write so a turn cancellation cannot
@@ -1359,6 +1368,10 @@ async def _turn_context_usage(turn: _ChatTurn) -> None:
     # threshold check, so a chat this hands back to today's compaction (a private
     # chat) is compacted by that check at this same turn end.
     _start_background_summary(state, slot, session_key, client)
+    # A capped chat over its line is checked again once it has been idle past the
+    # cache life (context_cap), so the trim and its new session are not this chat's
+    # next turn's to wait on.
+    _schedule_idle_context_cap(state, slot, session_key, client)
     if _defer_compaction:
         state.sessions.check_context_usage(session_key, client, defer_compaction=True)
     else:

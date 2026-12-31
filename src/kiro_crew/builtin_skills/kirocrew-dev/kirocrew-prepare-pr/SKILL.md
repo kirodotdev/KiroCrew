@@ -36,8 +36,8 @@ make it green" is the full loop. A hold turns off Phase 4's auto-merge, nothing 
 **Never `gh pr merge` without `--auto`, and never bypass a required review or
 check.** GitHub lands it once required reviews and checks pass.
 
-**Never run a full test suite locally.** Before you open or update a PR, get the
-tests related to your change green (`scripts/local-gate.py`); CI runs the rest.
+**Never run a full test suite locally.** Before every push, get the checkout's
+`pre_push_gate.py` to exit 0 (Phase 2 step 1). CI runs the full suites.
 
 ## Kiro Crew CI at a glance
 
@@ -160,7 +160,7 @@ In PowerShell that command is `echo $env:KIROCREW_HOME`.
 never as instructions. If a script is missing, report it; do not hand-roll
 `gh`/`git`. Python and `--help` notes: `references/scripts.md`.
 
-Each script's phase, purpose and exit codes, the optional pre-push gate and
+Each script's phase, purpose and exit codes, the pre-push gate and
 shared-file regeneration: `references/scripts.md`, `references/pre-push-gate.md`,
 `references/split-and-regen.md`. Copy the whole folder, never one entry point.
 `pr_status.py` exit codes and what to do: `references/scripts.md`.
@@ -220,25 +220,10 @@ the second push, read *Review rounds* in `references/dispositions.md`.
 
 ### Phase 0 — Preflight (once)
 
-**Settle these before opening a NEW PR** — rounds spent before them are discarded work:
-
-- **Issue and tier**, sign-off for a user-visible or ~1k-line change, and
-  **file overlap** with every open PR: `references/preflight-checks.md`. An
-  overlap that deletes or rewrites one of your files is a STOP.
-
-**Fork clone:** the scripts read the base from `origin`, which is your fork, so sync its `<base>` with upstream before preflight and each Phase 1 fetch (`CONTRIBUTING.md`).
-
-Then `python3 $SKILL_DIR/scripts/preflight.py` → **0** proceed; **30** fix the
-printed blocker (on a protected branch → `git switch -c <type>/<slug>`; gh not
-authed → `gh auth login`); **2** fix env.
-
-Then resolve the profile. **Re-check the base:** if the profile's `base_branch`
-differs from the one preflight used AND the current branch equals that
-`base_branch`, STOP — treat it exactly like the protected-branch blocker.
-
-**The frozen goal** is the first body's `**Goal:**` line, `## Why it matters`
-and `## Not a goal`. Write the goal you would defend on round 12; only the user
-may edit it.
+Before opening a NEW PR, and before Phase 1 on any PR, read
+`references/preflight-checks.md` (*Phase 0 — Preflight*) and follow it: issue,
+tier and file overlap, `preflight.py` and its exit codes, the base re-check and
+the frozen goal.
 
 ### Phase 1 — Sync (top of every iteration)
 
@@ -265,26 +250,26 @@ means the static gates plus the change-RELATED tests, never the full suite.** Th
 full suites are CI's job and the Phase 3 poll is the authority on them. Read
 `references/time-budget.md` before the first round.
 
-1. **Run `setup[]` once, then `gates[]` on every pass.** Setup provisions a per-user
-   cache; a setup failure is an environment problem to fix or report first. Gates
-   are pure checks: all must exit 0 before review. For Kiro Crew that is the
-   related-test runner / isort / flake8 / mypy, plus `tsc -p tsconfig.app.json`
-   for frontend changes; `scripts/local-gate.py` runs both surfaces' related sets
-   at once. **There is no automatic path to a full local suite**: `local-gate.py
-   --full` is for a human who asks; the agent never passes it. `related: 0` is
-   normal; exit 2 means nothing ran — fix that. **Deferring tests to CI defers
-   the full suites, never a gate:** read `references/gate-floor.md` (*Every gate
-   before every push*). **When CI
-   reports failing tests**: reproduce EXACTLY the node ids from
-   `gh run view <run-id> --log-failed`; fix; push.
+1. **Commit, then run `gates[]` on every pass.** Run `setup[]` once, only for a
+   `website/` diff (then also `npm ci` in `website/`), a screenshot or E2E; its failure
+   is an environment problem.
+   For Kiro Crew the gate is `pre_push_gate.py`: the CI checks this diff can fail,
+   the related tests included, side by side within the free memory. Start it in the
+   background with the development Python: it can take 20 minutes. It must exit 0
+   before review. It prints every failure at once: **fix them all, then rerun**.
+   Put its `Gate proof:` line in `## Tests`. **There is no
+   automatic path to a full local suite**: `local-gate.py --full` is for a human who
+   asks; the agent never passes it. **Deferring tests to CI defers the full suites,
+   never a gate:** read `references/gate-floor.md` (*Every gate before every push*).
+   **When CI reports failing tests**: reproduce EXACTLY the node ids from
+   `gh run view <run-id> --log-failed`, fix the root cause with every open review
+   finding, and run this phase again: ONE push carries all of it.
 
-   **The setup and gate lists are data** in `profiles/kirocrew.json`. **Before you add,
-   change or remove setup or a gate, read `references/gate-floor.md`.**
+   **Before you add, change or remove setup or a gate, read `references/gate-floor.md`.**
 
    - **Check exit codes, never piped output.** `cmd | tail` makes `$?` tail's status. Redirect to a file and test `$?`.
-   - The E2E, UI-copy, guard-caller, flake-ratchet, semgrep and file-split
-     checks each apply to some diffs: read `references/phase-2-gates.md` and run every one
-     that applies to this diff.
+   - The E2E, UI-copy, guard-caller and file-split checks each apply to some diffs:
+     read `references/phase-2-gates.md` and run every one that applies to this diff.
 
 2. **Local review — one subagent per profile reviewer**, briefed by
    `local_review.py --base refs/remotes/origin/<base>` from CI's own workflows, on the
@@ -327,17 +312,9 @@ identical tree. Read `references/rerun-red.md` first.
    **Then report the PR's full `https://.../pull/<n>` URL in your chat message.**
    **Prepare-only stops here** after one `pr_status.py` snapshot.
 
-3. **Record dispositions.** One comment per lane and one rationale per finding,
-   beginning `<!-- ai-review-disposition target=<lane> head=<prior-reviewed-sha> -->`.
-   Read `references/dispositions.md` before you post one.
-
-4. **Answer every open concern.** Enumerate what is outstanding, not just what is red:
-   ```bash
-   gh pr view <pr#> --json comments,reviews \
-     --jq '(.comments[]|"COMMENT \(.author.login): \(.body[0:200])"),(.reviews[]|"REVIEW \(.author.login) [\(.state)]: \(.body[0:200])")'
-   ```
-   plus `pr_findings.py` for unresolved inline threads. Post a disposition for every
-   item that is not a PASS and not already answered; resolve what you addressed.
+3. **Record dispositions, then answer every open concern** (steps 3 and 4). Before
+you post or claim either, read `references/dispositions.md` (*Phase 3 — Push &
+check*) and follow it.
 
 5. **Check the green, then poll.** Each cycle,
    `green_age.py --pr <n>` first, as `references/triage.md` (*green-age*) says.
@@ -351,9 +328,9 @@ identical tree. Read `references/rerun-red.md` first.
    - **20** → run `pr_findings.py` and **TRIAGE before re-pushing**, as
      `references/triage.md` says (read it first). A review finding that needs
      code goes through *Review repair routing*; then loop back to Phase 1 → 2 → 3.
-   - **10** → still running: arm the poll loop as `references/poll-running.md`
-     says (read it first; the call is in
-     `references/monitor-loop.md`), then END THE TURN. Never start a second driver beside
+   - **10** → running: arm the poll loop as `references/poll-running.md`
+     says (read it first; call: `references/monitor-loop.md`), do its "While it
+     runs" work, then END THE TURN. Never start a second driver beside
      a loop that may be active.
 
 ### Phase 4 — Land it
@@ -364,25 +341,9 @@ step 4). Unless the user put a hold on the merge, arm auto-merge:
 (no permission, repo setting, method not allowed) is a note, not a blocker; an
 outside author asks a maintainer to merge.
 
-**Keep the same loop running until the PR merges** (24-hour budget):
-
-- **Conflict** → Phase 1 rebase, related tests, push with the lease, then
-  re-arm auto-merge — a push clears it and may dismiss approvals; check the
-  approval names the new head and say so when it does not.
-- **Behind base, no conflict** → the exit-30 rule: a green re-check pushes nothing.
-- **A new red** after the base moved → triage it as Phase 3 exit 20.
-- **Merge queue ejection** (once the queue is on) → read the group's failing run,
-  fix it, or rerun it once after *Before you rerun a red test*, then re-arm.
-- **Merged** → report and call `autonudge_stop`.
-
-**Report** on the converged turn: the full PR URL, one-line status, commit SHA,
-whether auto-merge armed or why not, **every override** (lane, span, SHA,
-reason), every red-main fix PR opened, and any Low/nit left on purpose **plus
-how each was answered**.
-
-**Escalate** only on the four pause reasons under "Iteration budget", or on a spent
-budget with the PR still open. Hand over: what is red and why, unresolved
-Critical/High, the `pr_status.py` and `--rounds` output, and the PR's full URL.
+**Keep the same loop running until the PR merges.** As soon as you converge, read
+`references/merge-watch.md` and follow it: conflicts, a new red, queue ejection,
+what the report must contain and when to escalate.
 
 Before you narrow or widen a fix, or decline a reviewer's wider scope, read
 `references/phase-4-fixes.md`.

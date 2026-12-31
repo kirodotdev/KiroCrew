@@ -16,7 +16,14 @@ from types import SimpleNamespace
 import pytest
 
 from kiro_crew import mcp_discovery, mcp_oauth_discovery
-from kiro_crew.dashboard.chat_runner import _mark_mcp_oauth_completed, _on_mcp_oauth_request
+from kiro_crew.acp.mcp_session_report import McpSessionReport
+from kiro_crew.acp.types import EVENT_MCP_SERVER_INIT_FAILURE
+from kiro_crew.dashboard.chat_runner import (
+    _emit_mcp_oauth_request,
+    _mark_mcp_oauth_completed,
+    _on_mcp_oauth_request,
+    _publish_session_mcp_report,
+)
 from kiro_crew.dashboard.chat_utils import _expire_dead_child_oauth_meta
 from kiro_crew.dashboard.state import _ChatSlot
 
@@ -150,6 +157,30 @@ async def test_an_ended_sign_in_attempt_withdraws_its_link_and_the_next_offer_is
     await _on_mcp_oauth_request(turn, _event("figma"))
     assert slot.messages[1]["meta"]["oauth_url"] == _event("figma").oauth_url
     assert "superseded" not in slot.messages[0]["meta"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "end"),
+    [("connection timed out after 300000ms", "expired"), ("fetch failed", "failed")],
+)
+async def test_a_server_that_fails_after_the_answer_withdraws_its_link(
+    tmp_path, monkeypatch, error, end
+):
+    """The engine answers a sign-in after 60 s and runs it on: the server's later
+    failure is its end. Only a turn to failed counts, so the next link stays."""
+    _own(tmp_path, monkeypatch, {})
+    slot = _ChatSlot("s1")
+    turn = _turn(slot)
+    report = McpSessionReport()
+    monkeypatch.setattr(turn.client, "mcp_session_report", lambda: report, raising=False)
+    await _on_mcp_oauth_request(turn, _event("figma"))
+    report.record_event(EVENT_MCP_SERVER_INIT_FAILURE, "figma", error)
+    _publish_session_mcp_report(turn.state, slot, turn.client)
+    assert slot.messages[0]["meta"][end] is True
+    _emit_mcp_oauth_request(turn.state, slot, "figma", _event("figma").oauth_url)
+    _publish_session_mcp_report(turn.state, slot, turn.client)
+    assert slot.messages[-1]["meta"]["oauth_url"] == _event("figma").oauth_url
 
 
 @pytest.mark.asyncio

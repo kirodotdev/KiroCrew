@@ -35,6 +35,7 @@
  */
 import { readDecisions } from '../../pages/settings/decisionsPreview'
 import { isOverviewBuiltinSuppressed } from '../../pages/overviewBuiltins'
+import { isRelayedPane } from '../../lib/basePath'
 import { crewModeEnabled } from '../../lib/crewMode'
 import { isStandaloneDisplay } from '../../lib/standaloneLastRoute'
 import { isTouchFirst } from '../../lib/touchLayoutForm'
@@ -43,7 +44,7 @@ import { PREVIEW_CREW_CLIENT, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, pre
 import { i18nT } from '../../i18n/t'
 import { isMac } from '../../utils/platform'
 import { KIRO_SIGN_IN_SETTING_ID } from './kiroSignInSettingId'
-import { SETTINGS_KEYWORDS } from './settingsKeywords'
+import { FORMER_NAME_KEYS, SETTINGS_KEYWORDS } from './settingsKeywords'
 import { settingsTabLabel } from './settingsTabLabel'
 import { settingHelpText, type SettingEntry } from './settingsTypes'
 
@@ -176,6 +177,8 @@ export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
 /** With `dashboard.tips_enabled` off the rail can drop Discovery, and `sub=discovery`
  *  then self-heals to the first group -- so an offered hit would land without its control. */
 export const FEATURE_TIPS_SETTING_ID = 'chat.feature-tips'
+
+export const FAVORITE_SESSIONS_SETTING_ID = 'chat.favorite-sessions'
 
 /** Registry id of the About tab's one automatic-update switch (`utils/updateSwitches`). */
 export const GATEWAY_AUTO_UPDATE_SETTING_ID = 'about.update-overnight'
@@ -335,6 +338,7 @@ export function settingEntryOffered(
   if (entry.configKey === 'slack.conductor_mode') return crewModeEnabled()
   if (entry.id === REOPEN_LAST_PAGE_SETTING_ID) return isStandaloneDisplay()
   if (entry.id === TOUCH_LAYOUT_SETTING_ID) return isTouchFirst()
+  if (entry.id === FAVORITE_SESSIONS_SETTING_ID) return !isRelayedPane()
   if (entry.id === FEATURE_TIPS_SETTING_ID) return governance.tipsEnabled
   // About draws it where either updater owns the install.
   if (entry.id === GATEWAY_AUTO_UPDATE_SETTING_ID) return governance.updateSwitches.gateway || governance.updateSwitches.app
@@ -411,7 +415,9 @@ export function scoreSettingEntry(
   opts: { includeTab?: boolean } = {},
 ): SettingEntryScore | null {
   const localizedLabel = localizedSettingLabel(entry)
-  const kws = SETTINGS_KEYWORDS[entry.id]
+  const kws = FORMER_NAME_KEYS[entry.id]
+    ? [...(SETTINGS_KEYWORDS[entry.id] ?? []), i18nT(FORMER_NAME_KEYS[entry.id])]
+    : SETTINGS_KEYWORDS[entry.id]
 
   const localizedLabelMatch = fuzzyMatch(query, localizedLabel)
   const labelScore = Math.max(

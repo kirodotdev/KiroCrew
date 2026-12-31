@@ -1073,6 +1073,11 @@ async def api_connections_disconnect(request: web.Request) -> web.Response:
     except Exception as exc:  # noqa: BLE001 -- reported as a survivor, never skipped
         logger.warning("PAT cleanup failed for %s (%s)", slug, type(exc).__name__)
         surviving.append(_ACCESS_TOKEN_LABEL)
+    if token_removed or _ACCESS_TOKEN_LABEL in surviving:
+        # An open chat's engine still sends the token it started with.
+        from kiro_crew.dashboard.handlers.connections_access_token import drop_from_open_chats
+
+        await drop_from_open_chats(request)
 
     # A bare enqueue: SEL is warmed at gateway startup (sel.warm_sel_singleton).
     sel().log_api_access(
@@ -1103,6 +1108,10 @@ async def api_connections_disconnect(request: web.Request) -> web.Response:
             },
             status=502,
         )
+    from kiro_crew.apps import permissions_waiting_note
+
+    # The bell may ask for an approval that needed this sign-in.
+    await permissions_waiting_note.settle(request.app.get("state"))
     crew_held = crew_result is not None and bool(crew_result.get("removed"))
     # The native census is hidden only while Crew owns this Connection, as on the
     # card; a pair left over from a flag now off says nothing about the native grant.

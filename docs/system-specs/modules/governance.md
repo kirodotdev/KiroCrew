@@ -165,6 +165,34 @@ can reorder strictness or redefine matching):
   allow pattern keeps the literal, which meets no local path, so it refuses.
   POSIX is unchanged.
 
+  **Path matcher — non-canonical entries.** A normalized item has no trailing
+  or repeated separator and no `.` or `..` segment, so an entry spelled with
+  one (`~/secret/`, `~/secret//**`, `~/./secret/**`, `~/x/../secret/**`,
+  `~/secret/**/`) meets nothing as written. A **deny** is also matched as its
+  canonical reading (`_deny_readings`, from `_match_path` when the caller is
+  `_match_denied_path`): empty and `.` segments are dropped, each `..` is
+  applied to a literal segment before it, and a trailing separator reads as
+  the folder and everything under it (`~/secret/` is `~/secret` and
+  `~/secret/**`). A `..` after a glob, `~` or `$` segment is kept, since
+  collapsing it would drop the glob (`/a/**/../b`), so such an entry stays dead.
+  A `..` at the root stays there; on Windows a drive (`C:\`) and a share
+  (`\\srv\share`) are roots, so `C:\` and `\\srv\share\` are canonical, and
+  a device prefix (`\\.\`) gains no reading. A relative entry gains no reading,
+  since an item is always absolute, unless it starts with a glob (`**/x//**`),
+  which can still meet one. A reading that leaves only a root is that root and
+  nothing under it. A `[` with no closing `]` and a `~` inside a name
+  (`PROGRA~1`) are literals. The loader reads a deny's leading `$HOME` as the
+  matcher does (`_deny_pattern`), and skips a POSIX `~user` entry, whose
+  expansion is an account lookup. A bracket expression is kept whole, never cut at a
+  separator inside it, and a remote-workspace target is read with POSIX
+  separators on every gateway.
+  Each reading only adds matches, so a deny refuses more, never less. An
+  **allow** keeps its pattern as written, which refuses, since a reading would
+  admit more. `ScopedRuleset.from_dict` logs one WARNING for each such entry in
+  either mode (`_path_entry_shape`), naming the shape and whether the entry is
+  read in its canonical form or meets nothing. On Windows either separator
+  counts and a leading pair is a share root, not a repeated separator.
+
   **Path matcher — lexical-only contract.** The `path` matcher does **not**
   resolve symlinks (no `realpath`): a symlink lexically inside an allow-prefix
   (`<allow>/link -> <secret>/key`) passes the matcher even though the OS write
@@ -283,7 +311,14 @@ document is the **authority**; every tier below it may only **tighten** it:
 2. `KIROCREW_SECURITY_POLICY` env path — the local operator channel.
 3. companion-bundled resource (the `amazon` edition packages it; the public core
    passes `None`).
-4. `~/.kiro/crew/security_policy.json` — standalone operator-authored.
+4. `~/.kiro/crew/security_policy.json` — standalone operator-authored. On Linux the
+   sandbox launcher creates an absent one with a fixed placeholder document
+   (`home_policy_placeholder.PLACEHOLDER`), so its read-only mount has a file to land
+   on ([security](security.md)). A file with exactly those bytes counts as no file for
+   every reader: this loader, the CLI, the dashboard, the update checks and
+   `mcp_no_openssl`. Any other content is the operator's policy. Tier 2 naming a file
+   that holds the placeholder is refused as a missing file is. The document is also a
+   valid policy that names no scope, so an older build that finds it starts.
 5. none → `None` → editable secure-defaults (ungoverned ceiling).
 
 **Tiers 2–4 are mutually exclusive** (first present wins among them) and
@@ -1317,7 +1352,7 @@ pair cannot be removed either — usually the same reason the write failed — n
 the cache agree with the ceiling being adopted, and that is a boot refusal rather than
 something to log and continue past.
 
-`policy_cache` is bind-mount-hidden in **every sandbox tier** (`_STRICT_DIRS`,
+`policy_cache` is on the sandbox's Hides lists (`_STRICT_DIRS`,
 `_STANDARD_DIRS`, `_CC_DIRS`) as well as being in `security._SENSITIVE_HOME_DIRS`. Both
 are needed and they cover different things: `is_sensitive_path` gates the agent's
 in-process TOOL CALLS, but a spawned `python -c` does an OS `open()` that never routes
@@ -2507,7 +2542,7 @@ disposition:
   error is the safer posture there, and a transport that fails to start leaks
   nothing. `fail_closed=True` is the same disposition the authorization/admission
   chokepoints use (e.g. `capabilities.publish` in `publish_governance.py`,
-  `capabilities.theme_install` in `handlers/themes.py`, `capabilities.theme_persona`
+  `capabilities.theme_install` in `handlers/themes_gates.py`, `capabilities.theme_persona`
   in `chat_turn/prompt_assembly.py`) where a wrong permit lets bytes leave the box or ingests
   untrusted content. The ALLOW audit is disposition-split: a **governed** allow
   (a policy/profile governs `channels`, detected as the Decision's
@@ -2662,6 +2697,7 @@ four on-disk states:
     at the read is required: `UnicodeDecodeError` is not an `OSError`, so without
     it a corrupt-encoding file would escape uncaught and crash boot inside
     `assert_profiles_within_ceiling`.
+  - The warning for a parse error is written after bind recovery. A recovered bind logs `falling back to deny-all`. If no bind was recovered on this load, the warning says so and names no surface. `kirocrew policy validate` prints `INVALID, unbound (no bind recovered on this load)` for a file in `unrecoverable_files()` and `INVALID→deny-all` for any other fallback. Its failure summary is `⚠  some profiles failed validation`.
 - *Directory unenumerable* — `iterdir()` on the profiles dir raises. ONLY a
   `FileNotFoundError` is the NORMAL "no profiles configured" case (a fresh data
   home): publish an EMPTY index (policy-only), no warning. Every other `OSError`
@@ -3188,6 +3224,7 @@ real arguments** the ACP event carries:
 - `tool_kind == "edit"` + `raw_params["path"]` → `filesystem.write`.
 - `tool_kind == "fetch"` + `raw_params["url"]` → `network.egress` (the host is
   extracted from the URL so the `host` matcher applies).
+- The generic path walk (`platform.tool_paths.target_paths`) reads a tool's arguments only under `path`, `file_path`, `filePath` and `targetFile` (`TARGET_PATH_KEYS`), at any depth. The `filesystem.*` ceilings (`classify_tool_args` through `tool_calls._tool_arg_paths`) and the sensitive-path floor (`gate_tiers._tier_param_paths`) read paths through it. Two other readers add targets: an edit's `edit_target_candidates` also takes the file a `patchText` header or the ACP diff block names (`classify_tool_args`, `gate_tiers._tier_write_protected`), and a batch read's Image entries are read as above. Any other argument key is not read, so a tool that names its file only there is not judged by that path.
 
 Because the item under test is that extracted host, a `host`-matcher pattern
 that carries a character or shape no host can hold never matches. The checks run
@@ -3520,6 +3557,7 @@ denials leave the same forensic trail.
   PTY, which is an ungoverned plane by design (see below). A deployment that
   needs an actual bound on where the host can reach should treat the example
   as a starting point for defense-in-depth, not as sufficient on its own.
+  An ordinary `commands` deny pattern is a case-sensitive `fnmatchcase` over the command text (`matching._match_command`; only a pin-only built-in rule's pattern is judged on the argv instead, `matching._match_denied_command` through `argv_rule_hit`, and a pattern that is not a built-in rule's own pattern pins nothing in the security gate, `denied_rules._resolved_pin_ids`), so it also misses other spellings of a command it names: added quotes (`c''url`, `"curl"`), a wrapper (`env curl`, `cmd /c curl`), a path (`/usr/bin/curl`), a Windows alias (`iwr`, `Invoke-WebRequest`) and a cmd caret (`c^url`). An allow-mode `commands` list refuses command text it does not match, each of those spellings included. It matches the whole command line, so a chain whose text matches an allowed glob passes, unless `command_chains` is `each`, which also asks about each command of the chain (`evaluator.command_chain_refusal`). Neither setting bounds where an allowed command connects: `network.egress` governs the fetch tool only (above).
   One gateway-side egress is governed by host besides the fetch tool: the
   remote session git proxy (`remote_session/git_gateway.py`) asks
   `vet_and_audit("network.egress", <host>, agent=<calling agent>, fail_closed=True)` (`github.com`,
@@ -3925,7 +3963,7 @@ a sibling `capabilities.theme_install` `SCOPE_CATALOG` capability row
 (`capability_default=True`, same data-only shape — no `CONTRACT_VERSION` or
 evaluator change). Standalone it defaults to allow; a managed-fleet POLICY can
 ban pack installation wholesale. Consulted in `api_themes_install`
-(`handlers/themes.py`, via `governance_permits("capabilities.theme_install",
+(`handlers/themes_gates.py` `_theme_install_admission`, via `governance_permits("capabilities.theme_install",
 "", fail_closed=True)`) **before any fetch/clone**; a denying policy — or a
 governance-evaluation error (admission chokepoint fails closed) — returns `403`
 and ingests nothing.
@@ -4711,7 +4749,7 @@ its own — `resolve_selected_backend` degrades a now-denied persisted value to 
 floor with a logged reason on the next load, and the `PATCH
 /api/config/kirocrew` allowlist, `GET /api/config/schema`, `GET /api/acp-backends`
 and the provider factory all read the one derivation
-(`handlers/core_config_schema.py::_selectable_acp_backends`). `bootstrap_context` additionally
+(`dashboard/core_config_schema.py::_selectable_acp_backends`). `bootstrap_context` additionally
 re-runs that SAME gate over the config instance it is holding — that instance was
 normalised before the narrowing — rather than adding a second gate anywhere.
 
@@ -4965,8 +5003,8 @@ messaging transports (`messaging.session_trust.add_trusted_session`, the Slack a
 Telegram press handlers, the typed Trust reply's grant in `deliver_verdict`, a channel's `trust`
 decision): a press there approves the one tool. A crewmate's unset or stored Profile
 mode is clamped to the highest permitted mode (`clamp_session_mode`), and so is the
-owner's stored start mode for a plain New chat (`dashboard.default_approval_mode`,
-seeded by `dashboard/chat_default_mode.py`): a denied Reads or Trust leaves the chat on Normal,
+owner's stored start mode for a plain New chat or a fork the owner makes
+(`dashboard.default_approval_mode`, seeded by `dashboard/chat_default_mode.py`): a denied Reads or Trust leaves the chat on Normal,
 the create still succeeds, and its reply carries `default_mode_refused: "policy"`. A
 verdict still being installed is waited out first (`ensure_resolved`), so a passing
 deny is never what the chat starts on. Read sites mask
@@ -5386,7 +5424,11 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   every other playwright tool ask on each call. The probe cache is in memory and the
   spec is built at boot, before the first probe, so a server found with no list is
   remembered and `ensure_agent_materialized` rebuilds the spec at the next start
-  once it has one (`newly_listed`); the KAS projection reads the rebuilt spec. Until
+  once it has one (`newly_listed`). The same check asks for a rebuild when a server
+  lists other tools than the spec was written from, as an edited server can, so its new
+  tools get their grant before the next chat starts. The list counts as written from
+  once the spec is on disk (`spec_written`), so a rebuild that failed is asked for
+  again; the KAS projection reads the rebuilt spec. Until
   then the user-server sync (`add_sibling_grants`, the only caller passing
   `remembered=True`) reads the tool names the server's last successful probe listed,
   kept in `mcp-tool-names.json` under the data home (`mcp_tool_names_store`, written

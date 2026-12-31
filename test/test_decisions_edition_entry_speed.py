@@ -2,7 +2,7 @@
 
 ``DecisionModelEntry.latency_ms`` and ``max_in_flight`` are what a caller that paces
 itself reads through ``gate.capabilities()`` (the browser's step loop, the desktop
-agent's addressee check). Boot bounds both, ``entry_spec`` carries both to the
+agent's fast runs). Boot bounds both, ``entry_spec`` carries both to the
 provider spec, and an entry that declares neither keeps the values every entry was
 taken to declare before the fields existed.
 """

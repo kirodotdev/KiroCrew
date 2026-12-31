@@ -59,7 +59,7 @@ import AgentNoToolsNotice from '../pages/chat/AgentNoToolsNotice'
 import McpClientSecretNeededNotice, { clientSecretNeededServer } from '../pages/chat/McpClientSecretNeededNotice'
 import { backendGuardNoticeCopy } from '../pages/chat/backendGuardNoticeMatch'
 import StopEventCard from '../pages/chat/StopEventCard'
-import RecoveryCard, { resolveInjectCard } from '../pages/chat/RecoveryCard'
+import RecoveryCard, { resolveNoteCard, resolveWakeCard } from '../pages/chat/RecoveryCard'
 import { warmBriefBodyOf } from '../components/chat/WarmBriefCard'
 import { grillRowId } from '../components/chat/GrillCard'
 import { grillKeysSentAfter } from './protocol/grillMarker'
@@ -620,6 +620,15 @@ export interface AssistantBubbleOptions {
    *  a composer other than the main chat's (the Side Chat). Absent: the
    *  main-chat hint. */
   quoteHint?: string
+  /** The reply menu's Copy link, Pin and Mark unread, for a host that can land
+   *  on the reply again (a Bot's chat). Each is AssistantMessage's own prop of
+   *  the same name; absent, that item is not offered. */
+  slotKey?: string
+  pinned?: boolean
+  onTogglePin?: () => void
+  onShowPins?: () => void
+  markedUnread?: boolean
+  onToggleUnread?: () => void
 }
 
 /**
@@ -697,6 +706,12 @@ export function renderAssistantBubble(
       sessions={opts.sessions}
       activeSession={opts.activeSession}
       messageTs={opts.messageTs}
+      slotKey={opts.slotKey}
+      pinned={opts.pinned}
+      onTogglePin={opts.onTogglePin}
+      onShowPins={opts.onShowPins}
+      markedUnread={opts.markedUnread}
+      onToggleUnread={opts.onToggleUnread}
       variants={m.variants}
       variantIdx={m.variant_idx}
       turnStats={opts.hideTurnStats ? undefined : replyTurnStats(m, ctx.messages, ctx.index)}
@@ -791,6 +806,7 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
   {
     id: 'user',
     roles: ['user'],
+    match: m => resolveWakeCard(m) === null,
     // The user bubble's CONTENT is drawn by the same helper ChatPage uses
     // (pastes re-collapsed to chips, attachments as inline images and file
     // cards, folder chips), so a member DM or split pane shows exactly what
@@ -866,9 +882,9 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     // row, such as ChatPage's bubble, cannot outrank the card.
     id: 'recovery_inject',
     roles: ['*'],
-    match: m => m.role === 'inject' && resolveInjectCard(m) !== null,
+    match: m => resolveNoteCard(m) !== null,
     render: (m, ctx) => {
-      const parsed = resolveInjectCard(m)
+      const parsed = resolveNoteCard(m)
       if (!parsed) return null
       return ctx.row(<RecoveryCard parsed={parsed} disclosureKey={ctx.key} />)
     },
@@ -930,6 +946,13 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     id: 'warm_task_brief_claim',
     roles: ['*'],
     match: m => m.meta?.kind === 'warm_task_brief_claim',
+    render: () => null,
+  },
+  {
+    // Where a reset_conversation landed: the gateway's replay boundary, not a message.
+    id: 'conversation_reset',
+    roles: ['*'],
+    match: m => m.meta?.kind === 'conversation_reset',
     render: () => null,
   },
   {
@@ -1047,7 +1070,7 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     roles: ['file'],
     render: (m, ctx) => {
       const file = parseFileRecord(m.content)
-      return file ? ctx.row(<FileCard file={file} />) : null
+      return file ? ctx.row(<FileCard file={file} onFileOpen={ctx.onFileOpen} />) : null
     },
   },
   {

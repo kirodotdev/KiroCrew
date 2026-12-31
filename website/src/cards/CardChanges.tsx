@@ -6,6 +6,7 @@
  */
 import type { ReactNode } from 'react'
 import { useScrollEdges } from '../hooks/useScrollEdges'
+import { PartRestartNote, partRestartFromRows, partRestartWords } from '../components/settingRef/RestartRequiredBadge'
 import { i18nT } from '../i18n/t'
 import { effortLabel } from '../lib/effort'
 import { fmtList } from '../i18n/format'
@@ -418,15 +419,31 @@ export function AdditionLine({ addition, name }: { addition: CardAddition; name:
   )
 }
 
+/** One main row. The gateway sends a part restart as rows (`restarts_part`,
+ *  `restart_interrupts`, and `restart_scope` when it reaches every chat) worded in
+ *  English; a part this bundle has words for reads as one localized note, and a part it
+ *  does not know keeps the gateway's rows. */
+function MainRow({ c, author, wide }: { c: CardChange; author: string; wide: boolean }) {
+  if (c.addition) return <AdditionLine addition={c.addition} name={author} />
+  if (c.field === 'restarts_part' || c.field === 'restart_interrupts' || c.field === 'restart_scope') {
+    const words = partRestartWords(c.part)
+    if (words) {
+      return c.field === 'restarts_part'
+        ? <PartRestartNote words={words} wide={wide} testId="change-card-part-restart" />
+        : null
+    }
+  }
+  return <ChangeRow c={c} />
+}
+
 export function CardChanges({ changes }: { changes: CardChange[] }) {
   const author = useCardAuthor()
   const main = changes.filter(c => !c.detail)
   const details = changes.filter(c => c.detail)
+  const wide = partRestartFromRows(main)?.wide ?? false
   return (
     <>
-      {main.map((c, i) => (c.addition
-        ? <AdditionLine key={`add-${c.label}-${i}`} addition={c.addition} name={author} />
-        : <ChangeRow key={`${c.label}-${i}`} c={c} />))}
+      {main.map((c, i) => <MainRow key={`${c.addition ? 'add-' : ''}${c.label}-${i}`} c={c} author={author} wide={wide} />)}
       {details.length > 0 && (
         <details data-card-row="" data-testid="change-card-details" className="py-2">
           <summary className="cursor-pointer text-[12px] leading-5 text-muted hover:text-text">

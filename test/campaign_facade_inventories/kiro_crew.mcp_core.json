@@ -6,7 +6,6 @@
   "ConversationLog",
   "DIRECTIVE_TOOLS",
   "DeferredTool",
-  "HybridRetriever",
   "KiroCrewConfig",
   "KnowledgeStore",
   "MCP_CORE_SCHEMAS",
@@ -24,7 +23,6 @@
   "clear_vouch",
   "coerce_mcp_tool_args",
   "config_dir",
-  "create_embedder_from_config",
   "current_call_name",
   "current_call_raw_args",
   "current_caller",
@@ -70,7 +68,6 @@
   "structured_monitor_binding_key_for",
   "summarize_result",
   "validate_tool_args",
-  "vector_leg",
   "with_titles"
  ],
  "note": "S10: mcp_core.py became a mirror facade over mcp_core_parts/ (identity, gateway, governance, crew, history, radar_crew); these are the public names it bound before the split.",
@@ -80,7 +77,6 @@
   "ConversationLog": "kiro_crew.history",
   "DIRECTIVE_TOOLS": "kiro_crew.session_directive",
   "DeferredTool": "kiro_crew.mcp_shared",
-  "HybridRetriever": "kiro_crew.knowledge.retrieval",
   "KiroCrewConfig": "kiro_crew.config.loader",
   "KnowledgeStore": "kiro_crew.knowledge.store",
   "MCP_CORE_SCHEMAS": "kiro_crew.validation",
@@ -93,7 +89,6 @@
   "clear_vouch": "kiro_crew.session_directive",
   "coerce_mcp_tool_args": "kiro_crew.validation",
   "config_dir": "kiro_crew.config.loader",
-  "create_embedder_from_config": "kiro_crew.knowledge.embedder",
   "current_caller": "kiro_crew.mcp_caller",
   "dashboard_socket_path": "kiro_crew.dashboard.origin",
   "dedup_sweep": "kiro_crew.knowledge.dedup",
@@ -131,7 +126,6 @@
   "structured_monitor_binding_key_for": "kiro_crew.autonudge",
   "summarize_result": "kiro_crew.context_management",
   "validate_tool_args": "kiro_crew.validation",
-  "vector_leg": "kiro_crew.knowledge.retrieval",
   "with_titles": "kiro_crew.mcp_tool_titles"
  }
 }

@@ -34,6 +34,7 @@ from kiro_crew.mcp_discovery_config import (
     _load_agent_config,
     _load_mcp_json,
     _load_mcp_json_by_source,
+    _runs_headers_helper,
     _spec_client_id,
     _spec_scopes,
     list_servers,
@@ -677,6 +678,7 @@ def discover_servers_to_sync() -> list[McpServerInfo]:
             env=spec.get("env") or {},
             url=spec.get("url", ""),
             declared_type=_declared_type(spec),
+            runs_headers_helper=_runs_headers_helper(spec, "mcp.json"),
             headers=spec.get("headers") or {},
             scopes=_spec_scopes(spec),
             client_id=_spec_client_id(spec),
@@ -1211,6 +1213,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.mcp_entry import (  # noqa: F401
         lists_before_handlers,
     )
+    from kiro_crew.mcp_file_save import HalfSaved, read_settled  # noqa: F401
     from kiro_crew.mcp_gateway.apps import (  # noqa: F401
         strip_model_hidden_tools,
     )

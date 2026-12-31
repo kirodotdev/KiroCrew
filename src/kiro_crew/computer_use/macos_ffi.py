@@ -92,7 +92,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     CLICK_PAIR_DELAY_SECS,
     DRAG_STEP_DELAY_SECS,
     DRAG_STEPS,
-    K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
+    INPUT_SOURCE_STATES,
     K_CG_HID_EVENT_TAP,
     K_CG_MOUSE_EVENT_CLICK_STATE,
     K_CG_SCROLL_DELTA_AXIS_1,
@@ -421,8 +421,12 @@ def post_text(
     done: int = 0,
     total: int = 0,
     why_stop: "Callable[[], str] | None" = None,
+    soft_breaks: bool = False,
 ) -> None:
     """Type *text* into *pid* as unicode key events.
+
+    *soft_breaks*: each ``\\n`` goes out as Option+Return, which macOS text views take as a new
+    line and never as the Return that sends. The character U+000A counts as that Return there.
 
     Uses ``CGEventKeyboardSetUnicodeString`` with a keycode of 0 rather than a
     per-character keycode lookup: that makes the path layout-independent and able
@@ -464,7 +468,7 @@ def post_text(
     with no key held, and the refusal says how many characters were typed. *why_stop* is asked
     at the same place for every text, and any reason it gives ends the typing there.
     """
-    from kiro_crew.computer_use import served_call, structured
+    from kiro_crew.computer_use import keymap, served_call, structured
 
     libs = _frameworks()
     encoded = typable(text)
@@ -474,6 +478,8 @@ def post_text(
         buf = (c_uint16 * (len(units) // 2)).from_buffer_copy(units)
 
         def build(is_down: bool, buf: "Array[c_uint16]" = buf) -> "c_void_p | None":
+            if soft_breaks and buf[0] == 0x0A:
+                return _key_event(libs, keymap.KEYCODES["return"], is_down, keymap.FLAG_ALTERNATE)
             return _key_event(libs, 0, is_down, 0, buf)
 
         where = {"index": typed + 1, "total": total, "typed": typed}
@@ -845,12 +851,11 @@ def post_mouse_global(
 def mouse_button_down() -> bool:
     """Is a mouse button the drivers post (left, right or center) held right now?
 
-    ``CGEventSourceButtonState`` on ``kCGEventSourceStateHIDSystemState``, the table
-    Apple documents as the combined state of the hardware event sources posting from
-    the HID system, so it is where a button the operator holds shows. Whether a press
-    posted to the HID event tap shows there too (this gateway's own ``global`` drag in
-    flight, or another session's) has not been measured, so the guard is not relied on
-    to see one. The real-pointer guard refuses while a button reads held: the window
+    ``CGEventSourceButtonState`` on both tables of :data:`INPUT_SOURCE_STATES`: a button
+    held at this Mac shows in both, and one held over Screen Sharing only in the combined
+    session state. A press posted to the HID event tap (a ``global`` drag in flight, this
+    gateway's or another session's) shows too; one posted to a pid shows in neither. The
+    real-pointer guard refuses while a button reads held: the window
     server sends pointer events to the window that took the press until the button is
     released, not to the window under the point, so while a button is held no hit test
     answers where a posted click would go. The check can only ever add a refusal: an
@@ -858,28 +863,29 @@ def mouse_button_down() -> bool:
     """
     libs = _frameworks()
     return any(
-        bool(libs.cg.CGEventSourceButtonState(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, button))
+        bool(libs.cg.CGEventSourceButtonState(state, button))
         for button, _down, _up, _dragged in MOUSE_EVENT_TYPES.values()
+        for state in INPUT_SOURCE_STATES
     )
 
 
 def seconds_since_input(event_type: int) -> float:
-    """Seconds since the last event of *event_type* on the HID system state.
+    """Seconds since the last event of *event_type*, at this Mac or over Screen Sharing.
 
-    ``CGEventSourceSecondsSinceLastEventType`` on ``kCGEventSourceStateHIDSystemState``,
-    for the desktop agent's takeover poll and pointer rule. Raises when the frameworks
-    cannot be bound or the answer is not a finite number of seconds, so a caller that
+    ``CGEventSourceSecondsSinceLastEventType`` on both tables of
+    :data:`INPUT_SOURCE_STATES`, the newer of the two, for the desktop agent's takeover
+    poll and pointer rule and for a drawing's touch watch. Raises when the frameworks
+    cannot be bound or either answer is not a finite number of seconds, so a caller that
     cannot read the clock treats the person as active.
     """
     libs = _frameworks()
-    value = float(
-        libs.cg.CGEventSourceSecondsSinceLastEventType(
-            K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, int(event_type)
-        )
-    )
-    if value != value or value in (float("inf"), float("-inf")) or value < 0:
+    ages = [
+        float(libs.cg.CGEventSourceSecondsSinceLastEventType(state, int(event_type)))
+        for state in INPUT_SOURCE_STATES
+    ]
+    if any(age != age or age == float("inf") or age < 0 for age in ages):
         raise ComputerUseError("the input idle time could not be read")
-    return value
+    return min(ages)
 
 
 def post_mouse_drag_global(
@@ -964,8 +970,10 @@ __all__ = [
     "ax_is_process_trusted",
     "ax_owned_attr",
     "ax_perform",
+    "ax_range",
     "ax_range_length",
     "ax_retained_elements",
+    "ax_set_range",
     "ax_set_str",
     "ax_set_true",
     "ax_str",
@@ -977,6 +985,7 @@ __all__ = [
     "cf_is",
     "cf_number_int",
     "cf_string",
+    "cf_string_units",
     "cf_string_value",
     "TextTooLong",
     "TextLimit",
@@ -1025,6 +1034,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.computer_use.macos_ffi_ax import (  # noqa: F401
         _READ_SCOPE,
         _SETUP_CLICK,
+        _TOKEN_MARK,
+        _TOKEN_NUMBERS,
+        _TOKEN_SECS,
         AX_NOT_GRANTED,
         AX_TIMED_OUT_AFTER_SECS,
         MAX_ACTION_NAME_LEN,
@@ -1033,6 +1045,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         AXHit,
         AxReadScope,
         AxRun,
+        _ax_from_token,
         _ax_value_point,
         _ax_value_size,
         _bounded,
@@ -1063,11 +1076,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_perform,
         ax_perform_bounded,
         ax_pid,
+        ax_range,
         ax_range_length,
         ax_read_scope,
         ax_read_timed_out,
         ax_retained_elements,
         ax_set_bool,
+        ax_set_range,
         ax_set_str,
         ax_set_true,
         ax_set_true_bounded,
@@ -1080,6 +1095,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_url,
         ax_visible_run,
         ax_window_id,
+        ax_windows_by_id,
         release_all,
         retain,
         same_element,
@@ -1090,6 +1106,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FRAMEWORK_NAMES,
         _LIBPROC_FALLBACK_PATH,
         _OPTIONAL_FN_SPECS,
+        _SYM_AX_FROM_TOKEN,
         _SYM_AX_GET_WINDOW,
         _SYM_CG_SESSION_DICTIONARY,
         _SYM_RESPONSIBLE_PID,
@@ -1140,6 +1157,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         K_CG_EVENT_RIGHT_MOUSE_DOWN,
         K_CG_EVENT_RIGHT_MOUSE_DRAGGED,
         K_CG_EVENT_RIGHT_MOUSE_UP,
+        K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
+        K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
         K_CG_EVENT_SOURCE_STATE_PRIVATE,
         K_CG_MOUSE_BUTTON_CENTER,
         K_CG_MOUSE_BUTTON_LEFT,
@@ -1174,6 +1193,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_library,
         _type_ids,
         available,
+        ax_from_token_function,
         ax_get_window_function,
         cg_session_dictionary_function,
         frameworks,
@@ -1193,6 +1213,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         cf_number_double,
         cf_number_int,
         cf_string,
+        cf_string_units,
         cf_string_value,
         cf_true,
     )

@@ -27,47 +27,6 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 
-/** Per-extension color tokens for file-type icons in tiles, lists, the inline browser, and chips. */
-export const FILE_COLORS: Record<string, string> = {
-  // TypeScript / JavaScript
-  ts: 'text-blue-400',
-  tsx: 'text-blue-400',
-  js: 'text-yellow-400',
-  jsx: 'text-yellow-400',
-  // Python
-  py: 'text-green-500',
-  // Rust / Go
-  rs: 'text-orange-500',
-  go: 'text-cyan-500',
-  // JVM
-  java: 'text-red-500',
-  kt: 'text-purple-400',
-  // Ruby / PHP
-  rb: 'text-red-400',
-  php: 'text-indigo-400',
-  // C / C++
-  c: 'text-blue-300',
-  h: 'text-blue-300',
-  cpp: 'text-blue-300',
-  hpp: 'text-blue-300',
-  // Web
-  css: 'text-pink-400',
-  scss: 'text-pink-400',
-  html: 'text-orange-400',
-  // Config / data
-  json: 'text-yellow-300',
-  yaml: 'text-purple-300',
-  yml: 'text-purple-300',
-  toml: 'text-purple-300',
-  // Docs
-  md: 'text-emerald-400',
-  txt: 'text-muted',
-  log: 'text-muted',
-  // Shell
-  sh: 'text-green-400',
-  bash: 'text-green-400',
-}
-
 export type FileFamily =
   | 'document'
   | 'spreadsheet'
@@ -207,15 +166,6 @@ export function fileIconForFamily(family: FileFamily): LucideIcon {
 
 export function fileToneForFamily(family: FileFamily): string {
   return FAMILY_TONES[family]
-}
-
-export function colorForExt(path: string): string {
-  // `Object.hasOwn`, not a bare index with `||`: `FILE_COLORS` is an object literal, so
-  // a file named `x.constructor` or `x.__proto__` would resolve up the prototype chain
-  // to a truthy function or object and skip the fallback, handing a non-string to
-  // `className`. The extension comes from an untrusted path, so any key reaches here.
-  const extension = fileExtension(path)
-  return (Object.hasOwn(FILE_COLORS, extension) && FILE_COLORS[extension]) || 'text-muted'
 }
 
 /** Single icon lookup used by file chips, tiles, browsers and attachment cards. */

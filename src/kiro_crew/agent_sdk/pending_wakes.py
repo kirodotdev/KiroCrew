@@ -80,6 +80,11 @@ class PendingWakes:
             self.add(notice_id, PendingNotice(None, check_in=True, held=True))
 
     @property
+    def waiting(self) -> bool:
+        """Whether a notice waits for a turn to tell of it."""
+        return bool(self._notices)
+
+    @property
     def last_turn_failed(self) -> bool | None:
         """Whether the last turn failed; None while one runs, or when none was seen."""
         return {_FAILED: True, _ENDED: False}.get(self._turn)

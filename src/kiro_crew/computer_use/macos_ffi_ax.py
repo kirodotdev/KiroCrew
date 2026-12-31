@@ -36,7 +36,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from ctypes import c_bool, c_float, c_int32, c_uint32, c_void_p
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator, NamedTuple, Sequence
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, Sequence
 
 from kiro_crew.computer_use import ax_trust_probe
 from kiro_crew.computer_use.macos_ffi_bind import (
@@ -52,6 +52,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     CGPoint,
     CGSize,
     _frameworks,
+    ax_from_token_function,
     ax_get_window_function,
     logger,
     type_ids,
@@ -230,11 +231,13 @@ def ax_timed_out(err: int, elapsed_secs: float) -> bool:
 
 
 class AxReadScope:
-    """One snapshot's or lookup's reads: ``timed_out`` once any of them timed out."""
+    """One snapshot's or lookup's reads: ``timed_out`` once any of them timed out, or once the
+    monotonic time *ends* came."""
 
-    __slots__ = ("timed_out",)
+    __slots__ = ("ends", "timed_out")
 
-    def __init__(self) -> None:
+    def __init__(self, ends: "float | None" = None) -> None:
+        self.ends = ends
         self.timed_out = False
 
 
@@ -244,15 +247,17 @@ _READ_SCOPE: "ContextVar[AxReadScope | None]" = ContextVar("ax_read_scope", defa
 
 
 @contextmanager
-def ax_read_scope() -> Iterator[AxReadScope]:
-    """Stop every read in the block at its first timeout.
+def ax_read_scope(ends: "float | None" = None) -> Iterator[AxReadScope]:
+    """Stop every read in the block at its first timeout, and at the monotonic time *ends*,
+    which holds for a scope inside it too.
 
     Inside it, a read that :func:`ax_timed_out` classifies marks the scope, and every
     later read answers as unreadable (``-25204``, an empty value) without an AX call.
     An app that stopped answering would otherwise cost a full timeout per read: about
     five per node, over a walk of hundreds of nodes.
     """
-    scope = AxReadScope()
+    outer = _READ_SCOPE.get()
+    scope = AxReadScope(outer.ends if ends is None and outer is not None else ends)
     token = _READ_SCOPE.set(scope)
     try:
         yield scope
@@ -261,17 +266,27 @@ def ax_read_scope() -> Iterator[AxReadScope]:
 
 
 def ax_read_timed_out() -> bool:
-    """True when the calling thread's open read scope has met a timeout."""
+    """True when the calling thread's open read scope has met a timeout or its end."""
     scope = _READ_SCOPE.get()
+    if scope is not None and scope.ends is not None and time.monotonic() >= scope.ends:
+        scope.timed_out = True
     return scope is not None and scope.timed_out
 
 
 def _timed_call(call: Any, *args: Any) -> int:
-    """Run one AX C call and mark the open read scope if it timed out."""
-    started = time.monotonic()
+    """Run one AX C call on ``args[0]`` and mark the open read scope if it timed out.
+
+    In a scope with an end the call gets the time that is left: such a walk is dropped when
+    it is late, so a healthy read that is cut short costs nothing. The element has its usual
+    time again after it, for whoever asks it next."""
+    scope, started = _READ_SCOPE.get(), time.monotonic()
+    if scope is not None and scope.ends is not None:
+        left = min(AX_MESSAGING_TIMEOUT_SECS, max(0.01, scope.ends - started))  # 0 is no limit
+        _frameworks().ax.AXUIElementSetMessagingTimeout(args[0], c_float(left))
     err = int(call(*args))
+    if scope is not None and scope.ends is not None:
+        ax_bound(args[0])
     if err == AX_ERR_CANNOT_COMPLETE:
-        scope = _READ_SCOPE.get()
         if scope is not None and ax_timed_out(err, time.monotonic() - started):
             scope.timed_out = True
     return err
@@ -396,16 +411,18 @@ def ax_bool_opt(elem: Any, name: str) -> "bool | None":
         return cf_bool_value(value)
 
 
-def ax_switch_opt(elem: Any, name: str) -> "bool | None":
-    """Whether a switch is on by its attribute *name*: the number 1 or 0, or a boolean.
+def ax_switch_opt(elem: Any, name: str) -> "tuple[bool | None, bool]":
+    """Whether a switch is on by its attribute *name*, the number 1 or 0 or a boolean, and
+    whether it is in between, the 2 of a box that is ticked in part.
 
-    ``None`` for anything else: absent, a string, or the 2 of a box that is ticked in part.
+    ``(None, False)`` for anything else: absent, or a string.
     """
     with ax_owned_attr(elem, name) as (value, err):
         if err != AX_ERR_SUCCESS or value is None:
-            return None
+            return None, False
         said = cf_number_int(value)
-        return {0: False, 1: True}.get(said) if said is not None else cf_bool_value(value)
+        on = {0: False, 1: True}.get(said) if said is not None else cf_bool_value(value)
+        return on, said == 2
 
 
 def ax_is_settable(elem: Any, name: str) -> bool:
@@ -556,10 +573,18 @@ def _ax_value_size(elem: Any, name: str) -> "tuple[float, float] | None":
     return (float(out.width), float(out.height))
 
 
+def ax_range(elem: Any, name: str) -> "tuple[int, int] | None":
+    """Where a ``CFRange``-typed ``AXValue`` attribute starts and its length, or ``None``."""
+    out = CFRange()
+    if not _unbox_ax_value(elem, name, K_AX_VALUE_CF_RANGE, out):
+        return None
+    return int(out.location), int(out.length)
+
+
 def ax_range_length(elem: Any, name: str) -> "int | None":
     """The length of a ``CFRange``-typed ``AXValue`` attribute, or ``None``."""
-    out = CFRange()
-    return int(out.length) if _unbox_ax_value(elem, name, K_AX_VALUE_CF_RANGE, out) else None
+    found = ax_range(elem, name)
+    return None if found is None else found[1]
 
 
 def _unbox_ax_value(elem: Any, name: str, want_type: int, out: Any) -> bool:
@@ -851,6 +876,28 @@ def ax_set_str(elem: Any, name: str, value: str) -> int:
             return int(_frameworks().ax.AXUIElementSetAttributeValue(elem, key, payload))
 
 
+def ax_set_range(elem: Any, name: str, at: int, length: int) -> int:
+    """Set a ``CFRange``-typed AX attribute, such as the caret of a text field.
+
+    ``-25211`` with no AX call for :data:`AX_NOT_GRANTED`.
+    """
+    if elem is AX_NOT_GRANTED:
+        return AX_ERR_API_DISABLED
+    if not elem:
+        return AX_ERR_CANNOT_COMPLETE
+    libs = _frameworks()
+    span = CFRange(at, length)
+    with cf_string(name) as key:
+        box = c_void_p(libs.ax.AXValueCreate(K_AX_VALUE_CF_RANGE, ctypes.byref(span)))
+        if not key or not box:
+            release_all([box] if box else [])
+            return AX_ERR_CANNOT_COMPLETE
+        try:
+            return int(libs.ax.AXUIElementSetAttributeValue(elem, key, box))
+        finally:
+            libs.cf.CFRelease(box)
+
+
 def ax_set_true(elem: Any, name: str) -> int:
     """Set a boolean AX attribute to ``kCFBooleanTrue``.
 
@@ -904,12 +951,66 @@ def ax_window_id(window: Any) -> int:
     if window is AX_NOT_GRANTED:
         return 0
     getter = ax_get_window_function()
-    if getter is None or not window:
+    if getter is None or not window or ax_read_timed_out():
         return 0
     out = c_uint32(0)
-    if int(getter(window, ctypes.byref(out))) != AX_ERR_SUCCESS:
+    if _timed_call(getter, window, ctypes.byref(out)) != AX_ERR_SUCCESS:
         return 0
     return int(out.value)
+
+
+#: The third part of an element's token: the letters ``coco``, which every app has there.
+_TOKEN_MARK = 0x636F636F
+#: An app counts its elements up from a small number, its windows among the first.
+_TOKEN_NUMBERS = 1000
+#: Every number was asked for in 32 to 54 ms with TextEdit, and in 106 ms the first time.
+_TOKEN_SECS = 0.1
+
+
+def ax_windows_by_id(pid: int, window_ids: "Iterable[int]") -> "dict[int, Any]":
+    """Windows of *pid* by their CoreGraphics id, also those that its ``AXWindows`` leaves out.
+
+    **CALLER OWNS every element** (:func:`release_all`). The app is asked for its elements by
+    number until all of *window_ids* are there, for :data:`_TOKEN_SECS` at most. One counts
+    only when it is a window and has the id and the pid that were asked for, so what comes back
+    is never another one. Empty without the private symbol, or without the grant.
+    """
+    libs, make, wanted = _frameworks(), ax_from_token_function(), set(window_ids)
+    found: dict[int, Any] = {}
+    if make is None or pid <= 0 or not wanted or not _may_send():
+        return found
+    ends = time.monotonic() + _TOKEN_SECS
+    for number in range(_TOKEN_NUMBERS):
+        left = ends - time.monotonic()
+        if len(found) == len(wanted) or left <= 0 or ax_read_timed_out():
+            break
+        element = c_void_p(_ax_from_token(libs, make, pid, number))
+        if not element:
+            continue
+        libs.ax.AXUIElementSetMessagingTimeout(element, c_float(left))
+        # A control answers with the id of the window it is in, so the role counts too.
+        window_id = ax_window_id(element)
+        known = window_id in wanted and window_id not in found and ax_pid(element) == pid
+        if known:
+            left = max(0.001, ends - time.monotonic())  # 0 would mean the default of macOS
+            libs.ax.AXUIElementSetMessagingTimeout(element, c_float(left))
+        if known and ax_str(element, AX_ROLE) == AX_WINDOW:
+            found[window_id] = ax_bound(element)
+        else:
+            libs.cf.CFRelease(element)
+    return found
+
+
+def _ax_from_token(libs: Any, make: Any, pid: int, number: int) -> Any:
+    parts = ((pid, 4), (0, 4), (_TOKEN_MARK, 4), (number, 8))
+    raw = b"".join(value.to_bytes(size, "little") for value, size in parts)
+    data = c_void_p(libs.cf.CFDataCreate(None, raw, len(raw)))
+    if not data:
+        return None
+    try:
+        return make(data)
+    finally:
+        libs.cf.CFRelease(data)
 
 
 # ── The system-wide hit test, for the real-pointer guard ──

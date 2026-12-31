@@ -14,6 +14,22 @@ from conftest_guards import per_test_guard
 
 
 @per_test_guard
+def _reset_app_event_runs():
+    """A test must not inherit hook tasks or worker futures from another loop."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.apps.lifecycle")
+        if module is not None:
+            module._EVENT_RUNS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_app_auto_update_state():
     """Give every test an app update loop with no stop, hold, applying app or outcome.
 
@@ -55,14 +71,54 @@ def _forget_hook_load_backoff():
 
 
 @per_test_guard
+def _forget_connection_call_state():
+    """Give every test a Connection call path with no cached tool list or call in flight.
+
+    ``apps.connection_calls`` keeps each Connection's tool list in ``_tools_cache``
+    and each app's running calls in ``_in_flight``. A test that leaves either set
+    would hand a later test on the same worker another server's tools, or refuse
+    its calls as too many. Cleared before and after, so a test that never imported
+    the module pays one dict lookup.
+    """
+    calls = sys.modules.get("kiro_crew.apps.connection_calls")
+    if calls is not None:
+        calls._tools_cache.clear()
+        calls._in_flight.clear()
+    yield
+    calls = sys.modules.get("kiro_crew.apps.connection_calls")
+    if calls is not None:
+        calls._tools_cache.clear()
+        calls._in_flight.clear()
+
+
+@per_test_guard
+def _reopen_sign_in_renewals():
+    """Give every test a gateway that admits sign-in renewals.
+
+    ``connections.renewal_tasks`` stops admitting them when a restart or an exit drains,
+    and a test that drives either ends no process: left closed, every later renewal and
+    Disconnect on the worker would be refused. Cleared before and after, so a test that
+    never imported the module pays one dict lookup.
+    """
+    renewals = sys.modules.get("kiro_crew.connections.renewal_tasks")
+    if renewals is not None:
+        renewals._closed_by.clear()
+    yield
+    renewals = sys.modules.get("kiro_crew.connections.renewal_tasks")
+    if renewals is not None:
+        renewals._closed_by.clear()
+
+
+@per_test_guard
 def _forget_app_start():
     """Give every test a process that is starting no apps and has paused no boot group.
 
     ``boot_start._current`` keeps the apps the last gateway start in this process armed,
-    and ``cautious_boot._window_ends`` when its last group's pause ends. Left set, a
-    later test on the same worker that asks for an app of the same name would wait for a
-    start whose event loop is gone, or a paused group would wait out another test's
-    window. ``starting_servers`` holds session starts for that same start, so it is
+    and ``cautious_boot`` when its last group's pause ends (``_window_ends``) and that its
+    start is over (``_battery_started``). Left set, a later test on the same worker that
+    asks for an app of the same name would wait for a start whose event loop is gone, a
+    paused group would wait out another test's window, or a staggered start would read as
+    over. ``starting_servers`` holds session starts for that same start, so it is
     released too. ``tracking._launches`` names the spawns with a child no record names
     yet: a spawn a test left behind on a thread would make a later shutdown sweep wait
     for it. ``teardown._UNTOLD_CLOSES`` names the tabs an app is told of once it starts, each
@@ -79,6 +135,7 @@ def _forget_app_start():
         cautious = sys.modules.get("kiro_crew.dashboard.cautious_boot")
         if cautious is not None:
             cautious._window_ends = 0.0
+            cautious._battery_started = False
         tracking = sys.modules.get("kiro_crew.apps.backend_runtime.tracking")
         if tracking is not None:
             tracking._launches.clear()
@@ -162,7 +219,8 @@ def _forget_crew_api_stops_in_memory():
     """Give every test no installed-grant stop or App record write held in memory.
 
     ``local_authorization._WORKING`` (the grants that work in each record's last read or
-    write, and those a write in progress stops), its ``_RENEWED``, the owner's revokes that
+    write, and those a write in progress stops), its ``_RENEWED``, what each grant gives
+    (``local_authorization_given.GIVEN``), the owner's revokes that
     are not stored yet (``local_authorization_revoke_asked``) with what still runs for one
     (``_marking``, ``_STILL_STOPPING``), and ``crew_api_grant._RECORD_WRITES`` and
     ``_RECORD_WRITERS`` (each App's record writes, and the writers holding its lock now)
@@ -176,6 +234,7 @@ def _forget_crew_api_stops_in_memory():
         for name, attr in (
             ("kiro_crew.dashboard.local_authorization", "_WORKING"),
             ("kiro_crew.dashboard.local_authorization", "_RENEWED"),
+            ("kiro_crew.dashboard.local_authorization_given", "GIVEN"),
             ("kiro_crew.dashboard.local_authorization_revoke_asked", "_ASKED"),
             ("kiro_crew.dashboard.local_authorization_revoke_asked", "_UNSETTLED"),
             ("kiro_crew.dashboard.local_authorization_streams", "_marking"),

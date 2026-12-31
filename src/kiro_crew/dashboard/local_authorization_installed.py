@@ -44,6 +44,7 @@ from kiro_crew.apps.crew_api_grant import (
     unattended_tools,
 )
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard import local_authorization_damaged as damaged
 from kiro_crew.dashboard.local_authorization_audit import Change, write_audited
 from kiro_crew.sel import sel
 
@@ -84,6 +85,18 @@ def _live_of(state: Mapping[str, Any], app: str) -> list[tuple[str, dict[str, An
         for grant_id, grant in state["grants"].items()
         if la._live(grant) and grant.get("kind") == la.KIND_INSTALLED and grant.get("app") == app
     ]
+
+
+def _damaged_of(
+    state: Mapping[str, Any], app: str, install: str | None = None
+) -> list[tuple[str, dict[str, Any]]]:
+    """*app*'s damaged grants, for a caller that revokes them; not one of *install*."""
+    ids = [
+        gid
+        for gid, row in damaged.apps(state).items()
+        if row["app"] == app and not same_install_digest(row.get("install"), install)
+    ]
+    return [(gid, g) for gid in ids if (g := damaged.to_revoke(state, gid)) is not None]
 
 
 def _change(operation: str, grant_id: str, app: str, done: str) -> Change:
@@ -161,6 +174,7 @@ def turn_on(
         # Decided under the lock that also revokes, so a revoke cannot slip between.
         make = earned and create
         ended = [(gid, g) for gid, g in live if keep is None or gid != keep[0]]
+        ended += _damaged_of(state, app)
         for _gid, old in ended:
             la._revoke(old, now)
         if keep is None and not make:
@@ -190,7 +204,7 @@ def turn_on(
         else:
             grant_id, grant = keep
             operation = "update"
-            if (grant.get("pause") or {}).get("by") == la.PAUSED_BY_APP_OFF:
+            if damaged.shown_pause(grant).get("by") == la.PAUSED_BY_APP_OFF:
                 grant["status"] = la.ACTIVE
                 grant.pop("pause", None)
                 operation = "resume"
@@ -276,15 +290,14 @@ def narrow(store: la.LocalAuthorization, app: str, scopes: Iterable[str], *, cal
 
 
 def apps_with_grant(store: la.LocalAuthorization) -> list[str]:
-    """The Apps that have a live grant, active or paused."""
-    grants = store._read()["grants"].values()
-    return sorted(
-        {
-            str(g.get("app", ""))
-            for g in grants
-            if la._live(g) and g.get("kind") == la.KIND_INSTALLED
-        }
-    )
+    """The Apps that have a live grant, active or paused, or a damaged one."""
+    state = store._read()
+    names = {
+        str(g.get("app", ""))
+        for g in state["grants"].values()
+        if la._live(g) and g.get("kind") == la.KIND_INSTALLED
+    }
+    return sorted(names | {str(row["app"]) for row in damaged.apps(state).values()})
 
 
 def remove(
@@ -297,7 +310,8 @@ def remove(
 
     def ended(state: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
         live = _live_of(state, app)
-        return [(gid, g) for gid, g in live if not same_install_digest(g.get("install"), install)]
+        gone = [(gid, g) for gid, g in live if not same_install_digest(g.get("install"), install)]
+        return gone + _damaged_of(state, app, install)
 
     if not ended(store._read()):
         return []

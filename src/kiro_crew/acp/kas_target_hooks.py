@@ -41,8 +41,12 @@ ask without writing a decision row per hook.
 
 The target's hooks must appear in the session agent's list in the same order,
 each matched by an entry of its own, so a hook the target lists twice needs two
-there. A target that also declares a hook on another event is left out: nothing
-fires those for a sub-agent's own prompt, start or stop.
+there. A hook on another event (``agentSpawn``, ``userPromptSubmit``,
+``postToolUse``, ``stop``) does not keep a target out: nothing fires it for a
+sub-agent's own start, prompt, calls or stop, but none of those can refuse a call
+(``hooks.ScriptHook``: only a ``preToolUse`` exit 2 denies). :func:`declared_hooks`
+names them, so the session-start notice can say which hooks such a target starts
+without; the bundled shell-audit hook is not named.
 
 A mode switch moves the session to another entry of the batch, and the turn then
 fires that agent's hooks. So the question is asked from each registered target's
@@ -72,14 +76,16 @@ logger = logging.getLogger(__name__)
 
 #: An agent's own enabled hooks as :func:`declared_hooks` reads them: its
 #: ``preToolUse`` records and their own-name policy permissions in order, and
-#: whether it declares a hook on another event.
-OwnHooks = tuple[list[dict[str, Any]], bool]
+#: the other events it declares a hook on, as its file spells them, sorted; and
+#: whether the policy lets each of those hooks run in a chat of its own.
+OwnHooks = tuple[list[dict[str, Any]], tuple[str, ...], bool]
 
-#: :func:`hooks_left_out`'s answers: every hook that needs to runs; the spec also
-#: declares a hook on another event; a ``preToolUse`` hook has no entry of its own.
+#: :func:`hooks_left_out`'s answers: every hook that needs to runs; a
+#: ``preToolUse`` hook has no entry of its own; the hook policy refused one, or
+#: its permission could not be checked.
 RUN = ""
-OTHER_EVENT = "other-event"
 NOT_FIRED = "not-fired"
+POLICY_REFUSED = "policy-refused"
 
 
 #: The ``agents_dir_revision`` the outermost :func:`one_profile_snapshot` took before any read.
@@ -123,8 +129,9 @@ def declared_hooks(
     spec_file: Path | None = None,
 ) -> OwnHooks:
     """*spec*'s own enabled ``preToolUse`` hooks, in order, each as the record the
-    hook runner reads without its naming fields; and whether it declares an
-    enabled hook on any other event.
+    hook runner reads without its naming fields; and the other events it declares
+    an enabled hook on, less the bundled shell-audit hook, and whether the policy
+    lets each of those run.
 
     Each record carries where the spec came from (``spec_origin``): *origin*, or
     the one of the *folder* the spec was read from (``spec_hooks._user_dir_origin``).
@@ -147,16 +154,25 @@ def declared_hooks(
     hooks = [h for h in hooks if h.enabled and h.command.strip()]
     bundled = bundled_audit_hook_ids(agent, spec.get("hooks"), _OBJECT_EVENT_TO_HOOK_EVENT)
     pre = [h for h in hooks if h.event == HOOK_EVENT_PRE_TOOL_USE]
+    spelled = {v: k for k, v in _OBJECT_EVENT_TO_HOOK_EVENT.items()}
+    other = [h for h in hooks if h.event != HOOK_EVENT_PRE_TOOL_USE and h.id not in bundled]
+    others = tuple(sorted({spelled.get(h.event, h.event) for h in other}))
+    if folder is not None:
+        origin = _user_dir_origin(folder)
+    # Whether a chat of the agent's own would run them: the notice offers that chat only then.
+    runs = all(
+        _policy_permitted(each, session_key)
+        and _surface_event(each, agent, session_key) is not False
+        for each in (dataclasses.replace(h, spec_origin=origin) for h in other)
+    )
     if not pre:
-        return [], bool(hooks)
+        return [], others, runs
     pre = mark_host_imports(pre, bundled, spec_file, spec.get("hooks"))
     try:  # with the hook files the runner folds into each (``joined``)
         pre, unread = fold_hook_files(pre, checkout)[: len(pre)], False
     except Exception:  # noqa: BLE001 - an unread hook file leaves each hook unproven
         unread = True
     omitted = _HOOK_NAMING_FIELDS | {"joined"}
-    if pre and folder is not None:
-        origin = _user_dir_origin(folder)
     revision = _SPEC_PIN.get(None)
     pin = (revision, spec_file.name) if revision is not None and spec_file is not None else None
     stamped = [dataclasses.replace(h, spec_origin=origin, spec_revision=pin) for h in pre]
@@ -169,7 +185,7 @@ def declared_hooks(
         }
         for h, each in zip(pre, stamped)
     ]
-    return records, len(pre) != len(hooks)
+    return records, others, runs
 
 
 def _policy_permitted(hook: object, session_key: str) -> bool:
@@ -216,7 +232,7 @@ def session_hooks(agent: str, session_key: str, checkout: str | None = None) -> 
     from kiro_crew.mate_restriction_carry import session_hook_names
 
     if not agent:
-        return [], False
+        return [], (), True
     try:
         # These are KAS sessions, and KAS is sent Crew's own template for the
         # background helper, so its hooks are read as sent (``kas_folder`` set).
@@ -253,18 +269,16 @@ def hooks_left_out(own: OwnHooks, cover: list[dict[str, Any]]) -> str:
     """Why an agent's *own* ``preToolUse`` hooks would not all fire in a turn that
     fires *cover* (:func:`session_cover`), or :data:`RUN`.
 
-    :data:`RUN` for an agent with no such hook. Otherwise it may declare no hook
-    on another event (:data:`OTHER_EVENT`, asked first: no cover cures it), and
-    each ``preToolUse`` hook must meet an entry of *cover* of its own, in order
-    (:data:`NOT_FIRED`).
+    :data:`RUN` for an agent with no such hook. Otherwise each ``preToolUse`` hook
+    must be one the hook policy is known to let run (:data:`POLICY_REFUSED`)
+    and meet an entry of *cover* of its own, in order (:data:`NOT_FIRED`). A hook
+    on another event refuses no call, so it is not asked about.
     """
-    records, others = own
+    records = own[0]
     if not records:
         return RUN
-    if others:
-        return OTHER_EVENT
     if any(not record["policy_permitted"] for record in records):
-        return NOT_FIRED
+        return POLICY_REFUSED
     fired = iter(cover)
     return RUN if all(any(_covers(e, r) for e in fired) for r in records) else NOT_FIRED
 
@@ -388,12 +402,16 @@ def _targets_stale(provider: Any, agent: str, session_key: str, project_hooks: b
                 continue
             if cover is None:
                 cover = session_cover(agent, session_key, checkout)
-            if hooks_left_out(own, cover):
+            why = hooks_left_out(own, cover)
+            if why:
                 logger.info(
-                    "sub-agent %r declares a preToolUse hook the turn of %r does not fire; "
-                    "re-projecting the session",
+                    "sub-agent %r declares a preToolUse hook %s; re-projecting the session",
                     name,
-                    agent,
+                    (
+                        "the hook policy did not allow, or whether it may run could not be checked"
+                        if why == POLICY_REFUSED
+                        else f"the turn of {agent!r} is not known to run"
+                    ),
                 )
                 return True
         except KasAgentSpecAbsent:

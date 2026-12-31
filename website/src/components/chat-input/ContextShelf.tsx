@@ -1,11 +1,14 @@
-import { lazy, Suspense, useCallback, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
 import { offlineProps } from '../../utils/offline'
 import { usePaneOnline } from '../../lib/offlineReading'
 import { Trans } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
-import { Bot } from 'lucide-react'
+import { Bot, Loader2 } from 'lucide-react'
 import { api } from '../../api/client'
 import { crewLogProjectionsKey } from '../../hooks/useWebSocket'
+import { useAppSelector } from '../../store'
+import { selectPendingTurn, selectSlotStreamState, selectSlotTurnRunning } from '../../store/chatSlice'
+import { slotRowByKey } from '../../store/slotIndex'
 import { isOwnerOnlyRefusal } from '../sessionEnvironmentHooks'
 import AppIcon from '../AppIcon'
 import ContextBar, { contextTip, contextColor, composeContextReadout, contextPctClamped, fmtTokens } from '../ContextBar'
@@ -270,9 +273,135 @@ function CacheHitRate({ slot }: { slot: string }) {
   )
 }
 
+/** What the composer hands the popover so it can offer a manual compaction. */
+export interface ContextCompactControl {
+  /** The chat a press compacts. */
+  slot: string
+  /** Sends the chat's own `/compact`; the composer draft stays as it is. */
+  run: () => void
+  /** A stop is still landing on the chat. */
+  stopping: boolean
+  /** Why the composer takes no send right now (disconnected, or the chat is
+   *  locked), in the composer's own words, which can be empty when the host
+   *  says the reason elsewhere; null while it takes one. */
+  unavailable: string | null
+}
+
+/** The popover's Compact control: one press sends the chat's `/compact`. The
+ *  turn's own gate still answers a press, so every hold here only saves a press
+ *  whose answer is already known. */
+function CompactNowButton({ compact, placeholder = false, onPressed }: {
+  compact: ContextCompactControl
+  /** Drawn unseen and out of reach, only to hold the group's exact place
+   *  (its note runs to a different length per hold and per language). */
+  placeholder?: boolean
+  onPressed: () => void
+}) {
+  const noteId = useId()
+  // Taken away while it holds the keyboard focus (its host stops offering it,
+  // or a read made again names a backend with no `/compact`): the focus goes
+  // to the popover, not out to the page.
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    const button = buttonRef.current
+    return () => {
+      if (button && document.activeElement === button) button.closest<HTMLElement>('[data-testid="context-usage-popover"]')?.focus()
+    }
+  }, [])
+  // Either compaction holds the chat: a manual `/compact` is a turn of its own
+  // (so it also reads as `busy`, and its stream state tells it from a response),
+  // and an automatic one runs outside any turn, on the slot's own flag.
+  const compactingNow = useAppSelector(state =>
+    selectSlotStreamState(state, compact.slot) === 'compacting'
+    || !!slotRowByKey(state.dashboard.slots, compact.slot)?.compacting)
+  // Held only on a row that counts no messages. A chat with no row here, or one
+  // whose context reading was reset by a model switch, still has turns to fold.
+  const noMessages = useAppSelector(state => slotRowByKey(state.dashboard.slots, compact.slot)?.messages === 0)
+  // A send of this chat the server has not confirmed yet: the mark a send
+  // leaves, which its turn's first frame, its end or its refusal lifts. It
+  // holds the control from a press until the chat reports the turn, with no
+  // clock of its own, so a slow gateway cannot let a second press through.
+  const sendPending = useAppSelector(state => selectPendingTurn(state, compact.slot))
+  // A response is running: the chat's own turn, behind which a `/compact`
+  // would queue. Background sub-agents alone are not one: a person's send
+  // starts a turn beside them, so the control stays ready while only they run,
+  // though the composer reads busy then.
+  const turnRunning = useAppSelector(state => selectSlotTurnRunning(state, compact.slot))
+  const heldFor = compactingNow
+    ? null
+    : compact.unavailable
+      ?? (turnRunning || compact.stopping || sendPending
+        ? i18nT('components.chatInput.compact_after_response')
+        : noMessages
+          ? i18nT('components.chatInput.compact_nothing_yet')
+          : null)
+  return (
+    <div
+      className={placeholder ? 'mt-2 pt-2 border-t border-border invisible' : 'mt-2 pt-2 border-t border-border'}
+      aria-hidden={placeholder || undefined}
+      data-testid={placeholder ? 'context-compact-reading' : undefined}
+    >
+      <Btn
+        ref={buttonRef}
+        className="w-full justify-center px-2 py-[3px] text-[11px]"
+        busy={compactingNow && !placeholder}
+        disabled={placeholder || (!compactingNow && heldFor != null)}
+        tabIndex={placeholder ? -1 : undefined}
+        aria-describedby={noteId}
+        onClick={() => { if (placeholder) return; compact.run(); onPressed() }}
+        data-testid={placeholder ? undefined : 'context-compact-now'}
+      >
+        {compactingNow && <Loader2 size={11} className="shrink-0 animate-spin" aria-hidden="true" />}
+        {i18nT(compactingNow ? 'pages.chat.chatFooter.compacting' : 'components.chatInput.compact_now')}
+      </Btn>
+      {/* What a press does, or why it is held: a compaction cannot be undone
+          for the agent, so the line stays on screen instead of in a tooltip. */}
+      <div id={noteId} className="mt-1 text-[10px] text-muted" data-testid={placeholder ? undefined : 'context-compact-note'}>
+        {heldFor || i18nT('components.chatInput.compact_explainer')}
+      </div>
+    </div>
+  )
+}
+
+/** The popover's Compact group for one open of the popover. Whether the chat's
+ *  backend takes a manual `/compact` turns on its agent, harness and live
+ *  session, which the composer cannot see, so no answer is kept: this mounts
+ *  with the open popover, asks once, and its answer goes when the popover
+ *  closes (`gcTime: 0`). Nothing an earlier open read is drawn or acted on, and
+ *  within one open the answer is not asked for again on focus or reconnect. The
+ *  threshold slider reads the same route under its own cached query; the two
+ *  share nothing, so this read cannot disturb a threshold being set. */
+function CompactGroup({ compact, reserve, onPressed }: {
+  compact: ContextCompactControl
+  /** Hold the group's place while the read is out. False where the slider's
+   *  last read named a backend with no `/compact`: that popover stays as it is. */
+  reserve: boolean
+  onPressed: () => void
+}) {
+  const unsupported = useQuery({
+    queryKey: ['slot-manual-compact', compact.slot],
+    queryFn: ({ signal }) => api.chatSlotAutocompact(compact.slot, signal).then(read => read.manual_compact_unsupported ?? null),
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
+    // A browser that reports itself offline still reaches a local gateway; a
+    // paused read would leave the group waiting for an answer nobody fetches.
+    networkMode: 'always',
+  })
+  // The group itself, unseen and out of reach, holds its own place: the card
+  // does not move under a pointer on the slider when the answer comes.
+  if (unsupported.isPending) return reserve ? <CompactNowButton compact={compact} placeholder onPressed={onPressed} /> : null
+  // A backend this open's read names takes no manual `/compact`. A failed read
+  // hides nothing: the turn's own gate answers a press on such a backend.
+  if (unsupported.data) return null
+  return <CompactNowButton compact={compact} onPressed={onPressed} />
+}
+
 /** The context-window readout and its popover (usage, model, the per-session
- *  auto-compact threshold). */
-export function ContextUsageControl({ contextPct, contextUnknown = false, contextUsedTokens, contextWindowTokens, derivePctFromUsed, showContextPct, showContextTokens, shelfCompact, modelName, cacheSlot, ctxPopoverOpen, setCtxPopoverOpen, autoCompactThreshold }: {
+ *  auto-compact threshold, a manual compaction). */
+export function ContextUsageControl({ contextPct, contextUnknown = false, contextUsedTokens, contextWindowTokens, derivePctFromUsed, showContextPct, showContextTokens, shelfCompact, modelName, cacheSlot, ctxPopoverOpen, setCtxPopoverOpen, autoCompactThreshold, compact }: {
   contextPct: number
   /** No reading for this slot yet: rendered as unknown, never as a measured 0%. */
   contextUnknown?: boolean
@@ -288,6 +417,8 @@ export function ContextUsageControl({ contextPct, contextUnknown = false, contex
   ctxPopoverOpen: boolean
   setCtxPopoverOpen: (update: (open: boolean) => boolean) => void
   autoCompactThreshold: ReturnType<typeof useAutoCompactThreshold>
+  /** Offers a manual compaction in the popover; none draws no control. */
+  compact?: ContextCompactControl | null
 }) {
   const { autoCompactQuery, autoCompact, autoCompactError, setAutoCompactError, pushAutoCompact } = autoCompactThreshold
   const harnessManagedNote = harnessManagedNoteBackend(autoCompact)
@@ -361,7 +492,7 @@ export function ContextUsageControl({ contextPct, contextUnknown = false, contex
         side="top"
         align="end"
         sideOffset={4}
-        className="w-52"
+        className="w-[min(13rem,calc(100vw-16px))]"
         data-testid="context-usage-popover"
       >
                 <div className="flex items-center justify-between mb-2">
@@ -450,6 +581,9 @@ export function ContextUsageControl({ contextPct, contextUnknown = false, contex
                       </div>
                     )}
                   </div>
+                )}
+                {compact && (
+                  <CompactGroup compact={compact} reserve={!autoCompact?.manual_compact_unsupported} onPressed={() => setCtxPopoverOpen(() => false)} />
                 )}
       </PopoverContent>
   </Popover>

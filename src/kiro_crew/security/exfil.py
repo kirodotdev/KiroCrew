@@ -1440,6 +1440,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NC_FILE_REDIRECT_RULE,
         _POWERSHELL_SEARCH_VERB,
         _READ_ONLY_GH,
+        _also_judging_hash_readings,
         _backslashes_are_quoted_literals,
         _data_at_carveout_allows,
         _exfil_rule_id_for_match,
