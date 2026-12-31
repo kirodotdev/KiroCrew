@@ -75,9 +75,10 @@ from typing import TYPE_CHECKING, Sequence
 
 from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import _facade_mirror
-from kiro_crew.computer_use import served_call, types, windows_desktop
+from kiro_crew.computer_use import backend, served_call, types, windows_desktop
 from kiro_crew.computer_use.types import (
     ERR_CLICKS_SENT,
+    ERR_PARTLY_SENT,
     ComputerUseError,
     ComputerUseUnsupported,
     PartialPointerGesture,
@@ -788,12 +789,12 @@ def post_mouse_click(x: float, y: float, *, button: str, count: int) -> None:
 
     * Nothing inserted at all raises :class:`ComputerUseUnsupported` saying nothing was
       sent, the pointer did not move and why Windows refused it.
-    * Anything else short, and a no before a further click, raises
+    * Anything else short, and whatever stops a further click, raises
       :class:`PartialPointerGesture` with ``pointer_moved`` True, because the move is
       record 0; a rejected release raises it with the release's own held-button message.
 
     A raise from the batch leaves the count unknown, so the button is released as if it
-    went down.
+    went down. What stops the first click with nothing sent is raised as it is.
     """
     flags = _MOUSE_FLAGS.get(button)
     if flags is None:
@@ -806,23 +807,25 @@ def post_mouse_click(x: float, y: float, *, button: str, count: int) -> None:
     for sent in range(count):
         if sent:
             time.sleep(types.NEXT_CLICK_SETTLE_SECS)
-        why = asked() if asked else None
-        if sent and not why and time.monotonic() - pressed > _double_click_secs():
-            why = _CLICK_TOO_LATE
-        if why:
-            if not sent:
-                raise ComputerUseError(why)
-            raise PartialPointerGesture(
-                ERR_CLICKS_SENT.format(why=why.rstrip("."), sent=sent, count=count),
-                pointer_moved=True,
-            )
-        click = [_move_to(x, y), _mouse_event(down), _mouse_event(up)]
-        pressed = time.monotonic()
         try:
-            accepted, error = _send(click)
-        except Exception:
-            _send_release([_mouse_event(up)], controls=held, gesture="click")
-            raise
+            why = asked() if asked else None
+            if sent and not why and time.monotonic() - pressed > _double_click_secs():
+                why = _CLICK_TOO_LATE
+            if why:
+                raise ComputerUseError(why)
+            click = [_move_to(x, y), _mouse_event(down), _mouse_event(up)]
+            pressed = time.monotonic()
+            try:
+                accepted, error = _send(click)
+            except Exception:
+                _send_release([_mouse_event(up)], controls=held, gesture="click")
+                raise
+        except Exception as exc:
+            if not sent:
+                raise
+            why = backend.failure_words("click", exc).rstrip(".")
+            text = ERR_CLICKS_SENT.format(why=why, sent=sent, count=count)
+            raise PartialPointerGesture(text, pointer_moved=True) from exc
         if accepted >= len(click):
             continue
         total = count * len(click)
@@ -911,8 +914,9 @@ def post_mouse_drag(
       :class:`PartialPointerGesture` says the button was never pressed;
     * the press went out: the travel stops at the first move Windows refuses, the
       release runs in a ``finally`` aimed at the last point that went out, and a short
-      travel raises :class:`PartialPointerGesture` naming that point. A travel point or
-      a release that refuses raises it too, carrying that refusal's message.
+      travel raises :class:`PartialPointerGesture` naming that point. A travel point that
+      raises is one too, saying that a part was sent, and so is a release that refuses,
+      carrying that refusal's message.
 
     Every :class:`PartialPointerGesture` here has ``pointer_moved`` True: the press
     batch's move went out. A raise from the press batch leaves its count unknown, so the
@@ -963,6 +967,10 @@ def post_mouse_drag(
                 if sent < 1:
                     break
                 aim, reached = move, index
+        except Exception as exc:
+            why = backend.failure_words("drag", exc).rstrip(".")
+            text = ERR_PARTLY_SENT.format(why=why, gesture="drag")
+            raise PartialPointerGesture(text, pointer_moved=True) from exc
         finally:
             # A failed release raising from ``finally`` replaces whatever the travel
             # raised, and that precedence is deliberate: a held button is worse than a

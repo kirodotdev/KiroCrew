@@ -129,7 +129,12 @@ _POSTED_NO_CONTROL = (
     '"sky_click"'
 )
 
-#: The same where a control is that changed since: no way to press it before it is read.
+#: After an ``auto`` click that went on to its second step.
+_SECOND_STEP = (
+    ". Nothing at that point can be pressed as a control, so the click was made with sky_click"
+)
+
+#: Where a control is that changed since: no way to press it before it is read.
 _POSTED_ANOTHER = (
     ". The control at that point is not as the last computer_get_state showed it: it appeared, "
     "moved or changed since. So the click was sent to the app as an event, and many apps ignore "

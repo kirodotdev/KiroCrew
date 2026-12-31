@@ -485,6 +485,18 @@ class ComputerUseBackend(abc.ABC):
         x, y = point
         return ERR_NO_CONTROL_AT_POINT.format(app=app.bundle_id or app.name, x=int(x), y=int(y))
 
+    def under_sky_click(
+        self, app: AppRef, point: "tuple[float, float]"
+    ) -> "tuple[AppRef, ...] | None":
+        """The other apps' windows over *point*, where an ``auto`` click may go on to ``sky_click``.
+
+        Asked only of a backend that :attr:`posts_points`, when no control was found there.
+        ``None``, the default, is no ``sky_click`` here, an *app* that does not say that neither a
+        control nor a password field is there, or windows that cannot be read: the click keeps the
+        ``auto`` route. Must never raise.
+        """
+        return None
+
     def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
         """*app*'s window rect ``(x, y, w, h)`` in top-left screen coordinates, or ``None``.
 
@@ -991,6 +1003,21 @@ def run_launch(
     )
 
 
+def failure_words(label: str, exc: Exception) -> str:
+    """What the model is told of *exc*, which ended *label*. For an ``except`` block.
+
+    A ``ComputerUseError`` message is written for a model, so it passes through
+    verbatim, WITHOUT the ``Error: `` prefix (the dispatch layer adds that exactly
+    once). Anything else is logged with a traceback and reported generically by *label*
+    and exception type only: an unexpected exception's ``str`` can carry internal
+    paths, and a model does not benefit from a stack-shaped message.
+    """
+    if isinstance(exc, ComputerUseError):
+        return str(exc)
+    logger.warning("computer-use %s failed: %s", label, exc, exc_info=True)
+    return f"{label} failed unexpectedly ({type(exc).__name__})"
+
+
 def run_guarded(label: str, run: "Callable[[], DriverResult]") -> DriverResult:
     """Run *run*, converting every failure into ``DriverResult(ok=False, ...)``.
 
@@ -1000,13 +1027,9 @@ def run_guarded(label: str, run: "Callable[[], DriverResult]") -> DriverResult:
     exception escaping into it takes the tool call down rather than returning a
     result the model can reason about.
 
-    A ``ComputerUseError`` message is written for a model, so it passes through
-    verbatim, WITHOUT the ``Error: `` prefix (the dispatch layer adds that exactly
-    once). A :class:`PartialPointerGesture` also carries whether its delivered part
-    moved the real pointer, which becomes ``moved_pointer`` so the service can say
-    so. Anything else is logged with a traceback and reported generically by *label*
-    and exception type only: an unexpected exception's ``str`` can carry internal
-    paths, and a model does not benefit from a stack-shaped message.
+    :func:`failure_words` says what failed. A :class:`PartialPointerGesture` also carries
+    whether its delivered part moved the real pointer, which becomes ``moved_pointer`` so
+    the service can say so.
 
     Stateless, so it is safe on any number of worker threads at once. A ctypes
     fault (a segfault or an access violation) is NOT catchable here. The
@@ -1015,12 +1038,9 @@ def run_guarded(label: str, run: "Callable[[], DriverResult]") -> DriverResult:
     """
     try:
         return run()
-    except ComputerUseError as exc:
-        moved = isinstance(exc, PartialPointerGesture) and exc.pointer_moved
-        return DriverResult(ok=False, text=str(exc), moved_pointer=moved)
     except Exception as exc:
-        logger.warning("computer-use %s failed: %s", label, exc, exc_info=True)
-        return DriverResult(ok=False, text=f"{label} failed unexpectedly ({type(exc).__name__})")
+        moved = isinstance(exc, PartialPointerGesture) and exc.pointer_moved
+        return DriverResult(ok=False, text=failure_words(label, exc), moved_pointer=moved)
 
 
 def unsupported_snapshot(app: AppRef) -> Snapshot:

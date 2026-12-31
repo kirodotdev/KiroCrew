@@ -164,12 +164,9 @@ class TestClickEnums:
         )
         assert clean["click_method"] == method
 
-    def test_sky_click_IS_a_shipped_method_but_must_be_named(self):
-        """``sky_click`` ships, but uses private SkyLight ABI, so it is reachable only by NAME.
-
-        It covers a canvas behind another app's overlay, which no public method can click.
-        ``auto`` never resolves onto it (see ``TestAutoNeverResolvesToAPrivateOrPointerPath``).
-        """
+    def test_sky_click_IS_a_shipped_method(self):
+        """``sky_click`` covers a canvas behind another app's overlay, which no public method
+        can click. A caller can name it, and ``point_click`` goes on to it by itself."""
         assert CLICK_METHOD_SKY_CLICK in CLICK_METHODS
         clean = mcp_computer._validate_args(
             TOOL_CLICK,

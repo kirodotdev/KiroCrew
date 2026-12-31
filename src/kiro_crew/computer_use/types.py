@@ -775,8 +775,9 @@ ERR_POINT_NOT_OWNED = (
     "whatever application is there. Use click_method 'app_post' (or 'accessibility' "
     "with an element_index), which deliver to '{app}' directly."
 )
-#: After why the next click of the real pointer was not sent. What went out before it stays.
+#: After why a click or a drag stopped, when a part of it had gone out. That part stays.
 ERR_CLICKS_SENT = "{why}. {sent} of {count} clicks had gone out by then."
+ERR_PARTLY_SENT = "{why}. A part of the {gesture} was already sent."
 ERR_UNKNOWN_MOUSE_BUTTON = "unknown mouse_button '{button}'."
 #: An unknown drag ``path``. Refused rather than defaulted to straight, for the same
 #: reason an unknown mouse button is refused: a substituted shape draws a DIFFERENT
@@ -965,11 +966,11 @@ class ComputerUseUnsupported(ComputerUseError):
 
 
 class PartialPointerGesture(ComputerUseUnsupported):
-    """A real-pointer gesture the system accepted only part of.
+    """A pointer gesture of which only a part went out, which the message says.
 
-    ``pointer_moved`` says whether the part that did land moved the operator's real
-    pointer. The driver reports it as ``DriverResult.moved_pointer``, so the refusal
-    still tells the model the pointer stays where that part left it.
+    ``pointer_moved`` says whether that part moved the operator's real pointer. The
+    driver reports it as ``DriverResult.moved_pointer``, so the refusal still tells the
+    model the pointer stays where that part left it.
     """
 
     def __init__(self, message: str, *, pointer_moved: bool) -> None:

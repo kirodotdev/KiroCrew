@@ -222,18 +222,18 @@ _REFUSAL_OUTSIDE_WINDOW = (
 )
 _REFUSAL_WINDOW_MOVED = (
     "the sky_click target window moved or changed size while the click waited to be "
-    "sent, so the point may now be over a different control. No mouse event was sent; "
+    "sent, so the point may now be over a different control. Nothing was pressed there; "
     "call computer_get_state again and aim from the new state"
 )
 _REFUSAL_WINDOW_RETITLED = (
     "the sky_click target window shows something else now, with a title that computer use may "
-    "not drive. No mouse event was sent; ask the user to show another tab or document in it"
+    "not drive. Nothing was pressed in it; ask the user to show another tab or document there"
 )
 _REFUSALS_WINDOW_CHANGED = {
     apps_macos.WINDOW_MOVED: _REFUSAL_WINDOW_MOVED,
     apps_macos.WINDOW_REFUSED: _REFUSAL_WINDOW_RETITLED,
     apps_macos.WINDOW_UNCONFIRMED: "the title of the sky_click target window could not be read, "
-    "so it is not known whether computer use may drive it now. No mouse event was sent; try "
+    "so it is not known whether computer use may drive it now. Nothing was pressed in it; try "
     "again once the app is idle",
 }
 _REFUSAL_PSN = (
@@ -608,6 +608,8 @@ def sky_click(
     point came from refuses, with no mouse event sent and the focus released: a window
     that moved or resized meanwhile would take the click at another place in it. So does a
     title that may not be driven: a window keeps its id and its rect when its tab changes.
+    The recipe takes a moment before it comes to the point, so both are read once more right
+    before the first press there, and then nothing is pressed in the window.
 
     Contracted to raise :class:`ComputerUseError` — never a ctypes error and never
     an ``OSError`` — so ``macos_driver``'s ``_guarded`` seam turns every failure
@@ -650,13 +652,18 @@ def sky_click(
         ) as built:
             served_call.check()
             focused, earlier = False, apps_macos.borrowed_fronts.get(int(pid))
-            try:
-                focused = _begin_synthetic_focus(spi, pid=pid, window_id=window_id)
+
+            def confirm() -> None:
+                """Raise when the window may not be pressed now. Stop is looked at last."""
                 changed = apps_macos.window_changed(window_id, pid, rect)
                 if changed:
                     raise ComputerUseError(_REFUSALS_WINDOW_CHANGED[changed])
                 served_call.check()
-                _post_recipe(spi, built, pid=pid)
+
+            try:
+                focused = _begin_synthetic_focus(spi, pid=pid, window_id=window_id)
+                confirm()
+                _post_recipe(spi, built, pid=pid, confirm=confirm)
             finally:
                 try:
                     if focused:
@@ -909,6 +916,7 @@ def _post_recipe(
     built: "Sequence[tuple[SkyClickStep, c_void_p]]",
     *,
     pid: int,
+    confirm: "Callable[[], None]",
 ) -> None:
     """Post every event :func:`_built_recipe` built, in order, and each of them once.
 
@@ -916,12 +924,19 @@ def _post_recipe(
     so the last up is posted whenever a press is out, and each step settles for its
     own ``delay_after``.
 
+    *confirm* raises when the window may not be pressed any more. It is asked right before the
+    first press at the point: by then the click's own move can have made a control show there, and
+    a browser another tab. Before the second one only whether the call may still act is asked,
+    since the app can be busy with the first and give no title.
+
     The public per-pid post is only for a macOS without the private one, never a second one:
     both reach the app, so it would hear every press twice.
     """
     post = spi.post_to_pid or macos_ffi._frameworks().cg.CGEventPostToPid
 
-    def deliver(_step: SkyClickStep, event: c_void_p) -> None:
+    def deliver(step: SkyClickStep, event: c_void_p) -> None:
+        if step.at_target and macos_ffi._mouse_presses(step.event_type):
+            (confirm if step.click_state == 1 else served_call.check)()
         post(int(pid), event)
 
     macos_ffi._post_built(
