@@ -494,7 +494,9 @@ def run_script_sandboxed(
         # Read from the byte buffer, which the text and body reads below go on from.
         f"_kc_key = json.loads(sys.stdin.buffer.readline()) if {bool(key_line)!r} else None\n"
         "if _kc_key:\n"
-        f"    os.environ.setdefault({_SHARED_KEY!r}, _kc_key['kiro_api_key'])\n"
+        # Assigned, not setdefault: an empty inherited value (a Compose file with no key)
+        # would keep the key out. A grant naming it is applied after this and wins.
+        f"    os.environ[{_SHARED_KEY!r}] = _kc_key['kiro_api_key']\n"
         # A granted run receives {body_b64, secrets} over STDIN, before any
         # other work: the verified bytes are executed directly (no pathname to
         # swap between verification and exec), and the secrets enter

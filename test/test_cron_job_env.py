@@ -444,3 +444,16 @@ def test_a_grant_that_names_the_key_wins_over_the_shared_one(_isolated_home, mon
     except OSError:
         pass
     assert seen.get("called")
+
+
+def test_an_empty_inherited_key_does_not_keep_the_shared_one_out(
+    _isolated_home, monkeypatch, tmp_path
+):
+    """Stock Compose passes KIRO_API_KEY= when no key is set at launch."""
+    _store_key(_isolated_home, monkeypatch, value="k-123456")
+    monkeypatch.setenv("KIRO_API_KEY", "")
+    _share_key(monkeypatch)
+    result = _run_script(
+        "def run(ctx):\n    raise Report(str(len(os.environ.get('KIRO_API_KEY', ''))))\n", tmp_path
+    )
+    assert result == {"status": "report", "message": "8"}
