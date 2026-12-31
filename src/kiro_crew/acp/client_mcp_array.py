@@ -62,6 +62,7 @@ from kiro_crew.acp.mcp_sign_in_probe import schedule_sign_in_probe
 from kiro_crew.acp.member_goal_mount import append_member_goal_server
 from kiro_crew.acp.pi_mcp_registration import discard_registration
 from kiro_crew.acp.session_mcp import SessionMcpProjection, ToolsAllowlist, agent_spec_snapshot
+from kiro_crew.acp.session_mcp_env_refs import in_session_env
 from kiro_crew.acp.session_shared_stubs import record_placed_stubs
 from kiro_crew.acp.spec_tools_allowlists import (
     session_allowlist_spec,
@@ -364,8 +365,12 @@ def _pooled_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     return kept
 
 
+@in_session_env
 def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     """Translate the agent spec into this session's ``mcpServers`` array.
+
+    A server's ``${VAR}`` resolves against this session's own ``extra_env`` too, the
+    environment its harness child starts with (``session_mcp_env_refs.in_session_env``).
 
     Blocking (reads the agent spec and the gateway overlay), so it runs off
     the loop from the spawn path and its result is cached for the call sites
@@ -1350,6 +1355,7 @@ def _guard_unresolved_mcp_refs(self: AcpClient, wire_servers: Any) -> None:
             backend=self.backend,
             agent=self._agent,
             child_env=self._child_env_names,
+            session_env=getattr(self, "_extra_env", None),
         )
         if env_refs:
             self._mcp_report.record_env_placeholder_refs(env_refs, env_omitted)

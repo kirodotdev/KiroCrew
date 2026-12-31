@@ -93,7 +93,7 @@ export interface BotChannelConnection {
   taken_over?: boolean
   /** WeCom: WeCom refused the saved Bot ID or Secret; a save with the right ones fixes it. */
   credentials_rejected?: boolean
-  /** WeCom: the server has failed to reach WeCom for about a minute and keeps trying. */
+  /** WeCom or Slack: the server has failed to reach its chat app for about a minute and keeps trying. */
   unreachable?: boolean
   /** WeCom: started, and WeCom has not answered its first sign-in yet. */
   connecting?: boolean

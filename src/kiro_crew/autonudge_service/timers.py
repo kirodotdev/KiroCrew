@@ -538,7 +538,7 @@ async def release_approval_hold(
     bridge = schedule_bridge.by_slot(self, slot_key)
     if bridge is not None:
         schedule_bridge.admit(self, admission)
-        return await bridge.release(slot_key, arm=arm)
+        return await schedule_bridge.drained(self, bridge.release(slot_key, arm=arm))
     if admission is None:
         try:
             admission = self._admit_mutation()
@@ -682,8 +682,11 @@ def _schedule_release(svc: AutoNudgeService, slot_key: str, *, why: str, arm: bo
     """
     if not slot_key:
         return
-    loop = svc._find_by_slot(slot_key) or schedule_bridge.view_by_slot(svc, slot_key)
-    if loop is None or not loop.approval_stalled:
+    loop = svc._find_by_slot(slot_key)
+    # A bridge loop's release decides under its own writer whether a hold is there, after
+    # a hold still being written, so its view is not asked.
+    bridged = loop is None and schedule_bridge.view_by_slot(svc, slot_key) is not None
+    if not bridged and (loop is None or not loop.approval_stalled):
         return
     try:
         admission = svc._admit_mutation()
@@ -800,10 +803,10 @@ async def notify_cycle_failed(
     """
     bridge = schedule_bridge.by_id(self, loop_id)
     if bridge is not None:
-        # shortcut: a spent usage limit counts one failure here, not the whole streak as
-        # below; charge the streak when a loop job's turns report it.
+        # Fenced by the loop's own record of which text the failed wake carried, since a
+        # loop job's turn is sent without the generation this call takes.
         if schedule_bridge.admitted(self):
-            await bridge.failed(loop_id)
+            await schedule_bridge.drained(self, bridge.failed(loop_id, spent_limit=spent_limit))
         return
     async with self._lock:
         loop = self._loops.get(loop_id)
@@ -1150,6 +1153,11 @@ def _arm_timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = No
     # A drained owner must not repopulate the timer table shutdown just emptied.
     if not self._accepting_mutations:
         return
+    # A maintenance copy is never started and is discarded when its view closes,
+    # so a timer armed on it (a rolled-back removal) would outlive it and later
+    # write back its stale snapshot.
+    if self._maintenance_only:
+        return
     self._cancel_timer(loop.id, drop_claims=False)
     # Any arm replaces the armed timer, so a push mark naming the old one is stale. A
     # push re-sets it right after this call.
@@ -1188,6 +1196,10 @@ def _arm_from_deadline(
     from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
     if not self._accepting_mutations:
+        return
+    # A maintenance copy (see ``_arm_timer``) also queues no deadline persist: that
+    # detached write would outlive the view like a timer.
+    if self._maintenance_only:
         return
     monitor = loop.monitor
     if monitor is not None and monitor.version != MONITOR_STATE_VERSION:

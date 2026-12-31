@@ -19,13 +19,13 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 import pytest_asyncio
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from jsonschema import Draft202012Validator
 from test_crew_api_response_tools import _ToolTurn
 from test_crew_api_responses import _hermetic_home, _Turn  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.cron import _TIMER_POLL_SECS, CronService, CronStoreBusy
 from kiro_crew.cron_service import schedule
@@ -62,8 +62,8 @@ PATHS = {
     ("POST", schedules.RUN_PATH),
 }
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))
-_PUBLIC = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))["paths"]
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")
+_PUBLIC = load_yaml_file(_SPEC / "crew-public.yaml")["paths"]
 
 
 def _valid(name: str, body: Any) -> None:

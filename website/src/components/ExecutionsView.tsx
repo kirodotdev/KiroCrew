@@ -4,6 +4,7 @@ import { ChevronRight, X } from 'lucide-react'
 import { api } from '../api/client'
 import { Badge, Btn, Skeleton } from './ui'
 import ErrorNotice from './ErrorNotice'
+import { buildCronRunReport, isFailedRunStatus } from '../utils/cronRunReport.prompt'
 import { errMessage } from '../utils/thunkError'
 import { isRunPartlyBlocked } from '../utils/cronPartlyBlocked'
 import { usePagerFocus } from '../hooks/usePagerFocus'
@@ -13,6 +14,7 @@ import { fmtDateTimeNumeric, fmtDuration as fmtDurationParts, fmtNumber, fmtUnit
 interface HistoryEntry {
   job_id: string
   job_name: string
+  job_exists?: boolean
   run_id: string
   started_at: number
   duration_ms: number
@@ -125,7 +127,9 @@ function ExecutionsList({ selectedJobId }: { selectedJobId?: string }) {
           <tbody>
             {entries.map(e => {
               const isExpanded = expanded === e.run_id
-              const isDeleted = jobIds.size > 0 && !jobIds.has(e.job_id)
+              // The page's own list decides first, and an empty one marks nothing: a failed
+              // read of the jobs looks the same, and then `job_exists` proves nothing either.
+              const isDeleted = jobIds.size > 0 && !jobIds.has(e.job_id) && !e.job_exists
               return (<Fragment key={e.run_id}>
                 <tr className={`hover:bg-bg-hover transition-colors cursor-pointer ${isDeleted ? 'opacity-50' : ''}`} onClick={() => toggleExpand(e)}>
                   <td className="px-2.5 py-2 border-b border-border text-sm">
@@ -178,26 +182,32 @@ function traceRowId(runId: string): string {
 }
 
 function TraceRow({ entry }: { entry: HistoryEntry }) {
-  const { data: trace, isLoading, isError, error } = useQuery({
+  // isPending, not isLoading: a read paused while offline has no answer yet.
+  const { data: run, isPending, isError, error } = useQuery({
     queryKey: ['cron-trace', entry.job_id, entry.run_id],
-    queryFn: async () => {
-      const res = await api.cronRunDetail(entry.job_id, entry.run_id)
-      return res.trace || res.output || JSON.stringify(res, null, 2)
-    },
+    queryFn: () => api.cronRunDetail(entry.job_id, entry.run_id),
   })
+  const output = run?.trace || run?.output
 
   return (
     <tr id={traceRowId(entry.run_id)}>
       <td colSpan={6} className="px-4 py-3 border-b border-border bg-bg-elevated">
-        {isLoading ? <Skeleton className="h-4 w-48 rounded" /> : isError ? (
+        {isPending ? <Skeleton className="h-4 w-48 rounded" /> : isError ? (
           // Read failure of a historical run; the row holds no draft, so the hand-off is on.
           <ErrorNotice
             askAgent
             testId="executions-trace-error"
             message={errMessage(error) || i18nT('components.executionsView.failed_to_load')}
           />
+        ) : !output && run?.error && isFailedRunStatus(entry.status) ? (
+          // Only a failed run's text is an error; a held or cancelled run's is status text, shown below.
+          <ErrorNotice
+            message={run.error}
+            report={buildCronRunReport({ jobId: entry.job_id, jobName: entry.job_name, runId: entry.run_id, status: entry.status, startedAt: entry.started_at, trigger: entry.trigger, summary: entry.summary, trace: run.error })}
+            askAgent scrollMessage className="max-h-[300px]" messageClassName="font-mono"
+          />
         ) : (
-          <pre className="text-[12px] font-mono whitespace-pre-wrap break-words max-h-[300px] overflow-y-auto leading-relaxed">{trace}</pre>
+          <pre className="text-[12px] font-mono whitespace-pre-wrap break-words max-h-[300px] overflow-y-auto leading-relaxed">{output || run?.error || JSON.stringify(run, null, 2)}</pre>
         )}
       </td>
     </tr>

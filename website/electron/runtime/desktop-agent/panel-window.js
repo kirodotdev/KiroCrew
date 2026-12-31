@@ -71,14 +71,14 @@ const { createTokenRetryHandler, dashboardUrlFor, loadDashboardWithToken } = req
 const { EXTERNAL_URLS } = require("../../external-scheme");
 const { placeOrigin, rememberInset, PANEL_ORB_SIZE } = require("./panel-placement");
 
-/** The widest the panel gets, main's cap. The page holds its own faces to
- *  340 pt; an older page's pill is 480 pt wide. */
+/** The widest the panel gets, main's cap. The page's widest is 472 pt, the orb and
+ *  the widest pill beside it; an older page's pill is 480 pt wide. */
 const PANEL_MAX_WIDTH = 480;
-/** The narrowest the panel gets: the orb. */
-const PANEL_MIN_WIDTH = PANEL_ORB_SIZE;
-/** The shortest the panel gets: the orb, as tall as every face's first row. */
-const PANEL_MIN_HEIGHT = PANEL_ORB_SIZE;
-/** The most the island grows to; past it, its step list and reply scroll. */
+/** The narrowest and the shortest the panel gets: the orb of a page from before
+ *  it grew, whose window would else take clicks beside it. */
+const PANEL_MIN_WIDTH = 36;
+const PANEL_MIN_HEIGHT = 36;
+/** The most the panel grows to; past it, a card's body scrolls. */
 const PANEL_MAX_HEIGHT = 360;
 /** The panel's first size: the orb. */
 const PANEL_FIRST_SIZE = Object.freeze({ width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE });
@@ -89,6 +89,8 @@ const PANEL_PATH = "/desktop-agent";
 const FIRST_CLICK_MS = 200;
 /** A load that the next one replaced (Chromium). */
 const ERR_ABORTED = -3;
+/** A page that is loaded this long, in ms, and did not report is no working panel. */
+const REPORTS_WITHIN_MS = 10_000;
 /** Electron `screen` events after which a shown panel is placed again. */
 const DISPLAY_EVENTS = Object.freeze(["display-added", "display-removed", "display-metrics-changed"]);
 
@@ -166,7 +168,7 @@ function originOf(url) {
  *   reloading, its renderer died)
  * @param {() => void} [deps.onHidden] the panel's window hid, whatever hid it
  * @param {() => void} [deps.onShown] the panel's window shows, whatever showed it, or was placed again
- * @param {{ pressed: () => void, keysLeft: () => void, shown: () => void, hiding: (hasKeys: boolean) => unknown }} [deps.front]
+ * @param {{ looked: () => void, tookKeys: () => void, pressed: () => void, keysLeft: () => void, shown: () => void, hiding: (hasKeys: boolean) => unknown }} [deps.front]
  *   gives the front back to the app a click on the panel took it from (front-return.js)
  * @param {(line: string) => void} [deps.log]
  */
@@ -183,7 +185,7 @@ function createPanelWindow({
   onGone = () => {},
   onHidden = () => {},
   onShown = () => {},
-  front = { pressed: () => {}, keysLeft: () => {}, shown: () => {}, hiding: () => {} },
+  front = { looked: () => {}, tookKeys: () => {}, pressed: () => {}, keysLeft: () => {}, shown: () => {}, hiding: () => {} },
   log = () => {},
 }) {
   const dashboardOrigin = originOf(backendUrl);
@@ -191,6 +193,10 @@ function createPanelWindow({
   let loaded = false;
   /** The last load of the page ended with no page. */
   let failed = false;
+  /** When the page finished loading. */
+  let loadedAt = 0;
+  /** The document that last reported (`heard`). */
+  let reported = -1;
   /** The page's size in CSS pixels, kept across a hide, a reload and a new window. */
   let size = PANEL_FIRST_SIZE;
   /** Where the panel was last placed: the display's id, its work area, the
@@ -342,7 +348,10 @@ function createPanelWindow({
         first = false;
         tell(false, mouse);
       }
-      if (mouse.type !== "mouseDown") return;
+      if (mouse.type !== "mouseDown") {
+        if (!hasKeys) front.looked();
+        return;
+      }
       front.pressed();
       const activates = !stopped && (!hasKeys || (owedSince !== null && recent(owedSince)));
       owedSince = null;
@@ -404,6 +413,7 @@ function createPanelWindow({
     });
     wc.on("did-finish-load", () => {
       loaded = true;
+      loadedAt = performance.now();
       flush();
     });
     // A gateway that rotated its secret answers 403: sign in again, as the
@@ -438,7 +448,8 @@ function createPanelWindow({
   }
 
   function start() {
-    failed = false;
+    // What is sent from here on is for the page that comes.
+    failed = loaded = false;
     load().catch((err) => log(`desktop agent panel: load failed: ${err && err.message}`));
   }
 
@@ -536,10 +547,11 @@ function createPanelWindow({
   }
 
   /** The panel's window, with its page on the way or there. One that failed to load is tried
-   *  again: loaded for a routine, nobody saw it fail. */
+   *  again: loaded for a routine, nobody saw it fail. So is one that loaded and never reported. */
   function ensure() {
     if (!alive()) return create();
-    if (failed) start();
+    const silent = loaded && reported !== documents && performance.now() - loadedAt > REPORTS_WITHIN_MS;
+    if (failed || silent) start();
     return win;
   }
 
@@ -560,9 +572,17 @@ function createPanelWindow({
       }
       if (focus === true) {
         focusedAt = performance.now();
+        const had = panel.isFocused();
         panel.focus();
+        if (!had) front.tookKeys();
+      } else if (!panel.isFocused()) {
+        front.looked();
       }
       return panel;
+    },
+    /** The page reported, so it works. */
+    heard() {
+      reported = documents;
     },
     /** Have the panel's page loaded, and show nothing. */
     load() {

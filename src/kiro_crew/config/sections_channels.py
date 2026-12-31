@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew.config.fields import _meta, _safe_int, field_default
-from kiro_crew.config.sections_defaults import _report_clamp
+from kiro_crew.config.sections_defaults import SectionReader, _report_clamp
 
 #: Bounds of a context-threshold percentage, and the single statement of the range.
 #: The floor is 1, not 0, because a 0% threshold means "always over" and would fire the
@@ -554,7 +554,6 @@ class WhatsAppConfig:
             "and moving it elsewhere would take the credential out from behind "
             "the one control that stops an agent reading it.",
             tags=["whatsapp"],
-            restart=True,
         ),
     )
     soft_threshold_pct: int = field(
@@ -1069,6 +1068,10 @@ class ChannelServersConfig:
     at gateway start by :func:`kiro_crew.channel_host.boot.start_channel_host`; this
     section holds only what to run. The section keeps its name: it predates the
     preview's rename and live configs already carry it.
+
+    A saved change to ``servers``, the two auto event lists or ``inboxes`` reaches
+    what runs (:mod:`kiro_crew.channel_host.live_apply`); ``wakes`` and
+    ``webhook_inbox`` are read at start.
     """
 
     servers: dict[str, dict[str, Any]] = field(
@@ -1094,8 +1097,9 @@ class ChannelServersConfig:
             "app: on Slack it names the owner's messages in the workspace the "
             "server's token proved, as words for the model only. "
             "The dashboard answers the bot's tool approvals. A bad "
-            "entry is skipped with a warning. Takes effect after a restart.",
-            restart=True,
+            "entry is skipped with a warning. A change takes effect while Kiro Crew "
+            "runs: only the server of a changed entry restarts. With Slack over the "
+            "relay (slack.transport relay) it takes effect after a restart.",
             sensitive=True,
         ),
     )
@@ -1106,8 +1110,8 @@ class ChannelServersConfig:
             "Read only while the mcp_events Feature Preview is on. Kit server "
             "name -> [{name, arguments}]: for a Bot whose harness has no MCP events, "
             "each listed subscription of a server in the Bot's kit that offers MCP "
-            "events wakes the Bot. Takes effect after a restart.",
-            restart=True,
+            "events wakes the Bot. A change takes effect while Kiro Crew runs, at "
+            "the shim's next pass.",
         ),
     )
     auto_event_sessions: list[str] = field(
@@ -1116,8 +1120,8 @@ class ChannelServersConfig:
             "Auto event sessions",
             "Read only while the mcp_events Feature Preview is on. Session keys "
             "the auto events shim serves beside the open Bot threads, while their "
-            "chat is open. Takes effect after a restart.",
-            restart=True,
+            "chat is open. A change takes effect while Kiro Crew runs, at the "
+            "shim's next pass.",
         ),
     )
     inboxes: dict[str, dict[str, Any]] = field(
@@ -1130,8 +1134,8 @@ class ChannelServersConfig:
             "python -m kiro_crew.portable_events create printed; token is a "
             "secret://NAME reference to a Settings -> Secrets entry, never a value. "
             "Empty (the default) runs nothing. A bad entry is skipped with a warning. "
-            "Takes effect after a restart.",
-            restart=True,
+            "A change takes effect while Kiro Crew runs: every inbox is served "
+            "again from the saved entries.",
             sensitive=True,
         ),
     )
@@ -1159,6 +1163,29 @@ class ChannelServersConfig:
             "starts at once is not written. Off (the default), a waiting message "
             "is kept in memory only. Takes effect after a restart.",
             restart=True,
+        ),
+    )
+    join_waiting_messages: bool = field(
+        default=False,
+        metadata=_meta(
+            "Join waiting Slack messages",
+            "When on, the Slack messages that waited while a Bot's chat ran a turn "
+            "start the next turn together, oldest first, each under its own header, "
+            "instead of one turn each. A turn joins one sender's messages in one "
+            "thread whose turns would take the same Trust; a message of more than 2,000 characters runs alone, "
+            "and one turn holds at most 8,000 characters of message text. Off (the "
+            "default), each message starts its own turn.",
+        ),
+    )
+    join_waiting_max_messages: int = field(
+        default=5,
+        metadata=_meta(
+            "Most waiting Slack messages in one turn",
+            "With Join waiting Slack messages on, how many waiting messages one turn "
+            "may take, from 1 (one message per turn) to 50.",
+            # 50: the most one server read holds (``kirocrew_channel_kit.inbox.PAGE``).
+            min=1,
+            max=50,
         ),
     )
 
@@ -1192,4 +1219,11 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
         # gateway refuses it by name (``chat_wakes.entry_error``), not the local default.
         wakes=dict(wakes) if isinstance(wakes, dict) else wakes,
         webhook_inbox=data.get("webhook_inbox") is True,
+        join_waiting_messages=data.get("join_waiting_messages") is True,
+        join_waiting_max_messages=SectionReader(ChannelServersConfig, data).read(
+            "join_waiting_max_messages",
+            _safe_int,
+            1,
+            50,
+        ),
     )

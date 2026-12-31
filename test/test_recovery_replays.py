@@ -8,6 +8,7 @@ user input. One row per family, then the two seams through a real slot.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -785,3 +786,67 @@ async def test_a_cancelled_continuation_returns_the_charge_of_its_engine_retry(
 
     assert slot._queue == [] and not slot.replays.armed(_ENGINE)
     assert slot._acp_pipe_death_retries == 1
+
+
+# ---------------------------------------------------------------------- a Run now
+
+
+def _run_now(replays: RecoveryReplays, *, after: int = 4):
+    """Stop count 2 becomes 3 with the claim, and the session's 3 becomes *after*."""
+    replays.let_run_now_pass(3)
+    replays.expect_run_now_stop(_KEY, 3)(after)
+
+
+def test_a_run_now_is_no_stop_of_a_waiting_engine_retry():
+    replays = _armed(_ENGINE)
+    replays.let_run_now_pass(3)
+    settle = replays.expect_run_now_stop(_KEY, 3)
+
+    # The turn it ends can drain the queue before the session's stop is answered.
+    in_flight = _live(stop_generation=3, stopping=True, counts={_KEY: 4})
+    assert not replays.revalidate(_ENGINE, replace(in_flight, soft=True)).revoked
+    settle(4)
+    assert not replays.revalidate(_ENGINE, _live(stop_generation=3, counts={_KEY: 4})).revoked
+
+
+@pytest.mark.parametrize(
+    "live",
+    [
+        {"stop_generation": 4, "counts": {_KEY: 4}},
+        {"stop_generation": 3, "counts": {_KEY: 5}},
+        # A second press hardens the Run now's own claim, with no count of the slot's.
+        {"stop_generation": 3, "stopping": True, "counts": {_KEY: 4}},
+    ],
+    ids=["dashboard", "channel", "hard-kill"],
+)
+def test_a_stop_after_a_run_now_revokes_the_engine_retry(live):
+    replays = _armed(_ENGINE)
+    _run_now(replays)
+
+    assert replays.revalidate(_ENGINE, _live(**live)).stopped
+
+
+def test_a_run_now_revives_no_retry_a_stop_had_cancelled():
+    replays = _armed(_ENGINE)
+    # A Stop took the slot's count to 3; the Run now claims 4.
+    replays.let_run_now_pass(4)
+    replays.expect_run_now_stop(_KEY, 4)(5)
+
+    assert replays.revalidate(_ENGINE, _live(stop_generation=4, counts={_KEY: 5})).stopped
+
+
+def test_a_run_now_that_counts_no_session_stop_leaves_that_count_alone():
+    """A compaction declined it, so the next Stop from a channel is the first one."""
+    replays = _armed(_ENGINE)
+    _run_now(replays, after=3)
+
+    assert not replays.revalidate(_ENGINE, _live(stop_generation=3)).revoked
+    assert replays.revalidate(_ENGINE, _live(stop_generation=3, counts={_KEY: 4})).stopped
+
+
+@pytest.mark.parametrize("family", [f for f in _ENTRY_MEMBERS if f is not _ENGINE])
+def test_a_run_now_still_revokes_every_other_replay(family: ReplayFamily):
+    replays = _armed(family)
+    _run_now(replays)
+
+    assert replays.revalidate(family, _live(stop_generation=3, counts={_KEY: 4})).stopped

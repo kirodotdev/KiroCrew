@@ -185,9 +185,12 @@ A failed run is a hand-off source too, not only a failed request. An
 expanded `failure` or `timeout` row in a scheduled job's history (`LogEntry`)
 renders `AskAgentButton` with a report built by `utils/cronRunReport.prompt.ts`:
 job name and id, run id, trigger, start time, the row's summary, and the TAIL of
-the run's trace (scrubbed by `redactSecrets` before the cut, capped at
-`MAX_TRACE_TAIL`), so the agent receives the reason a run failed, which a run
-reports at the end. The job and run ids let the agent read more history itself.
+the run's trace, or of its error when the trace is empty (scrubbed by
+`redactSecrets` before the cut, capped at `MAX_TRACE_TAIL`), so the agent
+receives the reason a run failed, which a run reports at the end. The job and
+run ids let the agent read more history itself. When such a run left an error
+and no output, the row shows the error in an `ErrorNotice` that carries this
+report, and so does the Executions view (`ExecutionsView`).
 `cancelled` and `success` rows offer nothing. The hand-off goes to the ordinary
 chat with no per-job "debug agent" setting: the agent that opens is the one the
 user would otherwise paste the log into, and a history row holds no draft.
@@ -592,7 +595,8 @@ and the dashboard chat turn ends on the plain error card (`_on_acp_error_card`,
 `meta.error_kind: "throttle"` (`ERROR_KIND_META_KEY` and `THROTTLE_ERROR_KIND` in
 `dashboard/chat_utils.py`). That covers a provider throttle and Kiro's per-user limit
 alike, whether the ladder ran out before the first token or the one post-token continue
-was spent. The value is the transport's tag from the raw frame (`AcpError.throttle`),
+was spent (Kiro's per-user limit is not held to that one continue while the request limit
+gate is on). The value is the transport's tag from the raw frame (`AcpError.throttle`),
 never the card's prose, so a reader of the slot read (`GET /api/chat/slots/{slot}`)
 can key on the field. The field is not the row's `kind`: `kind` picks the card the
 dashboard draws, which merges and acts on a row with a `kind` differently
@@ -618,7 +622,9 @@ frame. It is not retried: the frame does not say that nothing was done.
 A **network-path drop** is the one transient class that waits by time rather
 than by count. `AcpError.connection_failure` is set from the raw frame when the
 verdict is transient and `classify_provider_error` names the frame
-`PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`), a
+`PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`, including
+the connect code `ENETUNREACH` alongside `EAI_AGAIN` and `EHOSTUNREACH`, so a
+retry hint on such a frame does not read as a 5xx), a
 connector dispatch failure, or KAS's `data.errorType` `ClientNetworkError`,
 `NetworkUnreachableError` or `ServerConnectionResetError` (`_RE_KAS_NETWORK_ERROR` in
 `acp/structured_error_data.py`), with no throttle, usage limit, auth or
@@ -797,6 +803,18 @@ The selected model and effort are untouched, and no recovery is added: whether
 the failed turn is retried is decided downstream from the raised error, exactly
 as for any other harness.
 
+Google Antigravity (1.4.4 and 1.5.2) loads a session's MCP servers when the first
+prompt builds its executor, and one that does not load ends that turn and every later
+one: the prompt gets one `agent_message_chunk`, "The MCP server '<name>' failed to
+initialize: <reason>. Fix the MCP server, or remove it from your configuration and
+start a new session, to continue.", then `end_turn`, and no JSON-RPC error (#59282).
+`AcpClient._prompt_loop` reads one frame past such a chunk
+(`acp/antigravity_mcp_failure.raise_if_turn_ends_on_it`). When it is that prompt's
+`end_turn`, the turn fails, non-transient, with "Google Antigravity ended the turn
+because the MCP server <name> did not start (<reason>). Fix it or turn it off on the
+MCP Servers page, then start a new chat." Any other next frame goes back to the
+buffer and the chunk is a reply.
+
 ## Usage limit mid-turn
 
 One rule for a usage limit that runs out while work is under way, owned by
@@ -847,6 +865,17 @@ each surface does what it did before.
    idle time afresh from the wake. A woken run with no output resends its prompt;
    one with output sends the transient continuation. Each new piece of work makes at
    most one refused call before it joins the wait.
+   A wait whose reset came from the usage (a Kiro 402) ends early when the account can run
+   again: a reading with windows shows none spent (`note_usage_windows`, as after an
+   upgrade), or usage is read for the next sign-in, the same account back included
+   (`note_account`). Either one calls `DependencyCoordinator.recovered` on the scope once, so
+   the staged wake above starts at the pump's next pass, within about a minute. A sign-out
+   (`forget_account`) ends the hold and wakes nothing, since a run with no credentials fails
+   for good; nor does a failed read, a window still spent, a reading with no windows, or a
+   hold past its reset. A run that read the old reset and parks after that end does not
+   bring it back: the hold and the scope both drop it. The scope is one for all harnesses,
+   so a run that waits on another harness's limit can be the probe; it meets its limit
+   again and waits on.
 3. **Scheduled agent jobs hold.** The agent run's failure path
    (`cron_failure._cron_single_failure`, both the single-agent and the sequence
    arm) asks `usage_limit_cron_hold.hold_for_usage_limit` first. The run is not
@@ -881,7 +910,9 @@ each surface does what it did before.
    reset (`note_hold`); while it is ahead, memory consolidation does not dispatch
    (it backs off without charging, as for a throttle), and the chat title, title
    refresh, tips and welcome suggestions send nothing
-   (`agent_sdk/user_rate_limit_pause.user_rate_limit_pauses_background`).
+   (`agent_sdk/user_rate_limit_pause.user_rate_limit_pauses_background`). A hold whose
+   reset came from the usage is kept apart (`note_hold(from_usage=True)`) and ends early
+   with the waits of rule 2; a hold from an error's own reset clause does not end on a reading.
 5. **Failover wins over the wait.** When the operator's `agent.acp_failover`
    chain would move a sub-agent to another backend (`runtime_hop_verdict`), the run
    hops there instead of waiting: the next backend has its own allowance. Crons,

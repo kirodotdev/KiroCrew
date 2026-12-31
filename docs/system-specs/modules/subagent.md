@@ -206,6 +206,7 @@ below, and every function the family defines runs on that module's globals.
 | `subagent_parts/run_surface.py` | The run loop glue: `_run`, `_run_inner`, the stop-recovery and dependency yields, shared-session recognition and the sharing plan, the provider seam, run lookups, the queue-depth and pending-work queries, the off-loop state and result writers |
 | `subagent_parts/cancellation_surface.py` | Cancellation: the one intentional-cancel chokepoint, queued-run stops, cancel recovery, the parent-end teardown wrappers and their fence |
 | `subagent_restart_resume.py` | The record of the runs a restart cut, the next start's take of it, the per-conversation resume cap, and the resume the orphan reconciliation tries before its notice |
+| `subagent_crash_resume.py` | After a proven unclean exit: the crash resume set built from the orphans, the Resume hold on their chats, and the hand-off of the noticed parents to the wake |
 | `subagent_manager/` | The coordinators `SubagentManager` delegates to (`OrphanStallMonitor`, `TerminalCoordinator`, `SpawnAdmissionCoordinator`, `ContinuationCoordinator`, `WaveDigestCoordinator`, `RunEventCoordinator`, `CancellationCoordinator`) |
 
 **One namespace, two rebinding passes.** The shared `kiro_crew._facade_compose.compose`
@@ -1320,13 +1321,7 @@ ALL of them from the new config, whichever writer produced it (dashboard,
 | `agent.subagent_result_ttl_secs` | `_result_ttl_secs` | `int` |
 | `agent.subagent_queue_max_wait_secs` | `_subagent_queue_max_wait_secs` | `max(0, int)` |
 | `agent.completion_keep`, `agent.completion_keep_chars` | `_completion_keep`, `_completion_keep_chars` | via `update_completion_keep` |
-
-`agent.approval_mode` is NOT in this table on purpose: it is boot-only (schema
-`restart=True`), because every channel dispatcher resolves it once at start
-together with the CLI `--approval` override, and one consumer taking it live
-while the others keep the boot value would make the UI's "restart required"
-true for some tool calls and false for others. `_global_approval_mode` stays the
-value cached at construction.
+| `agent.approval_mode` | `_global_approval_mode` | the parentless spawn's fallback policy; every channel dispatcher reads the same setting at its next turn |
 
 The applier (`reconfigure`) resolves the cap with `asyncio.to_thread` because the
 readability check reads `/proc/meminfo` / cgroup files, then calls
@@ -1475,7 +1470,8 @@ invariants:
   no config key: `2G` is both floor and ceiling of the useful range (below
   idles the gate, above adds only idle admitted starts), so an override could
   only make it worse, and `agent.session_start_concurrency`
-  is already the operator's lever -- the bound tracks it. No second queue and
+  is already the operator's lever -- the bound tracks it, a saved change
+  included (`apply_limits` adopts it, and a wider bound pumps the queue). No second queue and
   no timer: a held
   drain arms nothing, because every edge that frees a startup slot already pumps --
   `_note_startup_progress` at the runtime PID record (`_run_inner` on the
@@ -2458,7 +2454,33 @@ worker is held at admission on the same spec its start runs. The off-loop readin
 `validate_cwd` for an explicit folder, so equivalent path spellings share the reading
 for the starting agent and backend. A run-time failover hop
 still reads a bot's worker as its stock file. Kiro CLI reads its own file, so nothing
-is lost there. Configuration gives a chat a backend through the configured default,
+is lost there. An agent only a checkout's `.kiro/agents` declares reads as
+no file there (an untrusted checkout's spec never answers that reader, and KAS reads
+the user level alone), so it is never held, refused or narrowed for its limits. Its
+session still runs without some: a mirrored host runs the checkout's `toolsSettings`
+as it runs any spec's, even when a live Bot owns a crewmate file of that name, and KAS
+is handed none of it (KAS takes that Bot's file instead, so there nothing is said). So
+beside a start that loses
+nothing, a task of its own (`_tell_checkout_loss`) reads the checkout's spec
+(`agent_sdk/checkout_agent_limits.py`), names its lost limits
+(`checkout_lost_limits`) and says them once through `say_once`, in the places the
+line below goes, on every backend. The start neither waits for that task nor fails
+with it, and a run that has already ended gets no line. The task reads the checkout
+and probes the harness that runs the limits before `say_once`'s lock (handing the
+answer in as `way`), so the lock covers only the said check and the write and no other
+start's line waits on the probe. Every blocking read of that task runs on its own
+daemon threads (`_line_read`, at most `LINE_THREADS_MAX`), never on the loop's default
+executor, and is awaited for at most `LINE_READ_TIMEOUT_S`; a read that finds every
+line thread busy is dropped, not queued, and so is its line. That holds with no probe
+hung: the threads may be busy only with ordinary few-ms reads, so when several different
+checkout agents are delegated at once only 2 lines are said then (measured: 3 at once, 2 said;
+10 at once, 2 said; 200 at once, 2 said). A dropped (agent, backend) is tried again at
+its next start, which can drop it the same way; one that never starts again is never
+said. The drop is the delegated line's alone: the mirrored chat notice reads the
+session's spec in memory and never drops. One
+task per (agent, backend) is pending at a time, at most `LINE_TASKS_MAX` in all
+(measured peak 10-15 with 200 agents in waves of 50), and a pair worked out to the end
+is not worked out again for `LINE_REPEAT_S`. Configuration gives a chat a backend through the configured default,
 the member route or a bot's own harness pin (`subagent_backend_guards._configured_for`);
 a backend named when the chat was created (its pick, `members.session_backend_pick`)
 is not one. A start that loses a guard on a backend configuration gives (what it gives
@@ -4473,14 +4495,58 @@ per-sub-agent completion note. Dashboard chat only.
   `crew_tools_withheld` for a finished run, the `spawn_sub_agents` completed record carries
   it under the same key, and `spawn_status` puts the `This agent …` line ahead of the
   result.
-- **Per-result turns kept** — each completion is still processed in its own turn
-  (no raw buffering) to avoid a context-window blowup; the synthesis works over
+- **Per-result turns kept** — each completion is still processed in its own turn,
+  or in the running completion turn it was steered into (below), never buffered,
+  to avoid a context-window blowup; the synthesis works over
   the already-condensed per-result turns.
 - **Delivery-race guard** — `_subagent_deliveries_inflight` is incremented in
   `_subagent_done` from entry until the completion is queued/launched
   (try/finally). Because a concurrently-finishing sibling holds this count while
   it awaits the current turn (busy path), an earlier turn cannot fire synthesis
   before that sibling's result is delivered.
+- **Steered into a running completion turn** (`dashboard/completion_steer.py`) — a
+  completion that finds its parent tab busy is first steered into the running turn,
+  at its next tool boundary, when all of these hold: the turn's prompt was a sub-agent
+  completion (`slot._turn_takes_completion_steer`, set at turn start); nothing else
+  was steered into it (`_turn_steered`, `_turn_foreign_steered`, `_pending_steers`);
+  the tab is the parent's own, local, with no Stop hold; no older completion
+  waits in its queue (`SUBAGENT_DELIVERY_KINDS`), so results keep their order; no
+  job's report turn runs in it (`report_runs`); the running turn saves to memory
+  (`_turn_out_of_memory` false); its prompt is in
+  flight (`turn_prompt_in_flight`), so a turn not yet written or already in its tail
+  takes none; and no run it carries may have been spawned by the running turn
+  (`_spawned_under` equal to `turn_token(open_attempt=False)`; a spawn opens its
+  turn's attempt, so none open means none spawned there), since a blocking
+  `spawn_sub_agents` call returns that run inline. Nor a run whose report is kept out
+  of memory (`child_report_mark`) or goes to a job (`report_agent_of`): its own turn
+  carries that mark and that agent's approval mode. The write is the bounded steer
+  every Crew-written notice takes (`deny_notice.steer_notice_into_refused_turn`), so
+  only a harness that reports a steer consumed mid-turn writes it
+  (`supports_refusal_steer`: kiro and KAS). The text goes as Crew's own
+  (`STEER_ORIGIN_AUTOMATION`). It counts as delivered only when that live turn's
+  steer-consumed echo names it (`steer_settle` equality,
+  `steer_queue._on_steer_consumed`) before any quiet end (`nothing_to_do`, which
+  answers nothing more): the in-flight count drops, its delivery marks
+  are owed to that consumption and settled at once (`settle_drained_subagent_notices`,
+  as the queue drain does), the report is acknowledged (`_report_delivered`), and its
+  card row is drawn last (`meta.steer`, so the dashboard keeps the running turn's voice
+  and draws it inside that turn, as a person's steer), so a failed card write costs only
+  the card. The text the turn streamed before it is cut into its own segment first
+  (`_cut_streamed_segment`, as a notice does), so it stays above the card once and the
+  reply below holds only what came after. It adds no turn and no queue entry, but
+  counts as one more result-bearing turn (`_synthesis_completion_turns`), and one that
+  carries the final note marks the turn (`_turn_took_final_completion_steer`), so a turn
+  that took several results drops the synthesis only when it ends on its consolidated
+  reply (`_synthesis_final_turn_ran`), written after that steer (`_steer_break_owed`
+  cleared). One deadline, `INJECTION_TIMEOUT` from entry, covers the write (at most
+  `COMPLETION_STEER_WRITE_SECS`), the echo and the busy wait. Not written or the turn
+  ended first: the ticket is dropped and the completion takes the busy path below.
+  Past the deadline with the turn still running, the busy path queues it and the
+  ticket keeps that queue id (`queued_as`): a later echo in the same turn removes the
+  copy once (`queue_remove_by_id`) and delivers it there, with no second count; a copy
+  already drained, deleted or edited delivers nothing more, so its own turn keeps the
+  person's words. While the steer waits, the busy wait also ends at its echo, which then ends the route. A result is never lost and
+  the worst case is one extra turn (#38872).
 - **Cancellation** — a real user message draining first clears
   `_pending_synthesis` (user takes over); a newer in-flight batch defers
   synthesis until it too completes (only one synthesis fires, after all work).
@@ -5368,6 +5434,10 @@ spawn_run(task="grep the 2 GB build log for the first traceback")
 spawn_run(tasks=["search docs for X", "check pipeline status", "review CR-123"])
 ```
 
+A call that gives both `task` and `tasks` is refused before anything starts: a batch
+reads `tasks` alone, so shared instructions in `task` would reach no subagent. An
+empty `task` beside `tasks`, or an empty `tasks` beside `task`, counts as not given.
+
 `tasks` and `agents` each hold at most `SPAWN_BATCH_MEMBERS_MAX` (128) members,
 the one bound `spawn_sub_agents.agents` shares, refused by the schema before any
 deferred state is built: a parked step retains its member list until submission
@@ -5406,9 +5476,13 @@ it, and a retry or continuation inherits it.
 
 **Parent work and event delivery.** `POST /api/spawn` returns
 `parent_work_supported=true` only for a parent resolved to a dashboard-owned
-slot (including linked channels). `spawn_run` then allows one short step of
-ready, non-overlapping parent work, at most one minute, before yielding the
-turn. This is model guidance, not a runtime timer. Without that receipt, or
+slot (including linked channels). `spawn_run` then tells the parent to go on with
+its own ready work that no child has, for as long as there is any, and then to
+yield the turn. A completion that arrives meanwhile waits for the running turn to end
+and enters the slot's queue after `INJECTION_TIMEOUT` (15 minutes by default); only
+then does a `wait` in that turn end for it. So the parent reads a child's result, a
+failure too, once its own work is done.
+This is model guidance, not a runtime timer. Without that receipt, or
 without useful parent work, yield immediately. Channel-only, nested and
 background callers retain the immediate-yield boundary. `spawn_continue` also retains its
 immediate-yield guidance. Do not duplicate delegated work or poll to stay busy.
@@ -5471,7 +5545,7 @@ Parameters:
 - `keep` (bool, optional): request guaranteed resumability on a dedicated process and extend retention; ordinary runs remain continuable best-effort during their result-retention window.
 - `light` (bool, optional): marks a helper job (search, lookup, run-and-report, summarize). While `agent.subagent_light_tier` is on, `/api/spawn` fills a model and effort the call and its `task_kind` role pin (`subagent_<kind>`) both left unset from the `agent.role_models.subagent_light` / `agent.role_efforts.subagent_light` pins. Precedence is per field: the call's own value, then the kind's role pin, then the light role pin. The model pin applies only where the run starts on the gateway default backend, resolved from the admitted execution, and a run that names its own `agent`, `crew` or `backend` ignores the flag. A flag that cannot apply is reported as a warning and never refuses the spawn; with the setting off it is ignored silently. Batch-wide; a `tasks[]` object's own value wins for its task. While `agent.subagent_light_lean_context` is also on, such a run starts with `include_memory` and `include_lessons` false unless the body names that one `true`; the `spawn_run` tool forwards a named `true` only for a light run.
 - `silent` (bool, optional): drops only the run's completion notifications (the bell note; under a cron also the channel post of the cron's reply); delivery and injection are unchanged. A spawn whose parent is a silent cron job or a silent sub-agent is silent whatever this says.
-- `reasoning_effort` (str, optional): per-call reasoning-effort override (`low`/`medium`/`high`/`xhigh`/`max`), batch-wide like `model`. Precedence: per-call value → `agent.role_efforts['subagent_<kind>']` for a named `task_kind` → `agent.role_efforts['subagent']` pin → provider default; `""`/absent changes nothing. Like an effort role pin, a non-empty value forces the dedicated-process path (the parent's shared runtime cannot switch effort per session), so a wide fan-out pays a full process per subagent. A level that process would drop (`_dedicated_start_drops_effort`: the `effort_dropped` verdict below, judged on the backend the run's own process would start on, `subagent_start_backend`) forces nothing: the run starts where it would without the level, and keeps it as requested in its record and receipts. Carried through the stagger queue and the retry endpoint like the context-group flags. Inherited by a continuation (`spawn_continue`, a `spawn_steer` follow-up): a continuation is another turn of the same run, so it keeps the model the caller pinned at spawn (`SubagentInfo.model`; a model the run took from `agent.role_models['subagent']` or a `model.route` tier is not a pin and resolves again) and the run's effort. Effort follows the model, as in [rfc-worker-model-inheritance](../../request-for-change/rfc-worker-model-inheritance.md) rule 4: when `spawn_continue` names a model, the run's effort is not carried and the effort resolves for that model (role pin, else default). After a gateway restart both come from the run's `state.json`: `pinned_model` and `reasoning_effort`; a record written before they were recorded has neither and requests neither. When the requested effort cannot take effect, the gateway says so: `/api/spawn` resolves the model the factory's effort gate will see (per-call value, else `agent.role_models['subagent_<kind>']` for a named `task_kind`, else the subagent role pin, else the selected member's own model pin, the provider template's pin, and the global fallback) and returns an `effort_dropped` reason on the success response, which the tool renders as one attributed line per distinct verdict — subagents sharing an identical verdict (the usual case, since the value is batch-wide) are collapsed into a single line naming all of them, while differing verdicts keep their own attributed lines. When the effort WILL apply, the response instead carries an `effort_applied` note naming the resolved model and the family-specific settings key (`reasoning` for GPT and Ergo, `output_config` for Claude) it is delivered under, rendered the same way — so both outcomes of a requested effort are visible in the tool result. When nothing is pinned (the model resolves to `auto`), no model can be named at accept time on any backend: the factory carries the level unkeyed and the provider binds it at start to the model the backend reports serving (`AcpProvider._bind_unbound_effort`), and an unpinned kiro-cli serves its own `chat.defaultModel` when one is set and `auto` only when none is. So the response carries neither verdict but a third field, `effort_pending`, saying the level is bound at start and applied only if that model takes effort; the tool renders it as a neutral `ℹ` line with no `✓` and neither verdict word, and the provider logs the level as not applied when the served model takes none. For a requested effort whose selection resolves, exactly one of `effort_dropped`, `effort_applied` and `effort_pending` is set. A per-spawn `backend` keeps its own rules above that: one with no effort channel still reports the drop, one that takes the level as a launch argument its CLI knows (Strands, `launch_effort_supported`) reports `effort_applied` naming that argument (`strands → --effort high`) whatever the model, and one that advertises its own levels still carries none of the three. A role-pinned effort that will be dropped (no per-call effort involved) still surfaces in the gateway log at warning level, since the tool caller never asked for it — that warning is emitted by the provider factory's effort gate itself (`config/loader.py`), the single authority that drops the level, so one log line covers every surface that funnels through it (spawn, dashboard slot, cron) and cannot drift from the decision it reports on. A run that shares its parent's runtime because of that drop never reaches the factory, so the run logs the same warning once its shared session has started. The provider factory remains the single dropping authority; the report never rejects a spawn, and the sharing plan reads it only to let such a run share. A `tasks[]` object entry may override it for one task (see `tasks` above).
+- `reasoning_effort` (str, optional): per-call reasoning-effort override (`low`/`medium`/`high`/`xhigh`/`max`), batch-wide like `model`. Precedence: per-call value → `agent.role_efforts['subagent_<kind>']` for a named `task_kind` → `agent.role_efforts['subagent']` pin → provider default; `""`/absent changes nothing. Like an effort role pin, a non-empty value forces the dedicated-process path (the parent's shared runtime cannot switch effort per session), so a wide fan-out pays a full process per subagent. A level that process would drop (`_dedicated_start_drops_effort`: the `effort_dropped` verdict below, judged on the backend the run's own process would start on, `subagent_start_backend`) forces nothing: the run starts where it would without the level, and keeps it as requested in its record and receipts. Carried through the stagger queue and the retry endpoint like the context-group flags. Inherited by a continuation (`spawn_continue`, a `spawn_steer` follow-up): a continuation is another turn of the same run, so it keeps the model the caller pinned at spawn (`SubagentInfo.model`; a model the run took from `agent.role_models['subagent']` or a `model.route` tier is not a pin and resolves again) and the run's effort. Effort follows the model, as in [rfc-worker-model-inheritance](../../request-for-change/rfc-worker-model-inheritance.md) rule 4: when `spawn_continue` names a model, the run's effort is not carried and the effort resolves for that model (role pin, else default). After a gateway restart both come from the run's `state.json`: `pinned_model` and `reasoning_effort`; a record written before they were recorded has neither and requests neither. When the requested effort cannot take effect, the gateway says so: `/api/spawn` resolves the model the factory's effort gate will see (per-call value, else `agent.role_models['subagent_<kind>']` for a named `task_kind`, else the subagent role pin, else the selected member's own model pin, the provider template's pin, and the global fallback) and returns an `effort_dropped` reason on the success response, which the tool renders as one attributed line per distinct verdict — subagents sharing an identical verdict (the usual case, since the value is batch-wide) are collapsed into a single line naming all of them, while differing verdicts keep their own attributed lines. When the effort WILL apply, the response instead carries an `effort_applied` note naming the resolved model and the family-specific settings key (`reasoning` for GPT, `output_config` for Claude) it is delivered under, rendered the same way — so both outcomes of a requested effort are visible in the tool result. When nothing is pinned (the model resolves to `auto`), no model can be named at accept time on any backend: the factory carries the level unkeyed and the provider binds it at start to the model the backend reports serving (`AcpProvider._bind_unbound_effort`), and an unpinned kiro-cli serves its own `chat.defaultModel` when one is set and `auto` only when none is. So the response carries neither verdict but a third field, `effort_pending`, saying the level is bound at start and applied only if that model takes effort; the tool renders it as a neutral `ℹ` line with no `✓` and neither verdict word, and the provider logs the level as not applied when the served model takes none. For a requested effort whose selection resolves, exactly one of `effort_dropped`, `effort_applied` and `effort_pending` is set. A per-spawn `backend` keeps its own rules above that: one with no effort channel still reports the drop, one that takes the level as a launch argument its CLI knows (Strands, `launch_effort_supported`) reports `effort_applied` naming that argument (`strands → --effort high`) whatever the model, and one that advertises its own levels still carries none of the three. A role-pinned effort that will be dropped (no per-call effort involved) still surfaces in the gateway log at warning level, since the tool caller never asked for it — that warning is emitted by the provider factory's effort gate itself (`config/loader.py`), the single authority that drops the level, so one log line covers every surface that funnels through it (spawn, dashboard slot, cron) and cannot drift from the decision it reports on. A run that shares its parent's runtime because of that drop never reaches the factory, so the run logs the same warning once its shared session has started. The provider factory remains the single dropping authority; the report never rejects a spawn, and the sharing plan reads it only to let such a run share. A `tasks[]` object entry may override it for one task (see `tasks` above).
 - `backend` (str, optional): the agent harness the run starts on, spelled as a governance rule spells it (`kiro`, `claude`, `codex`, ...), batch-wide like `model`; a `tasks[]` object entry may override it for one task. `/api/spawn` maps the name to the backend id (`kiro` → `""`) and refuses one this gateway cannot start -- unknown, not in `selectable_backend_values()`, or reported `missing` (or `restart_required`: installed after the gateway cached its absence) by `backend_install.probe_backend` (run off-loop; an `unknown` probe does not block) -- with 400 `unknown_backend`, `backend_not_installed` plus the `install_command` (or the `install_instructions` text of a harness no one command installs), or `backend_restart_required` and the names that can start, before the manager counts it, rather than letting the factory degrade it to Kiro. The id rides `SubagentInfo.backend` (`None` = the gateway default) through the stagger queue, the run record (`state.json` `backend`), the retry endpoint and `spawn_continue`, which inherits it from the live record or `state.json` because the conversation lives on that harness. A value rules out the shared runtime (the parent's process, on the parent's backend) and reaches the provider factory as `backend_override`, the first tier of `members.select_provider_backend` (override → member-DM route → configured default); the allocator skips the warm pool for it (`pool_decision = "bypass_backend_override"`), since a pooled child runs the default backend.
 
   Spawn-time failover (opt-in, off by default; design: [rfc-acp-backend-failover](../../request-for-change/rfc-acp-backend-failover.md)) sits in front of this refusal. A backend is swapped only when BOTH hold: the operator set `agent.acp_failover.enabled`, AND the refusal's code is one of the block's `triggers`. At spawn time those are `backend_not_installed` and `backend_restart_required` (`acp_failover.SPAWN_TRIGGERS`); the run-time ones, `usage_limit` and `auth`, are below. A transient kind such as `throttle` is refused because it is the same-backend retry ladder's job, and an omitted `triggers` means all four (`acp_failover.FAILOVER_TRIGGERS`). When both hold and the requested name is in `chain`, `/api/spawn` walks the chain one hop at a time with the pure `acp_failover.next_failover_backend`: by index, never revisiting a member, at most `len(chain)` hops. Chain names are config spelling, read through `backend_from_stored` (`"kiro"` is Kiro). The first member that is in this spawn's fresh, governance-narrowed probe starts the run, so a member a ceiling has denied since the block was written is never probed or tried. An exhausted chain returns the SAME typed refusal, naming the members the walk tried in its `error` and in `failover_chain` (never the requested backend, and an empty list when nothing was tried, such as when the requested backend is the chain's last member); a disabled or invalid block, and an unknown backend name, never fail over. So a spawn never silently lands on Kiro unless `kiro` is a named member. Every hop is reported, because it moves the prompt and its context to another vendor's account and bill: the receipt carries `backend` (the name the run starts on) and `failover_from` (the name the caller asked for), `spawn_run` prints a line naming both, and `SubagentInfo.failover_from` keeps it on the run, where `spawn_status` and `spawn_list` show it. `SubagentInfo.backend` is the backend that ran, which is what a continuation, retry or reset reads, so a successor never re-runs the chain. Loading never raises on the block: `config.sections_agent_fields.normalize_acp_failover` drops a chain member the live selectable set excludes (an enterprise ceiling can narrow it after the block was written) and loads an invalid block as off, logging either. `config.json` keeps what the operator wrote, because `acp_failover` is one of `loader_builders._HARNESS_CHOICE_KEYS`, which a full-document save writes back from disk. The hard refusal is on the write path: `kirocrew config set agent.acp_failover` runs `sections_agent_fields.validate_acp_failover`, and the dashboard PATCH does not accept the key at all. Failover is a SELECTION layer only: it chooses a value the existing construction gate already validates, adds no second gate, and widens no governance.
@@ -6132,7 +6206,8 @@ and a run that stop cuts is recorded beside it, each judged by what cut it
 `<data home>/resume-subagents-carried-over.json` as a restart's record that keeps their
 time, and the stop's own runs take the record's place. `take_record` takes both. The sweep resumes from it only what the
 chats' record would, by the same function (`restart_resume.record_resumes`): a restart's record while it is 30 minutes old or less, a
-stop's only when this start runs another build. A crash writes no record. After the
+stop's only when this start runs another build. A crash writes no record; the sweep
+builds one itself when it can prove the crash (below). After the
 notice hold is released, each recorded orphan goes to `resume_and_settle` before
 its notice. `resume_orphan` refuses a run whose result is whole, one that ended
 before the stop and is owed its report (`tombstone.cleared.json`, the shutdown
@@ -6171,6 +6246,78 @@ gets the notice; the old run's task-queue row still settles `unknown_side_effect
 under the queue's own rule; a continued run that is admitted and then fails to load
 its session reports that failure instead of the notice. Pinned by
 `test_subagent_restart_resume.py`.
+
+**After an unplanned exit the cut runs continue too, and an idle parent chat is woken**
+(`subagent_crash_resume.py`, `dashboard/crash_wake.py`). A crash records nothing, so the
+start reads how the last gateway ended (`crash_marks.unclean_exit_proven`, read once
+per process by `crashed_boot_id`, first by whichever of the boot sweep or the watchdog
+setup asks, before the watchdog's dump sweep removes the dumps that could decide). Each
+start's crash dump is its boot id, and three markers sit beside it, removed with it:
+`.clean` (an orderly exit), `.stopping` (a planned exit began: the first step of
+`exit_path._shutdown`, of the force exit on a second Ctrl+C, of an in-place restart or
+update and of Slack's `/restart`, before any record is written) and `.restored` (this
+start's restore ended: the chats' records taken, the boot sweep done and the stop's wake
+record dropped, `restore_step_ended`). Only the newest dump that is not the running
+gateway's own decides. It proves a crash only with no `.clean` and no `.stopping` (one it
+cannot read counts as there), an owner confirmed dead (alive or unknown answers no crash,
+never an older dump), a `.restored`, and an `alarm-due=` heartbeat at most 30 minutes old
+(`restart_resume._INTENT_MAX_AGE_SECS`); the proof is that dump's name. One crash proves
+once: `crashed_boot_id` creates `.used` beside that dump (`O_EXCL`) before it answers, and
+a `.used` already there, or one it cannot write, answers no crash, so a later start that
+finds the same dump again (the next start's dump swept or never opened) acts on none of
+it, and the dump rotation keeps a dump whose `.used` is at most 30 minutes old, so a start
+racing it cannot claim it again. A dump that a later start finished starting after
+(`later_boot_reached_healthy`, and not the dump's own start) is no crash either: a start
+that passed it over left no `.used`. `unexplained_exits` reads none of these markers, so `kirocrew doctor` still lists
+the crash. An unset heartbeat is no proof, and any error answers no crash. So a planned exit killed on its way, a crash followed by long downtime, or a
+start that crashed before its own restore ended (it may hold the last stop's records half
+acted on) takes no crash path: the next start follows the records left, as after a
+planned restart, and the runs get notices only. Each run records the start that ran it
+(`boot` in its `state.json`, written with its session by `persist_spawn_records`; a
+continued run is a new run, so it records its own start). When the crash holds, the
+sweep adds to the planned record's runs the orphans the crashed start ran (`boot` equal
+to the proof; a run of an earlier start, or of a build that records none, gets its notice
+only) that the
+planned path would have recorded, judged from their saved state (`crash_set`): a session
+id (execution started), a parent, persistent memory, and no other orphan whose parent is
+this run (`subagent:<id>` or its conversation key). Every other refusal (a whole result,
+a closed chat, admission, a conversation not on disk, the 2-per-day cap) stays
+`resume_orphan`'s. No chat is resumed by the boot, so unlike the planned path a run under
+a chat the crash cut is continued too; that chat keeps its Resume button until a
+continued run reports back. Until
+`resume_orphan` has registered or refused each crash-set run of a chat, the chat's
+Resume answers the `slot_subagents_running` 409 (`subagent_crash_resume.holds`, read by
+`continue_slot_turn` both before and after its probe of the running runs), because a press in between would see nothing running and repeat
+the spawn. The hold (`SubagentManager._crash_resume_hold`) is set first in the sweep,
+before it ends leaked processes and before it waits for the tabs, released for each run as it is settled (`settle_cut_run`), and released
+for every run left in the sweep's `finally` however it ends; a sweep with no crash sets
+none. Once the notices are in, the sweep hands the parents a slot took a notice for to
+`on_crash_wake` (`subagent_crash_resume.wake_parents`), which the gateway wires to
+`crash_wake.schedule_crash_wakes`. Under Shared Crew admission nothing is woken. Otherwise
+the wake entry of Resume all (`chat_resume_all.start_resume_all(wakes=...)`, under its
+permit bound and its one-run 409; a Resume all in flight is followed, not raced) picks
+the idle `dashboard:` parents holding notices whose own turn the exit did not cut
+(`collect_wake_candidates`) and gives each ONE system turn through `wake_for_notices`.
+A chat whose turn was cut is Resume's: a wake would run past that turn. Cut means the
+newest turn is interrupted (`is_turn_interrupted`) or a turn a restart cut has only
+wake-ups after it (`cut_turn.cut_turn_end`), both read by `crash_wake.own_turn_cut`.
+The wake turn is refused for a remote tab, a tab not running its own session (a channel
+or cron one), a turn in flight, a queue, a pause or a Resume all that still owes the
+chat its stopped turn (`crew_pause.holds_automatic`), a person's Stop hold, a newest turn
+that ended with the person's Stop card, a cut turn of its own (read again on the loaded
+window), and no notice. It starts like a health notice's turn, an `automation_notice`
+entry through the queue drain with a background start, so its prompt drains
+`_pending_subagent_failures`. A wake run marks no chat as waiting (`waiting_names`), and
+its outcome frame and the 409 a press gets while it runs carry `wake: true`: the
+sidebar's press that met it waits for the wake's outcome frame (matched by its
+`run_id`) and is then sent again by itself, as it is when its wait times out or the socket comes back; no other wait takes that frame. A chat is woken at most `MAX_CRASH_WAKES` (2) times a day (key
+`wake:<session key>` in the same counts file, written BEFORE the dispatch), and that cap
+is what bounds a turn that fails before it reads its prompt. A notice is woken for at
+most twice (`_MAX_INJECT_ATTEMPTS`; key `wake-notice:<digest of its text>`, counted when
+the woken turn ended with that notice still unread). The counts file is read and
+written under one lock (`subagent_restart_resume._COUNTS_LOCK`), and an I/O error
+reading it reads as spent. A cron, channel or sub-agent parent is never woken. Pinned by `test_crash_exit_proof.py`, `test_subagent_crash_resume.py` and
+`test_crash_wake.py`.
 
 ### Tombstone Lifecycle
 
@@ -6766,6 +6913,19 @@ Decision + lifecycle:
   no longer on that runtime (its next turn replaced it), is shut down before any turn
   and `_create_shared_session()` runs once more, which opens it on the companion
   runtime or the parent's new one.
+  At start, saved parent/root chat floors are restored and the child snapshots its
+  parent's floor (`inherit_floor`); there is no live parent chain. After shared
+  session creation and the bounded MCP wait, `refuse_below_floor` checks the
+  returned client's runtime against the parent's floor. A lower requested mode
+  with an unknown or insufficient applied tier raises `ChatBelowSandboxFloor`,
+  saying to open a new chat and naming the required level. Only that returned session is
+  closed; the host is not killed, replaced or retried. A governance-clamped
+  sufficient runtime passes, as does a sufficient request with an unmeasured or
+  `off` applied tier under the operator's opt-in. Dedicated starts pass through
+  the allocator's same refusal gate. New companions request `session_tier` while
+  preserving the ordinary environment and MCP copying. Run finalization forgets
+  only unowned child cache entries, including a finished sub-agent parent's
+  temporary snapshot; chat records remain. Continuations inherit again at start.
   `SubagentInfo._session_sharing` / `_shared_provider`
   record the shared path. That provider is outside the session registry, and
   the run's turn goes on after its parent's has ended, so when no registered
@@ -6974,7 +7134,7 @@ The mechanism is one extra window plus one env value, applied at three seams:
   `_bg` slot is never locked out of a runtime.
 - **A resumed conversation rejoins its tree.** A key whose process ended (a
   gateway restart, a transient backend exit) resumes on the tree it had, not on a
-  fresh allocation whose old tree an hour's sweep would take with the work in it. The index lives in `agent_scratch_trees`. `get_or_create` awaits
+  fresh allocation whose old tree an hour's sweep would take with the work in it. The sweep keeps a tree a binding names (`agent_scratch_trees.bound_tree_names`, the persisted rows plus this process's own) past its dead owner for `_UNOWNED_IDLE_SECONDS` with no write instead of the hour, and every tree when the index cannot be read; deleting a chat whose live session the delete tears down retires that binding (`slot_teardown`), so the hour applies again. When a resume still starts in a new tree (the tree was reclaimed or refused), `get_or_create` compares the directory the key was bound to before the start (`agent_scratch_trees.previous_tree`: the binding row, else the `\x00reclaimed` row a later write moved a gone binding into, capped at 512 keys) with the provider's `work_scratch_dir`, and the next turn carries one `[SCRATCH MOVED]` line naming the new path, the old one and the rescue folder (`context_assembly.scratch_moved`). The index lives in `agent_scratch_trees`. `get_or_create` awaits
   `agent_scratch_trees.record_tree` off-loop and attempts best-effort persistence
   before publishing the session's SID. For a directory only this key owns, a failed
   write, or an index that cannot be opened, logs a warning and the session starts:

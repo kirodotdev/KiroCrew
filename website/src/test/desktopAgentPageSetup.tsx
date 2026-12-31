@@ -57,6 +57,8 @@ const fx = vi.hoisted(() => ({
   forwardToMain: vi.fn(),
   /** A release waits for its transcript, to send it (`sendWaits`). */
   sendWaits: false,
+  /** The panel opens its chat in the store, as it does in the app; else the chat is there. */
+  opensChat: false,
 }))
 
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('./__mocks__/@radix-ui/react-dropdown-menu'))
@@ -96,11 +98,11 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
       fx.setRecording = setRecording
       const startVoice = React.useCallback(async (opts?: { duplex?: boolean }) => {
         fx.startVoice(opts)
+        if (!fx.sttReady) { setSetupOpen(true); return }
         // A start clears the last error, as `useVoiceInput.start` does.
         fx.voiceError = null
         fx.voiceErrorCode = ''
         setStartError(null)
-        if (!fx.sttReady) { setSetupOpen(true); return }
         if (fx.startFails === 'error') {
           setStartError(t('hooks.mic.could_not_start_the_microphone'))
           return
@@ -141,9 +143,10 @@ vi.mock('../chat-core/transport/sendTurn', () => ({
   abortPendingSends: () => false,
   mintSendId: () => 'send-1',
 }))
-vi.mock('../hooks/useOwnSlotChat', () => ({
-  useOwnSlotChat: () => ({ showChat: true, failure: null, retry: () => {} }),
-}))
+vi.mock('../hooks/useOwnSlotChat', async importOriginal => {
+  const own = await importOriginal<typeof import('../hooks/useOwnSlotChat')>()
+  return { useOwnSlotChat: (opts: Parameters<typeof own.useOwnSlotChat>[0]) => (fx.opensChat ? own.useOwnSlotChat(opts) : { showChat: true, failure: null, retry: () => {} }) }
+})
 vi.mock('../components/chat-input/approval', async () => {
   const { useAppSelector } = await import('../store')
   const { selectSlotPendingApproval } = await import('../store/chatSlice')
@@ -201,6 +204,7 @@ import type { DesktopAgentState } from '../api/client/browserAndComputerUse'
 import { createTestStore, renderWithProviders } from './helpers'
 import { appendSlotMessage, selectSlotMessages } from '../store/chatSlice'
 import { i18nT } from '../i18n/t'
+import { _resetSpoken } from '../lib/spokenLines'
 import DesktopAgentPage from '../pages/desktop-agent/DesktopAgentPage'
 import { INPUT_MODE_STORAGE_KEY, UNSENT_NEW_CHAT_STORAGE_KEY, UNSENT_WORDS_STORAGE_KEY } from '../pages/desktop-agent/useDesktopAgentPanel'
 
@@ -248,7 +252,7 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
   bridge = {
     // This shell keeps the panel's top-left corner (preload.js).
     pinsPanelOrigin: true,
-    getConfig: vi.fn(async () => ({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true, registered: 'Alt+Space', menuBarIcon: true })),
+    getConfig: vi.fn(async () => ({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true, registered: 'Alt+Space', menuBarIcon: true, stopsOutside: true })),
     setConfig: vi.fn(async () => ({ ok: true, error: '' })),
     openAskApp: vi.fn(async () => true),
     onShortcut: vi.fn((cb: () => void) => { shortcut = cb; return () => {} }),
@@ -262,6 +266,7 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
     // The page and its panel hook each listen.
     onPanelHidden: vi.fn((cb: () => void) => { const before = panelHidden; panelHidden = () => { before(); cb() }; return () => { panelHidden = before } }),
     onPanelShown: vi.fn((cb: () => void) => { const before = panelShown; panelShown = () => { before(); cb() }; return () => { panelShown = before } }),
+    isPanelShown: vi.fn(async () => true),
     // The page marks it as input, and the surface finds what it is on.
     onFirstClick: vi.fn((cb: FirstClick) => { const before = firstClick; firstClick = at => { before(at); cb(at) }; return () => { firstClick = before } }),
     onStopOtherVoice: vi.fn(() => () => {}),
@@ -290,24 +295,16 @@ export const escape = () => press({ key: 'Escape', code: 'Escape' })
 export const commandD = () => press({ key: 'd', code: 'KeyD', metaKey: true })
 /** The panel has its State. */
 export const ready = () => waitFor(() => expect(panel()).toHaveAttribute('data-ready', 'true'))
-/** The face the panel shows: `orb`, `pill`, `mark` or `island`. */
+/** The face the panel shows: `orb` (the icon alone), `mark` (its one line), `pill` (the field) or
+ *  `island` (the run, or a card). */
 export const viewIs = (view: string) => waitFor(() => expect(panel()).toHaveAttribute('data-view', view))
-/** The panel is the icon, and a run is live behind it. */
+/** The panel is the icon with the one line beside it: a run is live and nobody attends. */
 export const iconRuns = async () => {
   await waitFor(() => expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', 'working'))
-  expect(panel()).toHaveAttribute('data-view', 'orb')
+  expect(panel()).toHaveAttribute('data-view', 'mark')
 }
 /** A primary press and release on *el* and no `click`, as when the browser drops it. */
 export const pressOn = (el: Element) => { fireEvent.pointerDown(el, { pointerId: 1, button: 0 }); fireEvent.pointerUp(el, { pointerId: 1, button: 0 }) }
-/** Opens the run's mark into the island: by its orb, or by the face's own key
- *  where the orb is no button (a session, kept words). */
-export async function openIsland() {
-  await screen.findByTestId('desktop-agent-mark-face')
-  const orb = screen.queryByTestId('desktop-agent-mark')
-  if (orb) fireEvent.click(orb)
-  else press({ key: 'ArrowDown', code: 'ArrowDown' })
-  await viewIs('island')
-}
 export const tool = (id: string, extra: Record<string, unknown> = {}) => ({
   role: 'tool', content: 'Tool: computer_click', cls: 'msg msg-t',
   meta: { tool_name: 'computer_click', tool_call_id: id, input: { app: 'Notes' }, ...extra },
@@ -334,6 +331,8 @@ export function resetDesktopAgentPageCase() {
   fx.sttReady = true
   fx.sttKnown = true
   fx.streaming = true
+  fx.opensChat = false
+  _resetSpoken()
   fx.sttReason = 'disabled'
   fx.sttNotice = null
   fx.voiceErrorCode = ''

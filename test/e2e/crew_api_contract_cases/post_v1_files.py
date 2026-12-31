@@ -31,6 +31,12 @@ CASES = [
         check=_a_png,
     ),
     Case(
+        "the owner uploads any type the dashboard attaches",
+        OWNER,
+        201,
+        multipart={"purpose": "user_data", "file": ("a.pdf", b"%PDF-1.7", "application/pdf")},
+    ),
+    Case(
         "an app uploads a text file",
         APP,
         201,
@@ -45,8 +51,8 @@ CASES = [
         multipart={"file": ("notes.txt", b"hello", "text/plain")},
     ),
     Case(
-        "an svg is refused, whatever it is named",
-        OWNER,
+        "an app's svg is refused, whatever it is named",
+        APP,
         422,
         "capability_unavailable",
         multipart={"purpose": "user_data", "file": ("logo.svg", b"<svg/>", "image/svg+xml")},

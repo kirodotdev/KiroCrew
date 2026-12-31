@@ -531,7 +531,7 @@ def render_text(findings: Sequence[Finding], payload: dict[str, Any], min_runs: 
                 f"{ev.noop_runs} found nothing to do, {ev.failures} failed"
             )
         else:
-            lines.append("  history     none recorded yet")
+            lines.append("  history     no result and no failure recorded")
         lines.append(f"  verdict     {f.verdict} ({f.confidence} confidence)")
         lines.append(f"  because     {f.reason}")
         if f.change:

@@ -22,7 +22,7 @@ from kiro_crew.dashboard.handlers.automation import _when
 from kiro_crew.portable_events.api import Fault
 from kiro_crew.portable_events.store import SqliteStore
 from kiro_crew.portable_events.worker import Message, NotNow
-from kiro_crew.scheduling import chat_wakes, idle
+from kiro_crew.scheduling import chat_wakes, idle, pending
 from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
 from kiro_crew.testing.wait import async_wait_until, finished
 
@@ -197,12 +197,29 @@ def _slot() -> SimpleNamespace:
     )
 
 
+def _put(wakes: ChatWakes, job: str, row: pending.Row) -> None:
+    """Write *job*'s pending row, as the fire does. Blocking."""
+    assert wakes.pending is not None
+    wakes.pending.update(lambda rows: rows.__setitem__(job, row))
+
+
 def _wakes(home: Path, slot: Any, jobs: dict[str, int]) -> tuple[ChatWakes, idle.IdleRows]:
     """A ChatWakes whose quiet-time jobs are *jobs* (id: N), with no engine started, and its
-    rows."""
+    rows. Each job's pending event is ``schq_<job>_1800000000``."""
     state = SimpleNamespace(get_slot=lambda _key: slot, notify=lambda *a, **k: None)
     wakes = build(SimpleNamespace(dashboard_state=state), ENTRY)
+    chat_wakes.store_dir().mkdir(parents=True, exist_ok=True)
     rows = wakes.idle = idle.IdleRows(home / idle.FILE_NAME)
+    wakes.pending = pending.PendingRows(chat_wakes.store_dir() / pending.FILE_NAME)
+    for job in jobs:
+        _put(wakes, job, pending.Row(pending=f"schq_{job}_1800000000", delivery="d-1"))
+    stored = {job: SimpleNamespace(id=job, target_session_key=CHAT.inbox) for job in jobs}
+
+    async def remove(*_a: Any, **_k: Any) -> bool:
+        return False  # No engine: nothing to remove.
+
+    engine = SimpleNamespace(get_job=stored.get, _load_failed=False, remove_job_async=remove)
+    setattr(wakes, "cron", engine)
     setattr(wakes, "idle_every", lambda job: jobs.get(job) if job else None)
 
     def quiet_state(chat: Any, event_id: object) -> str | None:
@@ -216,6 +233,22 @@ def _wakes(home: Path, slot: Any, jobs: dict[str, int]) -> tuple[ChatWakes, idle
     # loop made at 0 would be past its time limit at once.
     setattr(wakes, "_created", lambda _job: NOW)
     return wakes, rows
+
+
+async def _owe(wakes: ChatWakes, row_id: str, *, turn: bool, signed: bool = True) -> None:
+    """The Receiver owes the end of a schedule's row *row_id* of the chat."""
+    event = {"id": row_id, "type": wake_rights.WAKE_TYPE, "data": {}}
+    await wakes.reader._settle(CHAT, row_id, event, signed=signed, turn=turn)
+
+
+def _reported(wakes: ChatWakes, job: str, event_id: str) -> bool:
+    """Whether the end of *event_id* is in and its report, with what follows it, is over."""
+    return _ended(wakes, job) == event_id and not wakes.reader._owed._tasks
+
+
+def _ended(wakes: ChatWakes, job: str) -> str:
+    assert wakes.pending is not None
+    return wakes.pending.row(job).ended
 
 
 async def _look(batcher: Any, store: Any, address: str, handed: Any) -> bool | None:
@@ -339,13 +372,23 @@ async def test_of_one_jobs_events_only_the_newest_runs(key: None, home: Path, cl
     store.send(address=address, event=_wake("schq_j1_1799999880", due=NOW - 120))
     store.send(address=address, event=_wake("schq_j1_1800000000"))
     wakes, rows = _wakes(home, _slot(), {"j1": EVERY})
-    batcher = wake_batch.Batcher(wakes, CHAT)
+    settled: list[tuple[str, bool]] = []
+
+    in_store: list[int] = []
+
+    async def settle(row: Any, turn: bool) -> None:
+        settled.append((row.id, turn))
+        in_store.append(sum(_left(store, address)))  # owed before its ack
+
+    batcher = wake_batch.Batcher(wakes, CHAT, settled=settle)
     handed = Handed()
     for _ in range(3):
         await batcher.dispatch(store, address, handed)
     assert handed.ids == ["schq_j1_1800000000"]
     assert _left(store, address) == (0, 0)
-    assert "schq_j1_1799999880" in wakes._done
+    # The older one left with no turn: its end is owed too, and Scheduling finds it stale.
+    assert ("schq_j1_1799999880", False) in settled
+    assert in_store[settled.index(("schq_j1_1799999880", False))] == 2
 
 
 @pytest.mark.asyncio
@@ -379,12 +422,12 @@ async def test_its_own_turn_ends_before_the_next_quiet_time_starts(
     slot.turn_running, slot.task = True, turn
     wakes, rows = _wakes(home, slot, {"j1": EVERY})
     monkeypatch.setattr(wakes, "_created", lambda _job: chat_wakes.time.time())
-    wakes._taken(CHAT, "schq_j1_1800000000", job_event="schq_j1_1800000000")
+    await _owe(wakes, "schq_j1_1800000000", turn=True)
     await asyncio.sleep(0)
     assert rows.wakes("j1") == 0  # its turn still runs
     ended_after = chat_wakes.time.time()
     done.set()
-    await async_wait_until(lambda: "schq_j1_1800000000" in wakes._done)
+    await async_wait_until(lambda: _reported(wakes, "j1", "schq_j1_1800000000"))
     assert rows.wakes("j1") == 1
     assert rows.end("j1") >= ended_after
     again = idle.IdleRows(home / idle.FILE_NAME)
@@ -399,8 +442,8 @@ async def test_the_24th_wake_ends_the_loop(home: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(wakes, "_created", lambda _job: chat_wakes.time.time())
     retired: list[str] = []
     monkeypatch.setattr(wakes, "_retire", lambda _chat, job: retired.append(job))
-    wakes._taken(CHAT, "schq_j1_1800000000", job_event="schq_j1_1800000000")
-    await async_wait_until(lambda: "schq_j1_1800000000" in wakes._done)
+    await _owe(wakes, "schq_j1_1800000000", turn=True)
+    await async_wait_until(lambda: _reported(wakes, "j1", "schq_j1_1800000000"))
     assert retired == ["j1"]
 
 
@@ -505,13 +548,13 @@ async def test_a_cancel_during_its_own_wake_leaves_no_row(
     rows.save()
     monkeypatch.setattr(wakes, "_created", lambda _job: chat_wakes.time.time())
     done = _running(slot)
-    wakes._taken(CHAT, "schq_j1_1800000000", job_event="schq_j1_1800000000")
+    await _owe(wakes, "schq_j1_1800000000", turn=True)
     await asyncio.sleep(0)
     setattr(wakes, "quiet_state", lambda _chat, _event_id: "gone")  # cancel removed the job
     rows.forget("j1")
     rows.save()
     done.set()
-    await async_wait_until(lambda: "schq_j1_1800000000" in wakes._done)
+    await async_wait_until(lambda: _reported(wakes, "j1", "schq_j1_1800000000"))
     again = idle.IdleRows(home / idle.FILE_NAME)
     again.load()
     assert rows.rows == {} and again.rows == {}
@@ -521,10 +564,10 @@ async def test_a_cancel_during_its_own_wake_leaves_no_row(
 async def test_an_unsigned_event_naming_a_job_counts_for_nothing(home: Path) -> None:
     """An outside sender picks its own id; only a signed wake moves the loop."""
     wakes, rows = _wakes(home, _slot(), {"j1": EVERY})
-    wakes._taken(CHAT, "schq_j1_1800000000")
-    await asyncio.sleep(0)
+    # Settled by the delivery id its send was answered with, not by an id a sender chose.
+    await _owe(wakes, "d-1", turn=False, signed=False)
+    await async_wait_until(lambda: _reported(wakes, "j1", "schq_j1_1800000000"))
     assert rows.wakes("j1") == 0 and rows.end("j1") == 0.0
-    assert "schq_j1_1800000000" in wakes._done
 
 
 @pytest.mark.asyncio
@@ -532,12 +575,17 @@ async def test_a_stop_while_its_turn_runs_counts_no_wake(home: Path) -> None:
     slot = _slot()
     wakes, rows = _wakes(home, slot, {"j1": EVERY})
     _running(slot)
-    wakes._taken(CHAT, "schq_j1_1800000000", job_event="schq_j1_1800000000")
+    await _owe(wakes, "schq_j1_1800000000", turn=True)
     await asyncio.sleep(0)
-    (watcher,) = wakes._ends
-    watcher.cancel()
-    await asyncio.gather(watcher, return_exceptions=True)
+    await asyncio.gather(*wakes.reader._owed.cancel(), return_exceptions=True)
     slot.task.cancel()
+    # The next start reports it as cut: its pending wake ends, and counts none.
+    again = build(SimpleNamespace(dashboard_state=None), ENTRY)
+    again.pending, again.cron, again.idle = wakes.pending, wakes.cron, rows
+    setattr(again, "quiet_state", wakes.quiet_state)
+    await again.reader.recover()
+    assert _ended(again, "j1") == "schq_j1_1800000000"
+    assert wakes.pending.row("j1").outcome == {"cut": True}
     assert rows.wakes("j1") == 0 and not (home / idle.FILE_NAME).exists()
 
 
@@ -655,7 +703,7 @@ async def test_a_failed_lookup_through_the_limit_frees_the_slot(
 
         monkeypatch.setattr(wakes, "send", down)
         await wakes._fire(job)
-        assert job.id in wakes._pending  # maybe sent: it may still come
+        assert wakes.pending.row(job.id).pending  # maybe sent: it may still come
         _expire(job)
         tried = len(sends)
         await wakes._fire(job)
@@ -783,55 +831,46 @@ def test_the_last_check_before_the_turn_refuses_a_wake_of_an_ended_loop(
 async def test_an_outside_event_with_a_wakes_id_does_not_stop_that_wake(
     key: None, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
-    wakes = build(SimpleNamespace(dashboard_state=state), ENTRY)
+    """An unsigned row is settled by the delivery id the store gave it, never by its event
+    id, which an outside sender chose; and a row of another type is owed nothing."""
+    wakes, _rows = _wakes(home, _slot(), {"j1": EVERY})
+    reported: list[str] = []
+
+    async def report(row_id: str, _outcome: dict[str, Any]) -> None:
+        reported.append(row_id)
+
+    monkeypatch.setattr(wakes.reader._owed, "_report", report)
 
     async def taken(*_a: Any, **_k: Any) -> None:
         return None
 
     monkeypatch.setattr(inbox_worker, "_receive", taken)
     upcoming = "schq_j1_1800000060"  # an id an outside sender chose
-    outside = Message("d-store-1", "someone", {"id": upcoming, "type": "other", "data": {}})
+    outside = Message(
+        "d-store-1", "someone", {"id": upcoming, "type": wake_rights.WAKE_TYPE, "data": {}}
+    )
+    other = Message("d-store-2", "someone", {"id": upcoming, "type": "other", "data": {}})
     assert await wakes.reader._receive(CHAT, outside, audited={}) is None
-    assert upcoming not in wakes._done and "d-store-1" in wakes._done
+    assert await wakes.reader._receive(CHAT, other, audited={}) is None
+    await async_wait_until(lambda: reported == ["d-store-1"])
 
 
 @pytest.mark.asyncio
-async def test_an_unsigned_event_of_another_chat_with_a_wakes_id_leaves_that_wait(
-    key: None, home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A fire's wait ends only by the delivery id the store gave its own send, on its own
-    inbox: another chat's row with the same event id ends nothing."""
-    state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
-    wakes = build(SimpleNamespace(dashboard_state=state), ENTRY)
-
-    async def taken(*_a: Any, **_k: Any) -> None:
-        return None
-
-    monkeypatch.setattr(inbox_worker, "_receive", taken)
-    one_shot = "sch_j1_1800000060"
-    waiter = wakes._waiter(one_shot)
-    wakes._sent[("addr-1", "d-own")] = one_shot  # what the store answered its send
-    other = Conversation("tab-2", "dashboard_tab-2", "2026-12-26T00:00:00")
-    outside = Message("d-other", "someone", {"id": one_shot, "type": "other", "data": {}})
-    assert await wakes.reader._receive(other, outside, audited={}, address="addr-2") is None
-    assert not waiter.done() and one_shot not in wakes._done
-    own = Message("d-own", "crew", {"id": one_shot, "type": "other", "data": {}})
-    assert await wakes.reader._receive(CHAT, own, audited={}, address="addr-1") is None
-    assert waiter.done() and one_shot in wakes._done
-
-
-class _Port:
-    """An inbox store that takes every send under one address and one delivery id."""
-
-    def __init__(self, address: str, delivery_id: str) -> None:
-        self.address, self.delivery_id = address, delivery_id
-
-    def ensure(self, *, key: str) -> dict[str, str]:
-        return {"address": self.address, "key": key}
-
-    def send(self, *, address: str, event: dict[str, Any]) -> dict[str, str]:
-        return {"delivery_id": self.delivery_id}
+async def test_an_unsigned_row_ends_only_the_send_its_delivery_id_answered(home: Path) -> None:
+    """A fire's wait ends only by the delivery id the store gave its own send: another
+    row with the same event id ends nothing."""
+    wakes, _rows = _wakes(home, _slot(), {"j1": EVERY})
+    with pytest.raises(Fault) as stale:
+        await wakes.ended("schq_j1_1700000000", {})  # an older event of the job
+    assert stale.value.code == "stale"
+    with pytest.raises(Fault) as unknown:
+        await wakes.ended("d-other", {})
+    assert unknown.value.code == "not_found"
+    assert _ended(wakes, "j1") == ""
+    await wakes.ended("d-1", {})
+    assert _ended(wakes, "j1") == "schq_j1_1800000000"
+    await wakes.ended("d-1", {"error": "again"})  # a second report: the same outcome
+    assert wakes.pending.row("j1").outcome == {}
 
 
 @pytest.mark.asyncio
@@ -849,12 +888,14 @@ async def test_a_signed_row_taken_before_its_fire_after_a_restart_sends_nothing(
         monkeypatch.setattr(inbox_worker, "_receive", taken)
         at = chat_wakes.time.time() + 600
         once = cron.get_job((await wakes.schedule(CHAT, "once", {"at_ts": at}, follows=True))["id"])
-        assert once is not None and wakes._sent == {}
+        assert once is not None and not wakes.pending.row(once.id).pending
         event_id = f"sch_{once.id}_{int(at)}"
         event = wake_rights.wake_event(CHAT.inbox, event_id, at, "once", follows=True)
         await wakes.reader._receive(
             CHAT, Message("d-old", "crew", event), audited={}, address="a-1"
         )
+        # Sent by a build that kept no row: its end is taken.
+        await async_wait_until(lambda: _ended(wakes, once.id) == event_id)
         sends: list[str] = []
 
         async def record(_chat: Any, sent: dict[str, Any]) -> None:
@@ -862,32 +903,29 @@ async def test_a_signed_row_taken_before_its_fire_after_a_restart_sends_nothing(
 
         monkeypatch.setattr(wakes, "send", record)
         await finished(wakes._fire(once), "the fire of a settled occurrence")
-        assert sends == [] and event_id in wakes._done
+        assert sends == [] and _ended(wakes, once.id) == event_id
     finally:
         await wakes.stop()
 
 
 @pytest.mark.asyncio
 async def test_an_unsigned_row_taken_before_its_send_is_known_ends_the_fires_wait(
-    monkeypatch: pytest.MonkeyPatch,
+    home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The reader took the row before ``send`` recorded the store's answer (a race, or a
-    lost answer sent again): recording it settles the wait then."""
-    state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
-    wakes = build(SimpleNamespace(dashboard_state=state), ENTRY)
+    """The reader took the row before the fire kept the store's answer (a race, or a lost
+    answer sent again): its end stays owed, and the next report after that applies it."""
+    wakes, _rows = _wakes(home, _slot(), {"j1": EVERY})
+    _put(wakes, "j1", pending.Row(pending="sch_j1_60"))  # no delivery id kept yet
 
     async def taken(*_a: Any, **_k: Any) -> None:
         return None
 
     monkeypatch.setattr(inbox_worker, "_receive", taken)
-    monkeypatch.setattr(wakes.reader, "watch", lambda *_a: None)
-    setattr(wakes, "_port", _Port("addr-1", "d-race"))
-    event = {"id": "sch_j1_60", "type": "other", "data": {}}
-    waiter = wakes._waiter("sch_j1_60")
-    await wakes.reader._receive(
-        CHAT, Message("d-race", "crew", event), audited={}, address="addr-1"
-    )
-    assert not waiter.done()
-    await wakes.send(CHAT, event)
-    await async_wait_until(waiter.done)
-    assert waiter.result() == {} and "sch_j1_60" in wakes._done
+    event = {"id": "sch_j1_60", "type": wake_rights.WAKE_TYPE, "data": {}}
+    await wakes.reader._receive(CHAT, Message("d-race", "crew", event), audited={})
+    owed = wakes.reader._owed
+    await async_wait_until(lambda: not owed._tasks)
+    assert "d-race" in (owed._rows or {}) and _ended(wakes, "j1") == ""
+    _put(wakes, "j1", pending.Row(pending="sch_j1_60", sent=NOW, delivery="d-race"))
+    await owed.retry()
+    assert _ended(wakes, "j1") == "sch_j1_60" and owed._rows == {}

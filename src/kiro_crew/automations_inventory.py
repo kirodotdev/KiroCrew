@@ -594,9 +594,9 @@ def _resource_rows(
     """Each held and each paused URI, in the state the subscription list itself
     shows (``resource_subscriptions._row``: a per-holder or per-URI pause, or the
     daily wake limit). *service_running*: this gateway holds a live subscription
-    service; the configured switch alone is not read, since a change to it takes
-    effect only when the gateway restarts. *wakes_per_day*: the running service's
-    daily limit (0 = none); None infers no limit pause, as ``rows_for`` does.
+    service; the configured switch alone is not read, since the service runs only
+    while a broker is up. *wakes_per_day*: the running service's daily limit
+    (0 = none); None infers no limit pause, as ``rows_for`` does.
     *dormant*: the running service's reasons for records it keeps unstarted, by
     (session, server); the store does not hold them."""
     from kiro_crew.dashboard.handlers.resource_subscriptions import rows_for

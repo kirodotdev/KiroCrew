@@ -267,6 +267,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # once. Set on the turn object here, before any call reaches the seam that
     # writes it, so every reader sees one value.
     turn._turn_usage_persisted = False
+    turn._app_turn_counted = False
+    turn._app_turn_pending = ""
+    turn._app_turn_replayed = False
     # True once this turn's billing is in the slot's total (``_note_turn_billed``). Apart
     # from the row's flag, which stays False when the row could not be written.
     turn._turn_usage_noted = False
@@ -390,6 +393,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
         slot._turn_steered = False
+        slot._turn_takes_completion_steer = getattr(turn, "_turn_is_completion", False) is True
+        slot._completion_steers = []
+        slot._turn_took_final_completion_steer = False
         # One of a Bot's own check-ins, from this turn's own dispatch
         # (``mate_welcome.dispatch_hidden_turn``), never from the slot.
         slot._turn_goal_checkin = turn._goal_checkin is True
@@ -648,6 +654,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     #: An error arm ended the turn and queued no retry. Unlike ``died_notice`` it is set
     #: where no bell rings too: a coded refusal, and a give-up inside a nested turn.
     turn._gave_up = False
+    turn._job_turn_cut = False
 
     # Time-to-first-token clock: starts when the user's message reaches the
     # runner, stops at the first visible model output (text OR thinking chunk).
@@ -1051,6 +1058,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     _person_steered_turn = False
     turn._person_steered_turn = _person_steered_turn
     turn._steer_break_owed = None
+    turn._answer_before_notice = False
     # Post-terminal text chunks that arrived while a steer was pending: streamed by
     # _release_held_text (stream_chunks) at the steer's echo or before the next tool
     # call, dropped if the turn ends and requeues the steer.
@@ -1340,6 +1348,24 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     return None
 
 
+def _count_abnormal_app_turn(turn: _ChatTurn) -> None:
+    """Count ``kirocrew.app.turns`` for a turn that ended abnormally for good.
+
+    Nothing is counted when a replay was queued (the replay counts the turn) or the
+    completion event already counted it.
+    """
+    outcome = getattr(turn, "_app_turn_pending", "")
+    if not outcome or turn._app_turn_counted or turn._app_turn_replayed:
+        return
+    from kiro_crew.metrics.feature_usage import record_app_turn
+
+    turn._app_turn_counted = True
+    live = getattr(turn, "client", None)
+    # A session that failed to start has no client; the slot still names its app.
+    app = getattr(turn.slot, "_app", "") if live is None else getattr(live, "owning_app", "")
+    record_app_turn(app, outcome)
+
+
 async def _turn_release_handles(turn: _ChatTurn) -> None:
     """Hand back the turn's hold on its slot: the live handles, the batch latch and
     the state of a retry cycle that ends with the turn."""
@@ -1348,6 +1374,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     slot = turn.slot
     state = turn.state
     _note_unrecorded_billing(turn)
+    _count_abnormal_app_turn(turn)
     # Completion can be bypassed by cancellation, provider errors, or timeouts.
     # Close cards idempotently and retain only bounded terminal records for
     # reconnect replay until the next turn installs a fresh tracker.
@@ -1391,15 +1418,19 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     # reports a Stop holds; a kindless one is a person's message put back), or it is a
     # turn that did not land and queued nothing (a tool call written as text, a
     # promise-only notice), whose counters the landed reset keeps too. A cancel reaches
-    # none of the exits that reset the cycle's state, so it is reset here.
+    # none of the exits that reset the cycle's state, so it is reset here. A Stop in a
+    # job's turn cancels the retry that waits behind it (``agent_started``).
     if (
         turn._prompt_depth == 0
         and not (turn._noticed_leak or turn._recovering_promise)
-        and not any(
-            item.get("kind")
-            and isinstance(item.get("meta"), dict)
-            and _RECOVERY_TURN_META_KEY in item["meta"]
-            for item in (*slot._queue, *slot._held_reports)
+        and (
+            not any(
+                item.get("kind")
+                and isinstance(item.get("meta"), dict)
+                and _RECOVERY_TURN_META_KEY in item["meta"]
+                for item in (*slot._queue, *slot._held_reports)
+            )
+            or (turn._agent_started and _stop_pressed(turn))
         )
     ):
         slot._transient_5xx_retries = 0

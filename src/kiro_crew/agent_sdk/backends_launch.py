@@ -257,11 +257,16 @@ PI_ACP_TESTED_RANGE = ((0, 0, 36), (0, 0, 37))
 
 #: The codex-acp release the Real Adapter Contract lane runs: ``test/real_adapters/
 #: package.json`` pins it, and every live codex capture's ``agentInfo.version`` reports
-#: it. codex-acp numbers its releases by semver, so the tested range is its major. Here,
-#: so the not-found message (``acp/client_spawn_env.py``) reads the install command
+#: it. codex-acp numbers its releases by semver, so the range runs to its major's end.
+#: It starts at 2.6.0, the first release whose ``stripShellPrefix`` (``CommandUtils.ts``)
+#: is the tested release's: 2.0.0 to 2.5.0 drop the first and last apostrophe of a
+#: wrapped line even when they close different quoted chunks, so a chunked script's
+#: approval names another command than its frame and the reused-call-id guard refuses
+#: it. The install command below still names the major, whose latest release is in range.
+#: Here, so the not-found message (``acp/client_spawn_env.py``) reads the install command
 #: below without importing the turn-control module, which sits above it.
 CODEX_ACP_TESTED_VERSION = "2.15.0"
-CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
+CODEX_ACP_TESTED_RANGE = ((2, 6, 0), (3, 0, 0))
 
 #: Harness id -> the fixed facts of LAUNCHING it, for the harnesses whose own binary
 #: serves ACP.
@@ -294,8 +299,9 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         # Pinned to the tested major: the unpinned name installs the latest
         # release, which an operator following this advice after a 2.x release
         # would then have every launch refuse (the version gate in
-        # acp/harness/opencode.py names the line it measured).
-        install_command="npm i -g opencode-ai@1",
+        # acp/harness/opencode.py names the line it measured). npm 12 blocks a package's
+        # install script unless it is named, and OpenCode's puts the program in place.
+        install_command="npm i -g --allow-scripts=opencode-ai opencode-ai@1",
         protocol_version=1,
         missing_hint="No adapter package is needed: this harness serves ACP itself.",
         # The folder OpenCode's own installer (opencode.ai/install) uses.

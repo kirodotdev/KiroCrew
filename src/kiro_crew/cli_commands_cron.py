@@ -844,16 +844,43 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         if action in store_writing
         else None
     )
+    through_gateway = False
     if refusal:
         # A script cron's child has its job's own gateway identity, so its write
         # goes through the cron tools instead; an agent turn has none and is refused.
         from kiro_crew import cli_cron_gateway
 
-        if action in cli_cron_gateway.GATEWAY_ACTIONS and cli_cron_gateway.script_cron_caller():
-            cli_cron_gateway.run_through_gateway(action, args)
-            return
-        print(refusal, file=sys.stderr)
-        sys.exit(1)
+        through_gateway = (
+            action in cli_cron_gateway.GATEWAY_ACTIONS and cli_cron_gateway.script_cron_caller()
+        )
+        if not through_gateway:
+            print(refusal, file=sys.stderr)
+            sys.exit(1)
+    # A message of ``-`` is read from stdin, as ``chat -m -`` is. A
+    # ``--command`` job records its message without using it, so its ``-`` stays as typed.
+    stdin_forms = {
+        "add": ("cron add NAME -", "cat msg.txt | kirocrew cron add NAME - --every 1h"),
+        "update": ("--message -", "cat msg.txt | kirocrew cron update JOB_ID --message -"),
+        "preview": ("--message -", "cat msg.txt | kirocrew cron preview SPEC --message -"),
+    }
+    if (
+        action in stdin_forms
+        and getattr(args, "message", None) == "-"
+        and not (action == "add" and (getattr(args, "shell_command", "") or "").strip())
+    ):
+        from kiro_crew.cli_chat_stdin import StdinMessageError, resolve_stdin_arg
+
+        form, example = stdin_forms[action]
+        try:
+            message = resolve_stdin_arg(args.message, form=form, example=example) or ""
+        except StdinMessageError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        # Without the pipe's own line ending, which an argument never carries.
+        args.message = message.removesuffix("\n").removesuffix("\r")
+    if through_gateway:
+        cli_cron_gateway.run_through_gateway(action, args)
+        return
 
     svc = CronService(base_dir=config_dir())
 

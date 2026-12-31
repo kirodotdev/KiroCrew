@@ -245,10 +245,12 @@ describe('CrewChatWindow', () => {
   // over the gutter would paint over the thumb.
   it("stops the dock short of the transcript's scrollbar gutter", async () => {
     // happy-dom lays nothing out: give the scroller (the box the dock follows)
-    // a 6px scrollbar column, and every other box the zero width it reports anyway.
+    // a 6px scrollbar column, the dock a width (it is on screen), and every other
+    // box the zero width it reports anyway.
     const isScroller = (el: Element) => el.nextElementSibling?.getAttribute('data-testid') === 'crew-window-dock'
+    const isDock = (el: Element) => el.getAttribute('data-testid') === 'crew-window-dock'
     const offsetWidth = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) { return isScroller(this) ? 806 : 0 })
-    const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return isScroller(this) ? 800 : 0 })
+    const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return isScroller(this) || isDock(this) ? 800 : 0 })
     onTestFinished(() => { offsetWidth.mockRestore(); clientWidth.mockRestore() })
     // The dock's first measurement comes from its observer's first delivery.
     installInitialResizeObserver()
@@ -1209,6 +1211,17 @@ describe('CrewChatWindow', () => {
     renderWindow()
     await screen.findByText('ok')
     expect(await editOffered()).toBe(false)
+  })
+
+  // A decision card's answer is the gateway's words; a peer too old to mark one still offers Edit.
+  it.each([
+    ['offers no rewind on a decision card answer', { decisionCardId: 'card-1' }, false],
+    ['offers rewind on the same row from a peer that does not mark card answers', {}, true],
+  ])('%s', async (_name, meta, offered) => {
+    detail = { running: false, messages: [{ role: 'user', content: '[Decision card: Ship it?] Yes', ts: 't1', meta }, { role: 'assistant', content: 'ok', ts: 't2' }] }
+    renderWindow()
+    await screen.findByText('ok', {}, PEER_ROW_WAIT)
+    expect(await editOffered()).toBe(offered)
   })
 
   it('reads and drives nothing on a peer a release apart', async () => {

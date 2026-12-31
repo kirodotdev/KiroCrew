@@ -492,7 +492,7 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
       if (s?.show === true) state.show = true;
       return ipcRenderer.invoke("desktop-agent:state", state);
     },
-    hidePanel: () => ipcRenderer.send("desktop-agent:hide"),
+    hidePanel: (toDashboard) => ipcRenderer.send("desktop-agent:hide", toDashboard === true),
     // The pointer is over a clear corner of the panel's window (true), or not.
     passClicks: (on) => ipcRenderer.send("desktop-agent:pass-clicks", on === true),
     getMicStatus: () => ipcRenderer.invoke("desktop-agent:mic-status"),
@@ -502,6 +502,8 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
     onPanelHidden: (cb) => subscribe("desktop-agent:panel-hidden", cb),
     // The panel is in view again: its window shows, and no lock covers it.
     onPanelShown: (cb) => subscribe("desktop-agent:panel-shown", cb),
+    // Whether it is in view now, for a page that comes: this app also loads it hidden.
+    isPanelShown: () => ipcRenderer.invoke("desktop-agent:is-panel-shown"),
     // Where the click that activated the panel's window went down (`down`) and
     // came up, in CSS pixels. The page got no event of the press.
     onFirstClick: (cb) => {
@@ -570,6 +572,15 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("crashReportsAPI", {
 // shell" and renders nothing.
 if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("wslAPI", {
   detect: () => ipcRenderer.invoke("wsl:detect"),
+});
+
+// Whether this window holds an unsaved edit, so a Quit asks first (#59548,
+// unsaved-edits.js). One setter, a boolean in, nothing out; the same and only
+// name a pop-out's preload exposes (popout-preload.js). Absent in plain browsers.
+contextBridge.exposeInMainWorld("unsavedEditAPI", {
+  set: (unsaved) => {
+    if (typeof unsaved === "boolean") ipcRenderer.send("unsaved-edit:set", unsaved);
+  },
 });
 
 // What the main window's close button does: "background" or "quit". The main

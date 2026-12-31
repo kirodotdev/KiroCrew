@@ -150,6 +150,17 @@ def _is_start_failure(exc: BaseException) -> bool:
     )
 
 
+def turn_cause(exc: BaseException) -> str:
+    """What ended a turn that raised *exc*, for any reader of its end (a pull request
+    watch's wake turn, ``mcp_watch_turns``): ``start_failure`` for a start that failed,
+    ``usage_limit`` for a spent plan allowance, else ""."""
+    if _is_start_failure(exc):
+        return "start_failure"
+    if getattr(exc, "usage_limit", False) is True:
+        return "usage_limit"
+    return ""
+
+
 def _note_cycle_start_failure(slot_key: str, exc: BaseException, *, self_wake: bool) -> None:
     """Report a cycle that never obtained a model session to its nudge loop.
 
@@ -403,15 +414,17 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         # No kind: a sign-in fixes nothing here, so no card offers one.
         from kiro_crew.dashboard import gateway_notice as gn
 
+        if getattr(exc, "kiro_profile_gone", False) is True:
+            return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_KIRO_PROFILE_GONE)
         return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SIGNED_IN_REFUSED)
     if getattr(exc, "usage_limit", False):
         # The turn ends on its limit row; background passes wait for the reset too
         # (the usage_limit_pause rule, a no-op while the reset is unknown).
-        from kiro_crew.usage_limit_pause import limit_reset_at, note_hold
+        from kiro_crew.usage_limit_pause import limit_reset_at, note_hold, reset_from_usage
 
         reset_at = limit_reset_at(exc)
         if reset_at is not None:
-            note_hold(reset_at)
+            note_hold(reset_at, from_usage=reset_from_usage(exc))
         return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc, reset_at)}
     if getattr(exc, "image_dimension_wedge", False) is True:
         return {"kind": IMAGE_REPAIR_KIND}
@@ -450,6 +463,11 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
             gn.GATEWAY_NOTICE_INSTALL_REMOVED,
             restart=1 if getattr(exc, "restart_available", False) is True else 0,
         )
+    if getattr(exc, "organization_blocked", False) is True:
+        # No kind: a sign-in does not fix it.
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_ORGANIZATION_BLOCKED)
     if getattr(exc, "mcp_readiness_timeout", False) is True:
         from kiro_crew.dashboard import gateway_notice as gn
 
@@ -699,6 +717,7 @@ def _replay_live(state: DashboardState, slot: _ChatSlot) -> LiveSlot:
         stopping=slot._stopping,
         user_input=bool(person_pending_steers(slot)) or _has_user_queued_followup(slot),
         session_stop_generation=lambda key: _session_stop_generation_for(sessions, key),
+        soft=getattr(slot, "_stop_state", "") == "soft_pending",
     )
 
 
@@ -732,7 +751,11 @@ def _hand_back_charge(slot: _ChatSlot, queue_id: str) -> None:
 def _drop_queued_replay(state: DashboardState, slot: _ChatSlot, queue_id: str) -> None:
     """Remove a revoked recovery replay's queue entry and its placeholder row, and hand
     back the attempt it was charged."""
-    slot.queue_remove_by_id(queue_id)
+    from kiro_crew.dashboard import decision_cards_busy
+
+    entry = next((q for q in slot._queue if q.get("id") == queue_id), None)
+    if slot.queue_remove_by_id(queue_id) is not None and entry is not None:
+        decision_cards_busy.reopen_discarded(state, [entry.get("meta")])
     _hand_back_charge(slot, queue_id)
     if _remove_queued_by_id(slot.messages, queue_id):
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": queue_id})

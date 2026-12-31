@@ -21,7 +21,7 @@ import logging
 import secrets
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from itertools import chain
 from typing import TYPE_CHECKING
 
@@ -829,12 +829,17 @@ def consolidated_rows_kept(path: Path, meta: dict, payload: str) -> int | None:
     if marker <= 0:
         return None
     # Function scope: an owner imports only what the facade imports.
+    from kiro_crew import history_late_results as late
     from kiro_crew.history_projection import _split_transcript_bytes
     from kiro_crew.transcript_count import message_row
 
-    old_lines = _split_transcript_bytes(path.read_bytes())
-    old_rows = (row for line in old_lines if (row := message_row(line)) is not None)
-    new_rows = (row for line in payload.splitlines() if (row := message_row(line)) is not None)
+    def rows(lines: list[str]) -> Iterator[dict]:
+        # A result that moves from a later row to its own changes neither: both were read.
+        found = map(message_row, late.settled(lines))
+        return (late.without_list(row) for row in found if row is not None)
+
+    old_rows = rows(_split_transcript_bytes(path.read_bytes()))
+    new_rows = rows(payload.splitlines())
     for kept in range(marker):
         old = next(old_rows, None)
         if old is None or old != next(new_rows, None):

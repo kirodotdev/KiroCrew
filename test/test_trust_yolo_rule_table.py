@@ -169,6 +169,11 @@ OWNER_CHAT = Kind("owner_chat", _TYPED)
 TERMINAL_RUN = Kind(
     "terminal_run", {"_turn_actor": "gateway", "_synthetic_payload": True, "_text_injected": True}
 )
+#: A person answered a change card the chat asked for (``card_continuation._start``), or
+#: a restart card's press restarted Kiro Crew or did not (``pending_restart``).
+CARD_RESULT = Kind(
+    "card_result", {"_turn_actor": "gateway", "_synthetic_payload": True, "_text_injected": True}
+)
 #: A late answer to an approval card (``approval_news.start_turn``).
 APPROVAL_ANSWERED = Kind("approval_answered", {"_synthetic_payload": True, "_text_injected": True})
 #: A program's message on a webhook connection (``session_deliver.webhook``, drained by
@@ -217,6 +222,7 @@ KINDS = (
     Kind("subagent_completion", {"_turn_actor": "subagent", "_synthetic_payload": True}),
     Kind("cron_delivery", {"_turn_actor": "cron"}),
     TERMINAL_RUN,
+    CARD_RESULT,
     Kind("owner_program_wake", _PROGRAM_WAKE, key="member-alice"),
     APPROVAL_ANSWERED,
     Kind("approval_answered_of_the_owners_marked_turn", answered(user=True, owner=True)),
@@ -502,9 +508,13 @@ async def test_a_message_on_an_apps_connection_takes_neither_mode(chat_of, mode)
     assert chat.approved == []
 
 
+@pytest.mark.parametrize("kind", [TERMINAL_RUN, CARD_RESULT], ids=lambda kind: kind.name)
 @pytest.mark.asyncio
-async def test_a_finished_terminal_command_approves_nothing_in_a_chat_on_neither_mode(chat_of):
-    chat = chat_of(TERMINAL_RUN, NORMAL)
+async def test_a_finished_terminal_command_approves_nothing_in_a_chat_on_neither_mode(
+    chat_of, kind
+):
+    """Nor does a change card's outcome: the gateway's turn has no person's yes."""
+    chat = chat_of(kind, NORMAL)
     await chat.turn(_edit(1), answers={"req-1": "rejected"})
     assert list(chat.cards) == ["req-1"]
     assert chat.approved == []
@@ -1130,12 +1140,19 @@ async def test_a_held_rule_allowed_for_the_session_in_normal_asks_again_under_a_
 # ── A Bot's job wake: a card no mode answered has nobody to answer it ──
 
 BOT_JOB_WAKE = Kind("bot_job_wake", _JOB_WAKE, key="member-alice", restored=True)
+BOT_WORKER_JOB_WAKE = Kind(
+    "bot_worker_job_wake", _JOB_WAKE, key="chat-3", restored=True, crewmate_worker=True
+)
+every_bot_wake = pytest.mark.parametrize(
+    "kind", [BOT_JOB_WAKE, BOT_WORKER_JOB_WAKE], ids=lambda kind: kind.name
+)
 
 
+@every_bot_wake
 @both_modes
 @pytest.mark.asyncio
-async def test_a_bots_job_wake_declines_unasked_only_what_no_mode_answered(chat_of, mode):
-    chat = chat_of(BOT_JOB_WAKE, mode)
+async def test_a_bots_job_wake_declines_unasked_only_what_no_mode_answered(chat_of, kind, mode):
+    chat = chat_of(kind, mode)
     await chat.turn(_edit(1), shell(2, CHMOD))
     if mode == "yolo":
         assert chat.cards == {}
@@ -1151,10 +1168,11 @@ async def test_a_bots_job_wake_declines_unasked_only_what_no_mode_answered(chat_
     assert chat.approved == ["req-1", "req-3", "req-4"]
 
 
+@every_bot_wake
 @both_modes
 @pytest.mark.asyncio
-async def test_a_bots_job_wake_still_asks_nobody_for_a_held_rule(chat_of, mode):
-    chat = chat_of(BOT_JOB_WAKE, mode)
+async def test_a_bots_job_wake_still_asks_nobody_for_a_held_rule(chat_of, kind, mode):
+    chat = chat_of(kind, mode)
     await chat.turn(shell(1, MKFS))
     assert chat.cards["req-1"]["resolved"] == "rejected"
     assert chat.approved == []

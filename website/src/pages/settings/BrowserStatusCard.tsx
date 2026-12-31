@@ -4,14 +4,12 @@
  *
  * Colour carries the state the user has to act on: yellow only while Chrome
  * waits for Allow (the next move is theirs, in another window), red only on a
- * failure. Prose that explains rather than reports sits in an info tip beside
- * the title, never as a second line.
+ * failure. The card reports; what each browser is stays in the guide.
  */
 import { AlertTriangle, Globe, Loader2, Monitor, Plug, RotateCw, Unplug } from 'lucide-react'
 
 import type { BrowserKind, BrowserStatusData } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
-import InfoTip from '../../components/InfoTip'
 import { Btn } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import {
@@ -105,19 +103,6 @@ export function BrowserStatusCard({
   // browsers), verbatim from the gateway; not over a red state's own failure.
   const choiceReason = !red && kind === 'kiro_chromium' ? (status.browser?.reason || null) : null
 
-  // What the browser IS, for the tip beside the title.
-  const tip = state === 'waiting_allow'
-    ? i18nT('pages.settings.browserPanel.waiting_allow_hint')
-    : state === 'installing' || state === 'install_failed' || state === 'not_installed'
-      ? i18nT('pages.settings.browserPanel.engine_hint')
-      : kind === null
-        ? i18nT('pages.settings.browserPanel.no_browser_desc')
-        : isUserBrowser(kind)
-          ? i18nT('pages.settings.browserPanel.user_browser_desc')
-          : status.browser?.headless
-            ? i18nT('pages.settings.browserPanel.kiro_chromium_headless_desc')
-            : i18nT('pages.settings.browserPanel.kiro_chromium_desc')
-
   const frame = red
     ? 'border-danger bg-danger-subtle'
     : yellow
@@ -145,7 +130,6 @@ export function BrowserStatusCard({
         <div className="flex-1 min-w-0 flex flex-col gap-0.5">
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="min-w-0 text-[14px] font-semibold text-text truncate">{title}</span>
-            <InfoTip text={tip} />
           </div>
           {line !== null && (
             <div className="flex items-start gap-1.5 text-[12px] text-muted min-w-0" data-testid="browser-status-line" aria-live="polite">

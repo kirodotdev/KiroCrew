@@ -159,7 +159,7 @@ describe('reducer families', () => {
 
 /** owner module -> the names the facade re-exports from it. */
 const REEXPORTS: Array<[string, Record<string, unknown>, string[]]> = [
-  ['wire', wire, ['clampToolOutput', 'TOOL_OUTPUT_MAX_CHARS', 'fetchSlotDetail', 'normalizeQueueEntries', 'normalizeSlotDetail', 'queueEntryAttachments', 'queueEntryBanner', 'queueEntryKnowledgeEnvelope', 'queueEntryPastes', 'queueEntryQuote']],
+  ['wire', wire, ['clampToolOutput', 'TOOL_OUTPUT_MAX_CHARS', 'fetchSlotDetail', 'normalizeQueueEntries', 'normalizeSlotDetail', 'queueEntryAttachments', 'queueEntryBanner', 'queueEntryDecisionCard', 'queueEntryKnowledgeEnvelope', 'queueEntryPastes', 'queueEntryQuote']],
   ['crewApiItems', crewApiItems, ['CREW_ITEMS_GRACE_MS', 'crewItemsRows', 'drawFromItems', 'getCrewItemsPreviewGeneration']],
   ['queue', queue, ['hydrateQueuedBubbles']],
   ['transcript', transcript, ['deduplicateByMid', 'endsTrailingToolRun', 'floorForGen', 'hasUnidentifiedDurableRow', 'isDurableRow', 'raiseChunkSeq', 'snapshotChunkGen', 'snapshotChunkSeq', 'transcriptTsMs']],
@@ -178,7 +178,7 @@ const REEXPORTS: Array<[string, Record<string, unknown>, string[]]> = [
   ['side', side, ['beginSideQueueEdit', 'finishSideQueueEdit', 'forgetSideSteerSubmittedText', 'noteSideQueueCancelWaiting', 'noteSideQueueDroppedByClose', 'queueEditBroadcastAt', 'readSideSteerSubmittedText', 'recordSideSteerSubmittedText', 'setSideQueueEditDraft', 'takeSideQueueDroppedByClose', 'takeSideQueueDroppedByResyncThenClose', 'takeSideSteerDroppedByClose', 'takeSideQueueEditForClose']],
   ['selectors', selectors, [
     'selectActiveSlotProject', 'selectComposerBusy', 'selectContinuable', 'selectProjectChipLocked', 'selectSendAccepted', 'selectSendAttempts', 'selectSendConfirmed', 'selectSlotMessages',
-    'selectPageLoaded', 'selectPendingTurn', 'selectSlotPendingApproval', 'selectSlotRunEpoch', 'selectSlotStreamState', 'selectSlotToolLog', 'selectSlotTurnRunning', 'selectTrailingSendUnconfirmed',
+    'selectPageLoaded', 'selectPendingTurn', 'selectSlotOpenApprovalCount', 'selectSlotPendingApproval', 'selectSlotRunEpoch', 'selectSlotStreamState', 'selectSlotToolLog', 'selectSlotTurnRunning', 'selectTrailingSendUnconfirmed',
     'selectResumeInterrupted', 'selectSlotTurnFromWake', 'selectTurnInterrupted', 'QUIET_END_SERVER', 'QUIET_END_TOOL', 'isRefusedQuietEnd',
   ]],
   ['slotSwitch', slotSwitch, ['clearSwitchSlotGone', 'setSwitchSlotGone', 'switchSlot', 'switchSlotNoticeCopy']],

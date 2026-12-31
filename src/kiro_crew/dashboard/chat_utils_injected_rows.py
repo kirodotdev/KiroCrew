@@ -535,6 +535,24 @@ SUBAGENT_HEALTH_PROMPT_KIND = "subagent_health_prompt"
 #: (``injectKind: terminal_run``), never the person's bubble.
 TERMINAL_RUN_KIND = "terminal_run"
 
+#: The turn the gateway starts in the chat that asked for a change card once the
+#: person answered it (``card_continuation``), and in each chat that asked for a restart
+#: card once its restart ran or did not (``pending_restart``). The gateway's words, so
+#: an ``inject`` row (``injectKind: card_result``), never the person's bubble.
+CARD_RESULT_KIND = "card_result"
+#: Meta key on such a turn's row: the ids of the cards whose outcome it carries, read
+#: by admission to learn whether a person asked for them (``guide_turn_origin``).
+CARD_IDS_META_KEY = "cardIds"
+
+
+def card_ids_of(meta: Any) -> list[str]:
+    """The card ids *meta* names under :data:`CARD_IDS_META_KEY`; ``[]`` for anything else."""
+    ids = meta.get(CARD_IDS_META_KEY) if isinstance(meta, dict) else None
+    if not isinstance(ids, (list, tuple)):
+        return []
+    return [i for i in ids if isinstance(i, str) and i]
+
+
 #: A message on a webhook connection (``webhook_delivery``). A program's words framed
 #: by the gateway, so an ``inject`` row (``injectKind: webhook``) named by its
 #: ``webhookLabel``, never the person's bubble.
@@ -573,6 +591,7 @@ GATEWAY_PROMPT_INJECT_KINDS = {
     HEARTBEAT_PROMPT_KIND: "heartbeat",
     SUBAGENT_HEALTH_PROMPT_KIND: "subagent_health",
     TERMINAL_RUN_KIND: "terminal_run",
+    CARD_RESULT_KIND: "card_result",
     APPROVAL_ANSWERED_PROMPT_KIND: "approval_answered",
     WEBHOOK_MESSAGE_KIND: "webhook",
 }
@@ -748,8 +767,9 @@ def is_system_injection_item(item: dict) -> bool:
 
 
 #: Queue-entry meta key: a requeued steer whose RPC died ambiguously may already
-#: have been delivered. The drain prefixes the turn's model input with
-#: ``STEER_POSSIBLY_DELIVERED_NOTE``; the user's row keeps the text as typed.
+#: have been delivered. So may a failed prompt that a background job's turn ran before
+#: its retry (``agent_started._start_waiting_job_wake``). The drain prefixes the turn's model
+#: input with ``STEER_POSSIBLY_DELIVERED_NOTE``; the user's row keeps the text as typed.
 STEER_POSSIBLY_DELIVERED_META = "steer_possibly_delivered"
 #: Queue-entry meta key: the ``mid`` of the transcript row a requeued steer
 #: ALREADY has. A steer the RPC accepted is persisted as a row at once; when the
@@ -798,6 +818,42 @@ WIRE_AUTOMATION_META_KEY = "steerWireAutomation"
 #: trailing words as the person's. An edit drops it: the edited text is the
 #: editor's own.
 MENTION_TYPED_WORDS_META_KEY = "mentionTypedWords"
+#: The decision card a user row answered (``decision_cards.CARD_ID_META_KEY``). Kept
+#: here so the reserved-key list does not import the decision-card module at boot.
+DECISION_CARD_ID_META_KEY = "decisionCardId"
+#: Which open of that card the row answered (its ``open_id``): a card a Bot opened again
+#: under the same id is a new one, and an older answer must not settle it.
+DECISION_CARD_OPEN_META_KEY = "decisionCardOpen"
+#: That card as it was answered (``decision_cards.answered_face``), so the chat can draw
+#: it once the store has let it go. For drawing only: no turn's text reads it.
+DECISION_CARD_FACE_META_KEY = "decisionCardFace"
+
+
+def queue_card_meta(meta: object) -> dict[str, str]:
+    """The card a queue entry answers, for its ``queue_push`` frame and its listing: the
+    queue card offers no edit of it (``queue_edit_by_id`` refuses one)."""
+    card = meta.get(DECISION_CARD_ID_META_KEY) if isinstance(meta, dict) else None
+    return {DECISION_CARD_ID_META_KEY: card} if isinstance(card, str) and card else {}
+
+
+def card_answer_rewrite_refusal(row: object) -> Any:
+    """``409 user_message_card_answer`` for a decision card's answer row, else ``None``.
+
+    Its words are the gateway's, never the owner's, so no route replaces them or cuts the
+    chat there to send other words: that would give an answered card a second answer.
+    Every route that rewrites a user row asks this before any change; a route that runs
+    the same row again unchanged does not (``test_card_answer_rewrite_routes.py``).
+    """
+    meta = row.get("meta") if isinstance(row, dict) else None
+    if not (isinstance(meta, dict) and meta.get(DECISION_CARD_ID_META_KEY)):
+        return None
+    from aiohttp import web
+
+    return web.json_response(
+        {"error": "a decision card's answer cannot be edited", "code": "user_message_card_answer"},
+        status=409,
+    )
+
 
 #: Queue-entry and row meta key: the one user segment of a message its producer
 #: marked as partly context (an API request's last user message), as a string. A
@@ -953,7 +1009,8 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
     (``STEER_POSSIBLY_DELIVERED_META``), at a requeued automation steer
     (:data:`AUTOMATION_STEER_META`), at a turn read from its whole text
     (:data:`DRAINS_ALONE_META`), at an entry a decision steered
-    (``meta.decisions_strip``) and where the stamped turn actor
+    (``meta.decisions_strip``), at a decision card's answer
+    (:data:`DECISION_CARD_ID_META_KEY`) and where the stamped turn actor
     changes, so an app's queued send never folds into the user's own words, and
     where the stamped source channels change, so a turn admission refuses for one
     channel never carries another message with it, and where the channel challenge
@@ -987,6 +1044,8 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
                 or (item.get("meta") or {}).get(DRAINS_ALONE_META) is True
                 # A decision's receipt names one message; a merged row has one meta.
                 or (item.get("meta") or {}).get("decisions_strip")
+                # A decision card's answer names its one card, which its own row settles.
+                or (item.get("meta") or {}).get(DECISION_CARD_ID_META_KEY)
             ):
                 break
             # A put-back group drains as the run it was, under its one row.

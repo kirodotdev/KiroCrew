@@ -131,6 +131,7 @@ from kiro_crew.hook_runtime.gate_table import gate_tier_problems, shell_rules  #
 from kiro_crew.hook_runtime.gate_tiers import (  # noqa: F401
     GateFacts,
     _operator_confirms,
+    _quiet_end_is_crews,
     _rule_exfil,
     _rule_sensitive_bash,
     _rule_sensitive_path,
@@ -142,6 +143,7 @@ from kiro_crew.hook_runtime.gate_tiers import (  # noqa: F401
     _tier_mcp_auto_deny,
     _tier_operator_grants,
     _tier_param_paths,
+    _tier_quiet_end,
     _tier_read_only,
     _tier_search_target,
     _tier_targets,
@@ -198,6 +200,7 @@ from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
     _identity_gate_path,
     _note_validated_read_refusal,
     _own_realpath,
+    open_file_nolink,
     safe_copy_file_nolink,
     safe_file_identity,
     safe_read_file,
@@ -1677,6 +1680,23 @@ for _gate_entry in ("judge", "on_tool_call"):
 del _gate_entry, _gate_body
 
 
+def _tier_app_browser_read_only(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
+    """A read-only app's session calling the ``browser`` tool with an op that is not a read.
+
+    Refused, never sent to a card (``permissions.browserReadOnly``): the conditions live in
+    :func:`kiro_crew.apps.browser_sites.gate_refusal`, imported when a call reaches this
+    row. The op route refuses the same ops for every caller; this row spares the card.
+    """
+    from kiro_crew.apps import browser_sites  # noqa: PLC0415 - off the listing path
+
+    if not browser_sites.gate_refusal(facts):
+        return None
+    # Policy state, not a defect in the attempt: the app's manifest says read-only.
+    return ToolHookResult.deny_policy(
+        f"Blocked: {browser_sites.READ_ONLY_CODE}: {browser_sites.READ_ONLY_TEXT}"
+    )
+
+
 def _tier_app_browser_sites(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     """An app's OWN dashboard slot calling the ``browser`` tool on its owner-approved sites.
 
@@ -1762,6 +1782,7 @@ GATE_TIERS: tuple[GateTier, ...] = (
     GateTier("spec-denies", "deny_policy", _tier_spec_denies),
     GateTier("spec-unjudged-denies", "deny_policy", _tier_spec_unjudged_denies),
     GateTier("spec-parent-limits", "deny_policy", _tier_spec_parent_limits),
+    GateTier("app-browser-read-only", "deny_policy", _tier_app_browser_read_only),
     GateTier("app-own-server", "grant", _tier_app_own_server),
     GateTier("app-own-tools", "grant", _tier_app_own_tools),
     GateTier("app-browser-sites", "grant", _tier_app_browser_sites),
@@ -1769,6 +1790,7 @@ GATE_TIERS: tuple[GateTier, ...] = (
     GateTier("spec-builtin-grant", "grant", _tier_spec_builtin_grant),
     GateTier("batch-guard-grant", "grant", _tier_batch_guard_grant),
     GateTier("desktop-drawing", "grant", _tier_desktop_drawing),
+    GateTier("quiet-end", "grant", _tier_quiet_end),
     GateTier("read-only", "classify", _tier_read_only),
 )
 

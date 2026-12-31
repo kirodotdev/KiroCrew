@@ -101,7 +101,8 @@ import { usePromptAbove } from '../api/promptAbove'
 import { PROMPT_ABOVE_IDX } from '../utils/pinnedPrompt'
 
 import ChatDropOverlay, { READ_ONLY_DROP } from '../components/ChatDropOverlay'
-import SessionGridView from '../components/SessionGridView'
+import { lazyRetry } from '../components/lazyRetry'
+import { ContentSkeleton } from '../components/ui'
 import { mcpAppTabTitle } from '../lib/mcpAppSrcdoc'
 import { holdChatTranscriptMount } from '../lib/mountedChatTranscript'
 import { slotApprovalMode } from '../utils/slotApprovalMode'
@@ -130,6 +131,21 @@ import { isUntitledSession, sessionDisplayTitle } from '../utils/sessionDisplayT
 import { linkSlotKey } from '../utils/sessionKeys'
 import { openPinnedMemory, PinnedMemoryRevealContext } from './chat/PinnedMemoryTab'
 import { FilePopoutHost } from '../components/FilePopoutHost'
+
+/**
+ * The split view, loaded the first time a chat is split instead of with the
+ * dashboard. Split View is off by default and a split never survives a reload,
+ * so the first screen draws none of it; it brings its own pane, transcript and
+ * composer code (`ChatPane`), which the single-chat surface does not use.
+ * A chunk that fails to load shows its notice where the grid would be.
+ * No hand-off: the panes' composers may hold unsent drafts.
+ */
+const SessionGridView = lazyRetry(() => import('../components/SessionGridView'), {
+  layout: 'block',
+  title: () => i18nT('components.sessionGridView.load_failed'),
+  scope: 'session-grid',
+  askAgent: false,
+})
 
 /**
  * Horizontal room the chat pane reclaims (negative margin) while the desktop
@@ -162,7 +178,7 @@ const createFailReason = (e: unknown): string => {
  *  so a 404 from its detail fetch is a create/fetch race on a slot that exists
  *  -- the reducer keeps it selected instead of unwinding to the previous chat
  *  (#6309). Defined here because this page owns the classified call site. */
-const activateHandoffSlot = (dispatch: AppDispatch, key: string) => dispatch(switchSlot({ key, keepTargetOnMissing: true })).unwrap()
+const activateHandoffSlot = (dispatch: AppDispatch, key: string) => dispatch(switchSlot({ key, keepTargetOnMissing: true, leaveSplit: true })).unwrap()
 
 
 // `mentionBoundary` / `strictMentionBoundary` / `leadingMentionBoundary`
@@ -728,7 +744,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
 
   // The armed auto-send (?autoSend=1, a signed token, an app launch) and a
   // widget action's prefill.
-  useAutoSendIntake({ connected, send, autoSendTick, autoSendRef, appLaunchSendRef, widgetPrefillRef, setInput, raisePrefillHint })
+  useAutoSendIntake({ connected, send, autoSendTick, autoSendRef, appLaunchSendRef, widgetPrefillRef, setInput, raisePrefillHint, composerShown: pageOwnsComposer, getInput: composerDraft.get })
   const {
     decideRow, switchAgent, pickModel, setProject, projectSwitching,
   } = useSessionChoices({
@@ -1348,6 +1364,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
         />
         {splitMode && splitFeatureEnabled ? (
           <SessionGridView
+            loading={<div aria-busy="true" className="flex-1 min-h-0 p-4"><ContentSkeleton rows={8} /></div>}
             paneDropRef={paneDropRef}
             seedSlot={splitAnchor ?? activeSlot}
             seedDir={splitSeedDir}

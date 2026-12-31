@@ -47,6 +47,7 @@ ALLOWED_WRITERS = {
     "_load",  # rebuilds from disk; its malformed-entry skip is outside this gate
     "_persist_add_if_absent_locked",  # append-only add
     "_persist_add_locked",  # append-only add
+    "_save_ended_routine",  # puts the changed copy of one job in that job's place
 }
 
 _MUTATING_METHODS = {

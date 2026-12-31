@@ -6,6 +6,9 @@
 Kiro Crew. It runs from the first-run onboarding flow (after the Kiro CLI
 prerequisite gate, before the theme tour) and from Settings on demand.
 
+With the `first_run_cards` preview on, first run opens neither chapter, except in
+the cases that [config](config.md#foreign-agent-import-onboarding-state) names.
+
 When the scan finds nothing to import, the first-run chapter ends by itself and
 the flow moves on. A replay of the importer from Settings stays open on the
 "No supported setup found" result, so the click is answered. `/onboarding`
@@ -773,10 +776,10 @@ browser (the HTTP `summary` does not carry it). The HTTP answer's `came_over` is
 derived from `item_outcomes` too: the number of `accepted` `skills`, and the ids of
 the sources with an `accepted` item of `instructions`.
 
-With the `first_run_cards` preview on, the results screen counts Came over, Not new and
-Not brought over, with Keep both or Replace mine added to the run before, and says which
-skills and instructions came. Where neither was picked, or after a run that failed, its
-line is the one of the preview off.
+With the `first_run_cards` preview on, the results screen counts Came over, Already known to
+Kiro Crew and Not brought over, with Keep both or Replace mine added to the run before, and
+says which skills and instructions came. Where neither was picked, or after a run that
+failed, its line is the one of the preview off.
 
 ## No session import
 

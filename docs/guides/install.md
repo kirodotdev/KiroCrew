@@ -634,8 +634,9 @@ app shows each release on the About page, and downloads it when you click
 Download there.
 A locally built app is stamped ahead of the stable channel, so on stable it gets
 no update until a newer release ships. The updater is also off when the app runs from the DMG or
-another read-only volume, from a macOS translocated copy (move it to
-Applications), as an AppImage in a directory it cannot write, as an unknown
+another read-only volume, from a macOS translocated copy (the app
+offers to move itself to Applications, or to restart from there when it is there
+already), as an AppImage in a directory it cannot write, as an unknown
 package format, under a bare `EXTERNALLY-MANAGED` marker, or as an unpackaged
 build; About then says automatic updates are unavailable, or managed elsewhere,
 instead of showing the switch. Details:
@@ -663,7 +664,9 @@ quits without installing and without a message (updates never pop up). The
 `sudo dpkg -i` / `sudo dnf install` command that installs the downloaded package by
 hand is written to `gateway-launch.log` in the app's log folder
 (`~/.config/kirocrew-desktop/logs/` for the stable app), and the same update is
-offered again at the next launch. `sudo apt remove kirocrew` /
+offered again at the next launch. A copy that an older version restarted after an update
+cannot ask for the password: About then says to quit the app and open it from the
+applications menu before you install. `sudo apt remove kirocrew` /
 `sudo dnf remove kirocrew` uninstalls; see
 [Uninstalling](#uninstalling) for what happens to your data.
 
@@ -729,7 +732,7 @@ Linux, `.\make.ps1 <target>` on Windows.
 | `make wheel` | Self-contained pip wheel with the dashboard bundled, into `dist/` |
 | `make backend-bin` | Frozen standalone backend binary (host arch only) |
 | `make desktop` | Full desktop app: DMG on macOS, AppImage plus `.deb` and `.rpm` on Linux, NSIS installer on Windows |
-| `make test` | Build, then run the `pytest` suite |
+| `make test` | Build, then run the whole `pytest` suite, which is CI's job: before a push run the [gate](../../AGENTS.md#the-gate-before-you-commit) instead |
 | `make clean` | Remove build artifacts, dists, and caches |
 
 Override the Python interpreter with `make PY=python3.12 build`, or
@@ -1209,11 +1212,13 @@ next steps, that agents cannot run until this command installs the profile. Thos
 steps then name `kirocrew service install` before `kirocrew gateway`: the install
 refuses while a gateway runs, and the service starts the dashboard itself.
 
-The installer skips the profile silently, with a reason it can print, when
-AppArmor is not an active LSM, when the sysctl is not `1`, when
-`apparmor_parser` is absent, or when the parser is older than 4.x (the `userns`
-rule needs 4.x or newer). So on Debian, Arch, RHEL and Amazon Linux nothing
-changes.
+The installer skips the profile, with a reason it can print, when AppArmor is
+not an active LSM or when the sysctl is not `1`. So on Debian, Arch, RHEL and
+Amazon Linux nothing changes. When the sysctl is `1` but `apparmor_parser` is
+absent, unreadable or older than 4.x (the `userns` rule needs 4.x or newer),
+the profile is needed and cannot be installed: `kirocrew service install`
+prints a warning that names the `apparmor` package, and `kirocrew sandbox
+install-profile` exits 1.
 
 **Running the gateway outside systemd** (for example `kirocrew gateway` in a
 terminal) is covered *only when the launch goes through the attached launcher

@@ -706,6 +706,9 @@ async def resume_after_restart(state: DashboardState) -> None:
         ordered = await asyncio.to_thread(take_intent_ordered)
         state._boot_resume_held = list(ordered)
         cut_by_update = await asyncio.to_thread(take_stop_cut_by_update_ordered)
+        from kiro_crew.dashboard import crash_marks  # taken: no later start acts on them
+
+        crash_marks.restore_step_ended("chats")
         # Each record in the order it was written (running turns by when their run
         # started): the planned restart's chats, then the stop's (the desktop app's
         # overnight install stops the gateway, which writes that one).
@@ -718,6 +721,11 @@ async def resume_after_restart(state: DashboardState) -> None:
         if not cut_by_update:
             await asyncio.to_thread(log_last_stop, frozenset(ordered))
         names = frozenset(ordered)
+        # Before they resume: each chat that asked for a restart card gets a turn with its
+        # note, a chat resumed here once its resumed turn is over.
+        from kiro_crew.dashboard.pending_restart import continue_after_restart
+
+        await continue_after_restart(state, names)
         if not names:
             return
         from kiro_crew import shutdown_event

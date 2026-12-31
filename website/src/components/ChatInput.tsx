@@ -12,7 +12,7 @@ import { OverlayPortal } from './overlayRoot'
 import { useQueryClient } from '@tanstack/react-query'
 import { useBranding } from '../hooks/useBranding'
 import { useAppStore, useAppDispatch } from '../store'
-import { switchSlot } from '../store/chatSlice'
+import { selectPendingTurn, switchSlot } from '../store/chatSlice'
 import { useSlotId } from '../providers/SlotContext'
 import { emitComposeIntent, makesText } from '../lib/composeIntent'
 import { offlineProps } from '../utils/offline'
@@ -103,6 +103,7 @@ import { useTypingLockKeys } from './chat-input/typingLockKeys'
 import { COMPOSER_ONE_ROW_RADIUS, COMPOSER_RIM_FROM_PX, ONE_ROW_CLUSTER_PAD_PX, ONE_ROW_TEXT_PAD } from './chat-input/oneRowLayout'
 import { ComposerAttach } from '../chat-core/composer/Attach'
 import { afterSlide, forgetAfterSlide, slideHeld } from '../utils/panelSlide'
+import { isHiddenBox } from '../utils/hiddenBox'
 
 /* The chat composer. This module is its only import path: the default export
    is the memoized component every host renders, and the named exports below
@@ -204,6 +205,7 @@ function ChatInput({
   projectLocked = false,
   projectSwitching = false,
   compacting = false,
+  onCompact,
   stopDeclined = false,
   onStop,
   stopShortcut = false,
@@ -273,6 +275,7 @@ function ChatInput({
   slotApprovalChrome = true,
   promptOptimizer: promptOptimizerProp = true,
   inlineToolbarWhileFits = false,
+  safetyReasonAbove = false,
   promptStash: promptStashEnabled = true,
   collapsible = false,
   connected = true,
@@ -609,6 +612,28 @@ function ChatInput({
     : 'components.chatInput.continue_thread')
   // A peer session's threshold is the peer's; this machine has none to show.
   const autoCompactThreshold = useAutoCompactThreshold({ activeSlot: sessionOnPeer ? null : activeSlot, ctxPopoverOpen, queryClient, dispatch })
+  // The popover's manual compaction. A peer session compacts on its own gateway,
+  // and a composer with no chat yet has nothing to fold.
+  // A press is held by the mark a send leaves on its chat until the server
+  // confirms the turn (`selectPendingTurn`): the popover reads it, and a press
+  // reads it here first, so no second `/compact` goes out behind the first.
+  const runCompact = useCallback(() => {
+    if (!onCompact || !activeSlot || selectPendingTurn(chatStore.getState(), activeSlot)) return
+    onCompact()
+  }, [onCompact, activeSlot, chatStore])
+  // Why the composer takes no send, in the composer's own words: the popover
+  // shows it under the control it holds. A host that says its reason elsewhere
+  // locks the composer with an empty one, and the control is held all the same.
+  const compactUnavailable = !connected
+    ? offlinePlaceholder
+    : typingLock
+      ? i18nT(typingLock.tookOver ? 'sharedCrew.composer_taken_over' : 'sharedCrew.composer_locked', { name: typingLock.holderName })
+      : disabled
+        ? (lockedPlaceholder ?? i18nT('components.chatInput.stopping'))
+        : null
+  const compactControl = useMemo(() => (onCompact && activeSlot && !sessionOnPeer
+    ? { slot: activeSlot, run: runCompact, stopping: !!stopState && stopState !== 'idle', unavailable: compactUnavailable }
+    : null), [onCompact, runCompact, activeSlot, sessionOnPeer, stopState, compactUnavailable])
   const { composerCollapsed, collapsedBarRef, collapseComposer, expandComposer, collapsedDraftLine } = useComposerCollapse({ collapsible, composerControl, value })
   // The message box's guide scope (`composer.box`): a step through the
   // collapsed bar completes the moment the box reads open again.
@@ -866,10 +891,12 @@ function ChatInput({
     // The column changes with the window and the panes beside it.
     if (typeof ResizeObserver === 'undefined') return
     // A side panel sliding resizes the column on every frame: measure once when
-    // it rests (utils/panelSlide), not on every frame.
-    const ro = new ResizeObserver(() => { if (slideHeld()) afterSlide(measure); else measure() })
+    // it rests (utils/panelSlide), not on every frame. Not while the page is
+    // hidden: no text fits a column of no width.
+    const resized = () => { if (!isHiddenBox(wrap)) measure() }
+    const ro = new ResizeObserver(() => { if (slideHeld()) afterSlide(resized); else resized() })
     ro.observe(wrap)
-    return () => { ro.disconnect(); forgetAfterSlide(measure) }
+    return () => { ro.disconnect(); forgetAfterSlide(resized) }
   }, [inlineToolbarWhileFits, value, showGhost, composerCollapsed])
   // Every status line the box draws above or below the text is a strip too:
   // the send-held notice while an upload is in flight, the voice bar's
@@ -927,7 +954,8 @@ function ChatInput({
     }
     measure()
     if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(measure)
+    // A hidden page keeps the box it comes back with.
+    const ro = new ResizeObserver(() => { if (!isHiddenBox(wrap)) measure() })
     ro.observe(wrap)
     return () => ro.disconnect()
   }, [inlineToolbarWhileFits, showGhost, composerCollapsed])
@@ -989,7 +1017,7 @@ function ChatInput({
 
   return (
     // 'input-area' is a stable theming hook — see website/docs/theming-contract.md
-    <div ref={inputAreaRef} className={`input-area px-4 pb-1 ${hasApproval ? 'pt-0' : 'pt-1'} mx-auto w-full flex flex-col`}
+    <div ref={inputAreaRef} data-composer-draft={composerHasDraft || hasSessionRefs ? '' : undefined} className={`input-area px-4 pb-1 ${hasApproval ? 'pt-0' : 'pt-1'} mx-auto w-full flex flex-col`}
       style={{ maxWidth: 'var(--mc-input-width, 900px)', ...(manualHeight !== null ? { minHeight: (INPUT_DRAG_MIN_H + stripH + keyboardLift) + 'px' } : {}), ...(keyboardLift > 0 ? { paddingBottom: `calc(0.25rem + ${keyboardLift}px)`, ['--glass-shelf-lift' as string]: `${keyboardLift}px` } : {}) }}>
 
       {/* Knowledge context chip */}
@@ -1107,7 +1135,7 @@ function ChatInput({
       <AnimatePresence key={`approval-card:${activeSlot ?? ''}`}>
         {pendingApproval && approvalId && (
           <ApprovalCardMotion key="approval-card" reduced={reduceMotion} requestKey={approval.approvalKey}>
-          <OfflineInert><ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} /></OfflineInert>
+          <OfflineInert><ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} memoryWritable={memoryMode !== 'incognito' && memoryMode !== 'temporary'} safetyFlag={!safetyReasonAbove || !approval.safetyReasonInChat} /></OfflineInert>
           </ApprovalCardMotion>
         )}
       </AnimatePresence>
@@ -1866,7 +1894,7 @@ function ChatInput({
           <div className="flex items-center gap-2 min-w-0">
           {presence}
           {contextPct != null && (
-            <ContextUsageControl contextPct={contextPct} contextUnknown={contextUnknown} contextUsedTokens={contextUsedTokens} contextWindowTokens={contextWindowTokens} derivePctFromUsed={derivePctFromUsed} showContextPct={showContextPct} showContextTokens={showContextTokens} shelfCompact={shelfCompact} modelName={modelName} cacheSlot={sessionOnPeer ? null : activeSlot} ctxPopoverOpen={ctxPopoverOpen} setCtxPopoverOpen={setCtxPopoverOpen} autoCompactThreshold={autoCompactThreshold} />
+            <ContextUsageControl contextPct={contextPct} contextUnknown={contextUnknown} contextUsedTokens={contextUsedTokens} contextWindowTokens={contextWindowTokens} derivePctFromUsed={derivePctFromUsed} showContextPct={showContextPct} showContextTokens={showContextTokens} shelfCompact={shelfCompact} modelName={modelName} cacheSlot={sessionOnPeer ? null : activeSlot} ctxPopoverOpen={ctxPopoverOpen} setCtxPopoverOpen={setCtxPopoverOpen} autoCompactThreshold={autoCompactThreshold} compact={compactControl} />
           )}
           {onModelClick && modelName && (
             <ModelChip modelName={modelName} harnessBackend={harnessBackend} modelIsJevRouted={modelIsJevRouted} modelIsInheritedDefault={modelIsInheritedDefault} modelIsAutoChosen={modelIsAutoChosen} modelIsAgentSet={modelIsAgentSet} reasoningEffort={reasoningEffort} effortIsDefault={effortIsDefault} effortNotOffered={effortNotOffered} hasEffort={hasEffort} isRunning={isRunning} shelfTiny={shelfTiny} composerControl={composerControl} modelChipPressedFromComposerRef={modelChipPressedFromComposerRef} onModelClick={onModelClick} />

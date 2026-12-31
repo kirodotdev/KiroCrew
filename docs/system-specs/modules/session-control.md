@@ -97,7 +97,9 @@ to a session that is not open first runs `session_revive` on it, under revive's
 own ownership fence (created by the caller AND named by the gateway-written
 lineage) and with the fence the send was admitted under (`_carried_fence`, as on
 every route), then sends in the revived conversation
-(`session_revive.revive_own_archived_worker`). A refused revive, and every
+(`session_revive.revive_own_archived_worker`). A send that opened the worker leaves
+its caller patrolled, before the delivery and even when the delivery is refused, and
+its reply names the patrol outcome ([monitor-architecture](monitor-architecture.md)). A refused revive, and every
 other caller, keeps `target_not_found`.
 
 **Two verbs here write into another session's conversation: `session_send` and
@@ -2934,7 +2936,13 @@ finished and failed to report. The wake also carries `worker=closed`,
 wake skips the quiet window, `work_ledger_undelivered.not_started_at`) or `worker=idle`, with
 `closed_by=person` or `stopped_by=person` when a person ended its work (`worker_ended`: that
 wake skips the quiet window, and the conductor asks before it sends the work again; it reads
-`idle`, not `not_started`, when both hold), and for
+`idle`, not `not_started`, when both hold. A Stop on a worker whose turn Pause all had stopped
+counts as well. `worker_ended.save` stores the note before the
+Stop or the close answers, so it outlives a gateway restart. When the disk refuses the write, a
+notice says so (`GATEWAY_NOTICE_WORKER_STOP_UNSAVED`: in the stopped worker's chat, or in its
+conductor's for a close), and the next Stop or turn start writes all notes again. It ends with the worker's next turn,
+a Continue included; that turn does not wait for the delete, so a crash or a full disk at that
+moment can cost one extra question after a restart, never a second run), and for
 an idle worker whose harness launched background work (a backgrounded command)
 `background_launched=<N>m_ago` (`ledger_wake.stall_brief`), so a worker parked on its own
 command reads apart from one that died; that is the newest launch's age, not proof it still
@@ -3123,9 +3131,10 @@ carry the same two fields from the same helper, `_pending_approval_fields`; the
 row's `status` stays `working`.
 
 The cursor deliberately stops **before the streaming tail**. `chat_runner`
-appends a `chunk` row per token burst and `_flush_segment` then deletes that
-trailing run, replacing it with one durable assistant message — so chunk rows are
-always a suffix, never interleaved. Counting them would inflate `total`, the
+appends a `chunk` row per token burst and `_flush_segment` then deletes them,
+putting one durable assistant message at the end — so chunk rows are a suffix,
+except that a notice posted while the reply streams (a workflow run's end, say)
+stands between them and stays in its place. Counting them would inflate `total`, the
 flush would shrink the list back under it, and the next `since=next_since` read would
 skip the finished reply permanently. A read taken mid-reply therefore reports
 `streaming: true`, so an empty window while the target is composing is
@@ -3325,8 +3334,9 @@ the History tab. It reuses the dashboard's own resume core
 (`chat_handlers.resume_slot_from_history`, the request-free half of
 `POST /api/chat/slots/{slot}/resume`), so a controlled revive and a human click
 share one materialisation, one set of member-pin and delete/recreate barriers and
-one set of refusal codes. The revived slot is idle — nothing runs until a
-`session_send` — and the reply carries its live key so every other verb can
+one set of refusal codes. A caller that runs a work ledger is left with a patrol, as
+after a create ([monitor-architecture](monitor-architecture.md)). The revived slot is
+idle — nothing runs until a `session_send` — and the reply carries its live key so every other verb can
 address it. A `folder_id` files it as part of the same call, after the revive
 has landed and only after the folder's existence was confirmed BEFORE anything
 was revived, so a refused filing leaves history untouched. A filing refused after

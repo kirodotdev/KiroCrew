@@ -479,8 +479,8 @@ def _schedule_session_start_sizing(self: GatewayOrchestrator) -> None:
 async def _log_session_start_sizing(self: GatewayOrchestrator) -> None:
     """Size ``agent.session_start_concurrency`` off the loop and log it.
 
-    The setting is ``restart=True`` and ``"auto"`` reads the host (affinity,
-    cgroup ``cpu.max`` files, the memory probe) once per process. Doing it
+    ``"auto"`` reads the host (affinity, cgroup ``cpu.max`` files, the memory
+    probe) once per process, and later lookups size from that cache. Doing it
     here, in a worker thread scheduled right after the socket binds, keeps
     that file I/O off the event loop and off the boot path: the subagent
     manager and the SessionStartGate resolve the width lazily and then hit
@@ -708,7 +708,7 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
         schedule_memory_preparation=self._schedule_memory_preparation,
         approval_mode=self._approval_mode,
         headless=self._headless,
-        gateway_approval_mode=self._approval_mode or self._cfg.agent.approval_mode,
+        gateway_approval_mode=self._approval_mode or "",
         agent_specs_ready=self._agent_specs_ready,
         # Not when headless: there is no page to open.
         on_page_ready=None if self._headless else self._announce_open_page,
@@ -799,7 +799,7 @@ async def _init_api_server(self: GatewayOrchestrator) -> None:
         kiro_prerequisite_service=self._boot_kiro_service,
         conversation_log=self.conv_log,
         schedule_memory_preparation=self._schedule_memory_preparation,
-        gateway_approval_mode=self._approval_mode or self._cfg.agent.approval_mode,
+        gateway_approval_mode=self._approval_mode or "",
         on_serving=self._hold_starting_server,
     )
     if self.dashboard_state:
@@ -1129,6 +1129,12 @@ async def run(self: GatewayOrchestrator) -> None:
     _late_imports_task.add_done_callback(self._background_tasks.discard)
 
     self._session_environments_ready = True
+    # One gate for Kiro's per-user request limit, shared by every Kiro prompt this
+    # process sends. Past KIROCREW_READY (no-new-work-on-gateway-boot-path): it
+    # builds one object, and a prompt sent before it exists is not held.
+    from kiro_crew.agent_sdk import request_limit
+
+    request_limit.install()
 
     # Protect the running tree before any update work can prune it, but
     # keep filesystem work off both the readiness path and the event loop.

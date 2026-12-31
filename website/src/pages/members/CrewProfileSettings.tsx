@@ -20,6 +20,7 @@ import { useGuideRevealScope } from '../../guide/GuideRevealScope'
 import { cn } from '../../lib/utils'
 import { ProfilePagePushContext } from './CrewProfilePanel'
 import { harnessManagedNoteBackend } from '../../components/chat-input/autoCompact'
+import { useToolUseConfirm } from '../../components/agentHarness/useToolUseConfirm'
 import { Row, RowGroup, RowStatic, type TONE } from './profileRow'
 import CrewStartersGroup from './CrewStartersGroup'
 import { botChannelsQueryKey } from './BotChannelsSection'
@@ -152,6 +153,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   // the former for the card's exit slide, so the page does not blank mid-slide.
   const [page, setPage] = useState<Setting | null>(null)
   const [shown, setShown] = useState<Setting | null>(null)
+  const { accepts, toolUseDialog } = useToolUseConfirm()
   // The Settings page (the group) is open over the card.
   const [open, setOpen] = useState(false)
   const models = useAvailableModelsQuery({ enabled: true })
@@ -389,6 +391,13 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
       // session's effort answer is asked again, not only this thread's.
       if (key === 'model' || key === 'reasoning_effort') void queryClient.invalidateQueries({ queryKey: ['slot-selection-capabilities'] })
     }
+  }
+
+  // A harness that may run tools unasked is confirmed first, as in Settings > Agent
+  // Harness. Inherited is not asked: it was accepted when it became the default.
+  const choose = async (key: Setting, next: string) => {
+    if (key === 'acp_backend' && !await accepts({ harness: next, name: acpBackendName({ id: next }), bot: name })) return
+    await save(key, next)
   }
 
   const modeLabel = (m: string) => m === 'normal'
@@ -811,7 +820,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
                   aria-disabled={busy || undefined}
                   tabIndex={tabStop ? 0 : -1}
                   onKeyDown={moveBetweenOptions}
-                  onClick={() => { if (!on && !busy) void save(p.key, o.value) }}
+                  onClick={() => { if (!on && !busy) void choose(p.key, o.value) }}
                   className={cn(
                     'flex items-center gap-3 w-full px-3.5 py-3 text-left border-t border-border first:border-t-0 transition-colors',
                     busy ? 'cursor-default' : 'hover:bg-bg-hover cursor-pointer',
@@ -907,9 +916,10 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   )
 
   // Without a card to push onto (no provider) the group renders in place.
-  if (!push) return groupBody
+  if (!push) return <>{toolUseDialog}{groupBody}</>
   return (
     <>
+      {toolUseDialog}
       {/* The one row the Profile tab shows: a door reading the current picks.
           It is the guide's reveal control for the Settings page. */}
       <Row

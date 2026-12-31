@@ -44,6 +44,7 @@ import zlib
 from typing import Any
 
 from kiro_crew.doc_parser import _MAX_ZIP_ENTRY, _STRICT_DECK_WALL_SECS
+from kiro_crew.pdf_extract_child import _is_memory_failure
 from kiro_crew.zip_vet import ZipInventoryRejected, vet_zip_inventory_bytes
 
 _MAX_MEMBERS = 4096
@@ -68,6 +69,10 @@ _PICTURE_MAGIC = (
     b"\x02\x00\x09\x00",  # WMF
 )
 _ZIP_MAGIC = b"PK\x03\x04"
+#: expat's error code for a name whose prefix no ``xmlns`` declares. It gives the
+#: same code for a sound part when it had no memory to note the declaration, so
+#: a part with this error is refused, not passed over as one that is not XML.
+_UNBOUND_PREFIX = 27
 
 
 class PptxTextError(ValueError):
@@ -101,7 +106,11 @@ def _xml_text(data: bytes, out: list[str], budget: int) -> int:
     except DefusedXmlException as exc:
         # Entity or DTD tricks are refused outright, never read past.
         raise PptxTextError(f"unsafe XML construct: {type(exc).__name__}") from exc
-    except Exception:  # noqa: BLE001 - not XML: a font, printer settings, media
+    except Exception as exc:  # noqa: BLE001 - not XML: a font, printer settings, media
+        if _is_memory_failure(exc):
+            raise  # it may be XML the panel draws, and its text was never screened
+        if getattr(exc, "code", None) == _UNBOUND_PREFIX:
+            raise PptxTextError("part with an unbound prefix") from exc
         return 0
     added = 0
 
