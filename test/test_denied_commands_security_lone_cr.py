@@ -104,8 +104,21 @@ def test_a_carriage_return_inside_a_powershell_string_stays_data_on_windows(
         f'echo hi <# " #>\r{_PRODUCT} stop',
         f"echo 'hi\r{_PRODUCT} stop",
         f'echo @"\rx\r"@\r{_PRODUCT} stop',
+        f'echo ${{"}}\r{_PRODUCT} stop # "',
+        f"echo ${{'}}\r{_PRODUCT} stop # '",
+        f'echo "${{"}}"\r{_PRODUCT} stop # "',
+        f'echo ${{a`}}"}}\r{_PRODUCT} stop # "',
     ],
-    ids=["subexpression", "block-comment-quote", "unclosed-string", "after-here-string"],
+    ids=[
+        "subexpression",
+        "block-comment-quote",
+        "unclosed-string",
+        "after-here-string",
+        "braced-variable-double-quote",
+        "braced-variable-single-quote",
+        "braced-variable-in-string",
+        "braced-variable-escaped-brace",
+    ],
 )
 def test_a_carriage_return_powershell_runs_past_is_a_statement_end_on_windows(
     monkeypatch: pytest.MonkeyPatch, cmd: str
@@ -138,7 +151,8 @@ def test_a_statement_refusal_is_audited_once_for_the_whole_command(
         def log(self, event: object, **_kwargs: object) -> None:
             rows.append(event)
 
-    monkeypatch.setattr(deny_gate, "SecurityEventLog", _Log)
+    log = _Log()
+    monkeypatch.setattr(deny_gate, "sel", lambda: log)
     cmd = f"git push origin feature\r{_PRODUCT} stop"
     assert _rule(is_denied(cmd)) == "self-protection-stop"
     written = [(getattr(e, "event_type", ""), getattr(e, "operation", "")) for e in rows]

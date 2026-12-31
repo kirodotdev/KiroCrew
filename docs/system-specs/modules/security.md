@@ -5676,6 +5676,7 @@ tier reads the statements. The split reads quoting as PowerShell does
 (`_statement_cuts`): single-quoted strings with a doubled quote inside, double-quoted
 ones with a doubled quote or a backtick escape inside and `$( )` code that runs,
 both kinds of here-string, and the typographic quotes PowerShell reads as quotes.
+A braced variable (`${"}`, `${a`}}`) is a name, so a quote in it opens no string.
 A carriage return inside a string cuts nothing, so a commit message, `--body` or
 `-Pattern` value that holds one stays allowed. A backslash is text, so
 `echo "a\"` + CR and `echo hi\` + CR are cut. A quote in a `#` or `<# #>` comment

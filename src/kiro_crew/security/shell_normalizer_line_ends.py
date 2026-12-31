@@ -44,9 +44,24 @@ def _statement_cuts(text: str) -> "list[int] | None":
     def lone_cr(at: int) -> bool:
         return text[at] == "\r" and text[at + 1 : at + 2] != "\n"
 
+    def braced_end(at: int) -> int:
+        """The offset of the ``}`` that closes the braced variable ``${`` at *at* opens,
+        or *n*. Quotes in its name are text; a backtick escapes the next character."""
+        j = at + 2
+        while j < n and text[j] != "}":
+            j += 2 if text[j] == "`" else 1
+        return min(j, n)
+
     while i < n:
         kind, here, depth = frames[-1]
         c, nxt = text[i], text[i + 1 : i + 2]
+        if c == "$" and nxt == "{" and kind != "sq":
+            # ``${"}`` names a variable; its quote opens no string. A lone carriage
+            # return inside the name is still cut, which can only add a refusal.
+            stop = braced_end(i)
+            cuts.extend(at for at in range(i + 2, stop) if lone_cr(at))
+            i = stop + 1
+            continue
         if kind == "code":
             if lone_cr(i):
                 cuts.append(i)
