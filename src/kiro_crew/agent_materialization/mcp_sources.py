@@ -23,7 +23,7 @@ from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from kiro_crew import agent as agent_mod
-from kiro_crew import platform_compat, user_json
+from kiro_crew import user_json
 from kiro_crew.agent_files import AGENT_FILENAME
 from kiro_crew.agent_materialization import (
     auto_approve,
@@ -587,13 +587,10 @@ def _same_launch(entry: dict, spec: dict, *, server: str) -> bool:
 
         if not (isinstance(entry_cmd, str) and entry_cmd):
             return False
-        # Identity, not liveness: _commands_diverged also reports a resolved pin
-        # whose file is gone, and that pin still names this program (the merge
-        # re-resolves it once adopted). Only that branch is exempted here.
-        # The declaration is compared on the app's current runtime, so a rendering
-        # that names the removed one is too.
-        current = platform_compat.current_bundle_command(entry_cmd)
-        if _commands_diverged(source_cmd, current) and not (
+        # Identity, not liveness: a resolved pin whose file is gone reads as diverged but
+        # still names this program (the merge re-resolves it), so that branch is exempt.
+        # Both sides follow a moved app runtime, as the declaration's comparison does.
+        if _commands_diverged(source_cmd, spec_launch_command(entry_cmd, server=server)) and not (
             _names_a_location(entry_cmd)
             and _basenames_match(entry_cmd, expand_spec_args([source_cmd], server=server)[0])
         ):

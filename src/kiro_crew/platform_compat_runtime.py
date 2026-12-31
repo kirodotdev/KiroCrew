@@ -24,14 +24,10 @@ import site
 import subprocess
 import sys
 import time
-from pathlib import Path
 from typing import Callable, Optional, Sequence
 
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.platform_compat_bundle import (
-    BUNDLED_BACKEND_DIST_DIRNAME,
-    is_bundled_interpreter,
-)
+from kiro_crew.platform_compat_bundle import is_bundled_interpreter
 from kiro_crew.platform_compat_native import _SUBPROCESS_NO_WINDOW, IS_POSIX, IS_WINDOWS
 from kiro_crew.platform_compat_proctable import _proc_children, darwin_child_pids
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -568,44 +564,16 @@ def is_windows_on_arm() -> bool:
 def current_bundle_command(command: str) -> str:
     """*command*, or the same file in the runtime this gateway runs from.
 
-    A universal macOS app updates onto its host's single-arch build, which renames
-    ``backend-dist/kirocrew-backend-arm64`` to ``backend-dist/kirocrew-backend``. An
-    MCP server saved with the app's own ``python3.12`` then names a removed file.
-
-    Followed only when *command* is missing, sits in a runtime directory of THIS
-    app's ``backend-dist``, and the running runtime holds an executable at the same
-    relative path. Anything else comes back unchanged, so a missing command is still
-    reported under the path that was saved. Reads the filesystem; never writes.
+    Only an absolute path to a missing file is looked up; see
+    :func:`kiro_crew.moved_bundle_command.moved_bundle_command` for the rule. Reads the
+    filesystem; never writes.
     """
     if not command or not os.path.isabs(command) or os.path.exists(command):
         return command
-    running = Path(sys.executable).resolve().parts
-    if BUNDLED_BACKEND_DIST_DIRNAME not in running:
-        return command
-    at = running.index(BUNDLED_BACKEND_DIST_DIRNAME) + 1
-    dist = Path(*running[:at])
-    saved = Path(command)
-    for parent in saved.parents:
-        if parent.name == BUNDLED_BACKEND_DIST_DIRNAME:
-            break
-    else:
-        return command
-    payload, *inner = saved.relative_to(parent).parts
-    if not inner or ".." in inner:
-        return command
-    # Imported here: a name bound in this module becomes one of ``platform_compat``'s.
-    from kiro_crew.served_dist import SINGLE_ARCH_BACKEND_DIRNAME, UNIVERSAL_BACKEND_DIRNAMES
+    # Imported here: every MCP helper loads this module at start, and few need the lookup.
+    from kiro_crew.moved_bundle_command import moved_bundle_command
 
-    if payload != SINGLE_ARCH_BACKEND_DIRNAME and payload not in UNIVERSAL_BACKEND_DIRNAMES:
-        return command
-    try:
-        # By identity: a case-insensitive volume spells one directory several ways.
-        if not os.path.samefile(parent, dist):
-            return command
-    except OSError:
-        return command
-    moved = dist.joinpath(running[at], *inner)
-    return str(moved) if moved.is_file() and os.access(moved, os.X_OK) else command
+    return moved_bundle_command(command)
 
 
 _PYTHON_OPTIONS_WITH_VALUES: frozenset[str] = frozenset({"-W", "-X", "--check-hash-based-pycs"})

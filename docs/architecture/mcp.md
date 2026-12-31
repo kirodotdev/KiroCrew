@@ -2086,6 +2086,8 @@ The universal macOS app keeps its runtime in `backend-dist/kirocrew-backend-arm6
 (or `-x64`), and it updates onto its host's single-arch build, which keeps it in
 `backend-dist/kirocrew-backend`. A server saved with the app's own `python3.12` by
 absolute path then names a removed file. `platform_compat.current_bundle_command`
+(the rule is in `moved_bundle_command`, which an MCP helper loads only for a missing
+absolute path and a gateway loads early, in `late_imports`)
 answers the same file in the running runtime, only when the saved path is missing, it
 sits in a runtime directory of this app's `backend-dist` (the names in `served_dist`,
 the directory compared by file identity), and the running runtime holds an executable
