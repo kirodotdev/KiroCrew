@@ -2824,8 +2824,9 @@ kernel names the caller. They use TCP when that path holds no socket
 (`loopback_http.is_socket_file`) or nothing listens on it; the check is the same on both
 transports, so the change of transport admits no app backend. A call
 the check does not place on the host and that is not an app backend is decided by
-the mode below. Windows has no OS sandbox: an identified process there is an app
-backend or on the host. The blocking peer read runs on
+the mode below. Windows has no OS sandbox, but its host check places a process in the
+gateway's agent Job or an agent's tree off the host, so that caller is decided by the
+mode below too; only a process the check cannot identify is refused outright. The blocking peer read runs on
 `internal_caller_pool.internal_caller_executor` (`mc-callercheck`), as does the same check in
 `sandboxed_internal_caller`, never on the owner-token mint's
 `local_auth_executor`: over loopback TCP the read walks every process's
