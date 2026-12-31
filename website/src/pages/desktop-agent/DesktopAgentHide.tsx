@@ -22,6 +22,7 @@ import { formatAcceleratorKeys } from '../../lib/globalHotkey'
 import { isMac } from '../../utils/platform'
 import { i18nT } from '../../i18n/t'
 import type { DesktopAgentPanel } from './useDesktopAgentPanel'
+import type { KeysStillHere } from './useKeysBack'
 import { actAs, type Act } from './desktopAgentActs'
 
 /** How long the pointer or a keyboard's focus is on the button before its line shows. */
@@ -34,27 +35,70 @@ const HIDE_SELECTOR = '[data-desktop-agent-face] [data-desktop-agent-hide]'
  *  on: hide the panel, or one of *acts*, which only open or give the field the keys. */
 export type FirstActs = Partial<Record<Act, () => void>>
 
+/** The control at a place and the name it shows, or none. */
+function controlAt(x: number, y: number) {
+  const el = document.elementFromPoint(x, y)?.closest('button, a, input, textarea, [role]') ?? null
+  return { el, name: el && (el.getAttribute('aria-label') ?? el.textContent) }
+}
+
 /** The click that activated the panel's window hides the panel or does one of *acts*, and
  *  nothing else, when it went down and came up on what does that: the page gets
  *  no event of it, only the two places. *actAt*: what the control the person sees at a
- *  place does. */
-export function useFirstClick(actAt: (x: number, y: number) => string | null, acts: FirstActs): void {
+ *  place does. When the keys were not elsewhere (*keysStillHere*), the app sends the page
+ *  the click itself instead, and it does what any click does, unless another control came
+ *  to that place meanwhile (Resume where Pause was). A later press or key on the panel drops
+ *  a click that still waits to be told which of the two it is. One that went down on a
+ *  control in the time it takes no press in stays without effect. */
+export function useFirstClick(actAt: (x: number, y: number) => string | null, acts: FirstActs, keysStillHere?: KeysStillHere): void {
   const bridge = desktopAgentBridge()
   const does = useRef(acts)
   does.current = acts
   useEffect(() => {
     let pressed: string | null = null
+    let whole: Promise<boolean> | null = null
+    /** The presses and keys on the panel so far, and which of them the first click was. */
+    let presses = 0
+    let mine = 0
+    const later = () => { presses += 1 }
     const own = (act: string | null) => does.current[act as Act]
-    return bridge?.onFirstClick?.(({ down, x, y }) => {
+    const perform = (act: string) => {
+      if (act !== 'hide') own(act)?.()
+      else document.querySelector<HTMLElement>(HIDE_SELECTOR)?.click()
+    }
+    window.addEventListener('pointerdown', later, true)
+    window.addEventListener('keydown', later, true)
+    const off = bridge?.onFirstClick?.(({ down, x, y }) => {
       const act = actAt(x, y)
       const on = act === 'hide' || own(act) ? act : null
-      if (!down && on && pressed === on) {
-        if (on !== 'hide') own(on)?.()
-        else document.querySelector<HTMLElement>(HIDE_SELECTOR)?.click()
+      if (down) {
+        // No event of the page tells of this press, and it is a later one to a click that waits.
+        later()
+        const press = presses
+        mine = press
+        pressed = on
+        const waits = document.elementFromPoint(x, y)?.closest('[aria-disabled="true"]')
+        const here = waits ? null : keysStillHere?.() ?? null
+        const was = controlAt(x, y)
+        const same = () => {
+          const now = controlAt(x, y)
+          return presses === press && now.el === was.el && now.name === was.name
+        }
+        whole = here && here.then(yes => (yes && same() && bridge.pressAgain ? bridge.pressAgain() : false)).catch(() => false)
+        return
       }
-      pressed = down ? on : null
+      if (on && pressed === on) {
+        const press = mine
+        if (whole) void whole.then(made => { if (!made && presses === press) perform(on) })
+        else perform(on)
+      }
+      pressed = null
     })
-  }, [bridge, actAt])
+    return () => {
+      window.removeEventListener('pointerdown', later, true)
+      window.removeEventListener('keydown', later, true)
+      off?.()
+    }
+  }, [bridge, actAt, keysStillHere])
 }
 
 export interface HideTip {

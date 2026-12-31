@@ -349,7 +349,9 @@ class Watch:
             return state(now) not in ("", state(rec))
         if _marks(self.before) != _marks(after) or _selection(self.before, after):
             return True
-        return bool(_window(self.before, after)) or _moved(_compared(self.before, after).pairs)
+        if _window(self.before, after) or _caret(self.before, after):
+            return True
+        return _moved(_compared(self.before, after).pairs)
 
     def _no_page(self, after: Snapshot) -> bool:
         """Whether the page of the window is not there. One that is loading comes back, so its
@@ -409,6 +411,7 @@ class Watch:
             said = [f"{'another' if _picked(after) else 'no'} entry is selected"]
         if not said and not cut and _typed(self.before) != _typed(after):
             said = ["a text inside a field changed"]
+        said = said or _caret(self.before, after)
         if not said and _moved(pairs):
             said = ["what is shown moved to another place"]
         other = any(a.actions != b.actions for a, b in pairs)
@@ -658,6 +661,14 @@ def _selection(before: Snapshot, after: Snapshot) -> "list[str]":
     """That the selected text is another one, without a word of it."""
     now = after.selected_text
     return ["the selected text changed"] if now and now != before.selected_text else []
+
+
+def _caret(before: Snapshot, after: Snapshot) -> "list[str]":
+    """That the caret, or a selection of the same words, is at another place in the text."""
+    was, now = before.caret, after.caret
+    if was is None or now is None or was == now:
+        return []
+    return ["the selection moved" if now[1] else "the caret moved"]
 
 
 def _cut_short(snap: Snapshot) -> bool:

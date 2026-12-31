@@ -1342,6 +1342,9 @@ class Snapshot:
     #: The text the selection lies in, when the walk could read it: read with the rest for
     #: credentials (``render.cleaned``), and not kept.
     selected_from: str = ""
+    #: Where the selection starts in the focused element and its length, 0 for a caret alone.
+    #: ``None`` where the walk did not read it, as in a password field. Only compared.
+    caret: "tuple[int, int] | None" = None
     #: The tree budget this snapshot was actually WALKED at, stamped by
     #: ``service.snapshot``. The drift-verification re-walk reads it so it re-walks
     #: the same tree the model was shown: verifying a snapshot taken at
@@ -1566,6 +1569,9 @@ class ClickRequest:
     #: indexed control under it (``point_click``), so ``method`` is ``accessibility``
     #: and ``point`` is ``None``. The backend re-checks its window owns it before acting.
     resolved_from: "tuple[float, float] | None" = None
+    #: A control is at the point of this coordinate ``auto`` click, but not as the session's last
+    #: state has it, so it is sent as an event and the result says to read the window again.
+    another_there: bool = False
 
     @property
     def moves_pointer(self) -> bool:

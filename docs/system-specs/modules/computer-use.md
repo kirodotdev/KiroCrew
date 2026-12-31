@@ -703,7 +703,8 @@ readback failed, keeps its reason and gets `The window changed: ...` after it.
 - **What is said**, at most `MOST` (4) things in this order: the pressed control's new state, or
   that it is gone; another window title, place or size; a menu or a dialog that opened or closed; other
   controls and texts that read otherwise; how many rows are new or gone, with the first text;
-  another selected text, without a word of it (one that is gone can be one the app did not give, so then nothing is claimed); the focus. A move of rows alone is said as one. A control has its new index.
+  another selected text, without a word of it (one that is gone can be one the app did not give, so then nothing is claimed); the focus. When nothing of this is different, that the caret moved, or a selection of the same words, where
+  the walk read its place (`Snapshot.caret`, on macOS, only in the window that was walked): a click into a text has no other effect to see. A move of rows alone is said as one. A control has its new index.
 - **It says what is different, not what the action did.** A clock or a chat goes on by itself,
   and the shown state can be a minute old. So the words are "the window changed", never
   `confirmed`.
@@ -1270,7 +1271,8 @@ order still matters:
 6. **Freshness and input checks** — deferred missing/expired-state errors,
    then, for a coordinate `auto` click on a backend that names `point_click_roles`,
    the control its live hit test finds on top at the point, matched against the
-   cached snapshot or refused (`point_click.resolve`, see
+   cached snapshot, or refused, or on macOS posted to the app as an event
+   (`point_click.resolve`, see [The click methods](#the-click-methods) and
    [the Windows driver](#the-windows-driver)), then fingerprint verification
    against a fresh walk, then `policy.check_input_target` for secure fields and
    sensitive text.
@@ -2369,7 +2371,8 @@ then, then lets the driver send. A gesture that waited for another session's is
 therefore refused when the window moved, closed or outlived its snapshot during the
 wait, and no wait sits between these checks and the driver call. A point `point_click`
 resolved to a control (`ClickRequest.resolved_from`) is checked there too, after the
-drift walk: `point_click` compares the rects itself, exactly, before that walk. An
+drift walk: `point_click` compares the rects itself, with the same tolerance, before that walk,
+and matches the control to the snapshot's own frame of it. An
 element click carries no screen point and is left to the drift check. Linux and the
 fake leave the flag off and keep today's behaviour. Pinned by
 `test_computer_use_point_frame.py`.
@@ -2416,10 +2419,46 @@ is called, so a gesture refused after the lane wait may already have drawn it.
 | `app_post` | `CGEventCreateMouseEvent` + `CGEventPostToPid` | **no** (verified live: the prototype's cursor position was identical before and after) | all | `x`+`y` inside the target window, an app not built with Tk, VCL or Quartz GDK |
 | `sky_click` | private SkyLight recipe (see below) | **no** | **left only** | `x`+`y` inside the target window, a resolved window id, an app not built with Tk, VCL or Quartz GDK |
 | `global` | `CGWarpMouseCursorPosition` + `CGEventPost(kCGHIDEventTap)` | **YES** | all | `x`+`y`, and the model must NAME the method |
-| `auto` (default) | resolves to `accessibility` when an index was given, else `app_post` | no | all | — |
+| `auto` (default) | resolves to `accessibility` when an index was given or a control that can be pressed is at the point, else `app_post` | no | all | none |
 
 An ok left `app_post` click of one or two clicks on an app not known to be in front says
 that some apps ignore it there and names `sky_click` (`macos_driver_texts._POSTED_BEHIND`).
+A single left `auto` click that found no control to press says so, whichever app is in front, and
+names `sky_click` too (`_POSTED_NO_CONTROL`). An app that did not answer in time gets the same words, so
+they say nothing of the last state. Where a control is that appeared, moved or changed since
+the last state it says that, and to read the window again, in place of a way that would press what the
+model has not read (`_POSTED_ANOTHER`). Measured on macOS 26.7: a click posted to the pid
+arrived in 0 of 12 tries on a page in Chrome 159 (in front, behind another app, and in front while a
+panel had the keys) and never in TextEdit, in front or behind, although each result read as a sent
+click.
+
+**A single left `auto` click at a point presses the control there** (`point_click.resolve` before
+the drift check, `point_hit_macos.py`). It is the path that [the Windows driver](#the-windows-driver)
+describes, with the same matching against the cached snapshot, and from there an element click: the
+drift check, the disabled refusal and `policy.check_input_target` ask what they ask of an
+`element_index`, and the result names the control and the point. What is macOS's own:
+
+- **The hit test is the app's.** `AXUIElementCopyElementAtPosition` is asked of the application
+  element, so a window of another app over the point does not answer, and an element of another
+  window of the same app (`_AXUIElementGetWindow`) is no answer. A window behind others is served.
+- **The climb** goes from the element at the point through what a control is made of
+  (`CONTENT_ROLES`: groups, texts, images, headings), at most `MAX_LEVELS` (12) steps, to the first
+  button, link, check box, radio button, pop-up or menu button, menu item or disclosure triangle
+  (`POINT_CLICK_ROLES`). Any other role ends it: in a slider, a text field or a list row the point
+  itself says what the click means. So does a secure field. A group is no control, also when its page
+  takes clicks on it: that can be the root of the whole page, and a press of it would do nothing and
+  still read as done.
+- **A miss is posted, not refused** (`ComputerUseBackend.posts_points`): no control there, one the
+  snapshot does not have, or several that look alike. A canvas or a game has no control and may
+  still take the event. A disabled control refuses, also one the snapshot does not have, and so does
+  a missing or expired state, as on Windows.
+- **A double click is posted as before**: a press is one click, and the event can carry two. Other
+  buttons and a named method are as before.
+- **The press asks again** (`point_hit_macos.confirm`): when the control at the point is no longer
+  the very element about to be pressed (`CFEqual`), nothing is sent (`ERR_POINT_NOW_ANOTHER`).
+
+Pinned by `test_computer_use_point_click.py` and `test_computer_use_point_click_macos.py`. A drag,
+and a scroll by point, still go to the app as events.
 
 **`auto` never resolves to `global` or to `sky_click`.** That is an invariant with
 tests, not a preference: an implicit resolution onto the pointer-warping path would
@@ -2453,6 +2492,15 @@ an addressable element (a canvas has none), and `app_post` is delivered to the a
 but ignored by Chromium- and Catalyst-based renderers, which hit-test against the
 window server's idea of what is in front. Hit in practice on a Freeform canvas behind
 a Zoom annotation overlay: every public method refused or silently did nothing.
+
+**An app in front without the keyboard.** A panel can hold the keys while another app stays
+in front, as Kiro Crew's own does. A browser engine then drops a click, and the record that its
+window is active is no news to it: with Chrome in front and the panel holding the keys the click
+arrived in 0 of 3 tries. So `_begin_synthetic_focus` asks who has the keyboard
+(`_keys_elsewhere`, the system-wide `AXFocusedApplication`), and when another app has it, tells the
+window first that it is not active and then that it is (3 of 3), once more when that is refused. The window ends active, as it was,
+so nothing is given back, and the panel keeps the keys: of 108 keys typed there during such clicks
+none was lost or out of order. When the owner of the keyboard cannot be read, nothing more is sent than before.
 
 **How the trade is contained**, rather than accepted wholesale:
 
@@ -3023,7 +3071,9 @@ indistinguishable from a writable one in the tree: the model types into it, gets
 `ok` result, and the text silently goes nowhere. Settability is the only signal that
 separates them, and it turns that dead end into something visible *before* acting.
 
-**Focus and selection** (`ElementRec.focused`, `Snapshot.selected_text`). Both are
+**Focus and selection** (`ElementRec.focused`, `Snapshot.selected_text`, and the place and
+length of the selection, `Snapshot.caret`, `AXSelectedTextRange`, never of a password field or
+another window, and never shown, only compared). All are
 read ONCE per walk off the **application** element, not per node and not
 system-wide. Per-node would add a round-trip to each of up to ~1,400 nodes to answer
 a question with one answer. System-wide focus follows whatever the *operator* is
@@ -3539,7 +3589,8 @@ the tree does not inherit the application element's and answers on the process
 default (about 1.5 s per read on a proof app whose main thread was blocked). So
 `macos_ffi.ax_bound` gives every element that enters the process the fixed
 `AX_MESSAGING_TIMEOUT_SECS` (2 s) before its first read: each window and child that
-`ax_retained_elements` returns, `ax_parent`'s result and the app's focused element.
+`ax_retained_elements` returns, `ax_parent`'s result, the app's focused element, and what a hit
+test gives with its window.
 The value is never the time a walk has left, and it is never set on the system-wide
 element. One classifier, `macos_ffi.ax_timed_out`, decides what a timeout is: a
 `-25204` that took at least `AX_TIMED_OUT_AFTER_SECS` (half the timeout); a faster
@@ -3688,7 +3739,7 @@ owns no normal window) and an app that shows nothing else. The dashboard floor s
 runs over every window of the process, so a dialog in front never hides a denied
 title behind it. Clicks, typing, values and actions by `element_index` reach the
 dialog. No gesture at a screen point does, whatever its `click_method`: a click at x/y
-(`app_post`, `auto`, which resolves to `app_post` with a point, `sky_click` or
+(`app_post`, `auto`, which never finds a control in it since it has no rect, `sky_click` or
 `global`) and every drag are refused with nothing sent, an `app_post` point too,
 though the app's pid alone would take it. `apps_macos.window_bounds` reads only a
 layer-0 window, so the dialog's id has no live rect, and `service.check_point_frame`
@@ -4364,15 +4415,15 @@ thread-safety corruption) while an asyncio heartbeat logged **40/40** ticks, so
 the loop never stalled. The AX messaging timeout above is what bounds the
 worst case of a hung target app holding a worker on macOS.
 
-The `global` point guard's hit test runs without that cap too.
+The `global` point guard's hit test runs without that cap.
 `macos_ffi.ax_system_wide` sets no timeout on the system-wide element, because a
 timeout set there becomes the default for every element in the process and would
-change every snapshot read. So `AXUIElementCopyElementAtPosition`, and the window read
-on the element it returns, run under the process default, which the header does not
-state and which has not been measured here. The hit test asks the app under the pixel,
+change every snapshot read. So `AXUIElementCopyElementAtPosition` runs under the process
+default, which the header does not state and which has not been measured here. The element
+it returns, and that element's window, are bound before the window read. The hit test asks the app under the pixel,
 which need not be the target. A hit test that times out answers an AX error, which
 refuses the point and so ends the gesture there; the window read on an element of the
-target can add its own wait, and an app that answers slowly but inside the default
+target can add its own wait, and an app that answers slowly but inside these times
 costs that wait at every point the walk grants. The bounded executor is what contains
 it.
 
@@ -6613,10 +6664,11 @@ Every asymmetry below follows from that:
   on top at the point, in `tools._run` before the drift check (`point_click.py`,
   platform-free; the Windows roles, rung and wording are `point_click_windows.py`, the
   hit test `point_hit_windows.py`). The seams are `ComputerUseBackend.point_click_roles`,
-  which only this driver sets, and `ComputerUseBackend.point_target`, whose default
+  which this driver and the macOS one set, and `ComputerUseBackend.point_target`, whose default
   refuses every point, so a backend that names roles without answering fails closed.
-  The role set is empty on macOS, Linux and the fake, so each
-  keeps its own `auto` handling and their results are unchanged.
+  The role set is empty on Linux and the fake, so each
+  keeps its own `auto` handling and their results are unchanged. What is different on macOS
+  is under [The click methods](#the-click-methods); the rest of this list is Windows.
 
   * **Only the cached, unexpired snapshot** (`service.cached`) is matched, so the point
     names a control the model was shown. No state, or an expired one, refuses with the
@@ -6671,7 +6723,8 @@ Every asymmetry below follows from that:
     control there (`ERR_NO_CONTROL_AT_POINT`), as does a hit with no usable frame.
     Exactly one record must then match. None refuses as not indexed
     (`ERR_POINT_NOT_INDEXED`: the control appeared, moved or changed since the walk), or,
-    when the walk was cut off by `max_tree_nodes` or `max_tree_depth`, as truncated
+    when the walk was cut off by `max_tree_nodes` or `max_tree_depth` and read no control of
+    that role at the point, as truncated
     (`ERR_POINT_TRUNCATED`, naming the control and both budgets, then `global`). Several
     refuse as ambiguous (`ERR_POINT_AMBIGUOUS`, naming their indices), because a
     look-alike in the same place cannot be told apart from the record. The live frame is
@@ -6694,7 +6747,7 @@ Every asymmetry below follows from that:
     `snapshot_windows.addressed` resolved for the record, `point_hit_windows.confirm`
     runs the hit test again and asks `CompareElements` whether the control on top is
     that element: UIA itself decides identity, at the moment it matters. A different
-    control refuses with its own text (`point_hit_windows.ERR_POINT_NOW_ANOTHER`), which
+    control refuses with its own text (`point_click.ERR_POINT_NOW_ANOTHER`), which
     names the control now on top by its role and the
     record the point matched, gives both causes (the window changed, or the app's hit
     test first answered another control) and names clicking the same point again as the
@@ -10623,7 +10676,7 @@ It is drawn only while the pointer is on the panel, or while a key has put the f
 During a run the button is the word `Hide`, a little apart from Stop and Pause, since a cross beside them reads as a third way to end the work. Where not all of it fits in one row, as in some languages, Pause and Hide stand in a second one under Stop and the words. It is there only while the shortcut the app holds or the menu bar icon works (`HideTip`), since each has a way to stop the run and one to bring the panel back: the shortcut stops the run and shows the panel, and the menu bar's menu has Stop and Ask Kiro Crew. The app checks it too, at the press, and brings a panel hidden during a run back up, without the keys, once neither works any more (`stopsOutside`, `matchPanel` in `runtime/desktop-agent/index.js`), at an unlock, at each read of the settings and after a change of them, a refused one too. The menu bar counts only while its menu has Stop, which takes a gateway this app runs. The app says so in its config answer (`stopsOutside`); one from before does not, and the page then offers no button during a run. The run goes on behind a hidden panel, a routine's too: a routine needs the panel's window on the screen to start, not to go on.
 A person who hides the panel during one can still stop it with the shortcut (while only sub-agents work, the first press shows the run and the next stops) or with Stop in the menu bar's menu; a card that waits puts the bell on the menu bar item, and Ask in its
 menu brings the panel back, where pointing at it or pressing it opens the card. The click that
-activates the panel, while another app has the keys, does nothing on the page but on this
+activates the panel, while the keys are elsewhere, does nothing on the page but on this
 button, on the icon and a run's line, which open what they stand for, and on the field, which takes the keys (`write`), since a hover brings the field before the panel has them: a person may click only to get to the panel, and Send, a choice or Allow under the
 pointer would act. macOS hands the window that click (`acceptFirstMouse`), and
 `panel-window.js` stops its press (`before-mouse-event`), one each time the panel gets the
@@ -10631,7 +10684,20 @@ keys by a click, heard without them or within 200 ms after them; keys the shell 
 (`show`) stop none. Both the contents and the window tell of the keys, since either can stay
 silent on macOS, and no event is trusted to come: once a press was stopped every later one
 goes on, until the keys are seen to go, so the panel always answers a second click. The page hears where that
-press went down and came up (`desktop-agent:first-click`). It marks the press as input on the
+press went down and came up (`desktop-agent:first-click`).
+**The keys are elsewhere** from the moment the person presses a key or a mouse button outside the
+panel, not from the moment the panel gave them up by itself (below): who did nothing in between
+answers the next card with one click, as when the panel kept the keys. So the page reads how often a
+key or a mouse button went down on this computer, or a key such as Shift either way (`presses`, `hold.presses_so_far`,
+`CGEventSourceCounterForEventType` of the combined session table; the route answers that count alone, since a click waits for it) as it gives the keys up, and again
+as the activating click goes down. Exactly one more is that click, and nothing else was pressed: the
+page tells the app (`desktop-agent:press-again`), which sends the page that very press, and its
+release once it came, as a click of its own (`sendInputEvent`, `panel-window.js` `pressAgain`). It
+does what any click does, so the time in which a new card takes no click holds for it, and a control in that time
+is not pressed. When another control stands at that place by then, or the same one with another name (Resume where Pause was), it is not sent. The app answers whether it sent it; if not, the page does what a click that only activates does. Any other count, no answer, or one that comes after 800 ms leaves the keys elsewhere,
+and the click only activates. So it does when the person clicks or presses a key on the panel before the answer: that press is the page's own at once, and the one before does nothing any more, neither as a click nor as the act of the control it was on. The click keeps its count, so the rest of a double-click that began on the card before is known as that (`usePressArm`). A busy computer needed up to 431 ms for the count, so the wait is no shorter; the keys go back that much later too, 800 ms at most. An event the gateway posted to the whole session counts, and one it
+posted to an app does not. A click that brings the keys to a panel that had not given them up by itself reads no count.
+ It marks the press as input on the
 panel, or the takeover check would pause a run for it, and does what the control does if both places
 are on it (`useFirstClick`), on the still copy too while that covers a face that waits. An older page hears nothing and an older app sends nothing,
 so there such a click only activates the panel. While a recording the shortcut sent is still
@@ -10689,10 +10755,39 @@ panel with its keys from the shortcut nor on one that had given them up (30 runs
 Later clicks keep the first one's app. The front is given back only while no other app and no other
 window of Kiro Crew had the keys since, when the panel hides with the keys, is not asked for again
 meanwhile, and that app still runs. A hide on the way to the main window (Open settings,
-`hidePanel(true)`) gives nothing back and leaves that window the keys. Known limits: until the panel hides, Kiro Crew stays in front after a
-click, also after Send or Allow, since the keys followed the click and the next words may be for
-the panel; and Finder is not brought back, since opened with no window it makes one: Kiro Crew
-then stays the active app, with its windows where they were.
+`hidePanel(true)`) gives nothing back and leaves that window the keys.
+
+**A panel that stays gives the keys back too, once a run has no use for them** (`useKeysBack.ts`,
+`desktop-agent:give-keys`). While the panel had them, a click of the run in the app in front did not
+arrive in a browser engine, and what the person typed went into the panel. They go back while a run
+is live, or a request waits its turn, and nothing here can be typed in: what the person sent went on its way, a card or a question was
+answered by a click, or the person left the panel. Every send from the field counts (`DesktopAgentPanel.sent`), also words to the turn that
+runs and a request that waits: once it is through it lets go of the field, unless the words came back or the person
+used the field again meanwhile. Never while the person asked for the panel or is in its
+field (`useAttention` `held`), while the field has words, while a card is up, or while a key is down, since the
+repeats of an Enter would go to the other app. A card that was answered by a key or a screen reader gives nothing back,
+so who uses no pointer answers the next one the same way. That holds from the second card on: the first one after a
+message comes when the keys went back with that message (Known limits). What the person does in the panel while the count is read, or while macOS is asked for that app, keeps the keys. `front-return.js` `giving` knows where they go:
+
+| The panel got its keys by | Then |
+|---|---|
+| a click, which made Kiro Crew the active app | the app that was in front is brought forward, as at a hide |
+| the shortcut or Ask, while the person was in another window of Kiro Crew | that window has them |
+| the shortcut or Ask, over another app, which stayed in front | the panel only gives them up (`blur`), and macOS hands them to that app |
+
+The third row holds while the shell gave the panel the keys it has and no click on it came since (`lent`).
+Electron's `isActive` does not tell it: measured on macOS 26, it is true as soon as the panel has the keys, also
+while macOS names the other app as the front one. After a click that brings no app back (Finder, or one that quit) Kiro Crew is
+active, so the panel keeps the keys: given up, they would go to its next window.
+
+Known limits: Finder is not brought back, since opened with no window it makes one, so Kiro Crew
+stays the active app after a click on the panel over Finder, with its windows where they were. In a
+hands-free session an Escape reaches the panel only while it has the keys, so once they went back
+during a run the two Escapes that end the listening need a click on the panel first; the shortcut and
+Stop work as before. Who uses the keyboard alone cannot reach the first card after a message in the panel: the
+keys went back as the message left, the shortcut stops the run, and Ask in the menu bar shows the panel without
+the keys while a run is live. That person answers it in the chat of the main window.
+Pinned by `desktop-agent-front-return.test.js`, `desktop-agent-hide.test.js`, `useKeysBack.test.tsx` and `DesktopAgentPage.keysBack.test.tsx`.
 
 The button
 and the Escape that hides are one act (`useDesktopAgentPanel.ts` `hidePanel`): listening,
@@ -13326,8 +13421,9 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/what_changed.py` | What an action changed in the window it acted on, platform-free: the comparison of the walk after it with the state the model was last shown (`Watch`), the bounded wait for a change, the words for the Effect line, and the answer to a key that confirms an item of a menu that has closed (`menu_closed`). |
 | `computer_use/effect.py` | The Effect line's one owner, platform-free: the closed values and reasons, the downgrade rule (`resolve`), the line, the write-did-not-apply refusal and the bounded reread |
 | `computer_use/windows_driver.py` | `WindowsBackend`: observation + all seven input verbs — the UIA pattern ladder, pointer confinement, verified focus, and the closed `perform_action` vocabulary |
-| `computer_use/point_click.py` | A coordinate `auto` click resolved to the indexed control the backend's live hit test finds on top at the point, platform-free: the cached snapshot, the moved-window check, `PointHit`, the containment check, the match by role, title and frame, each refusal, and the `accessibility` request with `resolved_from` set |
-| `computer_use/point_click_windows.py` | The Windows half of that: `POINT_CLICK_ROLES`, the rung (a single click on a list or tree item selects it), and the result naming the control and the point |
+| `computer_use/point_click.py` | A coordinate `auto` click resolved to the indexed control the backend's live hit test finds on top at the point, platform-free: the cached snapshot, the moved-window check, `PointHit`, the containment check, the match by role, title and frame, each refusal, the `accessibility` request with `resolved_from` set, and the result naming the control and the point (`named`) |
+| `computer_use/point_click_windows.py` | The Windows half of that: `POINT_CLICK_ROLES` and the rung (a single click on a list or tree item selects it) |
+| `computer_use/point_hit_macos.py` | The macOS half: `POINT_CLICK_ROLES`, the app's own hit test, the bounded climb through `CONTENT_ROLES`, the `PointHit` in the snapshot's terms, and the same-element check at the press |
 | `computer_use/point_hit_windows.py` | The Windows hit test behind it: `ElementFromPointBuildCache`, the bounded climb up the control view with `STOP_ROLES`, the `PointHit` in the snapshot's terms, and the `CompareElements` check at the press |
 | `computer_use/scroll_windows.py` | A Windows scroll through the nearest scroller on the addressed element's path: the per-axis pick, one `LargeIncrement` or `LargeDecrement` per whole page asked for, the result naming what scrolled, the pages sent, and its position before and after, and the Effect fact that position read gives |
 | `computer_use/windows_foreground.py` | The Windows read the take report needs: the root of the foreground window (`GetForegroundWindow`, `GetAncestor` with `GA_ROOT`), `None` when unreadable and read fresh on each call; see [When the target comes to the front](#when-the-target-comes-to-the-front) |
@@ -13384,7 +13480,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/driver_removal_migration.py` | The cleanup of an older release's downloaded driver files under `<data-home>/computer-use/` (`run`, `remove_downloaded_driver_files`, `Removal`): a closed list (`TREES`, `FILES`), links, junctions and entries of another kind refused, write bits restored without following a link, one WARNING line (the gateway's default level, so the line the guide promises shows), a held file left for the next start; never the keystone or `desktop-check.json`. Kicked after bind on every start by `dashboard/server_runtime/maintenance.py` (`_kick_driver_removal`). Removed in RFC phase Y |
 | `computer_use/display_awake.py` | `DisplayAwakeHold`: per-session leases that keep the display on while Computer Use acts |
 | `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer) and the key window the keyboard verbs borrow (`key_window`); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
-| `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), key/scroll/mouse event synthesis, the drag's posted point list (`drag_path`), the held-button read and the seconds since the last input of a type (`seconds_since_input`) |
+| `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), key/scroll/mouse event synthesis, the drag's posted point list (`drag_path`), the held-button read, the seconds since the last input of a type (`seconds_since_input`) and how many there were (`inputs_so_far`) |
 | `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()`, `ax_from_token_function()` and `responsible_pid_function()` (the only home of the optional private-but-stable lookups, `_AXUIElementGetWindow` and `responsibility_get_pid_responsible_for_pid`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
 | `computer_use/macos_ffi_cf.py` | CF hygiene: CFString lifetime, type-checked number/bool/array reads, the CF dictionary |
 | `computer_use/macos_ffi_ax.py` | The one send gate (the two root-element creators read `accessibility_trusted` and, without the grant, hand out `AX_NOT_GRANTED`, which every function here answers `kAXErrorAPIDisabled` with no call; `ax_setup_click`, the Run check's exception), accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
