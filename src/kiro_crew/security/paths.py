@@ -1345,7 +1345,8 @@ def read_gate_disk_targets() -> ReadGateDiskTargets:
     artifact_parents = anchored(parents, list(_KEYSTONE_ARTIFACT_PARENTS))
     targets.update(_machine_token_targets_on_disk())
     # The scratch root an override moves: its tree index and owners files are refused,
-    # and so are its ``.tmp`` children.
+    # and so are its ``.tmp`` children, listed here because the gate refuses no ``.lock``
+    # there (an artifact parent would compare both).
     from kiro_crew.config.paths import scratch_root_override_path_hint
 
     scratch = scratch_root_override_path_hint()
@@ -1354,7 +1355,11 @@ def read_gate_disk_targets() -> ReadGateDiskTargets:
 
         root = os.path.expanduser(str(scratch))
         targets.update(os.path.join(root, name) for name in (TREE_INDEX_FILENAME, OWNERS_FILENAME))
-        artifact_parents.add(root)
+        try:
+            names = os.listdir(root)
+        except (FileNotFoundError, NotADirectoryError):
+            names = []
+        targets.update(os.path.join(root, n) for n in names if n.casefold().endswith(".tmp"))
     return ReadGateDiskTargets(tuple(sorted(targets)), tuple(sorted(artifact_parents)))
 
 

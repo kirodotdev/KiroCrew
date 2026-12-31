@@ -1231,6 +1231,8 @@ def _alias_scan(wanted: tuple[int, int], path: str, stop: threading.Event | None
     Once *stop* is set the caller has stopped waiting: the scan returns at its next step.
     """
     stop = stop or threading.Event()
+    if stop.is_set():
+        return True
     try:
         targets, parents = _name_check_targets()
     except Exception:
@@ -1255,6 +1257,8 @@ def _alias_scan(wanted: tuple[int, int], path: str, stop: threading.Event | None
     from kiro_crew.security.paths_lists import _KEYSTONE_ARTIFACT_SUFFIXES as suffixes
 
     for parent in parents:
+        if stop.is_set():
+            return True
         try:
             names = os.listdir(parent)
         except (FileNotFoundError, NotADirectoryError, ValueError):

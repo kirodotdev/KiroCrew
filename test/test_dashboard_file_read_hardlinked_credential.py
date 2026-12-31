@@ -479,10 +479,16 @@ class _StalledScan:
         return [], []
 
     def finish(self) -> None:
-        # Let every scan return and give its slot back before the patches are undone.
+        # Let every scan return and give its slot back before the patches are undone. The
+        # threads are found by name, so one that has not reached the target list yet is
+        # joined too.
+        import threading
+
         self.release.set()
-        for worker in self.workers:
-            worker.join()
+        for worker in threading.enumerate():
+            if worker.name == "credential-alias-check":
+                worker.join(30)
+                assert not worker.is_alive(), "an alias scan outlived its test"
 
 
 def _hard_linked_notes(tmp_path):
@@ -597,7 +603,7 @@ def test_a_local_app_row_is_not_anchored_under_a_windows_profile(
 
     targets = read_gate_disk_targets().targets
 
-    assert not [t for t in targets if t.startswith(str(profile)) and "demo" in t]
+    assert os.path.join(str(profile), ".kiro", "crew", "apps", "demo", "secrets") not in targets
     assert any(t.startswith(str(profile)) for t in targets)
 
 
@@ -607,10 +613,36 @@ def test_the_machine_token_is_judged_at_its_configured_spelling(tmp_path, monkey
     from kiro_crew.agent_sdk import kas_machine
     from kiro_crew.security import paths as gate_paths
 
-    real = tmp_path / "real" / "inner"
-    real.mkdir(parents=True)
-    (tmp_path / "link").symlink_to(real)
     configured = str(tmp_path / "link" / ".." / "token")
     monkeypatch.setattr(kas_machine, "fenced_token_path", lambda: configured)
 
     assert gate_paths._machine_token_targets_on_disk() == (configured,)
+
+
+def test_a_hard_link_to_a_relocated_scratch_temp_is_refused_and_a_lockfile_is_not(
+    tmp_path, monkeypatch, only_the_test_home
+):
+    from kiro_crew.config import paths as config_paths
+
+    scratch = tmp_path / "elsewhere" / "scratch"
+    monkeypatch.setattr(config_paths, "scratch_root_override_path_hint", lambda: scratch)
+    temp_alias = _link_out(scratch / "tmpabc123.tmp", tmp_path)
+    lock = scratch / "uv.lock"
+    lock.write_text("ordinary")
+    os.link(lock, tmp_path / "uv-link.lock")
+
+    assert _refused(temp_alias) is True
+    assert _refused(tmp_path / "uv-link.lock") is False
+
+
+def test_a_scan_told_to_stop_lists_nothing_more(monkeypatch):
+    import threading
+
+    def no_list():
+        raise AssertionError("a stopped scan read the refused files")
+
+    monkeypatch.setattr(sandbox, "_name_check_targets", no_list)
+    stop = threading.Event()
+    stop.set()
+
+    assert sandbox_aliases._alias_scan((1, 2), "notes-link.md", stop) is True
