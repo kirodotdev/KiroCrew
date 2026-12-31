@@ -145,32 +145,72 @@ export function useStopTask(slot: string) {
   // first settles replaces the observed mutation, and its success would hide
   // the first one's failure.
   const [failed, setFailed] = useState(false)
-  const m = useMutation({ mutationFn: async (taskId: string) => assertStopConfirmed(await api.backgroundTaskCancel(slot, taskId)), onError: () => setFailed(true) }, client)
+  // What the last confirmed Stop left running; held for the same reason.
+  const [left, setLeft] = useState('')
+  const m = useMutation({
+    mutationFn: async (taskId: string) => assertStopConfirmed(await api.backgroundTaskCancel(slot, taskId)),
+    onSuccess: setLeft,
+    onError: () => setFailed(true),
+  }, client)
   const stop = useCallback((taskId: string) => m.mutate(taskId), [m])
   const { reset: resetMutation } = m
-  const reset = useCallback(() => { setFailed(false); resetMutation() }, [resetMutation])
-  return { stop, pendingId: m.isPending ? m.variables ?? null : null, failed, reset }
+  const reset = useCallback(() => { setFailed(false); setLeft(''); resetMutation() }, [resetMutation])
+  return { stop, pendingId: m.isPending ? m.variables ?? null : null, failed, left, reset }
 }
 
 /** Stop every task of the chat at once (one `cancel-all` call, which also stops
  *  a task the list has not shown yet), and with *wake* the turn the agent
  *  started for a finished task: what the person asked to stop is the
  *  background work. The ends arrive on the live channel. */
-export async function stopAllTasks(slot: string, wake: boolean): Promise<void> {
+export async function stopAllTasks(slot: string, wake: boolean): Promise<string> {
   // One request: the gateway stops the agent's turn only while it is the one
   // running, so a queued prompt that took over is left alone, and never as a
   // second (hard) Stop.
-  assertStopConfirmed(await api.backgroundTaskCancelAll(slot, wake))
+  return assertStopConfirmed(await api.backgroundTaskCancelAll(slot, wake))
+}
+
+/** What a Stop's answer says it left running, as the run panel words it. */
+export interface StopLeft {
+  left_running?: { pid: number; cmd?: string }[]
+  left_running_total?: number
+  left_unchecked?: boolean
+}
+
+function hasLeft(r: StopLeft | undefined): boolean {
+  return Boolean((Array.isArray(r?.left_running) && r.left_running.length > 0) || r?.left_unchecked === true)
+}
+
+/** The line for what one stopped job left: its processes, or that the check could
+ *  not run; '' when it left nothing. */
+export function stopLeftText(left: StopLeft | undefined): string {
+  if (!left) return ''
+  const shown = Array.isArray(left.left_running) ? left.left_running : []
+  const more = (typeof left.left_running_total === 'number' ? left.left_running_total : shown.length) - shown.length
+  const processes = shown.map(p => `${p.pid}${p.cmd ? ` (${p.cmd})` : ''}`).join(', ') + (more > 0 ? `, +${more}` : '')
+  return [
+    shown.length > 0 ? i18nT('components.runBackgroundJobs.stop_left_running', { processes }) : '',
+    left.left_unchecked === true ? i18nT('components.runBackgroundJobs.stop_left_unchecked') : '',
+  ].filter(Boolean).join(' ')
 }
 
 /** Throw unless the engine confirmed the stop: an engine that did not answer in
  *  time (`timed_out`), or a job it found running and could not confirm stopped,
- *  is told through the stop error notice, not taken as done. */
-export function assertStopConfirmed(answer: unknown): void {
+ *  is told through the stop error notice, not taken as done. A job that stopped
+ *  but left a process running, or whose check could not run, did stop: its
+ *  answer is the line saying what it left ('' when no job left anything). */
+export function assertStopConfirmed(answer: unknown): string {
   const a = (answer ?? {}) as { timed_out?: unknown; results?: unknown }
   if (a.timed_out === true) throw new Error('stop not answered')
-  const rows = Array.isArray(a.results) ? (a.results as { was_running?: unknown; confirmed?: unknown }[]) : []
-  if (rows.some(r => r?.was_running === true && r?.confirmed !== true)) throw new Error('stop not confirmed')
+  const rows = Array.isArray(a.results) ? (a.results as (StopLeft & { was_running?: unknown; confirmed?: unknown })[]) : []
+  const ran = rows.filter(r => r?.was_running === true)
+  if (ran.some(r => r?.confirmed !== true && !hasLeft(r))) throw new Error('stop not confirmed')
+  return ran.filter(hasLeft).map(stopLeftText).join(' ')
+}
+
+/** The line under a Stop that stopped its job but left a process running. */
+export function StopLeftNotice({ text, testId }: { text: string; testId: string }) {
+  if (!text) return null
+  return <div className="text-[11px] text-muted break-words" role="status" data-testid={testId}>{text}</div>
 }
 
 /** Whether the chat runs a turn the agent started for a finished task now. */

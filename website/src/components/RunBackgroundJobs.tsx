@@ -20,7 +20,7 @@ import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { ApiError, apiErrorCode } from '../api/apiError'
 import { isRelayedPane } from '../lib/basePath'
 import { CALLER_CHANGED_EVENT } from '../api/callerChannel'
-import { StopTaskBtn, TaskKindIcon, TaskStatusBadge, taskLabel, taskStopCause } from '../pages/chat/backgroundTasks/BackgroundTaskParts'
+import { StopTaskBtn, TaskKindIcon, TaskStatusBadge, stopLeftText, taskLabel, taskStopCause } from '../pages/chat/backgroundTasks/BackgroundTaskParts'
 import { useBgQueryClient } from '../pages/chat/backgroundTasks/backgroundTasksData'
 
 /** How often the list is read while it is shown. */
@@ -169,9 +169,6 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
           {jobs.map(job => {
             const cause = taskStopCause(job)
             const left = stopLeft.get(job.id)
-            const shown = left?.left_running ?? []
-            const more = (left?.left_running_total ?? shown.length) - shown.length
-            const processes = shown.map(p => `${p.pid}${p.cmd ? ` (${p.cmd})` : ''}`).join(', ') + (more > 0 ? `, +${more}` : '')
             return (
               // The row lights up as one unit on hover, so its Stop reads as this job's.
               // Wraps on a narrow panel: the stop cause drops below and the label keeps its width.
@@ -187,10 +184,7 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
                 )}
                 {left && (
                   <span className="w-full text-[11px] text-muted break-words" role="status" data-testid="run-background-jobs-stop-left">
-                    {[
-                      shown.length > 0 ? i18nT('components.runBackgroundJobs.stop_left_running', { processes }) : '',
-                      left.left_unchecked ? i18nT('components.runBackgroundJobs.stop_left_unchecked') : '',
-                    ].filter(Boolean).join(' ')}
+                    {stopLeftText(left)}
                   </span>
                 )}
                 {canStop && !confirmedAt.has(job.id) && <StopTaskBtn task={job} onStop={taskId => { void stop(taskId, taskLabel(job)) }} pending={stopping.has(job.id)} />}

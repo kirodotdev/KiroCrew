@@ -26,6 +26,7 @@ import ActivityDock from './ActivityDock'
 import BackgroundTasksPanel from './BackgroundTasksPanel'
 import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks, useBackgroundTaskForToolCall, useBackgroundTasks, useLiveWakeTurn } from './backgroundTasksData'
 import { focusTaskOutput } from './taskFocus'
+import { i18nT } from '../../../i18n/t'
 
 const SLOT = 'chat-1'
 const NOW = new Date('2026-12-16T10:10:00Z')
@@ -149,6 +150,30 @@ describe('ActivityDock', () => {
     await flush()
     await act(async () => { failA(new Error('HTTP 500')); await vi.advanceTimersByTimeAsync(0) })
     expect(screen.getByTestId('background-tasks-stop-error')).toBeTruthy()
+  })
+
+  it('a Stop that left a process running reads as stopped and names the process', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    vi.mocked(api.backgroundTaskCancel).mockResolvedValue({
+      results: [{ was_running: true, confirmed: false, left_running: [{ pid: 4242, cmd: 'sleep' }], left_running_total: 3 }],
+    })
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />)
+    await flush()
+    fireEvent.click(screen.getByTestId('background-task-stop'))
+    await flush()
+    expect(screen.queryByTestId('background-tasks-stop-error')).toBeNull()
+    expect(screen.getByTestId('background-tasks-stop-left').textContent).toContain('4242 (sleep), +2')
+  })
+
+  it('a Stop whose leftover check could not run reads as stopped and says so', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    vi.mocked(api.backgroundTaskCancelAll).mockResolvedValue({ results: [{ was_running: true, confirmed: false, left_unchecked: true }] })
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />)
+    await flush()
+    fireEvent.click(screen.getByTestId('background-tasks-stop-all'))
+    await flush()
+    expect(screen.queryByTestId('background-tasks-stop-error')).toBeNull()
+    expect(screen.getByTestId('background-tasks-stop-left').textContent).toBe(i18nT('components.runBackgroundJobs.stop_left_unchecked'))
   })
 
   it('Stop on a row stops that task; Stop all also stops a turn started for a finished task', async () => {
