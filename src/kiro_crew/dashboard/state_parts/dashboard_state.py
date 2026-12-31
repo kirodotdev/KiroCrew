@@ -424,6 +424,9 @@ class DashboardState:
         # relaunch): the graceful stop then records the chats it cuts as a planned
         # restart, which the next start resumes on any build.
         self._shutdown_is_restart = False
+        # With ``"overnight": true`` beside it, the relaunch is the overnight update's:
+        # that stop also keeps the session yeses (``kept_session_yeses``).
+        self._shutdown_is_overnight = False
         # Read by POST /api/restart/when-idle and the restart confirm: the shared quiescence
         # census, ``(*, quiet_window_secs) -> Quiescence``. None until wired.
         self._quiescence_probe: Any = None

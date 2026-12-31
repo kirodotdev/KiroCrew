@@ -213,7 +213,7 @@ that.
 
 `website/src/components/commandBar/rootIndex.ts` owns the row model.
 
-- `ROOT_GROUPS = ['attention', 'recent', 'commands', 'apps', 'settings']`, rendered in that
+- `ROOT_GROUPS = ['attention', 'recent', 'commands', 'apps', 'customize', 'settings']`, rendered in that
   order while the query is EMPTY. `attention` is normally absent and contains only live sessions
   whose status is a pill — an approval or answer the user owes, not merely running or unread
   work. On an empty query `rankRootRows` ends with a sort on `groupOrder`, so groups are
@@ -241,7 +241,10 @@ that.
   declares one, then seed a session).
 - App rows are derived from the installed-app list, so a newly installed app appears as a
   destination with no per-app work.
-- Ordinary rows render a right-aligned kind — Command, App, Setting or View. A contributed
+- `customize` rows are the tabs of the Customize page. They answer a typed name and are left off
+  the idle page. They never rank above an `attention` or `recent` row whose title holds the
+  typed text. Below it they keep the order of their own score, so the cap drops the weakest.
+- Ordinary rows render a right-aligned kind — Command, App, Customize, Setting or View. A contributed
   command prefixes that kind with its app label. While the query is EMPTY an `attention` or
   `recent` row renders no kind label — `attention` shows its live status pill instead and
   `recent` its running dot, because the session's state is more useful than a static "Session"

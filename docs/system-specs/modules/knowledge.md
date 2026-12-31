@@ -139,7 +139,7 @@ The remaining gap is therefore an **A/B task-lift harness** (Tier 2), plus a flo
 | `knowledge/store_parts/source_rows.py` | source rows: registration, the properties blob and its one-status rule, auto-registration retirement |
 | `knowledge/store_parts/item_ownership.py` | which sources hold an item (`source_locations`) and which document row owns it (`_DOC_STATE_TABLES`): adoption, detach, claim release |
 | `knowledge/store_parts/item_rows.py` | item rows and every delete: one item, a batch, a whole source, a replaced group unless an old item was edited (`delete_group_unless_edited`) |
-| `knowledge/store_parts/schema_migrations.py` | the DDL, the per-open column migrations, the deferred `_SEARCH_INDEXES` (search and item-delete speed-ups) and the vector-generation triggers |
+| `knowledge/store_parts/schema_migrations.py` | the DDL, the per-open column migrations, the deferred `_SEARCH_INDEXES` (search and item-delete speed-ups) and the vector-generation triggers. The column migrations take no lock, so two stores opening one library at once both add each column it lacks: `_add_column` counts a column the other open added first as added, and any other error still fails the open |
 | `knowledge/store_parts/maintenance_sweeps.py` | the post-bind sweeps: orphan sources and entities, interrupted agent-ingest residue |
 | `knowledge/store_parts/content_stats.py` | read-only library statistics (`aggregate_stats`, `get_stats`) |
 | `knowledge/store_parts/bundle_transfer.py` | `.knowledge` export and import, and `KnowledgeBundleError` for malformed input |
@@ -357,11 +357,21 @@ leave it out. All rows share one database file, so that is a search filter, not 
 secret. `add_agent_document_route` reads the whole body first and decides after it, so a grant lost or a chat turned incognito during the
 upload stops the write (`test_a_right_lost_during_the_upload_adds_nothing`):
 `knowledge_writer`, so a session it cannot vouch for gets 409
-`member_identity_unavailable`; then 403 `restricted_session` for a bot's incognito
-or temporary session, a worker or child it started included, read from the attested
-execution's `memory_mode` and the live `_is_restricted_session` test; then the switch,
-only for a caller that is no bot. An incognito chat that is no bot's keeps following
-the switch alone: that is a choice, not a gap.
+`member_identity_unavailable`; then 403 `restricted_session` for any incognito or
+temporary session, a bot's or not, a worker or child it started included, read from
+the attested execution's `memory_mode` and the live `_is_restricted_session` test
+(`_session_keeps_nothing`), and, for a `dashboard:` chat whose tab closed while its
+upload ran, the mode its saved transcript records
+(`closed_dashboard_session_keeps_nothing`, the write-side twin of
+`closed_dashboard_session_blocks_reads`; only `persistent` keeps, so an unreadable
+header withholds): a private chat learns nothing new, so it files nothing in either
+library (#52383); then the switch, only for a caller that is no bot. A request that
+names no session gets 400 `missing_session_key` before any of it, since nothing then
+shows it is not a private chat, as every memory write refuses it. The checks are the
+shared restricted-session tests and recognize no session of their own, so a key the
+gateway never saw is under the switch alone, as on the other knowledge routes. A
+user who wants a private chat's document kept adds it from the Library. Searching is
+unchanged: an incognito chat still reads the library.
 A bot with no member id has no row of its own: its documents go to the Global row and
 obey the switch, and its prompt says nothing of a library of its own.
 **Nothing registers a file or folder on its own.**

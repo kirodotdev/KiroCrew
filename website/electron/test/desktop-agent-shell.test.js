@@ -341,6 +341,7 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
   await api.reportState({ live: true, listening: false, tray: "done" });
   await api.reportState({ live: true, tray: 3 });
   api.hidePanel("extra");
+  api.hidePanel(true);
   api.passClicks(true);
   api.passClicks("yes");
   await api.getMicStatus("extra");
@@ -362,7 +363,8 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
     ["invoke", "desktop-agent:state", { live: false, listening: false }],
     ["invoke", "desktop-agent:state", { live: true, listening: false, tray: "done" }],
     ["invoke", "desktop-agent:state", { live: true, listening: false }],
-    ["send", "desktop-agent:hide"],
+    ["send", "desktop-agent:hide", false],
+    ["send", "desktop-agent:hide", true],
     ["send", "desktop-agent:pass-clicks", true],
     ["send", "desktop-agent:pass-clicks", false],
     ["invoke", "desktop-agent:mic-status"],
@@ -482,6 +484,8 @@ test("main.js composes the owner after the registrar and before the first window
   assert.match(main, /trayExtraItems: \(\) => desktopAgent\?\.trayItems\(\) \|\| \[\],/);
   const quit = main.slice(main.indexOf('app.on("will-quit"'));
   assert.match(quit.slice(0, quit.indexOf("});")), /desktopAgent\?\.dispose\(\);/);
+  assert.match(main, /onTrayRemoved: \(\) => \{ void desktopAgent\?\.refresh\(\); \},/);
+  assert.match(read("window-lifecycle.js"), /tray = null;\s*onTrayRemoved\(\);/);
   assert.match(read("window-lifecycle.js"), /createCloseHideWiring\(\{[\s\S]*?trayExtraItems,[\s\S]*?\}\)/);
 });
 

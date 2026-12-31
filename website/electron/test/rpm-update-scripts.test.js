@@ -91,7 +91,9 @@ class Host {
   run(text, instances) {
     if (text === null) return;
     const here = text.replaceAll(/(?<=['"])\/(?=usr\/bin\/|opt\/|etc\/)/g, `${this.root}/`);
-    child_process.execFileSync(path.join(this.tools, "bash"), ["-c", here, "scriptlet", String(instances)], {
+    // --norc: the bash of an rpm distribution reads ~/.bashrc when its input is a socket, as
+    // Node's pipes are, and a PATH set there runs this machine's own tools.
+    child_process.execFileSync(path.join(this.tools, "bash"), ["--norc", "-c", here, "scriptlet", String(instances)], {
       env: { PATH: this.tools }, stdio: "pipe",
     });
   }

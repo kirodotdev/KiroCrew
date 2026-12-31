@@ -127,6 +127,9 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # Dropping this would let trust answer KAS's ask on an organisation's web
         # rule when the policy record is missing (``web_ask_rule``).
         kas_managed_ask=e.kas_managed_ask,
+        # Dropping this would let the folder's path replace the command a call's
+        # PostToolUse hooks are shown (``AcpEvent.folder_round``).
+        folder_round=e.folder_round,
         # Dropping it hides the reason box on a KAS card, and the reason with it.
         takes_rejection_reason=e.takes_rejection_reason,
         # Dropping this would leave every spec-granted KAS built-in prompting on
@@ -195,10 +198,14 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # the answer a backend produced after compacting, and without
         # ``control_notice`` it counts the adapter's "Compacting..." notice
         # as the turn's reply, which shadows the post-compaction
-        # continuation and leaves the request unanswered.
+        # continuation and leaves the request unanswered. Without
+        # ``notice_proven`` the notice text shows beside the compaction card.
         synthesized=e.synthesized,
         control_notice=e.control_notice,
+        notice_proven=e.notice_proven,
         job_notice=e.job_notice,
+        # Dropping this would fold the answer such a notice follows (``TurnBlock``).
+        side_notice=e.side_notice,
         # The fork point a later rewind cuts the native conversation at.
         message_id=e.message_id,
         runtime_global=e.runtime_global,

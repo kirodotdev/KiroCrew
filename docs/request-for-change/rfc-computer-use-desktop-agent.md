@@ -111,6 +111,8 @@ The repository owner decided the following points. This RFC designs within them.
 
    As built since, on the owner's direction that the panel shows no text box while the mouse is not on it and is a good-looking, animated small icon: the panel is the 36 pt icon alone, in every state, until the person points at it, presses it, moves the keyboard to it or asks for it with the shortcut. The icon's ring, pose and a small mark say what goes on. Stop, the newest step, the cards and the reply show on that attention, a card no longer opens by itself, and Stop is one step away in every live state: point at the icon and it is there first, or press the icon and it is in the opened run's head row, always; press the shortcut again or choose Stop from the menu bar, while those are turned on. The menu bar item shows a card that waits and a microphone that is on as well as an unread ending. This reverses "Stop beside it for the whole run" above, and "always-visible Stop" in point 1 and in goal 4.
 
+   As built since, on the owner's words of 2026-12-29 ([recorded on #62828](https://github.com/kirodotdev/KiroCrew/pull/62828#issuecomment-8216525101)): first that the icon is a bit too small, then, of a 56 pt one, "twice as large again; the X is not there all the time, it comes only with the pointer on it; while it works no steps come out, just Working in Notes, and no Ask Kiro Crew either; the ways to type show only with the pointer on it". The icon is 112 pt, with one place and one size. What there is to say or do stands in a pill beside it, no longer in a face around it. At rest there is the icon alone, and while a run is live or a card still waits one quiet line beside it: what it does, or that it waits for the person. The pointer on the panel, a press or the shortcut brings Stop, Pause, the field, the switch to voice and the reply, and the button that hides the panel shows only with the pointer or once Tab reaches it. A run's steps are in the chat on the dashboard and no longer on the panel. The panel can also be hidden during a run while the shortcut or the menu bar icon works: the shortcut stops the run and shows the panel, and the menu bar has Stop and Ask Kiro Crew. This reverses "The panel shows each action" in point 1, "each action as it happens" in goal 4, and the newest step and the opened run's steps above. Stop is still one step away in every live state, in the ways named above.
+
 ## Goals
 
 1. Summon from any app with one shortcut, then speak or type.
@@ -263,7 +265,7 @@ The check is lock-free, never raises, and answers "desktop" whenever it cannot t
 2. The panel sends the person's words through the chat send route that the composer already uses.
 3. The agent acts with the 11 tools exactly as today. The built-in `computer-use` skill gains a short section for desktop requests.
 4. The panel shows the harness's own permission prompts and answers them through the existing `/api/approvals/{id}/{action}` route.
-5. The panel never changes the session's trust or approval mode. It never infers approval from stored state, matching the stance of `api_computer_use_invoke`, which records `approval_recorded=False`.
+5. The panel never changes the session's trust or approval mode. It never infers approval from stored state, matching the stance of `api_computer_use_invoke`, which records `approval_recorded=False`. **As built since 2026-12-30, on the owner's decision:** the gateway starts a chat that the panel opens on Approve for me, with Claude Sonnet 5.6 and low effort, instead of on Normal with model "auto" (section 5). It is a default of a new chat only; the panel still changes no chat that exists. What wins over it and where it falls back: [`computer-use.md`](../system-specs/modules/computer-use.md#the-desktop-agent-macos), "What a new chat starts with".
 
 ### 8. Realtime mode
 
@@ -476,6 +478,7 @@ A desktop session refuses exactly what every chat refuses. This RFC adds no app 
 | Shortcut | electron-store `desktopAgent.hotkey` | empty until setup | Prefilled Command+Shift+Space. |
 | Mode | config `computer_use.desktop_agent.mode` | `auto` | `auto`, `plan` or `realtime`. A preference, not a scope; live, no restart. |
 | Speak replies | config `computer_use.desktop_agent.speak_replies` | `false` | |
+| Approval mode for new chats | config `computer_use.desktop_agent.start_mode` | `approve_for_me` | As built since: Normal, Reads or Approve for me; a stricter choice for every chat wins. |
 | Share screenshots | keystone `computer_use.json` leaf `desktop_agent_screenshots` | absent (off) | Only literal `true` counts. |
 | Desktop text to the decision model | decisions consent scope `desktop_text` | absent (no) | Strict, like `memory_text`. |
 

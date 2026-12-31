@@ -633,9 +633,9 @@ export default function SchedulePage() {
     // Searchable by the label the row shows as well as the internal name.
     const crewmateText = row ? `${row.name} ${crewDisplayName(row)}` : ''
     return (!activeCrewmate || crewmate === activeCrewmate.name) &&
-      (!cronFilter || (j.name+' '+j.safeMessage+' '+(j.agent||'')+' '+crewmateText+' '+(j.model||'')+' '+(j.session_key||'')).toLowerCase().includes(cronFilter.toLowerCase()))
+      (!cronFilter.trim() || (j.name+' '+j.safeMessage+' '+(j.agent||'')+' '+crewmateText+' '+(j.model||'')+' '+(j.session_key||'')).toLowerCase().includes(cronFilter.trim().toLowerCase()))
   }), [sanitizedJobs, cronFilter, activeCrewmate, roster])
-  const filterActive = !!cronFilter || !!activeCrewmate
+  const filterActive = !!cronFilter.trim() || !!activeCrewmate
   const scheduleComparators = useMemo(() => ({
     name: (a: CronJob, b: CronJob) => compareText(a.name, b.name),
     // Clock time first, so `9:00 AM` precedes `1:00 PM` -- the label sorts wrongly
@@ -720,7 +720,7 @@ export default function SchedulePage() {
   }, [selectedIds, load])
   const confirmArmed = confirmText.trim().toLowerCase() === BULK_DELETE_TOKEN
 
-  const { batchBusy, runConfirmIds, runSkipped, batchMenuLayer, closeRunConfirm, closeBatchConfirm, applyBatch, onBatchAction, sendToTelegram, telegramResult } =
+  const { batchBusy, routinesHeld, runConfirmIds, runSkipped, batchMenuLayer, closeRunConfirm, closeBatchConfirm, applyBatch, onBatchAction, sendToTelegram, telegramResult } =
     useScheduleBatchActions({ selectedJobs, running, load, setSelectedIds, setActionError, setBatchConfirm })
 
   // Open the create panel blank (from "Create your first job" / "Add Job").
@@ -939,6 +939,7 @@ export default function SchedulePage() {
                   <CronBatchActionsMenu
                     jobs={selectedJobs}
                     running={running}
+                    routinesHeld={routinesHeld}
                     busy={batchBusy}
                     layer={batchMenuLayer}
                     onAction={onBatchAction}
@@ -1111,7 +1112,7 @@ export default function SchedulePage() {
               <TableBody>{jobs.length === 0
               ? <TableRow className="hover:bg-transparent"><TableCell colSpan={SCHEDULE_COLUMNS}><EmptyState icon={<ClipboardList className="lucide-inline" />} title={i18nT('pages.schedulePage.no_cron_jobs')} /></TableCell></TableRow>
               : sortedScheduleJobs.length === 0
-              ? <TableRow className="hover:bg-transparent"><TableCell colSpan={SCHEDULE_COLUMNS}><FilteredEmpty query={cronFilter || (activeCrewmate ? crewDisplayName(activeCrewmate) : '')} onClear={() => { setCronFilter(''); setCrewmateFilter('') }} noun={i18nT('pages.schedulePage.jobs_noun')} /></TableCell></TableRow>
+              ? <TableRow className="hover:bg-transparent"><TableCell colSpan={SCHEDULE_COLUMNS}><FilteredEmpty query={cronFilter.trim() || (activeCrewmate ? crewDisplayName(activeCrewmate) : '')} onClear={() => { setCronFilter(''); setCrewmateFilter('') }} noun={i18nT('pages.schedulePage.jobs_noun')} /></TableCell></TableRow>
               : <ScheduleBotSections jobs={sortedScheduleJobs} roster={roster} colSpan={SCHEDULE_COLUMNS} filterActive={filterActive} collapsed={collapsedBots} onToggleCollapse={toggleBotCollapse} renderJobs={(list, withFolders) => {
                 const groups = groupJobsByFolder(list, withFolders ? cronFolders : [], { omitEmpty: filterActive })
                 const hasFolders = withFolders && cronFolders.length > 0
@@ -1206,7 +1207,7 @@ export default function SchedulePage() {
                     the page -- it was spending the column's pixels to fit fewer
                     characters. `fmtCron`'s raw-expression fallback stays legible
                     without it. */}
-                <TableCell className="truncate" title={j.schedule}>{fmtListSchedule(j)}{j.timezone && <span className="block truncate text-[11px] text-muted">{jobZoneCaption(j)}</span>}{j.strict_schedule && <span className="flex items-center gap-1 text-[11px] text-muted" title={i18nT('pages.schedulePage.enable_strict_schedule_no_jitter')} data-testid="schedule-strict-badge"><Clock size={11} className="shrink-0" aria-hidden="true" />{i18nT('pages.schedulePage.strict_badge')}</span>}</TableCell>
+                <TableCell className="truncate" title={j.schedule}>{fmtListSchedule(j)}{jobZoneCaption(j, renderTz) && <span className="block truncate text-[11px] text-muted">{jobZoneCaption(j, renderTz)}</span>}{j.strict_schedule && <span className="flex items-center gap-1 text-[11px] text-muted" title={i18nT('pages.schedulePage.enable_strict_schedule_no_jitter')} data-testid="schedule-strict-badge"><Clock size={11} className="shrink-0" aria-hidden="true" />{i18nT('pages.schedulePage.strict_badge')}</span>}</TableCell>
                 {/* A script or command is the one kind the row marks: its file or
                     shell line in code, after the kind's icon. An agent job is
                     the default, and a Bot's job sits under its Bot's header. */}

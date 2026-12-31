@@ -132,7 +132,7 @@ async def _show_removal_in_saving_chat(
 
     While that chat runs turns the row waits until it stops, so a follow-up already queued
     runs first: a row under a turn's open chunk or tool rows stops ``_flush_segment``'s
-    backward walk and strands them.
+    backward walk, and the reply then lands below it.
     """
     if not sk or sk == "dashboard:ui":
         return

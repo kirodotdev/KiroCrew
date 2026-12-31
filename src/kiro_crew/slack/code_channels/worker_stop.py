@@ -206,13 +206,17 @@ async def _handle(
             # swept as the channel's Stop sweeps an idle session's.
             from kiro_crew import crew_pause
             from kiro_crew.slack.code_channels import stop_helpers
+            from kiro_crew.undelivered_call_watch import person_stops_idle
 
             idle = source.find_slot(state, worker)
             swept: int | None = 0
             if idle is not None:
+                kept = person_stops_idle(idle)
                 async with crew_pause.saving_stops([idle]):
                     crew_pause.note_idle_stop(idle)
                     swept = await stop_helpers._cancel_subagents(state, idle)
+                if kept is not None:
+                    await kept.wait()
             shown = "error" if swept is None else swept
             surface.audit(
                 click.user, OPERATION, "allowed", f"{resources} result=idle subagents={shown}"

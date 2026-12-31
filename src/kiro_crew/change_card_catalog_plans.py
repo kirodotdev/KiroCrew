@@ -55,6 +55,7 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_OWNER_ACTION_GRANT,
     KIND_OWNER_ACTION_REVOKE,
     KIND_PROJECT_MCP_SERVER,
+    KIND_RESTART_GATEWAY,
     KIND_SCHEDULE_CREATE,
     KIND_SCHEDULE_UPDATE,
     KIND_SECRET_SAVE,
@@ -203,6 +204,9 @@ def _setting_risk(path: str, before: Any, after: Any) -> str:
         # The route takes any short string and the loader applies its
         # normalised form, so rank the values the gateway will apply.
         before, after = effective_pin_scope(before), effective_pin_scope(after)
+    if path == "computer_use.desktop_agent.start_mode" and after == "trust_reads" != before:
+        # Reads runs where Approve for me cannot and the chat starts on Normal: wider there.
+        return RISK_WIDEN
     if order is not None and before in order and after in order:
         return _order_risk(order, before, after)
     segments = set(guide_catalog._SEGMENT_SPLIT.split(path.lower()))
@@ -941,6 +945,12 @@ def build_preview(
                 if detail.get("repo_url")
                 else []
             ),
+            # This card's install lands switched off (``mcp_discover``), so the card says it.
+            *(
+                [{"field": "enabled", "label": "Enabled", "after": False}]
+                if p["provider"] != "capability"
+                else []
+            ),
         ]
         out["risk"] = RISK_CODE_EXEC
         out["apply"] = [step("POST", "/api/mcp/discover/install", dict(p))]
@@ -968,6 +978,10 @@ def build_preview(
         from kiro_crew.change_card_project_mcp import build_preview as _project_mcp_preview
 
         _project_mcp_preview(p, snapshot, out, legacy)
+    elif kind == KIND_RESTART_GATEWAY:
+        from kiro_crew.change_card_restart import build_preview as _restart_preview
+
+        _restart_preview(p, snapshot, out)
     elif kind in (KIND_OWNER_ACTION, KIND_OWNER_ACTION_GRANT, KIND_OWNER_ACTION_REVOKE):
         from kiro_crew import change_card_owner_kinds
 
@@ -1343,6 +1357,8 @@ def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
         KIND_MCP_ADD_CUSTOM,
         KIND_MCP_SERVER,
         KIND_PROJECT_MCP_SERVER,
+        # Each joined setting goes back on its own card or in Settings.
+        KIND_RESTART_GATEWAY,
         KIND_OWNER_ACTION,
         KIND_OWNER_ACTION_GRANT,
         KIND_OWNER_ACTION_REVOKE,

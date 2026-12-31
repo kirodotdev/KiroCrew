@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
+from kiro_crew.change_card_restart import shown_in
 from kiro_crew.dashboard import change_cards as cards
 from kiro_crew.dashboard.change_cards import CardStore
 
@@ -69,7 +70,8 @@ def _slot_is_open(
 
 
 async def _closed_on_disk(state: Any, store: CardStore) -> "frozenset[str]":
-    """Slot keys of pending cards whose session persists a ``closed`` flag.
+    """Slot keys of pending cards whose session persists a ``closed`` flag: each chat a
+    card is in (``shown_in``), the asking chats of a restart card included.
 
     Positive closure evidence read off the loop, so the synchronous retirement
     sweep never blocks on disk and never treats a bare absence as closure. Empty
@@ -86,7 +88,10 @@ async def _closed_on_disk(state: Any, store: CardStore) -> "frozenset[str]":
     if not callable(reader):
         return frozenset()
     keys = {
-        rec["slot_key"] for rec in store.pending(None) if rec.get("status") == cards.STATUS_PENDING
+        key
+        for rec in store.pending(None)
+        if rec.get("status") == cards.STATUS_PENDING
+        for key in shown_in(rec)
     }
     closed: set[str] = set()
     for key in keys:

@@ -6,6 +6,7 @@ to a person: a result with no row to go on, a stop, a disk that fails, a crash, 
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import os
@@ -19,7 +20,7 @@ from chat_test_helpers import _make_app, _make_state
 from test_late_results_random_saves import KEY, NAME, WINDOW, _Chat, _plain
 
 from kiro_crew import history as history_module
-from kiro_crew import history_late_results
+from kiro_crew import history_late_results, history_state_places
 from kiro_crew.dashboard import chat_persistence, late_results
 from kiro_crew.dashboard.chat_persistence import save_all_slots_to_history
 from kiro_crew.history import ConversationLog
@@ -368,15 +369,30 @@ def test_a_rewind_that_leaves_no_row_with_room_keeps_the_result(chat, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_an_edit_works_when_no_row_has_room_for_a_result(chat, tmp_path, monkeypatch) -> None:
-    """The result goes on its own row, too long or not, as a whole write always did."""
+@pytest.mark.parametrize("noted", [True, False])
+async def test_an_edit_works_when_no_row_has_room_for_a_result(
+    chat, tmp_path, monkeypatch, noted
+) -> None:
+    """The result goes on its own row, too long or not, as a whole write always did.
+
+    So it does when the new file cannot be noted (``history_state_places.replaced``)."""
+    if not noted:
+        broken = MagicMock(side_effect=RuntimeError("no place"))
+        monkeypatch.setattr(history_state_places, "_replacement", broken)
     monkeypatch.setattr("kiro_crew.dashboard.chat_rewind._run_chat", AsyncMock(return_value=None))
     chat.state.sessions = _make_state(tmp_path / "other").sessions
     chat.state.sessions._session_map.get = MagicMock(return_value="")
-    row = _end_out_of_the_window(chat)
-    while chat.slot.messages[0]["role"] != "user":
-        chat.slot.append("user", "words", "")
-    chat.state._flush_dirty_slots()
+
+    def saved_without_its_row() -> dict:
+        row = _end_out_of_the_window(chat)
+        while chat.slot.messages[0]["role"] != "user":
+            chat.slot.append("user", "words", "")
+        chat.state._flush_dirty_slots()
+        return row
+
+    # Off the loop, as the gateway flushes: on it another thread gives the transcript's lock
+    # back, and a flush that comes meanwhile leaves the chat for the next one.
+    row = await asyncio.to_thread(saved_without_its_row)
     assert _output_of(chat, row) == ["outneedle"] and _carriers(chat)
     chat.slot._turn_admission_reserved = False
     lines = chat.path.read_text().splitlines()
