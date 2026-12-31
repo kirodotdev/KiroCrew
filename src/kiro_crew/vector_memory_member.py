@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -128,19 +129,50 @@ def _file_stamp(path: Path) -> tuple:
     ctime is included because a write cannot set it back, so a damaged file that
     kept its size and mtime still shows. A missing WAL and an empty one hold no
     frames and stamp the same, because opening a WAL database creates an empty one.
+    The WAL's stamp also holds its header salts (:func:`_wal_salts`).
     """
-    stamps: list[tuple[int, int, int, int, int] | None] = []
-    for candidate in (path, path.with_name(path.name + "-wal")):
+    wal = path.with_name(path.name + "-wal")
+    # Salts before the stat: a reset between the two then reads as a changed WAL.
+    salts = _wal_salts(wal)
+    stamps: list[tuple | None] = []
+    for candidate in (path, wal):
         try:
             st = candidate.stat()
         except FileNotFoundError:
             stamps.append(None)
             continue
-        if candidate is not path and st.st_size == 0:
+        if candidate is wal and st.st_size == 0:
             stamps.append(None)
             continue
-        stamps.append((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+        stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        stamps.append(stamp + (salts,) if candidate is wal else stamp)
     return tuple(stamps)
+
+
+def _wal_salts(wal: Path) -> bytes | None:
+    """The WAL header's salt-1 and salt-2 (bytes 16-23), or ``None`` when unreadable.
+
+    SQLite changes both salts when it starts the WAL over, and a frame counts only
+    when its salts match the header (sqlite.org/fileformat2.html, sections 4.1 and
+    4.4), so the same salts mean the same WAL generation. Only the ``-wal`` file
+    is opened: SQLite keeps no lock on it (its WAL locks are on ``-shm`` and its
+    file locks on ``memory.db``, sqlite.org/walformat.html section 2.3). Never
+    open and close ``memory.db`` itself here: on POSIX, closing any descriptor of
+    a file drops every lock this process's SQLite connections hold on it
+    (sqlite.org/howtocorrupt.html section 2.2). A Windows sharing error is
+    ``None`` too, which runs the full check.
+    """
+    try:
+        fd = os.open(wal, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return None
+    try:
+        header = os.read(fd, 24)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return header[16:24] if len(header) == 24 else None
 
 
 def _only_the_wal_grew(old: tuple, new: tuple) -> bool:
@@ -148,15 +180,16 @@ def _only_the_wal_grew(old: tuple, new: tuple) -> bool:
 
     ``memory.db`` itself must stamp the same (a checkpoint writes it, a copy or a
     restore replaces it), and the WAL must be the same file (dev, inode) and not
-    smaller. No WAL before and one now, or a WAL gone, shrunk or replaced, is a
-    different file state.
+    smaller, with the same header salts. No WAL before and one now, or a WAL gone,
+    shrunk, replaced, started over or with unreadable salts, is a different file
+    state.
     """
     if new == old or new[0] is None or new[0] != old[0]:
         return False
     old_wal, new_wal = old[1], new[1]
-    if old_wal is None or new_wal is None:
+    if old_wal is None or new_wal is None or new_wal[5] is None:
         return False
-    return new_wal[:2] == old_wal[:2] and new_wal[2] >= old_wal[2]
+    return new_wal[:2] == old_wal[:2] and new_wal[2] >= old_wal[2] and new_wal[5] == old_wal[5]
 
 
 def read_member_database_identity(path: Path, *, full: bool = False) -> tuple[str, str]:
