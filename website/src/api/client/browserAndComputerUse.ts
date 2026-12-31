@@ -133,6 +133,13 @@ export interface DesktopAgentState {
   preview: boolean
   /** The duplex voice provider the owner picked, by name. Absent with none. */
   duplex_voice?: string
+  /** The owner lets that provider's model talk by itself and start work. */
+  voice_converses?: boolean
+  /** Another number once the gateway forgot what was said to it: the panel then does too. */
+  voice_forgotten?: number
+  /** Another number once its AWS account was confirmed anew or withdrawn. A start sends the one seen
+   *  at the press, and the gateway starts nothing under another. */
+  voice_consent?: number
   /** False while transcription is switched off, or who may listen could not be read. An older gateway does not say. */
   voice_input?: boolean
   /** The current desktop chat, empty when there is none yet. */
@@ -162,9 +169,13 @@ export interface DesktopAgentContext {
 /** The duplex voice providers this edition has (none in core), and the one the owner picked. */
 export interface DuplexVoiceChoice {
   chosen: string
+  /** The owner also lets the chosen one's model talk by itself. */
+  converse?: boolean
   /** The label of a recorded provider this edition lacks. Nothing hears the microphone for it. */
   missing?: string
   providers: unknown
+  /** How many choices were pressed so far, in every window. */
+  presses?: number
 }
 
 /** The answer to `POST /api/computer-use/desktop-agent/ask`: the slot the panel
@@ -331,8 +342,10 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: Clie
     desktopAgentOpened: (id: string, opened: boolean) =>
       post('/api/computer-use/desktop-agent/opened', { id, opened }).then(j) as Promise<{ ok: true }>,
     getDuplexVoiceChoice: () => get('/api/computer-use/desktop-agent/voice-provider').then(j) as Promise<DuplexVoiceChoice>,
-    setDuplexVoiceChoice: (provider: string) =>
-      put('/api/computer-use/desktop-agent/voice-provider', { provider }).then(j) as Promise<{ chosen: string }>,
+    /** *over*: the `presses` this choice was made over. The gateway writes nothing once there are more,
+     *  and then answers with no `presses`. */
+    setDuplexVoiceChoice: (provider: string, converse = false, over?: number) =>
+      put('/api/computer-use/desktop-agent/voice-provider', { provider, ...(converse ? { converse } : {}), over }).then(j) as Promise<{ chosen: string; presses?: number }>,
   }
 
   return { hostAutomation }

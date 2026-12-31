@@ -67,6 +67,8 @@ export type NavIntent = {
   search?: string
   /** Chat slot to activate before navigating. */
   slotKey?: string
+  /** Which conversation `slotKey` must still show. One that is gone is said to be closed. */
+  slotIdentity?: string
   /** Leave Split View for `slotKey`, because the grid may not contain it. */
   leaveSplit?: boolean
   /**

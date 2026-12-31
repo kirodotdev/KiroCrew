@@ -304,6 +304,8 @@ class Facts:
     preview: bool = False
     #: The duplex voice provider the owner picked, by name, while this edition registers it.
     duplex_voice: str = ""
+    #: The owner lets that provider's model talk by itself.
+    voice_converses: bool = False
     #: Transcription is not switched off, and who may listen could be read.
     voice_input: bool = False
 
@@ -339,6 +341,15 @@ def duplex_voice_picked() -> Any:
     return speech_providers.duplex_provider(voice_choice.read().name)
 
 
+def voice_converses(provider: Any) -> bool:
+    """BLOCKING. Whether the owner lets the picked *provider*'s model talk by itself. Raises
+    ``OSError`` when the choice can not be read."""
+    from kiro_crew import speech_providers
+    from kiro_crew.computer_use.desktop_agent import voice_choice
+
+    return speech_providers.converses(provider) and voice_choice.read().converse
+
+
 def voice_input(cfg: Any) -> bool:
     """Whether *cfg* says that voice input is on. What could not be read may hold the owner's
     off, so it is a no."""
@@ -366,8 +377,10 @@ def read_facts() -> Facts:
     except Exception:
         logger.debug("desktop agent keystone read failed", exc_info=True)
     heard = voice_input(_live_config())
+    converses = False
     try:
-        duplex = getattr(duplex_voice_picked(), "name", "")
+        picked = duplex_voice_picked()
+        duplex, converses = getattr(picked, "name", ""), voice_converses(picked)
     except OSError:  # nobody knows who may listen, so nobody does
         logger.debug("duplex voice choice read failed", exc_info=True)
         duplex, heard = "", False
@@ -377,6 +390,7 @@ def read_facts() -> Facts:
         speak_replies=_speak_replies(),
         preview=preview_on(),
         duplex_voice=duplex,
+        voice_converses=converses,
         voice_input=heard,
     )
 
@@ -423,10 +437,17 @@ class DesktopAgent:
         #: and an ask that joins a run is no other.
         self.asked_at = -math.inf
         self._pushes: set[asyncio.Task[Any]] = set()
-        #: Presses of the duplex voice choice so far: one that waited for its provider's
-        #: status writes nothing once a later one came. One writes and ends sessions at a time.
-        self.voice_presses = 0
+        #: Presses of the duplex voice choice so far: one that waited, for its provider's status
+        #: here or for AWS in the page, writes nothing once a later one came. One writes and ends
+        #: sessions at a time. It starts at the clock: a page never takes it for an earlier run's.
+        self.voice_presses = time.time_ns() // 1_000_000
         self.voice_commit = asyncio.Lock()
+        #: Another number each time what was said to the voice that talks by itself is forgotten.
+        #: It starts at the clock: a gateway that starts anew knows nothing of it either.
+        self.voice_forgotten = time.time_ns() // 1_000_000
+        #: Another number each time the AWS confirmation of core's own voice changes. A start
+        #: carries the one seen at the press. At the clock too: never one of an earlier run.
+        self.voice_consent = self.voice_forgotten
 
     @functools.cached_property
     def line(self) -> Any:
@@ -491,6 +512,9 @@ class DesktopAgent:
             "speak_replies": facts.speak_replies,
             "preview": facts.preview,
             "duplex_voice": facts.duplex_voice,
+            "voice_converses": facts.voice_converses,
+            "voice_forgotten": self.voice_forgotten,
+            "voice_consent": self.voice_consent,
             "voice_input": facts.voice_input,
             "routine_due": available
             and facts.preview

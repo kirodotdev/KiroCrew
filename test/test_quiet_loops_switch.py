@@ -213,6 +213,67 @@ async def test_a_running_plain_loop_is_carried_with_its_id_count_and_deadline(
 
 
 @pytest.mark.asyncio
+async def test_a_carry_tells_the_dashboard_the_loop_runs_last(
+    key: None, home: Path, host: Host, chat: Chat, tab: Any
+) -> None:
+    """The old row's stop shares the job's id, so the last frame for that id is the job's:
+    an open dashboard shows the carried loop running, not Paused."""
+    wakes, svc = await _setup(home)
+    try:
+        frames: list[tuple[str, Any]] = []
+        svc.subscribe(lambda event, loop: frames.append((event, loop)))
+        own = await _carried(home, wakes, svc)
+        last = [loop for _event, loop in frames if loop is not None and loop.id == own.id][-1]
+        assert last.active and last.stopped_reason in ("", None)
+    finally:
+        svc.stop()
+        await wakes.stop()
+
+
+@pytest.mark.parametrize("meanwhile", ["cleared", "stopped"])
+@pytest.mark.asyncio
+async def test_a_carry_sends_no_running_frame_for_a_job_that_ended_meanwhile(
+    key: None,
+    home: Path,
+    host: Host,
+    chat: Chat,
+    tab: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    meanwhile: str,
+) -> None:
+    """A job cleared or stopped while its row's stop was written: the carry adds no frame
+    of its own, so the dashboard keeps the job's last word."""
+    wakes, svc = await _setup(home)
+    try:
+        own = await svc.add(slot_key=CHAT.tab, message="check", idle_secs=HOUR)
+        real_update = svc.update
+
+        async def update(loop_id: str, **kw: Any) -> Any:
+            done = await real_update(loop_id, **kw)
+            if kw.get("stopped_reason") == MOVED_REASON:
+                (job,) = wakes.loops.jobs_of(CHAT)
+                if meanwhile == "cleared":
+                    await wakes.loops.cancel(job.id)
+                else:
+                    await wakes.loops.stop(job.id, "manual_stop", saved_first=True)
+                ended.append(len(frames))
+            return done
+
+        monkeypatch.setattr(svc, "update", update)
+        frames: list[tuple[str, Any]] = []
+        ended: list[int] = []
+        svc.subscribe(lambda event, loop: frames.append((event, loop)))
+        join_loop_jobs(svc, lambda: wakes, started=True)
+        await async_wait_until(lambda: bool(ended) and not svc._inflight_adds)
+        assert all(loop is not None for _event, loop in frames)
+        later = [loop for _event, loop in frames[ended[0] :] if loop.id == own.id]
+        assert not any(loop.active for loop in later)
+    finally:
+        svc.stop()
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
 async def test_a_row_resumed_on_an_older_build_gives_its_job_its_text_and_count(
     key: None, home: Path, host: Host, chat: Chat, tab: Any
 ) -> None:

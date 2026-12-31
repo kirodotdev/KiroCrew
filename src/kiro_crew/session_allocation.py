@@ -777,6 +777,15 @@ class SessionAllocationService:
             return value if isinstance(value, str) else ""
 
         target_cwd = provider_cwd(provider)
+        # Weak: a reclaim deferred past the shutdown keeps this probe for hours,
+        # and must not keep the finished provider and its client with it. A
+        # provider with no weakref slot (a stand-in, a ``__slots__`` class) is held
+        # as main held it.
+        provider_ref: Callable[[], LLMProvider | None]
+        try:
+            provider_ref = weakref.ref(provider)
+        except TypeError:
+            provider_ref = lambda: provider  # noqa: E731
 
         @contextlib.asynccontextmanager
         async def claim():
@@ -785,7 +794,7 @@ class SessionAllocationService:
                 if claimed:
                     for registered_key, session in self._sessions.items():
                         other = session.provider
-                        if other is provider:
+                        if other is provider_ref():
                             continue
                         if registered_key == key:
                             claimed = False

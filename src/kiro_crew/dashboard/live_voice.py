@@ -43,6 +43,7 @@ from kiro_crew.platform.interfaces_conversation import (
     ToolCall,
 )
 from kiro_crew.provider_checks import bounded
+from kiro_crew.voice_reply import strip_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,14 @@ NO_WORDS_SECS = 3.0
 LAST_WORDS_SECS = 0.3
 #: About how long a text with no sound takes to be read, a character.
 READING_SECS = 0.2
+
+#: With no sound from the page this long, quiet goes to the model in its place. It takes a gap for
+#: the middle of a sentence and answers only once it hears that the sentence is over.
+SOUND_GAP_SECS = 0.5
+_QUIET = bytes(int(TICK_SECS * _BYTES_A_SEC))
+
+#: How long a page that says it plays is believed. It says so again with each sentence.
+PAGE_PLAYS_SECS = 60.0
 
 #: The calls of one turn. Past it the model goes round in circles.
 MAX_CALLS = 10
@@ -251,6 +260,8 @@ class Conversation:
         self._renewing: "asyncio.Task[None] | None" = None
         self._relay: "asyncio.Task[None] | None" = None
         self._mic = _Microphone()
+        #: When the page's last sound came.
+        self._sound_at = 0.0
         #: One writer of sound at a time, so a replay never mixes with the live sound.
         self._mic_turn = asyncio.Lock()
         self._calls: "asyncio.Queue[_Asked]"
@@ -270,6 +281,8 @@ class Conversation:
         self._kept = True
         #: Of that, what was said before they last began to speak, and since.
         self._before, self._utterance = "", ""
+        #: What the page shows of the turn before the sentence under way, once it shows words of that.
+        self._shown_after: "str | None" = None
         self._sentences_begun = 0
         #: The turn of a call that comes after they began to speak and before a word of it.
         self._wordless: "_Turn | None" = None
@@ -289,10 +302,12 @@ class Conversation:
         # ── its voice ──
         self._sentence = 0
         self._plays = False
-        #: About when all that was sent has been heard, and when told news should have begun.
+        #: When all that was sent has been heard: a guess until the page tells, which alone knows
+        #: how long a reading takes. And when told news should have begun.
         self._voice_until = self._begins_by = 0.0
-        #: The states the model was told last.
+        #: The states the model was told last, and the tasks the page was.
         self._noted = ""
+        self._shown: "list[dict[str, str]]" = []
 
     # ── start and end ──
 
@@ -300,6 +315,11 @@ class Conversation:
         """BLOCKING. As the last session's own, where it has one."""
         asks = getattr(self._admitted_with, "still_confirmed", None)
         return asks() if callable(asks) else True
+
+    @property
+    def resumes(self) -> bool:
+        """Whether it goes on from what was said over a socket before."""
+        return bool(self._memory.said)
 
     async def start(self) -> "str | None":
         """``None``, or why the first session did not start."""
@@ -311,12 +331,11 @@ class Conversation:
 
     async def run(self, ws: web.WebSocketResponse) -> str:
         """Over the prepared *ws*, after :meth:`start`: the code it ended with, or ``""``."""
-        self._send = ws.send_json
+        self._send, self._sound_at = ws.send_json, self._now()
         assert self._session is not None
         self._listen(self._session)
-        tasks: "list[asyncio.Task[Any]]" = [
-            asyncio.ensure_future(step) for step in (self._read(ws), self._work(), self._clock())
-        ]
+        steps = (self._read(ws), self._work(), self._clock(), self._fill_gaps())
+        tasks: "list[asyncio.Task[Any]]" = [asyncio.ensure_future(step) for step in steps]
         try:
             waiting: "set[asyncio.Future[Any]]" = {*tasks, self.over}
             done, _ = await asyncio.wait(
@@ -373,6 +392,7 @@ class Conversation:
                 if len(msg.data) % 2:
                     return
                 if msg.data:
+                    self._sound_at = self._now()
                     await self.hear(msg.data)
                 continue
             if msg.type != WSMsgType.TEXT or len(msg.data) > duplex.MAX_TEXT_FRAME_BYTES:
@@ -381,9 +401,14 @@ class Conversation:
                 frame = json.loads(msg.data)
             except ValueError:
                 return
-            if not isinstance(frame, dict) or frame.get("type") != "interrupt":
+            kind = frame.get("type") if isinstance(frame, dict) else None
+            if kind == "playing" and isinstance(frame.get("on"), bool):
+                self._voice_until = self._now() + (PAGE_PLAYS_SECS if frame["on"] else 0.0)
+                continue
+            if kind != "interrupt":
                 return
-            await self._cut()
+            # Always answered: until then the page plays nothing that was on its way to it.
+            await self._cut(asked=True)
             self._now_in.mute = True
 
     async def hear(self, pcm: bytes) -> None:
@@ -458,6 +483,8 @@ class Conversation:
         acts by it. The news waits for the next pause."""
         self._now_in.mute, self._due_at = True, None
         self._before, self._kept = "", False  # all of the turn is in the sound
+        if self._shown_after is not None:
+            self._shown_after = ""
         self._split_turn()
         self._session, self._cut_off = None, True
         self._replayed, self._heir = self._sentences_begun, None
@@ -531,9 +558,10 @@ class Conversation:
                 if self._session is not None and self._now() < hard:
                     await asyncio.sleep(RENEW_NOW_SECS / 3)
                     continue  # the old one still listens
-                if problem == duplex.DUPLEX_NO_ANSWER and tries <= MAX_LOST:
+                waits = (duplex.DUPLEX_NO_ANSWER, duplex.DUPLEX_TOO_MANY)
+                if problem in waits and tries <= MAX_LOST:
                     await asyncio.sleep(tries)
-                    continue  # the network may come back
+                    continue  # the network may come back, or another session end
                 self._end(problem if problem in duplex.START_CODES else duplex.CODE_FAILED)
                 return
         except asyncio.CancelledError:
@@ -567,8 +595,9 @@ class Conversation:
             if again:
                 if self._mic.cut:
                     self._before = "" if self._kept else self._now_in.heard
-                else:
-                    await self._send({"type": "again"})
+                elif self._shown_after is not None:
+                    await self._send({"type": "again", "keep": self._shown_after})
+                    self._shown_after = None
                 self._split_turn()
                 self._stopped_at = now
             # The words of a sentence played again are still to come.
@@ -631,7 +660,7 @@ class Conversation:
             self._sound_is_done()
             return
         self._held.clear()  # they speak on before it was heard
-        over_voice = self._now() < self._voice_until
+        over_voice = self._is_heard()
         await self._cut()
         if self._utterance:
             await self._heed()  # the sentence before this one is whole, and may be a stop
@@ -641,7 +670,7 @@ class Conversation:
             self._keep_turn()
         # A pause inside a sentence: the turn goes on until the model answers.
         self._before = "" if self._kept else self._now_in.heard
-        self._utterance, self._heeded = "", False
+        self._utterance, self._heeded, self._shown_after = "", False, None
         self._sentences_begun += 1
         await self._note()
 
@@ -652,8 +681,9 @@ class Conversation:
             self._sound_is_done()
             return
         self._utterance, self._wordless = f"{self._utterance} {text}".strip(), None
-        shown = self._now_in.heard
-        if self._kept:
+        self._shown_after = self._before
+        shown, begins = self._now_in.heard, self._kept
+        if begins:
             shown = ""
             beside, turn = self._news_beside(), _Turn(persons=True)
             if beside is not None:
@@ -664,9 +694,9 @@ class Conversation:
         self._due_at = self._words_at = self._now()
         self._sound_is_done()
         if redacted != f"{shown} {text}".strip():  # a secret in two parts: shown as a whole
-            await self._send({"type": "again"})
+            await self._send({"type": "again", "keep": ""})
             text = redacted
-        await self._send({"type": "final", "text": text})
+        await self._send({"type": "final", "text": text, "begins": begins})
         if words.stop_level(self._utterance):  # the voice at once: it can be the start of more
             await self._cut()
 
@@ -746,12 +776,22 @@ class Conversation:
         # Sound can not be redacted, so words that were are shown and not played.
         self._plays = text == piece.text and piece.sample_rate > 0
         self._memory.keep("assistant", text)
-        if not self._plays:
-            now = self._now()
-            # The page can read it aloud, so "stop" over it means the voice too.
-            self._voice_until = max(now, self._voice_until) + READING_SECS * len(text)
-        frame = {"type": "reply", "id": self._id(), "text": text, "sound": self._plays}
-        await self._send(frame)
+        # What the page has read when there is no sound, or none that it can play. One that was
+        # redacted is only shown.
+        whole = text == piece.text
+        spoken = redact_via_context(strip_markdown(text)).strip() if whole else ""
+        if spoken and not piece.sample_rate:
+            # The page reads it aloud, so "stop" over it means the voice too.
+            self._voice_until = max(self._now(), self._voice_until) + READING_SECS * len(text)
+        await self._send(
+            {
+                "type": "reply",
+                "id": self._id(),
+                "text": text,
+                "sound": self._plays,
+                "spoken": spoken,
+            }
+        )
         if turn.news is not None and not (turn.persons and turn.news.waits):
             self._told(turn.news)  # one that waits for them is told by itself, not beside a reply
 
@@ -764,15 +804,20 @@ class Conversation:
     def _id(self) -> str:
         return str(self._sentence)
 
-    async def _said(self, reason: str) -> None:
-        await self._send({"type": "said", "id": self._id(), "reason": reason})
+    async def _said(self, reason: str, **more: bool) -> None:
+        await self._send({"type": "said", "id": self._id(), "reason": reason, **more})
 
-    async def _cut(self) -> None:
-        """Stop the voice now. The page drops what it has not played."""
-        if self._now() < self._voice_until or self._plays:
+    def _is_heard(self) -> bool:
+        """Some of the voice is still to be heard."""
+        return self._now() < self._voice_until
+
+    async def _cut(self, *, asked: bool = False) -> None:
+        """Stop the voice now. The page drops what it has not played. When it *asked*, it is told
+        that this is the answer, also with nothing left."""
+        if asked or self._is_heard() or self._plays:
             self._voice_until = self._now()
             self._plays = False
-            await self._said(duplex.SAID_INTERRUPTED)
+            await self._said(duplex.SAID_INTERRUPTED, **({"asked": True} if asked else {}))
 
     # ── the words that stop ──
 
@@ -972,6 +1017,14 @@ class Conversation:
 
     # ── time ──
 
+    async def _fill_gaps(self) -> None:
+        """Quiet in place of the page's sound when none came for :data:`SOUND_GAP_SECS`. Not in
+        :meth:`_clock`: a session that is slow to take it holds no stop back."""
+        while True:
+            await asyncio.sleep(TICK_SECS)
+            if self._now() - self._sound_at > SOUND_GAP_SECS:
+                await self.hear(_QUIET)
+
     async def _clock(self) -> None:
         """What nobody's event brings: news, an answer that does not come, a session's age."""
         look_at = 0.0
@@ -984,6 +1037,9 @@ class Conversation:
                     self._memory.news[news.task] = news
                 fresh = {k: n for k, n in self._memory.news.items() if self._desk.stands(n)}
                 self._memory.news = fresh
+                if (tasks := self._desk.shown()) != self._shown:
+                    self._shown = tasks
+                    await self._send({"type": "tasks", "tasks": tasks})
                 kept = self._session is None or self._unheard() or now < self._replay_kept
                 self._mic.holds = self._mic.holds and (kept or self._met_news())
             if not self._heeded and self._is_over():
@@ -1118,7 +1174,14 @@ async def run_conversation(
         else:
             await duplex._settle([gone])
             limit = int(MAX_CONVERSATION_SECS * 1000)
-            await ws.send_json({"type": "ready", "converses": True, "max_duration_ms": limit})
+            await ws.send_json(
+                {
+                    "type": "ready",
+                    "converses": True,
+                    "resumes": conversation.resumes,
+                    "max_duration_ms": limit,
+                }
+            )
             running = asyncio.ensure_future(conversation.run(ws))
             tasks.append(running)
             both: "list[asyncio.Future[Any]]" = [running, ended]

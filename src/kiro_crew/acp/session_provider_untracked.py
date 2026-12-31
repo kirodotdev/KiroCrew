@@ -52,7 +52,7 @@ def native_turn_running(self: AcpSessionProvider) -> bool:
 
 
 async def cancel_untracked_turn(
-    self: AcpSessionProvider, *, wait_ack_timeout: float = 0.0
+    self: AcpSessionProvider, *, wait_ack_timeout: float = 0.0, recovery: bool = False
 ) -> CancelOutcome:
     """Cancel a turn the handle does not track, then wait for the engine's answer.
 
@@ -79,7 +79,7 @@ async def cancel_untracked_turn(
             # pending watchdog probe (a real cancel clears the same flag).
             self._handle._stale_probe = False
         else:
-            await self._handle.cancel(grace_secs=wait_ack_timeout)
+            await self._handle.cancel(grace_secs=wait_ack_timeout, recovery=recovery)
     except AcpRuntimeDead:
         return "error"
     except Exception:

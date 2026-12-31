@@ -58,8 +58,7 @@ describe('the Smart notification setting', () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { smart_notification: false } } as never)
     renderWithProviders(<SmartNotificationSetting />)
     await screen.findByRole('switch', { name: /Smart notification/ })
-    expect(screen.getByRole('switch', { name: /Smart notification/ })).toHaveAccessibleDescription(/^Hides and silences everything that needs nothing from you, including failed scheduled jobs and failed tasks\. Failures still show on the Schedule and Task Runner pages, and turning this off shows the hidden notifications again\.$/)
-    expect(document.querySelector('[data-settings-hint] button')).toHaveAccessibleDescription(/lists only what waits on you.*What a scheduled job itself sends to a chat app still arrives\./)
+    expect(screen.getByRole('switch', { name: /Smart notification/ })).toHaveAccessibleDescription('Also hides failed jobs and tasks, unless they need you.')
   })
 
   it('the switch for other crews shows only while Smart notification is on, is on by default, and writes its own key', async () => {

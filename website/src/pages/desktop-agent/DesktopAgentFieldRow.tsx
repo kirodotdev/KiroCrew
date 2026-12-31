@@ -81,7 +81,7 @@ export interface RequestFieldProps {
 export function RequestField({ panel, className, fieldRef, hidden = false }: RequestFieldProps) {
   const ime = useImeGuard()
   const { listening, speaking } = panel
-  const placeholder = i18nT(listening ? (speaking ? 'desktopAgent.panel.status_speaking' : 'desktopAgent.panel.status_listening') : 'desktopAgent.ask')
+  const placeholder = i18nT(listening ? (speaking ? (panel.handsFree.talk ? 'desktopAgent.talk.talking' : 'desktopAgent.panel.status_speaking') : 'desktopAgent.panel.status_listening') : 'desktopAgent.ask')
   return (
     <Input
       ref={fieldRef ?? panel.fieldRef}
@@ -89,7 +89,10 @@ export function RequestField({ panel, className, fieldRef, hidden = false }: Req
       aria-label={i18nT('desktopAgent.ask')}
       placeholder={placeholder}
       value={panel.text}
-      onChange={e => panel.edited(e.nativeEvent, e.target.value)}
+      onChange={e => {
+        panel.edited(e.nativeEvent, e.target.value)
+        panel.handsFree.typedIn()
+      }}
       onBeforeInput={() => panel.voice.noteUserInput()}
       {...ime.bindEnter<HTMLInputElement>({
         onEnter: panel.enter,

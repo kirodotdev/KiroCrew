@@ -45,6 +45,7 @@ describe('readDesktopAgentState', () => {
   })
 
   it('counts only a literal true for the switches and blanks an unknown reason', () => {
+    expect(readDesktopAgentState({ ...STATE, voice_consent: 7, voice_forgotten: 3 })).toMatchObject({ voice_consent: 7, voice_forgotten: 3 })
     const read = readDesktopAgentState({ ...STATE, screenshots: 'true', speak_replies: 1, preview: 'true', run: { state: 'stopped', reason: 'mystery' } })
     expect(read?.screenshots).toBe(false)
     expect(read?.speak_replies).toBe(false)

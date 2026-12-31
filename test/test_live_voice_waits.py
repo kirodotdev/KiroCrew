@@ -1,4 +1,5 @@
-"""The live voice's "stop everything" and "go on" where a request of the desktop panel waits.
+"""The live voice's "stop everything" and "go on" where a request of the desktop panel waits, and
+what it leaves out of a reply it tells.
 
 The gateway, its chats and the voice's tools are those of ``test_live_voice_tasks``.
 """
@@ -70,3 +71,16 @@ async def test_stop_everything_reaches_a_request_that_waits_for_the_end_of_a_sto
     answer = await crew.call("resume_task", task_id="all")
     assert {"task_id": "the panel", "state": mod.RUNNING} in answer["tasks"]
     assert crew.agent.line.pauses == "" and len(crew.agent.line) == 1
+
+
+@pytest.mark.parametrize("note", ["[STEERING steer-1a: also the footer]", "[STEERING steer-1a: al"])
+async def test_the_note_on_a_message_sent_into_a_turn_is_not_told(
+    crew: voice._Desk, note: str
+) -> None:
+    """The voice reads the end of a reply aloud, and its own messages make agents write such notes."""
+    slot, _ = crew.chat("one")
+    slot.append("user", "x", "msg msg-u")
+    slot.append("assistant", f"The link is fixed.\n\n{note}", "msg msg-a")
+    await crew.call("list_tasks")
+    status = await crew.call("get_task_status", task_id="session 1")
+    assert status["outside_text"] == "The link is fixed."

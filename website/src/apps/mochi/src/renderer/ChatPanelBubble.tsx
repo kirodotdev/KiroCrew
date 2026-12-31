@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import { familyGrantIsDistinct, trustBasePattern, truncateCommandLabel } from '../shared/trustPatterns'
 import Markdown from 'react-markdown'
+import { cutSteeringNotes, extractSteeringAcks } from '../../../../app-sdk/protocol/steering'
 import { capWhitespaceRuns } from '../../../../utils/markdownDepthBound'
 import { mdImageDestToPath } from '../../../../utils/fileTokens'
 import { WINDOWS_ABS_PATH_RE } from '../../../../utils/urlTransform'
@@ -299,10 +300,12 @@ export const Bubble = React.memo<{ message: ChatMessage; onOption?: (text: strin
     )
   }
 
-  const optMatch = content.match(/\[options:\s*(.+?)\]\s*$/i)
-  const text = optMatch ? content.slice(0, optMatch.index).trimEnd() : content
-  const options = optMatch ? optMatch[1].split('|').map(o => o.trim()).filter(Boolean) : []
   const isUser = message.role === 'user'
+  // The agent's note on a message it took mid-turn is not part of what it says.
+  const said = isUser || !cutSteeringNotes(content, false).joins.length ? content : extractSteeringAcks(content).cleaned
+  const optMatch = said.match(/\[options:\s*(.+?)\]\s*$/i)
+  const text = optMatch ? said.slice(0, optMatch.index).trimEnd() : said
+  const options = optMatch ? optMatch[1].split('|').map(o => o.trim()).filter(Boolean) : []
 
   // Nothing to draw -> draw nothing.
   //

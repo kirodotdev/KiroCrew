@@ -698,6 +698,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "on_host_decision: 'Callable[[str], object] | None' = None, person_only: "
         "'bool' = False, yolo_answers: 'bool' = False, aws_first_use: 'str' = '', "
         "soft_confirm: 'str' = '', soft_confirm_why: 'str' = '', session_allow: 'str' = '', "
+        "safety_flagged: 'str' = '', "
         "deny_override: 'dict[str, str] | None' = None, "
         "requester: 'str' = '') -> 'bool'",
     ),

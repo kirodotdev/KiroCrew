@@ -287,9 +287,9 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       voiceMutedRef.current = true
       voiceEpochRef.current++
       playAttemptRef.current++
-      // Any client-side fallback speech shares the one output channel, so Stop,
-      // a new manual request, and a new turn must silence it too.
-      stopClientSpeech()
+      // Any client-side fallback speech of a chat shares the one output channel, so Stop,
+      // a new manual request, and a new turn must silence it too. The live voice ends its own.
+      if (clientSpeakingRef.current) stopClientSpeech()
       clientSpeakingRef.current = false
       const stopped = interruptDuplex()
       for (const [requestId, slot] of voiceRequestsRef.current) {

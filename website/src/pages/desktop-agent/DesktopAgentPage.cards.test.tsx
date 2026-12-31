@@ -214,6 +214,23 @@ describe('desktop agent panel: a card\'s face', () => {
     expect(screen.getByTestId('desktop-agent-card-said')).toHaveTextContent(/^Which note\?$/)
   })
 
+  it.each([['error', 1], ['granted', 0]] as const)('a notice of the kind %s is cleared %i times as the next card takes the place of its own', async (approvalNoticeKind, times) => {
+    fx.approval = { approvalNotice: 'the notice', approvalNoticeKind }
+    const view = mount(state('running'))
+    await viewIs('island')
+    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: CARD })) })
+    await screen.findByTestId('desktop-agent-approval')
+    fx.setApprovalNotice.mockClear()
+    // The card that got no answer waits on, beside whatever else the chat gets.
+    act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: QUESTIONS })) })
+    expect(fx.setApprovalNotice).not.toHaveBeenCalled()
+    act(() => {
+      view.store.dispatch(resolveNativeApprovalRows({ id: 'ap-1', slot: SLOT, decision: 'approved' }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { ...CARD, meta: { approval_id: 'ap-2', tool_call_id: 'call-2' } } }))
+    })
+    expect(fx.setApprovalNotice.mock.calls).toEqual(Array(times).fill([null]))
+  })
+
   it('the question card is the compact one, with the run\'s Stop and its word in its head row', async () => {
     const view = mount(state('running'))
     await viewIs('island')

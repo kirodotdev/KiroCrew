@@ -28,6 +28,7 @@ from kiro_crew.platform.interfaces import (
     DUPLEX_NO_ANSWER,
     DUPLEX_NO_PERMISSION,
     DUPLEX_NOT_READY,
+    DUPLEX_TOO_MANY,
     Ended,
     Speech,
     SpeechEnd,
@@ -406,6 +407,7 @@ def test_a_start_ends_before_the_seam_gives_it_up() -> None:
         DUPLEX_NO_ANSWER,
         DUPLEX_NO_PERMISSION,
         DUPLEX_ACCOUNT_WAITS,
+        DUPLEX_TOO_MANY,
     }
 
 
@@ -727,6 +729,8 @@ def test_core_offers_it_before_an_editions_own(monkeypatch: Patch) -> None:
     said = duplex_nova.PROVIDER.description
     assert len(said) <= speech_providers.MAX_DESCRIPTION_CHARS
     assert speech_providers.learn_more_url(duplex_nova.PROVIDER)
+    # What a conversation sends too, in the 20 words that a line of Settings may have.
+    assert "voice, chat names and replies go to Amazon Bedrock" in said and len(said.split()) <= 20
 
 
 @pytest.mark.parametrize(
@@ -855,6 +859,7 @@ class TestTheSignedStream:
             (403, b'{"Message": "arn x is not authorized: bedrock:InvokeModel"}', "permission"),
             (403, b'{"message": "The security token is expired"}', "answer"),
             (400, b'{"message": "The provided model identifier is invalid."}', "answer"),
+            (429, b'{"message": "Too many requests"}', "too_many"),
         ],
     )
     @pytest.mark.asyncio
@@ -866,7 +871,7 @@ class TestTheSignedStream:
         await stream.connect()
         with pytest.raises(duplex_nova.Refused) as refused:
             await stream.accepted()
-        assert refused.value.args == (f"duplex_no_{word}",)
+        assert refused.value.args[0] in (f"duplex_no_{word}", f"duplex_{word}")
 
     @pytest.mark.asyncio
     async def test_an_error_event_ends_the_stream(self, wire: SimpleNamespace) -> None:
