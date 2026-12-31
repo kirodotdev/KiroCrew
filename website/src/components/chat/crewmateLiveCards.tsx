@@ -174,7 +174,7 @@ export function crewmateLiveCardRenderers(sessionKey: string, appHost: CrewmateA
         // A replaced card keeps the record it has. Time 0 fits no record, so after a reload
         // it leaves the newest one to the card below, however close the two calls are.
         const anchorTs = m.meta?.cardReplaced ? 0 : anchor.ts
-        return ctx.row(<BrowserLiveCard sessionKey={sessionKey} anchorKey={anchor.key} anchorTs={anchorTs} running={running} loading={liveCardLoading} />)
+        return ctx.row(<BrowserLiveCard sessionKey={sessionKey} anchorKey={anchor.key} anchorTs={anchorTs} running={running} loading={running ? liveCardLoading : null} />)
       },
     },
     {
@@ -183,7 +183,7 @@ export function crewmateLiveCardRenderers(sessionKey: string, appHost: CrewmateA
       render: (m, ctx) => {
         const anchor = desktopLiveAnchor(m)
         const running = ctx.running && !m.meta?.cardTurnOver
-        return ctx.row(<ComputerUseLiveCard sessionKey={sessionKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} loading={liveCardLoading} />)
+        return ctx.row(<ComputerUseLiveCard sessionKey={sessionKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} loading={running ? liveCardLoading : null} />)
       },
     },
     {

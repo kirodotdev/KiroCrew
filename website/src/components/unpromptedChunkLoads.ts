@@ -7,6 +7,7 @@
  * `isUnpromptedChunkError`); the part shows its own failure notice, or the guide
  * ends, instead.
  */
+import { freshChunkImport } from '../lib/freshChunkImport'
 import { speculativeChunkLoad } from '../lib/speculativeChunkLoad'
 
 const composerSpots = speculativeChunkLoad(() => import('./chat-input/AppComposerSpots'), {
@@ -19,17 +20,18 @@ const pageGuide = speculativeChunkLoad(() => import('../guide/PageGuide'), {
   loadError: () => new Error('app page guide chunk failed to load'),
 })
 
-const browserLiveCard = speculativeChunkLoad(() => import('../pages/chat/BrowserLiveCard'), {
+// The transcript cards' Try Again fetches the chunk again (freshChunkImport).
+const browserLiveCard = speculativeChunkLoad(freshChunkImport(() => import('../pages/chat/BrowserLiveCard')), {
   chunk: /\/assets\/BrowserLiveCard-[^/\s]*\.(?:js|css)\b/,
   loadError: () => new Error('BrowserLiveCard chunk failed to load'),
 })
 
-const computerUseLiveCard = speculativeChunkLoad(() => import('../pages/chat/ComputerUseLiveCard'), {
+const computerUseLiveCard = speculativeChunkLoad(freshChunkImport(() => import('../pages/chat/ComputerUseLiveCard')), {
   chunk: /\/assets\/ComputerUseLiveCard-[^/\s]*\.(?:js|css)\b/,
   loadError: () => new Error('ComputerUseLiveCard chunk failed to load'),
 })
 
-const errorCard = speculativeChunkLoad(() => import('../pages/chat/ErrorCard'), {
+const errorCard = speculativeChunkLoad(freshChunkImport(() => import('../pages/chat/ErrorCard')), {
   chunk: /\/assets\/ErrorCard-[^/\s]*\.(?:js|css)\b/,
   loadError: () => new Error('ErrorCard chunk failed to load'),
 })

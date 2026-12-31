@@ -11,7 +11,8 @@ import { runAnchor, type TurnLive } from './turnLiveCards'
  * draws one instead of with the dashboard: most chats never draw either. Which
  * rows anchor them is read without the cards (`browserLiveRow`, `computerUseRow`).
  *
- * While a card's chunk loads, its row shows an empty card frame. A failed load
+ * While a running turn's card loads, its row shows an empty card frame; a past
+ * turn's row shows nothing, as a past card often draws nothing. A failed load
  * shows its notice in the card's row, with Try Again.
  * No hand-off: the chat's composer below the card can hold an unsent draft.
  */
@@ -42,7 +43,7 @@ export const liveCardLoading = (
 
 /** The card of a window a sub-agent drives. */
 export const SubagentLiveCard = ({ sessionKey, run }: { sessionKey: string; run: DrivingRun }) => (
-  <ComputerUseLiveCard sessionKey={sessionKey} run={run} anchorKey={runAnchor(run)} anchorTs={run.since} running={run.running} loading={liveCardLoading} />
+  <ComputerUseLiveCard sessionKey={sessionKey} run={run} anchorKey={runAnchor(run)} anchorTs={run.since} running={run.running} loading={run.running ? liveCardLoading : null} />
 )
 
 /** The same below a row that is no turn of its own: a prompt, or a lone reply, that a

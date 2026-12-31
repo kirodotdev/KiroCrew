@@ -23,6 +23,7 @@ import { CREW_CLOSED_PAGE, crewWorkersGapMs, readCrewWorkers, showOlderCrewWorke
 import { crewModeRoot, crewRootOf, runsCrewMode } from '../../../lib/crewMode'
 import { creatorParent } from '../../../lib/creatorParent'
 import { lazyRetry } from '../../../components/lazyRetry'
+import { freshChunkImport } from '../../../lib/freshChunkImport'
 import { i18nT } from '../../../i18n/t'
 import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 
@@ -400,7 +401,7 @@ export function CrewPanelBack({ root }: { root: string }) {
 // Drawn only in a conductor chat's Crew tab, so it loads when that tab first
 // shows. A failed load shows its notice in the tab, with Try Again.
 // No hand-off: the chat composer beside the panel can hold an unsent draft.
-const ConductorModeCrewPanel = lazyRetry(() => import('./ConductorModeCrewPanel'), {
+const ConductorModeCrewPanel = lazyRetry(freshChunkImport(() => import('./ConductorModeCrewPanel')), {
   layout: 'block',
   title: () => i18nT('commandCenter.crew_panel_load_failed'),
   scope: 'conductor-mode-crew-panel',

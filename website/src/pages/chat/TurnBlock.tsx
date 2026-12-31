@@ -901,7 +901,7 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
     if (browserLive && browserLiveSessionKey && i === browserLive.after) {
       out.push(
         <div key={`browser-live-${browserLive.anchor.key}`}>
-          <BrowserLiveCard sessionKey={browserLiveSessionKey} anchorKey={browserLive.anchor.key} anchorTs={browserLive.anchor.ts} running={!turn.complete} loading={liveCardLoading} />
+          <BrowserLiveCard sessionKey={browserLiveSessionKey} anchorKey={browserLive.anchor.key} anchorTs={browserLive.anchor.ts} running={!turn.complete} loading={!turn.complete ? liveCardLoading : null} />
         </div>,
       )
     }
@@ -912,7 +912,7 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
       const running = k === desktopCards.length - 1 && ((!turn.complete && turnHoldsCall(items, isComputerUseToolMessage)) || !!live?.desktopHeld)
       out.push(
         <div key={`computer-use-live-${anchor.key}`}>
-          <ComputerUseLiveCard sessionKey={desktopKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} loading={liveCardLoading} />
+          <ComputerUseLiveCard sessionKey={desktopKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} loading={running ? liveCardLoading : null} />
         </div>,
       )
     })

@@ -149,6 +149,14 @@ describe('TurnBlock places the card in the transcript', () => {
     expect(screen.getByTestId('computer-use-live-card')).toBe(first)
   })
 
+  it('draws the loading frame only for a running turn, so a past turn that draws nothing never shifts the rows', () => {
+    const view = renderWithProviders(<TurnBlock turn={turn([row('2', 'computer_click')], true)} renderItem={renderItem} browserLiveSessionKey={KEY} />)
+    expect(screen.queryByTestId('live-card-loading')).toBeNull()
+    view.unmount()
+    renderWithProviders(<TurnBlock turn={turn([row('2', 'computer_click')])} renderItem={renderItem} browserLiveSessionKey={KEY} />)
+    expect(screen.queryByTestId('live-card-loading') ?? screen.queryByTestId('computer-use-live-card')).not.toBeNull()
+  })
+
   it('not without a session key, nor for a turn whose only call ends the turn', () => {
     renderWithProviders(<TurnBlock turn={turn([row('2', 'computer_click')])} renderItem={renderItem} />)
     expect(screen.queryByTestId('computer-use-live-card')).toBeNull()
