@@ -1087,7 +1087,7 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                 # outcome and the failure count stand, no failure record reaches the
                 # page, and the run's own row says why.
                 job.clear_carried_result()
-                job.run_skipped = True
+                job.run_skipped, job.run_row = True, "success"  # it ran
                 job.set_run_result(unrecorded)
                 return None
             if result.get("grant_stale") is True and self.cron_svc is not None:

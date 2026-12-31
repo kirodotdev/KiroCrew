@@ -79,6 +79,84 @@ test("a live run keeps its panel: the item asks, and a Hide from a menu opened b
   assert.deepEqual(labels(h), [HIDE_ITEM]);
 });
 
+for (const [what, keep, hides] of [
+  ["the shortcut", (h) => { h.menuBar.tray = null; }, true],
+  ["the menu bar item", (h) => h.invoke(SET, h.dashboard(), { enabled: true, hotkey: "" }), true],
+  ["neither", async (h) => { h.menuBar.tray = null; await h.invoke(SET, h.dashboard(), { enabled: true, hotkey: "" }); }, false],
+]) {
+  test(`the panel's own button hides a live run while ${what} can stop it: ${hides}`, BOUNDED, async () => {
+    const { h, win, wc } = await onScreen();
+    await report(h, wc, { live: true });
+    await keep(h);
+    assert.equal(win.visible, true);
+    await h.send("desktop-agent:hide", wc);
+    assert.equal(win.visible, !hides);
+    await report(h, wc, { live: false });
+    await h.send("desktop-agent:hide", wc);
+    assert.equal(win.visible, false, "with nothing live it always hides");
+  });
+}
+
+test("a run hidden by its panel's button comes back up, without the keys, once nothing else can stop it", BOUNDED, async () => {
+  const { h, win, wc } = await onScreen();
+  await report(h, wc, { live: true });
+  await h.send("desktop-agent:hide", wc);
+  await h.invoke(SET, h.dashboard(), { enabled: true, hotkey: "" });
+  assert.equal(win.visible, false, "the menu bar still has its Stop");
+  const focused = win.calls.filter(([call]) => call === "focus").length;
+  h.menuBar.tray = null;
+  await h.agent.refresh();
+  assert.equal(win.visible, true);
+  assert.equal(win.calls.filter(([call]) => call === "focus").length, focused, "the app in front keeps the keys");
+});
+
+for (const [what, change, error, back] of [
+  ["a shortcut the preview's end refuses, with the old one let go", async (h, set) => { h.state.preview = async () => false; return set("Alt+K"); }, "unavailable", true],
+  ["a shortcut another program holds, with the old one gone too", async (h, set) => {
+    h.globalShortcut.taken.add("Alt+K").add(SUGGESTED_HOTKEY);
+    return set("Alt+K");
+  }, "unavailable", true],
+  ["a shortcut another program holds, with the old one put back", async (h, set) => { h.globalShortcut.taken.add("Alt+K"); return set("Alt+K"); }, "unavailable", false],
+  ["a malformed request", (h, set) => set(7), "invalid", false],
+  ["no shortcut", (h, set) => set(""), "", true],
+  ["another shortcut", (h, set) => set("Alt+K"), "", false],
+]) {
+  test(`with no menu bar icon, a hidden run comes back up after ${what}: ${back}`, BOUNDED, async () => {
+    const { h, win, wc } = await onScreen();
+    await report(h, wc, { live: true });
+    h.menuBar.tray = null;
+    await h.send("desktop-agent:hide", wc);
+    assert.equal(win.visible, false);
+    const answer = await change(h, (hotkey) => h.invoke(SET, h.dashboard(), { enabled: true, hotkey }));
+    assert.deepEqual(answer, { ok: error === "", error });
+    assert.equal(win.visible, back);
+    assert.equal((await h.invoke("desktop-agent:get-config", wc)).stopsOutside, !back);
+  });
+}
+
+test("a read that finds nothing new still brings up a hidden run nothing else can stop", BOUNDED, async () => {
+  const { h, win, wc } = await onScreen();
+  await report(h, wc, { live: true });
+  await h.invoke(SET, h.dashboard(), { enabled: true, hotkey: "" });
+  await h.send("desktop-agent:hide", wc);
+  assert.equal(win.visible, false, "the menu bar has its Stop");
+  h.menuBar.tray = null;
+  await h.invoke("desktop-agent:get-config", h.dashboard());
+  assert.equal(win.visible, true);
+});
+
+test("a run hidden while the screen was locked comes back up at the unlock, once nothing else can stop it", BOUNDED, async () => {
+  const { h, win, wc } = await onScreen();
+  h.menuBar.tray = null;
+  await report(h, wc, { live: true });
+  await h.send("desktop-agent:hide", wc);
+  h.powerMonitor.emit("lock-screen");
+  await h.invoke(SET, h.dashboard(), { enabled: true, hotkey: "" });
+  assert.equal(win.visible, false, "not behind the lock");
+  h.powerMonitor.emit("unlock-screen");
+  assert.equal(win.visible, true);
+});
+
 test("a Hide behind a live report still at the gate keeps the panel: the run that starts has its Stop", BOUNDED, async () => {
   const { h, win, wc } = await onScreen();
   // A new document pays the gate again, so its first report waits there.
@@ -97,6 +175,35 @@ test("a Hide behind a live report still at the gate keeps the panel: the run tha
   await hidden;
   assert.equal(win.visible, true);
   assert.deepEqual(labels(h), ["Ask Kiro Crew", "Stop"]);
+});
+
+test("a run that starts by itself brings a hidden panel up, without the keys: its Stop is seen", BOUNDED, async () => {
+  const { h, win, wc } = await onScreen();
+  await h.agent.trayItems()[0].click();
+  assert.equal(win.visible, false);
+  const focused = win.calls.filter(([call]) => call === "focus").length;
+  assert.equal(await h.invoke("desktop-agent:state", wc, { live: true, listening: false, tray: "rest", show: true }), true);
+  assert.equal(win.visible, true);
+  assert.equal(win.calls.filter(([call]) => call === "focus").length, focused, "the app in front keeps the keys");
+  h.agent.dispose();
+});
+
+test("a run that starts by itself is refused where the panel does not come on the screen, and leaves no Stop behind", BOUNDED, async () => {
+  const cases = {
+    "its window does not show": (_h, win) => { win.showInactive = () => {}; },
+    "the screen is locked": (h) => { h.powerMonitor.emit("lock-screen"); },
+    "the agent is off": (h) => h.invoke(SET, h.dashboard(), { enabled: false }),
+  };
+  for (const [name, set] of Object.entries(cases)) {
+    const { h, win, wc } = await onScreen();
+    await h.agent.trayItems()[0].click();
+    await set(h, win);
+    const took = await h.invoke("desktop-agent:state", wc, { live: true, listening: false, tray: "rest", show: true });
+    assert.equal(took, false, name);
+    assert.equal(win.visible, false, name);
+    assert.equal(labels(h).includes("Stop"), false, name);
+    h.agent.dispose();
+  }
 });
 
 test("a panel the person hid stays hidden until a summons", BOUNDED, async () => {

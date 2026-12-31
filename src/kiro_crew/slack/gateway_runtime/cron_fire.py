@@ -201,6 +201,31 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             job.set_run_result(redact(outcome))
             return outcome
 
+        # A routine the person asked for in the desktop agent's panel works in apps as a run of
+        # that agent (``dashboard.desktop_routine``), which asks the same two gates.
+        if getattr(job, "works_in_apps", False) is True:
+            from kiro_crew.cron_service.claims import RUN_CLAIM
+            from kiro_crew.dashboard import desktop_routine
+
+            gates = (_awaits_host_sign_in, _check_in_stops)
+            of_run = RUN_CLAIM.get()
+            assert of_run is not None  # the scheduler calls this for a run it claimed
+            how, said = await desktop_routine.fire(
+                self.dashboard_state, job, gates=gates, claim=of_run[1]
+            )
+            if how == desktop_routine.GATED:
+                return None  # the gate recorded it, or the scheduler has it wait again
+            said = redact(said)
+            if how == desktop_routine.FAILED:
+                job.last_status, job.last_error = "error", said
+                job.record_failure()
+                await self._alert_cron_failure(job, said)
+                return None
+            job.run_skipped = how != desktop_routine.DONE
+            job.run_row = "stopped" if how == desktop_routine.STOPPED else ""
+            job.set_run_result(said)
+            return said
+
         # A Crew API schedule runs as that API's own turn, for the caller it was made
         # for (``dashboard.crew_api_schedule_runs``), after the same gates as above.
         from kiro_crew.dashboard import crew_api_schedule_runs
@@ -284,15 +309,22 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
                 job.quiet_run = True
             return bot_pause.PAUSED_SKIP
 
-        # ── An app's job never runs as a Bot ──
+        # ── An app's job never runs as a Bot, and a grant's session leaves no job ──
         # Every kind of job, before anything is dispatched: a script or command
         # job's tool calls take the captured store too. A policy denial like the
         # governance gates below, so it does not feed the auto-pause counter.
-        if _app_job_runs_as_bot(
+        from kiro_crew.dashboard.crew_api_app_turn import is_grants
+
+        refusal = ""
+        if is_grants(_job_owning_app(self, job, cap.cron_execution)):
+            refusal = GRANT_JOB_REFUSAL
+        elif _app_job_runs_as_bot(
             job, cap.cron_execution, cap.cron_agent, live.snapshot() or getattr(self, "_cfg", None)
         ):
+            refusal = APP_JOB_BOT_REFUSAL
+        if refusal:
             job.last_status = "error"
-            job.last_error = APP_JOB_BOT_REFUSAL
+            job.last_error = refusal
             job.fire_time_denied = True
             try:
                 sel().log_tool_invocation(
@@ -300,11 +332,14 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
                     tool_name="cron_dispatch",
                     tool_kind="cron_message",
                     outcome="denied",
-                    error=APP_JOB_BOT_REFUSAL,
+                    error=refusal,
                 )
             except Exception:
-                logger.debug("SEL logging failed in the app-job Bot deny path", exc_info=True)
-            await self._alert_cron_failure(job, APP_JOB_BOT_REFUSAL, denied=True)
+                logger.debug("SEL logging failed in the app-job deny path", exc_info=True)
+            # A grant's job is never let run, so the owner hears of it once; the job's
+            # row keeps the reason.
+            once: dict[str, Any] = {"once": True} if refusal is GRANT_JOB_REFUSAL else {}
+            await self._alert_cron_failure(job, refusal, denied=True, **once)
             return None
 
         # ── An app's model turn never falls back to the owner's default agent ──
@@ -426,10 +461,12 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             job, _held(dispatch), still_allowed=lambda: _message_gate_allows(job)
         )
 
-    async def _message_gate_allows(job: CronJob) -> bool:
+    async def _message_gate_allows(
+        job: CronJob, *, tool_name: str = "cron_message_dispatch", tool_kind: str = "cron_message"
+    ) -> bool:
         # False: the run must not start, and the gate recorded why (starved or denied).
         gate_reason, gate_starved = await _await_cron_fire_time_gate(
-            job, tool_name="cron_message_dispatch", tool_kind="cron_message"
+            job, tool_name=tool_name, tool_kind=tool_kind
         )
         if gate_starved:
             return False
@@ -442,14 +479,12 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             try:
                 sel().log_tool_invocation(
                     session_key=f"cron:{job.id}",
-                    tool_name="cron_message_dispatch",
-                    tool_kind="cron_message",
+                    tool_name=tool_name,
+                    tool_kind=tool_kind,
                     outcome="denied",
                 )
             except Exception:
-                logger.debug(
-                    "SEL logging failed in cron message fire-time deny path", exc_info=True
-                )
+                logger.debug("SEL logging failed in cron fire-time deny path", exc_info=True)
             await self._alert_cron_failure(job, gate_reason, denied=True)
             return False
         return True
@@ -600,6 +635,31 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     from kiro_crew.apps.boot_start import bring_up_for_job
 
     _cron_svc.set_app_starter(bring_up_for_job)
+
+    async def _run_app_hook_job(job: CronJob, event: dict[str, str]) -> None:
+        # A hook job's run (``run_execution``): its app's own on_schedule hook, for its
+        # timeout_secs, cancelled past it. Silent on success: nothing is delivered.
+        from kiro_crew.apps.cron_sdk import app_owner_name
+        from kiro_crew.apps.hooks_integration import run_schedule_hook
+
+        # The fire-time gate every kind passes: the app's enabled state and the
+        # capabilities.cron switch. It records and alerts its own denial.
+        if not await _message_gate_allows(
+            job, tool_name="cron_hook_dispatch", tool_kind="cron_hook"
+        ):
+            return
+        # As a command or script job: no app code starts after a restart closed admission.
+        if getattr(self.sessions, "admission_closed", False) is True:
+            _defer_cron_before_dispatch(job, "gateway admission is closed")
+            return
+        error = await run_schedule_hook(app_owner_name(job.created_by), job, event)
+        if not error:
+            return
+        job.last_status, job.last_error = "error", error
+        job.record_failure()
+        await self._alert_cron_failure(job, error)
+
+    _cron_svc.set_app_hook_runner(_run_app_hook_job)
     if self._no_crons:
         logger.info("Cron scheduler disabled (--no-crons)")
     elif arm:
@@ -925,6 +985,12 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
 #: Why a fire of an app's job that captured a Bot's execution is refused.
 APP_JOB_BOT_REFUSAL = (
     "an app's schedule cannot run as a Bot; recreate it with one of the app's own agents"
+)
+
+#: Why a fire of a job that a session of an app's grant left is refused. No create makes
+#: one; the grant's own schedules are fired by ``crew_api_schedule_runs`` instead.
+GRANT_JOB_REFUSAL = (
+    "not run: an app's turn left this schedule, which it may not do; delete it or make your own"
 )
 
 

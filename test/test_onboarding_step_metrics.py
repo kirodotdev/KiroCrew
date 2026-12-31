@@ -30,6 +30,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from aiohttp.test_utils import make_mocked_request
 from body_stream_helpers import BodyStreamPayload
+from metric_shard_helpers import shard_lines, shard_paths
 from multidict import CIMultiDict
 
 from kiro_crew import beacon, milestones
@@ -207,8 +208,8 @@ def _sent_counts(server) -> "dict[tuple[str, str], int]":
 def _recorded(home: Path) -> "dict[tuple[str, str], int]":
     """(step, action) -> how many times the local JSONL shards recorded it (they hold deltas)."""
     counts: "dict[tuple[str, str], int]" = {}
-    for shard in sorted((home / "metrics").glob("metrics-*.jsonl")):
-        for line in shard.read_text(encoding="utf-8").splitlines():
+    for shard in shard_paths(home / "metrics"):
+        for line in shard_lines(shard):
             if not line.strip():
                 continue
             for rm in json.loads(line).get("resource_metrics") or []:

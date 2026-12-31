@@ -93,7 +93,7 @@ export interface BotChannelConnection {
   taken_over?: boolean
   /** WeCom: WeCom refused the saved Bot ID or Secret; a save with the right ones fixes it. */
   credentials_rejected?: boolean
-  /** WeCom: the server has failed to reach WeCom for about a minute and keeps trying. */
+  /** WeCom or Slack: the server has failed to reach its chat app for about a minute and keeps trying. */
   unreachable?: boolean
   /** WeCom: started, and WeCom has not answered its first sign-in yet. */
   connecting?: boolean
@@ -142,6 +142,8 @@ export interface BotChannelsRead {
   preview: boolean
   /** A channel host runs: a save, a remove and a connection restart apply at once. */
   live?: boolean
+  /** The host can ask a channel server to prove a message live. */
+  proves_live?: boolean
   channel_types: string[]
   connections: BotChannelConnection[]
   /** `slack.transport`: over `relay` a Slack connection takes no token and needs a channel id. */

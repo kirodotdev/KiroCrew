@@ -474,8 +474,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, name: 'str | None' = None, agent: 'str' = '', workspace: 'str' "
-        "= 'default', model: 'str' = '', mode: 'str' = '', memory_mode: 'str | "
+        "(self, name: 'str | None' = None, agent: 'str' = '', workspace: 'str | "
+        "None' = 'default', model: 'str' = '', mode: 'str' = '', memory_mode: 'str | "
         "None' = None, ephemeral: 'bool | None' = None, app: 'str' = '', "
         "linked_session_key: 'str' = '', channel_origin: 'bool' = False, "
         "origin: 'str | None' = None, *, count_user_session: 'bool' = False, "
@@ -506,6 +506,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "*, owner_dm_mark: 'str' = '') -> 'None'",
     ),
     "linked_session_busy": ("function", False, False, "(self, session_key: 'str') -> 'bool'"),
+    "linked_session_provider": (
+        "function",
+        False,
+        False,
+        "(self, session_key: 'str') -> 'object | None'",
+    ),
     "live_slot_count": ("function", False, False, "(self) -> 'int'"),
     "load_chat_pins": ("function", False, False, "(self) -> 'None'"),
     "load_cron_folders": ("function", False, False, "(self) -> 'None'"),

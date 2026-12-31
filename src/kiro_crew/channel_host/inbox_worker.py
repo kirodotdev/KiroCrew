@@ -114,12 +114,14 @@ async def _receive(
     is_for: Callable[[Any], bool] | None = None,
     turn_ids: tuple[str, ...] = (),
     admit_also: Callable[[Any], bool] | None = None,
+    nudge: dict[str, Any] | None = None,
 ) -> NotNow | None:
     """Start a turn with *message* in *session_key*, or say why it must wait.
 
     *audited* keeps this inbox's last audited policy answer between messages. *own_text*
     is the line of a wake, and *row_meta* what its row says of it; with *signed* the chat set it itself, so no outside server's
-    policy is asked.
+    policy is asked. *nudge* (a loop job's wake, ``scheduling.loops``) starts it as that
+    loop's own cycle (``deliver.deliver_to_session``).
     *crew* starts its turn as the chat's own background turn, and *listed* as the turn of the
     listed channel sender whose turn set the wake (``wake_rights.LISTED``); else it is
     untrusted. *tab*
@@ -149,6 +151,8 @@ async def _receive(
         # with another agent. *admit* asks the slot that takes the text, with no wait
         # before the turn starts, whether it still is what the ceiling judged.
         binding = _slot_binding(slot)
+        # Only a loop's wake names one, so every other call is as it was.
+        loop_wake: dict[str, Any] = {"nudge": nudge} if nudge is not None else {}
         if not signed:
             permitted = functools.partial(
                 mcp_server_permitted, session_key, binding[0], GOVERNED_AS, app=binding[3]
@@ -179,6 +183,7 @@ async def _receive(
             tab=tab,
             turn_ids=turn_ids,
             row_meta=row_meta,
+            **loop_wake,
         ):
             return None
     except (OSError, sqlite3.Error) as exc:
@@ -283,8 +288,20 @@ def start_inboxes(orch: Any, entries: dict[str, dict[str, Any]]) -> None:
 
 
 async def stop_inboxes(orch: Any) -> None:
-    tasks = orch._inbox_tasks
+    tasks = getattr(orch, "_inbox_tasks", [])
     orch._inbox_tasks = []
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def apply_inboxes(orch: Any, entries: dict[str, dict[str, Any]]) -> None:
+    """Serve *entries*, the ``channel_servers.inboxes`` saved now, in place of what runs.
+
+    Every pump stops and the saved entries start, as a gateway start does. A message is
+    taken off its inbox only once its turn holds it, so one a stopped pump was handing
+    over waits in the inbox for the pump that follows.
+    """
+    await stop_inboxes(orch)
+    if entries:
+        start_inboxes(orch, entries)

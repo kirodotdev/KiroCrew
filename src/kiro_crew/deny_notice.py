@@ -65,6 +65,10 @@ DENY_CAUSE_BOT_WAKE_NO_ASKER = "bot_wake_no_asker"
 #: (``dashboard.deferred_approvals``). Kept here as the three above are.
 DENY_CAUSE_APPROVAL_DEFERRED = "approval_deferred"
 
+#: A call a person approved late whose agent never heard that a file was made meanwhile
+#: where the call makes one: it is told so instead of a run, once.
+DENY_CAUSE_NEW_FILE_THERE = "new_file_there"
+
 #: Why a tool call was denied, for the in-band notice's cause-specific wording.
 #: The DENY_CAUSE_* names themselves live in ``kiro_crew.constants`` (imported
 #: above and re-exported here) so the messaging core can name a cause without
@@ -178,6 +182,12 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "call, and do not look for another way to do it: you are told when the person "
         "answers. When nothing else is left to do, name the step that waits for approval and "
         "end your turn.",
+    ),
+    DENY_CAUSE_NEW_FILE_THERE: (
+        "has not run yet: the person approved it, but you have to know something first",
+        "do what is said above after the name of the call. Here asking the person is right: "
+        "tell them and end your turn. Their yes is kept, so the same call runs without a new "
+        "card when they still want it.",
     ),
     DENY_CAUSE_APPROVAL_NO_BUDGET: (
         "was auto-declined because the turn had no budget left to host its approval prompt",
@@ -466,6 +476,34 @@ def host_reject_kwargs(
     if getattr(event, "takes_rejection_reason", False) is not True:
         return {}
     return {"reason": host_reject_reason(reason, cause=cause, hook_name=hook_name)}
+
+
+def person_reject_kwargs(event: Any, reason: str) -> dict[str, str]:
+    """``reject_tool`` keyword arguments for a PERSON's own rejection: ``{}`` or a reason.
+
+    *reason* is what the person typed with their Reject, already cleaned and
+    refused over the cap (:func:`~kiro_crew.rejection_reason.rejection_reason_text`)
+    where it arrived, and passed on as they wrote it: KAS puts it after its own
+    "The user rejected this tool call:", which is true here. It goes only to a
+    request that takes one, as :func:`host_reject_kwargs` checks; ``""`` keeps
+    the bare reject.
+    """
+    if not reason or getattr(event, "takes_rejection_reason", False) is not True:
+        return {}
+    return {"reason": reason}
+
+
+def decider_reject_kwargs(event: Any, decider: Any) -> dict[str, str]:
+    """:func:`person_reject_kwargs` for a reason a channel *decider* was handed with a Deny.
+
+    A decider answers with a bool, so a reason typed with the press that denied
+    cannot ride the answer: a decider that can take one offers
+    ``take_person_reason(request_id)``, which hands it over once. Any other
+    decider, or none, gives the bare reject.
+    """
+    take = getattr(decider, "take_person_reason", None)
+    reason = take(getattr(event, "request_id", "")) if callable(take) else ""
+    return person_reject_kwargs(event, reason if isinstance(reason, str) else "")
 
 
 async def steer_refusal_notice(

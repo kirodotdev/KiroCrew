@@ -287,7 +287,9 @@ class _FakeCF:
 
     def _string_length(self, ref):
         payload = self.heap.payload(ref)
-        return len(payload) if isinstance(payload, str) else 0
+        # In UTF-16 units, as the real one counts.
+        units = payload.encode("utf-16-le", "surrogatepass") if isinstance(payload, str) else b""
+        return len(units) // 2
 
     def _string_get(self, ref, buf, size, encoding):
         payload = self.heap.payload(ref)
@@ -439,6 +441,7 @@ class _FakeAX:
         self.AXValueGetTypeID = _FakeFn(lambda: _TID_AX_VALUE)
         self.AXValueGetType = _FakeFn(self._value_type)
         self.AXValueGetValue = _FakeFn(self._value_get)
+        self.AXValueCreate = _FakeFn(self._value_create)
         self.AXUIElementIsAttributeSettable = _FakeFn(self._is_settable)
         #: ``(element_handle, attribute_name)`` -> settable. Absent means NOT
         #: settable, which mirrors the production fail-closed default.
@@ -455,11 +458,17 @@ class _FakeAX:
         ``macos_ffi._unbox_ax_value``'s type check defends against — a test that
         staged them inconsistently by hand would be testing its own typo.
         """
-        return self.heap.new(_TID_AX_VALUE, (kind, tuple(float(f) for f in fields)))
+        # Kind 4 is a CFRange, of two whole numbers.
+        number = int if kind == 4 else float
+        return self.heap.new(_TID_AX_VALUE, (kind, tuple(number(f) for f in fields)))
 
     def _value_type(self, ref):
         payload = self.heap.payload(ref)
         return payload[0] if isinstance(payload, tuple) else 0
+
+    def _value_create(self, kind, in_ref):
+        obj = in_ref._obj
+        return self.ax_value(_num(kind), *(getattr(obj, name) for name, _ in type(obj)._fields_))
 
     def _value_get(self, ref, want_type, out_ref):
         """Unbox into *out_ref*, refusing on a type mismatch as the real API does."""

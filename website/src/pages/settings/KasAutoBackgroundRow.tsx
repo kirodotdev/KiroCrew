@@ -44,7 +44,6 @@ export function KasAutoBackgroundRow() {
         configKey="agent.kas_auto_background"
         label={i18nT('pages.developer.featurePreviewsTab.kas_auto_background')}
         description={i18nT('pages.developer.featurePreviewsTab.kas_background_jobs_cost')}
-        hint={i18nT('pages.developer.featurePreviewsTab.kas_auto_background_desc')}
         checked={checked}
         onChange={on => mut.mutate(on)}
         disabled={!cfgQ.isSuccess || mut.isPending}

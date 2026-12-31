@@ -38,7 +38,6 @@ function Section({ checked }: { checked: boolean }) {
       <SettingsCard>
         <SettingsToggle
           label={i18nT('pages.settings.notificationsPanel.notify_when_a_background_chat_finishes')}
-          description={i18nT('pages.settings.notificationsPanel.notify_when_a_background_chat_finishes_description')}
           checked={checked}
           onChange={() => {}}
         />

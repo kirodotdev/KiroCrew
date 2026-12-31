@@ -21,6 +21,17 @@ The person's own tabs stay in the default context and are never adopted, and the
 default context's cookies never reach a chat's context: on the person's own
 Chrome each chat signs in once, through takeover; on Kiro's Chromium the edition's
 credentials are written into each new context (``HarnessSupervisor.seed_context``).
+
+A read-only app's chat (``permissions.browserReadOnly``, ``apps.browser_sites``) always
+gets a context of its own, whatever ``browser.isolation`` says, and it is BARE
+(:func:`prepare_bare`): marked on the relay before any await
+(``CdpRelay.bare_contexts``), so neither the seed of a new context nor the credential
+refresh of every open one (``HarnessSupervisor._apply_credentials``) writes into it;
+downloads in it are denied; its page dialogs are dismissed by the relay; and its entire context
+is replaced at the first op of each new turn, so a sign-in someone made in its window by
+hand does not carry into the next turn. None of this is the guard against an order:
+the op route's read-only check is (``browser_ops.run_browser_op``). This only narrows
+what a page reached by ``navigate`` can do signed in.
 """
 
 from __future__ import annotations
@@ -83,6 +94,20 @@ def _fallback() -> bool:
     if _last_clean == BROWSER_ISOLATION_PER_SESSION:
         raise IsolationUnknown(_UNKNOWN)
     return False
+
+
+async def prepare_bare(relay: CdpRelay, context: str) -> None:
+    """Deny downloads in *context*, and have its tabs' dialogs dismissed. Raises on a CDP failure.
+
+    Tabs the relay already holds in it are told too: one opened before the context was
+    marked bare (an earlier chat of the same slot under ``per_session``).
+    """
+    await relay.send(
+        "Browser.setDownloadBehavior", {"behavior": "deny", "browserContextId": context}
+    )
+    for target, sid in relay.adopted_sessions().items():
+        if relay.context_of(target) == context:
+            await relay.watch_dialogs(sid)
 
 
 def in_context(relay: CdpRelay, targets: Iterable[str], context: str) -> list[str]:

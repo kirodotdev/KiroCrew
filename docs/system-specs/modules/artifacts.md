@@ -342,7 +342,7 @@ in-app-browser hand-off below applies.
 
 | Field | Type | Notes |
 |---|---|---|
-| `slug` | string | URL-safe handle. Derived from `name` when not given, resolving a collision by suffixing (`-2`, `-3`, …); an explicitly-passed slug is refused — never renamed — when it is already taken or malformed |
+| `slug` | string | URL-safe handle. Derived from `name` when not given, resolving a collision by suffixing (`-2`, `-3`, …); an explicitly-passed slug is refused — never renamed — when it is already taken or malformed, and a new one may not be a Windows device name (`WINDOWS_DEVICE_STEMS`: `nul`, `con`, …) on any platform, because Windows reports that name as present in every folder; an artifact already stored under one stays readable and deletable |
 | `name` | string | Human-readable display name |
 | `kind` | enum | `widget`, `html`, `markdown`, `svg`, `json`, `text`, `webapp`, `image`, `dashboard`, `canvas` — inferred on save when the caller omits it (see [Kind inference](#kind-inference)), except `dashboard`, which inference never returns and a caller passes explicitly (see [Dashboard packages](#dashboard-packages-kinddashboard)), and `canvas`, which only a `.canvas` source path infers (see [Canvases](#canvases-kindcanvas)) |
 | `source` | enum | `chat` (default), `cron`, `subagent`, `manual`, `import`, `dashboard`, `slack`, `cli`, `task-runner`, `unknown`; a non-string the store is asked to record is a validation error (400 on the create route). The create route still falls back to the request's own source for a falsy value (`{}`, `[]`), and a `source_path` dedup update never reads the field |
@@ -682,7 +682,10 @@ misses and two or more listed paths match: the list is sorted by depth and then 
 sidebar's order, so its first folder is not one the caller chose. A walk that
 branched across same-named folders also counts the folders listed with that path, so
 one chain left there and a slash-named folder rendering the same path are refused
-together. Only when the path as
+together. `artifact_save`, `artifact_move` and `artifact_folder_create` refuse a path the
+same way before they send it, on the longest leading part that exists
+(`_artifact_folder_path_error`); the routes themselves take the first match in file order,
+so an app's save never stops on it. Only when the path as
 typed names no folder do they match again
 with each segment cut that way and only a sole match taken, so the path that created a folder names it. A folder stored decomposed is found the same way; where a composed twin exists, a path keeps the twin. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
 with a `parent` path refuse what their create would refuse before they mkdir -p, so
@@ -1755,7 +1758,12 @@ column in the agent's own `view.html`, `timed_out` when the run hit its limit, o
 too: the frame catches a callback's throw so the page's other callbacks still run, and
 hands it to a hook only the check installs before the page
 (`dashboard_frame.CALLBACK_THREW_HOOK`), which reports it as a script error (a thrown
-`Error` with the line it was thrown on); the tab installs no hook.
+`Error` with the line it was thrown on); the tab installs no hook. A script error or
+unhandled rejection the page marks handled (`window.onerror` returning `true`, or
+`preventDefault()` in its own listener) counts too, because the tab's init guard counts it
+and withholds the ready beacon: a script the check installs before the page
+(`dashboard_verify_handled.REPORT_HANDLED_JS`) hands each such event to a DevTools binding,
+and the result carries a note saying the page's handler hid it.
 **The page is not given the record.** The check runs before the page is applied, so a page that is not live never receives a value: the read `LivePage.arm` builds for the tab is taken inside the
 gateway only to be copied (`dashboard_synth.synthesize`), and the browser is handed the
 copy alone. The copy keeps the record's shape -- the fields the package declares, list
@@ -2707,6 +2715,36 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   with inline styles and `data:` images) precedes every page byte. `WidgetThumb` takes `goalReport` as a required prop, so every
   thumbnail, the Drive library's included, names the frame it opens in. No `dangerouslySetInnerHTML` without
   DOMPurify; no inline event handlers.
+- **Widget icons** — a `<mcwidget>` names a Lucide icon
+  with `<i data-lucide="check"></i>`. The host ships no icon library into the
+  frame (a widget may still load Lucide from the jsDelivr or cdnjs hosts the
+  frame's script policy allows), so `WidgetFrame` passes `buildSrcdoc` an `inlineIcons` callback that
+  swaps each such element for the icon's SVG while the document is built
+  (`lib/widgetIcons.ts`), including inside `<template>` content. Only the icons
+  a widget names are written into it; the SVG keeps the element's other
+  attributes, `data-lucide` included as Lucide's own `createIcons` keeps it, so a
+  widget's `[data-lucide]` rules and queries still find the icon and a second
+  pass redraws it without stacking classes (an attribute the SVG cannot carry is dropped, never thrown) and
+  draws in `currentColor`. It is `aria-hidden` unless it carries `aria-label`,
+  `aria-labelledby`, a non-blank `title`, or its own `aria-hidden`. Every non-blank
+  `title` becomes an SVG `<title>`, even with ARIA attributes; a titled icon gets
+  `role="img"` only if it has no explicit role. A name that is no Lucide icon is
+  left as it is. The icon
+  data is lucide-react's `icons` map, read from the app-sdk shared-module
+  registry, the one module allowed to import lucide-react's barrel
+  (`scripts/lib/lucideDeepImports.mjs`). `useWidgetIconInliner` loads it the
+  first time a widget names an icon, through the loader the dashboard entry
+  registers (`lib/widgetIconRegistry.ts`, set in `main.tsx` to
+  `loadAppRegistry({ demanded: false })`). `WidgetFrame` never reaches the
+  registry's `import()` itself: an app window reaches `WidgetFrame`, and the
+  first-load chunking moves everything an app window reaches into
+  `first-load-shared`. A window that registers no loader renders widget icons
+  blank. The optional load means a chunk gone after a deploy never reloads
+  the page; the widget keeps its skeleton until the load settles, a failed load builds it without icons, and
+  the next widget to mount tries again. New frames share that retry and wait for
+  it; frames that already settled keep their document and icon result unchanged.
+  Only the chat `<mcwidget>` frame sets
+  the callback: artifact pages, Bot Dashboards and app frames are unchanged.
 - **An artifact a Crew API app created names its grant, and is never a frame
   kind.** It carries `created_by_grant`, the grant id, set only at create time by
   `dashboard/crew_api_artifacts.py` from the verified credential and kept across
@@ -2734,6 +2772,41 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   whose mark or record cannot be read are refused, each with a denial row
   ([app-kit-platform § 56](app-kit-platform.md#56-an-app-deletes-only-the-artifacts-it-created-no-seam-level)). It does not change what
   `/api/artifacts/*` admits or what the owner may delete.
+- **Widget kit.** A chat `<mcwidget>` fragment opts in with a `kc` root class
+  (`<div class="kc">…</div>`); a fragment without it renders exactly as before,
+  and only the chat widget frame (`WidgetFrame`, inline and popped out) turns the
+  kit on (`buildSrcdoc({ widgetKit })`), so artifacts, a Bot's Dashboard, a
+  report and Mochi do not. The first kit fragment loads the kit's own chunk
+  (`website/src/lib/widgetKitAssets.ts`), and the frame shows its placeholder
+  until then; a failed load builds the frame without the kit. A kit document
+  gets the stylesheet (`widgetKit.css`: type scale, spacing, components and a
+  chart palette, every rule under `.kc` in the `components` cascade layer, every
+  colour derived from the theme vars) and the `KC` runtime (`widgetKitRuntime.js`:
+  `KC.chart`, `KC.bind`, `[data-tooltip]`, `[data-tabs]`, `[data-stepper]`) as a
+  host script ahead of the fragment. Opt-in requires a case-sensitive `kc` class
+  token on a parsed element, not text in a markup example. List rows use
+  `.list-row`, without overriding Tailwind display utilities. Tooltips support
+  hover and keyboard focus inside the kit root. Tabs and steppers can occupy
+  the root itself. The runtime sends nothing to the parent,
+  stores nothing and fetches nothing; the frame's own height reporter sizes it.
+  Only a kit fragment that names `KC.chart` or `Plot.` also gets d3 and
+  Observable Plot as same-origin `<script src>` (`/vendor/d3.min.js`,
+  `/vendor/plot.umd.min.js`, emitted from the npm packages like the Tailwind
+  runtime), and its CSP `script-src` gains exactly those two files. The sandbox,
+  the origin model and `connect-src 'none'` are unchanged. A published widget
+  (`publish_sync.wrap_widget_html`) gets neither the kit nor the chart libraries
+  yet: it draws a kit fragment with Tailwind only, and a chart stays empty.
+- **A `data-action` button in an html or widget artifact fills the composer of the
+  chat on the same page**, on the artifact page (Agent chat open beside it) and in
+  the side panel, and never sends. Only the artifact in view may do it, not a hidden
+  tab's or one behind another Crew, and only for a press in it (`hasGesture`). A quiet notice above the frame says whether a
+  chat took the text, in full screen too, which stays open with its form and the
+  focus. It covers none of the document: on the artifact page it stands between the
+  header and the scroll area, in the side panel the frame gets shorter by it. With
+  no chat to take the text, it says to write to the agent in a chat; on a desktop
+  artifact page with Agent chat closed, it says to open Agent chat. A payload that
+  JSON cannot hold, or a far too large one, shows an error instead. The path is
+  [injected-messages: Widget actions](../common/injected-messages.md#widget-actions).
 - **The detail frame is sized to its document, and promoted to its own
   compositing layer.** Both are corrections to shapes that only misbehave on iOS
   WebKit, so both are invisible in a desktop dev loop and both are pinned by
@@ -2828,7 +2901,11 @@ bytes with each `os.linesep` turned back into `\n`, for a version an older Windo
 wrote, which wrote each `\n` that way; or with every `\r\n` and lone `\r` read as `\n`,
 so a version another machine's store wrote, carried in by a restored snapshot, matches
 an unchanged LF file. The MCP `artifact_update` path defaults to snapshots, while
-dashboard Save does not unless it sends `snapshot: true`.
+dashboard Save does not unless it sends `snapshot: true`. Before an agent's content write,
+or its snapshot of a linked file whose text differs, replaces `current.html`, text there
+that the newest version does not hold gets a version of its own, with an `edited` event by
+`user`; a dashboard package, whatever kind holds it, is left out, because such an event can
+approve its page.
 Older versions remain untouched until the prune cap is reached, so any retained
 version can be read via `get(slug, version=N)` or restored as a fresh snapshot by
 `artifact_revert`.
@@ -3350,7 +3427,7 @@ by the page's `ErrorNotice`.
 
 **Panel (frontend)** — the comments sidebar and the chat panel are mutually
 exclusive flex siblings of the artifact body, toggled from the toolbar (the
-sparkle button for chat, **More → Show comments** for comments); neither overlays
+**Agent chat** button for chat, **More → Show comments** for comments); neither overlays
 the artifact. The
 comment-count auto-reveal never switches away from an open chat panel, since the
 chat panel opens only on explicit action.
@@ -3433,13 +3510,13 @@ the command palette and browser Back cannot discard it; `beforeunload` covers
 only a real unload. The registry needs a synchronous answer, so the guard
 refuses the exit and opens the page's async discard dialog (`useConfirm`, not
 `window.confirm`). An exit that passes a resume to the ask (the sidebar row,
-the command palette's navigate, every `useGuardedLeave` handler) is carried out
-once the discard is confirmed, after the page's other guards are asked again;
-any other exit (browser Back, a forwarded intent, a native menu entry) still
+the command palette's navigate, every `useGuardedLeave` handler, an intent
+forwarded from a popout) is carried out once the discard is confirmed, after the
+page's other guards are asked again; any other exit (browser Back) still
 needs the user to repeat it. A navigation intent forwarded from a popout ("Ask agent to
 address", timeline session links, send-to-session) runs that same check in the
 main window before `applyNavIntentInMain` stages a prefill, switches slot or
-navigates, and a refusal drops the whole intent. The append-to-open-composer
+navigates, and a refusal without that discard drops the whole intent. The append-to-open-composer
 branch leaves no page, so it does not ask. The desktop app's native
 menu entries (Settings…, About) and the Companion's "Open session" run the
 same check before they navigate; `applyNavIntentInMain` takes the check as a
@@ -3451,7 +3528,12 @@ pop-out channels (`shell/appShell.tsx`). An app pop-out's intent can also carry
 the query to replay (`search`), the store's `pendingInput`, staged error prompts
 (`errorHandoffs`) and an App SDK launch (`chatLaunch`); the main window re-stages
 each before it navigates, and publishes a forwarded `pendingInput` only on that
-navigation's own commit (`takeDeferredPendingInput`). When no main window claims
+navigation's own commit (`takeDeferredPendingInput`). A window that shows no chat
+(`handTextToMain`) keeps its text as the new session's stored draft and sends an intent
+without it over the file pop-out's channel, which has the same handler, and with
+`leaveSplit`: the main window leaves Split View for that session. A Remote Crew
+in front makes way for the page that a forwarded navigation opens, once the page on screen
+may be left. When no main window claims
 an intent within `NAV_CLAIM_MS`, the engine's fallback (`navFallbackUrl` in
 `utils/popoutController.ts`) opens the destination in a new tab under the build
 base, with the session as `?sid=` and the first prompt in a one-time localStorage

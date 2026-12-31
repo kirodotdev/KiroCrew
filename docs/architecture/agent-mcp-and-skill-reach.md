@@ -103,7 +103,10 @@ to custom agents, needs an explicit owner decision.
   (`src/kiro_crew/agent_materialization/service_agents.py`).
 - **Skills.** Where its spec mounts the work ledger, the same installer maps
   `goal-conductor`, `dashboard` and the skills the widget pointer in its
-  `prompt.md` contract leads to (`skill_resources.WIDGET_POINTER_SKILLS`). The
+  `prompt.md` contract leads to (`skill_resources.WIDGET_POINTER_SKILLS`). While the
+  `decision_cards` preview is on, a mate's own chat also reaches the `decision-cards`
+  skill, whatever agent the mate is bound to: no spec maps it, `session_skill_globs`
+  adds it (`decision_cards_note.scope_with_skill`). The
   intended scope is that mapping alone, as on the conductor in conductor mode. This
   release is a one-release deprecation:
   `skill_scope.MATE_CONDUCTOR_INHERITS_USER_SKILLS` is on, so

@@ -93,6 +93,13 @@ class TestClaimDumpNotification:
         assert claim_dump_notification(dump, missing) is True
 
 
+#: Two moments in 2020, a thousand seconds apart, for the stamps TestDumpSuperseded sets by
+#: hand. A volume that stores no date before 1980 keeps a stamp set in 1970 as that first
+#: date, so an earlier and a later file would tie there.
+_EARLY = 1_600_001_000
+_LATE = 1_600_002_000
+
+
 class TestDumpSuperseded:
     """A stall a healthy LOCAL session has already replaced is history, not a fault."""
 
@@ -120,50 +127,50 @@ class TestDumpSuperseded:
         return p
 
     def test_a_lone_stall_dump_is_not_superseded(self, tmp_path) -> None:
-        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=1_000)
+        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=_EARLY)
         assert dump_superseded(dump, tmp_path) is False
 
     def test_a_later_local_session_supersedes_it(self, tmp_path) -> None:
         """The next gateway's own header-only file is the proof it started."""
-        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=1_000)
-        self._write(tmp_path, "loopstall-20260902T000000Z.txt", stacks=False, mtime=2_000)
+        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=_EARLY)
+        self._write(tmp_path, "loopstall-20260902T000000Z.txt", stacks=False, mtime=_LATE)
         assert dump_superseded(dump, tmp_path) is True
 
     def test_an_earlier_session_does_not_supersede_it(self, tmp_path) -> None:
-        self._write(tmp_path, "loopstall-20260831T000000Z.txt", stacks=False, mtime=1_000)
-        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=2_000)
+        self._write(tmp_path, "loopstall-20260831T000000Z.txt", stacks=False, mtime=_EARLY)
+        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=_LATE)
         assert dump_superseded(dump, tmp_path) is False
 
     def test_a_later_dump_carrying_stacks_does_not_supersede_it(self, tmp_path) -> None:
         """A newer file with stacks is a SECOND stall, not a session that survived."""
-        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=1_000)
-        self._write(tmp_path, "loopstall-20260902T000000Z.txt", stacks=True, mtime=2_000)
+        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=_EARLY)
+        self._write(tmp_path, "loopstall-20260902T000000Z.txt", stacks=True, mtime=_LATE)
         assert dump_superseded(dump, tmp_path) is False
 
     def test_a_foreign_domains_file_does_not_supersede_it(self, tmp_path) -> None:
         """A shared data home collects files whose existence says nothing about a
         LOCAL restart -- the case rotate_dumps and sweep_stale_dumps already model."""
-        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=1_000)
+        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=_EARLY)
         self._write(
             tmp_path,
             "loopstall-20260902T000000Z.txt",
             stacks=False,
-            mtime=2_000,
+            mtime=_LATE,
             domain="some-other-host/pid:[4026531836]",
         )
         assert dump_superseded(dump, tmp_path) is False
 
     def test_an_unattributable_successor_does_not_supersede_it(self, tmp_path) -> None:
         """No parseable owner is not evidence of anything; keep the stall visible."""
-        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=1_000)
+        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=_EARLY)
         self._write(
-            tmp_path, "loopstall-20260902T000000Z.txt", stacks=False, mtime=2_000, pid_line=False
+            tmp_path, "loopstall-20260902T000000Z.txt", stacks=False, mtime=_LATE, pid_line=False
         )
         assert dump_superseded(dump, tmp_path) is False
 
     def test_an_unlistable_directory_keeps_the_stall_visible(self, tmp_path) -> None:
         """Hiding a real stall is the expensive direction; fail toward reporting."""
-        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=1_000)
+        dump = self._write(tmp_path, "loopstall-20260901T000000Z.txt", stacks=True, mtime=_EARLY)
         assert dump_superseded(dump, tmp_path / "does-not-exist") is False
 
 

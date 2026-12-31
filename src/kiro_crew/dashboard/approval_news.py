@@ -25,7 +25,8 @@ their agents are still to hear, marks included, in a signed record the sandbox m
 
 A crash runs no stop. So the same is kept for the cards open now, each time one opens or
 closes (:func:`note_open_cards`), and a start that finds it writes the rows and the notes. It
-starts no turn: after a crash no chat goes on by itself.
+starts no turn: after a crash no chat goes on by itself. The background jobs that run now are
+kept in the same record (:mod:`kiro_crew.dashboard.crash_jobs`).
 
 Spec: ``docs/system-specs/modules/learn-cron-dashboard.md`` (Approval prompts).
 """
@@ -43,7 +44,7 @@ from collections.abc import Collection
 from typing import Any
 
 from kiro_crew import kept_grants
-from kiro_crew.dashboard import deferred_approvals
+from kiro_crew.dashboard import crash_jobs, deferred_approvals
 from kiro_crew.dashboard.approval_opener import NO_OPENER, OpenerMarks, marks_to_reopen
 from kiro_crew.dashboard.state import APPROVAL_ANSWERED_RECOVERY_PREFIX
 from kiro_crew.external_message_contract import with_out_of_memory
@@ -92,6 +93,37 @@ _CLOSED_UNNAMED = (
     "answered it and the call did not run. There is no card to answer now. If the person who "
     "wanted the call asks for it again, make it again: that asks for approval anew."
 )
+#: What a chat that was closed with a card open is told once it is opened again.
+_CHAT_CLOSED = (
+    f"{_HEAD}An approval card of an earlier turn closed when this chat was closed. Nobody answered "
+    "it and the call did not run. There is no card to answer now, whatever the messages above say. "
+    "If the person still wants the call, make it again: that asks for approval anew."
+)
+#: What a fork is told of the cards open in the chat it was copied from. It is read later,
+#: when such a card can be answered already, so it does not say that one is open.
+_OPEN_ELSEWHERE = (
+    f"{_HEAD}This chat is a copy of another one. The approval card the copied messages speak of "
+    "was not copied: it belongs to the first chat, and an answer to it counts only there. "
+    "Nothing waits for approval in this chat."
+)
+
+
+def tell_closed_chat(state: Any, slot: Any) -> None:
+    """Keep for the agent of *slot*, a chat that is being closed, that its open card closed
+    too: the chat can be opened again, and its messages say that a call waits."""
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.owner_actions import notes
+
+    if slot.memory_mode == "persistent":
+        notes.hold(state, effective_session_key(slot), _CHAT_CLOSED)
+
+
+def tell_fork(slot: Any, fork: Any) -> None:
+    """Tell *fork*'s agent, in its first prompt, that the cards *slot* has open are not here:
+    the copied transcript says that a call waits."""
+    if deferred_approvals.open_card_rows(slot):
+        fork._pending_subagent_failures.append(_OPEN_ELSEWHERE)
+
 
 #: What ended a worker's card, as its conductor is told (:func:`tell_conductor`).
 BY_REJECTION = "the call was rejected"
@@ -513,7 +545,7 @@ def _untold(state: Any) -> list[dict[str, Any]]:
                 "text": _STOPPED_UNNAMED if line.startswith(_STOPPED) else line,
             }
             for line in lines
-            if line.startswith(APPROVAL_ANSWERED_RECOVERY_PREFIX)
+            if line.startswith((APPROVAL_ANSWERED_RECOVERY_PREFIX, crash_jobs.NOTE_PREFIX))
         ]
     return items
 
@@ -606,7 +638,8 @@ def _read() -> tuple[list[dict[str, Any]], bool]:
 
 
 def note_open_cards(state: Any) -> None:
-    """Keep what the agents are to hear if this process dies now: a card opened or closed.
+    """Keep what the chats are to hear if this process dies now: a card opened or closed, or
+    a background job started or ended.
 
     Written off the loop, one write at a time. Before the last process's were read
     (:func:`take_after_start`) nothing is written over them.
@@ -631,7 +664,8 @@ async def _keep_open_cards(state: Any) -> None:
 
 
 def _open_items(state: Any) -> list[dict[str, Any]]:
-    """What each chat with an open card, and its conductor, is told after a crash."""
+    """What each chat with an open card or a running job, and its conductor, is told after a
+    crash."""
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     items: list[dict[str, Any]] = []
@@ -662,7 +696,7 @@ def _open_items(state: Any) -> list[dict[str, Any]]:
                     "row": _conductor_row(slot),
                 }
             )
-    return items
+    return items + crash_jobs.open_items(state, lineage)
 
 
 def _stops(state: Any) -> int:
@@ -721,6 +755,8 @@ async def _show_rows(state: Any, items: list[dict[str, Any]]) -> None:
                 continue
             await load_window_off_loop(slot)
             meta = with_out_of_memory(None) if item.get("saves_nothing") is True else None
+            if isinstance(kind := item.get("kind"), str):
+                meta = {**(meta or {}), "kind": kind}
             row = str(item.get("row"))
             # A person can have started a turn here while other chats were restored.
             _cut_streamed_segment(slot)
@@ -734,7 +770,8 @@ async def _take_after_crash(state: Any) -> None:
     try:
         items = await asyncio.to_thread(_take_open)
         for item in items:
-            _queue_note(state, item)
+            if item.get("text"):  # A chat's own lost job is a row alone.
+                _queue_note(state, item)
         if items:
             task = asyncio.create_task(_show_rows(state, items), name="crash-card-rows")
             state._background_tasks.add(task)
@@ -833,7 +870,9 @@ __all__ = [
     "record_stop",
     "start_turn",
     "take_after_start",
+    "tell_closed_chat",
     "tell_conductor",
+    "tell_fork",
     "tell_rejected",
     "tell_stopped",
 ]

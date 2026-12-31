@@ -113,7 +113,8 @@ def test_a_raising_recorder_leaves_the_turn_metric_unchanged(public):
     plain = _run(5_000, owning_app="")
     raising = _run(5_000, rec=_Rec(raise_on=fu.APP_RUN_TIME))
     assert raising.hist == plain.hist
-    assert raising.counters == plain.counters
+    # The turn of an app also counts ``app.turns``; the turn metrics stay the same.
+    assert [c for c in raising.counters if c["name"] != fu.APP_TURNS] == plain.counters
     assert any(h["name"] == turns.TURN_METRIC for h in raising.hist)
 
 

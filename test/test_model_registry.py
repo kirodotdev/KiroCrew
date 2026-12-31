@@ -268,7 +268,8 @@ class TestModelRegistry:
         assert mr.supports_image("amazon-ergo") is False
         assert mr.supports_image("claude-opus-4.7") is None
         assert mr.supports_image("nonexistent") is None
-        assert mr.supports_effort("amazon-ergo") is True
+        # False, not undeclared: only the acp index lists the row that says so.
+        assert mr.supports_effort("amazon-ergo") is False
         assert mr.model_window("amazon-ergo") == 1_000_000
         assert mr.window_source("amazon-ergo") == "registry"
         assert mr.has_known_window("amazon-ergo") is True

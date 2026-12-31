@@ -564,10 +564,12 @@ def _audit_card_turn_decline(
     tier: str,
     held: bool = False,
     web_term: str = "",
+    wake: str = "",
 ) -> None:
     """Record that an auto-approve was withheld because the turn is a Dashboard card's,
-    the call is under a held Bot limit, or an organisation's ``ask`` rule names its web
-    term (*web_term*, ``web_ask_rule.needs_person``).
+    the call is under a held Bot limit, an organisation's ``ask`` rule names its web
+    term (*web_term*, ``web_ask_rule.needs_person``), or the turn is a job's wake that
+    does not follow the chat's mode (*wake*, ``background_tasks.wake_hold_reason``).
 
     Written only for the tiers that decide without asking anyone (the hook
     auto-approve list and session trust or YOLO), where the grant WOULD have applied.
@@ -583,6 +585,9 @@ def _audit_card_turn_decline(
         from kiro_crew.person_ask import decline_audit
 
         error, reason = decline_audit(web_term)
+    elif wake:
+        error = "a background job's end started the turn, which does not take the chat's mode"
+        reason = wake
     else:
         error = "the turn was started by a Dashboard card, which never inherits an auto-approval"
         reason = "card_origin_turn"
@@ -597,6 +602,30 @@ def _audit_card_turn_decline(
         error=error,
         metadata={"reason": reason, "tier": tier},
     )
+
+
+def _note_wake_hold(turn: _ChatTurn, event: Any) -> None:
+    """Say why a job's wake that takes no grant did not take the chat's Trust or YOLO.
+
+    Only where the mode is on and would otherwise have answered: an audit row, and
+    the reason on the call's card (``turn._mode_set_aside``, ``mode_set_aside`` in its
+    permission row). It reads the hold and changes nothing the gate decides. Never raises.
+    """
+    try:
+        from kiro_crew.dashboard import answering_mode
+
+        slot = turn.slot
+        reason = _bg().wake_hold_reason(slot)
+        if not reason or not answering_mode.chat_mode(
+            turn.state, slot, channel_origin=turn._directive_channel_origin, granted=True
+        ):
+            return
+        _audit_card_turn_decline(
+            session_key=turn.session_key, slot=slot, event=event, tier="trust", wake=reason
+        )
+        turn._mode_set_aside = reason
+    except Exception:  # noqa: BLE001 -- the card asks either way; only its reason is lost
+        logger.debug("Could not explain a job wake's held mode", exc_info=True)
 
 
 async def _on_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CONTINUE] | None:
@@ -655,6 +684,9 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # Set only by a deny-rules refusal this request may override (below), and read
     # by _on_permission_prompt's card; every request starts with none.
     turn._deny_override = None
+    # Which rule kept the chat's Trust or YOLO off this request (``_note_wake_hold``),
+    # read by the same card; every request starts with none.
+    turn._mode_set_aside = ""
     # Set once the gate below has fired this request's PreToolUse hooks and they
     # passed. The trust arm and _on_permission_prompt's approved answer read it so
     # the hooks run once per call; every request starts unfired.
@@ -686,7 +718,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # adapted harness (claude, for one) forwards no spec grant, so its calls come here.
     _card_turn = turn._card_origin
     from kiro_crew import mate_held_rules, person_ask
-    from kiro_crew.dashboard import background_grant_end, session_approvals
+    from kiro_crew.dashboard import background_grant_end, deferred_approvals, session_approvals
     from kiro_crew.security import soft_confirm as _soft_confirm
 
     # What the owner's mode and earlier yes answer of the holds below: nothing on a turn
@@ -735,6 +767,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         )
     await _note_held_kinds(turn, event, _held, turn._web_ask)
     _card_turn = _card_turn or bool(_held) or bool(turn._web_ask)
+    _card_turn = _card_turn or await deferred_approvals.flagged_card_waits(turn, event)
     # Read by _on_permission_prompt's timeout note: no auto-approve but YOLO answers
     # this request.
     turn._no_auto_approve = _card_turn
@@ -780,6 +813,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     turn._declined_grant_notices = _declined_grant_notices
     if turn._web_ask and (_line := person_ask.card_notice(turn._web_ask)):
         _declined_grant_notices["web_ask_rule"] = _line
+    if _flag := person_ask.flagged(event):
+        _declined_grant_notices[person_ask.FLAG_TERM] = _flag
     if _held:
         # Redact complete texts before card_notice can truncate a credential.
         _declined_grant_notices["bot_limit_held"] = _redact_display_text(
@@ -992,7 +1027,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 "tool",
                 tool_row("refused", f"{_deny_title} — {_deny_msg}"),
                 "msg msg-tool",
-                meta=_cron_fork_offer_meta(turn, tool_result, _tool_meta(event)),
+                meta=_cron_fork_offer_meta(turn, tool_result, _tool_meta(event, refusal=True)),
             )
             # Broadcast a visible activity event (mirrors the
             # auto-approve branch) so the block isn't silent.
@@ -1171,6 +1206,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                         refusal_reasons=_refusal_reasons,
                         refusal_notices=_refusal_notices,
                         refusal_causes=turn._refusal_causes,
+                        turn=turn,
                     )
                     return _Flow.CONTINUE
                 await _lesson_triggers_advise(turn, event)
@@ -1265,6 +1301,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 refusal_reasons=_refusal_reasons,
                 refusal_notices=_refusal_notices,
                 refusal_causes=turn._refusal_causes,
+                turn=turn,
             )
             return _Flow.CONTINUE
         turn._pre_tool_hooks_fired = True
@@ -1672,6 +1709,9 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         slot_trusted = False
         yolo_active = False
     if _bg().wake_takes_no_grant(turn, slot):
+        if not _card_turn:
+            # A held call or a card's turn names its own reason (above).
+            _note_wake_hold(turn, event)
         slot_trusted = yolo_active = False  # a job's wake a teammate may be behind
     afm_allows = afm_allows and not slot_trusted and not yolo_active
     if (
@@ -1932,7 +1972,7 @@ async def _refuse_overridden_call(turn: _ChatTurn, event: Any, reason: str, *, w
         "tool",
         tool_row("refused", f"{title} — {shown_reason}"),
         "msg msg-tool",
-        meta=_tool_meta(event),
+        meta=_tool_meta(event, refusal=True),
     )
     turn.state.broadcast_ws(
         "activity_event",

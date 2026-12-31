@@ -172,7 +172,7 @@ def test_a_run_that_reads_its_jobs_is_told_the_run_waits_for_them(preview, monke
         settle.release(key)
     expected = today.replace(
         sections.RUNTIME_PROCESS_RULE, sections.JOBS_RUN_RUNTIME_PROCESS_RULE
-    ).replace(sections.WAIT_UNTIL_PID_SENTENCE, sections.JOBS_WAIT_SENTENCE)
+    ).replace(sections.WAIT_UNTIL_PID_SENTENCE, sections.JOBS_NO_SCHEDULE_WAIT_SENTENCE)
     if key.startswith("subagent:"):
         # A sub-agent reads the agent-reader span, whose line on waiting changes too.
         assert sections.AGENT_READER_WAIT_SENTENCE in today
@@ -582,7 +582,8 @@ async def test_a_sub_agents_moved_call_ends_in_its_one_report(run_provider):
         await asyncio.wait_for(manager._tasks[info.id], 30)
     assert events.count("subagent_done") == 1
     assert provider.stream.call_count == 1 and provider.stream_unsolicited.call_count == 1
-    assert "started the build." in info.result and "the build passed." in info.result
+    # The answers of the two turns stand apart.
+    assert info.result == "started the build.\n\nthe build passed."
     assert info.turns == 1 and not info.error
 
 

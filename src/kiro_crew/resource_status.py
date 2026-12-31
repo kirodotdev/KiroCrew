@@ -797,6 +797,12 @@ class ResourceStatus:
             band = " — TIGHT" if self.slice_tasks_tight else ""
             lines.append(f"  Agent slice tasks: {tasks}{band}")
         lines.extend(adaptive_summary_lines())
+        # The gateway loaded the gate's module to install it (``service_boot``). A tool
+        # server never loads it, so it has no gate, and the resource_status tool reads
+        # the gateway's from ``GET /api/spawn/adaptive``.
+        request_limit = sys.modules.get("kiro_crew.agent_sdk.request_limit")
+        if request_limit is not None:
+            lines.extend(request_limit_summary_lines(request_limit.snapshot()))
         return lines
 
 
@@ -1093,6 +1099,53 @@ def adaptive_summary_lines(state: dict | None = None) -> list[str]:
     if counts:
         lines.append("  Decisions: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
     return lines
+
+
+def _throttle_lines(state: dict) -> list[str]:
+    """How many throttles the gate has seen, which it counts with its switch off too."""
+    total = state.get("throttles_total", 0)
+    if not total:
+        return []
+    age = state.get("last_throttle_age_secs")
+    last = "" if age is None else f"; the last {age} s ago"
+    return [f"  Throttles: {total} since start{last}"]
+
+
+def request_limit_summary_lines(state: dict | None) -> list[str]:
+    """The Kiro request limit gate's ``resource_status`` lines for one snapshot.
+
+    *state* is ``acp.request_limit_gate.snapshot()`` in the gateway, or the
+    ``request_limit`` field of ``GET /api/spawn/adaptive`` in a tool server, which has
+    no gate of its own. None gives no lines.
+    """
+    if not state:
+        return []
+    head = "Kiro request limit (one gate for every Kiro prompt in the gateway):"
+    if not state.get("enabled", True):
+        off = "  Off (agent.request_limit_gate=false): every prompt is sent at once"
+        return [head, off, *_throttle_lines(state)]
+    waiting = state.get("waiting") or {}
+    queued = sum(int(v) for v in waiting.values() if isinstance(v, int))
+    in_flight = state.get("in_flight", 0)
+    if state.get("state") == "cooling":
+        now = (
+            f"  Cooling for {state.get('cool_remaining_secs', 0):.0f} s after a throttle; "
+            f"then a soft cap of {state.get('limit')} prompts in flight"
+        )
+    elif state.get("state") == "capped":
+        now = (
+            f"  Soft cap of {state.get('limit')} prompts in flight, learned from throttles. "
+            "Typed turns and long-held prompts can go over it"
+        )
+    else:
+        now = "  Open: no throttle seen recently, nothing is held"
+    lines = [head, now, f"  In flight: {in_flight}   waiting: {queued}"]
+    if queued:
+        lines[-1] += (
+            f" (typed {waiting.get('interactive', 0)}, other {waiting.get('normal', 0)}, "
+            f"sub-agents {waiting.get('background', 0)})"
+        )
+    return lines + _throttle_lines(state)
 
 
 def _health_reading(value: object, digits: int | None = None) -> str:

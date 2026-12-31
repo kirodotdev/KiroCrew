@@ -172,22 +172,39 @@ def test_keep_records_the_stored_values_and_silences_the_report(home, capsys):
     assert "recorded as intentional" in capsys.readouterr().out
 
 
+_RESTART_BOUND = "dashboard.loop_stall_exit_after_secs"
+
+
+def _store_a_restart_bound_drift(home: Path) -> None:
+    stored = {**DRIFTED, "dashboard": {"loop_stall_exit_after_secs": 25}}
+    (home / "config.json").write_text(json.dumps(stored), encoding="utf-8")
+
+
 def test_the_restart_hint_names_only_restart_bound_keys(home, capsys):
     """The schema's ``restart=True`` mark decides the hint, so a key the mark leaves
-    hot is not sent through a restart. ``forward_declared_env`` is marked;
-    ``autocompact_pct`` is not."""
+    hot is not sent through a restart. ``loop_stall_exit_after_secs`` is marked;
+    ``autocompact_pct`` is not, and ``forward_declared_env`` restarts the shared MCP
+    servers alone from the live watcher."""
     from kiro_crew.config.schema import requires_restart
 
-    assert requires_restart("mcp_gateway.forward_declared_env")
+    _store_a_restart_bound_drift(home)
+    assert requires_restart(_RESTART_BOUND)
     assert not requires_restart("session.autocompact_pct")
+    assert not requires_restart("mcp_gateway.forward_declared_env")
     _run(_args(adopt=True), home)
     out = capsys.readouterr().out
     assert "session.autocompact_pct removed" in out
     assert "mcp_gateway.forward_declared_env removed" in out
     restart = [line for line in out.splitlines() if "Restart the gateway" in line]
-    assert restart == [
-        "Restart the gateway for a running instance to pick up: mcp_gateway.forward_declared_env"
-    ]
+    assert restart == [f"Restart the gateway for a running instance to pick up: {_RESTART_BOUND}"]
+    # Its part restarts with no gateway restart, and the notice says what that interrupts.
+    from kiro_crew.config.component_parts import PARTS
+
+    assert (
+        f"A running gateway restarts {PARTS['mcp_broker'].label} alone to pick up: "
+        "mcp_gateway.forward_declared_env"
+    ) in out
+    assert f"  Interrupts: {PARTS['mcp_broker'].interrupts}" in out
 
 
 def test_adopting_only_live_keys_asks_for_no_restart(home, capsys):
@@ -295,13 +312,14 @@ def test_an_overlay_shadowed_restart_bound_key_asks_for_no_restart(home, capsys)
     restart would change nothing."""
     from kiro_crew.config.schema import requires_restart
 
-    assert requires_restart("mcp_gateway.forward_declared_env")
+    _store_a_restart_bound_drift(home)
+    assert requires_restart(_RESTART_BOUND)
     (home / "config.local.json").write_text(
-        json.dumps({"mcp_gateway": {"forward_declared_env": False}}), encoding="utf-8"
+        json.dumps({"dashboard": {"loop_stall_exit_after_secs": 25}}), encoding="utf-8"
     )
-    _run(_args(keys=["mcp_gateway.forward_declared_env"], adopt=True), home)
+    _run(_args(keys=[_RESTART_BOUND], adopt=True), home)
     out = capsys.readouterr().out
-    assert "mcp_gateway.forward_declared_env removed from config.json" in out
+    assert f"{_RESTART_BOUND} removed from config.json" in out
     assert "Restart the gateway" not in out
 
 

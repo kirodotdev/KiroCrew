@@ -7,8 +7,8 @@
  * the text a step types or sets: that stays in the chat's History. A call of
  * any other tool is a step that says only what kind of work it is
  * (`StepFamily`), and for a connector its name: no argument, path or title.
- * Steps in a
- * row that read the same show as one row with a count (`stepRows`). A step whose
+ * The panel lists no steps: how the last one went says how a run ended, and its
+ * words (`stepLabel`) say what did not get done. A step whose
  * call did not do what it asked (its approval denied, the gateway refused it, or
  * it answered with an error) says so, whatever `meta.done` says: a returned
  * call is not a done one. The reply is the words the chat shows for its row:
@@ -124,6 +124,8 @@ export interface DesktopAgentFeed {
   /** The request row this feed follows, as one comparable value ('' before
    *  the first): a feed that follows another request is another turn's. */
   request?: string
+  /** The name of the routine whose run this is: no one at the panel asked for it (`meta.routine`). */
+  routine?: string
 }
 
 /** The Computer Use tool *text* is the name of, or null. The whole text must be the name
@@ -261,7 +263,7 @@ function replyWords(content: string, streaming: boolean): string {
   const prose = extractInlineThinking(content, { hidePartial: true }).cleaned
   const { text } = parseOptions(parseGrill(prose).text)
   const shown = streaming ? stripPartialOptionMarker(stripPartialGrillMarker(text)) : text
-  return extractSteeringAcks(shown).cleaned.trim()
+  return extractSteeringAcks(shown, { hidePartial: streaming }).cleaned.trim()
 }
 
 /** Whether *row* starts a request: the person's words, apart from a steer,
@@ -270,14 +272,20 @@ function isRequestRow(row: ChatMessage): boolean {
   return row.role === 'user' && row.meta?.steer !== true
 }
 
+/** The name of the routine whose run begins at *row*, its notice. */
+const routineOf = (row: ChatMessage): string | undefined =>
+  row.role === 'notice' && typeof row.meta?.routine === 'string' ? row.meta.routine : undefined
+
 const ENDINGS = ['needs-you', 'not-done'] as const
 
-/** The feed of the request the person sent last. *log*: the chat's tool log,
+/** The feed of the request the person sent last, or of the routine's run that began since. *log*: the chat's tool log,
  *  which carries each call's answer while the turn is live. */
 export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly ToolActivity[] = []): DesktopAgentFeed {
   let start = 0
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (isRequestRow(messages[i])) { start = i + 1; break }
+  let asked: ChatMessage | undefined
+  for (let i = messages.length - 1; i >= 0 && !asked; i -= 1) {
+    // A routine works in one chat of its own, and each run begins with its notice.
+    if (isRequestRow(messages[i]) || routineOf(messages[i])) { asked = messages[i]; start = i + 1 }
   }
   const rows = messages.slice(start)
   const computer = new Set(rows.flatMap((row, i) => stepFromRow(row, i)?.id ?? []))
@@ -287,6 +295,7 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
   let replyLast = false
   let streaming = false
   let ending: DesktopAgentFeed['ending']
+  const routine = asked && routineOf(asked)
   for (let i = start; i < messages.length; i += 1) {
     const row = messages[i]
     const step = stepFromRow(row, i) ?? otherStep(row, i)
@@ -301,38 +310,8 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
       if (text) { reply = text; replyLast = true; streaming = row.role === 'streaming'; ending = ENDINGS.find(e => e === row.meta?.ending) }
     }
   }
-  const asked = start > 0 ? messages[start - 1] : undefined
   const request = asked ? [asked.ts ?? '', asked.content ?? ''].join('\u0000') : ''
-  return { steps, reply, replyLast, streaming, ending, request }
-}
-
-/** One row of the step list: a run of consecutive steps that read the same
- *  (the same tool, app and key, and the same mark: returned or not, done or
- *  not done), shown once with how many it stands for. It keeps the first
- *  step's id, so the row stays put while the run grows. */
-export interface DesktopAgentStepRow extends DesktopAgentStep {
-  /** How many steps the row stands for, at least 1. */
-  count: number
-}
-
-function sameRow(row: DesktopAgentStepRow, step: DesktopAgentStep): boolean {
-  return row.tool === step.tool && row.app === step.app && row.key === step.key
-    && row.done === step.done && (row.failed || row.error === true) === (step.failed || step.error === true)
-}
-
-/** *steps* as the list shows them: each run of steps that read the same folds
- *  into one row with its count. */
-export function stepRows(steps: readonly DesktopAgentStep[]): DesktopAgentStepRow[] {
-  const rows: DesktopAgentStepRow[] = []
-  for (const step of steps) {
-    const last = rows[rows.length - 1]
-    if (last && sameRow(last, step)) {
-      rows[rows.length - 1] = { ...last, count: last.count + 1 }
-    } else {
-      rows.push({ ...step, count: 1 })
-    }
-  }
-  return rows
+  return { steps, reply, replyLast, streaming, ending, request, ...(routine ? { routine } : {}) }
 }
 
 /** The words a step shows, in the reader's language. */

@@ -3,11 +3,12 @@
 The hold (``computer_use.desktop_agent.hold``) keeps the run; what still works for it is
 read here, from the sub-agent manager's one read of the chat's spawn tree
 (``subagent_manager.spawn_tree``). :func:`turn_over` runs at each end of the desktop chat's
-turn. While a sub-agent the chat started, or the report of one, still has work, the run goes
-on and :func:`_watch` ends it once nothing is left, also where no further turn would. Work
-nobody can read ends the run. :class:`RunStop` is the person's Stop: the turn, every
-sub-agent, and each card one of them waits on. It owns what it took at the press, goes on
-until nothing of that is left, and no ask is taken before.
+turn. While a sub-agent the chat started, or the report of one, still has work, or an
+approval card the turn did not wait out is open, the run goes on and :func:`_watch` ends it
+once nothing is left, also where no further turn would. Work nobody can read ends the run.
+:class:`RunStop` is the person's Stop: the turn, every sub-agent, and each card one of them
+waits on. It owns what it took at the press, goes on until nothing of that is
+left, and no ask is taken before.
 """
 
 from __future__ import annotations
@@ -35,22 +36,76 @@ STOP_KEEP_SECS = 30.0
 
 
 async def _work_left(state: Any, slot: Any, session_key: str) -> "bool | None":
-    """Whether a sub-agent of *slot*'s chat, at any depth, still has work, or a report of
-    one is on its way into the chat. ``None`` when nobody can tell."""
-    from kiro_crew.dashboard import stop_report_hold
-    from kiro_crew.subagent_manager import spawn_tree
+    """Whether a sub-agent of *slot*'s chat, at any depth, still has work, a report of one is
+    on its way into the chat, or work waits on an approval card the turn went on without
+    (``deferred_approvals``), also while the answer to one waits in the queue, for example
+    behind a sign-in. ``None`` when nobody can tell."""
+    from kiro_crew.dashboard import deferred_approvals, stop_report_hold
 
     # A person's Stop on the chat page leaves the sub-agents, and ends their run.
     if state._slots.get(slot.key) is not slot or stop_report_hold.holds(slot):
         return False
+    works = await _works_on(state, slot, session_key)
+    return works if works is None else works or deferred_approvals.work_waits_on_card(slot)
+
+
+async def _works_on(state: Any, slot: Any, session_key: str) -> "bool | None":
+    """:func:`_work_left` but for what waits on a card."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import APPROVAL_ANSWERED_PROMPT_KIND
+
+    at_work = await helpers_at_work(state, session_key)
+    if at_work is None:
+        return None
+    summary = slot._synthesis_inflight or slot._synthesis_recheck is not None
+    return bool(
+        at_work
+        or summary
+        or slot._subagent_deliveries_inflight
+        or any(item.get("kind") == APPROVAL_ANSWERED_PROMPT_KIND for item in slot._queue)
+    )
+
+
+async def helpers_at_work(state: Any, session_key: str) -> "bool | None":
+    """Whether a sub-agent under *session_key* has work, ``None`` when nobody can tell."""
+    from kiro_crew.subagent_manager import spawn_tree
+
     manager = getattr(state, "subagents", None)
     try:
-        at_work = manager is not None and await spawn_tree.tree_at_work(manager, session_key)
+        return manager is not None and bool(await spawn_tree.tree_at_work(manager, session_key))
     except Exception:
         logger.warning("the desktop agent's sub-agents could not be read", exc_info=True)
         return None
-    summary = slot._synthesis_inflight or slot._synthesis_recheck is not None
-    return bool(at_work or summary or slot._subagent_deliveries_inflight)
+
+
+def waits_at_card(slot: Any) -> bool:
+    """Whether *slot*'s chat does nothing itself and has an open card that its turn went on
+    without. Its sub-agents are not looked at (:func:`only_a_card_waits`)."""
+    from kiro_crew.dashboard import deferred_approvals
+
+    works = slot.running or slot._card_answers_out or _report_owed(slot)
+    return not works and deferred_approvals.has_open_card(slot)
+
+
+async def only_a_card_waits(state: Any, slot: Any, session_key: str) -> bool:
+    """Whether nothing of *slot*'s run works any more and it is open for a card alone."""
+    # Again after the look at the helpers: the person can have answered meanwhile.
+    return (
+        waits_at_card(slot)
+        and await _works_on(state, slot, session_key) is False
+        and waits_at_card(slot)
+    )
+
+
+async def run_at_card(agent: Any) -> int:
+    """The number of the run that goes on, when an open card alone keeps it: another one may go
+    before it (``Hold.start_run``, *past*). 0 for any other, such as one that is paused, and for
+    none."""
+    from kiro_crew.computer_use.desktop_agent import hold
+
+    run = agent.hold.snapshot()
+    slot = agent.run_slot(run) if run.helpers and run.state == hold.RUN_RUNNING else None
+    waits = slot is not None and await only_a_card_waits(agent.state, slot, run.session_key)
+    return run.run_id if waits else 0
 
 
 async def turn_over(state: Any, slot: Any) -> None:
@@ -78,7 +133,18 @@ async def turn_over(state: Any, slot: Any) -> None:
         if after.helpers and after.run_id == run.run_id and not run.helpers:
             _track(state, _watch(state, slot, session_key, run.run_id))
         return
-    held.turn_ended(session_key, reason=_reason(left), run_id=run.run_id)
+    _run_is_over(state, session_key, left, run.run_id)
+
+
+def _run_is_over(state: Any, session_key: str, left: "bool | None", run_id: int) -> None:
+    """End run *run_id*. A paused one whose work nobody can read is over too, and what waits
+    behind it stays paused: only the person's Resume starts that."""
+    from kiro_crew.computer_use.desktop_agent import hold
+    from kiro_crew.dashboard.handlers.computer_use_desktop_agent import bound_agent
+
+    if (agent := bound_agent(state)) is not None:
+        agent.line.keep_paused()  # the pause can be newer than the line's last look
+    hold.get_hold().turn_ended(session_key, reason=_reason(left), run_id=run_id)
 
 
 def _report_owed(slot: Any) -> bool:
@@ -100,8 +166,9 @@ def _reason(left: "bool | None") -> str:
 
 
 async def _watch(state: Any, slot: Any, session_key: str, run_id: int) -> None:
-    """End run *run_id* once nothing of it is left. A turn of the chat asks again at its own
-    end, and another run is not this one's to end."""
+    """End run *run_id* once nothing of it is left, also while it is set aside for another one
+    (``Hold.is_aside``). A turn of the chat asks again at its own end, and another run is not
+    this one's to end."""
     from kiro_crew.computer_use.desktop_agent import hold
 
     held = hold.get_hold()
@@ -109,15 +176,15 @@ async def _watch(state: Any, slot: Any, session_key: str, run_id: int) -> None:
     left: "bool | None" = False
     while quiet < WATCH_LOOKS and left is not None:
         await asyncio.sleep(WATCH_SECS)
-        run = held.snapshot()
-        if not run.turn_open or run.run_id != run_id:
+        if not held.is_open(run_id):
             return
-        if run.state == hold.RUN_STOPPED:
+        run = held.snapshot()
+        if run.run_id == run_id and run.state == hold.RUN_STOPPED:
             break
         # Work nobody can read is not waited on, whatever else goes on.
         left = await _work_left(state, slot, session_key)
         quiet = 0 if left or slot.running else quiet + 1
-    held.turn_ended(session_key, reason=_reason(left), run_id=run_id)
+    _run_is_over(state, session_key, left, run_id)
 
 
 class RunStop:
@@ -131,9 +198,11 @@ class RunStop:
     (:meth:`press_again`).
     """
 
-    def __init__(self, state: Any, run: Any, slot: Any) -> None:
+    def __init__(self, state: Any, run: Any, slot: Any, *, escalate: bool = True) -> None:
         """No await: what is owned is taken in the moment of the press. *slot* is the chat of
-        *run*, or ``None`` when it is closed: then only its sub-agents are left to end."""
+        *run*, or ``None`` when it is closed: then only its sub-agents are left to end.
+        *escalate*: whether it can be the second press on the chat's Stop."""
+        from kiro_crew.dashboard import desktop_run
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
         from kiro_crew.subagent_manager import spawn_tree
 
@@ -148,10 +217,12 @@ class RunStop:
         self._waited: set[Any] = set()
         if slot is not None:
             slot._desktop_stopping = True
-            self._waited = {entry.get("id") for entry in slot._queue}
+            # A request of the panel stays queued: its turn says that it was not started.
+            queue = [entry for entry in slot._queue if not desktop_run.is_request(slot, entry)]
+            self._waited = {entry.get("id") for entry in queue}
         self._bound = asyncio.get_running_loop().call_later(STOP_KEEP_SECS, self._let_go)
         self._discard()
-        self._stopping = _track(state, self._stop_turn(escalate=True))
+        self._stopping = _track(state, self._stop_turn(escalate=escalate))
         self.work = _track(state, self._end())
 
     def _discard(self) -> None:
@@ -265,4 +336,11 @@ def _track(state: Any, work: "Coroutine[Any, Any, _T]") -> "asyncio.Task[_T]":
     return task
 
 
-__all__ = ["RunStop", "slot_of", "turn_over"]
+__all__ = [
+    "RunStop",
+    "only_a_card_waits",
+    "run_at_card",
+    "slot_of",
+    "turn_over",
+    "waits_at_card",
+]

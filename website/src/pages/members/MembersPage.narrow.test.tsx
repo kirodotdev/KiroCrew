@@ -5,13 +5,14 @@
  * src/test/MembersPageTestUtils.tsx (their shared fixtures) carry the same api
  * mock and module stubs below, word for word: change them together. */
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
-import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
+import { screen, fireEvent, waitFor, act, within, renderHook } from '@testing-library/react'
 import { Route, Routes, useNavigate } from 'react-router-dom'
-import { renderWithProviders } from '../../test/helpers'
+import { createTestStore, renderWithProviders } from '../../test/helpers'
+import { requestMessageJump, usePendingMessageJump } from '../../lib/pendingMessageJump'
 import { scopeOpen } from '../../guide/liveRegistry'
 import { NavigationLeaveGuardProvider } from '../../components/NavigationLeaveGuard'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
-import { markSlotRead, markSlotUnread } from '../../store/dashboardSlice'
+import { markSlotRead, markSlotUnread, markSlotUnreadFrom } from '../../store/dashboardSlice'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
 import { __resetPaneDraftsForTests } from '../../utils/chatPaneDrafts'
 import { _resetViewedThreadForTests } from '../../lib/viewedThread'
@@ -486,6 +487,32 @@ describe('MembersPage default member, memory and URL', () => {
       act(() => { store.dispatch(markSlotRead('member-alpha')) })
       await waitFor(() => expect(screen.queryByTestId('member-back-unread-dot')).toBeNull())
       expect(screen.getByTestId('member-back')).toHaveAccessibleName('Toggle bots')
+    })
+
+    it("keeps Mark unread on a reply of the open Bot's chat, and still reads a new reply (#63176)", async () => {
+      localStorage.setItem(LAST_MEMBER_KEY, 'beta')
+      const { store } = await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=beta' })
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      // A reply's More menu → Mark unread from here: the open chat must not read it away.
+      // act() flushes the commit and its effects, the read effect included.
+      act(() => { store.dispatch(markSlotUnreadFrom({ slot: 'member-beta', ts: '2026-12-30T18:01:00+00:00', mid: 'm-1' })) })
+      expect(store.getState().dashboard.unreadFrom?.['member-beta']).toMatchObject({ mid: 'm-1' })
+      // Marking it read again, then a new reply landing while it is open: read at once, as before.
+      act(() => { store.dispatch(markSlotRead('member-beta')) })
+      act(() => { store.dispatch(markSlotUnread({ slot: 'member-beta' })) })
+      await waitFor(() => expect(store.getState().dashboard.unreadSlots).not.toContain('member-beta'))
+    })
+
+    it('opens a copied link at its message while the Bot has a reply marked unread (#63176)', async () => {
+      localStorage.setItem(LAST_MEMBER_KEY, 'beta')
+      const store = createTestStore()
+      store.dispatch(markSlotUnreadFrom({ slot: 'member-beta', ts: '2026-12-30T18:09:00+00:00', mid: 'm-9' }))
+      // The chat page's redirect asked for the linked message before the Bots page opened.
+      requestMessageJump({ slotKey: 'member-beta', ts: '2026-12-30T18:01:00+00:00', mid: 'm-1' })
+      await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=beta', store })
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      const pending = renderHook(() => usePendingMessageJump()).result.current
+      expect(pending).toMatchObject({ slotKey: 'member-beta', ts: '2026-12-30T18:01:00+00:00', mid: 'm-1' })
     })
 
     it('the chat runs to the page gutter: the card row adds its right inset only from md up', async () => {

@@ -109,6 +109,23 @@ def _line(row: dict[str, Any]) -> str:
     return f"- {row['id']} ({row['when']}), next {nxt}: {_framed(said[:200])}"
 
 
+def _after_set(when: dict[str, Any], made: dict[str, Any]) -> str:
+    """How the schedule just set ends: the model loads a tool by name, so the answer names
+    the one that ends it, and a cron rule that comes at all has no end date of its own."""
+    from kiro_crew.cron_service.schedule import returns_in_later_years
+
+    said = " To cancel or replace it, use kirocrew-core's cancel tool with that id."
+    expr = when.get("cron_expr")
+    if not expr or not made["next"]:
+        return said
+    again = "comes back in later years" if returns_in_later_years(expr) else "repeats"
+    return (
+        f"{said} It {again} with no end date. If the user gave one, now also schedule, with at "
+        f"just after the last time, a text that says to cancel {made['id']}. If that is not set, "
+        "or no end was given, it goes on, and you tell the user so. To stop early, cancel both."
+    )
+
+
 async def _answer(
     wakes: ChatWakes,
     chat: Conversation | None,
@@ -159,7 +176,7 @@ async def _answer(
                 f"to end, or for a closed chat to open. id: {made['id']}. To wake once, cancel "
                 "it and use in_seconds."
             )
-        return f"Set. This chat wakes next at {nxt}. id: {made['id']}"
+        return f"Set. This chat wakes next at {nxt}. id: {made['id']}.{_after_set(when, made)}"
     if op == "list":
         rows = await wakes.list(chat) if chat is not None else []
         return "\n".join(_line(row) for row in rows) or "No schedule wakes this chat."
@@ -228,6 +245,7 @@ async def _is_its_call(
 async def api_automation(request: web.Request) -> web.Response:
     """Answer one call of the schedule tools for the caller's own, attested chat."""
     from kiro_crew.channel_host import wake_rights
+    from kiro_crew.dashboard import webhook_wake_rows
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
     from kiro_crew.portable_events.api import Fault
 
@@ -266,6 +284,14 @@ async def api_automation(request: web.Request) -> web.Response:
     chat = None
     if slot is not None and wakes is not None:
         chat = await _conversation(state, slot, op)
+    ours = not (
+        slot is None
+        or turn is None
+        or slot.task is not turn
+        or turn.done()
+        or state.get_slot(slot.key) is not slot
+        or effective_session_key(slot) != session_key
+    )
     if wakes is None:
         # No chat inbox on this gateway (``default_store.inbox``): no schedule, no event.
         if _is_event_call({**args, "op": op}):
@@ -274,14 +300,7 @@ async def api_automation(request: web.Request) -> web.Response:
             text = await asyncio.to_thread(events_not_running)
         else:
             text = _OFF
-    elif (
-        slot is None
-        or turn is None
-        or slot.task is not turn
-        or turn.done()
-        or state.get_slot(slot.key) is not slot
-        or effective_session_key(slot) != session_key
-    ):
+    elif not ours:
         text = _NO_CHAT
     else:
         try:
@@ -303,4 +322,9 @@ async def api_automation(request: web.Request) -> web.Response:
             code = exc.code if isinstance(exc, Fault) else type(exc).__name__
             logger.warning("automation: a call of %s failed: %s", slot.key, code)
             text = _UNCLEAR.format(code)
+    if ours and slot is not None and op == "list" and not _is_event_call({**args, "op": op}):
+        # Webhook connections need no chat inbox and no saved chat: they send to the tab.
+        # Read from the token store, the one record of a connection.
+        hooked = await webhook_wake_rows.listing(state, slot.key, session_key)
+        text = f"{text}\n{hooked}" if hooked else text
     return web.json_response({"ok": True, "text": text})

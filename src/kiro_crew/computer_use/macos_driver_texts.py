@@ -189,6 +189,7 @@ def _page_never_drawn(app: AppRef, rec: ElementRec) -> DriverResult:
     return DriverResult(
         ok=False,
         text=_REFUSAL_PAGE_NEVER_DRAWN.format(index=rec.index, app=app.bundle_id or app.name),
+        unsupported=True,
     )
 
 
@@ -197,6 +198,7 @@ def _page_takes_no_press(app: AppRef, rec: ElementRec) -> DriverResult:
     return DriverResult(
         ok=False,
         text=_REFUSAL_PAGE_TAKES_NO_PRESS.format(index=rec.index, app=app.bundle_id or app.name),
+        unsupported=True,
     )
 
 
@@ -220,4 +222,6 @@ def _action_failed(app: AppRef, rec: ElementRec, action: str, err: int) -> Drive
             app=app.bundle_id or app.name,
             detail=detail,
         ),
+        unsupported=err
+        in (macos_ffi.AX_ERR_ACTION_UNSUPPORTED, macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED),
     )

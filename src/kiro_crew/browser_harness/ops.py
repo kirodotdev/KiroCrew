@@ -240,6 +240,9 @@ class OpContext:
     #: The app's approved ``browserSites`` when the session is an app's own, so an
     #: app browser recipe judges them again inside its click call; empty otherwise.
     sites: tuple[str, ...] = ()
+    #: The session is a read-only app's own (``permissions.browserReadOnly``): the route
+    #: binds it to a bare context of its own (``session_contexts.prepare_bare``).
+    read_only_app: bool = False
     screenshot_dir: Path = field(default_factory=lambda: Path(os.getcwd()))
     sleep: _SleepFn = _no_sleep
     now: Callable[[], float] = time.monotonic
@@ -287,6 +290,8 @@ class OpContext:
     #: sends exactly these and never expands the entries again, so a file added to a
     #: folder after the card is never sent.
     upload_groups: tuple[list[Any], int] | None = None
+    #: The token of the copy the chat made of an ``upload``'s files (``upload_copy``).
+    upload_copy: str = ""
     #: Whether the governance ceiling lets this caller read a path (``filesystem.read``).
     #: ``upload`` asks it for every file a folder or glob expands to: the tool gate
     #: judged only the entries as written.

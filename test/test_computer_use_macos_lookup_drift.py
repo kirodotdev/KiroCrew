@@ -49,6 +49,7 @@ from kiro_crew.computer_use import lookup_drift, macos_driver, macos_ffi, macos_
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import session_macos, snapshot_macos, stuck_windows
 from kiro_crew.computer_use import tools as cu_tools
+from kiro_crew.computer_use import what_changed
 from kiro_crew.computer_use.backend import ComputerUseBackend, UnsupportedBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.types import (
@@ -221,8 +222,12 @@ class TestTheServiceMakesNoWalkForIt:
         ):
             assert backend.lookup_checks_drift is False, backend.__name__
 
-    def test_a_click_walks_the_window_twice(self, keystone: Path, mac: _Fakes, walks: list[int]):
+    def test_a_click_walks_the_window_twice(
+        self, keystone: Path, mac: _Fakes, walks: list[int], monkeypatch: pytest.MonkeyPatch
+    ):
         """The lookup and the refresh; no walk before them."""
+        # Nothing changes here, so the refresh would be made again for a moment.
+        monkeypatch.setattr(what_changed, "WAIT_SECS", 0.0)
         handles = _read(keystone, mac)
         walks.clear()
 

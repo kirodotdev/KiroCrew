@@ -6,7 +6,8 @@ When the model refuses that prompt (a throttle, a dropped connection) the engine
 it, restore included, and a bare "[Continue]" retry makes the agent answer the message
 BEFORE the last one. Pinned: every prompt carries the cut turn until one lands, over the
 automatic ladder and over a second Resume press after the ladder gave up; the turn after
-a landed one does not carry it again, and a finished turn is never restored.
+a landed one does not carry it again, and a finished turn is never restored. No attempt
+quotes a system notice the gateway wrote into the cut turn.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from chat_test_helpers import _make_state
 from test_dashboard_chat import TestRunChatTransientRetry as _TransientSuite
 from test_dashboard_chat_transient_throttle import _THROTTLE_FRAME, _KasHistory
 
+from kiro_crew.dashboard import chat_utils
 from kiro_crew.dashboard.chat_utils import _MANUAL_CONTINUE_MSG, _MANUAL_RESUME_MSG
 
 _CUT = "Reply with exactly MSG-2"
@@ -84,11 +86,15 @@ async def _press_resume(state, slot, text: str = _MANUAL_RESUME_MSG) -> None:
 
 
 @pytest.mark.asyncio
-async def test_each_retry_of_a_throttled_resume_carries_the_cut_request(tmp_path, monkeypatch):
+@pytest.mark.parametrize("text_name", ["_MANUAL_RESUME_MSG", "_AUTO_RESUME_MSG"])
+async def test_each_retry_of_a_throttled_resume_carries_the_cut_request(
+    tmp_path, monkeypatch, text_name
+):
+    text = getattr(chat_utils, text_name)
     kas = _KasHistory(failures=2, frame=_THROTTLE_FRAME)
     state, slot = _resumed_chat(tmp_path, monkeypatch, kas)
 
-    await _press_resume(state, slot)
+    await _press_resume(state, slot, text)
 
     assert kas.calls == 3
     # The two refused prompts are rewound, so the one the model answered is all it saw.
@@ -97,7 +103,7 @@ async def test_each_retry_of_a_throttled_resume_carries_the_cut_request(tmp_path
     assert _CUT in kas.history[0]
 
     # It landed, so a later continuation on the same session owes nothing.
-    await _press_resume(state, slot)
+    await _press_resume(state, slot, text)
     assert not kas.history[1].startswith("[INTERRUPTED TURN")
 
 
@@ -117,6 +123,16 @@ async def test_a_second_resume_after_the_ladder_gave_up_carries_it_too(tmp_path,
 
 
 @pytest.mark.asyncio
+async def test_a_resumed_turn_ends_the_note_that_a_person_stopped_it(tmp_path, monkeypatch):
+    from kiro_crew import worker_ended
+
+    state, slot = _resumed_chat(tmp_path, monkeypatch, _KasHistory(failures=0, frame=""))
+    worker_ended.note(slot.key, worker_ended.STOPPED)
+    await _press_resume(state, slot)
+    assert worker_ended.current(slot.key) is None
+
+
+@pytest.mark.asyncio
 async def test_a_retry_with_a_notice_in_front_carries_it_too(tmp_path, monkeypatch):
     kas = _KasHistory(failures=1, frame=_THROTTLE_FRAME)
     state, slot = _resumed_chat(tmp_path, monkeypatch, kas)
@@ -126,6 +142,47 @@ async def test_a_retry_with_a_notice_in_front_carries_it_too(tmp_path, monkeypat
 
     assert "the lint run timed out" in kas.history[0]
     assert kas.history[0].startswith("[INTERRUPTED TURN") and _CUT in kas.history[0]
+
+
+class _EveryPrompt(_KasHistory):
+    """Also keeps the prompts the model refused, which the session's history drops."""
+
+    def __init__(self, failures: int, frame: dict) -> None:
+        super().__init__(failures, frame)
+        self.sent: list[str] = []
+
+    async def stream(self, msg):
+        self.sent.append(msg)
+        async for event in super().stream(msg):
+            yield event
+
+
+@pytest.mark.asyncio
+async def test_no_attempt_of_a_refused_resume_quotes_a_gateway_notice(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.chat_turn.recovery import (
+        COMPACT_AFTER_TURN_NOTICE,
+        COMPACT_AFTER_TURN_NOTICE_KIND,
+    )
+
+    kas = _EveryPrompt(failures=2, frame=_THROTTLE_FRAME)
+    state, slot = _resumed_chat(tmp_path, monkeypatch, kas)
+    slot.append("assistant", "Working on MSG-2")
+    notice = COMPACT_AFTER_TURN_NOTICE.format(pct=81.0, limit=80.0)
+    slot.append(
+        "assistant",
+        notice,
+        "msg msg-a",
+        meta={"kind": "compaction", "notice": COMPACT_AFTER_TURN_NOTICE_KIND},
+    )
+
+    await _press_resume(state, slot)
+
+    # Two refused attempts and the one that landed: each carried the block, none the notice.
+    assert len(kas.sent) == 3
+    for prompt in kas.sent:
+        assert prompt.startswith("[INTERRUPTED TURN")
+        assert "Working on MSG-2" in prompt
+        assert notice not in prompt
 
 
 @pytest.mark.asyncio

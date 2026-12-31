@@ -154,8 +154,9 @@ def _short(text: Any) -> str:
 def _offered(row: Mapping[str, Any]) -> list[str]:
     """Every choice an idle slot's last reply offers: the dashboard's ``offeredReplyOptions``.
 
-    None while the slot runs, was interrupted or has a queued message. Both read
-    ``test/fixtures/inbox_rule_cases.json``.
+    None while the slot runs, its newest turn was interrupted or it has a queued
+    message. A turn cut below finished wake-ups (``interrupted_below_wakes``) is only
+    Resume's. Both read ``test/fixtures/inbox_rule_cases.json``.
     """
     if not row.get("has_options"):
         return []
@@ -163,7 +164,7 @@ def _offered(row: Mapping[str, Any]) -> list[str]:
     if (
         not offered
         or row.get("running")
-        or row.get("interrupted")
+        or (row.get("interrupted") and not row.get("interrupted_below_wakes"))
         or (row.get("queue_depth") or 0) > 0
     ):
         return []
@@ -341,10 +342,11 @@ def _native_item(key: str, root: str, ts: float, info: Mapping[str, Any]) -> dic
         "ts": ts,
         "title": _short(info.get("tool")),
         "summary": _short(info.get("tool_purpose") or info.get("tool_input")),
-        # Its own request only: each of the others has an item of its own.
+        # Its own request only: each of the others has an item of its own. ``card`` is for the
+        # chat's own page: it can hold what only the chat shows (``person_ask.flag_card_mark``).
         "payload": {
             "origin": "native",
-            "approval": {name: value for name, value in info.items() if name != "more"},
+            "approval": {k: v for k, v in info.items() if k not in ("more", "card")},
         },
         "answer": answer,
         "open": root or key,

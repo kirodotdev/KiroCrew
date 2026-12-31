@@ -113,6 +113,7 @@ describe('KiroPrerequisiteGate agent picker copy (UX round 5)', () => {
 
     const useButton = await screen.findByRole('button', { name: /Use Claude Code/ })
     fireEvent.click(useButton)
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     const notice = await screen.findByTestId('other-agent-switch-error')
     // The retry it names is the control that exists in this row, spelled as
     // that control spells itself. No control on this screen is called Try again.

@@ -38,6 +38,7 @@ from kiro_crew.acp.mcp_session_report import (
     WITHHELD_REGISTRY,
     WITHHELD_SWITCHED_OFF,
 )
+from kiro_crew.acp.session_mcp_env_refs import session_env_reference_names
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.mcp_cleanup import (
     KIROCREW_BIN_MCP_SERVERS,
@@ -279,7 +280,11 @@ def _project_mcp_servers(
     out: dict[str, dict[str, Any]] = {}
     registry_mode = _registry_governed()
     gated_off = _gated_off_managed_servers()
-    relayed = _relayed_env_references()
+    # A reference to a name only the session's own env holds goes by name too: the
+    # engine was started with that env and fills it in, so no value crosses the wire.
+    # shortcut: only an exact ``${NAME}`` value is relayed; text around a reference
+    # still resolves against the gateway alone. Upgrade if a spec needs that form.
+    relayed = _relayed_env_references() | session_env_reference_names()
     warned_about_the_marker = False
     launch_key = launch_key or session_key
     # Every scope read once for the whole projection, not per server: the caller's

@@ -188,15 +188,17 @@ index, no changelog narration, run `./scripts/docs-lint.sh` — plus the
 
 ## Tests
 
-Use targeted tests while iterating, then run the change-scoped local test gate
-before a commit:
+Use targeted tests while iterating. The
+[gate before you commit](AGENTS.md#the-gate-before-you-commit) runs the tests related to
+your diff, within a budget of 20 CPU minutes. To run those tests alone:
 
 ```bash
 python3 scripts/local-gate.py
 ```
 
-Test
-structure, isolation, worker limits, frontend commands, and platform traps are
+Do not run the full suites on your computer. CI runs them.
+
+Test structure, isolation, worker limits, frontend commands, and platform traps are
 canonical in [Testing conventions](docs/system-specs/common/testing-conventions.md)
 and [Frontend testing](website/docs/testing.md).
 
@@ -280,12 +282,17 @@ a local `git merge main` or a rebase all work.
    [Real-machine verification](docs/system-specs/common/testing-conventions.md#real-machine-verification).
 5. **Make your change** and add tests (new functions/components should be tested).
 6. **Run the [gate before you commit](AGENTS.md#the-gate-before-you-commit)**
-   before opening a PR; its test step is:
+   before opening a PR. One command runs the CI checks your diff can fail and your
+   computer can run, the related tests included. It compares your branch with the newer
+   `main` of the remotes `origin` and `upstream`, so fetch first. Run it with the Python that has the dev tools
+   (`.venv/bin/python` when that environment is not active):
    ```bash
-   python3 scripts/local-gate.py
+   python3 src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/pre_push_gate.py --working-tree
    ```
 7. **Commit** using [Conventional Commits](https://www.conventionalcommits.org/)
-   (see below), push your branch, and open a **Pull Request against `main`**.
+   (see below), and run the gate once more without `--working-tree`: it checks the commit
+   itself and reuses the slow checks that passed. Then push your branch and open a
+   **Pull Request against `main`**.
 8. **Fill the PR template.** Keep every heading of
    [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) and fill the
    **Goal:** line under Problem / Motivation. The `pr-hygiene` check fails a body

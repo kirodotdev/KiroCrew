@@ -19,7 +19,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
 from kiro_crew import session_storage
-from kiro_crew.channel_host import inbox_worker, wake_rights
+from kiro_crew.channel_host import chat_gone, inbox_worker, wake_rights
 from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef, bind_session_execution
@@ -33,7 +33,7 @@ OLD = f"dashboard_{PLAIN}"
 OLDER = f"dashboard_{OLD}"
 BORN = "2026-01-01T00:00:00Z"
 CHAT = Conversation(NAME, PLAIN, BORN)
-SOON, DAY_LATER = 1.0, chat_wakes._GONE_SECS + 3600.0
+SOON, DAY_LATER = 1.0, chat_gone.GONE_SECS + 3600.0
 
 
 @pytest.fixture
@@ -136,9 +136,9 @@ def test_an_older_name_too_long_for_a_file_is_not_looked_for(state: Any, size: i
     name = "x" * size
     chat = Conversation(name, f"dashboard_{name}", BORN)
     (session_storage.trash_root() / "batch").mkdir(parents=True)
-    assert chat_wakes._is_gone(state, chat, SOON) is False
-    assert chat_wakes._is_gone(state, chat, DAY_LATER) is True
-    assert chat_wakes._is_trashed(chat) is False
+    assert chat_gone.is_gone(state, chat, SOON) is False
+    assert chat_gone.is_gone(state, chat, DAY_LATER) is True
+    assert chat_gone.is_trashed(chat) is False
 
 
 @pytest.mark.asyncio
