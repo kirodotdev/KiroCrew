@@ -230,7 +230,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _app_declared_leaves _hidden_leaves _hardlink_refused_leaves
         _app_declared_readonly_leaves _establish_app_readonly_dirs _app_data_dir_settled
         credential_alias_refused _name_check_targets _same_entry _tree_holds
-        _may_have_another_name
+        _may_have_another_name _ALIAS_SCAN_SLOTS _ALIAS_SCAN_DEADLINE_SECS _bounded_alias_scan
+        _alias_scan
         """.split()),
     "kiro_crew.sandbox_staging": tuple("""
         _materialize_maskable_dirs _materialize_declared_mask_dirs _materialize_live_target_mask_target

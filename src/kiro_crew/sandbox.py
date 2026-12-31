@@ -270,14 +270,18 @@ __all__ = sorted(
 
 if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     from kiro_crew.sandbox_aliases import (  # noqa: F401
+        _ALIAS_SCAN_DEADLINE_SECS,
+        _ALIAS_SCAN_SLOTS,
         _ALIAS_WALK_MAX_ENTRIES,
         _CREW_ALIAS_CHAIN_DEGRADE_LEAVES,
         _CREW_ALIAS_TOLERATED_LEAVES,
         _CREW_HARDLINK_REFUSED_LEAVES,
+        _alias_scan,
         _AliasMask,
         _app_data_dir_settled,
         _app_declared_leaves,
         _app_declared_readonly_leaves,
+        _bounded_alias_scan,
         _establish_app_readonly_dirs,
         _first_linked_component_below,
         _hardlink_refused_leaves,

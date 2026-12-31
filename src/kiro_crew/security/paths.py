@@ -1309,9 +1309,14 @@ def read_gate_disk_targets() -> ReadGateDiskTargets:
     leaves = [*_SENSITIVE_HOME_DIRS, *rows]
     parents = [*_KEYSTONE_ARTIFACT_PARENTS, *app_parents]
     resolved = _resolve_root_anchors(str(Path.home()))
-    from kiro_crew.security import paths_wsl_profiles  # call time: patched by tests
-
-    extra_roots = list(paths_wsl_profiles._wsl_windows_profiles())
+    # Each WSL Windows profile, as written and as its listing resolved it, on this drive
+    # and on every other drive that answered. A users folder whose listing has not
+    # answered names no profile to anchor on, so the set would be partial: refuse.
+    profiles, drives, fenced = resolved.wsl_profiles
+    if fenced:
+        raise OSError(f"the Windows profiles under {fenced[0]} could not be listed")
+    extra_roots = [root for p, real in profiles for root in (p, real)]
+    extra_roots += [root for p, real, _reals in drives for root in (p, real)]
     if resolved.os_home:
         extra_roots.append(resolved.os_home)
 

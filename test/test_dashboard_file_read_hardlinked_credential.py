@@ -311,6 +311,12 @@ async def test_a_hard_linked_project_file_is_served_beside_a_large_refused_direc
     assert "hello" in body
 
 
+def _one_wsl_profile(monkeypatch, gate_paths, profile) -> None:
+    # One profile on this drive, which is not a link: it resolves to itself.
+    listed = (((str(profile), str(profile)),), (), ())
+    monkeypatch.setattr(gate_paths, "_wsl_windows_profiles", lambda **_: listed)
+
+
 def test_a_hard_link_to_a_wsl_windows_profile_leaf_is_refused(
     tmp_path, monkeypatch, only_the_test_home
 ):
@@ -318,10 +324,25 @@ def test_a_hard_link_to_a_wsl_windows_profile_leaf_is_refused(
     from kiro_crew.security import paths as gate_paths
 
     profile = tmp_path / "mnt" / "c" / "Users" / "someone"
-    monkeypatch.setattr(gate_paths, "_wsl_windows_profiles", lambda: (str(profile),))
+    _one_wsl_profile(monkeypatch, gate_paths, profile)
     alias = _link_out(profile / ".kiro" / "crew" / "token_signing.key", tmp_path)
 
     assert _refused(alias) is True
+
+
+def test_a_users_folder_that_was_not_listed_refuses_a_multi_linked_file(
+    tmp_path, monkeypatch, only_the_test_home
+):
+    # A drive whose users folder has not answered names no profile, so the set is partial.
+    from kiro_crew.security import paths as gate_paths
+
+    fenced = str(tmp_path / "mnt" / "d" / "Users")
+    monkeypatch.setattr(gate_paths, "_wsl_windows_profiles", lambda **_: ((), (), (fenced,)))
+    original = tmp_path / "notes.md"
+    original.write_text("hello")
+    os.link(original, tmp_path / "notes-link.md")
+
+    assert _refused(tmp_path / "notes-link.md") is True
 
 
 def test_a_hard_link_under_the_os_home_override_is_refused(
@@ -388,7 +409,7 @@ def test_the_disk_targets_cover_every_target_the_read_gate_matches(
     from kiro_crew.security.paths_lists import _SENSITIVE_HOME_DIRS
 
     profile = tmp_path / "profile"
-    monkeypatch.setattr(gate_paths, "_wsl_windows_profiles", lambda: (str(profile),))
+    _one_wsl_profile(monkeypatch, gate_paths, profile)
     monkeypatch.setenv("KIROCREW_OS_HOME", str(tmp_path / "pod-home"))
     gate = paths_targets._home_dir_targets_uncached(list(_SENSITIVE_HOME_DIRS))
     disk = read_gate_disk_targets().targets
@@ -432,3 +453,55 @@ def test_a_symlink_cycle_in_a_refused_directory_ends_the_walk(tmp_path, only_the
     os.link(original, tmp_path / "notes-link.md")
 
     assert _refused(tmp_path / "notes-link.md") is False
+
+
+def _stall_the_scan(monkeypatch, release):
+    # A target on a mount that does not answer: the scan blocks until the test lets it go.
+    def stalled():
+        release.wait(30)
+        return [], []
+
+    monkeypatch.setattr(sandbox, "_name_check_targets", stalled)
+
+
+def test_a_scan_that_does_not_finish_in_time_refuses_and_frees_the_caller(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    release = threading.Event()
+    _stall_the_scan(monkeypatch, release)
+    monkeypatch.setattr(sandbox, "_ALIAS_SCAN_DEADLINE_SECS", 0.2)
+    original = tmp_path / "notes.md"
+    original.write_text("hello")
+    os.link(original, tmp_path / "notes-link.md")
+    try:
+        started = time.monotonic()
+        refused = _refused(tmp_path / "notes-link.md")
+        waited = time.monotonic() - started
+    finally:
+        release.set()
+
+    assert refused is True
+    assert waited < 5
+
+
+def test_scans_stalled_in_every_slot_refuse_the_next_file_at_once(tmp_path, monkeypatch):
+    import threading
+
+    release = threading.Event()
+    _stall_the_scan(monkeypatch, release)
+    monkeypatch.setattr(sandbox, "_ALIAS_SCAN_SLOTS", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(sandbox, "_ALIAS_SCAN_DEADLINE_SECS", 0.1)
+    original = tmp_path / "notes.md"
+    original.write_text("hello")
+    os.link(original, tmp_path / "notes-link.md")
+    scan_started = []
+    real_scan = sandbox._alias_scan
+    monkeypatch.setattr(sandbox, "_alias_scan", lambda *a: scan_started.append(a) or real_scan(*a))
+    try:
+        assert _refused(tmp_path / "notes-link.md") is True  # times out, holds the slot
+        assert _refused(tmp_path / "notes-link.md") is True  # no slot left
+    finally:
+        release.set()
+
+    assert len(scan_started) == 1

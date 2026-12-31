@@ -1841,8 +1841,8 @@ symlink or a copy, never a hard link. Only a REGULAR FILE can carry a second har
 rather than by judgement.
 
 The gateway's own readers sit outside every mask, so the dashboard file API carries the
-same rule on the descriptor it opened. `_open_checked_file`, the open prefix every
-dashboard file endpoint shares, asks `sandbox.credential_alias_refused()` whether the
+same rule on the descriptor it opened. `_open_checked_file`, the open prefix the file
+read, download, raw, sheet, Office preview, deck, slide, editor and diff readers share, asks `sandbox.credential_alias_refused()` whether the
 opened file is another name of a file the name check refuses, and refuses a yes as a
 sensitive path. The comparison runs only when the file may have another name: two links
 at the fstat, or the opened path gone, replaced or at two links when looked up again
@@ -1858,8 +1858,13 @@ gate anchors a target this list lacks. A file target matches by inode (a symlink
 such as a dotfile-managed `.env` by its referent), a directory target (`~/.ssh`, `~/.aws`,
 an app's mask directory) is walked completely, and an artifact parent's `.tmp` / `.lock`
 children are compared. Every doubt refuses: an unreadable source list, a target that
-exists but cannot be stat'ed, a directory that cannot be listed. An ordinary hard-linked
-project file shares no inode with a target and is still served. Pinned by
+exists but cannot be stat'ed, a directory that cannot be listed, a WSL users folder whose
+profiles could not be listed. The comparison runs on a thread of its own with a deadline
+and at most four at once, so a target on a mount that does not answer holds that thread,
+not a dashboard file worker: a comparison past its deadline, or one with no free slot,
+refuses the file. An ordinary hard-linked project file shares no inode with a target and
+is still served. Content search (`/api/file-grep`) does not open through this prefix and
+is not covered by this check; its hits pass the name fence and the redactor. Pinned by
 `test/test_dashboard_file_read_hardlinked_credential.py`.
 
 Nothing here is silent, and that is part of the decision rather than an accident: a

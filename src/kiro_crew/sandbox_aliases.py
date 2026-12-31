@@ -9,10 +9,12 @@ into: every name here stays readable and patchable as ``kiro_crew.sandbox.<name>
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import shlex
 import stat
+import threading
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1161,10 +1163,53 @@ def credential_alias_refused(info: os.stat_result, path: str) -> bool:
     cannot be read, a target that exists but cannot be stat'ed, a directory that cannot be
     listed. Only a target that is not there (``FileNotFoundError``, ``NotADirectoryError``)
     is skipped. The walk holds one entry at a time and has no file cap.
+
+    The comparison runs on a thread of its own (:func:`_bounded_alias_scan`), so a target on
+    a mount that does not answer holds that thread and not the caller's file worker.
     """
     if not stat.S_ISREG(info.st_mode) or not _may_have_another_name(info, path):
         return False
-    wanted = (info.st_dev, info.st_ino)
+    return _bounded_alias_scan((info.st_dev, info.st_ino), path)
+
+
+#: Alias comparisons that may run at once, one stalled on a mount included. One more refuses.
+_ALIAS_SCAN_SLOTS = threading.BoundedSemaphore(4)
+#: How long a reader waits for one comparison before it refuses the file.
+_ALIAS_SCAN_DEADLINE_SECS = 10.0
+
+
+def _bounded_alias_scan(wanted: tuple[int, int], path: str) -> bool:
+    """:func:`_alias_scan` on a thread of its own, refused when it cannot finish in time.
+
+    A slot is held until the scan returns, so scans stalled on a dead mount use up the slots
+    and every later multi-linked file is refused at once; single-link files never get here.
+    The caller's context travels with the scan, so a resolution deadline armed there holds.
+    """
+    if not _ALIAS_SCAN_SLOTS.acquire(blocking=False):
+        logger.warning("every credential alias check is still running; refusing %s", path)
+        return True
+    answer = [True]
+    finished = threading.Event()
+    context = contextvars.copy_context()
+
+    def scan() -> None:
+        try:
+            answer[0] = context.run(_alias_scan, wanted, path)
+        except Exception:
+            logger.warning("credential alias check failed; refusing %s", path, exc_info=True)
+        finally:
+            _ALIAS_SCAN_SLOTS.release()
+            finished.set()
+
+    threading.Thread(target=scan, name="credential-alias-check", daemon=True).start()
+    if not finished.wait(_ALIAS_SCAN_DEADLINE_SECS):
+        logger.warning("credential alias check did not finish in time; refusing %s", path)
+        return True
+    return answer[0]
+
+
+def _alias_scan(wanted: tuple[int, int], path: str) -> bool:
+    """The comparison :func:`credential_alias_refused` describes, for the file *wanted*."""
     try:
         targets, parents = _name_check_targets()
     except Exception:
