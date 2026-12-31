@@ -196,7 +196,7 @@ def _token(args: argparse.Namespace) -> None:
     run_preflight_checks()
 
     ttl = parse_duration(args.ttl)
-    if ttl is None or ttl <= 0:
+    if ttl is None:
         print(f"❌ Invalid TTL: {args.ttl} (use e.g. 1h, 30m)", file=sys.stderr)
         sys.exit(1)
 
