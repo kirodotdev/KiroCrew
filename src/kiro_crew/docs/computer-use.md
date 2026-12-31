@@ -978,6 +978,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   which show no permission card in any mode: they are off until you turn them on, and turning
   off their switch ends them.
   Your pick stays with that chat, and a chat you already have keeps what it had.
+  When you quit the app and open it again, a panel chat on **Approve for me** goes on in it, also
+  when you picked it yourself. One on another mode starts again on Normal, as other chats do.
   To start every new panel chat on Normal or Reads, choose it under **Approval mode for new
   chats** in Settings > Computer Use > **Ask Kiro Crew**.
   To start every new panel chat on another model, run
