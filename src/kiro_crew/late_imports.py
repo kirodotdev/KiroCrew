@@ -97,6 +97,7 @@ BEHIND_READY = (
 #: look the config watch takes at its files.
 END_OF_START = (
     "kiro_crew.config.config_history_writes",
+    "kiro_crew.config.live_last_good",
     "kiro_crew.config.unstatable",
     "kiro_crew.mcp_gateway.evaluate",
     "kiro_crew.slack.owner_claim",
@@ -118,6 +119,7 @@ REST_OF_A_TURN = (
     "kiro_crew.apps.agent_turn_limits",
     "kiro_crew.apps.crew_api_grant",
     "kiro_crew.computer_use.desktop_agent",
+    "kiro_crew.dashboard.approval_card_wait",
     "kiro_crew.dashboard.completion_steer",
     "kiro_crew.dashboard.crewmate_worker_reload",
     "kiro_crew.dashboard.decision_cards_busy",
@@ -128,6 +130,7 @@ REST_OF_A_TURN = (
     "kiro_crew.dashboard.mcp_watch_turns",
     "kiro_crew.dashboard.relay_spans",
     "kiro_crew.dashboard.resource_wake_held",
+    "kiro_crew.dashboard.mcp_wake_held",
     "kiro_crew.dashboard.session_send_receipts",
     "kiro_crew.dashboard.steer_retract",
     "kiro_crew.dashboard.workflow_step_mode",
@@ -164,6 +167,7 @@ HELD_JOBS = (
 #: A stop, a restart, an update installed at a start and the overnight one, and the
 #: sign-in check of the request that asks for one.
 THE_END = (
+    "kiro_crew._durable_vouch",
     "kiro_crew.adaptive.controller",
     "kiro_crew.apps.pane_ports",
     "kiro_crew.apps.sandboxed_child_host",
@@ -177,6 +181,8 @@ THE_END = (
     "kiro_crew.connected_computers.disable",
     "kiro_crew.connections.warm",
     "kiro_crew.dashboard.goal_reminder",
+    "kiro_crew.dashboard.mcp_subscription_switches",
+    "kiro_crew.dashboard.pending_restart",
     "kiro_crew.dashboard.stale_wake",
     "kiro_crew.dashboard.stop_report_hold",
     "kiro_crew.diag.recorder",

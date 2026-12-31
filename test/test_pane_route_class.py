@@ -80,7 +80,6 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/computer-use/desktop-agent/pause"),
         ("POST", "/api/computer-use/desktop-agent/resume"),
         ("POST", "/api/computer-use/desktop-agent/panel-input"),
-        ("POST", "/api/computer-use/desktop-agent/addressed"),
         ("POST", "/api/computer-use/desktop-agent/opened"),
         ("GET", "/api/computer-use/desktop-agent/voice-provider"),
         ("PUT", "/api/computer-use/desktop-agent/voice-provider"),

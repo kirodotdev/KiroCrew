@@ -128,6 +128,38 @@ class TestOnlyTheOwnerAnswersTheCard:
         fut.cancel()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("spoken, leaves", [(True, True), ("true", False), (False, False)])
+    async def test_a_spoken_phrase_leaves_the_card_open(
+        self, tmp_path, monkeypatch, _patch_sel, spoken, leaves
+    ):
+        """It goes by itself, so it was not said to the card. A question still ends."""
+        from kiro_crew.acp.elicitation import ELICITATION_CANCEL
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.broadcast_ws = MagicMock()
+        slot = _running_slot(state)
+        fut = _open_approval(slot)
+        question = _open_elicitation(slot)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat",
+                json={
+                    "slot": "test",
+                    "message": "use the blue one",
+                    "steer": True,
+                    "meta": {"sendId": "s-1", "spoken": spoken},
+                },
+            )
+            assert (await resp.json()).get("steered") is True
+
+        slot._acp_client.steer.assert_awaited_once_with("use the blue one")
+        assert fut.done() is not leaves
+        assert question.result() == ELICITATION_CANCEL
+        fut.cancel()
+
+    @pytest.mark.asyncio
     async def test_a_launch_steer_leaves_the_card_open(self, tmp_path, monkeypatch, _patch_sel):
         """The owner's dashboard sent it, but software wrote its words: the card
         waits for the owner's own click, and the steer is still delivered."""

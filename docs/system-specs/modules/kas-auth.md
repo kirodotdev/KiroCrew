@@ -33,7 +33,7 @@
 > On the bundle route (`agent.kas_bundle`, [acp-client.md](acp-client.md) § KAS bundle
 > route) Crew spawns its own installed engine and is the auth owner: the callback
 > reaches Crew, and there is no `--auth-method cli` to fall back to. The one
-> exception is `agent.kas_api_key_sign_in` (default on, `restart=True`; a `false` a
+> exception is `agent.kas_api_key_sign_in` (default on, restarts the `kas_engines` part; a `false` a
 > 0.17.0-rc.3 or older release wrote on its own is removed once on load as a superseded default,
 > and the operator's own `false` turns it off): when
 > it is on, KAS machine mode is off (`agent.kas_auth` `machine`
@@ -46,7 +46,7 @@
 > callback), Crew answers no credential callback for that process, and the
 > identity sweep counts the key (`receives_kiro_cli_api_key`), so a key change or a
 > later Kiro sign-in retires the process. A stored sign-in still wins, even an
-> expired one, unless `agent.kas_api_key_first` (default off, `restart=True`) puts
+> expired one, unless `agent.kas_api_key_first` (default off, restarts `kas_engines`) puts
 > the key before it (never on a workload-identity host); the stored sign-in is then
 > kept and unused. With the setting off an ambient key keeps being stripped.
 >
@@ -178,6 +178,11 @@
 > last chat, as before.
 > A marked chat is not borrowed for Kiro memory reads and does not host a new sub-agent in its
 > own process. Remove keeps the default cancellation path.
+> A change to one of the engine's own settings (`agent.kas_api_key_sign_in`,
+> `agent.kas_api_key_first`, `agent.kas_auth` and the other fields of the `kas_engines`
+> part, [config.md](config.md) § A field that restarts one part alone) runs the same
+> marking sweep from the live watcher, with `settle_flagged` so a marked chat waiting for
+> its next turn does not keep it open.
 > The key is sent once and never returned, logged or audited, including any part of it.
 > `GET /api/kas-bundle` adds, for the machine owner only, `api_key_first`,
 > `api_key_can_take_priority`, and `api_key_source`: `env_file`, `launch`, or an empty
@@ -963,6 +968,33 @@ If the provider answers that refresh with a 4xx other than 429, it is asked once
 with exactly the stored scope, and only the second answer is recorded or held. A 429, a
 5xx, or an answer naming `slow_down`, `temporarily_unavailable` or `expired_token` starts
 no second request. An answer that names no scope stores the scope that was sent.
+
+When the Kiro page already has a session it can answer the first leg with an AWS
+choice instead: `login_option=internal|awsidc|builderid`, the portal state, an
+`issuer_url` start URL and an optional `idc_region`, and no code. The work-account
+listener and the Google/GitHub listener both take it through
+`wait_for_callback(on_aws_choice=...)`: the start URL and Region pass the checks
+Company SSO uses (`_register_aws_client`) before any client is registered or the tab
+is moved, then the tab gets a 302 to the AWS authorize URL with a fresh PKCE pair, a
+fresh state and `http://127.0.0.1:<port>/oauth/callback`. From then on only that
+state finishes, once, and the code goes to AWS's token endpoint as a Company SSO or
+Builder ID sign-in does, profile listing included. A URL or Region that fails the
+checks ends the login with the checks' own words, and the tab is never sent to AWS.
+The destination (start URL and SSO Region) is resolved once, by
+`KasLoginService._aws_destination` as Company SSO does, and the partition check, the
+registration and the AWS sign-in page all use that pair. On the work-account listener
+a Region typed on the form must be in its AWS partition (`external_idp.check_partition`,
+the same check and words as the organization leg). Builder ID counts as commercial; a
+destination counts as confirmed when the choice names an `idc_region` or the start
+URL's host names a Region, and a typed GovCloud Region with neither is refused. Reopening the sign-in page replays the 302 only for the same
+`login_option`, start URL and Region; another company picked there is not sent to the
+first one's page. A hand-off still registering when the login is cancelled or expires
+is stopped with the listener. An organization rule met there stays `organization_blocked`. Once the person picked an
+AWS account this way, a failed or expired poll answer carries `aws_choice: true`: the
+dashboard then shows the problem screen with Start over instead of a code for the
+button first pressed, and the tab no longer points at a code. On the Google/GitHub
+listener a Kiro code that names an AWS option, with no hand-off before it, is still
+exchanged at Kiro.
 
 A profile lookup that Kiro refuses after the approval ends the poll as the company
 sign-in's does: `profile_lookup_failed` or `profile_lookup_throttled`, with `refusal`.
@@ -1940,10 +1972,15 @@ started in a new process, runs on whatever account the vault holds then.
   gateway still asks for replaces the app as before (the chat was written on a host
   whose setup never finished, and the gateway has not started again since).
   In every home first run's own chapters wait from the page's first render until the
-  hold has decided, for at most the same 4 s (`SetupUndecidedContext`, read by
-  `shell/boot/firstRun.tsx`). Their flags come with `/api/theme/boot`, which the page
-  asks for before its code loads, so they are there before any of the hold's reads: the
-  settings import opened on them would paint and then vanish under the step.
+  hold has decided, for at most 30 s (`SetupUndecidedContext`, read by
+  `shell/boot/firstRun.tsx`): longer than the app stays hidden, because a slow
+  computer answers only after 5 to 9 s on its first start. Their flags come with
+  `/api/theme/boot`, which the page asks for before its code loads, so they are there
+  before any of the hold's reads: the settings import opened on them would paint and
+  then vanish under the step. In a browser that never finished setup the reads the gate
+  decides on (status, config, harness probe, both engine reads) and the sign-in status
+  its setup screen shows go out with the first screen's reads and ahead of the others
+  (`setupRead` in `api/setupRead.ts`).
   Decisions:
   [2026-11-24](../../decisions/2026-11-24-first-run-asks-for-a-harness-when-the-built-in-engine-is-on.md),
   [2026-11-25](../../decisions/2026-11-25-first-run-offers-the-kiro-sign-in-or-bring-your-harness-when-the-built-in-engine-is-on.md),

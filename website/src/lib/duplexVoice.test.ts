@@ -125,7 +125,7 @@ describe('a sentence given to the provider', () => {
   })
 })
 
-it.each(['duplex_not_ready', 'duplex_no_permission', 'duplex_no_answer'])('a start refused with %s says so, and the next conversation asks the same provider again', code => {
+it.each(['duplex_not_ready', 'duplex_no_permission', 'duplex_no_answer', 'duplex_account_waits'])('a start refused with %s says so, and the next conversation asks the same provider again', code => {
   const { provider, got, closed } = open()
   act(() => provider.get({ type: 'error', code }))
   expect(got).toEqual([{ type: 'error', code }])

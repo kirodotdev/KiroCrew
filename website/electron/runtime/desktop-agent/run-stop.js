@@ -26,6 +26,17 @@
 // Stop in reach until a later attempt says otherwise.
 
 const STOP_PATH = "/api/computer-use/desktop-agent/stop";
+/** A stop. One sent again says that it was pressed *at*, by this computer's clock: what was asked
+ *  for later is not stopped, and what was drawn later stays, however late it arrives. *lost*: the panel is gone and nobody
+ *  pressed, so the run ends and what is drawn stays. *drawn*: the run is over, and only what was
+ *  drawn until then goes. */
+function stopPath({ at, lost = false, drawn = false }) {
+  const query = new URLSearchParams();
+  if (lost) query.set("lost", "1");
+  if (drawn) query.set("drawn", "1");
+  if (at) query.set("pressed", String(Math.round(at)));
+  return query.size ? `${STOP_PATH}?${query}` : STOP_PATH;
+}
 const STATE_PATH = "/api/computer-use/desktop-agent";
 /** How long one request may take: a wedged gateway must not hold a stop open. */
 const REQUEST_TIMEOUT_MS = 5_000;
@@ -162,9 +173,13 @@ function createRunStopper({
    * Stop the run. Resolves `true` once the run is known not to be going: the
    * stop answered with a run that is not going, or, when the stop failed, a
    * read of the state says so. `false` otherwise. Never rejects. *mayHaveEnded*: a
-   * stop tried again later, which goes out only for a run that is known to be going.
+   * stop tried again later, which goes out only for a run that is known to be going. *lost*:
+   * the panel is gone, and it is not the person who stops. *at*: when that was, which only a stop
+   * tried again says: the first one stops whatever goes on. *onHeard*: called once the gateway
+   * answered the stop itself.
    */
-  async function stop({ mayHaveEnded = false } = {}) {
+  async function stop({ mayHaveEnded = false, lost = false, at = 0, onHeard = () => {} } = {}) {
+    const path = stopPath({ at: mayHaveEnded ? at : 0, lost });
     if (mayHaveEnded) {
       const state = await readState();
       if (runNotGoing(state)) return true;
@@ -173,9 +188,25 @@ function createRunStopper({
     }
     // One press is one stop: the gateway takes a second for the person's second press, which
     // ends the turn the hard way. So only a stop that was refused is sent again.
-    const sent = await bySession("POST", STOP_PATH);
-    if (runNotGoing(sent.refused ? await call("POST", STOP_PATH) : sent.state)) return true;
+    const state = await post(path);
+    if (state) onHeard();
+    if (runNotGoing(state)) return true;
     return runNotGoing(await call("GET", STATE_PATH));
+  }
+
+  /** The `State` a stop answered, by the session, or signed in anew when that was refused. */
+  async function post(path) {
+    const sent = await bySession("POST", path);
+    return sent.refused ? call("POST", path) : sent.state;
+  }
+
+  /** End what was drawn until a Stop pressed at *at* whose run has ended by itself. Resolves
+   *  whether that is settled. A gateway that knows no such request would stop for it, so it gets
+   *  none. Never rejects. */
+  async function clearDrawn(at) {
+    const state = await readState();
+    if (!runNotGoing(state)) return false;
+    return state.timed_stop !== true || Boolean(await post(stopPath({ at, drawn: true })));
   }
 
   /** Whether the gateway says that the open *openId* may show now: the run that asked is
@@ -189,6 +220,7 @@ function createRunStopper({
   return {
     mayOpen,
     stop,
+    clearDrawn,
     previewOn,
     routineDue: () => routineDue,
     /** Forget the preview read's session: this app does not run that gateway now. */

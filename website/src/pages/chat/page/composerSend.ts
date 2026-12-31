@@ -391,6 +391,7 @@ export function useComposerSend({
       composerRef.current?.voice()?.disarmForSend()
       return false
     }
+    const typed = isolated || optionText ? undefined : composerRef.current?.ownText(inputRef.current)
     const raw = (isolated ? optionText ?? '' : optionText || inputRef.current).trim()
     // App launches own only their explicit text, not the composer's staged data.
     const widgetOrigin = !isolated && !!widgetPrefillRef.current && raw.includes(widgetPrefillRef.current)
@@ -971,6 +972,7 @@ export function useComposerSend({
       race: { baseRevision, sendNow, idempotencyKey: sendIdempotencyKey(sendId) },
       stopHold,
       ...(isolated && launchOrigin ? { launchOrigin } : {}),
+      ...(typed ? { typed } : {}),
     })
     const { body } = receipt
     // - `transport-error`: the fetch rejected. Restore and report only when

@@ -230,6 +230,21 @@ def test_without_a_second_read_a_full_stop_is_taken_out_of_the_trees_around_it()
     assert _left(step) == [("node", 1005, 2)]
 
 
+def test_without_a_second_read_small_shares_are_summed_before_they_are_rounded() -> None:
+    """400 forked workers at 1.5 MB each hold 600 MB, not the 400 MB of their whole parts."""
+    host = _Host()
+    _shell_running_pytest(host)
+    for pid in range(1000, 1400):
+        host.add(pid, b"/usr/bin/python3\x00pool.py", 1.5, 110)
+    reads = iter([guard.scan({RUNTIME: "worker-1"}, frozenset({RUNTIME}), host.view()), None])
+    th, stopped = _hold(host, scan=lambda *_a: next(reads))
+
+    step = th.step()
+
+    assert stopped == [120]
+    assert _left(step) == [("bash", 605, 401)]
+
+
 def test_a_second_read_that_raises_still_reports_the_stop() -> None:
     host = _Host()
     _shell_running_pytest(host)

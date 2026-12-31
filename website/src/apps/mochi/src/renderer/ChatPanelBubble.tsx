@@ -79,6 +79,8 @@ interface ApprovalPayload {
   baseCommand?: string
   /** Server proof that this pending card may create a durable trust grant. */
   trustGrantable?: boolean
+  /** Kiro's safety check flagged the call. */
+  safetyFlagged?: boolean
   /** The owner-bound target of this card's own request (see panelBridge). */
   target?: ApprovalTarget
 }
@@ -201,6 +203,7 @@ export const Bubble = React.memo<{ message: ChatMessage; onOption?: (text: strin
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, marginBottom: 4 }}><Wrench size={13} /> <span>{renderAroundTool(i18nT('apps.mochi.approval.inline_ask', { tool: TOOL_SLOT }), req.tool)}</span></div>
           {req.toolInput && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 6, whiteSpace: 'pre-wrap', fontFamily: 'monospace', background: 'var(--bg-input)', borderRadius: 4, padding: 4 }}>{req.toolInput}</div>}
+          {req.safetyFlagged && <div data-testid="safety-flag" style={{ fontSize: 11, marginBottom: 6 }}>{i18nT('components.safetyFlag.flagged')}</div>}
           <div style={{ display: 'flex', gap: 6 }}>
             {/* The icon is a component, not a glyph inside the translated
                 string: an emoji in the copy can't follow the theme, renders at

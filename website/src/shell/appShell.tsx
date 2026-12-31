@@ -24,6 +24,7 @@ import {
 } from '../utils/navIntent'
 import { hardNavigate, installSoftNavigate } from '../utils/errorReport'
 import { fetchNotifications, armBootNotificationsFallback } from '../store/notificationsSlice'
+import { localCovered, setActiveId } from '../store/instancesSlice'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { useDashboardHealthProbe } from '../hooks/useDashboardHealthProbe'
 import { useGatewayConnecting } from '../hooks/useConnected'
@@ -478,8 +479,12 @@ export function useAppShell() {
     if (isPopout || isEmbed) return
     const apply = (intent: NavIntent, mayLeave: () => boolean) =>
       applyNavIntentInMain(intent, {
-        navigate,
-        switchSlot: (slotKey) => { dispatch(switchSlot({ key: slotKey, announceOnMissing: true, pick: true })) },
+        // The page is the local Crew's: once the one on screen may be left, a Remote Crew in front makes way.
+        navigate: to => {
+          if (localCovered(appStore.getState())) dispatch(setActiveId(null))
+          navigate(to)
+        },
+        switchSlot: (slotKey) => { dispatch(switchSlot({ key: slotKey, announceOnMissing: true, pick: true, leaveSplit: intent.leaveSplit })) },
         mayLeave,
         appendToOpenComposer: (slotKey, text) => {
           const path = pathnameRef.current

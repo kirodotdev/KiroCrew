@@ -15,6 +15,7 @@ import errno
 import hashlib
 import logging
 import os
+import stat
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -313,7 +314,28 @@ def _read_agent_spec(
     *unread*, when given, gets *path* appended when the disk failed the read (a
     file gone or not permitted, an I/O error), as opposed to a file that was read
     or looked at and refused.
+
+    Inside a :func:`kiro_crew.build_reuse.one_build` block that keeps
+    :data:`kiro_crew.build_reuse.AGENT_SPEC` (a Bot turn's essentials build), a call
+    that passes none of *fence*, *admit_hardlinked*, *held* and *unread* reads a
+    regular, singly linked file once per path and file identity, and a later call
+    parses those bytes again, whatever *operation* and *source* it passes: they label
+    only a refusal's denial row. A replaced file, or one whose size, link count or
+    timestamps moved, has another identity and is read again. A link is never kept.
+    A call with any of those arguments always reads, and a refusal is never kept, so
+    each refused read writes its own denial row. The UNC gate and the Windows link
+    screen run before that identity is taken, on every call, and a path whose links
+    the screen rewrote is never kept. Outside such a block the identity is not taken
+    at all.
+
+    A kept hit skips only checks that judge the path and file: resolution, the
+    resolved-path UNC check, the sensitive-path fence and the pinned open. It never
+    skips a caller-dependent check. Such a check must run before the identity look or
+    include every caller input in the reuse key.
     """
+    # Local import: a module-level name would be served by this module's facade.
+    from kiro_crew import build_reuse
+
     if path.name.startswith("._"):
         return None
     path = _through_drive(path)
@@ -356,6 +378,24 @@ def _read_agent_spec(
             # A path with no link screens to itself; anything else had a
             # link rewritten to its vetted target.
             to_resolve = Path(screened)
+    kept_as = None
+    if (
+        to_resolve is path
+        and build_reuse.keeps(build_reuse.AGENT_SPEC)
+        and fence is None
+        and admit_hardlinked is None
+        and held is None
+        and unread is None
+    ):
+        # Past the UNC gate and the link screen, so this look reaches no share they
+        # refuse. Taken before the read, so a write landing during it is not kept.
+        identity = build_reuse.file_identity(path)
+        if identity is not None and identity.link_count == 1 and stat.S_ISREG(identity.mode):
+            kept_as = (build_reuse.AGENT_SPEC, str(path), identity)
+            kept = build_reuse.kept(kept_as)
+            if kept is not None:
+                # Bytes that parsed to an object; each caller gets its own parse.
+                return parse_agent_spec_bytes(kept, path)
     try:
         real = to_resolve.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
@@ -458,6 +498,8 @@ def _read_agent_spec(
     if not isinstance(data, dict):
         logger.debug("Skipping non-object agent config: %r", path)
         return None
+    if kept_as is not None:
+        build_reuse.reuse(kept_as, lambda: raw, weight=lambda _raw: len(raw) + len(str(path)))
     return data
 
 

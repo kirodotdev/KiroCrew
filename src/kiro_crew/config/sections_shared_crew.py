@@ -149,10 +149,9 @@ class SharedCrewConfig:
             "composers unlock. While someone types in a shared session, everyone "
             "else's composer is read-only until that person sends, clears the "
             "draft, or stays idle this long. 3 to 60." + SHARED_CREW_NEEDS_PREVIEW_HELP,
-            # The lease registry reads the window once, on first use
-            # (``shared_crew.typing_lease.typing_lease_for``), so a saved change
-            # applies after the next start.
-            restart=True,
+            # The lease registry reads the window on first use
+            # (``shared_crew.typing_lease.typing_lease_for``), and the dashboard's
+            # applier hands it a saved change (``apply_configured_idle_seconds``).
         ),
     )
 

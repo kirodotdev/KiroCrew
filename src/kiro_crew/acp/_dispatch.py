@@ -691,6 +691,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         NATIVE_COMPACTION_STATES_MAX,
         BackgroundLaunchRecord,
         NativeCompactionStates,
+        TextNotice,
         _is_launch_shaped,
         _printable_launch_label,
         _service_error_detail,

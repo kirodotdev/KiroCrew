@@ -172,7 +172,7 @@ def test_a_run_that_reads_its_jobs_is_told_the_run_waits_for_them(preview, monke
         settle.release(key)
     expected = today.replace(
         sections.RUNTIME_PROCESS_RULE, sections.JOBS_RUN_RUNTIME_PROCESS_RULE
-    ).replace(sections.WAIT_UNTIL_PID_SENTENCE, sections.JOBS_WAIT_SENTENCE)
+    ).replace(sections.WAIT_UNTIL_PID_SENTENCE, sections.JOBS_NO_SCHEDULE_WAIT_SENTENCE)
     if key.startswith("subagent:"):
         # A sub-agent reads the agent-reader span, whose line on waiting changes too.
         assert sections.AGENT_READER_WAIT_SENTENCE in today

@@ -609,7 +609,7 @@ are allowed** so a journal stays forward-compatible.
 | `log` | `message` | from `ctx.log()`, from authoring progress, from nudge outcomes, and from a `schema=` step's refused person-only directive (`agent a<N> "<label>": <refusal>`) |
 | `budget_update` | `spent`, `remaining` | **builder exists, nothing emits it** (see the Budget open question) |
 | `approval_requested` | `prompt`, `approval_id` | **builder exists, nothing emits it**; `ctx.approve` delegates straight to its port |
-| `run_finished` | `result`, `duration_s` | terminal. `result` is the script's return value; `duration_s` is host `time.monotonic()` elapsed |
+| `run_finished` | `result`, `duration_s` | terminal. `result` is the script's return value; `duration_s` is host `time.monotonic()` elapsed. For a TaskRunner run the driver passes it to `finish`: the attempt's age from `started_at` on the awake clock, as the watchdog reads it, taken when `finished_at` is stamped (a retry or resume starts again) |
 | `run_failed` | `error`, `where` | terminal. `where` is one of `author`, `validate`, `ceiling`, `exec`, `interrupted`. On a wall-clock `ceiling` the `error` text names the agent call(s) still running and how long the run had been silent (e.g. `run exceeded 3600s; agent a3 "compose" still running, no event for 3540s`), or `no agent call in flight` when the run was stuck in its own code |
 | `run_cancelled` | `reason` | terminal |
 
@@ -835,7 +835,7 @@ None-guard, and `validate` rejects the inline unguarded dereference.
 | Wall clock per run | `runner.DEFAULT_RUN_TIMEOUT_SECS` | 3600s | `run_failed` with `where="ceiling"`; `error` starts with `run exceeded <N>s` and names the still-running agent call(s) and the silence, e.g. `run exceeded <N>s; agent aN "<label>" still running, no event for <M>s` (or `run exceeded <N>s; no agent call in flight, no event for <M>s`); the `RunResult.error` is `"timeout"` and `RunResult.terminal_error` (forwarded to the registry snapshot) holds that enriched text |
 | Wall-clock bounds | `MIN_RUN_TIMEOUT_SECS` / `MAX_RUN_TIMEOUT_SECS` | 60s / 21600s (6h) | a caller value is clamped into the range |
 | Agent calls per run | `context.DEFAULT_MAX_AGENTS_PER_RUN` | 1000 | `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
-| Tool calls per agent step | `agent_exec._MAX_TURNS_PER_STEP` | 200 | `stream_and_collect` stops reading the turn at the next call and `StepStopWatch` fails the step as `max_turn_requests`, so its cut-off text is never the result; prevents an infinite tool loop from prompt injection |
+| Tool calls per agent step | `agent_exec._MAX_TURNS_PER_STEP` | 200 | `stream_and_collect` stops reading the turn at the next call and `StepStopWatch` fails the step as `max_turn_requests`, so its cut-off text is never the result; prevents an infinite tool loop from prompt injection. A step that goes on after Kiro's per-user limit refused it counts on from the calls it made |
 | Token budget | `budget_total` per run | caller-set, `None` = unbounded | above 0: one `log` warning once the estimate passes it, the run keeps going; 0 or less: `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
 | Script size | `validate.MAX_SCRIPT_BYTES` | 262144 | validation error |
 | Schema re-asks | `schema.DEFAULT_SCHEMA_RETRIES` | 2 | result is `None` |
@@ -1687,7 +1687,14 @@ sequence number and reopens the same identity when TaskRunner resumes it. One th
 ends without resuming (a plan cancelled while it waits for approval) rebuilds it the
 same way for its terminal event. Reopening a
 terminal host run first removes its trailing terminal event, so the retried attempt
-still has one terminal event at the end of a contiguous journal. Host drivers keep
+still has one terminal event at the end of a contiguous journal. A plan edit (under the Task Runner's start lock) that makes an ended TaskRunner run planned
+again reopens its terminal record the same way once `runs.json` holds the edit, paused with no
+driver task (`pause(..., reopen_task_id=...)`). The paused record is written before memory
+shows it and is not evicted meanwhile; it takes its turn in the run's checkpoint queue below
+and copies the record once its turn comes, so a rename written ahead of it is kept; a checkpoint
+or a Stop that arrives while it waits or writes acts on the state it writes. A failed
+write keeps it ended, records the checkpoint error and answers the saved
+edit with `workflow_checkpoint_failed` (HTTP 503), to be sent again. Host drivers keep
 their own completion/reporting path by setting `completion_injection=false`.
 Off-loop checkpoints are serialized per run. When parallel host steps queue
 multiple snapshots behind an active write, superseded intermediate snapshots are
@@ -1791,10 +1798,35 @@ never spawns `kiro-cli` in tests. Two production adapters:
   step session's `channel_spec_hooks.SessionSpecGate`, which asks the step agent's
   own spec `preToolUse` hooks first on each permission request of a session that
   reports Crew firing them, so their exit 2 refuses the call before the automatic
-  approval. With `hooks.fail_closed_unattended` on (off by default), both also pass
+  approval. Both also fire the other hook events through
+  `workflows.step_hooks.open_step_hooks` (the Hooks page's hooks and the step agent's
+  own spec hooks, as a chat turn does): `AgentSpawn` on a new session and
+  `UserPromptSubmit` with the step's prompt before it is sent, `PostToolUse` on each
+  call's result, `Stop` with the reply once the turn has landed. Each fire runs inside
+  `hook_event_governance.governed_as(agent, app)` for the agent the session runs then
+  and the run's app, so the hook runner's per-hook checks (`capabilities.script_hooks`,
+  its `events`, `hooks` and `commands` lists) ask as on any other fire
+  (`deciding_agents`: the surface, or for a sealed user spec's hook its agent's task
+  profile alone), then the profile bound to that agent, the one bound to that app and
+  the surface profile of the session that launched the run (the worker key names no
+  surface), each where it names the row (`hook_event_governance.governed_asks`); any
+  refusal refuses, so these only narrow; the launching surface is not asked where a
+  sealed user spec's task profile decides alone. A step's folder- and bot-scoped hooks
+  match the launching chat's folder and bot (`hook_scope._scope_lookup`). With `hooks.fail_closed_unattended` on (off by default), both also pass
   `unattended=True` (`unattended_fail_closed.unattended_kwargs`, read on each step),
   so a governance evaluation that raises refuses the step's call, as on a cron turn
-  ([governance](governance.md), "Unattended turns at the PreToolUse gate"). A turn
+  ([governance](governance.md), "Unattended turns at the PreToolUse gate"). Both pass
+  `request_limit_continue` (`agent_exec.step_limit_continue`): when Kiro's per-user limit
+  refuses a step after text, a tool call or a native sub-agent's dispatch, while the
+  request limit gate is on, the step goes on in its own session, so its work is not done
+  twice ([acp-client.md](acp-client.md#kiro-request-limit-gate)). The parts are joined as one
+  reply with nothing between them, so a JSON value cut in the middle stays whole, and one
+  usage row carries the sum. Each refusal after new output continues the step again; more
+  than `TRANSIENT_RETRIES` in a row with none raise. A timed-out call's notice that was
+  refused unanswered is sent again as it was. The wait counts toward the pool's
+  per-task bound and the run's wall clock. Any other transient error after output, and
+  this one with the gate off, raises at once. The call then fails, or the workflow lane
+  parks it and runs it again from the start in a new session (`admitted_agent_fn`). A turn
   that ends `cancelled` or `error: cancel unacked` (a gateway stop or session reset
   cancelled it; a run cancel or step timeout cancels the task instead) raises
   `WorkflowStepInterrupted` through `StepStopWatch`, in both executors, so its
@@ -2043,10 +2075,13 @@ caller class:
 - **A start the model asks for** (an `X-Internal-Secret` caller on the four launch
   routes: the `workflow_run` and `workflow_rerun_subtree` tools) is held to the
   sub-agent spawn ladder while the gateway's approval mode
-  (`DashboardState.gateway_approval_mode`: `--approval`, else
-  `agent.approval_mode`, which `service_boot` passes to `start_dashboard` and
-  `start_api_server`; each sets it on its state as soon as it builds it, before its
-  runner serves a request) is `interactive` or `reads`
+  (`DashboardState.gateway_approval_mode` holds the `--approval` flag, which
+  `service_boot` passes to `start_dashboard` and `start_api_server`; each sets it on
+  its state as soon as it builds it, before its runner serves a request; with no flag
+  the start reads `agent.approval_mode` live through
+  `approval_mode_live.configured_approval_mode`, keeping the boot copy
+  `DashboardState.boot_config` while the `agent` section is degraded, as every
+  reader of the mode does) is `interactive` or `reads`
   (`dashboard/handlers/workflow_start_ask.model_start_refusal`). It runs after the
   route's body, memory-scope and folder checks and before admission reserves
   capacity. The rungs are `subagent_manager/admission/start_rungs.admitting_rung`,

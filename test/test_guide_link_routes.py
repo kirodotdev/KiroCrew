@@ -213,6 +213,33 @@ def test_every_setting_the_gateway_leaves_out_is_refused_and_has_no_fallback():
         assert policy.fallback_route("setting", entry["id"]) is None
 
 
+def test_a_link_with_a_former_setting_id_opens_the_row_it_became():
+    """The rules judge the id the row has now: a former id of a control a link may not
+    open has no fallback either."""
+    now = policy.fallback_route("setting", "voice.show-words-while-i-speak")
+    assert now and now.startswith("/settings/voice")
+    assert policy.fallback_route("setting", "voice.streaming") == now
+    shown = [{"id": "settings.show", "params": {"setting_id": "voice.streaming"}}]
+    assert policy.check_link_actions(shown) == ("setting", "voice.show-words-while-i-speak")
+    assert guide_catalog.validate_actions(shown) == guide_catalog.validate_actions(
+        [{"id": "settings.show", "params": {"setting_id": "voice.show-words-while-i-speak"}}]
+    )
+    slash = policy.fallback_route("setting", "channels.slash-command-slack")
+    assert slash and policy.fallback_route("setting", "slack.slash-command") == slash
+    assert "computer-use.attach-screenshots" in guide_catalog._former_setting_ids()
+    assert policy.fallback_route("setting", "computer-use.attach-screenshots") is None
+    ids = {e["id"] for e in _registry()}
+    assert set(guide_catalog._former_setting_ids().values()) <= ids
+    assert not set(guide_catalog._former_setting_ids()) & ids
+
+
+def test_the_former_ids_are_read_in_the_worker_that_warms_the_catalogs(monkeypatch):
+    """A guide start checks a setting id on the event loop: by then the table is read."""
+    guide_catalog.warm_catalogs()
+    monkeypatch.setattr(guide_catalog.json, "loads", lambda *a, **k: pytest.fail("a cold read"))
+    assert guide_catalog.current_setting_id("voice.streaming") == "voice.show-words-while-i-speak"
+
+
 def test_no_place_a_link_opens_is_on_the_ceiling_or_a_removal():
     cautions = guide_catalog.ui_find_cautions()
     opened = 0

@@ -335,6 +335,18 @@ class Pictures:
         return gone
 
 
+def inline(card: dict[str, Any], files: dict[str, bytes]) -> dict[str, Any]:
+    """*card* with its answers' pictures that name one of *files* as ``data:`` URLs, for a page
+    that can load nothing."""
+    media = card.get("media") or {}
+    held = {REF + name: raw for name, raw in files.items()}
+    pictures = {
+        answer: "data:image/webp;base64," + base64.b64encode(held[p]).decode() if p in held else p
+        for answer, p in (media.get("pictures") or {}).items()
+    }
+    return {**card, "media": {**media, "pictures": pictures}} if pictures else card
+
+
 async def keep_in_chat(state: Any, slot: Any, folder: Path | None, face: dict[str, Any]) -> None:
     """Copy the files *face* shows from *folder* into the attachments of the chat *slot*.
 

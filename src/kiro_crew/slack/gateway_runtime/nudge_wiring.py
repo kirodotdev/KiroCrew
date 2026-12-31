@@ -980,10 +980,47 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
                     "The monitor stopped before review readiness. Open its details "
                     "in the dashboard and resolve the reported problem before restarting.",
                 )
+            line = f"Warning: {title}. {body}"
             body = f"{body}\n\n{monitor.target}"
             body, _ = redact_exfiltration_urls(body)
             body, _ = redact_credentials(body)
             _emit(title, body, merged=merged, reports=outcome is MonitorOutcome.SUCCESS)
+            if reason not in ("provider_setup", "provider_authentication"):
+                return True
+            if monitor.kind not in ("github_pull_request", "gitlab_merge_request"):
+                return True  # on Bitbucket a token never set reads as rejected
+            # Imported here: this function runs on ``slack.gateway``'s globals, not this module's.
+            from kiro_crew.dashboard.state import append_and_surface
+            from kiro_crew.events.mcp_source import ID_PREFIX
+            from kiro_crew.monitoring.models import MonitorCreationSurface
+
+            if monitor.creation_surface is MonitorCreationSurface.CHANNEL:
+                return True  # a Slack turn in a linked dashboard chat has that chat's key
+            # None for a watch on MCP events: the words name a restart, and it has none. None in a
+            # chat whose rows are still on disk: an append would read them on the event loop.
+            slot = None if loop.id.startswith(ID_PREFIX) else state.get_slot(key)
+
+            def told() -> bool:
+                """Whether the chat has the line or can't take it."""
+                if slot is None or state.get_slot(key) is not slot or slot.window_pending:
+                    return True
+                if slot.running or (slot._queue and slot._queue[0].get("kind")):
+                    return False
+                append_and_surface(state, slot, "notice", line, "msg msg-info")
+                return True
+
+            async def tell_when_idle() -> None:
+                # Not in the saved hold: a restart would bring a posted note.
+                await asyncio.sleep(1)
+                svc = self.autonudge_svc
+                # Restart, Clear and a new watch here each take the record away.
+                while svc and svc.get_by_id(loop.id) and not told():
+                    await asyncio.sleep(1)
+
+            if not told():
+                waiting = asyncio.create_task(tell_when_idle())
+                state._background_tasks.add(waiting)
+                waiting.add_done_callback(state._background_tasks.discard)
             return True
         capped_out = loop.max_cycles and loop.cycle_count >= loop.max_cycles
         # Every branch below except the terminal one explains why the loop stopped

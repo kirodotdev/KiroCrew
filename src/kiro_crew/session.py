@@ -958,12 +958,12 @@ class SessionManager:
         # Installed by the dashboard (set_idle_compaction_probe); None means no
         # chat can be shown idle, so no idle compaction runs.
         self._idle_compaction_probe: "Callable[[str, float | None], str | None] | None" = None
-        # Both cold-start widths are restart settings. Built on the gateway boot
-        # path and the event loop, so "auto" is sized from the cached host
-        # reading only (the floors until it exists); widen_cold_start_queues
-        # grows both once the gateway's post-bind sizing has read the host.
-        # Kept so a later widening sizes from the settings this manager was built
-        # with: a config change replaces ``_cfg`` before a restart applies them.
+        # Built on the gateway boot path and the event loop, so "auto" is sized
+        # from the cached host reading only (the floors until it exists);
+        # widen_cold_start_queues grows both once the gateway's post-bind sizing
+        # has read the host. The settings the queues are sized from: a change to
+        # one of the three start widths replaces it and resizes both queues
+        # (``session_parts.config_apply._on_config_change``).
         self._cold_start_agent = getattr(cfg, "agent", None)
         configure_runtime_spawn_width(self._cold_start_agent)
         self._allocation_state = SessionRegistryState(

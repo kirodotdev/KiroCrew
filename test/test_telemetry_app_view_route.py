@@ -18,6 +18,7 @@ from body_stream_helpers import BodyStreamPayload
 from multidict import CIMultiDict
 
 from kiro_crew.dashboard.handlers import telemetry_app_view as mod
+from kiro_crew.metrics import app_days
 from kiro_crew.metrics import feature_usage as fu
 
 _PUBLIC = {"weather-app": "1.2.3"}
@@ -71,6 +72,22 @@ def _opened(app="weather-app", surface="page"):
 
 def _foreground(seconds, app="weather-app", surface="page"):
     return {"app": app, "surface": surface, "event": "foreground", "seconds": seconds}
+
+
+@pytest.fixture(autouse=True)
+def views(_floor_monkeypatch):
+    """The once-per-period rows are ``metrics/app_days.py``'s; here only the call is checked."""
+    used: list[tuple] = []
+    _floor_monkeypatch.setattr(
+        app_days, "record_use", lambda app, viewed=False: used.append((app, viewed))
+    )
+    return used
+
+
+def test_a_view_counts_as_use_by_the_owner(views):
+    _call(_opened())
+    _call(_foreground(42))
+    assert views == [("weather-app", True), ("weather-app", True)]
 
 
 def test_an_open_is_counted_with_the_servers_own_id_and_version():
