@@ -1226,7 +1226,7 @@ def test_signature_changes_when_a_module_the_hook_imports_changes():
     nested = root / "backend" / "lib" / "util.py"
     for path in (jobs, nested):
         path.write_text("value = 1\n", encoding="utf-8")
-        os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+        os.utime(path, ns=(1_600_000_000 * 10**9, 1_600_000_000 * 10**9))
     info = _app_info("watchtower")
     before = hi.hook_signature(info)
 
@@ -1238,7 +1238,7 @@ def test_signature_changes_when_a_module_the_hook_imports_changes():
 
     for path in (jobs, nested):
         path.write_text("value = 2\n", encoding="utf-8")
-        os.utime(path, ns=(2_000_000_000, 2_000_000_000))
+        os.utime(path, ns=(1_600_000_002 * 10**9, 1_600_000_002 * 10**9))
         assert hi.hook_signature(info) != before
         before = hi.hook_signature(info)
 

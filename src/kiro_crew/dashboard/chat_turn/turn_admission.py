@@ -89,6 +89,7 @@ if TYPE_CHECKING:
         _runs_app_agent_launch,
         app_agent_binding_applies,
     )
+    from kiro_crew.dashboard.chat_turn.bot_workspace import take_bot_workspace
     from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
         _crew_log_class,
         _crew_log_inherited_parent,
@@ -521,6 +522,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     await _dispatch_lock.acquire()
     turn._dispatch_lock_held = True
     turn_timing.mark("dispatch_lock")
+    await take_bot_workspace(turn)
     selected_binding = _current_binding(turn)
     turn.selected_binding = selected_binding
     registered_slot = state._slots.get(slot.key)

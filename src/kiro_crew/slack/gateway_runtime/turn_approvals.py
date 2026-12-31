@@ -134,7 +134,7 @@ def _interactive_approval(
     under a held Bot limit, a low-fidelity child request and a host whose policy
     denies ``trust`` still go to the prompt. The gateway sets it only for an app
     turn whose session runs one of that app's own agents. Resolved when the
-    callback is made; the mode takes effect at restart, as it does for every channel.
+    callback is made, from the live config, as every channel resolves it per turn.
     """
 
     is_background = source in _BACKGROUND_APPROVAL_SOURCES

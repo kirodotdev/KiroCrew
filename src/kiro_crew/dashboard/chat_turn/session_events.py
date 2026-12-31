@@ -140,7 +140,9 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
         )
         turn._compaction_dropped_leak = _compaction_dropped_leak
         _flush_text_stream(turn)
-        _flush_segment(state, slot, turn.assistant_text, broadcast=False)
+        answered = turn._answer_before_notice
+        turn._answer_before_notice = False
+        _flush_segment(state, slot, turn.assistant_text, broadcast=False, answered=answered)
         turn.assistant_text = ""
         turn._deferred_cut_text = ""
         _turn_flushed_visible_text = True

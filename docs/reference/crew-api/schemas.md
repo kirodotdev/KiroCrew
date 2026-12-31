@@ -2116,7 +2116,7 @@ One gateway-wide setting.
 | `source` | `default`, `config`, `local_override` | yes | Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does. |
 | `writable` | boolean | no | False when a change is refused whatever its value, because config.local.json decides the setting, this build fixes it, or config.json cannot take a change now (an edit waits for review, a value is nested too deeply, or its section is not an object). For the harness, also when no allowed one can start on this machine. |
 | `takes_effect` | `now`, `new_sessions`, `restart` | no | When a change reaches the running gateway. new_sessions is for new chats; an open chat that has no pick of its own can move to it later. |
-| `restart_pending` | boolean | yes | True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart. |
+| `restart_pending` | boolean | yes | True when the running gateway does not use the saved value yet. For cron.max_workers that lasts until the cron worker pool restarts with the new size, which a running gateway does by itself after the save. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart. |
 | `choices` | array of string | no | On agent.acp_backend only, the harnesses this machine's policy allows. |
 
 ## OwnerSettings

@@ -718,7 +718,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # adapted harness (claude, for one) forwards no spec grant, so its calls come here.
     _card_turn = turn._card_origin
     from kiro_crew import mate_held_rules, person_ask
-    from kiro_crew.dashboard import background_grant_end, session_approvals
+    from kiro_crew.dashboard import background_grant_end, deferred_approvals, session_approvals
     from kiro_crew.security import soft_confirm as _soft_confirm
 
     # What the owner's mode and earlier yes answer of the holds below: nothing on a turn
@@ -767,6 +767,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         )
     await _note_held_kinds(turn, event, _held, turn._web_ask)
     _card_turn = _card_turn or bool(_held) or bool(turn._web_ask)
+    _card_turn = _card_turn or await deferred_approvals.flagged_card_waits(turn, event)
     # Read by _on_permission_prompt's timeout note: no auto-approve but YOLO answers
     # this request.
     turn._no_auto_approve = _card_turn
@@ -812,6 +813,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     turn._declined_grant_notices = _declined_grant_notices
     if turn._web_ask and (_line := person_ask.card_notice(turn._web_ask)):
         _declined_grant_notices["web_ask_rule"] = _line
+    if _flag := person_ask.flagged(event):
+        _declined_grant_notices[person_ask.FLAG_TERM] = _flag
     if _held:
         # Redact complete texts before card_notice can truncate a credential.
         _declined_grant_notices["bot_limit_held"] = _redact_display_text(
@@ -1024,7 +1027,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 "tool",
                 tool_row("refused", f"{_deny_title} — {_deny_msg}"),
                 "msg msg-tool",
-                meta=_cron_fork_offer_meta(turn, tool_result, _tool_meta(event)),
+                meta=_cron_fork_offer_meta(turn, tool_result, _tool_meta(event, refusal=True)),
             )
             # Broadcast a visible activity event (mirrors the
             # auto-approve branch) so the block isn't silent.
@@ -1969,7 +1972,7 @@ async def _refuse_overridden_call(turn: _ChatTurn, event: Any, reason: str, *, w
         "tool",
         tool_row("refused", f"{title} — {shown_reason}"),
         "msg msg-tool",
-        meta=_tool_meta(event),
+        meta=_tool_meta(event, refusal=True),
     )
     turn.state.broadcast_ws(
         "activity_event",

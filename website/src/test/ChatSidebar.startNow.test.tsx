@@ -133,7 +133,7 @@ describe('chat sidebar, Start now on a queued row', () => {
   it('says what Start now costs beside the row button', () => {
     const { getByTestId } = renderSidebar([queuedRow])
     const button = getByTestId('start-now')
-    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent('Runs this turn past the Crew limit. Other queued turns keep their place. Up to two can start early at once.')
+    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent('Runs this turn over the limit it waits on, using one early start. Other queued turns keep their place. Up to two can start early at once.')
   })
 
   it('offers a teammate nothing on the row the owner gets it on', () => {
@@ -155,7 +155,7 @@ describe('chat sidebar, Start now on a queued row', () => {
     const statusLine = button.closest('.truncate')
     expect(statusLine).toBeTruthy()
     expect(statusLine?.contains(feedback)).toBe(false)
-    expect(feedback).toHaveTextContent('Two turns already started early')
+    expect(feedback).toHaveTextContent('Two messages already started early')
   })
 
   const refuse = async () => {
@@ -223,5 +223,12 @@ describe('chat sidebar, Start now on a queued row', () => {
     const notice = await findByTestId('start-now-error')
     fireEvent.click(within(notice).getByRole('button', { name: 'Ask the agent' }))
     expect(store.getState().chat.activeSlot).toBeNull()
+  })
+
+  it('keeps Ask the agent beside the sentence in the wide popover', async () => {
+    startNow.mockRejectedValue(new Error('start failed at runtime'))
+    const { getByTestId, findByTestId } = renderSidebar([queuedRow])
+    fireEvent.click(getByTestId('start-now'))
+    expect(await findByTestId('start-now-error')).not.toHaveClass('flex-wrap')
   })
 })

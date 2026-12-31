@@ -270,7 +270,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
             canvasRef={canvasRef}
             onReplay={replay}
             onOpenInBrowser={openInBrowser}
-            canOpenLive={turn.state === 'done' && turn.tab === 'open' && isCurrent}
+            canOpenLive={turn.state === 'done' && turn.tab === 'open' && isCurrent && !turn.readOnly}
             onOpenLive={openLive}
           />
         )}

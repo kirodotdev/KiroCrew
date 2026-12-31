@@ -352,6 +352,7 @@ from kiro_crew.dashboard.chat_turn.slash_commands import (  # noqa: F401
     _answer_slash_without_channel,
     _begin_compact_command,
     _forwards_harness_command,
+    _manual_compact_unsupported_backend,
     _slash_command_backend,
     _turn_compact_command,
     _turn_slash_gate,
@@ -710,10 +711,9 @@ SESSION_NOT_FOUND_GIVE_UP_TEXT = (
     "or start a new chat if this keeps happening."
 )
 
-# The synthetic recovery message constants live in chat_utils_injected_rows and chat_utils_turn_recovery (single source
-# of truth shared with the queue/merge predicates — is_system_injection must
-# classify them identically to the turn logic here). Re-exported here so
-# callers importing them from chat_runner resolve them.
+# The synthetic recovery message constants live in chat_utils_injected_rows and
+# chat_utils_turn_recovery (one source of truth with the queue/merge predicates: is_system_injection
+# must classify them as the turn logic here does). Re-exported for callers that import them here.
 from kiro_crew.dashboard.chat_utils import (  # noqa: E402, F401
     _POSTTOKEN_RECOVER_MSG,
     CRON_NOTIFICATION_KIND,

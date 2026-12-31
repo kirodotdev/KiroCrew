@@ -81,6 +81,10 @@ def _card_marks(marks: Mapping[str, Any], redact: Callable[[str], str]) -> dict[
     if marks.get("soft_confirm"):
         out["soft_confirm"] = redact(str(marks["soft_confirm"]))
         out["soft_confirm_why"] = redact(str(marks.get("soft_confirm_why") or ""))
+    # Kiro Agent's own safety check left the call to the person (``person_ask``). Why, in words
+    # that quote the call, stays on the chat's own card.
+    if marks.get("safety_flagged") == "1":
+        out["safety_flagged"] = "1"
     # The card stays open after its turn goes on (``deferred_approvals``).
     if marks.get("outlives_turn") == "1":
         out["outlives_turn"] = "1"
@@ -820,7 +824,8 @@ class SlotProjection:
             # /api/mcp/probe answer questions about the host, this answers one
             # about this session, and conflating them is what let a dashboard
             # look like it had confirmed a server the session never mounted.
-            "mcp_report": slot.mcp_report_payload(),
+            # The panel's copy: a named start failure's row text and detail.
+            "mcp_report": slot.mcp_report_panel_payload(),
             "has_options": has_options,
             "options_ts": options_ts,
             "options": list(summary.options),

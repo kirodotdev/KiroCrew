@@ -365,7 +365,8 @@ async function postShutdown({
   userStop = false,
   // True when the app relaunches right after this stop. The gateway then records
   // the chats it cuts as a planned restart's, so the next start resumes them even
-  // on the same build.
+  // on the same build. "overnight" for the overnight update's relaunch: the
+  // gateway also keeps the session yeses across it (relaunch-intent.js restartKind).
   restart = false,
 }) {
   const target = dialTarget(backendUrl);
@@ -386,7 +387,8 @@ async function postShutdown({
 
   const body = userStop
     ? JSON.stringify({ user_stop: true })
-    : restart ? JSON.stringify({ restart: true }) : "";
+    : restart === "overnight" ? JSON.stringify({ restart: true, overnight: true })
+      : restart ? JSON.stringify({ restart: true }) : "";
   const attempt = (secret) => new Promise((resolve) => {
     const headers = { "X-Local-Secret": secret };
     if (body) {

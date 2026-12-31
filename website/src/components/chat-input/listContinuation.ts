@@ -51,7 +51,7 @@ export function writeTextareaEdit(
 ) {
   setNativeValue(textarea, next)
   textarea.setSelectionRange(caret, end, direction)
-  textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }))
 }
 
 /** Remove the list marker in front of a collapsed caret in `textarea` in one
@@ -72,7 +72,7 @@ export function applyTextareaListBackspace(
   // those writes are all after the caret, so its offset holds.
   setNativeValue(textarea, applyListEdit(value, edit))
   textarea.setSelectionRange(edit.start, edit.start)
-  textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }))
   return true
 }
 

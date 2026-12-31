@@ -12,6 +12,7 @@ the in-memory ``enabled`` it is folded into -- are fields of it.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -485,7 +486,8 @@ class CronJob:
     owner_member_id: str = ""
     owner_approval_mode: str = ""
     # The person asked for it in the desktop agent's panel, so it works in their apps as a run of
-    # that agent (``dashboard.desktop_routine``). A change of its words or time clears it and pauses the job.
+    # that agent (``dashboard.desktop_routine``). A change of its words or time that the owner did not
+    # make on the Schedule page clears it and pauses the job.
     works_in_apps: bool = False
     # Such a change did that (:meth:`end_routine`), and nobody resumed the job since: it is paused
     # for it. Kept apart from ``last_error``, which says how its last run went.
@@ -748,7 +750,9 @@ class CronJob:
         one-shot its own run parked is not a user pause
         (:func:`parked_by_its_run`), so its failure still counts. Auto-pause wins
         over a recorded error: re-triggering a paused job does not un-pause it. A job
-        that waits for its usage limit to reset needs none (:func:`held_for_usage_limit`).
+        that waits for its usage limit to reset needs none (:func:`held_for_usage_limit`),
+        nor does one whose last run the user cancelled: a one-shot then reads as parked,
+        like one that ended well.
         """
         parked = parked_by_its_run(
             self.schedule.kind, self.user_paused, self.user_pause_requested, self.last_run_ts
@@ -760,7 +764,11 @@ class CronJob:
         if self.last_status == "error" and not held_for_usage_limit(
             self.last_status, self.last_error_kind
         ):
-            return "error"
+            # Stopped by the user, all of it: no failure, as on the Schedule page
+            # (``isCancelledByUser``). A stop that failed says more than this. The stored
+            # status stays "error": the run did not finish.
+            cancelled = re.fullmatch(r"Cancelled by user after \d+s", self.last_error or "")
+            return None if cancelled else "error"
         return None
 
     def auto_pause_limit(self) -> int | None:

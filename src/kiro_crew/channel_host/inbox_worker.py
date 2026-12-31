@@ -288,8 +288,20 @@ def start_inboxes(orch: Any, entries: dict[str, dict[str, Any]]) -> None:
 
 
 async def stop_inboxes(orch: Any) -> None:
-    tasks = orch._inbox_tasks
+    tasks = getattr(orch, "_inbox_tasks", [])
     orch._inbox_tasks = []
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def apply_inboxes(orch: Any, entries: dict[str, dict[str, Any]]) -> None:
+    """Serve *entries*, the ``channel_servers.inboxes`` saved now, in place of what runs.
+
+    Every pump stops and the saved entries start, as a gateway start does. A message is
+    taken off its inbox only once its turn holds it, so one a stopped pump was handing
+    over waits in the inbox for the pump that follows.
+    """
+    await stop_inboxes(orch)
+    if entries:
+        start_inboxes(orch, entries)

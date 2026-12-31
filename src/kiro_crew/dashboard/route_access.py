@@ -245,6 +245,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/desktop-agent-screen/clear"): RouteAccess(
         "desktop_agent.screen.clear", UNSTABLE
     ),
+    ("POST", "/api/desktop-agent-screen/clear-items"): RouteAccess(
+        "desktop_agent.screen.clear_items", UNSTABLE
+    ),
     # Strict internal path: asked by the tool servers with the internal secret
     # (handlers/crew_api_remote_record.py). It answers one boolean and writes nothing.
     ("GET", "/api/crew-api/remote-credential-record"): RouteAccess(
@@ -806,6 +809,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/telemetry/onboarding-step"): RouteAccess(
         "telemetry.onboarding_step.record", UNSTABLE
     ),
+    # Dashboard callers only; an app is refused, SEL-audited
+    # (handlers/telemetry_chat_spend.py). Reads one chat's per-turn usage rows.
+    ("GET", "/api/usage/chat-spend"): RouteAccess("usage.chat_spend.read", UNSTABLE),
     # Owner gate, then the machine owner; or a verified app credential with a Bot of
     # its grant (crew_api_responses, crew_api_grant_turn).
     # Contract tests: test_crew_api_responses.py, test_crew_api_grant_turn.py.
@@ -999,9 +1005,6 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/computer-use/desktop-agent/panel-input"): RouteAccess(
         "desktop_agent.panel_input", UNSTABLE
-    ),
-    ("POST", "/api/computer-use/desktop-agent/addressed"): RouteAccess(
-        "desktop_agent.addressed", UNSTABLE
     ),
     # The duplex voice socket, and the provider the owner picks for it.
     ("GET", "/api/computer-use/desktop-agent/voice"): RouteAccess("desktop_agent.voice", UNSTABLE),

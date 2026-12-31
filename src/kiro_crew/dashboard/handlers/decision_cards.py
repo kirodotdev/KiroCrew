@@ -147,18 +147,22 @@ async def _page_look(bot: str) -> dict[str, Any] | None:
         return None
 
 
-async def _taken(bot: str, fields: dict[str, Any]) -> tuple[Any, dict[str, int]] | None:
-    """The picture of the card *fields* make and its drawing's measures, or None.
+async def _taken(
+    bot: str, fields: dict[str, Any], files: dict[str, bytes]
+) -> tuple[Any, dict[str, int]] | None:
+    """The picture of the card *fields* and *files* make and its drawing's measures, or None.
 
     None is no fault of the card: no browser this gateway may run, a machine short of memory,
     or a picture that took too long. The card then opens unmeasured, and scrolls if it is tall.
     """
     from kiro_crew import dashboard_verify
-    from kiro_crew.dashboard import decision_card_picture
+    from kiro_crew.dashboard import decision_card_images, decision_card_picture
 
     try:
         image, drawing = await asyncio.wait_for(
-            asyncio.to_thread(decision_card_picture.take, bot, fields),
+            asyncio.to_thread(
+                lambda: decision_card_picture.take(bot, decision_card_images.inline(fields, files))
+            ),
             timeout=dashboard_verify.REPLY_SECONDS,
         )
     except Exception:
@@ -225,8 +229,8 @@ async def api_agent_decision_open(request: web.Request) -> web.Response:
     itself, after ``decision_cards.DRAFT_SECS`` or at a restart. When no picture can be
     taken the card opens at once.
 
-    Every open of a drawn card is measured, the second one too, and a drawing taller than a
-    card has room for is refused before anything is saved (``decision_card_checks.too_tall``).
+    Every open of a drawn card is measured, the second one too, and a drawing or a whole card
+    that is too tall is refused before anything is saved (``decision_card_checks.too_tall``).
     """
     off = await _preview_off()
     if off is not None:
@@ -274,7 +278,7 @@ async def api_agent_decision_open(request: web.Request) -> web.Response:
         if not transcript:
             # Unknown or not on disk: a card tied to no transcript would outlive its chat.
             return _unreadable_thread()
-        taken = await _taken(bot, fields) if fields.get("drawn") else None
+        taken = await _taken(bot, fields, files) if fields.get("drawn") else None
         if taken and (fault := too_tall(taken[1])):
             raise decision_cards.CardError(400, "invalid_card", fault)
         picture = None
