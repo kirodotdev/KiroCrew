@@ -220,6 +220,7 @@ def _queue_recovery(
         # announced nothing, such as a Stop hook's block.
         logger.info("No recovery queued for agent-started turn on slot %s", turn.slot.key)
         return ""
+    turn._app_turn_replayed = True
     reopen_turn_end(turn)
     _commands_off = turn._commands_off
     _crew_log_actor = turn._crew_log_actor
