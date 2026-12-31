@@ -620,8 +620,10 @@ async def _reader_loop(self: AcpRuntime) -> None:
             if tool_commands.is_tool_call_frame(data):
                 tool_commands.note_tool_call(self)
 
-            # Route responses
-            if msg.id is not None and (msg.result is not None or msg.error is not None):
+            # Route responses: a frame with an id and a ``result`` member or an
+            # error. A success may carry ``"result": null``, which parses to None
+            # like an absent result, so the member is read off the frame itself.
+            if msg.id is not None and ("result" in data or msg.error is not None):
                 # JSON-RPC allows string ids, and this runtime only ever
                 # issues int ids — but the id in the response is agent-
                 # controlled. int("req-1") / int([...]) raises ValueError/
@@ -1125,9 +1127,9 @@ async def _reader_loop(self: AcpRuntime) -> None:
             # broadcasting. Broadcasting would hand it to EVERY registered
             # session's dispatch loop, each of which replies -32601 on the
             # shared stdin: one id, N responses — a JSON-RPC protocol
-            # violation that widens with session sharing. Frames with an id
-            # but NO method are responses (e.g. a result of null slips past
-            # the result/error check above); their handling is unchanged.
+            # violation that widens with session sharing. A frame with an id
+            # but no method, result or error is no request, so it takes the
+            # broadcast below.
             if msg.id is not None and msg.method is not None:
                 # Same volume bound as the permission auto-answers: each
                 # reply can block on stdin drain() against a backend that
