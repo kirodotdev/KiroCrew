@@ -10,7 +10,8 @@
  *       All chats route with that value as `shown` and says how it went (not
  *       saved, changed elsewhere, refused); a new pick turns it back off;
  *   (5) modes the policy disables are not offered, except the stored one;
- *   (4) the info mark says new chats start on it and what the switch reaches.
+ *   (4) the info mark says new chats start on it and what the switch reaches, and the
+ *       open list says in one line what each mode allows.
  *
  * The touch path renders a native <select>, which jsdom can drive directly.
  */
@@ -21,6 +22,7 @@ import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { ApiError } from '../api/apiError'
+import { i18nT } from '../i18n/t'
 
 vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => true }))
 
@@ -58,6 +60,9 @@ async function select(): Promise<HTMLSelectElement> {
   return el
 }
 
+/** The modes the list offers, by name: the native list writes each one's line behind it. */
+const offered = (el: HTMLSelectElement) => Array.from(el.options).filter(o => !o.hidden).map(o => o.textContent?.split(' \u2014 ')[0])
+
 beforeEach(() => {
   server.mode = 'off'
   server.hold = false
@@ -83,8 +88,7 @@ describe('DefaultApprovalModeSetting', () => {
     renderSetting()
     const el = await select()
     expect(el.value).toBe('normal')
-    expect(Array.from(el.options).filter(o => !o.hidden).map(o => o.textContent))
-      .toEqual(['Normal', 'Reads', 'Approve for me', 'Trust'])
+    expect(offered(el)).toEqual(['Normal', 'Reads', 'Approve for me', 'Trust'])
   })
 
   it('draws the row only while the shared approval-mode gate is open', async () => {
@@ -95,6 +99,15 @@ describe('DefaultApprovalModeSetting', () => {
     gate.open = true
     renderSetting()
     expect(await select()).toBeInTheDocument()
+  })
+
+  it('says in the open list what each mode allows', async () => {
+    renderSetting()
+    const options = [...(await select()).options].map(o => o.textContent)
+    const lines = ['normal', 'reads', 'approve_for_me', 'trust'] as const
+    expect(options).toHaveLength(lines.length)
+    expect(options[0]).toContain('Asks before making changes.')
+    lines.forEach((mode, i) => expect(options[i]).toContain(i18nT(`components.approvalModePicker.${mode}_line`)))
   })
 
   it('a pick saves the new-chat default only, and the row shows just the field and the switch', async () => {
@@ -423,8 +436,7 @@ describe('DefaultApprovalModeSetting', () => {
     // No value shown (no mode is picked), so picking Normal is a real change.
     expect(el.selectedOptions[0].textContent).toBe('—')
     expect(el.selectedOptions[0].hidden).toBe(true)
-    const names = Array.from(el.options).filter(o => !o.hidden).map(o => o.textContent)
-    expect(names).toEqual(['Normal', 'Approve for me'])
+    expect(offered(el)).toEqual(['Normal', 'Approve for me'])
     // New chats start on Normal, and no press is offered for a mode the route refuses.
     expect(screen.getByTestId('default-approval-mode-changed')).toHaveTextContent("Your organization's policy blocks Trust, so new chats start on Normal.")
     expect(screen.queryByRole('switch', { name: 'Apply to open chats' })).toBeNull()

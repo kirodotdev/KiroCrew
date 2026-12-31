@@ -2,6 +2,20 @@
 (``_record_turn``, ``_persist_turn``), and whether a session may leave either
 (``_session_restricted``) or ship local files (``_uploads_restricted``).
 
+A turn the owner's own typed message opened (``discord.change_card_turns``) can raise a
+change card, so its message is written when the turn is ADMITTED, not when it ends: the
+card then lands below the message that asked for it. :class:`Question` holds that one
+message for one ``handle_message`` call. The shared pipeline runs ``_admit_question``
+inside its pre-stream gate (``Asker.admitted``): after the turn ceiling let the turn
+through, after the stopped turn was restored and the prompt built from the transcript,
+before the prompt is registered. A turn refused or abandoned before that point writes
+nothing early. The write itself runs as a task off the gate, which must not await; a
+card waits for it (``change_card_turns.question_written``). Its row id comes from the
+Discord message id (:func:`_question_mid`), and every write of it is ``append_if_absent``
+under that id, so the end-of-turn record, a replay of the same message after a restart
+and a write that failed half way all leave one row. Every other turn writes both rows
+when it ends, as before.
+
 ``_record_turn`` and ``_session_restricted`` are the ``record`` and ``restricted`` adapters
 ``DiscordDispatcher._channel_turns`` hands the shared turn pipeline, and
 ``_uploads_restricted`` is the upload ceiling ``handle_message``'s renderer reads. The
@@ -23,7 +37,10 @@ Instance fields assigned, or whose mapping is changed: none.
 from __future__ import annotations
 
 import asyncio
+import functools
+import hashlib
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
@@ -37,15 +54,163 @@ from kiro_crew.messaging.upload_gate import (
 from kiro_crew.security import redact, redact_local_paths
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from kiro_crew.discord.transport_dispatch import DiscordDispatcher
 
 logger = logging.getLogger("kiro_crew.discord.transport_dispatch")
 
+#: The admitted turns' writes still running. The event loop holds a task only weakly,
+#: and a turn that ends before its record (a replay dropped after a Stop) holds none.
+_WRITES: set[asyncio.Task[tuple[str, str] | None]] = set()
+
+
+@dataclass
+class Question:
+    """The message one owner's turn writes when it is admitted; one per ``handle_message``.
+
+    *images* is the list the turn's attachment fetch fills, read when the row is
+    written. *prompt* is set by the turn's ``prepare`` hook. *write* is the task that
+    writes the row, started at admission; it answers ``(mid, row text)``, or ``None``
+    when nothing was written.
+    """
+
+    dispatcher: DiscordDispatcher
+    session_key: str
+    mid: str
+    agent: str | None
+    images: Sequence[str]
+    prompt: str = ""
+    write: asyncio.Task[tuple[str, str] | None] | None = None
+
+
+def _question_mid(session_key: str, message_id: str) -> str:
+    """The row id of Discord message *message_id* in *session_key*'s transcript.
+
+    The same message gets the same id every time it is handled (a replay after a
+    restart included), in the shape ``mint_row_mid`` gives; a turn with no Discord
+    message behind it gets a fresh one.
+    """
+    if not message_id:
+        return mint_row_mid()
+    digest = hashlib.sha256(f"discord\0{session_key}\0{message_id}".encode("utf-8"))
+    return f"m-{digest.hexdigest()[:16]}"
+
+
+async def _kept_text(
+    dispatcher: DiscordDispatcher, key: str, user_text: str, images: Sequence[str]
+) -> str:
+    """*user_text* naming the session's own copy of each picture, redacted for the row."""
+    if images and dispatcher.conv_log is not None:
+        try:
+            user_text = await asyncio.to_thread(
+                dispatcher.conv_log.store_ingested_images, key, user_text, images
+            )
+        except Exception:
+            logger.warning("discord: keeping pictures failed session=%s", key, exc_info=True)
+    return await asyncio.to_thread(_redact_at_write_boundary, "user", user_text)
+
+
+def _question(
+    dispatcher: DiscordDispatcher,
+    session_key: str,
+    msg: object,
+    agent: str | None,
+    images: Sequence[str],
+) -> Question:
+    """The :class:`Question` of inbound *msg*, for its turn on *session_key*."""
+    message_id = str(getattr(msg, "message_id", "") or "")
+    return Question(dispatcher, session_key, _question_mid(session_key, message_id), agent, images)
+
+
+def _admission(question: Question | None) -> Callable[[], None] | None:
+    """The ``Asker.admitted`` hook that writes *question*; ``None`` without one."""
+    if question is None:
+        return None
+    return functools.partial(_admit_question, question)
+
+
+def _admit_question(question: Question) -> None:
+    """``Asker.admitted``: the turn was accepted, so start writing its message. Never raises.
+
+    Runs inside the pipeline's pre-stream gate, which must not await, so the write is a
+    task. A prompt sent again for the same turn finds it started and starts nothing.
+    """
+    if question.write is not None or not question.prompt:
+        return
+    try:
+        from kiro_crew.discord import change_card_turns
+
+        write = asyncio.get_running_loop().create_task(_write_question(question))
+        question.write = write
+        _WRITES.add(write)
+        write.add_done_callback(_WRITES.discard)
+        change_card_turns.note_question(question.session_key, write)
+    except Exception:
+        logger.warning(
+            "discord: could not start writing the message session=%s",
+            question.session_key,
+            exc_info=True,
+        )
+
+
+async def _write_question(question: Question) -> tuple[str, str] | None:
+    """Write the admitted turn's message, then pull it into an open tab. Never raises.
+
+    Returns ``(mid, row text)``, or ``None`` when nothing was written: a restricted
+    session, no transcript, or a write that failed, which the end-of-turn record then
+    makes under the same id.
+    """
+    dispatcher, key = question.dispatcher, question.session_key
+    try:
+        if await dispatcher._session_restricted(key):
+            return None
+        safe_text = await _kept_text(dispatcher, key, question.prompt, question.images)
+        written = await asyncio.to_thread(
+            _persist_question, dispatcher, key, safe_text, question.agent, question.mid
+        )
+    except Exception:
+        logger.warning("discord: writing the message failed session=%s", key, exc_info=True)
+        return None
+    if not written:
+        return None
+    from kiro_crew.dashboard.channel_slots import refresh_linked_channel_slot
+
+    try:
+        # One conversation's tab, not a pass over every channel session.
+        await refresh_linked_channel_slot(
+            getattr(dispatcher._session_resume, "dashboard_state", None), key
+        )
+    except Exception:
+        logger.debug("discord: dashboard refresh failed session=%s", key, exc_info=True)
+    return question.mid, safe_text
+
+
+def _persist_question(
+    dispatcher: DiscordDispatcher, key: str, user_text: str, agent: str | None, mid: str
+) -> bool:
+    """Append the question under *mid* unless it is there; whether the transcript has it."""
+    if dispatcher.conv_log is None or privacy_mode.is_restricted(key):
+        return False
+    dispatcher.conv_log.append_if_absent(key, "user", user_text, agent=agent, mid=mid)
+    return True
+
+
+async def _question_written(question: Question | None) -> tuple[str, str] | None:
+    """What the admitted turn's write answered, once it is done; ``None`` without one."""
+    write = question.write if question is not None else None
+    if write is None:
+        return None
+    # ``wait`` raises only for the caller's own cancellation, never the write's.
+    await asyncio.wait({write})
+    return None if write.cancelled() else write.result()
+
 
 async def _record_turn(
-    self: DiscordDispatcher, record: TurnRecord, images: Sequence[str] = ()
+    self: DiscordDispatcher,
+    record: TurnRecord,
+    images: Sequence[str] = (),
+    question: Question | None = None,
 ) -> None:
     """Write one exchange to the live dashboard window and the transcript.
 
@@ -76,7 +241,13 @@ async def _record_turn(
     the copy instead of the temp file the turn deletes; the live window needs the
     same text, because it rewrites its rows on disk on every save. A store that
     fails leaves the row as it came in.
+
+    *question* is this call's :class:`Question`, for a turn that writes its message
+    when it is admitted. The user's row then goes under the question's id with
+    ``append_if_absent``: a no-op when the admitted write landed, the row itself
+    when the turn ended before admission or that write failed.
     """
+    written = await _question_written(question)
     if await self._session_restricted(record.session_key):
         return
     # Circular import: the dashboard package imports the channel transports on
@@ -89,34 +260,33 @@ async def _record_turn(
     key = record.session_key
     reply = record.reply_text if record.reply_text.strip() else ""
     dashboard_state = getattr(self._session_resume, "dashboard_state", None)
-    user_text = record.user_text
-    if images and self.conv_log is not None:
-        try:
-            user_text = await asyncio.to_thread(
-                self.conv_log.store_ingested_images, key, user_text, images
-            )
-        except Exception:
-            logger.warning("discord: keeping pictures failed session=%s", key, exc_info=True)
+    if written is not None:
+        safe_text = written[1]
+    else:
+        safe_text = await _kept_text(self, key, record.user_text, images)
     # Both copies need the SAME body, both halves; own hop.
-    safe_text = await asyncio.to_thread(_redact_at_write_boundary, "user", user_text)
     safe_reply = await asyncio.to_thread(_redact_at_write_boundary, "assistant", reply)
     mirror_mids = project_channel_turn_live(
         dashboard_state, key, safe_text, safe_reply, broadcast_user=True
     )
+    projected = mirror_mids is not None
+    if question is not None and mirror_mids is None:
+        # No live window: the question's own id, so the row is written at most once.
+        mirror_mids = (question.mid, mint_row_mid())
     extra_row: tuple[str, str, str, str | None] | None = None
     if record.kind == "failed":
         exc = record.error
         failure = "❌ " + (redact_local_paths(redact(str(exc) or exc.__class__.__name__))[0][:1000])
         error_mid = (
             project_channel_row_live(dashboard_state, key, "error", failure, "msg msg-err")
-            if mirror_mids is not None
+            if projected
             else None
         )
         extra_row = ("error", failure, "msg msg-err", error_mid)
     elif record.notice:
         notice_mid = (
             project_channel_row_live(dashboard_state, key, "notice", record.notice, "msg msg-info")
-            if mirror_mids is not None
+            if projected
             else None
         )
         extra_row = ("notice", record.notice, "msg msg-info", notice_mid)
@@ -218,21 +388,23 @@ def _persist_turn(
 ) -> None:
     """Record the turn to conversation_log (dashboard visibility + restart).
 
-    *mirror_mids* is what ``project_channel_turn_live`` returned: the ids the
-    live dashboard window minted for this turn's rows, or ``None`` when there
-    was no live slot to mirror into. It carries BOTH facts, so there is no
-    separate ``mirrored`` flag -- the presence of the tuple IS the flag, and a
-    second parameter encoding the same thing could only ever disagree with it.
+    *mirror_mids* are the ids of this turn's rows when another writer may already
+    hold them, or ``None`` when nothing does. That is what
+    ``project_channel_turn_live`` returned (the ids the live dashboard window
+    minted), or, for a turn that wrote its message when it was admitted
+    (``Question``), that row's id and a fresh one for the reply. The presence of
+    the tuple IS the flag, so there is no second parameter that could disagree.
 
-    With a live slot the disk write must be idempotent: that slot's own save
-    re-serializes its window, so a plain append would persist the same message
-    twice. The write goes under the SAME ids the window rows carry -- the
-    dual-writer shape ``cron_inject`` uses -- because ``append_if_absent``
-    skips only a body-equal row carrying the same mid. A fresh id there would
-    never match the slot save's copy and the turn would land on disk twice.
+    With such ids the disk write must be idempotent: a live slot's own save
+    re-serializes its window, and the admitted write may have landed already, so a
+    plain append would persist the same message twice. The write goes under the
+    SAME ids the other writer used -- the dual-writer shape ``cron_inject`` uses --
+    because ``append_if_absent`` skips only a body-equal row carrying the same mid.
+    A fresh id there would never match the other copy and the turn would land on
+    disk twice.
 
-    With no live slot nothing has the row yet, so it is a plain append under a
-    newly minted id.
+    With ``None`` nothing has the row yet, so it is a plain append under a newly
+    minted id.
 
     *extra_row* is the turn's OUTCOME row when it produced no assistant text:
     ``(role, text, cls, mid)`` -- the driver's empty-turn ``notice`` on a

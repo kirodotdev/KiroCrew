@@ -175,6 +175,8 @@ def _to_llm_event(e: Any) -> LLMEvent:
         child_calls_marked=e.child_calls_marked,
         # Dropping this would put every approve-for-me verdict on a card (fail closed).
         kas_auto_approval=e.kas_auto_approval,
+        # Dropping this would let a rule approve a call the engine found unsafe.
+        kas_flagged=e.kas_flagged,
         # Dropping this would refuse every name grant behind a profile (fail closed).
         shell_loads_no_profile=e.shell_loads_no_profile,
         # Dropping this would refuse every deepseek read on a side turn.
@@ -204,6 +206,8 @@ def _to_llm_event(e: Any) -> LLMEvent:
         control_notice=e.control_notice,
         notice_proven=e.notice_proven,
         job_notice=e.job_notice,
+        # Dropping this would fold the answer such a notice follows (``TurnBlock``).
+        side_notice=e.side_notice,
         # The fork point a later rewind cuts the native conversation at.
         message_id=e.message_id,
         runtime_global=e.runtime_global,

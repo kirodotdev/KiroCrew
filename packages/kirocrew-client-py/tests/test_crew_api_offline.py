@@ -616,6 +616,18 @@ def test_an_enum_in_a_request_stays_strict() -> None:
         models.OwnerApprovalDecision.model_validate({"decision": "allow_always"})
 
 
+def test_an_approval_of_a_gateway_from_before_marks_is_read() -> None:
+    """A client newer than its gateway lists the approvals and answers one."""
+    held = {"tool_call_id": None, "tool_call_id_truncated": None, "options": None, "options_truncated": None, "chat": None}
+    row = {"id": "apr_" + "0" * 32, "object": "approval", "namespace": "default", "conversation": None, "state": "pending", "created_at": 1, "crew": held}
+    page = {"object": "list", "data": [row], "first_id": row["id"], "last_id": row["id"], "has_more": False}
+    crew = _crew(lambda request: httpx.Response(200, json=page if request.method == "GET" else {**row, "state": "allowed"}))
+    (listed,) = api.list_owner_approvals(crew).data
+    assert listed.crew is not None and listed.crew.marks is None
+    decided = api.decide_owner_approval(crew, row["id"], {"decision": "allow"})
+    assert decided.state == "allowed"
+
+
 def test_a_bots_servers_decode_whatever_an_app_registered() -> None:
     """No launch line, empty arguments, and a place or state a later server names."""
     row = {"object": "crew.bot_mcp_server", "revision": "r1", "status": {"state": "not_checked"}}

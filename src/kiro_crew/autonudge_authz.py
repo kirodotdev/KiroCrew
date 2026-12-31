@@ -51,6 +51,7 @@ from kiro_crew.config.loader import workspace_dir_for
 from kiro_crew.monitoring.limits import validate_runtime_secs
 from kiro_crew.monitoring.models import (
     MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
+    MAX_NUDGE_MESSAGE_CHARS,
     MONITOR_REPLACE_IN_FLIGHT,
     MONITOR_STATE_VERSION,
     MonitorCreationSurface,
@@ -924,8 +925,8 @@ async def authorize_and_update_nudge(
     if message is not None:
         if not isinstance(message, str):
             return _deny("message must be a string", 400)
-        if len(message) > 8000:
-            return _deny("message too long (max 8000 chars)", 400)
+        if len(message) > MAX_NUDGE_MESSAGE_CHARS:
+            return _deny(f"message too long (max {MAX_NUDGE_MESSAGE_CHARS} chars)", 400)
         # A client that RE-SUBMITS the served projection has not edited the message, so
         # applying it would destroy the stored instruction with no error and no warning.
         try:
@@ -1577,8 +1578,8 @@ async def authorize_and_add_nudge(
             return _slack_routable() and not is_restricted(slot_key)
 
         admission_check = _slack_admission
-    if len(message) > 8000:
-        return _deny("message too long (max 8000 chars)", 400)
+    if len(message) > MAX_NUDGE_MESSAGE_CHARS:
+        return _deny(f"message too long (max {MAX_NUDGE_MESSAGE_CHARS} chars)", 400)
     if monitor is None:
         get_by_slot = getattr(svc, "get_by_slot", None)
         existing = get_by_slot(slot_key) if callable(get_by_slot) else None
@@ -1815,9 +1816,21 @@ async def authorize_and_add_nudge(
                 # Conditional, like ``self_armed``: the contract tests compare this
                 # dict by equality, so every other caller's kwargs stay as they were.
                 add_kwargs["default_patrol"] = True
-            loop = await svc.add(
-                **add_kwargs,
-            )
+            from kiro_crew.autonudge import arming
+
+            # Who arms it decides whether a plain loop runs on the quiet-time schedule,
+            # and with which right (``schedule_bridge.route``): a directive's is read here,
+            # from the turn that issued it, before the add waits for its lock.
+            right: dict[str, Any] = {}
+            if source == "mcp-directive":
+                from kiro_crew.channel_host import wake_rights
+
+                issuer = getattr(state, "_slots", {}).get(slot_key)
+                right = {"follows": wake_rights.setter_follows(issuer)} if issuer else {}
+            with arming(source=source, **right):
+                loop = await svc.add(
+                    **add_kwargs,
+                )
         else:
             add_monitor_kwargs: dict[str, Any] = {
                 "slot_key": slot_key,

@@ -494,6 +494,7 @@
   "memoryPage.copy_failed_rows",
   "memoryPage.copy_unchecked_rows",
   "components.changeCards.title_memory_send",
+  "components.changeCards.title_restart_settings",
   "components.changeCards.memory_received_from",
   "components.changeCards.memory_received_global",
   "components.changeCards.send_failed_rows",

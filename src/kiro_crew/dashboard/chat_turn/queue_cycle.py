@@ -14,11 +14,7 @@ from kiro_crew.dashboard.chat_utils import SYNTHESIS_HELD, SYNTHESIS_UNKNOWN, TU
 from kiro_crew.dashboard.external_turns import after_unsaved_turn
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE, SUBAGENT_SYNTHESIS_PROMPT
-from kiro_crew.dashboard.turn_end_event import (
-    RESULT_COMPLETED,
-    RESULT_INCOMPLETE,
-    announce_turn_end,
-)
+from kiro_crew.dashboard.turn_end_event import announce_turn_end
 from kiro_crew.external_message_contract import with_out_of_memory
 from kiro_crew.messaging.driver import strip_steering_markers
 
@@ -478,10 +474,8 @@ async def _finish_queue_cycle(
         queued = [entry.get("id") for entry in slot._queue]
         # The cycle's end is also the end of the desktop agent's run, which a turn that left
         # its own retry queued kept going. Here the ending turn still holds the slot, so no
-        # new run can have started. With that retry still at the head it did not start, so
-        # the turn failed.
-        failed = _next_queued_is_recovery_continuation(slot)
-        await _end_desktop_agent_turn(state, slot, failed=failed)
+        # new run can have started.
+        await _end_desktop_agent_turn(state, slot)
         payload = await chat_done_payload(state, slot, queue_held=not drain)
         if [entry.get("id") for entry in slot._queue] == queued:
             break
@@ -915,25 +909,13 @@ def _note_owner_wake_end(
         logger.warning("owner wake turn end not noted", exc_info=True)
 
 
-async def _end_desktop_agent_turn(
-    state: DashboardState, slot: _ChatSlot, *, failed: bool = False
-) -> None:
+async def _end_desktop_agent_turn(state: DashboardState, slot: _ChatSlot) -> None:
     """End the desktop agent's run when its chat's turn ends, so the panel shows done, or
-    leave it to the sub-agents still at work (``desktop_run_end``).
-
-    A turn that was stopped or failed (*failed*) also takes down what it drew on the
-    screen; one that ended as it should leaves that for its time.
-    """
+    leave it to the sub-agents still at work (``desktop_run_end``)."""
     try:
-        from kiro_crew.computer_use import desktop_agent
         from kiro_crew.dashboard import desktop_run_end
-        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-        session_key = effective_session_key(slot)
         await desktop_run_end.turn_over(state, slot)
-        drawn = desktop_agent.drawings() if failed else None
-        if drawn is not None:
-            drawn.turn_failed(session_key)
     except Exception:  # noqa: BLE001 - the panel never fails the turn's hand-off
         logger.debug("desktop agent turn_ended failed", exc_info=True)
 
@@ -1091,8 +1073,7 @@ async def _end_turn_tail(
         # transient error requeues it): that is the same turn again, and the
         # cycle's end ends the run if the retry does not start.
         if not _is_own_recovery(slot._queue[:1], turn_exit.actor, turn_exit.turn_id):
-            whole = turn_exit.ended in (RESULT_COMPLETED, RESULT_INCOMPLETE)
-            await _end_desktop_agent_turn(state, slot, failed=not whole)
+            await _end_desktop_agent_turn(state, slot)
     # A monitor wake ends its turn too, once it reached the provider: a wake its
     # gates refused ran nothing and must not replace a report already pending.
     if turn_exit.depth == 0 or (turn_exit.monitor_wake and turn_exit.reached_provider):

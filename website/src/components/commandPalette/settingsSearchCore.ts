@@ -44,7 +44,7 @@ import { PREVIEW_CREW_CLIENT, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, pre
 import { i18nT } from '../../i18n/t'
 import { isMac } from '../../utils/platform'
 import { KIRO_SIGN_IN_SETTING_ID } from './kiroSignInSettingId'
-import { SETTINGS_KEYWORDS } from './settingsKeywords'
+import { FORMER_NAME_KEYS, SETTINGS_KEYWORDS } from './settingsKeywords'
 import { settingsTabLabel } from './settingsTabLabel'
 import { settingHelpText, type SettingEntry } from './settingsTypes'
 
@@ -415,7 +415,9 @@ export function scoreSettingEntry(
   opts: { includeTab?: boolean } = {},
 ): SettingEntryScore | null {
   const localizedLabel = localizedSettingLabel(entry)
-  const kws = SETTINGS_KEYWORDS[entry.id]
+  const kws = FORMER_NAME_KEYS[entry.id]
+    ? [...(SETTINGS_KEYWORDS[entry.id] ?? []), i18nT(FORMER_NAME_KEYS[entry.id])]
+    : SETTINGS_KEYWORDS[entry.id]
 
   const localizedLabelMatch = fuzzyMatch(query, localizedLabel)
   const labelScore = Math.max(

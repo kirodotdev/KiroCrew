@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 from chat_test_helpers import _make_state
 
-from kiro_crew.channel_host import bot_inbox, inbox_worker, wake_receiver, wake_rights
+from kiro_crew.channel_host import bot_inbox, chat_gone, inbox_worker, wake_receiver, wake_rights
 from kiro_crew.channel_host.wake_receiver import build, wake_line
 from kiro_crew.dashboard.chat_handlers import RESERVED_ROW_META_KEYS
 from kiro_crew.notifications.bus import NotificationPayload
@@ -246,7 +246,7 @@ async def test_only_the_chats_own_text_reaches_the_note(
     monkeypatch.setattr(inbox_worker, "_receive", closed)
     monkeypatch.setattr(wake_rights, "event_follows", lambda inbox, event: True)
     monkeypatch.setattr(wake_rights, "runs_in_chat_mode", lambda inbox, event: own)
-    monkeypatch.setattr(chat_wakes, "_is_gone", lambda state, chat, late: False)
+    monkeypatch.setattr(chat_gone, "is_gone", lambda state, chat, late: False)
     wakes = build(SimpleNamespace(dashboard_state=bell), {"path": "w.db", "account": "a"})
     event = {"id": "sch_a_1", "type": "kiro.schedule.due", "data": {"text": "secret", "due": DUE}}
     await wakes.reader._receive(CHAT, Message("d1", "crew", event), audited={})
@@ -267,7 +267,7 @@ async def test_a_deleted_bots_reminder_reaches_the_person_and_nothing_waits(
     monkeypatch.setattr(wake_rights, "runs_in_chat_mode", lambda inbox, event: True)
     wakes = build(SimpleNamespace(dashboard_state=bell), {"path": "w.db", "account": "a"})
     forgotten = AsyncMock()
-    monkeypatch.setattr(wakes, "_forget", forgotten)
+    monkeypatch.setattr(wakes.reader, "_forget", forgotten)
     ended: list[str] = []
 
     async def settle(_chat: Any, row_id: str, _event: Any, **_kw: Any) -> None:
@@ -293,13 +293,13 @@ async def test_a_deleted_bots_reminder_reaches_the_person_and_nothing_waits(
     delivered.assert_not_awaited()
 
     # Its transcript in Trash keeps no schedule: nothing comes back to a deleted Bot.
-    monkeypatch.setattr(chat_wakes, "_is_trashed", lambda _chat: True)
+    monkeypatch.setattr(chat_gone, "is_trashed", lambda _chat: True)
     job = SimpleNamespace(id="j", schedule=SimpleNamespace(kind="cron"))
     removed = AsyncMock(return_value=False)
-    wakes.cron = SimpleNamespace(remove_job_async=removed)
+    wakes.cron = SimpleNamespace(remove_job_async=removed, get_job=lambda _id: None)
     monkeypatch.setattr(wakes, "_jobs_of", lambda _chat: [job])
     monkeypatch.setattr(wakes.loops, "jobs_of", lambda _chat: [])
-    await type(wakes)._forget(wakes, chat, bell, 0)
+    await type(wakes.reader)._forget(wakes.reader, chat, bell, 0)
     assert removed.await_count == 1
 
     # Another Bot's chat, and an ordinary one, take their turns as before.

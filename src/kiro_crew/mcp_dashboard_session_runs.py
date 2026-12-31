@@ -35,8 +35,11 @@ from kiro_crew.mcp_dashboard_references import (
 from kiro_crew.mcp_session_once import (
     CLOSE_MAY_STILL_LAND,
     _post_once,
+    call_deadline,
     lost_reply_error,
     possible_double,
+    refuse_if_spent,
+    wait_left,
 )
 from kiro_crew.mcp_session_read_fit import fit_read_reply
 from kiro_crew.mcp_tools.dashboard_client import DashboardClient, DashboardError
@@ -314,14 +317,24 @@ class _RefusalCodes:
         return self._client.delete(path, body, session_key=session_key)
 
 
-def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool = False) -> _Created:
+def _create_session(
+    args: dict[str, Any],
+    ctx: ToolContext,
+    *,
+    keep_walk: bool = False,
+    deadline: float | None = None,
+) -> _Created:
     """Run ``session_create``'s folder walk and create call, and return the reply.
 
     Shared by ``session_create``, which renders the reply as text, and
     ``work_dispatch``, which needs the key the route returned. ``keep_walk`` sends
     the walk through :class:`_RefusalCodes` so a refusal that stopped it comes
-    back as ``walk_refused``; ``session_create`` has no use for it.
+    back as ``walk_refused``; ``session_create`` has no use for it. *deadline* is
+    when the tool call must answer by (:func:`call_deadline` from here by default),
+    so the create waits only for what the folder walk left of the call.
     """
+    if deadline is None:
+        deadline = call_deadline()
     payload: dict[str, Any] = {"title": args.get("title", ""), "agent": args.get("agent", "")}
     if args.get("model"):
         payload["model"] = args["model"]
@@ -371,6 +384,11 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
             return _refused(refused, " (no folder was created)")
         return None
 
+    try:
+        # Before the walk, which can make folders: a spent call changes nothing.
+        refuse_if_spent(deadline)
+    except DashboardError as refused:
+        return _Created(None, "", "", f"Error: {_refused(refused, '')}", refused)
     folder_ref = str(args.get("folder") or "")
     fld_id, folder_label, made_note, fld_err = _resolve_folder_for_new_session(
         walk_ctx,
@@ -389,7 +407,7 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
             # the child's project the caller's instead of the folder's.
             payload["folder_inherited"] = True
     try:
-        created = _post_once(ctx, "/api/session-control/create", payload)
+        created = _post_once(ctx, "/api/session-control/create", payload, deadline=deadline)
     except DashboardError as refused:
         if refused.body.get("transport_error"):
             lost = redact(
@@ -570,9 +588,16 @@ def _create_refusal_remedy(refused: DashboardError, payload: dict[str, Any]) -> 
 
 
 def _run_session_fork(args: dict[str, Any], ctx: ToolContext) -> str:
+    # Before the folder walk, so the fork waits only for what the walk left.
+    deadline = call_deadline()
     payload = {"source": args.get("source", ""), "title": args.get("title", "")}
     if args.get("at_message_index") is not None:
         payload["at_message_index"] = args["at_message_index"]
+    try:
+        # Before the walk, which can make folders: a spent call changes nothing.
+        refuse_if_spent(deadline)
+    except DashboardError as refused:
+        return redact(f"Error: could not fork the session: {refused.error}")
     fld_id, folder_label, made_note, fld_err = _resolve_folder_for_new_session(
         ctx, str(args.get("folder") or ""), "filing a forked session at creation"
     )
@@ -581,7 +606,7 @@ def _run_session_fork(args: dict[str, Any], ctx: ToolContext) -> str:
     if fld_id:
         payload["folder_id"] = fld_id
     try:
-        forked = _post_once(ctx, "/api/session-control/fork", payload)
+        forked = _post_once(ctx, "/api/session-control/fork", payload, deadline=deadline)
     except DashboardError as refused:
         if refused.body.get("transport_error"):
             lost = lost_reply_error(
@@ -1572,10 +1597,13 @@ def _dispatch_outcome(refused: DashboardError) -> tuple[str, str]:
     return "refused", refused.code
 
 
-def _dispatch_cleanup(ctx: ToolContext, step: str, item_id: str, target: str) -> list[str]:
+def _dispatch_cleanup(
+    ctx: ToolContext, step: str, item_id: str, target: str, deadline: float
+) -> list[str]:
     """Close the session, then the item, best effort; one line per action.
 
-    A refused cleanup is reported with the id that survived, never retried.
+    A refused cleanup is reported with the id that survived, never retried. Each
+    close waits only for what *deadline*, the tool call's, has left (:func:`wait_left`).
     """
     lines: list[str] = []
     actions: list[tuple[str, str, dict[str, Any]]] = []
@@ -1589,7 +1617,7 @@ def _dispatch_cleanup(ctx: ToolContext, step: str, item_id: str, target: str) ->
         actions.append((f"close item `{item_id}` as abandoned", _WORK_RECORD_ROUTE, body))
     for label, route, body in actions:
         try:
-            ctx.client.post(route, body, session_key=ctx.caller_key)
+            ctx.client.post(route, body, session_key=ctx.caller_key, timeout=wait_left(deadline))
         except DashboardError as refused:
             outcome, code = _dispatch_outcome(refused)
             lines.append(f"cleanup: {label}: {outcome} (code={code or 'none'}): {refused.error}")
@@ -1629,6 +1657,9 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     preview_off = mcp_refusal(args) or worker_guidance.mcp_refusal(args)
     if preview_off is not None:
         return preview_off
+    # The create and the seed wait only for what the call has left, so a slow create
+    # cannot push the seed's wait past the end of the MCP call.
+    deadline = call_deadline()
     not_sent = "seed: not sent"
     look = (
         "seed: not sent. Read your board (work_ledger_read) and sidebar (session_status) "
@@ -1653,7 +1684,12 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
         if args.get("guidance"):
             create["guidance"] = args["guidance"]
     try:
-        item = ctx.client.post(_WORK_RECORD_ROUTE, create, session_key=ctx.caller_key)
+        # A call that waited in the dispatcher's queue until its time was spent
+        # makes no item, so it leaves nothing to clean up.
+        refuse_if_spent(deadline)
+        item = ctx.client.post(
+            _WORK_RECORD_ROUTE, create, session_key=ctx.caller_key, timeout=wait_left(deadline)
+        )
     except DashboardError as refused:
         outcome, code = _dispatch_outcome(refused)
         tail = [look if outcome == "outcome_unknown" else not_sent]
@@ -1676,6 +1712,7 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
         },
         ctx,
         keep_walk=True,
+        deadline=deadline,
     )
     target = str((opened.resp or {}).get("target") or "")
     # A created session's notes (a folder walk, a resend that may have opened a
@@ -1690,24 +1727,26 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
         if stopped is not None:
             outcome, code = _dispatch_outcome(stopped)
         error = opened.error.removeprefix("Error: ") or "the reply named no session key"
-        cleanup = _dispatch_cleanup(ctx, "session_create", item_id, "")
+        cleanup = _dispatch_cleanup(ctx, "session_create", item_id, "", deadline)
         tail = [look if outcome == "outcome_unknown" else not_sent, *created_notes, *cleanup]
         return _dispatch_failed("session_create", outcome, code, error, (item_id, ""), tail)
 
     # Step 3: bind the item to the key step 2 returned.
     bind = {"action": "bind", "item_id": item_id, "worker_session_key": target}
     try:
-        bound = ctx.client.post(_WORK_RECORD_ROUTE, bind, session_key=ctx.caller_key)
+        bound = ctx.client.post(
+            _WORK_RECORD_ROUTE, bind, session_key=ctx.caller_key, timeout=wait_left(deadline)
+        )
     except DashboardError as refused:
         outcome, code = _dispatch_outcome(refused)
-        cleanup = _dispatch_cleanup(ctx, "bind", item_id, target)
+        cleanup = _dispatch_cleanup(ctx, "bind", item_id, target, deadline)
         tail = [not_sent, *created_notes, *cleanup]
         return _dispatch_failed("bind", outcome, code, refused.error, (item_id, target), tail)
 
     # Step 4: seed. Only reached once the bind succeeded.
     seed = {"target": target, "message": args["seed"], "steer": False}
     try:
-        seeded = _post_once(ctx, "/api/session-control/send", seed)
+        seeded = _post_once(ctx, "/api/session-control/send", seed, deadline=deadline)
     except DashboardError as refused:
         outcome, code = _dispatch_outcome(refused)
         tail = ["The item is bound and the session exists; nothing was cleaned up.", *created_notes]

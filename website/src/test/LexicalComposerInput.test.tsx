@@ -13,6 +13,7 @@ import { expandAll, formatToken, type PasteBlock } from '../utils/pasteTokens'
 import { quoteIntoDraft } from '../chat-core/composer/quoteDraft'
 import { FENCED_PYTHON, PYTHON_PASTE } from './codePasteSamples'
 import { loadChatConfig, saveChatConfig } from '../pages/chat/ChatSettings'
+import { focusComposerElement } from '../pages/chat/composerFocus'
 
 const block: PasteBlock = {
   id: 'paste-1',
@@ -95,12 +96,13 @@ function ControlledHost({
 }) {
   const [value, setValue] = useState(initial)
   const [blocks, setBlocks] = useState(initialBlocks)
+  const [own, setOwn] = useState<boolean>()
   return (
     <>
       <LexicalComposerInput
         value={value}
         blocks={blocks}
-        onChange={setValue}
+        onChange={(next, byPerson) => { setValue(next); setOwn(byPerson) }}
         onBlocksChange={setBlocks}
         showFullPastes={showFullPastes}
         readOnly={readOnly}
@@ -118,7 +120,7 @@ function ControlledHost({
         onMentionKey={onMentionKey}
         onEndUndoBurst={onEndUndoBurst}
       />
-      <output data-testid="value">{value}</output>
+      <output data-testid="value" data-own={own}>{value}</output>
       <output data-testid="blocks">{JSON.stringify(blocks)}</output>
     </>
   )
@@ -148,6 +150,7 @@ describe('LexicalComposerInput', () => {
     await waitFor(() => expect(editorRef.current).not.toBeNull())
     await dispatchAtEnd(editorRef.current!, CONTROLLED_TEXT_INSERTION_COMMAND, 'hello')
     await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('hello'))
+    expect(screen.getByTestId('value')).toHaveAttribute('data-own', 'true')
   })
 
   it('collapses a large paste into the canonical marker and PasteBlock sidecar', async () => {
@@ -259,6 +262,36 @@ describe('LexicalComposerInput', () => {
     await waitFor(() => expect(editorRef.current).not.toBeNull())
     rerender(<LexicalComposerInput value="pushed by the host" {...props} />)
     expect(editorRef.current!.getEditorState().read(() => $getSelection())).toBeNull()
+  })
+
+  // A selection Quote reaches an editor that holds no caret, then the shared
+  // focus helper reveals the composer. The next typed text belongs on the
+  // Quote's blank line, below any text the draft already held.
+  it.each([
+    ['an empty draft', ''],
+    ['a draft that already held text', 'PRE'],
+  ])('focusing after a Quote into %s types below the quote', async (_, before) => {
+    const editorRef = createRef<LexicalEditor>()
+    function QuoteHost() {
+      const [value, setValue] = useState(before)
+      return (
+        <>
+          <LexicalComposerInput value={value} blocks={[]} onChange={setValue} onBlocksChange={vi.fn()} onSend={vi.fn()} ariaLabel="Message input" placeholder="Write a message" editorRef={editorRef} />
+          <button onClick={() => setValue(prev => quoteIntoDraft(prev, 'selected text'))}>Quote</button>
+          <output data-testid="value">{JSON.stringify(value)}</output>
+        </>
+      )
+    }
+    render(<QuoteHost />)
+    await waitFor(() => expect(editorRef.current).not.toBeNull())
+    const editor = editorRef.current!
+    expect(editor.getEditorState().read(() => $getSelection())).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Quote' }))
+    const quoted = quoteIntoDraft(before, 'selected text')
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(JSON.stringify(quoted)))
+    act(() => { focusComposerElement(screen.getByRole('textbox', { name: 'Message input' })) })
+    await act(async () => { editor.dispatchCommand(CONTROLLED_TEXT_INSERTION_COMMAND, 'XYZ') })
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(JSON.stringify(`${quoted}XYZ`)))
   })
 
   it('copies and cuts selected paste chips as expanded text', async () => {
@@ -1096,6 +1129,8 @@ describe('LexicalComposerInput', () => {
     })
     await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('second'))
     await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: 6, end: 6 }))
+    // It can be an option the person clicked, so it does not count as their own words.
+    expect(screen.getByTestId('value')).not.toHaveAttribute('data-own')
     act(() => {
       editorRef.current!.dispatchCommand(
         KEY_ARROW_DOWN_COMMAND,

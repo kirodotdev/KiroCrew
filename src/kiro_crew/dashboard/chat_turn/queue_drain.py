@@ -875,6 +875,7 @@ async def _start_next_queued_turn(
         merge = False
 
     from kiro_crew.dashboard import responsive_chat
+    from kiro_crew.dashboard.queue_edit_hold import head_passes
 
     priority_id = responsive_chat.first_priority_id(slot)
     if priority_id and (slot._stopping or slot._stop_state != "idle"):
@@ -981,6 +982,7 @@ async def _start_next_queued_turn(
             popped = slot.queue_pop(live)
             next_msg, consumed = popped["content"], [popped]
     else:
+        picked = head_passes(slot)  # by Run now
         # ``required_queue_id`` is an explicit request to run exactly one card.
         # Promotion selects it; merging here would consume unrelated queued user
         # prompts in the same turn and falsely acknowledge work the user did not
@@ -992,8 +994,9 @@ async def _start_next_queued_turn(
             slot,
             merge_enabled=merge
             and not required_queue_id
+            and not picked
             and not any(item.get(RESTORED_QUEUE_KEY) for item in slot._queue),
-            selected=explicit_request,
+            selected=explicit_request or picked,
         )
     if next_msg is None:
         return False

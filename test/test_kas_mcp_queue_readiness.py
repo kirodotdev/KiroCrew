@@ -903,6 +903,7 @@ def _orchestrator() -> SimpleNamespace:
         _mcp_resource_subscription_task=None,
         _background_tasks=set(),
         _refresh_mcp_overlays=lambda *_a, **_k: None,
+        _apply_mcp_stub=lambda *_a, **_k: None,
         _schedule_mcp_launch_approval_persist=lambda *_a, **_k: None,
         # Resource subscriptions are off here: nothing starts, nothing to stop.
         _start_resource_subscriptions=lambda *_a, **_k: None,

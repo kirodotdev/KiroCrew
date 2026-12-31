@@ -70,6 +70,7 @@ from kiro_crew.dashboard import (  # noqa: F401
     members_roster_goals,
     slot_retention,
     tailnet,
+    tailnet_live,
     tailnet_serve,
     watchdog_reasons,
 )
@@ -689,7 +690,8 @@ async def start_dashboard(
     schedule_memory_preparation: "Callable[[DashboardState], asyncio.Task[None] | None] | None" = None,
     approval_mode: str | None = None,
     headless: bool = False,
-    gateway_approval_mode: str = "",  # --approval, else agent.approval_mode
+    gateway_approval_mode: str = "",  # --approval; empty follows agent.approval_mode live
+    builtin_skills_sync_task: "asyncio.Future[Any] | None" = None,
     agent_specs_ready: "Callable[[], Awaitable[None]] | None" = None,
     on_page_ready: "Callable[[int], None] | None" = None,
     on_serving: "Callable[[web.AppRunner, DashboardState, int], None] | None" = None,
@@ -759,6 +761,7 @@ async def start_dashboard(
             task_runner=task_runner,
             slack_client=slack_client,
         )
+    state.builtin_skills_sync_task = builtin_skills_sync_task
     state.gateway_approval_mode = gateway_approval_mode  # a model's workflow start reads it
     if listener is None:  # else it has begun (``first_stage_chat.open_state``)
         # Before anything can serve a request: until _restore_dashboard_sessions has
@@ -1149,10 +1152,10 @@ async def start_dashboard(
         # acquire one validated origin after a Tailscale/Gateway boot race.
         app["tailnet_host"] = _tailnet_host
         app["tailnet_resolved_at"] = int(time.time()) if _tailnet_host else 0
-        # The governance-filtered identity-trust value the middleware was built
-        # with, for handlers the middleware bypasses (POST /api/auth/refresh must
-        # re-bind a rotated access token to the same verified peer identity).
-        app["tailnet_trust"] = _tailnet_trust
+        # The governance-filtered identity trust, held for the middleware and for the
+        # handlers it lets through (POST /api/auth/refresh must re-bind a rotated
+        # access token to the same verified peer identity), and followed live.
+        _held_trust = tailnet_live.install(app, _tailnet_trust, resolve=_resolve_tailnet_trust)
         # The pane-relay capability store's slot (RFC rfc-remote-crew-pane-relay),
         # reserved while the app is built so its typed AppKey is never written
         # after aiohttp freezes the application. The store is created on first
@@ -1254,7 +1257,7 @@ async def start_dashboard(
             internal_secret=_internal_secret,
             port=port,
             local_only=local_only,
-            tailnet_trust=_tailnet_trust,
+            tailnet_trust=_held_trust,
             tailnet_host=_tailnet_host,
             tailnet_https_port=_tailnet_https_port,
             configured_host=configured_host,

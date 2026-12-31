@@ -45,8 +45,8 @@ if TYPE_CHECKING:
         approve_for_me_keys,
         approve_for_me_offered_on,
         approve_for_me_permitted,
+        approve_for_me_picker_shows,
         approve_for_me_profile_binds,
-        approve_for_me_reads_on,
         approve_for_me_refresh_engine_support,
         cap_effort_capability_levels,
         deny_app_slot_access,
@@ -949,7 +949,7 @@ def _approve_for_me_field(state: DashboardState, slot: _ChatSlot, backend: str) 
     ):
         # An engine not known to send its verdict to Crew gets no row at all.
         return {}
-    return {"approve_for_me": approve_for_me_reads_on(state, effective_session_key(slot))}
+    return {"approve_for_me": approve_for_me_picker_shows(state, effective_session_key(slot))}
 
 
 async def _restart_for_approve_for_me(

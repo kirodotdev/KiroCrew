@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_switch_command import LiveDefaultAgent
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.loader import config_local_path, config_path, read_merged_config_files
 from kiro_crew.config.sections import _normalize_threshold_pair
@@ -121,13 +122,15 @@ REACTION_CLEAR = ""
 class WhatsAppDispatcher:
     """Owns per-conversation state and drives turns for the WhatsApp channel."""
 
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         cfg: Any,
         sessions: Any,
         ctx_builder: Any,
         *,
-        approval_mode: str,
+        approval_mode: ApprovalModeSource,
         agent: str = "",
     ) -> None:
         self.cfg = cfg
