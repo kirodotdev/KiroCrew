@@ -72,6 +72,12 @@ def _every_host_unclassified(request, _floor_monkeypatch):
         pytest.param('case "$t" in a | b) true ;; *) exit 0 ;; esac', id="spaced-alternation"),
         pytest.param('case "$t" in a) true ;; *) exit 0\nesac', id="last-arm-no-double-semi"),
         pytest.param("x=1; case x in *) exit 0 ;; esac", id="case-after-command"),
+        # The ``;;`` of a quoted ``-c`` script is a separator to the shell that runs it.
+        pytest.param("sh -c 'case \"$f\" in *.md) ;; *) exit 0;; esac'", id="sh-c-two-arms"),
+        pytest.param("bash -c 'case \"$t\" in a) true ;; *) exit 0 ;; esac'", id="bash-c-two-arms"),
+        pytest.param("sh -c 'case x in a|b) true;; *) exit 0;; esac'", id="sh-c-alternation"),
+        pytest.param("sh -c 'case x in (a) true;; *) exit 0;; esac'", id="sh-c-parenthesized"),
+        pytest.param("sh -c 'case x in\n x) true;;\n *) exit 0;;\nesac'", id="sh-c-multiline-arms"),
         # A plain case after a double-quoted ``$( )``: bash matches its patterns, never runs them.
         pytest.param(
             'echo "$(date)"; case "$s" in *) break;; esac\necho 0', id="after-quoted-substitution"
@@ -112,6 +118,35 @@ def test_a_case_pattern_is_not_an_ssh_verb(text):
         'case "$t" in *) s?h localhost ;; esac',
         'case "$t" in *) true ;; esac; ssh localhost',
         'case "$t" in *) exit 0 ;; esac\nssh localhost',
+        pytest.param("sh -c 'case \"$f\" in *.md) ;; *) ssh localhost;; esac'", id="sh-c-arm-body"),
+        pytest.param(
+            "sh -c 'case \"$f\" in *.md) ;; *) exit 0;; esac; ssh localhost'", id="sh-c-after-esac"
+        ),
+        pytest.param(
+            "sh -c 'case x in a) true;; *) s?h localhost;; esac'", id="sh-c-glob-arm-body"
+        ),
+        pytest.param(
+            "bash -c 'case \"$f\" in a) true;; *) ssh 127.0.0.1;; esac'", id="bash-c-arm-body"
+        ),
+        pytest.param(
+            "sh -c 'case x in a) true;; b) true;; *) ssh localhost;; esac'", id="sh-c-third-arm"
+        ),
+        pytest.param(
+            'sh -c "case x in a) true;; *) ssh localhost;; esac"', id="sh-c-double-quoted-arm"
+        ),
+        pytest.param("sh -c 'case x in a) ssh localhost;; *) exit 0;; esac'", id="sh-c-first-arm"),
+        pytest.param(
+            "sh -c 'case a in a|b) ssh localhost;; *) exit 0;; esac'",
+            id="sh-c-alternation-arm-body",
+        ),
+        pytest.param(
+            "sh -c 'case a in (a) ssh localhost;; *) exit 0;; esac'",
+            id="sh-c-parenthesized-arm-body",
+        ),
+        pytest.param(
+            "sh -c 'case x in\n x) ssh localhost;;\n *) exit 0;;\nesac'",
+            id="sh-c-multiline-arm-body",
+        ),
         "echo case in x; ssh localhost",
         "ssh localhost",
         # The floor still reads an unclassified host after a real verb.
