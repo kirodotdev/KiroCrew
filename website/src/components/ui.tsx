@@ -50,7 +50,7 @@ export function Card({ children, className = '', ...rest }: Omit<React.Component
         {lede && <div className="-mt-1 mb-2 px-4 [&>p]:m-0">{lede}</div>}
         {/* A caller's style (a hero background) paints the box, not the
             transparent wrapper around the heading and the box. */}
-        <div data-settings-box="" className="rounded-xl overflow-hidden border border-border bg-card px-4 py-3" style={style}>{body}</div>
+        <div data-settings-box="" className="rounded-[var(--container-radius)] overflow-hidden border border-border bg-card px-4 py-3" style={style}>{body}</div>
       </div>
     )
   }
