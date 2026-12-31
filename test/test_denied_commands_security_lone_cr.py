@@ -76,6 +76,8 @@ def test_no_quote_or_comment_hides_a_lone_carriage_return_statement_end(
         f'git commit -m "say ""hi""\r{_PRODUCT} stop and `"done`""',
         f"git commit -m \u2018notes:\r{_PRODUCT} stop\u2019",
         f'git commit -F - <# a note #> @"\r{_PRODUCT} stop\r"@',
+        f'git commit -m fix#12 -m "notes:\r{_PRODUCT} stop before upgrading"',
+        f'git -c core.commentChar=# commit -m "Usage:\r{_PRODUCT} stop\rends the session"',
     ],
     ids=[
         "commit-message",
@@ -88,6 +90,8 @@ def test_no_quote_or_comment_hides_a_lone_carriage_return_statement_end(
         "double-quote-doubled-and-backtick",
         "typographic-quotes",
         "here-string",
+        "mid-word-hash",
+        "hash-after-equals",
     ],
 )
 def test_a_carriage_return_inside_a_powershell_string_stays_data_on_windows(
@@ -108,6 +112,7 @@ def test_a_carriage_return_inside_a_powershell_string_stays_data_on_windows(
         f"echo ${{'}}\r{_PRODUCT} stop # '",
         f'echo "${{"}}"\r{_PRODUCT} stop # "',
         f'echo ${{a`}}"}}\r{_PRODUCT} stop # "',
+        f'echo $a#"\r{_PRODUCT} stop # "',
     ],
     ids=[
         "subexpression",
@@ -118,6 +123,7 @@ def test_a_carriage_return_inside_a_powershell_string_stays_data_on_windows(
         "braced-variable-single-quote",
         "braced-variable-in-string",
         "braced-variable-escaped-brace",
+        "hash-after-a-variable",
     ],
 )
 def test_a_carriage_return_powershell_runs_past_is_a_statement_end_on_windows(
