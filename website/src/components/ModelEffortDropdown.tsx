@@ -11,19 +11,13 @@ import { KiroCliModelsSignInNotice, type KiroCliSignIn } from './KiroCliSignInIn
 import { routeModelPickerKeys } from './modelPickerKeyRouting'
 
 import { useImeGuard } from '../hooks/useImeGuard'
-import { useScrollEdgesY } from '../hooks/useScrollEdges'
+import { MORE_BELOW_MASK, useScrollEdgesY } from '../hooks/useScrollEdges'
 import { i18nT } from '../i18n/t'
 
-/** Bottom fade for a model list whose last visible row would otherwise be cut
- *  mid-line by whatever sits under it -- the list ends at the effort block's
- *  top border, and a half row against that border read as overlap. The
- *  gradient ends at a third of full opacity, not at nothing: a row that faded
- *  out completely read as no row at all, and a reader took the model below it
- *  for filtered out. Apply only while `useScrollEdgesY` reports content below
- *  the fold: a fade on a list that is fully visible dims a real last row for
- *  nothing. Shared with ChatPane's picker, which renders the same list. */
-export const MORE_BELOW_MASK =
-  '[mask-image:linear-gradient(to_bottom,black_calc(100%-20px),rgba(0,0,0,0.35))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-20px),rgba(0,0,0,0.35))]'
+/** The model list's bottom fade: the list ends at the effort block's top
+ *  border, and a half row against that border read as overlap. Defined beside
+ *  `useScrollEdgesY`; re-exported for the modules that import it from here. */
+export { MORE_BELOW_MASK }
 
 interface Props {
   anchorRect: DOMRect
@@ -83,6 +77,9 @@ interface Props {
   fastMode?: boolean
   /** Why that switch cannot be turned on (the `fast_unavailable` field). */
   fastUnavailable?: string
+  /** The same for the slot's Auto mode switch (the `auto_mode` field): it only
+   *  turns off, and reads off, disabled, until the session restarts. */
+  autoMode?: boolean
   onListKeyDown: (e: React.KeyboardEvent) => void
   /** Deep-link to the Settings row that sets the GLOBAL fallback model — the
    *  tier that applies to agents pinning no model of their own. Optional so
@@ -123,7 +120,7 @@ export default function ModelEffortDropdown({
   defaultEffort = '', effortLevelsOverride, onPinToAgent, agentName = '', pinModelName = '',
   pinModelUnavailable = false, pinnedToAgent = false, modelsLoading = false,
   modelsFailed = false, modelsFailedMessage, onRetryModels, retryingModels = false, kiroCliSignIn,
-  writeEffort, onWriteError, ultracode, fastMode, fastUnavailable,
+  writeEffort, onWriteError, ultracode, fastMode, fastUnavailable, autoMode,
 }: Props) {
   const ime = useImeGuard()
   const [attachList, listEdges, remeasureList] = useScrollEdgesY<HTMLDivElement>()
@@ -221,6 +218,7 @@ export default function ModelEffortDropdown({
             {!hasEffort && effortOffOnAuto && <EffortOffOnAutoNote />}
             {typeof ultracode === 'boolean' && slot && <SessionSwitchToggle key={`ultracode:${slot}`} slot={slot} option="ultracode" enabled={ultracode} />}
             {typeof fastMode === 'boolean' && slot && <SessionSwitchToggle key={`fast:${slot}`} slot={slot} option="fast" enabled={fastMode} unavailable={fastUnavailable} />}
+            {typeof autoMode === 'boolean' && slot && <SessionSwitchToggle key={`auto_mode:${slot}`} slot={slot} option="auto_mode" enabled={autoMode} />}
             {onPinToAgent && agentName && (
               <Btn
                 type="button"

@@ -80,6 +80,36 @@ def mate_identity(file_id: str) -> str:
     return f"{MATE_IDENTITY_PREFIX}{file_id}"
 
 
+def session_governance_identity(session_key: str, agent: str) -> str:
+    """The identity that governs an app callback from *session_key*, running *agent*.
+
+    A crewmate's worker session runs ``kirocrew-mate-worker`` but is governed as
+    that crewmate too, as a stub it launches is (``crewmate:<id>``, which
+    :func:`governance_agents` expands to both names). Any other session is its
+    *agent*. A worker whose crewmate owns no file stays the worker. ``""``, which
+    the caller refuses, when the session cannot be read. Blocking.
+
+    The execution record is the session's own transcript metadata, which its
+    agent can edit, so this narrows a view's calls and is not a boundary: losing
+    the crewmate name leaves the worker's governance, which already bounds every
+    tool call the agent makes itself.
+    """
+    if agent != MATE_WORKER_AGENT or not session_key:
+        return agent
+    from kiro_crew import mate_worker
+    from kiro_crew.execution_context import read_session_execution
+
+    try:
+        execution = read_session_execution(session_key)
+        if not mate_worker.is_own_worker_execution(execution):
+            return agent
+        name = mate_worker.mate_file_for_member(str(execution.member_id))  # type: ignore[union-attr]
+    except Exception:  # noqa: BLE001 - an identity that cannot be read governs nothing
+        logger.warning("session %s: crewmate identity not readable", session_key, exc_info=True)
+        return ""
+    return mate_identity(name) if _is_file_id(name) else agent
+
+
 def mate_overlay_dir(overlay_dir: Path | str) -> Path:
     """Where the crewmate overlays of *overlay_dir* live."""
     return Path(overlay_dir) / MATE_OVERLAY_SUBDIR
@@ -306,7 +336,7 @@ def rewrite_mate_overlays(
     *,
     overlay_dir: Path,
     taken_identities: Collection[str] | None,
-    publish: Callable[[dict[str, Any], Path], int | None],
+    publish: Callable[[dict[str, Any], Path, Path], int | None],
     agents_dir: Path | None = None,
 ) -> MatePass:
     """Write the crewmate overlays of one pass, then prune the stale ones.
@@ -316,9 +346,9 @@ def rewrite_mate_overlays(
     that cannot be read): then no crewmate overlay is written, since a collision
     could not be ruled out. *agents_dir* is that half's source folder: a crewmate
     whose file id it also holds a spec for gets no overlay, the binding
-    ``mate_worker.mate_file_for_member`` refuses. *publish* rewrites one spec and
-    writes it to the given path, returning its wrapped-server count or ``None``
-    when the write failed.
+    ``mate_worker.mate_file_for_member`` refuses. *publish* rewrites one spec, read
+    from the crewmate file given third, and writes it to the path given second,
+    returning its wrapped-server count or ``None`` when the write failed.
     """
     out = MatePass(incomplete=not sources.complete, declared_incomplete=sources.declared_incomplete)
     target_dir = mate_overlay_dir(overlay_dir)
@@ -358,10 +388,11 @@ def _write_each(
     sources: MateSources,
     target_dir: Path,
     taken: set[str],
-    publish: Callable[[dict[str, Any], Path], int | None],
+    publish: Callable[[dict[str, Any], Path, Path], int | None],
     out: MatePass,
     agents_dir: Path | None = None,
 ) -> None:
+    from kiro_crew import mate_worker
     from kiro_crew.agent_discovery import read_agent_spec_strict
     from kiro_crew.mate_config import mate_id_of_file
     from kiro_crew.mcp_gateway.rewriter import _overlay_names_collide
@@ -370,6 +401,7 @@ def _write_each(
     # that folds to a claimed one is skipped only when the two really are one
     # file in *target_dir* (a case-insensitive folder), never just for folding.
     claimed: dict[str, str] = {}
+    unread = False
     for path in sources.files:
         # The overlay is named like the Bot's file; the identity is the Bot's id.
         mate_id = mate_id_of_file(path)
@@ -437,7 +469,14 @@ def _write_each(
         claimed.setdefault(overlay_name.casefold(), overlay_name)
         # The file's own ``name`` is not trusted for the identity: it is the id.
         spec["name"] = identity
-        wrapped = publish(spec, target_dir / overlay_name)
+        # The Bot's worker launches an enabled app's server as the gateway registers
+        # it now, so its stub wraps that line, not the one the file recorded. No base:
+        # this overlay's entry for a base server is never injected (worker_overlay_spec).
+        # A failed registration read keeps the file's line; the next pass retries it.
+        # Later Bots in this pass keep theirs too, rather than wait on the lock again.
+        if unread or not mate_worker._use_registered_app_launch_lines({}, spec):
+            unread = out.incomplete = True
+        wrapped = publish(spec, target_dir / overlay_name, path)
         if wrapped is None:
             out.incomplete = True
             continue

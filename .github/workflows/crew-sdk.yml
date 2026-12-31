@@ -1,0 +1,89 @@
+name: Crew SDK
+
+# Tests the generated Crew API clients in packages/crew-sdk: type-checks the
+# TypeScript client and runs its offline tests, and checks the Rust client's
+# format, lint, offline tests and minimum Rust version. client-py.yml tests the
+# Python client. That the checked-in code is what the OpenAPI gives is ci.yml's
+# crew-sdk-drift job, which blocks a merge; this workflow does not.
+# Path-scoped: a change that touches neither the package nor this file cannot
+# change its result. Nothing here publishes the package.
+
+on:
+  pull_request:
+    paths:
+      - "packages/crew-sdk/**"
+      - ".github/workflows/crew-sdk.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/crew-sdk/**"
+      - ".github/workflows/crew-sdk.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crew-sdk-${{ github.event.pull_request.number || github.ref }}
+  # A pull request's superseded revision is cancelled; a push to main is not.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  typescript:
+    name: crew-sdk (TypeScript)
+    # The CodeBuild fleet on ci.yml's actor, event and fork policy, else hosted.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/crew-sdk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/seed-node-tool-cache
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - name: Install
+        working-directory: packages/crew-sdk/typescript
+        run: npm ci --no-audit --no-fund
+      - name: Type-check
+        working-directory: packages/crew-sdk/typescript
+        run: npm run typecheck
+      - name: Offline tests
+        working-directory: packages/crew-sdk/typescript
+        run: npm test
+
+  rust:
+    name: crew-sdk (Rust)
+    # The CodeBuild fleet on ci.yml's actor, event and fork policy, else hosted.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: packages/crew-sdk/rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # default-branch tip 2026-10-16
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Offline tests
+        run: cargo test --locked
+      - name: Builds without TLS and with the platform's TLS
+        run: |
+          cargo check --locked --no-default-features
+          cargo check --locked --no-default-features --features native-tls
+      # rust-version in Cargo.toml is a promise to users; build on that exact toolchain.
+      - name: Minimum Rust version
+        run: |
+          MSRV=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$MSRV" --profile minimal
+          cargo "+$MSRV" check --locked --all-targets

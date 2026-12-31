@@ -1,8 +1,9 @@
 """The ``lessons.changed`` signal: a lesson in the global store was added, updated or removed.
 
-Lessons change on four paths: ``POST /api/lessons`` (the ``learn_add`` tool, the
+Lessons change on five paths: ``POST /api/lessons`` (the ``learn_add`` tool, the
 Memory tab, the CLI), ``PATCH /api/lessons`` (the ``learn_update`` tool),
-``DELETE /api/lessons``, and history consolidation, which runs on a worker thread.
+``DELETE /api/lessons``, history consolidation, which runs on a worker thread, and
+the background contradiction sweep that follows a save.
 Each path calls :func:`emit_lessons_changed` once the store has actually changed,
 and the gateway registers the one observer that turns it into a
 ``lessons.changed`` WebSocket frame. An app receives that frame only when its
@@ -44,6 +45,18 @@ LESSON_CHANGE_ACTIONS = frozenset({LESSON_ADDED, LESSON_UPDATED, LESSON_REMOVED}
 LESSON_SOURCE_USER = "user_explicit"
 LESSON_SOURCE_CONSOLIDATION = "consolidation"
 LESSON_CHANGE_SOURCES = frozenset({LESSON_SOURCE_USER, LESSON_SOURCE_CONSOLIDATION})
+
+
+def lesson_writer_is_automatic(source: object) -> bool:
+    """Whether a lesson row's stored writer lets a model verdict retire it.
+
+    Only a known writer other than a person (``user_explicit``) may; a missing,
+    empty or non-string writer is the protected side. The contradiction sweep and
+    history consolidation's delete both apply it, and each delete repeats it in
+    its own UPDATE with ``refuse_source=LESSON_SOURCE_USER``.
+    """
+    return isinstance(source, str) and bool(source) and source != LESSON_SOURCE_USER
+
 
 _HOOK: Callable[[dict], None] | None = None
 

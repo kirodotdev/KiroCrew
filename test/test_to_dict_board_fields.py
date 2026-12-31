@@ -183,6 +183,34 @@ def test_pending_approval_info():
     loop.close()
 
 
+def test_the_first_of_several_open_cards_stays_and_carries_the_others():
+    """A later request never takes the place of the one a person is reading."""
+    s = _slot()
+    loop = asyncio.new_event_loop()
+    futures = {}
+    for request_id, command in (("r1", "date"), ("r2", "aws s3 rb s3://logs"), ("r3", "ls")):
+        meta = {"tool_input": command, "request_id": request_id, "outlives_turn": "1"}
+        row = s.append("permission", command, json.dumps(meta))
+        futures[request_id] = loop.create_future()
+        s.register_approval(request_id, futures[request_id], row)
+    record = {"id": "spawn:a1", "tool": "spawn_run", "instance": "ab12"}
+    s._coordinator_approvals = lambda _key: [record]
+    info = s.to_dict()["pending_approval_info"]
+    assert info["request_id"] == "r1" and info["card"]["tool_input"] == "date"
+    assert [card["request_id"] for card in info["more"]] == ["r2", "r3", "spawn:a1"]
+    assert [card["origin"] for card in info["more"]] == ["native", "native", "coordinator"]
+    # Only the slot's own page draws from ``card``, and only the first request.
+    assert not any("card" in card or "more" in card for card in info["more"])
+    futures["r1"].set_result("approved")
+    s._coordinator_approvals = None
+    info = s.to_dict()["pending_approval_info"]
+    assert info["request_id"] == "r2"
+    assert [card["request_id"] for card in info["more"]] == ["r3"]
+    futures["r2"].set_result("rejected_once")
+    assert "more" not in s.to_dict()["pending_approval_info"]
+    loop.close()
+
+
 def test_pending_approval_skips_resolved():
     old_meta = json.dumps({"resolved": True, "request_id": "r0"})
     new_meta = json.dumps({"tool_input": "cat foo", "request_id": "r2"})
@@ -577,6 +605,96 @@ def test_the_dashboard_unsaved_role_list_matches_the_save_path():
     match = re.search(r"UNSAVED_ROLES[^=]*= new Set\(\[([^\]]*)\]\)", source)
     assert match, "UNSAVED_ROLES not found in unreadOnAttention.ts"
     assert set(re.findall(r"'([a-z_]+)'", match.group(1))) == set(_TRANSIENT_ROLES)
+
+
+def test_the_dashboard_restart_notice_kinds_match_the_row_summary():
+    # A boot's Trust row badges nothing live (the dashboard) and moves neither
+    # `unread_ts` nor `last_activity_ts` (the slot row); both read one kind set.
+    import re
+    from pathlib import Path
+
+    from kiro_crew.dashboard.system_notices import RESTART_NOTICE_KINDS
+
+    source = (
+        Path(__file__).resolve().parents[1] / "website/src/hooks/unreadOnAttention.ts"
+    ).read_text(encoding="utf-8")
+    match = re.search(r"const RESTART_NOTICE_KINDS\b[^=]*= new Set\(\[([^\]]*)\]\)", source)
+    assert match, "RESTART_NOTICE_KINDS not found in unreadOnAttention.ts"
+    assert set(re.findall(r"'([a-z_]+)'", match.group(1))) == set(RESTART_NOTICE_KINDS)
+
+
+def test_the_restart_notice_rows_move_neither_unread_nor_activity():
+    s = _slot(
+        {"role": "user", "content": "Check the job.", "ts": "2026-12-02T05:00:00+00:00"},
+        {"role": "assistant", "content": "On it.", "ts": "2026-12-02T05:00:01+00:00"},
+        {
+            "role": "system",
+            "content": "Trust mode is still on: Kiro Crew restarted without being stopped.",
+            "ts": "2026-12-02T06:00:00+00:00",
+            "meta": {"kind": "trust_kept_notice", "approval_mode": "trust"},
+        },
+        {
+            "role": "system",
+            "content": "Read mode was turned off because Kiro Crew restarted.",
+            "ts": "2026-12-02T06:00:01+00:00",
+            "meta": {"kind": "trust_reset_notice", "approval_mode": "trust_reads"},
+        },
+    )
+    d = s.to_dict()
+    assert d["last_turn_ts"] == d["last_activity_ts"] == "2026-12-02T05:00:01+00:00"
+    assert d["unread_ts"] == "2026-12-02T05:00:01+00:00"
+    # The read watermark covers the rows, so a read clears them.
+    assert d["last_ts"] == "2026-12-02T06:00:01+00:00"
+
+
+def test_a_chat_with_only_restart_rows_is_ordered_by_its_creation():
+    # Trust picked before the first message, then a restart: the rows are all the
+    # boot's, so the list orders the chat by when it was made, never by the restart.
+    s = _slot(
+        {
+            "role": "system",
+            "content": "Trust mode is still on: Kiro Crew restarted without being stopped.",
+            "ts": "2026-12-02T06:00:00+00:00",
+            "meta": {"kind": "trust_kept_notice", "approval_mode": "trust"},
+        },
+    )
+    s.created_at = "2026-12-02T05:00:00+00:00"
+    d = s.to_dict()
+    assert d["last_turn_ts"] == d["created"] == "2026-12-02T05:00:00+00:00"
+    assert d["last_activity_ts"] == d["unread_ts"] == ""
+    assert d["last_ts"] == "2026-12-02T06:00:00+00:00"
+
+
+def test_the_legacy_kept_row_match_names_the_modes_a_chat_holds():
+    from kiro_crew.dashboard import chat_trust_restart, system_notices
+
+    assert system_notices._RESTART_NOTICE_MODES == set(chat_trust_restart._MODE_LABELS)
+    # Any other system row carrying `approval_mode` is not a boot's row, and saved
+    # meta of any JSON shape answers False rather than raising.
+    for meta in (
+        {"approval_mode": "normal"},
+        {"kind": []},
+        {"kind": {}, "approval_mode": ["trust"]},
+    ):
+        assert not system_notices.is_restart_notice("system", meta)
+
+
+def test_a_kept_row_an_earlier_release_wrote_moves_neither_unread_nor_activity():
+    # Written with `approval_mode` and no `kind`: the transcripts of the chats this
+    # is for hold such rows from every restart before the kind existed.
+    s = _slot(
+        {"role": "assistant", "content": "On it.", "ts": "2026-12-02T05:00:01+00:00"},
+        {
+            "role": "system",
+            "content": "Trust mode is still on: Kiro Crew restarted without being stopped.",
+            "ts": "2026-12-02T06:00:00+00:00",
+            "meta": {"approval_mode": "trust"},
+        },
+    )
+    d = s.to_dict()
+    assert d["last_turn_ts"] == d["last_activity_ts"] == "2026-12-02T05:00:01+00:00"
+    assert d["unread_ts"] == "2026-12-02T05:00:01+00:00"
+    assert d["last_ts"] == "2026-12-02T06:00:00+00:00"
 
 
 def test_prompt_preview_truncation():

@@ -11,10 +11,10 @@ registered under the family, whatever the slot segment is called:
 * A dashboard session (a present, empty app claim) passes only as the owner or an
   admitted Shared Crew teammate (``require_owner_for_dashboard_caller``); any other
   dashboard session is refused ``403 owner_only``, on this family and on the routes
-  in :data:`PERSON_CHECKPOINT_ROUTES` (``POST /api/chat``, whose slot is in the
-  body). An internal-secret call with no
-  derived app (the claim absent) is untouched here. Handlers keep their own owner
-  and identity checks on top.
+  in :data:`PERSON_CHECKPOINT_ROUTES` (``POST /api/chat`` and
+  ``POST /v1/chat/completions``, whose slot is in the body). An internal-secret call
+  with no derived app (the claim absent) is untouched here. Handlers keep their own
+  owner and identity checks on top.
 * An app caller passes only when it is the slot's OWNER app,
   ``slot._app == request["app"]``, AND the slot still runs on its own session and
   writes its own transcript (:func:`app_owns_slot_session`). Identity is positive:
@@ -32,6 +32,13 @@ a written reason. ``test/test_slot_ownership_checkpoint.py`` enumerates every
 route under ``/api/chat/slots/{...}`` straight from the router and pins that the
 checkpoint decides each one, so a new per-slot route is owner-gated by
 construction and an exception is a reviewed edit.
+
+After a restart a saved tab has no slot until the startup restore has built it. A request
+waits for the chats it needs (:mod:`kiro_crew.dashboard.tab_waits`), so a click, a rename or
+a close on such a tab acts on the chat instead of answering 404. A handler that learns only
+from its body which chats it acts on asks :func:`hold_for_chats` or
+:func:`hold_for_every_chat`. An app waits only for a chat of its own: any other name gets
+the uniform 404 above at once, which must not tell a saved tab from no tab.
 
 The middleware publishes the slot object it judged as ``request[CHECKPOINT_SLOT_KEY]``.
 A handler that awaits before it looks the slot up compares against it
@@ -61,12 +68,14 @@ from kiro_crew import members as members_mod
 from kiro_crew.apps import permissions as app_permissions
 from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_bindings
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+from kiro_crew.dashboard import owed_tabs, tab_waits
 from kiro_crew.dashboard.chat_utils import (
     _history_key_for,
     effective_session_key,
     slot_history_key,
 )
 from kiro_crew.dashboard.state import SlotOrigin, load_window_off_loop
+from kiro_crew.dashboard.transcript_owner import app_owns_transcript_meta
 from kiro_crew.execution_context import is_bot_own_execution
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
@@ -105,6 +114,10 @@ SLOT_ROUTE_POLICIES: dict[tuple[str, str], tuple[SlotRoutePolicy, str]] = {
         "approving or denying a pending tool request is what permissions.sessionApproval "
         "grants on a local user session",
     ),
+    ("POST", "/api/chat/slots/{slot}/start-now"): (
+        SlotRoutePolicy.HANDLER,
+        "Start now is the machine owner's alone: the handler refuses every app alike",
+    ),
     ("POST", "/api/chat/slots/{slot}/resume"): (
         SlotRoutePolicy.HANDLER,
         "resume opens a persisted transcript that usually has no live slot; "
@@ -117,10 +130,15 @@ SLOT_ROUTE_POLICIES: dict[tuple[str, str], tuple[SlotRoutePolicy, str]] = {
 #: query, or on every slot, so the checkpoint decides a dashboard session on them
 #: too: a chat send runs a turn, or a slash command, on the slot it names; the
 #: reply threads read a Bot chat's threads and run its crewmate's turn; the bulk
-#: writes reset, archive or import chats. App callers are judged by the handler.
+#: writes reset, archive or import chats; the session-edit reads list the files a
+#: chat edited and serve an edit's texts; the Git tab's read lists the repositories
+#: a chat worked in; the pin routes list, add or remove a chat's pinned messages.
+#: App callers are judged by the handler.
 PERSON_CHECKPOINT_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("POST", "/api/chat"),
+        # A completion runs a turn on the chat its body ``id`` names, or on a new one.
+        ("POST", "/v1/chat/completions"),
         # A named create reopens an existing chat and re-titles, re-files or
         # re-binds it, so it acts on the owner's chat like the per-slot routes.
         ("POST", "/api/chat/slots"),
@@ -133,6 +151,19 @@ PERSON_CHECKPOINT_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/chat/slots/follow-default"),
         ("POST", "/api/chat/slots/follow-default"),
         ("POST", "/api/chat/slots/import"),
+        # The Files tab's session-edit reads, for the chat ``?slot=`` names: the
+        # paths it edited, and the before and after texts of one edit.
+        ("GET", "/api/project/session-files"),
+        ("GET", "/api/project/session-file-diff"),
+        # The Git tab's list for the chat ``?slot=`` names: its project's
+        # repository and every repository its tool calls worked in.
+        ("GET", "/api/project/git/repos"),
+        # A chat's pins: the list carries each pinned message's preview, and the
+        # writes pin or unpin on the chat the body, the query or the pin id names.
+        ("GET", "/api/chat/pins"),
+        ("POST", "/api/chat/pins"),
+        ("DELETE", "/api/chat/pins/by-query"),
+        ("DELETE", "/api/chat/pins/{id}"),
     }
 )
 
@@ -400,7 +431,12 @@ def own_session_key(slot: Any) -> str:
     """
     key = str(getattr(slot, "key", "") or "")
     linked = str(getattr(slot, "linked_session_key", "") or "")
-    token = key[len(TASK_REVIEW_SLOT_PREFIX) :] if key.startswith(TASK_REVIEW_SLOT_PREFIX) else ""
+    return task_review_own_key(key, linked) or _history_key_for(key)
+
+
+def task_review_own_key(name: str, linked: str) -> str:
+    """*linked* when it is the session minted for the result tab *name*, else ``""``."""
+    token = name[len(TASK_REVIEW_SLOT_PREFIX) :] if name.startswith(TASK_REVIEW_SLOT_PREFIX) else ""
     suffix = f":chat:{token}"
     if (
         token
@@ -409,7 +445,7 @@ def own_session_key(slot: Any) -> str:
         and len(linked) > len(_TASK_REVIEW_SESSION_PREFIX) + len(suffix)
     ):
         return linked
-    return _history_key_for(key)
+    return ""
 
 
 def _foreign_binding_reason(slot: Any) -> str:
@@ -579,47 +615,51 @@ def app_new_key_refusal(
     return bool(alias), alias
 
 
+#: The creator a script cron's chat routes stamp on a slot they open (``cron:<job id>``).
+CRON_CREATOR_PREFIX = "cron:"
+
+
+def gateway_key_holder(slot: Any) -> tuple[str, str]:
+    """The app or script cron that holds *slot*, and why no binder adopts it.
+
+    ``("", "")`` for a missing slot and for one neither holds: the person's own
+    tab, a tab the gateway minted, a session an agent created. Only an app and a
+    script cron open a slot under a name they choose, so only theirs can sit
+    under a key the gateway mints for a job or a run.
+    """
+    app = getattr(slot, "_app", "") if slot is not None else ""
+    if isinstance(app, str) and app:
+        return app, "an app-owned slot holds a gateway-minted key"
+    creator = getattr(slot, "_created_by", "") if slot is not None else ""
+    if isinstance(creator, str) and creator.startswith(CRON_CREATOR_PREFIX):
+        return creator, "a slot a script cron opened holds a gateway-minted key"
+    return "", ""
+
+
 def app_holds_gateway_key(state: Any, name: str, operation: str, actor: str = "gateway") -> bool:
-    """Whether an app owns the live slot under a key the gateway mints for itself.
+    """Whether an app or a script cron holds the live slot under a key the gateway mints for itself.
 
     For the binders that find a ``cron-<job_id>`` or ``workflow-<run_id>`` slot
-    by name and link it to the job's or run's own transcript. An app-owned slot
-    under such a key is never adopted by them: linking it would hand the app
-    that transcript, and the binder's rows would land in the app's session. The
-    binder stands down instead, and its result stays in the job's or run's own
-    record. Apps cannot pick these names (:func:`app_reserved_key_reason`); this
-    covers a slot that holds one anyway.
+    by name and link it to the job's or run's own transcript. A slot an app owns,
+    or one a script cron opened, under such a key is never adopted by them:
+    linking it would hand that holder the transcript, and the binder's rows
+    would land in the holder's session. The binder stands down instead, and its
+    result stays in the job's or run's own record. Neither can pick these names
+    (:func:`app_reserved_key_reason`, ``cron_creator_admission``); this covers a
+    slot that holds one anyway.
 
     The refusal is recorded under *actor*, who asked for the bind (the gateway
-    for a run, the request's caller for a to-chat click), with the holder app in
+    for a run, the request's caller for a to-chat click), with the holder in
     the resources: the holder made no request, so it is not filed as the caller.
     """
     getter = getattr(state, "get_slot", None)
     slot = getter(name) if getter is not None else getattr(state, "_slots", {}).get(name)
-    holder = getattr(slot, "_app", "") if slot is not None else ""
-    if not isinstance(holder, str) or not holder:
+    holder, reason = gateway_key_holder(slot)
+    if not holder:
         return False
-    logger.warning("not adopting the app-owned slot %s for %s", name, operation)
-    _record_isolation_denial(
-        actor,
-        operation,
-        f"slot={name} holder={holder}",
-        "an app-owned slot holds a gateway-minted key",
-    )
+    logger.warning("not adopting the slot %s held by %s for %s", name, holder, operation)
+    _record_isolation_denial(actor, operation, f"slot={name} holder={holder}", reason)
     return True
-
-
-def app_owns_transcript_meta(meta: Any, request_app: str) -> bool:
-    """Whether the transcript metadata line *meta* records *request_app* as its owner app.
-
-    Positive identity: a line with no recorded app is the person's, never an
-    app's. Distinct from ``token_auth.app_owns_transcript``, which asks whether a
-    LIVE slot of the app writes that transcript; this reads the persisted record,
-    for a session that has no live slot.
-    """
-    return (
-        bool(request_app) and isinstance(meta, dict) and str(meta.get("app") or "") == request_app
-    )
 
 
 def transcript_acquisition_reason(log: Any, history_key: str, request_app: str) -> str:
@@ -843,6 +883,28 @@ async def slot_route_denial(request: web.Request) -> web.Response | None:
     return denied
 
 
+async def hold_for_every_chat(request: web.Request) -> web.Response | None:
+    """Hold a request that changes every open chat it finds, or decides from all of them
+    what to remove, until the startup restore has ended.
+
+    A chat brought back after it ran would keep what the request took away. Call it once
+    the caller is admitted. ``409 session_loading``, with nothing done, when that takes too
+    long (:func:`tab_waits.hold_for_every_chat`).
+    """
+    state = request.app.get("state")
+    return None if state is None else await tab_waits.hold_for_every_chat(state)
+
+
+async def hold_for_chats(request: web.Request, *named: object) -> web.Response | None:
+    """:func:`tab_waits.hold_for_chat` for a handler that found its chats *named* in the body.
+
+    Call it once the caller is admitted and before the first look at a slot. Each name is
+    a slot key or its ``dashboard:`` session key; anything else is left to the handler.
+    """
+    keys = [name.removeprefix("dashboard:") for name in named if isinstance(name, str)]
+    return await tab_waits.hold_for_chat(request, *keys)
+
+
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 
@@ -853,8 +915,8 @@ async def load_routed_slot_window(request: web.Request) -> None:
     something reads them, and almost every handler under ``/api/chat/slots/``
     reads them: opening the tab, forking, regenerating, rewinding, editing the
     queue, exporting. Awaiting the load here, once for the whole family, keeps
-    each of those first reads off the event loop. Closing the tab is the one
-    route that does not read a row, so it does not pay for a load.
+    each of those first reads off the event loop. Closing the tab and Start now
+    read no row, so they do not pay for a load.
     """
     resource = request.match_info.route.resource
     canonical = resource.canonical if resource is not None else ""
@@ -862,6 +924,8 @@ async def load_routed_slot_window(request: web.Request) -> None:
     if param is None:
         return
     if request.method == "DELETE" and canonical == f"/api/chat/slots/{{{param}}}":
+        return
+    if canonical == f"/api/chat/slots/{{{param}}}/start-now":
         return
     if (
         request.method == "GET"
@@ -883,11 +947,38 @@ async def slot_ownership_middleware(request: web.Request, handler: Handler) -> w
 
     Registered inner to ``token_auth_middleware``, which publishes the ``app``
     claim this reads, and inner to ``sel_audit_middleware`` so a refusal here is in
-    that request record too. A request the checkpoint admits then has its slot's
-    pending window loaded (:func:`load_routed_slot_window`).
+    that request record too. A request waits for the chats the startup restore still owes it
+    (:func:`tab_waits.hold_routed`): an app's before the checkpoint, which judges the slot,
+    any other one after it, so a caller it refuses is never held. The slot's pending window
+    is loaded next (:func:`load_routed_slot_window`).
     """
-    denied = await slot_route_denial(request)
+    canonical = _canonical(request)
+    with tab_waits.shown(request, canonical):
+        return await _checked_and_served(request, handler, canonical)
+
+
+async def _checked_and_served(
+    request: web.Request, handler: Handler, canonical: str
+) -> web.StreamResponse:
+    param = slot_route_param(canonical)
+    if request.get("app", ""):
+        held = await tab_waits.hold_routed(request, canonical, param)
+        denied = held if held is not None else await slot_route_denial(request)
+    else:
+        denied = await slot_route_denial(request)
+        if denied is None:
+            denied = await tab_waits.hold_routed(request, canonical, param)
     if denied is not None:
+        # Imported here: ``routes_admission`` reaches the gateway's admission service.
+        from kiro_crew.shared_crew.routes_admission import record_checkpoint_refusal
+
+        record_checkpoint_refusal(request)
         return denied
     await load_routed_slot_window(request)
-    return await handler(request)
+    try:
+        return await handler(request)
+    except owed_tabs.ChatStillLoading:
+        # The handler was about to build a chat the restore still owes. Nothing was done.
+        return tab_waits.loading_answer(request)
+    except owed_tabs.StoppedBeforeStart:
+        return tab_waits.stopped_before_start()

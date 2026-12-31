@@ -147,6 +147,22 @@ describe('loadChatConfig', () => {
     expect(loadChatConfig().showFullPastes).toBe(false)
   })
 
+  it('fencePastedCode defaults to true', () => {
+    expect(loadChatConfig().fencePastedCode).toBe(true)
+    localStorage.setItem('mc-chat-config', JSON.stringify({ showTimestamps: false }))
+    expect(loadChatConfig().fencePastedCode).toBe(true)
+  })
+
+  it('respects stored fencePastedCode=false', () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ fencePastedCode: false }))
+    expect(loadChatConfig().fencePastedCode).toBe(false)
+  })
+
+  it('repairs a non-boolean fencePastedCode value to true', () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ fencePastedCode: 'no' }))
+    expect(loadChatConfig().fencePastedCode).toBe(true)
+  })
+
   it('keeps double-click-to-edit off until the user opts in', () => {
     // OFF is the contract: the gesture replaces native double-click word
     // selection on the bubble, so a client with no stored config (or one

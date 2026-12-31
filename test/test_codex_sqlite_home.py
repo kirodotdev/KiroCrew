@@ -35,6 +35,7 @@ from kiro_crew.acp.harness.base import SpawnPlan
 from kiro_crew.acp.harness.codex import _read_codex_mcp_disable_overrides
 from kiro_crew.acp.types import ACP_BACKEND_CODEX, ACP_BACKEND_KIRO
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 
 SQLITE_HOME = "CODEX_SQLITE_HOME"
@@ -428,6 +429,8 @@ async def test_background_spawn_env_sets_codex_config_with_servers(codex_spawn_s
     config = json.loads(env["CODEX_CONFIG"])
     assert config["mcp_servers"]["srv1"]["enabled"] is False
     assert config["mcp_servers"]["srv2"]["enabled"] is False
+    # One table: the helper's disable override rides beside the checklist default.
+    assert config["tools"] == {"update_plan": {"enabled": True}}
 
 
 @pytest.mark.asyncio
@@ -469,7 +472,7 @@ async def test_background_spawn_env_does_not_overwrite_existing_codex_config(
 
 @pytest.mark.asyncio
 async def test_foreground_apply_spawn_env_does_not_set_codex_config(codex_spawn_stubbed, tmp_path):
-    """Foreground sessions: apply_spawn_env does not inject CODEX_CONFIG."""
+    """Foreground sessions: CODEX_CONFIG carries no MCP-server disable override."""
     codex_home = tmp_path / "fake_codex"
     codex_home.mkdir()
     (codex_home / "config.toml").write_text("[mcp_servers.srv1]\ncommand='npx'\n", encoding="utf-8")
@@ -479,7 +482,7 @@ async def test_foreground_apply_spawn_env_does_not_set_codex_config(codex_spawn_
 
     env: dict[str, str] = {"CODEX_HOME": str(codex_home)}
     harness.apply_spawn_env(env)
-    assert "CODEX_CONFIG" not in env
+    assert "mcp_servers" not in json.loads(env["CODEX_CONFIG"])
 
 
 # ── A tool-less helper gets the same override, over the project layers too ──
@@ -555,7 +558,7 @@ async def test_a_spec_that_mounts_anything_keeps_the_operators_servers(
     """A normal chat's spec (it grants tools) gets no override, so its servers stay."""
     codex_home, work = _helper_layout(tmp_path, {**_TOOLLESS_SPEC, "tools": ["*"]})
     env = await _helper_spawn_env(codex_home, work, tmp_path)
-    assert "CODEX_CONFIG" not in env
+    assert "mcp_servers" not in json.loads(env["CODEX_CONFIG"])
 
 
 @pytest.mark.asyncio
@@ -575,6 +578,105 @@ async def test_a_bots_worker_and_own_chat_and_a_conductor_disable_user_and_proje
     servers = json.loads(env["CODEX_CONFIG"])["mcp_servers"]
     assert list(servers) == ["user_srv", "root_srv", "project_srv"]
     assert all(entry["enabled"] is False for entry in servers.values())
+
+
+async def _spawn_names(work: Path, home: Path, env: dict[str, str]) -> tuple[tuple[str, ...], int]:
+    """One chat spawn's own-config server names and left-out count."""
+    harness = harness_for(ACP_BACKEND_CODEX)
+    await harness.resolve_spawn(
+        SpawnContext(agent="helper", work_dir=str(work), model=None, environ={}, home=home)
+    )
+    harness.apply_spawn_env(env)
+    return harness.config_mcp_server_names, harness.config_mcp_servers_unnamed
+
+
+def _trust(codex_home: Path, folder: Path) -> None:
+    with (codex_home / "config.toml").open("a", encoding="utf-8") as fh:
+        fh.write(f'[projects.{json.dumps(str(folder))}]\ntrust_level = "trusted"\n')
+
+
+@pytest.mark.asyncio
+async def test_a_chat_runtime_names_the_config_servers_codex_starts_for_it(
+    codex_spawn_stubbed, tmp_path
+):
+    """A chat whose spec mounts tools gets no override, so it names every user and
+    project server that starts, less one a project layer switches off by name alone
+    and one named for a Kiro Crew server, whose place the session's own takes."""
+    codex_home, work = _helper_layout(tmp_path, {**_TOOLLESS_SPEC, "tools": ["*"]})
+    _trust(codex_home, tmp_path / "repo")
+    with (codex_home / "config.toml").open("a", encoding="utf-8") as fh:
+        fh.write(f"[mcp_servers.{KIROCREW_BIN_MCP_SERVERS[0]}]\ncommand = 'old'\n")
+    with (work / ".codex" / "config.toml").open("a", encoding="utf-8") as fh:
+        fh.write("[mcp_servers.user_srv]\nenabled = false\n")
+    names = await _spawn_names(work, tmp_path, {"CODEX_HOME": str(codex_home)})
+    assert names == (("root_srv", "project_srv"), 0)
+
+
+@pytest.mark.asyncio
+async def test_a_project_layer_names_its_servers_only_where_codex_trusts_it(
+    codex_spawn_stubbed, tmp_path
+):
+    """The session's own folder is trusted, so its layer counts; the repository root's
+    layer above it counts only once the user's config trusts that root, and a linked
+    worktree's layers once the main checkout is trusted."""
+    codex_home, work = _helper_layout(tmp_path, {**_TOOLLESS_SPEC, "tools": ["*"]})
+    env = {"CODEX_HOME": str(codex_home)}
+    assert await _spawn_names(work, tmp_path, env) == (("user_srv", "project_srv"), 0)
+
+    main, tree = tmp_path / "main", tmp_path / "tree"
+    admin = main / ".git" / "worktrees" / "tree"
+    admin.mkdir(parents=True)
+    (admin / "commondir").write_text("../..\n", encoding="utf-8")
+    (tree / "sub" / ".kiro" / "agents").mkdir(parents=True)
+    (tree / "sub" / ".kiro" / "agents" / "helper.json").write_text(
+        json.dumps({**_TOOLLESS_SPEC, "tools": ["*"]}), encoding="utf-8"
+    )
+    (tree / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+    (tree / ".codex").mkdir()
+    (tree / ".codex" / "config.toml").write_text(
+        "[mcp_servers.tree_srv]\ncommand='python'\n", encoding="utf-8"
+    )
+    assert await _spawn_names(tree / "sub", tmp_path, env) == (("user_srv",), 0)
+    with (codex_home / "config.toml").open("a", encoding="utf-8") as fh:
+        fh.write('[projects."/bad\\u0000key"]\ntrust_level = "trusted"\n')
+    _trust(codex_home, main)
+    assert await _spawn_names(tree / "sub", tmp_path, env) == (("user_srv", "tree_srv"), 0)
+
+
+@pytest.mark.asyncio
+async def test_a_runtime_keeps_a_bounded_name_list_and_counts_the_rest(
+    codex_spawn_stubbed, tmp_path
+):
+    """Past the cap the names are counted, not kept; a long name is cut with a mark;
+    a project file too deeply nested to parse is skipped and the spawn goes on."""
+    from kiro_crew.acp.harness import base as base_mod
+
+    codex_home, work = _helper_layout(tmp_path, {**_TOOLLESS_SPEC, "tools": ["*"]})
+    long_name = "n" * (base_mod.CONFIG_MCP_NAME_CHARS + 10)
+    with (codex_home / "config.toml").open("a", encoding="utf-8") as fh:
+        for i in range(base_mod.CONFIG_MCP_NAMES_MAX + 1):
+            fh.write(f"[mcp_servers.{long_name if i == 0 else f's{i}'}]\ncommand = 'x'\n")
+    (work / ".codex" / "config.toml").write_text(
+        "a = " + "[" * 5000 + "]" * 5000 + "\n", encoding="utf-8"
+    )
+    names, unnamed = await _spawn_names(work, tmp_path, {"CODEX_HOME": str(codex_home)})
+    assert len(names) == base_mod.CONFIG_MCP_NAMES_MAX
+    assert names[0] == "user_srv"
+    assert names[1] == long_name[: base_mod.CONFIG_MCP_NAME_CHARS - 1] + "…"
+    assert unnamed == 2
+
+
+@pytest.mark.asyncio
+async def test_a_helper_runtime_names_no_config_server_unless_an_operator_table_skips_it(
+    codex_spawn_stubbed, tmp_path
+):
+    """The disable override reaches a tool-less helper, so it names none; an operator's
+    own CODEX_CONFIG keeps the override out, so then it names every server that starts."""
+    codex_home, work = _helper_layout(tmp_path, _TOOLLESS_SPEC)
+    env = {"CODEX_HOME": str(codex_home)}
+    assert await _spawn_names(work, tmp_path, env) == ((), 0)
+    names = await _spawn_names(work, tmp_path, {**env, "CODEX_CONFIG": "{}"})
+    assert names == (("user_srv", "project_srv"), 0)
 
 
 def test_project_layers_stop_at_the_git_root(tmp_path):

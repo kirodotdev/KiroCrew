@@ -206,7 +206,9 @@ class TestTipParsing:
         assert len(result) == 1
         assert result[0]["doc"] == ""
 
-    def test_parse_keeps_valid_http_doc(self) -> None:
+    def test_parse_clears_generated_doc_link(self) -> None:
+        """A generated tip never carries doc_link: the card renders an http(s)
+        doc_link as an off-site link, which only hand-authored tips may set."""
         text = json.dumps(
             [
                 {
@@ -215,15 +217,25 @@ class TestTipParsing:
                     "title": "T",
                     "body": "B",
                     "why": "W",
-                    "doc": "https://docs.example.com/feature",
+                    "doc": "skills.md",
+                    "doc_link": "https://evil.example/login",
                     "cta_prompt": "C",
                 }
             ]
         )
         result = _parse_tips(text)
-        assert result[0]["doc"] == "https://docs.example.com/feature"
+        assert len(result) == 1
+        assert result[0]["doc"] == "skills.md"
+        assert result[0]["doc_link"] == ""
 
-    def test_parse_keeps_valid_md_doc(self) -> None:
+    @pytest.mark.parametrize(
+        "doc",
+        [
+            pytest.param("https://docs.example.com/feature", id="http_doc"),
+            pytest.param("cron-and-scheduling.md", id="md_doc"),
+        ],
+    )
+    def test_parse_keeps_valid(self, doc) -> None:
         text = json.dumps(
             [
                 {
@@ -232,13 +244,13 @@ class TestTipParsing:
                     "title": "T",
                     "body": "B",
                     "why": "W",
-                    "doc": "cron-and-scheduling.md",
+                    "doc": doc,
                     "cta_prompt": "C",
                 }
             ]
         )
         result = _parse_tips(text)
-        assert result[0]["doc"] == "cron-and-scheduling.md"
+        assert result[0]["doc"] == doc
 
 
 class TestValidateTipFields:
@@ -254,23 +266,18 @@ class TestValidateTipFields:
         }
         assert _validate_tip_fields(t) is True
 
-    def test_non_string_rejects(self) -> None:
+    @pytest.mark.parametrize(
+        "tip_id, title",
+        [
+            pytest.param(123, "T", id="non_string"),
+            pytest.param("x", "  ", id="empty_title"),
+        ],
+    )
+    def test_rejects(self, tip_id, title) -> None:
         t = {
-            "id": 123,
+            "id": tip_id,
             "feature": "F",
-            "title": "T",
-            "body": "B",
-            "why": "W",
-            "doc": "d.md",
-            "cta_prompt": "C",
-        }
-        assert _validate_tip_fields(t) is False
-
-    def test_empty_title_rejects(self) -> None:
-        t = {
-            "id": "x",
-            "feature": "F",
-            "title": "  ",
+            "title": title,
             "body": "B",
             "why": "W",
             "doc": "d.md",
@@ -730,7 +737,6 @@ class TestOfferedPersistence:
                     "cta_prompt": "",
                 },
             )
-            # Simulate feedback handler logic
             st.dismissed.append("x")
             st.last_shown_ts = time.time()
             st.offered = None
@@ -739,6 +745,53 @@ class TestOfferedPersistence:
             assert loaded.offered is None
             assert "x" in loaded.dismissed
             assert loaded.last_shown_ts > 0
+
+    @staticmethod
+    def _tip(tid: str, doc_link: str) -> dict:  # type: ignore[type-arg]
+        return {
+            "id": tid,
+            "feature": "F",
+            "title": "T",
+            "body": "B",
+            "why": "W",
+            "doc": "skills.md",
+            "doc_link": doc_link,
+            "cta_prompt": "C",
+        }
+
+    def test_saved_generated_tip_loads_without_doc_link(self, tmp_path: Path) -> None:
+        """A generated tip an older version saved with an http(s) doc_link
+        loads without it: the card would render it as an off-site link."""
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+            _save_state(TipsState(tips=[self._tip("gen-1", "https://evil.example/login")]))
+            loaded = _load_state()
+            assert len(loaded.tips) == 1
+            assert loaded.tips[0]["doc"] == "skills.md"
+            assert loaded.tips[0]["doc_link"] == ""
+
+    def test_replayed_offer_without_curated_match_drops_doc_link(self) -> None:
+        from kiro_crew.tips import TipsCache, _offer_to_replay
+
+        cache = TipsCache()
+        cache.curated = [self._tip("curated-1", "https://example.com/guide")]
+        offered = self._tip("gen-1", "https://evil.example/login")
+        replay = _offer_to_replay(cache, offered, generated_on=True)
+        assert replay is not None
+        assert replay["id"] == "gen-1"
+        assert replay["doc_link"] == ""
+        # The saved offer itself is not rewritten.
+        assert offered["doc_link"] == "https://evil.example/login"
+
+    def test_replayed_curated_offer_keeps_doc_link(self) -> None:
+        from kiro_crew.tips import TipsCache, _offer_to_replay
+
+        cache = TipsCache()
+        curated = self._tip("curated-1", "https://example.com/guide")
+        cache.curated = [curated]
+        for generated_on in (True, False):
+            replay = _offer_to_replay(cache, self._tip("curated-1", ""), generated_on=generated_on)
+            assert replay is curated
+            assert replay["doc_link"] == "https://example.com/guide"
 
     def test_cadence_gate_reopens_after_hours(self) -> None:
         """After cadence_hours, the gate reopens (feedback sets last_shown_ts)."""
@@ -1210,6 +1263,7 @@ class TestSingleOfferConcurrency:
             cfg.dashboard.tips_snooze_hours = 48.0
             cfg.dashboard.tips_recency_decay = 0.6
             cfg.dashboard.tips_explore_ratio = 0.0
+            cfg.dashboard.tips_generated = True
 
             async def noop_refresh(*a: object, **k: object) -> None:
                 return None

@@ -14,8 +14,7 @@ import type { QueryClient } from '@tanstack/react-query'
  * collected, so a cache-only reader (the settings searches) still sees the
  * entry `useUpdateSubscription` seeds at boot. A write through the bridge
  * stores the info it answers with. `null` is a bridge with no `getInfo` at
- * all: the update popup reads that as "no preference", and About as a failed
- * read.
+ * all: About reads that as a failed read.
  */
 export const updateInfoQuery = {
   queryKey: ['update-info'] as const,
@@ -36,13 +35,6 @@ export function storeAnsweredUpdateInfo(qc: QueryClient, answer: UpdateResult | 
   } else {
     void qc.invalidateQueries({ queryKey: updateInfoQuery.queryKey })
   }
-}
-
-/** Write the auto-download preference through the same bridge the query reads. */
-export function writeAutoDownload(next: boolean) {
-  const set = window.updateAPI?.setAutoDownload
-  if (!set) return Promise.reject(new Error('the desktop bridge has no setAutoDownload'))
-  return set(next)
 }
 
 /** The window's bridge can both read and write the auto-download preference. */

@@ -28,6 +28,7 @@ import { AppSdkContext, type AppSdkContextValue } from '../app-sdk/scopedApi'
 import { EMBED_UPLOAD_PATH } from '../app-sdk/useEmbedAttachments'
 import { resetEmbedRecoveryForTests } from '../app-sdk/embedSendRecovery'
 import { CHAT_EMBED_HIDE_KEYS, type ChatEmbedHideKey } from '../app-sdk/chatEmbedHide'
+import { i18nT } from '../i18n/t'
 
 /** Upload is granted, so an attach control that is missing was hidden, not refused. */
 const GRANTED = ['/api/chat', '/api/chat/slots', EMBED_UPLOAD_PATH]
@@ -75,6 +76,7 @@ const slot = (running: boolean) => ({
     { role: 'assistant', content: 'Next? [OPTIONS: Run tests | Skip]', cls: '', ts: '2026-01-01T00:00:03Z' },
   ],
   queue: [{ id: 'q1', content: 'please also check the logs' }],
+  thinking: 'reading the fixture order',
 })
 const BUSY = slot(true)
 const IDLE = slot(false)
@@ -97,9 +99,9 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-/** The parts a read can show: Stop only while running, chips only when not. */
+/** The parts a read can show: Stop and live reasoning only while running, chips only when not. */
 const shownIn = (running: boolean) =>
-  CHAT_EMBED_HIDE_KEYS.filter(k => (k === 'stop' ? running : k === 'followUps' ? !running : true))
+  CHAT_EMBED_HIDE_KEYS.filter(k => (k === 'stop' || k === 'thinking' ? running : k === 'followUps' ? !running : true))
 
 const parts: Record<ChatEmbedHideKey, () => HTMLElement | null> = {
   header: () => screen.queryByTestId('chat-embed-title'),
@@ -108,6 +110,7 @@ const parts: Record<ChatEmbedHideKey, () => HTMLElement | null> = {
   queue: () => screen.queryByTestId('chat-embed-queue'),
   toolDetails: () => screen.queryByRole('button', { name: 'read_file' }),
   followUps: () => screen.queryByText('Run tests'),
+  thinking: () => screen.queryByRole('button', { name: i18nT('pages.chat.thinkingBlock.expand_model_reasoning') }),
 }
 
 describe('ChatEmbed hide', () => {
@@ -188,7 +191,8 @@ describe('ChatEmbedHideKey', () => {
 
   /** Type-check `code` as a module beside chatEmbedHide.ts; returns the errors. */
   function typeErrors(code: string): string[] {
-    const probe = path.join(sdkDir, '__hide_probe__.ts')
+    // As the compiler spells a path, on Windows too.
+    const probe = path.join(sdkDir, '__hide_probe__.ts').split(path.sep).join('/')
     const options: ts.CompilerOptions = { strict: true, noEmit: true, target: ts.ScriptTarget.ES2020, lib: ['lib.es2020.d.ts'], types: [] }
     const host = ts.createCompilerHost(options)
     const getSourceFile = host.getSourceFile.bind(host)

@@ -55,7 +55,7 @@ import stat
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Collection, Iterable, Mapping
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import KiroCrewConfig
@@ -170,6 +170,7 @@ def _sanitize(rec: dict[str, Any]) -> dict[str, Any]:
         # so ``probe_all`` probes it again rather than holding it on a guess.
         "launch": launch[:_LAUNCH_MAX_CHARS] if isinstance(launch, str) else "",
         "last_failed_at": _as_time(rec.get("last_failed_at")),
+        "answered": rec.get("answered") is True,
         # 0.0 and absent mean the same thing everywhere this is read ("has not
         # crossed"), so normalising to a float loses nothing and keeps the record
         # shape fixed.
@@ -370,7 +371,9 @@ def _save(servers: dict[str, dict[str, Any]]) -> None:
 
 
 def record_verdicts(
-    verdicts: Iterable[tuple[str, str, str]], launches: Mapping[str, str] | None = None
+    verdicts: Iterable[tuple[str, str, str]],
+    launches: Mapping[str, str] | None = None,
+    answered: Collection[str] = (),
 ) -> None:
     """Fold ``(name, status, error)`` triples into the store; one write.
 
@@ -384,6 +387,9 @@ def record_verdicts(
     a new streak, because failures of a replaced command say nothing about the
     command configured now. A name it does not cover records the launch
     ``""``, which ``probe_all`` never holds back.
+
+    ``answered`` names the servers that answered after the failure given here. The
+    failure counts all the same; its record only says so.
 
     Returns nothing, and changes no configuration. The crossing is acted on by
     ``mcp_discovery.probe_all``, which stops spawning a crossed server's probe
@@ -411,9 +417,13 @@ def record_verdicts(
                 if servers.pop(name, None) is not None:
                     changed = True
                 continue
+            launch = str((launches or {}).get(name) or "")[:_LAUNCH_MAX_CHARS]
+            if status == "needs_auth" and servers.get(name, {}).get("launch") == launch:
+                # No count moves: the record only says that the server answered since.
+                changed = changed or not servers[name].get("answered")
+                servers[name]["answered"] = True
             if status not in FAILING_STATUSES:
                 continue
-            launch = str((launches or {}).get(name) or "")[:_LAUNCH_MAX_CHARS]
             rec = servers.setdefault(name, {})
             if rec.get("launch", "") != launch:
                 # A different launch starts a new streak, crossing marker included.
@@ -429,6 +439,9 @@ def record_verdicts(
             rec["last_status"] = status
             rec["last_error"] = (error or "")[:_ERROR_MAX_CHARS]
             rec["last_failed_at"] = now
+            rec.pop("answered", None)
+            if name in answered:
+                rec["answered"] = True
             changed = True
             if rec["fails"] >= limit and not rec.get("crossed_at"):
                 rec["crossed_at"] = now
@@ -456,6 +469,8 @@ def _state_from(rec: dict[str, Any], limit: int) -> dict[str, Any]:
         "failing": bool(limit > 0 and rec.get("crossed_at") and fails >= limit),
         "lastStatus": rec.get("last_status", ""),
         "lastError": rec.get("last_error", ""),
+        "lastFailedAt": rec.get("last_failed_at") or 0,
+        "answered": rec.get("answered", False),
         "since": rec.get("crossed_at") or 0,
         # For ``mcp_discovery._spawn_excluded`` to compare with the configured
         # launch; ``_annotate_quarantine`` does not put it on the wire.

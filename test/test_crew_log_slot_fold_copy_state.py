@@ -28,13 +28,7 @@ from kiro_crew.crew_log import projection as crew_log
 from kiro_crew.crew_log import (
     projection_dashboard,
     projection_ledger,
-    projection_radar,
     projection_work,
-)
-from kiro_crew.crew_log.entry_types_ledgers import (
-    RADAR_EVENT_KINDS,
-    RADAR_PHASES,
-    RADAR_SKIP_SCOPES,
 )
 from kiro_crew.crew_log.projection_slot_memo import _Ordinal, _SlotFold
 from kiro_crew.crew_log.schema import Entry
@@ -56,16 +50,6 @@ _SMALL_LIMITS: dict[str, tuple[Any, dict[str, int]]] = {
     "ledger": (
         projection_ledger,
         {"LEDGER_TRIED_LIMIT": 3, "LEDGER_EVENT_LIMIT": 4, "LEDGER_ARTIFACT_LIMIT": 3},
-    ),
-    "radar": (
-        projection_radar,
-        {
-            "RADAR_ITEM_LIMIT": 4,
-            "RADAR_EVENT_LIMIT": 5,
-            "RADAR_TRIED_LIMIT": 2,
-            "RADAR_PHASE_LINE_LIMIT": 3,
-            "RADAR_SKIP_LIMIT": 3,
-        },
     ),
     crew_log.PANEL_FOLD_NAME: (
         projection_dashboard,
@@ -149,37 +133,6 @@ def _ledger(rng: random.Random) -> tuple[str, dict[str, Any]]:
     return "ledger/recorded", data
 
 
-def _radar(rng: random.Random) -> tuple[str, dict[str, Any]]:
-    data: dict[str, Any] = {
-        "crew_id": "c_0a1b2c3d",
-        "owner": "o",
-        "repo": "r",
-        "event": f"e{rng.randrange(4)}",
-        "event_kind": rng.choice(RADAR_EVENT_KINDS),
-    }
-    if rng.random() < 0.9:
-        data["number"] = rng.randrange(1, 8)
-    if rng.random() < 0.6:
-        data["phase"] = rng.choice(RADAR_PHASES)
-    if rng.random() < 0.4:
-        data["tried"] = {"approach": f"a{rng.randrange(4)}", "rejected_because": "r"}
-    if rng.random() < 0.3:
-        data["ci_state"] = {"state": rng.choice(["running", "green"]), "round": rng.randrange(4)}
-    if rng.random() < 0.3:
-        data["skip"] = {"reason": f"r{rng.randrange(3)}", "scope": rng.choice(RADAR_SKIP_SCOPES)}
-    if rng.random() < 0.2:
-        data["carried"] = True
-    if rng.random() < 0.2:
-        data["clear"] = ["pr_number", "ci_state", "labels_applied", "next"]
-    if rng.random() < 0.3:
-        data["next"] = f"n{rng.randrange(3)}"
-    if rng.random() < 0.3:
-        data["labels_applied"] = ["x", "y"]
-    if rng.random() < 0.2:
-        data["pr_number"] = rng.randrange(100)
-    return "radar/recorded", data
-
-
 def _panel(rng: random.Random) -> tuple[str, dict[str, Any]]:
     return "panel/published", {
         "template": rng.choice(["default", "kpis", ""]),
@@ -236,7 +189,6 @@ def _custom(rng: random.Random) -> tuple[str, dict[str, Any]]:
 _GENERATORS: dict[str, Callable[[random.Random], tuple[str, dict[str, Any]]]] = {
     "work": _work,
     "ledger": _ledger,
-    "radar": _radar,
     crew_log.PANEL_FOLD_NAME: _panel,
     crew_log.DASHBOARD_FOLD_NAME: _agentic,
     crew_log.MISTAKES_FOLD_NAME: _mistakes,

@@ -29,6 +29,12 @@ the native handler, the transport dispatcher and the queue drain, none of which
 carries the download list, and each turn task inherits the value from the task that
 created it. The recorded files are taken once: a second routing of the same message
 in the same task stores nothing more.
+
+A thread linked to a dashboard chat whose tab is closed has no slot to hand the
+message to, so the plain route runs it under that chat's key, inside the handler
+task. Its turn reads the temp files, but its user row outlives them: the row's
+writes pass :func:`pictures_for_row` as ``ingested_images`` (the native turn's
+main write stores them first, since it also mirrors the row to a reopened tab).
 """
 
 from __future__ import annotations
@@ -76,6 +82,17 @@ def carries_other_files() -> bool:
     pictures, so such a file is deleted when the handler task ends.
     """
     return any(not _is_picture(f) for f in _INBOUND_FILES.get())
+
+
+def pictures_for_row(session_key: str) -> tuple[str, ...]:
+    """The current message's recorded pictures, for its user row in *session_key*.
+
+    Only for a dashboard chat's key; a Slack-born conversation keeps its row as
+    written. Read without taking them, so a fallback write of the same row gets them too.
+    """
+    if not session_key.startswith("dashboard:"):
+        return ()
+    return tuple(f for f in _INBOUND_FILES.get() if _is_picture(f))
 
 
 async def store_for_slot(

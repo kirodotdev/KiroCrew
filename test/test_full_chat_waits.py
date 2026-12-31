@@ -293,6 +293,33 @@ def test_each_source_alone_sets_the_flag(hub: lh.LiveHub) -> None:
     assert full_chat_waits.needs_full_chat(state, SLOT) is True
 
 
+@pytest.mark.asyncio
+async def test_an_open_mcp_question_sets_the_flag_and_says_when_it_is_the_only_wait(
+    hub: lh.LiveHub,
+) -> None:
+    state = _state()
+    slot = _ChatSlot(SLOT)
+    state._slots = {SLOT: slot}
+    fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    full_chat_waits.open_question(slot, fut)
+    try:
+        assert full_chat_waits.needs_full_chat(state, SLOT) is True
+        assert full_chat_waits.needs_full_chat(state, "chat-other") is False
+        assert full_chat_waits.waits_on_question_only(state, slot) is True
+
+        _card(state._change_card_store)
+        assert full_chat_waits.waits_on_question_only(state, slot) is False
+
+        state = _state()
+        state._slots = {SLOT: slot}
+        fut.set_result("decline")
+        assert full_chat_waits.needs_full_chat(state, SLOT) is False
+        assert full_chat_waits.waits_on_question_only(state, slot) is False
+    finally:
+        full_chat_waits.close_question(slot, fut)
+    assert slot not in full_chat_waits._OPEN_QUESTIONS
+
+
 def test_the_projection_carries_the_slot_reader_answer() -> None:
     slot = _ChatSlot(SLOT)
     assert slot.to_dict()["needs_full_chat"] is False

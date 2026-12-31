@@ -54,14 +54,20 @@ def _read_chained_history(
     :func:`build_transfer_bundle_async`.
 
     Read through the DERIVATION seam
-    (:meth:`ConversationLog.derive_messages_chained_with_keys`), which validates
+    (:meth:`ConversationLog.derive_messages_chained_full_with_keys`), which validates
     the file's own privacy contract and returns the exact chained membership under
     the same lock as the rows. The callers carry those keys to their publication
     hold so an assembled bundle is refused if that membership changes before
     egress. Test doubles without the keyed seam retain their single-key behavior.
+
+    The full corpus puts each chain member's size-rotated archive head before its
+    live rows, the same rows the chat's earlier-history paging shows, so a chat
+    past the rotation size is not handed over as its newest rows alone.
     """
     if state.conversation_log:
-        keyed_reader = getattr(state.conversation_log, "derive_messages_chained_with_keys", None)
+        keyed_reader = getattr(
+            state.conversation_log, "derive_messages_chained_full_with_keys", None
+        )
         if callable(keyed_reader):
             return keyed_reader(session_key)
         return state.conversation_log.derive_messages_chained(session_key), (session_key,)
@@ -291,13 +297,16 @@ def _rewrite_layer_b_envelope(env: dict[str, Any], new_sid: str, agent: str) -> 
     compaction/turn state that IS the resumable context) is kept verbatim. Only
     the fields that reference the SOURCE host are rewritten, because they would
     otherwise point a resumed session at paths, an id, or an agent that do not
-    exist here:
+    exist here, plus the sender's tool grants:
 
     * ``session_id`` → a FRESH uuid, so copy-never-move holds — a repeat send
       cannot collide with an earlier copy on this host;
     * ``cwd`` and ``permissions.filesystem.allowed_*_paths`` → cleared, matching
       the deliberate decision to drop ``project``; the imported session is
       unscoped until the user re-picks a checkout;
+    * ``permissions.trusted_tools`` and ``permissions.allowed_commands`` → emptied
+      when present, so this host's approval posture applies, as the KAS import
+      drops ``autopilot``; the deny-only fields are kept;
     * ``agent_name`` → the target-resolved agent (or ``None``);
     * timestamps refreshed; ``title`` dropped (it lives on the Layer A slot).
     """
@@ -316,6 +325,9 @@ def _rewrite_layer_b_envelope(env: dict[str, Any], new_sid: str, agent: str) -> 
         if k in fs:
             fs[k] = []
     perms["filesystem"] = fs
+    for k in ("trusted_tools", "allowed_commands"):
+        if k in perms:
+            perms[k] = []
     ss["permissions"] = perms
     e["session_state"] = ss
     return e
@@ -343,6 +355,7 @@ def _slot_starts_on(session_key: str, backend: str) -> bool:
             cfg.agent.acp_backend,
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         )
     except Exception:
         logger.debug("session_transfer: could not resolve %s's backend", session_key, exc_info=True)
@@ -371,7 +384,8 @@ def _write_layer_b_files(layer_b: dict[str, Any], agent: str) -> str | None:
     try:
         new_sid = str(uuid.uuid4())
         # Installed BYTE-EXACT. The envelope is rewritten only where it names the
-        # SOURCE HOST (sid / cwd / paths / agent / timestamps) -- never in the
+        # SOURCE HOST (sid / cwd / paths / agent / timestamps) and where it grants
+        # tools (trusted_tools / allowed_commands) -- never in the
         # conversation payload, whose thinking-block signatures the provider
         # validates on replay. See _read_layer_b for why redacting and
         # transplanting cannot both hold.

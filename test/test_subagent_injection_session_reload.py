@@ -26,7 +26,7 @@ from test_spawn_sub_agents_duplicate_never_loss import (
     _run_as_far_as_it_goes,
 )
 from test_spawn_sub_agents_settle_at_release import _nested_gateway, _settled
-from test_subagent_injection_live_turn import _HANG_CEILING_S
+from test_subagent_injection_live_turn import _HANG_CEILING_S, _provider_factory
 
 
 @pytest.mark.asyncio
@@ -71,3 +71,62 @@ async def test_the_reloaded_replay_does_not_confirm_what_the_lost_turn_received(
     )
     assert g._report_delivered is True
     assert gateway._inline_parked == {}
+
+
+@pytest.mark.asyncio
+async def test_the_reload_rebuilds_the_parent_as_the_agent_and_model_the_reset_ended() -> None:
+    """A Slack thread on its own agent is claimed with that agent and never with a
+    model: the allocation resolves the model from the agent's template. The reload's
+    fresh claim names neither, so it carries the identity of the session the reset
+    ended; otherwise the thread restarts as the default agent on the default model,
+    and a later claim takes that live session as it is. The claim does not pass the
+    approval policy: with nothing queued, the reloaded session's policy is empty, as a
+    fresh claim's is."""
+    from kiro_crew.acp.client import AcpError
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.config.integration_sections import TemplateSettingsConfig
+    from kiro_crew.session import SessionManager
+
+    built: list[tuple[Any, Any]] = []
+    build = _provider_factory()
+
+    def factory(session_key: Any = None, agent: Any = None, **kwargs: Any) -> Any:
+        built.append((agent, kwargs.get("model_override")))
+        return build(session_key, agent=agent, **kwargs)
+
+    cfg = KiroCrewConfig()
+    cfg.templates = {"thread-agent": TemplateSettingsConfig(model="thread-model")}
+    sessions = SessionManager(cfg, provider_factory=factory)
+    key = "slack:C1:1700000000.1"
+    await sessions.get_or_create(key, agent="thread-agent", channel_id="C1")
+    sessions.release(key)
+    sessions.set_approval_policy(key, "auto")
+    assert sessions.get_approval_policy(key) == "auto"
+    assert built == [("thread-agent", "thread-model")]
+
+    child = _returned_child("child-1", key)
+    gateway = _nested_gateway(sessions, child)
+    turns: list[str] = []
+
+    async def stream(_client: Any, message: str, **kw: Any) -> str:
+        turns.append(message)
+        if len(turns) == 1:
+            raise AcpError("Session not found")  # the backend lost the session
+        on_complete = kw.get("on_complete")
+        if on_complete is not None:
+            on_complete(SimpleNamespace(stop_reason="end_turn"))
+        return f"answered {message}"
+
+    with patch("kiro_crew.slack.gateway.stream_and_collect", side_effect=stream):
+        await asyncio.wait_for(_channel_route(gateway, child, key), _HANG_CEILING_S)
+        await _settled(gateway)
+
+    assert turns == ["child-1 done", "child-1 done"]
+    assert built == [("thread-agent", "thread-model")] * 2, (
+        f"the reload rebuilt the parent as (agent, model) {built[1:]!r}, "
+        "not as the agent and model the reset ended"
+    )
+    assert sessions.get_agent(key) == "thread-agent"
+    assert (
+        sessions.get_approval_policy(key) == ""
+    ), "the reload's claim passed the approval policy; it leaves it as a fresh claim does"

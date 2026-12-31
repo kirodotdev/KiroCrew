@@ -1,3 +1,5 @@
+import { registerModuleStateReset } from './moduleStateReset'
+
 /**
  * The confirmed member thread mounted on the Crewmates route. The focus sender
  * reads it only while the document is visible. Unlike viewedThread, window focus
@@ -28,3 +30,9 @@ export function subscribeMountedMemberThread(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }
+
+/** Test seam: no member thread mounted, as at load. */
+export function __resetMountedMemberThreadForTests(): void {
+  mountedMemberThread = null
+}
+registerModuleStateReset(__resetMountedMemberThreadForTests)

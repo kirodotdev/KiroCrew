@@ -29,9 +29,11 @@ from test_runloop_integration import (
     _text,
 )
 
+from kiro_crew import subagent as subagent_module
 from kiro_crew.acp.types import STOP_REASON_END_TURN
 from kiro_crew.subagent import SubagentInfo
 from kiro_crew.taskq import dependency as dep_mod
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
@@ -125,7 +127,11 @@ async def test_a_temporary_run_parked_inside_a_pump_pass_is_woken_through_admiss
     mgr = await _ready_manager(_mock_sessions(lambda *a, **k: None))
     coordinator = _fast_coordinator(mgr)
     store = mgr._admission.taskq_store()
-    info = SubagentInfo(id="temporary-inside-a-pass", task="t")
+    clock = ManualClock(start=10_000, monotonic_start=4_000)
+    clock.install(monkeypatch, subagent_module)
+    info = SubagentInfo(id="temporary-inside-a-pass", task="t", stalled=True)
+    info.last_activity = clock.time() - 300
+    info._last_activity_mono = clock.monotonic() - 300
     info.memory_mode = "temporary"
     mgr._agents[info.id] = info
     mgr._running_count = 1
@@ -182,6 +188,8 @@ async def test_a_temporary_run_parked_inside_a_pump_pass_is_woken_through_admiss
         await _drain_posted(mgr)
 
     assert info._slot_released is False and mgr._running_count == 1
+    assert not info.stalled
+    assert (info.last_activity, info._last_activity_mono) == (clock.time(), clock.monotonic())
     assert _row(mgr, info.id) is None
     assert list(store.events(info.id)) == []
 

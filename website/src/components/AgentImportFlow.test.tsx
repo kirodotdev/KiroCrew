@@ -7,11 +7,14 @@ import type {
   AgentImportScanResponse,
 } from '../api/client'
 import { api, ApiError } from '../api/client'
+import { CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL, filePendingReviewMessage } from '../api/apiError'
 import { renderWithProviders } from '../test/helpers'
 import { namedCeiling } from '../test/namedCeiling'
 import AgentImportFlow, { skipReasonText } from './AgentImportFlow'
 import { i18next } from '../i18n/all'
 import { LocalOverlayRoot } from './overlayRoot'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { PREVIEW_FIRST_RUN_CARDS } from '../utils/previewFlags'
 
 // Spread the real module rather than replacing it: the component branches on
 // `error instanceof ApiError`, which needs the real class identity.
@@ -116,6 +119,9 @@ async function startImport() {
   await goToReview()
   await userEvent.click(screen.getByRole('button', { name: 'Import selected' }))
 }
+
+const unreadable = () => new ApiError(500, 'failed to read config file', JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }))
+const pendingReview = () => new ApiError(409, 'settings file changed', JSON.stringify({ error: 'settings file changed', code: 'file_pending_review' }))
 
 describe('AgentImportFlow', () => {
   beforeEach(() => {
@@ -330,6 +336,47 @@ describe('AgentImportFlow', () => {
     // Two ticks: on a ticking label this lands on "Importing...".
     await act(async () => { await vi.advanceTimersByTimeAsync(800) })
     expect(button.textContent).toBe('Importing')
+  })
+
+  it.each([
+    { name: 'flyout', priority: ESCAPE_PRIORITY.flyout },
+    { name: 'list menu', priority: ESCAPE_PRIORITY.menu },
+  ])('one Escape skips all and leaves the $name open under it alone', async ({ priority }) => {
+    // A lower layer open before the chapter, as the sidebar flyout or a list
+    // menu registers one (#25202).
+    mockSuccessfulRequests()
+    const log: string[] = []
+    const onSkipAll = vi.fn()
+    function Below() {
+      useEscapeLayer(true, () => { log.push('below'); return 'take' }, priority)
+      return null
+    }
+    renderWithProviders(<><Below /><AgentImportFlow initialOpen onComplete={vi.fn()} onSkipAll={onSkipAll} /></>)
+    await screen.findByRole('dialog', { name: 'Import agent setup' })
+
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(onSkipAll).toHaveBeenCalledTimes(1))
+    expect(log).toEqual([])
+  })
+
+  it('leaves a press from inside another dialog in front, or one that ends IME composition, alone', async () => {
+    mockSuccessfulRequests()
+    const onSkipAll = vi.fn()
+    const foreign = vi.fn()
+    renderWithProviders(
+      <>
+        <AgentImportFlow initialOpen onComplete={vi.fn()} onSkipAll={onSkipAll} />
+        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- test harness listener only */}
+        <div role="dialog" aria-label="foreign" onKeyDown={e => { if (e.key === 'Escape') foreign() }}>
+          <input aria-label="foreign field" />
+        </div>
+      </>,
+    )
+    await screen.findByRole('dialog', { name: 'Import agent setup' })
+    expect(fireEvent.keyDown(screen.getByRole('textbox', { name: 'foreign field' }), { key: 'Escape' })).toBe(true)
+    expect(foreign).toHaveBeenCalledTimes(1)
+    expect(fireEvent.keyDown(document.body, { key: 'Escape', isComposing: true })).toBe(true)
+    expect(onSkipAll).not.toHaveBeenCalled()
   })
 
   it('treats Escape as "Skip all", not "Skip import"', async () => {
@@ -695,6 +742,43 @@ describe('AgentImportFlow', () => {
     expect(api.onboardingImportState).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    ['config_unreadable', unreadable, "config.json can't be read. Setup was not marked done.", 'Open the note in Notifications', CONFIG_UNREADABLE_URL],
+    ['file_pending_review', pendingReview, null, 'Review the change', FILE_PENDING_REVIEW_URL],
+  ] as const)('a %s refusal of Skip import says why and links the place to fix it, in a new tab', async (_code, refusal, sentence, linkName, href) => {
+    mockSuccessfulRequests()
+    vi.mocked(api.onboardingImportState).mockRejectedValue(refusal())
+    renderWithProviders(<AgentImportFlow initialOpen onComplete={vi.fn()} />)
+    await screen.findByRole('heading', { name: 'Choose sources' })
+    await userEvent.click(screen.getByRole('button', { name: 'Skip import' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(sentence ?? filePendingReviewMessage())
+    expect(alert).not.toHaveTextContent('Could not save onboarding state')
+    const link = within(alert).getByRole('link', { name: linkName })
+    expect(link).toHaveAttribute('href', href)
+    expect(link).toHaveAttribute('target', '_blank')
+    // The way out stays beside it.
+    expect(within(alert).getByRole('button', { name: 'Close setup for now' })).toBeEnabled()
+  })
+
+  it('after a finished import, an unreadable config.json says only the done mark failed and the items are kept', async () => {
+    mockSuccessfulRequests()
+    vi.mocked(api.onboardingImportState).mockRejectedValue(unreadable())
+    renderWithProviders(<AgentImportFlow initialOpen onComplete={vi.fn()} />)
+
+    await startImport()
+    await screen.findByText('Import complete')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent("config.json can't be read. Setup was not marked done.")
+    expect(alert).toHaveTextContent('Your imported items are kept.')
+    // Not the settings line: the import was written, so "nothing was saved" is false.
+    expect(alert).not.toHaveTextContent('nothing was saved')
+    expect(within(alert).getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('href', CONFIG_UNREADABLE_URL)
+  })
+
   it('lets a finished import continue when only the completed flag failed to save', async () => {
     mockSuccessfulRequests()
     vi.mocked(api.onboardingImportState).mockRejectedValue(
@@ -878,6 +962,77 @@ describe('AgentImportFlow', () => {
     expect(screen.getByText('10')).toBeInTheDocument()
   })
 
+  const ready = 'Your selected setup is ready in Kiro Crew.'
+  const claude = 'claude_code'
+  // An answer: imported, deduplicated, in conflict, skills, the sources of instructions.
+  type Answer = [number, number, number, number, string[]]
+  const failed = null
+  it.each<{ name: string; answers: (Answer | null)[]; presses?: string[]; off?: boolean; mcpAlone?: boolean; specNotRewritten?: boolean; lines: string[]; counts: string[] }>([
+    { name: 'skills and instructions', answers: [[1205, 2, 0, 1200, [claude]]],
+      lines: ['1,200 skills came over.', 'Instructions from Claude Code came over.', 'No new instructions came from Codex.'],
+      counts: ['Came over 1205', 'Already known to Kiro Crew 2', 'Not brought over 0'] },
+    { name: 'nothing new', answers: [[0, 9, 0, 0, []]],
+      lines: ['No new skills or instructions came over.'],
+      counts: ['Came over 0', 'Already known to Kiro Crew 9', 'Not brought over 0'] },
+    { name: 'Keep both adds to the run before', answers: [[5, 1, 2, 2, ['codex']], [1, 7, 0, 1, [claude]]], presses: ['Keep both'],
+      lines: ['3 skills came over.', 'Instructions from Claude Code and Codex came over.'],
+      counts: ['Came over 6', 'Already known to Kiro Crew 2', 'Not brought over 0'] },
+    { name: 'a provider that imports the same again', answers: [[4, 0, 1, 1, ['codex']], [4, 1, 0, 1, ['codex']]], presses: ['Keep both'],
+      lines: ['2 skills came over.', 'Instructions from Codex came over.', 'No new instructions came from Claude Code.'],
+      counts: ['Came over 5', 'Already known to Kiro Crew 0', 'Not brought over 0'] },
+    { name: 'after a run that failed', answers: [failed, [0, 9, 0, 0, []]], presses: ['Import selected'],
+      lines: [ready], counts: ['Came over 0', 'Already known to Kiro Crew 9', 'Not brought over 0'] },
+    { name: 'after a Keep both that failed', answers: [[5, 1, 2, 2, ['codex']], failed], presses: ['Keep both'],
+      lines: [ready], counts: ['Came over 5', 'Already known to Kiro Crew 1', 'Not brought over 2'] },
+    { name: 'the agent spec was not rewritten', answers: [[9, 2, 0, 4, [claude, 'codex']]], specNotRewritten: true,
+      lines: ['4 skills came over.', 'Instructions from Claude Code and Codex came over.'],
+      counts: ['Came over 9', 'Already known to Kiro Crew 2', 'Not brought over 0'] },
+    { name: 'Import another starts anew', answers: [failed, [0, 9, 0, 0, []], [1, 9, 0, 1, []]], presses: ['Import selected', 'Import another'],
+      lines: ['1 skill came over.', 'No new instructions came from Claude Code and Codex.'],
+      counts: ['Came over 1', 'Already known to Kiro Crew 9', 'Not brought over 0'] },
+    { name: 'the preview off', answers: [[5, 1, 2, 2, ['codex']], [2, 6, 0, 1, [claude]]], presses: ['Keep both'], off: true,
+      lines: [ready], counts: ['Imported 2', 'Deduplicated 6', 'Skipped 0'] },
+    { name: 'MCP servers alone', answers: [[3, 0, 0, 0, []]], mcpAlone: true,
+      lines: [ready], counts: ['Came over 3', 'Already known to Kiro Crew 0', 'Not brought over 0'] },
+  ])('says what came over: $name', async ({ answers, presses = [], off, mcpAlone, specNotRewritten, lines, counts }) => {
+    if (!off) localStorage.setItem(PREVIEW_FIRST_RUN_CARDS, '1')
+    onTestFinished(() => localStorage.removeItem(PREVIEW_FIRST_RUN_CARDS))
+    const categories = (mcpAlone ? ['mcp_servers'] : ['skills', 'instructions']).map(id => ({ id, label: id, count: 2 }))
+    mockSuccessfulRequests({
+      sources: [{ id: claude, name: 'Claude Code', detected: true, categories }, { id: 'codex', name: 'Codex', detected: true, categories }],
+      merge_only: true,
+    })
+    for (const answer of answers) {
+      if (!answer) {
+        vi.mocked(api.onboardingImportApply).mockRejectedValueOnce(new Error('Import service unavailable'))
+        continue
+      }
+      const [imported, deduplicated, conflicts, skills, instructions] = answer
+      vi.mocked(api.onboardingImportApply).mockResolvedValueOnce({
+        ...APPLY_RESPONSE,
+        summary: { imported, deduplicated, skipped: conflicts, conflicts, resolvable_conflicts: conflicts },
+        came_over: { skills, instructions },
+        agent_spec_rewritten: !specNotRewritten,
+      })
+    }
+    renderWithProviders(<AgentImportFlow initialOpen onComplete={vi.fn()} />)
+    await startImport()
+    for (const press of presses) {
+      if (press === 'Import selected') await screen.findByTestId('agent-import-apply-error')
+      await userEvent.click(await screen.findByRole('button', { name: press }))
+      if (press === 'Import another') await startImport()
+    }
+
+    await waitFor(() => {
+      // The header does not scroll, so with the preview on it holds the title alone.
+      const linesIn = (place: HTMLElement | null) => [...place!.querySelectorAll('p')].map(line => line.textContent)
+      expect(linesIn(screen.getByRole('heading', { name: 'Import complete' }).parentElement)).toEqual(off ? lines : [])
+      if (!off) expect(linesIn(screen.getByTestId('agent-import-result-lines'))).toEqual(lines)
+      expect(screen.getAllByRole('term').map(term => `${term.textContent} ${term.nextElementSibling?.textContent}`)).toEqual(counts)
+    })
+    expect(api.onboardingImportApply).toHaveBeenCalledTimes(answers.length)
+  })
+
   it('names each skip reason in words, and keeps a prose reason as sent', async () => {
     mockSuccessfulRequests({
       ...SCAN_RESPONSE,
@@ -897,7 +1052,7 @@ describe('AgentImportFlow', () => {
 
     expect(screen.getByText('Over a size or count limit')).toHaveAttribute('data-reason', 'row_count_limit')
     expect(screen.getByText('Not supported yet')).toHaveAttribute('data-reason', 'unsupported_schedule_schema')
-    expect(screen.getByText('Holds credentials, so it stays with its source')).toHaveAttribute('data-reason', 'credential_bearing_server')
+    expect(screen.getByText('Holds credentials and stays with its source')).toHaveAttribute('data-reason', 'credential_bearing_server')
     expect(screen.getByText('Skipped')).toHaveAttribute('data-reason', 'a_code_no_one_knows_yet')
     expect(screen.getByText('Secrets are never imported')).toBeInTheDocument()
     expect(screen.queryByText('row_count_limit')).toBeNull()
@@ -923,7 +1078,7 @@ describe('AgentImportFlow', () => {
     expect(failures).toHaveLength(1)
     expect(failures[0]).toHaveAttribute('role', 'alert')
     expect(failures[0]).toHaveTextContent('Could not be read as valid settings')
-    expect(screen.getByText('Holds credentials, so it stays with its source').closest('[role="alert"]')).toBeNull()
+    expect(screen.getByText('Holds credentials and stays with its source').closest('[role="alert"]')).toBeNull()
   })
 
   it('reads a skip code by its kind, not by a suffix another kind shares', () => {

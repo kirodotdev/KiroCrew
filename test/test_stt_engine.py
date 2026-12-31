@@ -150,8 +150,8 @@ def test_probe_reports_a_missing_extra_with_its_own_code(monkeypatch):
     result = engine_mod.probe()
     assert not result.ok
     assert result.code == engine_mod.CODE_EXTRA_MISSING
-    # The recogniser distribution, since `pip install kirocrew[voice]` resolves
-    # nowhere: this project is on no index.
+    # The recogniser distribution, since installing `kirocrew[voice]` by name
+    # can fetch a different project: Kiro Crew is not on PyPI.
     assert "pywhispercpp" in result.detail
     assert "kirocrew[" not in result.detail
 
@@ -183,6 +183,10 @@ def test_probe_distinguishes_a_platform_with_no_wheel(monkeypatch):
     # The platform is NAMED, because "reinstall the extra" is unactionable advice
     # for someone whose install is the thing that found no wheel.
     assert engine_mod.platform.system() in result.detail
+    # What works comes first: a desktop app cannot build a package into itself,
+    # so the detail names another provider and turning voice off.
+    assert "Amazon Transcribe" in result.detail
+    assert "turn speech-to-text off" in result.detail
 
 
 def test_probe_reports_an_installed_but_unloadable_recogniser_separately(monkeypatch):

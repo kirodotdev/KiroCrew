@@ -23,6 +23,7 @@ Every test writes under ``tmp_path`` and pins the agents directory it uses.
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -223,6 +224,27 @@ class TestParser:
         assert "tools" not in parse_markdown_spec("---\ntools: ''\n---\nhi\n")
         assert parse_markdown_spec("---\ntools: [read]\n---\nhi\n")["tools"] == ["read"]
 
+    @pytest.mark.parametrize(
+        ("name", "text"),
+        [
+            ("a.json", '{"excludedTools": "@s/t, fs_write ,"}'),
+            ("a.md", "---\nexcludedTools: '@s/t, fs_write ,'\n---\nhi\n"),
+        ],
+    )
+    def test_a_string_excluded_tools_becomes_the_list_shape_in_both_forms(
+        self, name: str, text: str
+    ) -> None:
+        """Every reader takes a non-list ``excludedTools`` as nothing excluded, so the
+        shared parser reads a string as its comma-separated list instead."""
+        assert parse_agent_spec_text(text, name)["excludedTools"] == ["@s/t", "fs_write"]
+
+    def test_a_list_or_empty_excluded_tools_keeps_its_meaning(self) -> None:
+        assert parse_agent_spec_text('{"excludedTools": ["a, b"]}', "a.json") == {
+            "excludedTools": ["a, b"]
+        }
+        assert parse_agent_spec_text('{"excludedTools": " "}', "a.json") == {"excludedTools": []}
+        assert parse_agent_spec_text('{"excludedTools": 3}', "a.json") == {"excludedTools": 3}
+
     def test_frontmatter_always_loads_to_json_types(self) -> None:
         """Every consumer re-serializes the parsed spec as JSON (the KAS
         projection over JSON-RPC, the overlay, the roster), so a YAML value
@@ -353,11 +375,15 @@ class TestParser:
         real_scandir = os.scandir
 
         def failing(path: Any = ".") -> Any:
-            if isinstance(path, (str, os.PathLike)) and os.fspath(path) == os.fspath(tmp_path):
+            # ``Path()`` drops the trailing separator CPython 3.14's glob lists it with.
+            if isinstance(path, (str, os.PathLike)) and Path(path) == tmp_path:
                 raise OSError(5, "input/output error")
             return real_scandir(path)
 
         monkeypatch.setattr(os, "scandir", failing)
+        if sys.version_info[:2] == (3, 13):
+            # 3.13's glob kept the ``os.scandir`` it imported; 3.12 and 3.14 look it up.
+            monkeypatch.setattr(getattr(glob, "_StringGlobber"), "scandir", staticmethod(failing))
         assert iter_agent_spec_files(tmp_path) == []
         with pytest.raises(OSError, match="input/output error"):
             iter_agent_spec_files_strict(tmp_path)
@@ -396,8 +422,9 @@ class TestRoster:
         assert list_agents(agents_dir=agents_dir)[0].description == "v1"
 
         path.write_text(_md("bot", description="v2"), encoding="utf-8")
+        # Two seconds: a volume with coarse stamps stores a smaller step as the stamp it had.
         st = path.stat()
-        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
 
         assert list_agents(agents_dir=agents_dir)[0].description == "v2"
 

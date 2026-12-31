@@ -81,6 +81,7 @@ vi.mock('../apps/mochi/panel/MochiInstances', () => ({
 }))
 
 import { SettingsPanel } from '../apps/mochi/src/renderer/SettingsPanel'
+import { pressMouse } from './mousePress'
 
 const api = mocks.api
 
@@ -735,7 +736,7 @@ describe('SettingsPanel MCP section', () => {
     expect(await screen.findByText('Disabled')).toBeTruthy()
     expect(screen.queryByText('Auto-approved')).toBeNull()
 
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Chat Tools' }))
+    pressMouse(screen.getByRole('tab', { name: 'Chat Tools' }))
     expect(await screen.findByText('Auto-approved')).toBeTruthy()
   })
 
@@ -765,7 +766,7 @@ describe('SettingsPanel MCP section', () => {
     // Only the selected tab's panel is mounted, so the other tab names none:
     // an `aria-controls` must never point at an element that does not exist.
     expect(tabs[1].hasAttribute('aria-controls')).toBe(false)
-    fireEvent.mouseDown(tabs[1])
+    pressMouse(tabs[1])
     await waitFor(() => expect(tabs[1].getAttribute('aria-selected')).toBe('true'))
     expect(tabs[0].hasAttribute('aria-controls')).toBe(false)
     const bgPanel = document.getElementById(tabs[1].getAttribute('aria-controls') ?? '')

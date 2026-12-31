@@ -51,17 +51,20 @@ const NONE: FollowUpDerivation = Object.freeze({
   followUpOptions: Object.freeze([]) as readonly string[],
   followUpSourceKey: null,
   followUpMulti: true,
-  followUpAction: null,
+  followUpNotes: Object.freeze([]) as readonly string[],
 })
 
 /**
  * The derivation a crewmate chat offers: *d* without its card-asking chips.
  * Returns *d* itself when nothing is dropped, so a memoized consumer keeps its
- * identity, and the shared empty offer when every chip is dropped.
+ * identity, and the shared empty offer when every chip is dropped. A note offer is not a
+ * card ask, so it survives with its row's identity when every content chip is dropped.
  */
 export function crewmateFollowUps(d: FollowUpDerivation): FollowUpDerivation {
   const kept = d.followUpOptions.filter(label => !asksForCard(label))
   if (kept.length === d.followUpOptions.length) return d
-  if (!kept.length) return NONE
+  if (!kept.length) {
+    return d.followUpNotes.length ? { ...NONE, followUpSourceKey: d.followUpSourceKey, followUpNotes: d.followUpNotes } : NONE
+  }
   return { ...d, followUpOptions: kept }
 }

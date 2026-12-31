@@ -80,6 +80,23 @@ class TestPrivateOwnership:
         saved = json.loads((config_dir() / "config.json").read_text(encoding="utf-8"))
         assert saved["agents"]["reviewer"] == occupied
 
+    @pytest.mark.parametrize("held", ["Reviewer", "REVIEWER", "reviewer"])
+    def test_creation_refuses_a_key_another_create_holds_in_any_case(self, held):
+        # A create racing a case-only twin past the snapshot check is refused
+        # under the lock, so the twin's crewmate file is not replaced.
+        cfg, _ = _new_member()
+
+        def concurrent_creation(data):
+            data.setdefault("agents", {})[held] = {"kiro_agent": "kirocrew"}
+            return data
+
+        update_config_locked(mutate=concurrent_creation)
+        with pytest.raises(MemberAlreadyExists):
+            persist_member_config(cfg, "reviewer", create=True)
+        saved = json.loads((config_dir() / "config.json").read_text(encoding="utf-8"))
+        assert saved["agents"][held] == {"kiro_agent": "kirocrew"}
+        assert "reviewer" not in saved["agents"] or held == "reviewer"
+
     def test_partial_update_cannot_omit_a_new_binding_or_add_unknown_fields(self):
         cfg = KiroCrewConfig.load()
         cfg.agents["reviewer"] = KiroCrewAgentConfig()
@@ -275,6 +292,24 @@ class TestPrivateOwnership:
         assert refreshed[first]["owner_avatar"] == {"kind": "image", "v": 33}
         assert refreshed[second]["owner_avatar"] == rows[second]["owner_avatar"]
         assert require_member_memory_store(KiroCrewConfig.load(), "Code Review") == first
+
+    def test_store_listing_reads_the_owner_display_name_on_every_read(self):
+        from kiro_crew.dashboard.handlers.memory_admin import _list_stores_blocking
+
+        cfg, store = _new_member("reviewer")
+        cfg.agents["reviewer"].display_name = "Code Reviewer"
+        persist_member_config(cfg, "reviewer", create=True)
+
+        rows = {row["name"]: row for row in _list_stores_blocking()}
+        assert rows[store]["owner_display_name"] == "Code Reviewer"
+        assert rows["default"]["owner_display_name"] == ""
+
+        cfg = KiroCrewConfig.load()
+        cfg.agents["reviewer"].display_name = "Release Captain"
+        persist_member_config(cfg, "reviewer", create=False, expected_store=store)
+        refreshed = {row["name"]: row for row in _list_stores_blocking()}
+        assert refreshed[store]["owner_display_name"] == "Release Captain"
+        assert refreshed[store]["owner_member"] == "reviewer"
 
     def test_deleted_member_store_is_not_listed_for_the_picker(self):
         """The store record stays (its member id is reserved), but no route can

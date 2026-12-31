@@ -80,9 +80,9 @@ def _body(resp) -> dict:
 
 class TestTheSeam:
     def test_without_an_owner_a_set_key_is_the_persons_own_entry(self, overlay_owners, overlay):
-        overlay({"auto_update": False})
+        overlay({"overnight_update": False})
 
-        pin = overlay_owners.overlay_pin("auto_update")
+        pin = overlay_owners.overlay_pin("overnight_update")
 
         assert pin.fields() == {
             "overlay_override": True,
@@ -92,10 +92,10 @@ class TestTheSeam:
 
     def test_an_unset_key_has_no_source_and_its_owner_is_not_asked(self, overlay_owners, overlay):
         seen: list[object] = []
-        overlay_owners.register_overlay_owner("auto_update", _claiming(seen))
+        overlay_owners.register_overlay_owner("overnight_update", _claiming(seen))
         overlay({"timezone": "UTC"})
 
-        pin = overlay_owners.overlay_pin("auto_update")
+        pin = overlay_owners.overlay_pin("overnight_update")
 
         assert pin.fields() == {
             "overlay_override": False,
@@ -106,10 +106,10 @@ class TestTheSeam:
 
     def test_an_owner_claiming_the_entry_makes_it_a_policy_pin(self, overlay_owners, overlay):
         seen: list[object] = []
-        overlay_owners.register_overlay_owner("auto_update", _claiming(seen))
-        overlay({"auto_update": False})
+        overlay_owners.register_overlay_owner("overnight_update", _claiming(seen))
+        overlay({"overnight_update": False})
 
-        pin = overlay_owners.overlay_pin("auto_update")
+        pin = overlay_owners.overlay_pin("overnight_update")
 
         assert pin.fields() == {
             "overlay_override": True,
@@ -120,10 +120,10 @@ class TestTheSeam:
         assert seen == [False]
 
     def test_an_owner_that_declines_leaves_the_persons_own_entry(self, overlay_owners, overlay):
-        overlay_owners.register_overlay_owner("auto_update", _claiming(answer=None))
-        overlay({"auto_update": True})
+        overlay_owners.register_overlay_owner("overnight_update", _claiming(answer=None))
+        overlay({"overnight_update": True})
 
-        assert overlay_owners.overlay_pin("auto_update").source == "user"
+        assert overlay_owners.overlay_pin("overnight_update").source == "user"
 
     def test_an_owner_that_raises_reads_as_the_persons_own_entry(
         self, overlay_owners, overlay, caplog
@@ -131,14 +131,14 @@ class TestTheSeam:
         def _broken(_value: object) -> object:
             raise RuntimeError("zzq")
 
-        overlay_owners.register_overlay_owner("auto_update", _broken)
-        overlay({"auto_update": False})
+        overlay_owners.register_overlay_owner("overnight_update", _broken)
+        overlay({"overnight_update": False})
 
         with caplog.at_level(logging.WARNING, logger=overlay_owners.logger.name):
-            pin = overlay_owners.overlay_pin("auto_update")
+            pin = overlay_owners.overlay_pin("overnight_update")
 
         assert (pin.pinned, pin.source, pin.policy) == (True, "user", None)
-        assert "auto_update" in caplog.text
+        assert "overnight_update" in caplog.text
 
     @pytest.mark.parametrize(
         "answer",
@@ -148,28 +148,28 @@ class TestTheSeam:
     def test_an_answer_without_a_usable_label_is_not_a_policy(
         self, overlay_owners, overlay, answer
     ):
-        overlay_owners.register_overlay_owner("auto_update", _claiming(answer=answer))
-        overlay({"auto_update": False})
+        overlay_owners.register_overlay_owner("overnight_update", _claiming(answer=answer))
+        overlay({"overnight_update": False})
 
-        assert overlay_owners.overlay_pin("auto_update").source == "user"
+        assert overlay_owners.overlay_pin("overnight_update").source == "user"
 
     def test_a_policy_with_no_detail_has_an_empty_detail(self, overlay_owners, overlay):
         overlay_owners.register_overlay_owner(
-            "auto_update", _claiming(answer={"label": "Example", "detail": None})
+            "overnight_update", _claiming(answer={"label": "Example", "detail": None})
         )
-        overlay({"auto_update": False})
+        overlay({"overnight_update": False})
 
-        assert overlay_owners.overlay_pin("auto_update").policy == overlay_owners.OverlayPolicy(
-            "Example", ""
-        )
+        assert overlay_owners.overlay_pin(
+            "overnight_update"
+        ).policy == overlay_owners.OverlayPolicy("Example", "")
 
     def test_long_policy_text_is_cut_to_the_row(self, overlay_owners, overlay):
         overlay_owners.register_overlay_owner(
-            "auto_update", _claiming(answer={"label": "L" * 500, "detail": "D " * 500})
+            "overnight_update", _claiming(answer={"label": "L" * 500, "detail": "D " * 500})
         )
-        overlay({"auto_update": False})
+        overlay({"overnight_update": False})
 
-        policy = overlay_owners.overlay_pin("auto_update").policy
+        policy = overlay_owners.overlay_pin("overnight_update").policy
 
         assert policy is not None
         assert len(policy.label) == overlay_owners.MAX_LABEL_CHARS
@@ -177,23 +177,27 @@ class TestTheSeam:
 
     def test_a_nested_key_is_owned_by_its_path(self, overlay_owners, overlay):
         overlay_owners.register_overlay_owner(("telemetry", "enabled"), _claiming())
-        overlay({"telemetry": {"enabled": False}, "auto_update": False})
+        overlay({"telemetry": {"enabled": False}, "overnight_update": False})
 
         assert overlay_owners.overlay_pin("telemetry", "enabled").source == "policy"
-        assert overlay_owners.overlay_pin("auto_update").source == "user"
+        assert overlay_owners.overlay_pin("overnight_update").source == "user"
 
     def test_a_second_registration_replaces_the_first_and_unregister_drops_it(
         self, overlay_owners, overlay
     ):
-        overlay({"auto_update": False})
-        overlay_owners.register_overlay_owner("auto_update", _claiming(answer={"label": "One"}))
-        overlay_owners.register_overlay_owner("auto_update", _claiming(answer={"label": "Two"}))
+        overlay({"overnight_update": False})
+        overlay_owners.register_overlay_owner(
+            "overnight_update", _claiming(answer={"label": "One"})
+        )
+        overlay_owners.register_overlay_owner(
+            "overnight_update", _claiming(answer={"label": "Two"})
+        )
 
-        policy = overlay_owners.overlay_pin("auto_update").policy
+        policy = overlay_owners.overlay_pin("overnight_update").policy
         assert policy is not None and policy.label == "Two"
 
-        overlay_owners.unregister_overlay_owner("auto_update")
-        assert overlay_owners.overlay_pin("auto_update").source == "user"
+        overlay_owners.unregister_overlay_owner("overnight_update")
+        assert overlay_owners.overlay_pin("overnight_update").source == "user"
 
     @pytest.mark.parametrize("key_path", ["", (), ("telemetry", ""), (1,)])
     def test_a_key_path_must_name_a_key(self, overlay_owners, key_path):
@@ -202,30 +206,33 @@ class TestTheSeam:
 
     def test_an_owner_must_be_callable(self, overlay_owners):
         with pytest.raises(TypeError):
-            overlay_owners.register_overlay_owner("auto_update", "not callable")  # type: ignore[arg-type]
+            overlay_owners.register_overlay_owner("overnight_update", "not callable")  # type: ignore[arg-type]
 
 
 class TestTheAutoUpdateAnswers:
     @pytest.mark.asyncio
     async def test_the_pin_read_names_an_edition_policy(self, overlay_owners, overlay):
-        overlay_owners.register_overlay_owner("auto_update", _claiming())
-        overlay({"auto_update": False})
+        overlay_owners.register_overlay_owner("overnight_update", _claiming())
+        overlay({"overnight_update": False})
 
         resp = await updates.api_update_auto_pin(MagicMock())
 
         assert resp.status == 200
-        assert _body(resp) == {
+        body = _body(resp)
+        assert {k: body[k] for k in ("overlay_override", "overlay_source", "overlay_policy")} == {
             "overlay_override": True,
             "overlay_source": "policy",
             "overlay_policy": _POLICY,
         }
+        # The effective value, which the overlay sets.
+        assert body["overnight_update"] is False
 
     @pytest.mark.asyncio
     async def test_a_policy_refusal_names_the_policy_and_gives_no_removal_advice(
         self, overlay_owners, overlay, monkeypatch
     ):
-        overlay_owners.register_overlay_owner("auto_update", _claiming())
-        overlay({"auto_update": False})
+        overlay_owners.register_overlay_owner("overnight_update", _claiming())
+        overlay({"overnight_update": False})
         wrote: list[dict] = []
         monkeypatch.setattr(
             updates, "update_config_locked", lambda _p, *, mutate: wrote.append(mutate({}))
@@ -244,7 +251,7 @@ class TestTheAutoUpdateAnswers:
 
     @pytest.mark.asyncio
     async def test_a_persons_own_entry_is_still_refused_with_the_removal_advice(self, overlay):
-        overlay({"auto_update": True})
+        overlay({"overnight_update": True})
 
         resp = await updates.api_update_auto(_request({"enabled": False}))
 
@@ -263,10 +270,10 @@ class TestTheAutoUpdateAnswers:
         def _write(_path, *, mutate):
             # The edition's entry lands between the refusal check and the read-back.
             mutate({})
-            overlay({"auto_update": False})
+            overlay({"overnight_update": False})
 
         monkeypatch.setattr(updates, "update_config_locked", _write)
-        overlay_owners.register_overlay_owner("auto_update", _claiming())
+        overlay_owners.register_overlay_owner("overnight_update", _claiming())
 
         resp = await updates.api_update_auto(_request({"enabled": True}))
 
@@ -277,8 +284,8 @@ class TestTheAutoUpdateAnswers:
 
     @pytest.mark.asyncio
     async def test_the_check_reports_whose_pin_it_is(self, overlay_owners, overlay, monkeypatch):
-        overlay_owners.register_overlay_owner("auto_update", _claiming())
-        overlay({"auto_update": False})
+        overlay_owners.register_overlay_owner("overnight_update", _claiming())
+        overlay({"overnight_update": False})
 
         async def _fake_check() -> None:
             updates._set_update_info(check_status="succeeded", update_available=False)
@@ -304,8 +311,8 @@ class TestTheAutoUpdateAnswers:
     ):
         # About adopts the switch's answer as the check's (adoptCheckedAutoUpdate), so
         # an answer without the source would put the removal advice back on the switch.
-        overlay_owners.register_overlay_owner("auto_update", _claiming())
-        overlay({"auto_update": False})
+        overlay_owners.register_overlay_owner("overnight_update", _claiming())
+        overlay({"overnight_update": False})
 
         async def _fake_check() -> None:
             updates._set_update_info(check_status="succeeded", update_available=False)

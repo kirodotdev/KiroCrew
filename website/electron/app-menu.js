@@ -23,6 +23,8 @@ function buildMenuTemplate(deps) {
     appName,
     openSettings, // navigate dashboard to /settings
     openAbout, // navigate dashboard to /settings/about (version + updates)
+    quitApp, // quit, asking first when a window holds an unsaved edit
+    isWindows = false,
     reload,
     forceReload,
     toggleDevTools,
@@ -40,7 +42,23 @@ function buildMenuTemplate(deps) {
     promptRemoteHost,
     refreshToken,
     openConfigFile,
+    // Connected computers (issue 29949): present only when the shell wires
+    // them; hidden until the desktop host says sharing can run here.
+    shareThisComputer,
+    showSharingStatus,
+    turnOffSharing,
   } = deps;
+
+  // Native, so a page can never open them; window-lifecycle.js flips their
+  // `visible` from the host's state (connected-computers-desktop.menuVisibility).
+  const sharingItems = typeof shareThisComputer === "function"
+    ? [
+        { type: "separator", id: "cc-separator", visible: false },
+        { label: "Share This Computer…", id: "cc-share", visible: false, click: shareThisComputer },
+        { label: "Sharing Status…", id: "cc-status", visible: false, click: showSharingStatus },
+        { label: "Turn Off Sharing", id: "cc-off", visible: false, click: turnOffSharing },
+      ]
+    : [];
 
   // Shared destinations. Settings keeps its Cmd+, accelerator on macOS (the
   // platform convention). Off macOS the caption reads Alt+, and is DISPLAYED
@@ -65,6 +83,17 @@ function buildMenuTemplate(deps) {
       : { accelerator: "Alt+,", registerAccelerator: false }),
     click: openSettings,
   };
+  // Quit as Electron's quit role draws it (its label and chord per platform),
+  // but as a click: the role quits inside Electron, before anything can ask
+  // about an unsaved edit (#59548). The id is load-bearing for the
+  // LOCAL_ONLY_ITEM_IDS fence in windows-menu-model.js, which the role used to
+  // get from LOCAL_ONLY_ROLES: a remote sender must never quit the local app.
+  const quitItem = {
+    id: "quit",
+    label: isMac ? `Quit ${appName}` : isWindows ? "Exit" : "Quit",
+    accelerator: "CommandOrControl+Q",
+    click: () => quitApp(),
+  };
   const aboutItem = {
     label: `About ${appName}`,
     id: "about",
@@ -88,17 +117,22 @@ function buildMenuTemplate(deps) {
               { role: "hideOthers" },
               { role: "unhide" },
               { type: "separator" },
-              { role: "quit" },
+              quitItem,
             ],
           },
         ]
       : [
           {
             id: "file-menu",
-            // Windows/Linux home for Settings; the quit role renders as
-            // "Exit" on Windows and "Quit" on Linux.
+            // Windows/Linux home for Settings; quit reads "Exit" on Windows
+            // and "Quit" on Linux, as Electron's quit role did, and carries
+            // Ctrl+Q on both (#52165).
             label: "File",
-            submenu: [settingsItem, { type: "separator" }, { role: "quit" }],
+            submenu: [
+              settingsItem,
+              { type: "separator" },
+              quitItem,
+            ],
           },
         ]),
     { id: "edit-menu", role: "editMenu" },
@@ -198,6 +232,7 @@ function buildMenuTemplate(deps) {
         // terminal system-wide, so Linux (and Windows) add Shift.
         { label: "Refresh Token", accelerator: isMac ? "Cmd+Alt+T" : "Ctrl+Alt+Shift+T", click: refreshToken },
         { label: "Open Config File", click: openConfigFile },
+        ...sharingItems,
       ],
     },
     // Both platforms write the Window menu out: Cmd/Ctrl+W is "close session" in
@@ -234,4 +269,21 @@ function buildMenuTemplate(deps) {
   ];
 }
 
-module.exports = { buildMenuTemplate };
+/**
+ * Show or hide the connected-computers items of a built menu. MenuItem.visible
+ * is a live property, so the menu is not rebuilt. The separator shows with any.
+ *
+ * @param {{getMenuItemById: (id: string) => ({visible: boolean}|null)}|null} menu
+ * @param {{share: boolean, status: boolean, off: boolean}} visibility
+ */
+function applySharingVisibility(menu, visibility) {
+  if (!menu || !visibility) return;
+  const ids = { "cc-share": visibility.share, "cc-status": visibility.status, "cc-off": visibility.off };
+  ids["cc-separator"] = Object.values(ids).some(Boolean);
+  for (const [id, visible] of Object.entries(ids)) {
+    const item = menu.getMenuItemById(id);
+    if (item) item.visible = !!visible;
+  }
+}
+
+module.exports = { buildMenuTemplate, applySharingVisibility };

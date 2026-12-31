@@ -22,7 +22,7 @@ platform could support it.
 | Threads a conversation | ✅ | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Renders markdown tables natively | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ |
 | Reply length before splitting | 3900 chars | 1900 chars | 4000 chars | 16000 chars | 1750 chars (7000 bytes) | 5120 chars (20480 bytes) | 4000 chars | 4000 chars | 4096 chars | 4000 chars |
-| Tappable choices per prompt | 10 | 25 | 25 | 5 | 5 | 0 | 0 | 0 | 0 | 0 |
+| Tappable choices per prompt | 10 | 125 | 25 | 5 | 5 | 0 | 0 | 0 | 0 | 0 |
 | Approval prompt waits | 600s (config) | 600s (config) | 300s | 300s | 300s | — | — | — | 300s | — |
 | Agent can message you first | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Dashboard link is two-way | ❌ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
@@ -65,7 +65,7 @@ see [Choices on a channel with no buttons](#choices-on-a-channel-with-no-buttons
 tool approval or a choice list — a Block Kit block on Slack, an Adaptive Card on
 Teams and Webex, an inline keyboard on Telegram. It is not the same question
 as buttons: Discord shows ❌ here and still renders Approve/Deny buttons and
-tappable `[OPTIONS:]` rows, which is what its `25` in the row below means.
+tappable `[OPTIONS:]` buttons and menus, which is what its `125` in the row below means.
 
 **Dashboard link is two-way** means connecting the channel from the dashboard
 marks the binding as an inbound target, so your reply in the channel continues
@@ -126,6 +126,15 @@ prompt and waits:
 
 An unanswered prompt is **denied**, never approved — the timeout never means yes.
 
+The agent does not stop for that time. After 30 seconds (or after the whole window,
+when you set your own `agent.tool_approval_timeout_secs`) it goes on with work that
+does not need the call, and the prompt stays open. When you approve, the agent makes
+the same call again, which then runs. On Slack, Discord and Telegram the prompt stays
+open for up to 2 hours; past the time above it closes when you send the next message,
+so your message does not wait for it. On Teams, Webex and WhatsApp it closes after the
+300 seconds. On WhatsApp, answer with the number once the agent has gone on: a "yes"
+is then a message to the agent. A gateway restart closes open prompts.
+
 **WeCom, Weixin, iMessage and Feishu never prompt.** None of them can render
 approve/deny controls, so in `interactive` mode a tool needing permission is
 refused straight away: nothing is posted and there is no window to answer in. The
@@ -136,6 +145,17 @@ guide.
 `agent.tool_approval_timeout_secs` (default 600) governs the dashboard chat
 path, Slack and Discord only. Changing it will not lengthen or shorten the window on any
 other messaging channel.
+
+In a dashboard chat, whoever or whatever wrote the message (you, a teammate, an app, a
+linked channel), an unanswered card does not end anything: after 30
+seconds (or after the whole window, when you set your own value) the agent goes on
+with work that does not need the call, and the card stays open until you answer it.
+If you approve, the agent makes the same call again, which then runs; the approval is for
+that request alone, not for a message someone else sent. A turn that a second person wrote
+in while it ran still waits for the whole window. If you
+reject, your next message tells the agent. A gateway restart closes open cards, and the
+chat says so; the call did not run, and the agent's next try draws a new card. A question
+an MCP server asks itself still ends with the window.
 
 ## Owner DM targets
 

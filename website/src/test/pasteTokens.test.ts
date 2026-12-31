@@ -10,6 +10,7 @@ import {
   tokenRangeAt,
   pruneBlocks,
   expandAll,
+  fenceCodePasteInDraft,
   recollapsePastes,
   foldPastesInOrder,
   allOccurrences,
@@ -25,6 +26,7 @@ import {
   PASTE_TOKEN_REGEX,
   type PasteBlock,
 } from '../utils/pasteTokens'
+import { FENCED_PYTHON, PYTHON_PASTE } from './codePasteSamples'
 
 let nextBlockId = 1
 
@@ -215,6 +217,55 @@ describe('pasteTokens', () => {
       const unknown = block({ seq: 99 })
       expect(expandAll(`${formatToken(known)} and ${formatToken(unknown)}`, [known]))
         .toBe(`K and ${formatToken(unknown)}`)
+    })
+
+    const fenced = block({ id: 'f', seq: 1, lines: 14, content: FENCED_PYTHON })
+    it('moves a fenced block that sits mid-line onto lines of its own', () => {
+      expect(expandAll(`why?${formatToken(fenced)}thanks`, [fenced])).toBe(`why?\n${FENCED_PYTHON}\nthanks`)
+    })
+    it('adds no line break around a fenced block already on its own lines', () => {
+      expect(expandAll(`why?\n${formatToken(fenced)}\nthanks`, [fenced])).toBe(`why?\n${FENCED_PYTHON}\nthanks`)
+      expect(expandAll(formatToken(fenced), [fenced])).toBe(FENCED_PYTHON)
+    })
+    it('expands a fenced chip wrapped in typed fences verbatim and folds it back', () => {
+      const display = `why?\n\`\`\`\n${formatToken(fenced)}\n\`\`\`\nthanks`
+      const wire = `why?\n\`\`\`\n${FENCED_PYTHON}\n\`\`\`\nthanks`
+      expect(expandAll(display, [fenced])).toBe(wire)
+      expect(recollapsePastes(wire, [fenced])).toBe(display)
+      expect(foldPastesInOrder(wire, [fenced])).toBe(display)
+    })
+    it('folds a mid-line fenced block back to its chip, on its own line', () => {
+      const sent = expandAll(`why?${formatToken(fenced)}thanks`, [fenced])
+      const folded = `why?\n${formatToken(fenced)}\nthanks`
+      expect(recollapsePastes(sent, [fenced])).toBe(folded)
+      expect(foldPastesInOrder(sent, [fenced])).toBe(folded)
+    })
+  })
+
+  describe('fenceCodePasteInDraft', () => {
+    it('keeps code plain after a chip whose content leaves a fence open', () => {
+      const open = block({ id: 'open', content: '```python\na = 1\nb = 2' })
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, `${formatToken(open)}\n`, [open], '', true)).toBeNull()
+    })
+
+    it('fences code after a chip whose fence is closed', () => {
+      const closed = block({ id: 'closed', lines: 14, content: FENCED_PYTHON })
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, `why?${formatToken(closed)} thanks\n`, [closed], '', true))
+        .toBe(FENCED_PYTHON)
+    })
+
+    it('fences code when a plain chip closes a typed fence', () => {
+      const closing = block({ id: 'closing', content: 'a = 1\n```' })
+      const before = `\`\`\`python\n${formatToken(closing)}\n`
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, before, [closing], '', true)).toBe(FENCED_PYTHON)
+    })
+
+    it('returns null for a code paste when Paste Code as a Code Block is off', () => {
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, '', [], '', false)).toBeNull()
+    })
+
+    it('fences a code paste when Paste Code as a Code Block is on', () => {
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, '', [], '', true)).toBe(FENCED_PYTHON)
     })
   })
 

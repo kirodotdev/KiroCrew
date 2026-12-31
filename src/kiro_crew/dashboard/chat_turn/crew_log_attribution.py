@@ -10,6 +10,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.state import CrewLogPrevious
+from kiro_crew.dashboard.turn_end_event import note_turn_closed
 from kiro_crew.llm_helpers import _billing_stats
 
 if TYPE_CHECKING:
@@ -415,6 +416,8 @@ async def _turn_close_crew_log(turn: _ChatTurn) -> None:
     _settle_jev_route(session_key, _jev_route_turn_ok(turn._crew_log_terminal))
     if turn._crew_log_terminal is not None:
         turn.turn_exit.stop_reason = str(turn._crew_log_terminal.get("stop_reason") or "")
+    # Before the terminal payload is consumed below: it is half of the verdict.
+    note_turn_closed(turn)
     if turn._crew_log_terminal is not None or _crew_log_turn_open:
         # Ahead of the turn's closers, so the ``usage`` fold finds this turn's
         # composition row still at the tail and not yet sealed.

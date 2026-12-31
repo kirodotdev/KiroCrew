@@ -54,12 +54,7 @@ _SCAN_IF = (
 )
 
 #: ``(file name, async function)`` pairs that make the on-loop call on purpose.
-_ON_LOOP_ON_PURPOSE = frozenset(
-    {
-        # The negative control proving the held-lock probe is real contention.
-        ("test_issue_radar_crew_runtime.py", "on_the_loop"),
-    }
-)
+_ON_LOOP_ON_PURPOSE: frozenset[tuple[str, str]] = frozenset()
 
 _TEST_DIR = Path(__file__).resolve().parent
 

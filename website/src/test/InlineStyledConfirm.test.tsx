@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useInlineStyledConfirm, type InlineConfirmOptions } from '../components/InlineStyledConfirm'
 import { registeredWithin } from '../uiLocations/targetRegistry'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
 function Probe({ onAnswer, options }: { onAnswer: (ok: boolean) => void; options?: Partial<InlineConfirmOptions> }) {
   const { confirm, confirmDialog } = useInlineStyledConfirm()
@@ -161,5 +162,30 @@ describe('useInlineStyledConfirm', () => {
     expect(answers).toEqual([['A', false], ['B', true]])
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(opener).toHaveFocus()
+  })
+
+  it('answers Escape ahead of a tip opened before it, and the read-back stop still hears the press', async () => {
+    // A tip or viewer is an overlay layer on the Escape stack (#25202).
+    function OlderTip({ onEscape }: { onEscape: () => void }) {
+      useEscapeLayer(true, () => { onEscape() }, ESCAPE_PRIORITY.overlay)
+      return null
+    }
+    const tipEscape = vi.fn()
+    const readBack = vi.fn()
+    document.addEventListener('keydown', readBack, true)
+    try {
+      render(<OlderTip onEscape={tipEscape} />)
+      const onAnswer = vi.fn()
+      render(<Probe onAnswer={onAnswer} />)
+      await ask()
+      await act(async () => { fireEvent.keyDown(document.activeElement ?? window, { key: 'Escape' }) })
+      expect(onAnswer).toHaveBeenCalledWith(false)
+      expect(tipEscape, 'one Escape answers the question and leaves the tip open').not.toHaveBeenCalled()
+      expect(readBack).toHaveBeenCalledTimes(1)
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(tipEscape).toHaveBeenCalledTimes(1)
+    } finally {
+      document.removeEventListener('keydown', readBack, true)
+    }
   })
 })

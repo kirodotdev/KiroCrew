@@ -334,6 +334,60 @@ async def test_a_held_steer_the_turn_outlived_queues_ahead_of_a_later_plain_send
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "created_here,clean_at_send,named",
+    [(True, True, True), (True, False, False), (False, True, False)],
+    ids=["creator", "creator-cleaned-after-the-send", "third-chat"],
+)
+async def test_a_held_steer_the_turn_outlived_still_names_the_creator_that_sent_it(
+    tmp_path, created_here, clean_at_send, named
+):
+    from kiro_crew.dashboard import deferred_steer
+    from kiro_crew.dashboard.slot_queue_repository import batch_live_sender
+
+    state = _make_state(tmp_path)
+    caller, target, _client = _loss_recovery_target(state)
+    target._lineage_minted, target._created_by = True, caller.key if created_here else "chat-x"
+    caller._wake_foreign_wrote = not clean_at_send
+    sent = await _send(state, caller, sender_clean=clean_at_send)
+    assert sent.get("pending_steer") is True
+    # Trust picked on the sender while its text waits speaks for later sends only.
+    caller._wake_foreign_wrote = False
+    try:
+        await deferred_steer.requeue_all(state, target)
+    finally:
+        target.task.cancel()
+
+    assert batch_live_sender(target._queue) == (caller.key if named else "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clean_at_send", [True, False])
+async def test_a_held_steer_marks_the_worker_by_who_wrote_in_its_creator_at_the_send(
+    tmp_path, clean_at_send
+):
+    from kiro_crew.dashboard import deferred_steer
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _running(_peer_target(state, "chat-2", caller))
+    target._lineage_minted, target._created_by = True, caller.key
+    target._wake_foreign_wrote = False
+    caller._wake_foreign_wrote = not clean_at_send
+    sent = await _send(state, caller, sender_clean=clean_at_send)
+    assert sent.get("pending_steer") is True
+    caller._wake_foreign_wrote = False
+    target._acp_client = _steerable(accepted=True)
+    try:
+        await deferred_steer.flush_at_boundary(state, target)
+    finally:
+        target.task.cancel()
+
+    target._acp_client.steer.assert_awaited_once()
+    assert target._wake_foreign_wrote is (not clean_at_send)
+
+
+@pytest.mark.asyncio
 async def test_several_held_steers_queue_in_send_order_ahead_of_plain_sends(tmp_path):
     """Two held steers keep the order they were sent in, both ahead of queued plain text."""
     from kiro_crew.dashboard import deferred_steer
@@ -431,7 +485,7 @@ def _gated_target(state):
     release = asyncio.Event()
     started = asyncio.Event()
 
-    async def _gated_steer(_text):
+    async def _gated_steer(_text, *, origin="user"):
         started.set()
         await release.wait()
         return True
@@ -719,3 +773,109 @@ async def test_a_steer_to_a_client_that_cannot_steer_is_queued_not_held(tmp_path
     assert not target._deferred_steers
     assert len(target._queue) == deferred_steer.MAX_DEFERRED_STEERS + 1
     client.steer.assert_not_awaited()
+
+
+async def _idle_target_holding_a_steer(state):
+    """A peer target whose failed turn handed its held steer on to an idle queue."""
+    caller, target, _client = _loss_recovery_target(state)
+    assert (await _send(state, caller)).get("pending_steer") is True
+    with patch.object(chat_runner, "_finish_queue_cycle", new=AsyncMock()):
+        await chat_runner._hand_off_queue(
+            state, target, drain=False, allow_automatic_successor=False
+        )
+    target.task.cancel()
+    assert not target.running
+    assert not target._deferred_steers and TEXT in target._queue[0]["content"]
+    return caller, target
+
+
+def _turn_recorder():
+    """The prompts of the turns that start, and an event set by the first."""
+    started: list[str] = []
+    first_turn = asyncio.Event()
+
+    async def _record_turn(_state, _slot, prompt, **_kwargs):
+        started.append(prompt)
+        first_turn.set()
+
+    return started, first_turn, _record_turn
+
+
+@pytest.mark.asyncio
+async def test_a_held_steer_a_failed_turn_parked_runs_before_a_later_plain_send(tmp_path):
+    """A turn that fails holds its queue, so the held steer waits there on an idle slot.
+
+    A plain send that arrives next joins the queue behind it and starts the steer's
+    turn first; it never runs ahead of an instruction sent before it.
+    """
+    state = _make_state(tmp_path)
+    caller, target = await _idle_target_holding_a_steer(state)
+    started, first_turn, _record_turn = _turn_recorder()
+
+    later = "a plain note sent after the steer"
+    with patch.object(chat_runner, "_run_chat", new=_record_turn):
+        out = await _send_plain(state, caller, later)
+        await await_until(first_turn, what="the first turn after the plain send")
+
+    assert TEXT in started[0], started
+    assert later not in started[0]
+    assert out["started"] is False
+    assert len(target._queue) == 1 and later in target._queue[0]["content"], target._queue
+
+
+@pytest.mark.asyncio
+async def test_a_held_steer_a_failed_turn_parked_runs_before_a_later_automation_wake(tmp_path):
+    """A work-ledger wake on the idle slot starts the waiting steer, not its own turn.
+
+    The wake then finds the slot running and is declined, so its fire steers it in
+    or tries again at the next idle tick.
+    """
+    from kiro_crew.dashboard import session_deliver
+
+    state = _make_state(tmp_path)
+    _caller, target = await _idle_target_holding_a_steer(state)
+    started, first_turn, _record_turn = _turn_recorder()
+    start_turn = AsyncMock(return_value="the wake's own turn")
+
+    with patch.object(chat_runner, "_run_chat", new=_record_turn):
+        out = await session_deliver.deliver(
+            state,
+            target,
+            "[work-ledger wake] item=it_1 status=done",
+            session_deliver.automation(1, "l1"),
+            start_turn=start_turn,
+        )
+        start_turn.assert_not_awaited()
+        await await_until(first_turn, what="the held steer's turn")
+
+    assert out == session_deliver.NOT_DELIVERED
+    assert len(started) == 1 and TEXT in started[0], started
+    assert target._queue == []
+
+
+@pytest.mark.asyncio
+async def test_a_held_steer_a_failed_turn_parked_runs_before_a_later_heartbeat_prompt(tmp_path):
+    """The heartbeat prompt queues behind the waiting steer, whose turn starts first."""
+    from kiro_crew.slack.gateway import GatewayOrchestrator
+
+    state = _make_state(tmp_path)
+    _caller, target = await _idle_target_holding_a_steer(state)
+    started, first_turn, _record_turn = _turn_recorder()
+    orchestrator = GatewayOrchestrator.__new__(GatewayOrchestrator)
+    orchestrator.dashboard_state = state
+    orchestrator.slack = None
+    orchestrator._owner_id = None
+
+    with (
+        patch.object(chat_runner, "_run_chat", new=_record_turn),
+        patch("kiro_crew.dashboard.chat._run_chat", new=_record_turn),
+    ):
+        await orchestrator._deliver_result(
+            "Heartbeat", "CR check", "the heartbeat's findings", f"prompt:dashboard:{target.key}"
+        )
+        await await_until(first_turn, what="the first turn after the heartbeat prompt")
+
+    assert TEXT in started[0], started
+    assert "the heartbeat's findings" not in started[0]
+    assert len(target._queue) == 1, target._queue
+    assert "the heartbeat's findings" in target._queue[0]["content"]

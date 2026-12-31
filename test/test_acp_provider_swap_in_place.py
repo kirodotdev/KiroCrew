@@ -115,6 +115,7 @@ async def test_a_bot_chat_swap_keeps_its_mount_channel_and_effort() -> None:
     provider._member_session_key = lambda: "member:bot-1"  # type: ignore[method-assign]
     provider._owning_channel_id = lambda: "C123"  # type: ignore[method-assign]
     provider.essential_delivery = MagicMock()
+    provider._bind_unbound_effort = AsyncMock()  # type: ignore[method-assign]
     provider._apply_initial_effort = AsyncMock()  # type: ignore[method-assign]
 
     await provider.new_conversation()
@@ -123,4 +124,5 @@ async def test_a_bot_chat_swap_keeps_its_mount_channel_and_effort() -> None:
         member_session_key="member:bot-1", channel_id="C123"
     )
     provider.essential_delivery.invalidate.assert_called_once_with()
+    provider._bind_unbound_effort.assert_awaited_once_with()
     provider._apply_initial_effort.assert_awaited_once_with()

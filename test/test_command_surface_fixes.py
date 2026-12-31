@@ -183,7 +183,7 @@ class _Resume:
         self.pickers: dict[str, Any] = {}
         self.dashboard_state = None
 
-    async def route(self, channel_id: str) -> RoutingDecision:
+    async def route(self, channel_id: str, user_id: str) -> RoutingDecision:
         return RoutingDecision()
 
     def resumed_session(self, channel_id: str) -> str | None:

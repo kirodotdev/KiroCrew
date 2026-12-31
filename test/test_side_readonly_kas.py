@@ -219,7 +219,7 @@ class _ScriptedProvider:
     async def approve_tool(self, request_id: str) -> None:
         self.approved.append(request_id)
 
-    async def reject_tool(self, request_id: str) -> None:
+    async def reject_tool(self, request_id: str, reason: str = "") -> None:
         self.rejected.append(request_id)
 
 

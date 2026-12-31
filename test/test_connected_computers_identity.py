@@ -53,20 +53,6 @@ def _isolated_token_secret(tmp_path, _floor_monkeypatch):
 
 
 class TestDeviceIds:
-    @pytest.mark.parametrize(
-        "hostname,slug",
-        [
-            ("Zezhen's MacBook-Pro.local", "zezhen-s-macbook-pro"),
-            ("WORKSTATION", "workstation"),
-            ("dev-dsk-1.example.com", "dev-dsk-1"),
-            ("", "computer"),
-            ("!!!", "computer"),
-        ],
-    )
-    def test_slug_comes_from_the_host_name(self, hostname, slug):
-        assert hostname_slug(hostname) == slug
-        assert is_device_id(slug)
-
     def test_b09_same_host_name_gets_a_differentiator_only_on_collision(self):
         first = assign_device_id("laptop", _fp(1), {})
         second = assign_device_id("laptop", _fp(2), {first: _fp(1)})
@@ -158,6 +144,11 @@ class TestIdentityGrammar:
     @pytest.mark.parametrize(
         "hostname,slug",
         [
+            ("Zezhen's MacBook-Pro.local", "zezhen-s-macbook-pro"),
+            ("WORKSTATION", "workstation"),
+            ("dev-dsk-1.example.com", "dev-dsk-1"),
+            ("", "computer"),
+            ("!!!", "computer"),
             ("a--b", "a-b"),
             ("a_.b", "a"),
             ("a_b.c", "a-b"),
@@ -170,7 +161,9 @@ class TestIdentityGrammar:
             ("\u4e2d\u6587", "computer"),
         ],
     )
-    def test_a_slug_folds_each_run_of_other_characters_into_one_hyphen(self, hostname, slug):
+    def test_a_slug_comes_from_the_host_name_with_other_runs_folded_to_one_hyphen(
+        self, hostname, slug
+    ):
         assert hostname_slug(hostname) == slug
         assert is_device_id(slug)
 

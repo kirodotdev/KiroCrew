@@ -678,10 +678,11 @@ class WeComTransport(MessagingTransport):
         """
         return bool(chat_id) and (chat_id == self._owner_id or chat_id in self._allowed)
 
-    def _prune_learned_peers_to_cap(self) -> int:
+    def _prune_learned_peers_to_cap(self) -> None:
         """Hold the LEARNED (non-roster) warm peers at ``WECOM_WARM_CHATS_MAX``.
 
-        Returns the number of entries dropped, so callers can disclose it (rule
+        Counts every entry dropped into ``_warm_dropped``, which the
+        ``configured_targets`` truncation marker discloses (rule
         ``a-bound-bounds-every-field-it-retains``): under ``allow_all`` the warm
         peers ARE the whole ``configured_targets`` list.
 
@@ -704,9 +705,7 @@ class WeComTransport(MessagingTransport):
         # `excess` of them.
         for chat_id in learned[:excess]:
             del self._warm_chats[chat_id]
-        dropped = len(oversized) + excess
-        self._warm_dropped += dropped
-        return dropped
+        self._warm_dropped += len(oversized) + excess
 
     # -- Lifecycle ----------------------------------------------------------
     async def connect(self) -> None:
@@ -741,6 +740,18 @@ class WeComTransport(MessagingTransport):
                 source="wecom",
             )
         return allowed
+
+    def is_guest(self, user_id: str) -> bool:
+        """Whether *user_id* lacks the operator posture: neither owner nor listed.
+
+        Allow-all lets any org member CHAT; it does not make them the operator.
+        Read from membership alone, never from ``allow_all``: a reload that turns
+        allow-all off while an admitted member's message is still being ingested
+        must not hand that message the operator posture. Without allow-all every
+        admitted sender is the owner or listed, so nothing changes there.
+        """
+        listed = user_id in self._allowed or (bool(self._owner_id) and user_id == self._owner_id)
+        return not listed
 
     async def receive(self, raw_envelope: Any) -> None:
         """Normalize -> authorize -> dispatch.

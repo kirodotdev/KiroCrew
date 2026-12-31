@@ -23,6 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from kiro_crew.consolidation_fact_age import stamp_said
 from kiro_crew.consolidation_write_child import (
     ChildUnavailable,
     facets_to_json,
@@ -97,6 +98,7 @@ def _serve_embed(vector_store: "VectorMemoryStore") -> Callable[[dict[str, Any]]
 
 
 def _run_in_child(
+    consolidator: "HistoryConsolidator",
     kind: str,
     key: str,
     vector_store: "VectorMemoryStore",
@@ -104,12 +106,12 @@ def _run_in_child(
     facets: "MemoryFacets | None",
     commit_state: "_RunCommitState",
     args: dict[str, Any],
-    ok_frame: dict[str, Any] | None = None,
 ) -> bool:
     """Run one job in the child. ``True`` when it ran; ``False`` when the caller must.
 
     A fence the child hit is raised here as the exception the in-process path raises.
-    When it ran, its result frame is copied into ``ok_frame`` if one is given.
+    The lesson rows the child reports it changed are announced first, so a job that
+    stops after a commit still announces them before the fence or the rerun here.
     """
     sessions_dir, db_path = target
     job = {
@@ -138,9 +140,8 @@ def _run_in_child(
         return False
     if frame.get("committed") and not commit_state.committed:
         commit_state.mark_committed()
+    _announce_child_lesson_changes(consolidator, vector_store, frame)
     if frame.get("ok"):
-        if ok_frame is not None:
-            ok_frame.update(frame)
         return True
     outcome = frame.get("kind")
     message = str(frame.get("message") or "")
@@ -171,14 +172,22 @@ def write_structured_memory(
     snapshot: dict | None = None,
     visible_keys: frozenset[str] | None = None,
     messages: list[dict] | None = None,
+    prompted: list[dict] | None = None,
     commit_state: "_RunCommitState | None" = None,
 ) -> None:
-    """``consolidator._write_structured_memory``, in the child when it can."""
+    """``consolidator._write_structured_memory``, in the child when it can.
+
+    *messages* are the rows a correction quote is verified against: the whole window, or
+    the chunk the model read on a prefs-only pass. *prompted* are the rows the model read;
+    the facts' quotes are dated from them here, because no messages go to the child.
+    """
     facade = _facade()
     if isinstance(vector_store, facade._InheritGlobal):
         vector_store = consolidator._vector_store
     store = cast("VectorMemoryStore | None", vector_store)
     state = commit_state or facade._RunCommitState()
+    if prompted is not None:
+        result = stamp_said(result, prompted)
 
     def here() -> None:
         consolidator._write_structured_memory(
@@ -214,11 +223,8 @@ def write_structured_memory(
         "snapshot": previous,
         "visible_keys": None if visible_keys is None else sorted(item_keys & visible_keys),
     }
-    frame: dict[str, Any] = {}
-    if not _run_in_child("structured", key, store, target, facets, state, args, frame):
+    if not _run_in_child(consolidator, "structured", key, store, target, facets, state, args):
         here()
-        return
-    _announce_child_lesson_changes(consolidator, store, frame)
 
 
 def save_lessons(
@@ -250,11 +256,8 @@ def save_lessons(
     target = _child_job_target(consolidator, store) if isinstance(raw, list) else None
     if target is None or store is None:
         return here()
-    frame: dict[str, Any] = {}
-    if not _run_in_child("lessons", key, store, target, facets, state, {"raw": raw}, frame):
+    if not _run_in_child(consolidator, "lessons", key, store, target, facets, state, {"raw": raw}):
         here()
-        return
-    _announce_child_lesson_changes(consolidator, store, frame)
 
 
 def _announce_child_lesson_changes(

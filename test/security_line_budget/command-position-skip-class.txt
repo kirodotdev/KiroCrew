@@ -1,0 +1,2 @@
++36
+The gate reads the four command-position deny rows with a skip after their opener that leaves out the newline (a newline is already an opener), while each row's own text stays as it is; the git-publish floor's and the product-import reader's skips after their openers leave it out the same way, the decoder-literal reader takes its parens and their whitespace as one optional unit, the function-definition reader keeps one whitespace run in one place and starts a name only at a word start, and the read-only classifier splits a command on its separators alone.

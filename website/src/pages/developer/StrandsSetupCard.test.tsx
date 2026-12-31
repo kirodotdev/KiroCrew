@@ -12,6 +12,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { api } from '../../api/client'
 import { StrandsSetupCard } from './StrandsSetupCard'
+import { ApiError } from '../../api/apiError'
+import { InAppLinksProvider } from '../../components/InAppLinks'
 import { readStrandsModel, readStrandsProvider, STRANDS_PROVIDERS } from './strandsProviders'
 
 function renderCard() {
@@ -478,6 +480,35 @@ describe('StrandsSetupCard', () => {
     const modelRow = input.closest('[data-setting-label]') as HTMLElement
     fireEvent.click(within(modelRow).getByRole('button', { name: 'Save' }))
     expect(await screen.findByText(reason, { exact: false })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['the provider pick', async () => {
+      const picker = await screen.findByRole('combobox', { name: 'Provider' })
+      await waitFor(() => expect(picker.textContent).toContain('Anthropic'))
+      fireEvent.click(picker)
+      fireEvent.click(await screen.findByRole('option', { name: 'Ollama' }))
+    }],
+    ['the model Save', async () => {
+      const input = await screen.findByLabelText('Model')
+      fireEvent.change(input, { target: { value: 'some-model' } })
+      fireEvent.click(within(input.closest('[data-setting-label]') as HTMLElement).getByRole('button', { name: 'Save' }))
+    }],
+    ['a key Save', async () => {
+      fireEvent.change(await screen.findByLabelText('ANTHROPIC_API_KEY'), { target: { value: 'sk-x' } })
+      fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
+    }],
+  ])('names an unreadable config.json on %s and links its note', async (_where, trigger) => {
+    config.agent.strands_provider = 'anthropic'
+    vi.mocked(api.patchConfig).mockRejectedValueOnce(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><InAppLinksProvider><StrandsSetupCard /></InAppLinksProvider></QueryClientProvider>)
+    await trigger()
+    expect(await screen.findByText("Failed to save. config.json can't be read.")).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
+    expect(screen.queryByText('failed to read config file')).toBeNull()
   })
 
   it('keeps keyboard focus on the model Save while it runs and after a refusal', async () => {

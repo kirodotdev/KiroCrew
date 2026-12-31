@@ -29,9 +29,7 @@ def _runner(ports: dict) -> WorkflowRunner:
     return WorkflowRunner(agent_fn=_echo, ports=ports, audit=lambda *a, **k: None)
 
 
-# --------------------------------------------------------------------------- #
 # D1 — ctx.cron
-# --------------------------------------------------------------------------- #
 
 
 async def test_d1_cron_port_invoked() -> None:
@@ -54,9 +52,7 @@ async def test_d1_cron_port_invoked() -> None:
     assert cron.calls == [("daily", "0 9 * * *", "ticket-triage")]
 
 
-# --------------------------------------------------------------------------- #
 # D2 — ctx.nudge
-# --------------------------------------------------------------------------- #
 
 
 async def test_d2_nudge_port_invoked() -> None:
@@ -92,9 +88,7 @@ async def test_d2_nudge_port_invoked() -> None:
     }
 
 
-# --------------------------------------------------------------------------- #
 # D3 — ctx.memory / ctx.learn (cross-run state)
-# --------------------------------------------------------------------------- #
 
 
 async def test_d3_memory_get_set_and_learn() -> None:
@@ -131,9 +125,7 @@ async def test_d3_memory_get_set_and_learn() -> None:
     assert learn.added == [("downweight noisy finder X", "workspace")]
 
 
-# --------------------------------------------------------------------------- #
 # D4 — ctx.approve (human-in-the-loop gate)
-# --------------------------------------------------------------------------- #
 
 
 async def test_d4_approve_resolves_decision() -> None:
@@ -152,9 +144,7 @@ async def test_d4_approve_resolves_decision() -> None:
     assert res.result == [True, False]
 
 
-# --------------------------------------------------------------------------- #
 # D5 — ctx.send_slack / ctx.send_message
-# --------------------------------------------------------------------------- #
 
 
 async def test_d5_send_slack_and_message() -> None:
@@ -180,9 +170,7 @@ async def test_d5_send_slack_and_message() -> None:
     assert sent == [("slack", "U_OWNER", "digest"), ("msg", "C123", "hi")]
 
 
-# --------------------------------------------------------------------------- #
 # Unwired ports → clear RuntimeError (run_failed, not a crash)
-# --------------------------------------------------------------------------- #
 
 
 async def test_unwired_primitive_fails_cleanly() -> None:

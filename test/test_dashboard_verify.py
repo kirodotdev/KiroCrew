@@ -89,9 +89,7 @@ def _read(**fields: Any) -> dict[str, Any]:
     return dashboard_frame.read_payload(fields or {"open_prs": 7}, agentic=[], seq=1)
 
 
-# --------------------------------------------------------------------------- #
 # 1. Where an error lands in the agent's own page
-# --------------------------------------------------------------------------- #
 
 
 def test_a_position_in_the_composed_document_maps_to_the_pages_own_line():
@@ -128,9 +126,7 @@ def test_a_page_whose_text_also_appears_in_the_frame_is_still_found_where_it_sit
     assert doc.html.splitlines()[doc.first_line] == "html"
 
 
-# --------------------------------------------------------------------------- #
 # 2. Which events are errors
-# --------------------------------------------------------------------------- #
 
 
 def _exception(
@@ -434,9 +430,7 @@ def test_only_the_load_of_the_page_document_counts():
     assert c.loaded
 
 
-# --------------------------------------------------------------------------- #
 # 2b. The pipe
-# --------------------------------------------------------------------------- #
 
 
 @LINUX_ONLY
@@ -464,9 +458,7 @@ def test_an_oversize_message_is_dropped_whole_and_the_stream_stays_in_step(monke
             os.close(fd)
 
 
-# --------------------------------------------------------------------------- #
 # 3. The verdict
-# --------------------------------------------------------------------------- #
 
 
 def _verdict(collector: _Collector, page: str = "x") -> dashboard_verify.Verification:
@@ -548,7 +540,7 @@ def test_a_refused_library_is_listed_and_a_refused_query_is_not_echoed():
 
     note = _verdict(c).notes[0]
 
-    assert "chart.js@4" in note and "depends on it did not run" in note
+    assert "chart.js@4" in note and "does not run there" in note and "inline" in note
     assert "SECRET" not in note
 
 
@@ -602,9 +594,7 @@ def test_a_query_after_a_redacted_credential_is_still_cut():
     assert "PAGEDATA" not in _verdict(c).notes[0]
 
 
-# --------------------------------------------------------------------------- #
 # 3b. A library the run could not fetch
-# --------------------------------------------------------------------------- #
 
 
 _CHART_JS = "https://cdn.jsdelivr.net/npm/chart.js@4"
@@ -624,13 +614,15 @@ def _after_a_refused_library(
     return c
 
 
-def test_a_script_that_stops_at_a_library_this_run_could_not_fetch_is_skipped_not_failed():
+def test_a_script_that_stops_at_a_cdn_library_fails_because_the_tab_loads_none_either():
+    """The Dashboard tab loads no script from any origin, so the page breaks there too."""
     v = _verdict(_after_a_refused_library("ReferenceError: Chart is not defined"))
 
-    assert v.status == STATUS_SKIPPED and v.errors == ()
-    assert "'Chart is not defined'" in v.reason
-    assert "CDN origin" in v.reason and "offline" in v.reason
+    assert v.status == STATUS_FAILED
+    assert [e.message for e in v.errors] == ["ReferenceError: Chart is not defined"]
     assert "chart.js@4" in v.notes[0]
+    assert "Dashboard tab" in v.notes[0] and "inline script" in v.notes[0]
+    assert any("'Chart is not defined'" in note for note in v.notes)
 
 
 def test_the_pages_own_error_is_reported_beside_a_library_that_was_not_fetched():
@@ -642,7 +634,10 @@ def test_the_pages_own_error_is_reported_beside_a_library_that_was_not_fetched()
     )
 
     assert v.status == STATUS_FAILED
-    assert [e.message for e in v.errors] == ["TypeError: rows.map is not a function"]
+    assert [e.message for e in v.errors] == [
+        "ReferenceError: Chart is not defined",
+        "TypeError: rows.map is not a function",
+    ]
     assert any("'Chart is not defined'" in note for note in v.notes)
 
 
@@ -729,12 +724,12 @@ def test_a_library_url_suggests_the_names_it_defines(name, url, defines):
         ("videojs", "https://cdn.jsdelivr.net/npm/video.js@8/dist/video.min.js"),
     ],
 )
-def test_a_page_that_stops_at_a_library_named_with_js_is_skipped_not_failed(name, url):
+def test_a_page_that_stops_at_a_library_named_with_js_is_failed_with_the_name(name, url):
     """``js`` is filler on its own, but js-yaml defines ``jsyaml`` and video.js ``videojs``."""
     v = _verdict(_after_a_refused_library(f"ReferenceError: {name} is not defined", urls=(url,)))
 
-    assert (v.status, [e.message for e in v.errors]) == (STATUS_SKIPPED, [])
-    assert f"'{name} is not defined'" in v.reason
+    assert v.status == STATUS_FAILED
+    assert any(f"'{name} is not defined'" in note for note in v.notes)
 
 
 def test_a_missing_library_that_the_page_caught_and_logged_is_recognised_too():
@@ -751,7 +746,12 @@ def test_a_missing_library_that_the_page_caught_and_logged_is_recognised_too():
 
     v = _verdict(c)
 
-    assert v.status == STATUS_SKIPPED and "'Chart is not defined'" in v.reason
+    assert v.status == STATUS_FAILED
+    assert (
+        "The page reported 'Chart is not defined', most likely because that CDN "
+        "script did not load."
+    ) in v.notes
+    assert all("stopped" not in note for note in v.notes)
 
 
 def test_the_names_a_library_left_undefined_are_listed_three_at_most():
@@ -770,9 +770,10 @@ def test_the_names_a_library_left_undefined_are_listed_three_at_most():
         )
     )
 
-    assert v.status == STATUS_SKIPPED
-    assert "'Chart is not defined', 'd3 is not defined', 'Plotly is not defined' and 2 more" in (
-        v.reason
+    assert v.status == STATUS_FAILED
+    assert any(
+        "'Chart is not defined', 'd3 is not defined', 'Plotly is not defined' and 2 more" in note
+        for note in v.notes
     )
 
 
@@ -784,7 +785,7 @@ def test_a_library_page_that_never_loads_is_timed_out():
     v = _verdict(c)
 
     assert v.status == STATUS_TIMED_OUT
-    assert [e.kind for e in v.errors] == ["timeout"]
+    assert [e.kind for e in v.errors] == ["exception", "timeout"]
 
 
 def test_too_many_distinct_errors_leave_none_to_blame_on_the_library():
@@ -819,9 +820,7 @@ def test_the_wire_form_is_plain_json():
     }
 
 
-# --------------------------------------------------------------------------- #
 # 3b. What the dashboard's secret filter did to the page
-# --------------------------------------------------------------------------- #
 
 #: What the filter writes in place of what it takes out.
 MARK = "[REDACTED: credential]"
@@ -912,9 +911,7 @@ def test_the_first_difference_is_where_the_texts_part(before, after, expected):
     assert dashboard_verify._first_difference(before, after) == expected
 
 
-# --------------------------------------------------------------------------- #
 # 4. Which browser
-# --------------------------------------------------------------------------- #
 
 
 def _executable(path: Path) -> Path:
@@ -1062,9 +1059,7 @@ def test_no_browser_is_none(monkeypatch):
     assert dashboard_verify.find_browser() is None
 
 
-# --------------------------------------------------------------------------- #
 # 5. Every way a run is skipped
-# --------------------------------------------------------------------------- #
 
 
 @LINUX_ONLY
@@ -1282,9 +1277,7 @@ def test_an_exit_message_loses_its_paths_and_its_log_prefix():
     )
 
 
-# --------------------------------------------------------------------------- #
 # 6. The whole pipeline, against a fake browser
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -1487,7 +1480,7 @@ def test_a_library_page_whose_own_code_throws_on_the_data_is_still_failed(
 
 
 @LINUX_ONLY
-def test_a_library_page_that_stops_at_the_library_is_skipped_with_the_name(
+def test_a_library_page_that_stops_at_the_library_is_failed_with_the_name(
     monkeypatch, tmp_path, fast
 ):
     page = f"{_LIBRARY}\n<script>\n  new Chart(document.body, {{}});\n</script>"
@@ -1505,8 +1498,9 @@ def test_a_library_page_that_stops_at_the_library_is_skipped_with_the_name(
 
     v = _run(monkeypatch, fake, page)
 
-    assert v.status == STATUS_SKIPPED and v.errors == ()
-    assert "'Chart is not defined'" in v.reason
+    assert v.status == STATUS_FAILED
+    assert [(e.message, e.line) for e in v.errors] == [("ReferenceError: Chart is not defined", 3)]
+    assert any("'Chart is not defined'" in note for note in v.notes)
     assert "chart.js@4" in v.notes[0]
 
 
@@ -1816,9 +1810,7 @@ def test_a_browser_that_never_answers_is_killed_and_timed_out(monkeypatch, tmp_p
     assert dashboard_verify._UNUSABLE == {}, "a slow browser was written off for good"
 
 
-# --------------------------------------------------------------------------- #
 # 7. A real browser
-# --------------------------------------------------------------------------- #
 
 _CLEAN = (
     '<div data-dashboard-field="open_prs"></div>\n'
@@ -1865,6 +1857,24 @@ def test_a_real_page_that_throws_on_its_data_is_reported_with_its_line(real_brow
     assert "rows.map is not a function" in v.errors[0].message
 
 
+def test_a_real_page_whose_subscriber_throws_on_its_data_is_reported_with_its_line(
+    real_browser,
+):
+    """The frame catches a callback's throw so the others still run; the check's hook
+    reports it, so the page fails on the callback's own line as a top-level throw does."""
+    page = (
+        "<p>data</p>\n<script>\n  window.kirocrew.subscribe('boards', function (b) {\n"
+        "    b.forEach(String);\n  });\n</script>"
+    )
+    read = dashboard_frame.read_payload({"boards": None}, seq=1)
+
+    v = _ran(dashboard_verify.verify_page(page, read))
+
+    assert v.status == STATUS_FAILED
+    assert [(e.kind, e.line) for e in v.errors] == [("exception", 4)]
+    assert "forEach" in v.errors[0].message
+
+
 def test_a_real_page_that_crashes_only_on_a_null_field_crashes_on_the_copy_too(real_browser):
     """The copy keeps a null a null, so what the record's null breaks, the copy's breaks.
 
@@ -1903,7 +1913,7 @@ def test_a_real_library_page_whose_own_code_throws_on_its_data_is_still_failed(r
     assert "chart.js@4" in v.notes[0]
 
 
-def test_a_real_library_page_that_stops_at_the_library_is_skipped_and_says_why(real_browser):
+def test_a_real_library_page_that_stops_at_the_library_is_failed_and_says_why(real_browser):
     page = (
         '<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>\n<script>\n'
         "  new Chart(document.body, {});\n</script>"
@@ -1911,8 +1921,9 @@ def test_a_real_library_page_that_stops_at_the_library_is_skipped_and_says_why(r
 
     v = _ran(dashboard_verify.verify_page(page, _read()))
 
-    assert v.status == STATUS_SKIPPED and v.errors == ()
-    assert "'Chart is not defined'" in v.reason
+    assert v.status == STATUS_FAILED
+    assert [(e.kind, e.line) for e in v.errors] == [("exception", 3)]
+    assert any("'Chart is not defined'" in note for note in v.notes)
 
 
 def test_a_real_page_that_renders_cleanly_passes(real_browser):

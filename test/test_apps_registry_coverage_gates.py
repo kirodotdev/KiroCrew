@@ -21,9 +21,7 @@ from apps_registry_coverage_helpers import _config_with, _reg
 from kiro_crew.apps import registry
 from kiro_crew.platform import PlatformCompositionError
 
-# ---------------------------------------------------------------------------
 # StreamingLogLines
-# ---------------------------------------------------------------------------
 
 
 class TestStreamingLogLines:
@@ -53,9 +51,7 @@ class TestStreamingLogLines:
         assert queue.empty()
 
 
-# ---------------------------------------------------------------------------
 # Environment construction
-# ---------------------------------------------------------------------------
 
 
 class TestEnvHelpers:
@@ -83,9 +79,7 @@ class TestEnvHelpers:
         assert "id_ed25519" not in env["GIT_SSH_COMMAND"]
 
 
-# ---------------------------------------------------------------------------
 # URL shape helpers
-# ---------------------------------------------------------------------------
 
 
 class TestUrlHelpers:
@@ -362,9 +356,7 @@ class TestSelCredentialGrant:
         ]
 
 
-# ---------------------------------------------------------------------------
 # Registry file loading + edition rows
-# ---------------------------------------------------------------------------
 
 
 class TestLoadRegistryFile:

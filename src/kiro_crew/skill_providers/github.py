@@ -62,13 +62,14 @@ writing a subset.
 be equal under ``casefold``. That is deliberately NARROWER than any filesystem: a
 repository carrying ``my file.md`` or a non-ASCII name is refused outright, with the
 file named. The alternative -- admit everything writable -- means maintaining a
-refusal list, and every round of review found another member of it (Windows-illegal
-characters, control characters, trailing dots and spaces, byte-versus-character
-limits, Unicode normalisation, reserved device names, component length). Saying what
-is permitted leaves nothing to enumerate. Only three rules survive alongside it,
-because the shape genuinely permits them: ``..`` anywhere (the writer refuses it), a
-trailing dot (Windows strips it), and a reserved device name. A skill missing a file its own instructions
-reference does not fail at import; it fails later, somewhere else, as a puzzle.
+refusal list that never closes (Windows-illegal characters, control characters,
+trailing dots and spaces, byte-versus-character limits, Unicode normalisation,
+reserved device names, component length). Saying what is permitted leaves almost
+nothing to enumerate: only three rules survive alongside it, because the shape
+genuinely permits them: ``..`` anywhere (the writer refuses it), a trailing dot
+(Windows strips it), and a reserved device name. A skill missing a file its own
+instructions reference does not fail at import; it fails later, somewhere else, as
+a puzzle.
 The only deliberate omissions are ``_EXCLUDED_NAMES``, which are never skill
 content. Every refusal raises :class:`SkillProviderError` with the reason, so the
 user reads which file and why instead of "not found or empty".
@@ -83,9 +84,9 @@ tree) are follow-up work, not a gap in the trust posture.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
+import math
 import posixpath
 import re
 import sys
@@ -97,7 +98,12 @@ from typing import Any, Iterable
 
 from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
 from kiro_crew.skill_providers import _http
-from kiro_crew.skill_providers.base import SkillProviderError, SkillSearchResult
+from kiro_crew.skill_providers.base import (
+    INSTALL_RECORD,
+    SkillProviderError,
+    SkillSearchResult,
+    digest_install_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -139,19 +145,13 @@ _OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\Z")
 _REPO_RE = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._-]{0,99}\Z")
 _FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
 
-# Characters no path segment may contain. The first group is what Windows
-# genuinely cannot create -- a write would raise OSError out of the bundle
-# writer's ``asyncio.to_thread``, where nothing catches it -- and ``/`` is the
-# separator itself. Everything NOT listed is allowed ON PURPOSE: a space, a plus,
-# a bracket, a non-ASCII letter are all ordinary in a repository and all writable,
-# and refusing them breaks the complete-or-refused promise from the other side, by
-# making a perfectly good skill unimportable.
 # The ONE shape a bundle path segment may take. An allowlist rather than a list of
-# refusals, because a refusal list is something a reviewer can keep extending: every
-# round found another member (Windows-illegal characters, control characters,
-# trailing dots and spaces, byte-vs-character limits, Unicode normalisation forms,
-# case variants). This says what is permitted instead, so the set of things left to
-# enumerate is empty.
+# refusals, because a refusal list never closes: Windows-illegal characters,
+# control characters, spaces, byte-vs-character limits and Unicode normalisation
+# forms are all members of it. This says what is permitted instead. The few
+# shapes it admits that still cannot be written -- ``..``, a trailing dot, a
+# reserved device stem -- are :func:`_path_problem`'s own rules, and case
+# variants are :func:`_materialisation_problem`'s.
 #
 # ASCII letters and digits, dot, underscore, hyphen; must START with a letter or
 # digit; at most 64 characters. Deliberately NARROWER than what a filesystem can
@@ -176,11 +176,10 @@ _RESERVED_SEGMENT_STEMS = frozenset(
     | {f"lpt{n}" for n in range(1, 10)}
 )
 
-# A REF segment stays strict -- no leading dash -- because a ref is typed by a
-# person and reads like an option when it starts with one. Git forbids a space in
-# a ref anyway, so the permissiveness above does not apply here. Matched in ONE go
-# rather than split on "/", so an empty, leading, trailing or doubled separator is
-# refused by the shape itself and no filesystem-separator assumption is expressed.
+# A REF segment may not start with a dash, because a ref is typed by a person and
+# reads like an option when it starts with one. Matched in ONE go rather than split
+# on "/", so an empty, leading, trailing or doubled separator is refused by the
+# shape itself and no filesystem-separator assumption is expressed.
 _REF_SEGMENT = r"\.?[A-Za-z0-9_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_][A-Za-z0-9_-]*)*"
 _REF_RE = re.compile(rf"^{_REF_SEGMENT}(?:/{_REF_SEGMENT})*\Z")
 
@@ -202,12 +201,6 @@ _MAX_REF_CHARS = 256
 # bounding the length only addresses TRUNCATION, and ``foo-bar`` collides with
 # ``foo/bar`` at any length because ``_slugify`` folds ``/`` onto ``-``. A digest
 # is the only thing that closes both.
-#
-# 12 hex is 48 bits inside one user's own skills directory, and the label keeps
-# the key recognisable on disk. 32 + 1 + 12 = 45 characters, comfortably inside
-# the handler's 64-character budget, so the key is never truncated.
-_KEY_DIGEST_CHARS = 12
-_KEY_LABEL_CHARS = 32
 
 # Prefixes stripped so a pasted repository or tree URL parses as an address.
 _URL_PREFIXES = (
@@ -232,15 +225,14 @@ _MAX_BUNDLE_BYTES = _http.MAX_RESPONSE_BYTES
 # The same ceiling in the unit a refusal message shows the user.
 _BUNDLE_MB = _MAX_BUNDLE_BYTES // (1024 * 1024)
 
-# The pin record written into every imported skill directory. Dot-prefixed to
-# match the loader's other sidecar (``.builtin-skill-provenance``) and so it
-# never reads as part of the skill's own content.
-PIN_FILENAME = ".skill-import-source.json"
+# The pin record written into every imported skill directory, under the shared
+# install-record name ``is_install_of`` reads.
+PIN_FILENAME = INSTALL_RECORD
 
 # Git plumbing is not skill content, so these are dropped silently and by design.
 # PIN_FILENAME is deliberately NOT here: dropping a repository's own file of that
-# name would be one more silent omission, so it is reserved in the collision check
-# instead, which refuses the import and says which file caused it.
+# name would be one more silent omission. The path allowlist refuses the import
+# instead (no segment may start with a dot) and names the file.
 _EXCLUDED_NAMES = frozenset({".gitattributes", ".gitignore", ".gitmodules"})
 
 
@@ -484,9 +476,22 @@ class GitHubRepoProvider:
         if spec is None:
             return ""
         identity = f"{spec.owner}/{spec.repo}:{spec.path}"
-        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:_KEY_DIGEST_CHARS]
-        label = _key_label(posixpath.basename(spec.path) or spec.repo)
-        return f"{label}-{digest}" if label else digest
+        return digest_install_key(posixpath.basename(spec.path) or spec.repo, identity)
+
+    def is_install_of(self, record: dict[str, Any], skill_id: str) -> bool:
+        """Whether a folder's pin *record* names the skill *skill_id* addresses.
+
+        Optional protocol surface (see ``base.py``). It compares the repository and
+        path and leaves the ref out, as ``install_slug`` does, so a re-import at a
+        newer commit replaces the same skill.
+        """
+        spec = parse_repo_spec(skill_id)
+        return (
+            spec is not None
+            and record.get("provider") == "github"
+            and record.get("repo") == spec.repo_slug
+            and record.get("path") == spec.path
+        )
 
     def is_available(self) -> bool:
         """Always ready: it needs no credential, and the policy gate is the switch.
@@ -602,8 +607,8 @@ class GitHubRepoProvider:
         The last entry is always :data:`PIN_FILENAME`, recording the full commit
         this content came from. It is appended here rather than written by the
         install handler so the preview lists exactly the files the install will
-        write, and a repository's own file of that name is dropped instead of
-        being trusted as provenance.
+        write, and a repository's own file of that name refuses the import instead
+        of being trusted as provenance.
         """
         spec = parse_repo_spec(skill_id)
         if spec is None:
@@ -635,9 +640,9 @@ class GitHubRepoProvider:
         oversized = [path for path, size in wanted if size > _MAX_BUNDLE_BYTES]
         if oversized:
             raise _refuse(spec, f"{oversized[0]!r} is over the {_BUNDLE_MB} MB limit")
-        # One question for the whole set, and PIN_FILENAME is part of it: the pin is
-        # appended AFTER this point, so checking only the repository's own paths
-        # would let a case-variant of our filename through and then overwrite it.
+        # One question for the whole set of the repository's own paths. The pin is
+        # appended AFTER this point and none of them can collide with it: it starts
+        # with a dot, which the allowlist refuses in any spelling.
         # Refusing by NAME rather than filtering is the point -- a path the writer
         # cannot write is not a file to skip quietly, it is a reason this import
         # cannot be complete.
@@ -782,14 +787,23 @@ class GitHubRepoProvider:
             # ``fetch_skill_bundle``, where an unwritable path refuses the bundle
             # by name. Dropping it here would make that refusal unreachable and
             # install the skill without the file instead.
+            raw_size = entry.get("size", 0) or 0
             try:
-                size = int(entry.get("size", 0) or 0)
+                if isinstance(raw_size, float) and math.isnan(raw_size):
+                    # ``NaN`` parses as a float with no integer value. Like an
+                    # infinite size it reads as over the ceiling, never as zero.
+                    size = sys.maxsize
+                else:
+                    size = int(raw_size)
             except (TypeError, ValueError):
                 size = 0
             except OverflowError:
                 # ``1e999`` parses as an infinite float: as large as a size can be,
                 # so the bundle's size ceiling refuses it by name rather than the
                 # whole listing failing (and never read as zero, under the cap).
+                size = sys.maxsize
+            if size < 0:
+                # No file has a negative size; read it as over the ceiling too.
                 size = sys.maxsize
             blobs.append((path, size))
         return blobs
@@ -819,28 +833,12 @@ class GitHubRepoProvider:
             return None
         if raw is None:
             return None
+        # utf-8-sig as the skills loader reads every SKILL.md: a leading byte-order
+        # mark would sit before the ``---`` fence and hide the frontmatter.
         try:
-            return raw.decode("utf-8")
+            return raw.decode("utf-8-sig")
         except UnicodeDecodeError:
             return None
-
-
-def _key_label(raw: str) -> str:
-    """A short, readable prefix for an install key.
-
-    Cosmetic only -- the digest carries the uniqueness -- so it is reduced to the
-    characters ``_slugify`` keeps verbatim. That makes the handler's slugify a
-    no-op on the finished key, so it can neither shorten nor alter it.
-
-    The edges are stripped of ``.``, ``_`` and ``-`` as well, because the finished
-    key has to START with an alphanumeric to satisfy the install handler's
-    ``_SAFE_SLUG_RE``. A repository called ``.github`` would otherwise produce
-    ``.github-<digest>``, which that gate refuses -- a 400 on a skill that is
-    perfectly importable. When nothing survives, the caller falls back to the digest
-    alone, which is hex and therefore always starts with an alphanumeric.
-    """
-    lowered = re.sub(r"[^a-z0-9._-]+", "-", raw.strip().lower())
-    return lowered.strip("-._")[:_KEY_LABEL_CHARS].strip("-._")
 
 
 def _refuse(spec: RepoSpec, because: str) -> SkillProviderError:
@@ -943,10 +941,9 @@ def _materialisation_problem(paths: "Iterable[str]") -> str:
                 )
             if kind == "file":
                 # Any second occurrence, EXACT or case-variant. The exact case is
-                # not "the same file": the tree lists each path once, so a repeat
-                # means two different contents want one path -- which is precisely
-                # how a repository's own copy of PIN_FILENAME meets the pin we
-                # append. Treating it as harmless is what let that through.
+                # not "the same file": a well-formed tree lists each path once, so
+                # a repeat is a malformed listing -- two entries want one path, and
+                # one write would silently replace the other.
                 if previous_path == path:
                     return f"{path!r} is claimed twice, by two different contents"
                 return f"{path!r} and {previous_path!r} name one file where case is ignored"
@@ -972,7 +969,7 @@ def _own_skill_files(blobs: list[tuple[str, int]]) -> list[tuple[str, int]] | No
     hand-typed address, and refusing is what keeps one install from raking in
     every skill in the repository.
     """
-    if not any(path in ("SKILL.md", "AGENTS.md") for path, _ in blobs):
+    if not any(path in _INSTRUCTION_FILES for path, _ in blobs):
         return None
     nested = {
         directory

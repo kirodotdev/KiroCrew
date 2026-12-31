@@ -202,9 +202,6 @@ export function WeixinPanel() {
         </span>
         <div className="min-w-0">
           <h3 className="text-[15px] font-semibold text-text-strong m-0">{i18nT('pages.settings.weixinPanel.wechat')}</h3>
-          <p className="text-[12.5px] text-muted mt-1 mb-0">
-            {i18nT('pages.settings.weixinPanel.talk_to_your_agent_from_personal_wechat_over_ten')}
-          </p>
         </div>
       </div>
 
@@ -374,7 +371,7 @@ export function WeixinPanel() {
         <div data-testid="weixin-allowlist">
           <TagListEditor
             label={i18nT('pages.settings.weixinPanel.allowed_user_ids')}
-            description={i18nT('pages.settings.weixinPanel.allowed_wechat_user_ids_empty_deny_all_fail_clos')}
+            description={i18nT('pages.settings.channels.empty_allows_nobody')}
             values={data?.allowed_user_ids || []}
             placeholder={i18nT('pages.settings.weixinPanel.wxid')}
             onChange={(vals: string[]) => save({ allowed_user_ids: vals })}

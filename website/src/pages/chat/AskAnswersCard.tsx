@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ChevronDown, MessageCircleQuestion } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
 import { parseAskAnswers, type AskAnswer } from '../../utils/askQuestionAnswers'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** Parses the tool output inside the lazy chunk and renders nothing when it is not an answered result. */
 export function AskAnswersResult({ output, toolCallId }: { output: string; toolCallId?: string }) {
@@ -12,6 +13,11 @@ export function AskAnswersResult({ output, toolCallId }: { output: string; toolC
 /** Expansions survive a virtualizer unmount, keyed by tool_call_id, the same
  *  module-scope pattern ToolCallLine uses for its diff cards. */
 const openedAnswerCards = new Set<string>()
+/** Test seam: every answer card folded, as at load. */
+function __resetOpenedAnswerCardsForTests(): void {
+  openedAnswerCards.clear()
+}
+registerModuleStateReset(__resetOpenedAnswerCardsForTests)
 
 /**
  * The record of what the user answered on a blocking `ask_question` card.

@@ -19,6 +19,7 @@ MCP server process, no capability-manager subprocess.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -35,6 +36,7 @@ from handlers_mcp_coverage_helpers import (
 )
 
 from conftest import host_abs
+from kiro_crew.apps import dependency_ledger
 from kiro_crew.dashboard.handlers import mcp as mcp_mod
 from kiro_crew.mcp_discovery import McpServerInfo
 
@@ -737,6 +739,33 @@ class TestRemove:
         assert sandbox.synced == [("weather", False, True)]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("writer", ["_write_mcp_json", "_remove_kirocrew_entry"])
+    async def test_a_file_that_cannot_be_written_is_named(
+        self,
+        sandbox: SimpleNamespace,
+        no_capability_manager: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        writer: str,
+    ) -> None:
+        """Red before: the OSError left the handler, and the page got a bare 500."""
+        _write_global(sandbox, {"srv": {"command": "x"}})
+
+        def refuse(*_args: object, **_kwargs: object) -> None:
+            temp, store = str(tmp_path / "a.tmp"), str(tmp_path / "mcp.json")
+            raise PermissionError(1, "Operation not permitted", temp, None, store)
+
+        monkeypatch.setattr(mcp_mod, writer, refuse)
+        with pytest.raises(mcp_mod.McpConfigWriteFailed) as failed:
+            await mcp_mod.api_mcp_remove(_request({"name": "srv"}))
+        assert failed.value.status == 500
+        assert "mcp.json (Operation" in json.loads(failed.value.text or "")["error"]
+        refused = PermissionError(13, "denied", str(tmp_path / "a.tmp"))
+        folder = mcp_mod.McpConfigWriteFailed(refused)
+        assert "a.tmp" not in folder.reason_text and tmp_path.name in folder.reason_text
+        assert sandbox.synced == []
+
+    @pytest.mark.asyncio
     async def test_global_entry_still_removes_as_before(
         self, sandbox: SimpleNamespace, no_capability_manager: MagicMock
     ) -> None:
@@ -781,11 +810,13 @@ class TestRemove:
             return_value=SimpleNamespace(ok=True, message="gone")
         )
         monkeypatch.setattr(_shared, "_capability_manager", lambda: mgr)
+        dependency_ledger.record_person_install("capability/mcp/srv", "capability.mcp")
 
         _write_global(sandbox, {"srv": {"command": "x"}})
         resp = await mcp_mod.api_mcp_remove(_request({"name": "srv"}))
         assert resp.status == 200
         mgr.uninstall_mcp.assert_awaited_once_with("srv")
+        assert dependency_ledger.get_entry("capability/mcp/srv") is None
 
     @pytest.mark.asyncio
     async def test_a_commented_global_config_is_refused_before_the_uninstall(
@@ -844,6 +875,32 @@ class TestRemove:
         resp = await mcp_mod.api_mcp_remove(_request({"name": "srv"}))
         assert resp.status == 200
         assert _payload(resp)["removed"] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("held", [True, False], ids=["present", "absent"])
+    async def test_a_name_with_a_newline_logs_as_one_line(
+        self,
+        sandbox: SimpleNamespace,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        held: bool,
+    ) -> None:
+        """The body's ``name`` is only stripped, so an inner newline reaches the
+        log; each record must stay one line so it cannot forge a second entry."""
+        from kiro_crew.dashboard.handlers import _shared
+
+        mgr = MagicMock()
+        mgr.available.return_value = True
+        mgr.uninstall_mcp = AsyncMock(side_effect=RuntimeError("aim exploded"))
+        monkeypatch.setattr(_shared, "_capability_manager", lambda: mgr)
+        name = "srv\nWARNING forged"
+        _write_global(sandbox, {name: {"command": "x"}} if held else {})
+        with caplog.at_level(logging.INFO, logger=mcp_mod.logger.name):
+            resp = await mcp_mod.api_mcp_remove(_request({"name": name}))
+        assert resp.status == 200
+        lines = [r.getMessage() for r in caplog.records if "srv" in r.getMessage()]
+        assert len(lines) >= 3
+        assert all("\n" not in line for line in lines), lines
 
 
 # ── PUT/DELETE /api/mcp/servers/{name} ──────────────────────────────────
@@ -996,6 +1053,21 @@ class TestServerDetail:
             "env": {"K": "v"},
         }
         assert sandbox.synced == [("srv", True, False)]
+
+    @pytest.mark.asyncio
+    async def test_put_logs_a_multi_line_command_as_one_line(
+        self, sandbox: SimpleNamespace, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """``command`` is the caller's text, kept as sent; its log line is one line."""
+        with caplog.at_level(logging.INFO, logger=mcp_mod.logger.name):
+            resp = await mcp_mod.api_mcp_server_detail(
+                _request(
+                    {"command": "node\nWARNING forged"}, match_info={"name": "srv"}, method="PUT"
+                )
+            )
+        assert resp.status == 200
+        [line] = [r.getMessage() for r in caplog.records if "register via REST" in r.getMessage()]
+        assert "\n" not in line, line
 
     @pytest.mark.asyncio
     async def test_put_expands_a_declared_env_path(
@@ -1197,9 +1269,11 @@ class TestGatewayMetrics:
         assert _payload(resp)["running"] is False
 
     @pytest.mark.asyncio
-    async def test_merges_the_pool_snapshot_and_drops_the_type_tag(self) -> None:
+    @pytest.mark.parametrize("adopted", [False, True])
+    async def test_merges_the_pool_snapshot_and_drops_the_type_tag(self, adopted: bool) -> None:
         manager = MagicMock()
-        manager.is_running = True
+        manager.is_running = not adopted
+        manager._adopted = adopted
         manager.stats = AsyncMock(
             return_value={
                 "type": "pool_stats",
@@ -1216,21 +1290,48 @@ class TestGatewayMetrics:
         assert body["backends"][0]["server"] == "slack-mcp"
         assert "type" not in body  # internal envelope tag never leaks
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("adopted", [False, True])
+    @pytest.mark.parametrize(("snap", "status"), [({}, 503), ({"backends": []}, 200)])
+    async def test_an_unread_pool_is_an_error_not_an_empty_pool(
+        self, snap: dict, status: int, adopted: bool
+    ) -> None:
+        stats = AsyncMock(return_value=snap)  # and no ping: the route must not need one
+        manager = SimpleNamespace(is_running=not adopted, _adopted=adopted, stats=stats)
+        state = SimpleNamespace(_mcp_gateway_manager=manager)
+        resp = await mcp_mod.api_mcp_gateway_metrics(_request(state=state))
+        assert resp.status == status
+
 
 class TestGatewayStatusPing:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("adopted", [False, True])
     async def test_ping_is_reported_when_the_broker_answers(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, adopted: bool
     ) -> None:
         monkeypatch.setattr(mcp_mod, "is_gateway_supported", lambda: True)
         manager = MagicMock()
-        manager.is_running = True
+        manager.is_running = not adopted
+        manager._adopted = adopted
         manager.ping = AsyncMock(return_value=True)
         state = SimpleNamespace(_mcp_gateway_manager=manager)
         resp = await mcp_mod.api_mcp_gateway_status(_request(state=state))
         body = _payload(resp)
         assert body["running"] is True
         assert body["ping_ok"] is True
+
+    @pytest.mark.asyncio
+    async def test_an_adopted_daemon_that_does_not_answer_is_not_running(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The watchdog marks the manager adopted again after a failed respawn."""
+        monkeypatch.setattr(mcp_mod, "is_gateway_supported", lambda: True)
+        manager = SimpleNamespace(
+            is_running=False, _adopted=True, ping=AsyncMock(return_value=False)
+        )
+        state = SimpleNamespace(_mcp_gateway_manager=manager)
+        status = _payload(await mcp_mod.api_mcp_gateway_status(_request(state=state)))
+        assert (status["running"], status["ping_ok"]) == (False, False)
 
 
 # ── POST /api/mcp-gateway/enable — error branches ───────────────────────

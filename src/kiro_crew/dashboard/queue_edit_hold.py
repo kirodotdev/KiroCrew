@@ -108,7 +108,6 @@ async def drain_if_idle(state: Any, slot: Any) -> None:
     # circular import: chat_runner imports the dashboard package at module level.
     from kiro_crew.dashboard.chat_runner import _start_next_queued_turn, idle_slot_admits_drain
 
-    started = False
     try:
         async with slot._lock:
             # The same admission every idle-slot drain reads, sign-in hold
@@ -121,14 +120,15 @@ async def drain_if_idle(state: Any, slot: Any) -> None:
                 return
             slot._turn_admission_reserved = True
             try:
-                started = await _start_next_queued_turn(state, slot)
+                await _start_next_queued_turn(state, slot)
             finally:
                 slot._turn_admission_reserved = False
+                # The slot list read the reservation as running: the frame goes
+                # out whether a turn started or the drain left the slot idle.
+                state.push_slots_update()
     except Exception:
         logger.warning("Could not drain slot %s after a queue edit hold", slot.key, exc_info=True)
         return
-    if started:
-        state.push_slots_update()
 
 
 def _spawn_drain(state: Any, slot: Any) -> None:

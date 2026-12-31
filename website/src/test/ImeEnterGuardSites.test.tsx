@@ -17,6 +17,11 @@
  *    claiming would suppress an implicit form submit where one is wanted.
  *  - picker input carrying arrows (ProjectPicker): only the Enter path is
  *    gated; arrow navigation keeps working with the latch armed.
+ *
+ * Sites pinned beside their own fixtures instead of here: the All settings
+ * text field (single-line, `isComposing`; blur still saves) in
+ * AllSettingsList.test.tsx, and the Browser panel's annotation note
+ * (`claimEnter`; Escape still cancels) in WebPreviewPanel.nativeSurface.test.tsx.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'

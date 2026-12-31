@@ -14,6 +14,10 @@ import {
   isFullLegacyAutomationRecord,
   normalizeAutomationRecord,
 } from '../../monitoring/automation'
+import {
+  SERVICE_STARTING_MAX_RETRIES,
+  SERVICE_STARTING_RETRY_MS,
+} from '../../monitoring/sessionAutomationSnapshot'
 import type { FrameData } from './frames'
 
 const LEGACY_AUTOMATION_SEED_QUERY_KEY = ['automation-seed', 'legacy'] as const
@@ -36,9 +40,20 @@ export function useAutomationSeed(dispatch: AppDispatch, queryClient: QueryClien
   const automationLiveGenRef = useRef(new Map<string, number>())
   const automationSeedInFlightRef = useRef<Promise<void> | null>(null)
   const automationSeedQueuedRef = useRef(false)
+  /** Since a list said the loop store is still loading (`starting`): how many
+   *  seeds have been re-run, and the one pending re-run. Recovery ends with the
+   *  first seed whose two lists are both complete. shortcut: a re-run pending
+   *  at unmount still runs once (this module declares no effect to clear it);
+   *  it reads two lists and dispatches into the same store. */
+  const recoveryRef = useRef<{ attempts: number, timer: ReturnType<typeof setTimeout> | null } | null>(null)
 
   return useMemo<AutomationSeed>(() => ({
     seedAutomations() {
+      // The seed below reads its own key and may drop a slot from the live
+      // store (a loop paused while the socket was down), which sends the Bots
+      // roster back to the registry rows. A running loop's frame does not
+      // re-read them, so every (re)connect does.
+      void queryClient.invalidateQueries({ queryKey: AUTONUDGE_LOOPS_QUERY_KEY })
       // React Query coalesces equal in-flight fetches. Reuse the matching
       // orchestration too, or a reconnect would capture a newer watermark for an
       // older response and could resurrect a live tombstone. A reconnect still
@@ -68,8 +83,8 @@ export function useAutomationSeed(dispatch: AppDispatch, queryClient: QueryClien
         // connect handler, ahead of notification sync and the subagent subscribe, so
         // an exception escaping here would silently strand those — a cosmetic seed
         // must never be able to do that.
-        let legacy: Promise<{ loops?: unknown[] }>
-        let structured: Promise<{ monitors?: unknown[] }>
+        let legacy: Promise<{ loops?: unknown[]; starting?: boolean }>
+        let structured: Promise<{ monitors?: unknown[]; starting?: boolean }>
         let legacyStarted = true
         let structuredStarted = true
         try {
@@ -103,14 +118,40 @@ export function useAutomationSeed(dispatch: AppDispatch, queryClient: QueryClien
             // A later reconnect supersedes this whole seed. Live frames are
             // reconciled per slot below so unrelated snapshot rows still land.
             if (automationSeedGenRef.current !== seedGen) return
-            const legacyComplete = legacyStarted && legacyResult.status === 'fulfilled'
-            const structuredComplete = structuredStarted && monitorResult.status === 'fulfilled'
-            const legacyRecords = legacyStarted && legacyResult.status === 'fulfilled'
+            // A list read while the loop store is still loading is not the
+            // whole list: it neither removes a record nor proves one absent.
+            const legacyLoading = legacyResult.status === 'fulfilled'
+              && legacyResult.value.starting === true
+            const structuredLoading = monitorResult.status === 'fulfilled'
+              && monitorResult.value.starting === true
+            const legacyComplete = legacyStarted && legacyResult.status === 'fulfilled' && !legacyLoading
+            const structuredComplete = structuredStarted && monitorResult.status === 'fulfilled' && !structuredLoading
+            const enteringRecovery = (legacyLoading || structuredLoading) && !recoveryRef.current
+            if (enteringRecovery) recoveryRef.current = { attempts: 0, timer: null }
+            const recovery = recoveryRef.current
+            // While recovering, an incomplete list (still loading, or a failed
+            // read) is read again: no frame announces the load.
+            const recoveryPending = !!recovery && !(legacyComplete && structuredComplete)
+            if (recovery && recoveryPending && !recovery.timer
+              && recovery.attempts++ < SERVICE_STARTING_MAX_RETRIES) {
+              recovery.timer = setTimeout(() => {
+                recovery.timer = null
+                if (automationSeedInFlightRef.current) automationSeedQueuedRef.current = true
+                else startSeed()
+              }, SERVICE_STARTING_RETRY_MS)
+            }
+            if (recovery && !recoveryPending) {
+              if (recovery.timer) clearTimeout(recovery.timer)
+              recoveryRef.current = null
+              // The Bots roster's registry read was answered while loading too.
+              void queryClient.invalidateQueries({ queryKey: AUTONUDGE_LOOPS_QUERY_KEY })
+            }
+            const legacyRecords = legacyComplete
               ? (legacyResult.value.loops ?? []).filter(isFullLegacyAutomationRecord)
                   .map(normalizeAutomationRecord)
                   .filter(record => record?.kind === 'legacy_goal_loop')
               : []
-            const structuredSnapshotRecords = structuredStarted && monitorResult.status === 'fulfilled'
+            const structuredSnapshotRecords = structuredComplete
               ? (monitorResult.value.monitors ?? []).map(normalizeAutomationRecord)
                   .filter(record => record?.kind === 'structured_monitor')
               : []
@@ -195,6 +236,15 @@ export function useAutomationSeed(dispatch: AppDispatch, queryClient: QueryClien
               structuredComplete,
               protectedSlots,
             }))
+            // A per-slot read cached before this seed can hold what the lists
+            // no longer say: a loop held stopped at load sends no frame, and a
+            // cached `null` from before a restart proves nothing. Re-read it
+            // once the lists are complete after a reconnect (the first seed's
+            // per-slot reads are as fresh as it), and on entering recovery so
+            // their own `starting` answer marks absence unproven.
+            if ((legacyComplete && structuredComplete && seedGen > 1) || enteringRecovery) {
+              void queryClient.invalidateQueries({ queryKey: ['session-automation'] })
+            }
           })
           .catch(() => {})
           .finally(() => {
@@ -246,12 +296,20 @@ export function useAutomationSeed(dispatch: AppDispatch, queryClient: QueryClien
           void queryClient.cancelQueries({ queryKey: ['session-automation', slot] })
           queryClient.setQueryData(['session-automation', slot], record)
           dispatch(sseAutomation(record))
+          // The registry's reader (the Bots roster) consults its rows only
+          // for a slot the live store holds no record for. A running loop's
+          // record was just stored, so a re-read would fetch a row nobody
+          // looks at, on every quiet tick. A failed last read is still
+          // retried here so the roster's failure notice can clear.
+          if (
+            isAutomationRunning(record)
+            && queryClient.getQueryState(AUTONUDGE_LOOPS_QUERY_KEY)?.status !== 'error'
+          ) return
         }
       }
-      // Readers of the FULL registry (the Crew Members drawer's patrol
-      // block needs banner, which does not ride a plain loop's frame)
-      // re-read it in place rather than merging a partial payload — one
-      // seed path, not a third copy of the merge.
+      // Any other frame can change what the registry fallback shows (a
+      // paused legacy loop leaves the live store), so re-read the registry
+      // in place rather than merging a partial payload into it.
       queryClient.invalidateQueries({ queryKey: AUTONUDGE_LOOPS_QUERY_KEY })
     },
   }), [dispatch, queryClient])

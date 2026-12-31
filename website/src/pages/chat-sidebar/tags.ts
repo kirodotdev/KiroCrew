@@ -26,11 +26,13 @@ export function useSidebarTags({ filterTagIds, localSlots }: {
   // voiding the row memo boundary the render-probe test pins.
   const { data: tagsData, isError: tagsQueryFailed, refetch: refetchTags } = useQuery<ChatTag[]>({ queryKey: ['chat-tags'], queryFn: () => api.chatTags() })
   const tags = tagsData ?? NO_TAGS
-  // A FAILED chat-tags query never self-heals (staleTime Infinity, freshness
-  // is WS-driven), so recovery is the user-driven inline Retry in the folder
-  // modal's error line (`onRetryTags` → `refetchTags`). No automatic retry
-  // fires on modal open — a background attempt against a down endpoint only
-  // duplicates the button and needs its own loop guard to exist safely.
+  // A FAILED chat-tags query with no data counts as stale whatever
+  // `staleTime` says (see `queryClient.ts`), so the next observer mount or
+  // window focus asks again. Inside one open, recovery is the user-driven
+  // inline Retry in the folder modal's error line (`onRetryTags` →
+  // `refetchTags`). No automatic retry fires on modal open — a background
+  // attempt against a down endpoint only duplicates the button and needs its
+  // own loop guard to exist safely.
   const tagById = useMemo(() => {
     const m: Record<string, ChatTag> = {}
     for (const t of tags) m[t.id] = t

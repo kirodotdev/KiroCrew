@@ -76,6 +76,12 @@ class _Transport:
         self.sent.append((conversation_id, content, thread_id))
         return "mid-1"
 
+    async def send_markdown(
+        self, conversation_id: str, content: str, thread_id: str | None = None
+    ) -> str:
+        # The base transport's ``send_markdown`` is the plain send.
+        return await self.send_message(conversation_id, content, thread_id)
+
 
 class _Sessions:
     def __init__(

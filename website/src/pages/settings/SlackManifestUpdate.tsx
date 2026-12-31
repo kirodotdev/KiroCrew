@@ -7,7 +7,7 @@
  * workspace-wide configuration token), so the flow is copy → paste into the
  * app's App Manifest page → reinstall → Check again.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Check, CheckCircle2, ExternalLink, RefreshCw } from 'lucide-react'
 import { Badge, Btn } from '../../components/ui'
@@ -121,7 +121,7 @@ function ChangeLines({ change, missing, scopesKnown }: {
   // a chip may read as held or missing. User scopes and app settings it never
   // reports, and their names can equal a bot scope's (channels:history), so a
   // bot-scope reading must not mark them. The fourth field: lines the switch
-  // drops from the manifest (Slack tools drops the legacy `search:read`).
+  // drops from the manifest.
   const rows: [string, string[], boolean, string[]][] = [
     ['pages.settings.slackPanel.slackCode.lines_features', change.added_features.map(f => `features.${f}`), false, []],
     ['pages.settings.slackPanel.slackCode.lines_scopes', change.added_scopes, true, []],
@@ -273,14 +273,19 @@ export function SlackManifestUpdate({ data, manifestText }: {
     }
   }, [qc, setRecheckFailed])
 
+  // The one timer that ends "Copied": a later copy restarts it, a refused copy
+  // ends the label at once, and leaving the panel drops it.
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(copiedTimer.current), [])
   const copy = useCallback(async () => {
     if (!manifestText) return
     setCopyFailed(false)
     let ok = false
     try { ok = await copyToClipboard(manifestText) } catch { ok = false }
-    if (!ok) { setCopyFailed(true); return }
+    clearTimeout(copiedTimer.current)
+    if (!ok) { setCopied(false); setCopyFailed(true); return }
     setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
+    copiedTimer.current = setTimeout(() => setCopied(false), 1500)
   }, [manifestText])
 
   // Only a body that carries an install reading counts; anything else reads as

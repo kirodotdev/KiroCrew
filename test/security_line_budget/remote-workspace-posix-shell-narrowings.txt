@@ -1,0 +1,8 @@
++45
+A remote workspace's placed command runs only in the guest's POSIX shell, so the deny gate's s3
+download, nc redirect and file-body narrowings read it on a Windows gateway too: one
+posix_shell_only keyword on is_denied and its audit-free re-check, threaded to the three
+narrowings and to the two readers whose Windows branch they read (s3_direction._s3_download_only,
+exfil_bash._nc_redirect_line_allows, and audit_bash_exfiltration's nc branch), plus its docstring
+lines. It is separate from posix_shell, which an unplaced call this gateway may run also carries.
+Every other caller passes nothing and keeps the reading it had.

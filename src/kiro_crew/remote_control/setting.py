@@ -32,6 +32,14 @@ def by_default() -> bool:
     return hosting_by_default(KiroCrewConfig.load().tunnel)
 
 
+def personal_by_default() -> bool:
+    """Whether a personal Crew, on its own Kiro sign-in, is on only because of the default."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.remote_control import hosting
+
+    return hosting.personal_by_default(KiroCrewConfig.load().tunnel)
+
+
 def start_problem() -> str | None:
     """Why config keeps the relay from starting, or ``None``. Loads the relay client."""
     from kiro_crew.config.loader import KiroCrewConfig
@@ -58,6 +66,28 @@ def locked() -> bool:
     from kiro_crew.edition_locks import config_path_locked
 
     return config_path_locked(SETTING_PATH)
+
+
+def edition_tunnel() -> bool:
+    """Whether an edition composed its own tunnel, so the Kiro relay never runs here.
+
+    The answer is no for the relay's own providers (``kiro_relay``) and for the public
+    choice while the relay is off at boot (``kiro_relay_off_at_boot``, set by
+    ``bootstrap._public_tunnel_provider``): after ``remote-control on`` a restart
+    builds the relay there, so an edition that keeps that choice is unchanged. Any
+    other tunnel is the edition's own: the setting cannot host, and a restart does
+    not connect. The standalone composition always answers no.
+    """
+    from kiro_crew.platform.context import PROFILE_STANDALONE, current_context
+
+    context = current_context()
+    if context.profile == PROFILE_STANDALONE:
+        return False
+    tunnel = context.tunnel
+    core_choice = getattr(tunnel, "kiro_relay", False) or getattr(
+        tunnel, "kiro_relay_off_at_boot", False
+    )
+    return not core_choice
 
 
 def _set_in(doc: dict, value: bool) -> dict:

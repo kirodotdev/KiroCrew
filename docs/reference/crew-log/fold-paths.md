@@ -37,6 +37,7 @@ An `object (empty)` is a map keyed at run time: `usage.by_model` by model name,
 | path | type |
 |---|---|
 | `status.agent` | string |
+| `status.close_by_self` | boolean |
 | `status.close_reason` | null |
 | `status.closed_at` | null |
 | `status.cwd` | string |

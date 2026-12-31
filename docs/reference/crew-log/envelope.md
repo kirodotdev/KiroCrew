@@ -105,7 +105,7 @@ present, then `data` last.
 
 | Field | Type | Required | Meaning | Enum |
 |---|---|---|---|---|
-| `type` | string | required | `domain/action`, partitioned on the first slash. The action may not itself contain a slash, so a namespace is exactly one level deep. A guest form `app:<name>/<action>` exists for crew logs. | |
+| `type` | string | required | `domain/action`, partitioned on the first slash. The action may not itself contain a slash, so a namespace is exactly one level deep. A guest form `app:<name>/<action>` exists for every kind, written only by the matching `app:<name>` source. | |
 | `seq` | int ≥ 1 | required | Writer-assigned under the unit's lock, contiguous from 1 after the header. | |
 | `time` | int | required | Writer-assigned epoch milliseconds. | |
 | `src` | string | required | Which emitter wrote the line. | `gateway`, `acp`, `dashboard`, `patrol`, or `crew:<name>` / `app:<name>` |
@@ -116,7 +116,7 @@ present, then `data` last.
 
 `src` names either a whole subsystem carrying no instance id (`gateway`, `acp`,
 `dashboard`, `patrol`) or one instance (`crew:<name>`, `app:<name>`). Session
-entries are written with `gateway` or `acp` and nothing else; the values a crew
+entries are written with `gateway`, `acp`, or an app's own `app:<name>`; the values a crew
 entry may carry are on [crew-types.md](crew-types.md#allowed-src). Member entries
 use `gateway`, `dashboard`, or `patrol`, while an app contribution uses its matching
 `app:<name>` source and type namespace; see the

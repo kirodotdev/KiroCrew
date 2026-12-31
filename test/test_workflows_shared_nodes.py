@@ -524,7 +524,7 @@ class TestPooledAgentFn:
             ),
             patch("kiro_crew.workflows.agent_pool.wait_for_declared_mcp", AsyncMock()),
             patch("kiro_crew.workflows.agent_pool.vet_step_spawn", AsyncMock(return_value=None)),
-            patch("kiro_crew.workflows.agent_pool.persist_step_usage_row", AsyncMock()),
+            patch("kiro_crew.workflows.agent_exec.persist_step_usage_row", AsyncMock()),
             patch("kiro_crew.workflows.agent_pool.publish_turn_identity", AsyncMock()),
             patch.object(
                 _WorkflowSessionWorker, "_configured_delete_delay", AsyncMock(return_value=0)

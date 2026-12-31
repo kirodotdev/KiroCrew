@@ -227,15 +227,23 @@ async def api_spawn_adaptive(request: web.Request) -> web.Response:
     ``throttle`` is :func:`throttle_view` over the same snapshot: the chat
     header's chip polls this route for it, so a session whose work waits behind
     a reduced cap does not read as a dead one.
+
+    ``request_limit`` is the Kiro request limit gate's snapshot
+    (``acp.request_limit_gate``), present only when a gate is installed: counts
+    and timers only, no session names.
     """
+    from kiro_crew.agent_sdk import request_limit as request_limit_gate
+
     state = resource_status.adaptive_state() or {}
     exec_start, gate_start = _start_caps()
-    return web.json_response(
-        {
-            "adaptive": state,
-            "throttle": throttle_view(state, exec_start=exec_start, gate_start=gate_start),
-        }
-    )
+    body: dict = {
+        "adaptive": state,
+        "throttle": throttle_view(state, exec_start=exec_start, gate_start=gate_start),
+    }
+    limit = request_limit_gate.snapshot()
+    if limit is not None:
+        body["request_limit"] = limit
+    return web.json_response(body)
 
 
 def _count(value: object) -> int | None:
@@ -268,6 +276,35 @@ def _start_caps() -> tuple[int | None, int | None]:
         return None, None
 
 
+#: How long after the controller's last pressure cut the chip still says the
+#: host is under load. Past it a cap still below its start is a limit that has
+#: not grown back: the policy regrows it only on demand at the cap or on idle,
+#: so steady work below the cap keeps it low with no pressure left.
+RECENT_CUT_SECS = 600.0
+
+
+def _cut_recent(state: Mapping[str, Any]) -> bool:
+    """Whether the last pressure cut, or exec pressure since, is within :data:`RECENT_CUT_SECS`.
+
+    Pressure that finds the cap at its floor or inside the cooldown cuts
+    nothing, so ``exec_pressure_age_secs`` keeps the load named while it lasts.
+    A cut whose age the snapshot does not carry counts as recent, so a reading
+    that cannot tell keeps naming the load.
+    """
+
+    def _age(value: object) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value) if math.isfinite(value) else None
+
+    cut = state.get("last_cut")
+    age = _age(cut.get("age_secs")) if isinstance(cut, Mapping) else None
+    if age is None:
+        return True
+    pressure = _age(state.get("exec_pressure_age_secs"))
+    return min(age, age if pressure is None else pressure) <= RECENT_CUT_SECS
+
+
 def throttle_view(
     state: Mapping[str, Any] | None,
     *,
@@ -283,8 +320,12 @@ def throttle_view(
     ``gate_start`` only a pause reads as a gate cut.
 
     ``queued`` is the work the controller's last sample saw waiting for an
-    execution slot. A missing, disabled or ``fixed``-mode controller (which pins
-    both caps) answers ``{"cut": False}`` and nothing else.
+    execution slot and ``running`` the work it saw holding one, so a cap is
+    never read as occupancy. ``recent_cut`` says whether the load is current:
+    the spawn gate is cut now, or the last pressure cut is recent
+    (:func:`_cut_recent`). A cap still lowered past that is a limit that has
+    not regrown, not a sign of load. A missing, disabled or ``fixed``-mode
+    controller (which pins both caps) answers ``{"cut": False}`` and nothing else.
     """
     if not state or not state.get("enabled") or state.get("mode") == "fixed":
         return {"cut": False}
@@ -296,11 +337,14 @@ def throttle_view(
     gate_cut = paused or (gate_cap is not None and gate_start is not None and gate_cap < gate_start)
     last = state.get("last_sample")
     queued = _count(last.get("queued")) if isinstance(last, Mapping) else None
+    running = _count(last.get("running")) if isinstance(last, Mapping) else None
     return {
         "cut": exec_cut or gate_cut,
         "exec": {"cap": exec_cap, "configured": exec_configured, "cut": exec_cut},
         "gate": {"cap": gate_cap, "configured": gate_start, "cut": gate_cut, "paused": paused},
         "queued": queued or 0,
+        "running": running or 0,
+        "recent_cut": gate_cut or _cut_recent(state),
     }
 
 

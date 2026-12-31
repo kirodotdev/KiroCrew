@@ -13,12 +13,15 @@ failures by one rule.
 
 from __future__ import annotations
 
+import io
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from kiro_crew.pod import provision as prov
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 
 def _script_step(script: str) -> list[str]:
@@ -154,7 +157,7 @@ class TestRunRelaysBothStreams:
 
 class TestAnInterruptedStepIsReaped:
     def test_an_interrupt_during_wait_kills_the_child_before_re_raising(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
     ) -> None:
         """Ctrl-C during a long pip/npm step must not leave that step running.
 
@@ -193,11 +196,66 @@ class TestAnInterruptedStepIsReaped:
             assert spawned[0].poll() is not None
             # An interrupted step is not a failed step: nothing is left to name.
             assert prov._last_failed_step is None
+            # The stop names the pid it killed, so a leftover can be matched to it.
+            assert f"  step pid={spawned[0].pid} killed on interrupt" in (
+                capfd.readouterr().err.splitlines()
+            )
         finally:
             for child in spawned:
                 if child.poll() is None:
                     child.kill()
                     subprocess.Popen.wait(child, timeout=10)
+
+
+class _ExitedStep:
+    """A step that has already exited with rc 3: no real interpreter child."""
+
+    pid = UNALLOCATABLE_PID
+
+    def __init__(self, *args, **kwargs) -> None:
+        self.stdout = io.StringIO("")
+        self.stderr = io.StringIO("")
+
+    def wait(self, timeout=None) -> int:
+        return 3
+
+
+class TestAHeldPipeIsRecorded:
+    @pytest.mark.parametrize("held", [True, False])
+    def test_the_pipe_held_line_is_written_only_while_a_pump_outlives_the_drain(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capfd: pytest.CaptureFixture[str],
+        held: bool,
+    ) -> None:
+        joined: list[float] = []
+
+        class _Pump:
+            """A pump whose liveness after the join is set, not scheduled: no real thread."""
+
+            def __init__(self, target, args, daemon) -> None:
+                self._run = lambda: target(*args)
+
+            def start(self) -> None:
+                self._run()
+
+            def join(self, timeout=None) -> None:
+                joined.append(timeout)
+
+            def is_alive(self) -> bool:
+                # Stands in for a grandchild holding the pipe open past the drain.
+                return held
+
+        monkeypatch.setattr(prov.subprocess, "Popen", _ExitedStep)
+        monkeypatch.setattr(prov, "threading", SimpleNamespace(Thread=_Pump))
+        assert prov._run(["step"], tmp_path) == 3
+        assert joined == [prov._STEPERR_DRAIN_S] * 2
+        lines = capfd.readouterr().err.splitlines()
+        expected = (
+            [f"  step pid={UNALLOCATABLE_PID} exited rc=3, output pipe still held"] if held else []
+        )
+        assert [ln for ln in lines if "output pipe still held" in ln] == expected
 
 
 class TestOnlyTheTerminalFailureIsNamed:

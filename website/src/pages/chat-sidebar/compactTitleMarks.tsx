@@ -3,7 +3,7 @@
  *  a crew that works, keeps one mark after its title, with the glyph and label
  *  the full card's line already uses. `SessionRow` places them. */
 import type { ReactNode } from 'react'
-import { Bot, Goal, Hand, MessageCircleQuestionMark, Pause, TriangleAlert, Zap } from 'lucide-react'
+import { Bot, ExternalLink, EyeOff, Goal, Hand, MessageCircleQuestionMark, Moon, Pause, Pin, TriangleAlert, VenetianMask, Zap } from 'lucide-react'
 import MonitorRadar from '../../components/MonitorRadar'
 import { attentionGlyph } from '../../lib/attentionIcon'
 import { i18nT } from '../../i18n/t'
@@ -58,6 +58,37 @@ export function CompactMarkView({ mark }: { mark: CompactMark }) {
   return (
     <span className="inline-flex shrink-0 items-center" role="img" aria-label={mark.label} title={mark.label} data-testid="session-compact-attention" data-state={mark.key}>
       {mark.glyph}
+    </span>
+  )
+}
+
+/** The session-state markers a title-only card would lose with its agent and
+ *  metadata lines: popped out, incognito or temporary, process released and
+ *  pinned, each with the full card's glyph and label, in the full card's
+ *  order. `SessionRow` puts them last on the title line. Their own clipping
+ *  group shrinks far ahead of its siblings (`shrink-[1000]`), so on a short
+ *  line it gives up its width before a shrinkable earlier mark (the
+ *  runs-elsewhere chip) does, and every earlier mark keeps its place. Its
+ *  negative left margin cancels the line's gap before it, and its first mark
+ *  carries that gap inside the clip, so a fully clipped group takes no width. */
+export function CompactSessionStateMarks({ out, memoryMode, released, pinned, iconPx }: {
+  out: boolean; memoryMode: string | undefined; released: boolean; pinned: boolean; iconPx: number
+}) {
+  const marks = [
+    out && { id: 'popped-out', label: i18nT('pages.chatSidebar.popped_out_to_a_separate_window'), glyph: <ExternalLink size={iconPx} className="shrink-0 text-accent" aria-hidden /> },
+    memoryMode === 'incognito' && { id: 'incognito', label: i18nT('pages.chatSidebar.incognito_no_memory_writes'), glyph: <EyeOff size={iconPx} className="shrink-0 text-muted" aria-hidden /> },
+    memoryMode === 'temporary' && { id: 'temporary', label: i18nT('pages.chatSidebar.temporary_no_memory_reads_or_writes'), glyph: <VenetianMask size={iconPx} className="shrink-0 text-aim" aria-hidden /> },
+    released && { id: 'released', label: i18nT('pages.chatSidebar.process_released'), glyph: <Moon size={iconPx} className="shrink-0 text-muted" aria-hidden /> },
+    pinned && { id: 'pinned', label: i18nT('pages.chatSidebar.pinned'), glyph: <Pin size={iconPx} className="shrink-0 text-accent" aria-hidden /> },
+  ]
+  if (!marks.some(Boolean)) return null
+  return (
+    <span className="inline-flex min-w-0 shrink-[1000] overflow-x-clip items-center gap-1.5 -ml-1.5 [&>:first-child]:ml-1.5" data-testid="session-compact-state-marks">
+      {marks.map(m => m && (
+        <span key={m.id} className="inline-flex shrink-0 items-center" data-testid={`session-row-${m.id}`} role="img" aria-label={m.label} title={m.label}>
+          {m.glyph}
+        </span>
+      ))}
     </span>
   )
 }
@@ -132,16 +163,19 @@ export const COMPACT_WIDE_ACTION_CLS = '[@media(hover:hover)]:@max-[192px]/sessi
  *  them. While a guide step forces the open row's actions on (`forced`, the
  *  action it points at), the line ends before them at rest too: `pr-20`, and
  *  under 192px `pr-14` beside More options and Fork or Close, `pr-7` beside
- *  More options.
+ *  More options. While a fork from the row is pending (`pending`), its strip
+ *  stays on at rest too, so the line ends before it the same way: `pr-20`, and
+ *  `pr-7` beside the More options a narrow pointer card keeps.
  *  All of this only where the row draws that absolute strip (`actions`). Off
  *  (a full card, or a rename in progress), it renders the title element alone,
  *  unchanged. */
-export function CompactTitleRow({ on, actions, forced, marks, children }: { on: boolean; actions: boolean; forced: string | undefined; marks: ReactNode; children: ReactNode }) {
+export function CompactTitleRow({ on, actions, forced, pending = false, marks, children }: { on: boolean; actions: boolean; forced: string | undefined; pending?: boolean; marks: ReactNode; children: ReactNode }) {
   if (!on) return <>{children}</>
   return (
     <div className={'flex items-center min-w-0 [&>[data-session-title]]:flex-1 [&>[data-session-title]]:min-w-[50%]'
       + (actions && forced ? ' pr-20' + (forced === 'sessions.row-menu' ? ' [@media(hover:hover)]:@max-[192px]/sessionrow:pr-7' : ' [@media(hover:hover)]:@max-[192px]/sessionrow:pr-14') : '')
-      + (actions && !forced ? ' group-hover:pr-20 group-focus-visible:pr-20 group-has-[:focus-visible]:pr-20'
+      + (actions && !forced && pending ? ' pr-20 [@media(hover:hover)]:@max-[192px]/sessionrow:pr-7' : '')
+      + (actions && !forced && !pending ? ' group-hover:pr-20 group-focus-visible:pr-20 group-has-[:focus-visible]:pr-20'
       + ' @max-[192px]/sessionrow:group-hover:pr-7 [@media(hover:hover)]:@max-[192px]/sessionrow:group-focus-visible:pr-7 [@media(hover:hover)]:@max-[192px]/sessionrow:group-has-[:focus-visible]:pr-7' : '')}>
       {children}
       <span className="inline-flex min-w-0 overflow-x-clip items-center gap-1.5 pl-1.5" data-testid="session-compact-marks">{marks}</span>

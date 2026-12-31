@@ -575,7 +575,7 @@ class TestSessionSlotRecovery:
 class TestArchivedRestrictedSessionRecovery:
     """An archived incognito/temporary tab must stay restricted.
 
-    ``api_chat_slot_close`` drops the slot from ``state._slots`` AND discards
+    ``api_chat_slot_delete`` drops the slot from ``state._slots`` AND discards
     its ``state._restricted_keys`` entry, while ``_save_slot_to_history``
     writes the transcript — including its ``memory_mode`` marker — to disk. A
     still-live MCP subprocess keeps sending the original session key, so both

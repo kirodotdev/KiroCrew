@@ -125,6 +125,38 @@ class TestSchemaShape:
 
 
 class TestParseRule:
+    @pytest.mark.parametrize(
+        ("key", "widest", "wraps_to_a_small_ceiling", "wraps_to_none"),
+        [
+            ("max_processes", 2**32 - 1, 2**32 + 3, 2**32),
+            ("max_memory_mb", 2**44 - 1, 2**44 + 64, 2**44),
+        ],
+    )
+    def test_a_value_wider_than_the_windows_job_field_is_refused(
+        self, key, widest, wraps_to_a_small_ceiling, wraps_to_none
+    ):
+        """kirodotdev/KiroCrew#58794: ``ActiveProcessLimit`` is a 32-bit DWORD and
+        ``JobMemoryLimit`` a 64-bit byte count, and ctypes truncates a wider value
+        silently, so 2**32 + 3 processes ran as a ceiling of 3 and 2**32 as none.
+        The widest value that fits is kept; one past it is refused, so the module
+        default applies rather than a wrapped ceiling."""
+        assert getattr(ResourceLimitsConfig.from_raw({key: widest}), key) == widest
+        for oversized in (wraps_to_a_small_ceiling, wraps_to_none, float(wraps_to_none)):
+            assert getattr(ResourceLimitsConfig.from_raw({key: oversized}), key) is None
+
+    def test_the_bounds_fit_the_job_fields_they_fill(self):
+        """The bound is the field width: the widest ``max_memory_mb`` in bytes and
+        the widest ``max_processes`` both fit their ctypes fields unchanged."""
+        import ctypes
+
+        from kiro_crew.config.sections_limits import MAX_MEMORY_MB_MAX, MAX_PROCESSES_MAX
+
+        assert ctypes.c_uint32(MAX_PROCESSES_MAX).value == MAX_PROCESSES_MAX
+        assert ctypes.c_uint32(MAX_PROCESSES_MAX + 1).value != MAX_PROCESSES_MAX + 1
+        widest_bytes = MAX_MEMORY_MB_MAX * 1024 * 1024
+        assert ctypes.c_uint64(widest_bytes).value == widest_bytes
+        assert ctypes.c_uint64((MAX_MEMORY_MB_MAX + 1) * 1024 * 1024).value == 0
+
     def test_explicit_zero_is_kept(self):
         """The rlimit path documents ``0`` as "leave the limit unchanged", so the
         parse must pass it through rather than treat it as absent."""

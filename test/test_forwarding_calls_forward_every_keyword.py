@@ -27,30 +27,6 @@ import source_corpus
 #: Deliberate drops: (file, caller, callee, parameter) -> why the call leaves it out.
 _ALLOWED_DROPS: dict[tuple[str, str, str, str], str] = {
     (
-        "src/kiro_crew/apps/builtins/issue_radar/backend/store_repos.py",
-        "write_repo_settings",
-        "provider_root",
-        "owner",
-    ): "provider_root accepts owner/repo for positional callers and deletes them unread",
-    (
-        "src/kiro_crew/apps/builtins/issue_radar/backend/store_repos.py",
-        "write_repo_settings",
-        "provider_root",
-        "repo",
-    ): "provider_root accepts owner/repo for positional callers and deletes them unread",
-    (
-        "src/kiro_crew/apps/builtins/issue_radar/backend/store_repos.py",
-        "remove_connected_repo",
-        "provider_root",
-        "owner",
-    ): "provider_root accepts owner/repo for positional callers and deletes them unread",
-    (
-        "src/kiro_crew/apps/builtins/issue_radar/backend/store_repos.py",
-        "remove_connected_repo",
-        "provider_root",
-        "repo",
-    ): "provider_root accepts owner/repo for positional callers and deletes them unread",
-    (
         "src/kiro_crew/context_assembly/session_start.py",
         "build_session_context",
         "_build_v2_essentials",
@@ -62,6 +38,12 @@ _ALLOWED_DROPS: dict[tuple[str, str, str, str], str] = {
         "gate_decision",
         "shell_command",
     ): "the as-before re-judge passes the command as a Running: title instead",
+    (
+        "src/kiro_crew/acp/kas_subagent_targets.py",
+        "_project_target",
+        "stamp_with_env_shadows",
+        "notices",
+    ): "the session's own stamp already reported an unreadable mcp.json; a target repeats it",
 }
 
 #: Real drops whose fix is open: key -> the issue. Not stale-checked (see module doc).

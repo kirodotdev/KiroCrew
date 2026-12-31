@@ -10,6 +10,7 @@ const mockApi = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({ api: mockApi }))
 
 import SkillPickerMenu from '../components/SkillPickerMenu'
+import { pressMouse } from './mousePress'
 
 const SKILLS = [
   { key: 'WorkforceEmploymentKnowledgeBase/oncall-handover', name: 'oncall-handover', description: 'Handover report', source: 'package' },
@@ -150,7 +151,7 @@ describe('SkillPickerMenu', () => {
     const onSelect = vi.fn()
     render(<Harness query="handover" open onSelect={onSelect} />)
     const opt = await screen.findByText('$oncall-handover')
-    fireEvent.mouseDown(opt)
+    pressMouse(opt)
     expect(onSelect).toHaveBeenCalledWith({
       leaf: 'oncall-handover',
       key: 'WorkforceEmploymentKnowledgeBase/oncall-handover',
@@ -232,7 +233,7 @@ describe('SkillPickerMenu', () => {
     it('a name match inserts exactly the token the bold label shows', async () => {
       const onSelect = vi.fn()
       render(<Harness query="data-warehouse-fresh" open onSelect={onSelect} />)
-      fireEvent.mouseDown(await screen.findByText('$freshness-check'))
+      pressMouse(await screen.findByText('$freshness-check'))
       expect(onSelect).toHaveBeenCalledWith({ leaf: 'freshness-check', key: 'data/warehouse/freshness-check' })
     })
 
@@ -273,7 +274,7 @@ describe('SkillPickerMenu', () => {
     expect(screen.getAllByTestId('skill-name').map(el => el.textContent))
       .toEqual(['ops-oncall-escalation', 'support-triage-escalation'])
     expect(screen.queryByTestId('skill-path')).not.toBeInTheDocument()
-    fireEvent.mouseDown(screen.getByText('$support/triage/escalation'))
+    pressMouse(screen.getByText('$support/triage/escalation'))
     expect(onSelect).toHaveBeenCalledWith({ leaf: 'support/triage/escalation', key: 'support/triage/escalation' })
     fireEvent.keyDown(document, { key: 'Enter' })
     expect(onSelect).toHaveBeenLastCalledWith({ leaf: 'ops/oncall/escalation', key: 'ops/oncall/escalation' })
@@ -289,7 +290,7 @@ describe('SkillPickerMenu', () => {
     render(<Harness query="foo" open onSelect={onSelect} />)
     fireEvent.mouseDown(await screen.findByText('$foo'))
     expect(onSelect).toHaveBeenCalledWith({ leaf: 'foo', key: 'kiro-workspace/foo' })
-    fireEvent.mouseDown(screen.getByText('$group/foo'))
+    pressMouse(screen.getByText('$group/foo'))
     expect(onSelect).toHaveBeenLastCalledWith({ leaf: 'group/foo', key: 'group/foo' })
   })
 
@@ -304,7 +305,7 @@ describe('SkillPickerMenu', () => {
     ])
     const onSelect = vi.fn()
     render(<Harness query="foo" open onSelect={onSelect} />)
-    fireEvent.mouseDown(await screen.findByText('$foo'))
+    pressMouse(await screen.findByText('$foo'))
     expect(screen.getAllByRole('option')).toHaveLength(1)
     expect(screen.getByText('global body')).toBeInTheDocument()
     expect(screen.queryByText('project body')).not.toBeInTheDocument()
@@ -319,7 +320,7 @@ describe('SkillPickerMenu', () => {
     ])
     const onSelect = vi.fn()
     render(<Harness query="foo" open onSelect={onSelect} />)
-    fireEvent.mouseDown(await screen.findByText('$foo'))
+    pressMouse(await screen.findByText('$foo'))
     expect(screen.getAllByRole('option')).toHaveLength(1)
     expect(screen.getByText('project body')).toBeInTheDocument()
     expect(onSelect).toHaveBeenCalledWith({ leaf: 'foo', key: 'kiro-workspace/foo' })
@@ -332,7 +333,7 @@ describe('SkillPickerMenu', () => {
     ])
     const onSelect = vi.fn()
     render(<Harness query="foo" open onSelect={onSelect} />)
-    fireEvent.mouseDown(await screen.findByText('$foo'))
+    pressMouse(await screen.findByText('$foo'))
     expect(screen.getAllByRole('option')).toHaveLength(1)
     expect(screen.getByText('global body')).toBeInTheDocument()
     expect(onSelect).toHaveBeenCalledWith({ leaf: 'foo', key: 'kiro-user/foo' })
@@ -345,7 +346,7 @@ describe('SkillPickerMenu', () => {
     ])
     const onSelect = vi.fn()
     render(<Harness query="shared" open onSelect={onSelect} />)
-    fireEvent.mouseDown(await screen.findByText('$shared'))
+    pressMouse(await screen.findByText('$shared'))
     expect(screen.getAllByRole('option')).toHaveLength(1)
     expect(onSelect).toHaveBeenCalledWith({ leaf: 'shared', key: 'package/0123456789abcdef:shared' })
   })
@@ -357,7 +358,7 @@ describe('SkillPickerMenu', () => {
     ])
     const onSelect = vi.fn()
     render(<Harness query="foo" open onSelect={onSelect} />)
-    fireEvent.mouseDown(await screen.findByText('$foo'))
+    pressMouse(await screen.findByText('$foo'))
     expect(onSelect).toHaveBeenCalledWith({ leaf: 'foo', key: 'package/foo' })
   })
 
@@ -368,7 +369,7 @@ describe('SkillPickerMenu', () => {
     ])
     const onSelect = vi.fn()
     render(<Harness query="foo" open onSelect={onSelect} />)
-    fireEvent.mouseDown(await screen.findByText('$foo'))
+    pressMouse(await screen.findByText('$foo'))
     expect(onSelect).toHaveBeenCalledWith({ leaf: 'foo', key: 'kiro-user/foo' })
   })
 
@@ -381,7 +382,7 @@ describe('SkillPickerMenu', () => {
     render(<Harness query="escalation" open onSelect={onSelect} onTrustRequest={onTrustRequest} />)
     await screen.findByText('$ops/escalation')
     expect(screen.getAllByRole('option')).toHaveLength(2)
-    fireEvent.mouseDown(screen.getByText('$support/escalation'))
+    pressMouse(screen.getByText('$support/escalation'))
     expect(onTrustRequest).toHaveBeenCalledWith({ leaf: 'support/escalation', key: 'kiro-workspace/support/escalation' })
     expect(onSelect).not.toHaveBeenCalled()
   })
@@ -393,7 +394,7 @@ describe('SkillPickerMenu', () => {
     ])
     const onSelect = vi.fn()
     render(<Harness query="foo" open onSelect={onSelect} />)
-    fireEvent.mouseDown(await screen.findByText('$foo'))
+    pressMouse(await screen.findByText('$foo'))
     expect(onSelect).toHaveBeenCalledWith({ leaf: 'foo', key: 'kiro-user/foo' })
   })
 
@@ -412,7 +413,7 @@ describe('SkillPickerMenu', () => {
     mockApi.skills.mockResolvedValue([{ key, name: 'shared-skill', description: 'copy', source: 'package' }])
     const onSelect = vi.fn()
     render(<Harness query="shared" open onSelect={onSelect} />)
-    fireEvent.mouseDown(await screen.findByText('$shared-skill'))
+    pressMouse(await screen.findByText('$shared-skill'))
     expect(onSelect).toHaveBeenCalledWith({ leaf: 'shared-skill', key })
   })
 
@@ -584,7 +585,7 @@ describe('SkillPickerMenu — agent scope cue', () => {
     mockApi.skills.mockResolvedValue(SCOPED)
     const onSelect = vi.fn()
     render(<Harness query="grill" open agent="custom-template" onSelect={onSelect} />)
-    fireEvent.mouseDown(await screen.findByText('$grill'))
+    pressMouse(await screen.findByText('$grill'))
     expect(onSelect).toHaveBeenCalledWith({ leaf: 'grill', key: 'grill' })
   })
 
@@ -719,7 +720,7 @@ describe('SkillPickerMenu — project-skills trust', () => {
     const onSelect = vi.fn()
     const onTrustRequest = vi.fn()
     render(<Harness query="" open slotKey="dashboard:chat-7" onSelect={onSelect} onTrustRequest={onTrustRequest} />)
-    fireEvent.mouseDown(await screen.findByText('$oncall-handover'))
+    pressMouse(await screen.findByText('$oncall-handover'))
     expect(onTrustRequest).toHaveBeenCalledWith({
       leaf: 'oncall-handover', key: 'kiro-workspace/oncall-handover',
     })
@@ -731,7 +732,7 @@ describe('SkillPickerMenu — project-skills trust', () => {
     const onSelect = vi.fn()
     const onTrustRequest = vi.fn()
     render(<Harness query="" open slotKey="dashboard:chat-7" onSelect={onSelect} onTrustRequest={onTrustRequest} />)
-    fireEvent.mouseDown(await screen.findByText('$oncall-handover'))
+    pressMouse(await screen.findByText('$oncall-handover'))
     expect(onSelect).toHaveBeenCalledWith({
       leaf: 'oncall-handover', key: 'kiro-workspace/oncall-handover',
     })

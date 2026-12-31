@@ -25,6 +25,7 @@ import notificationsReducer from '../store/notificationsSlice'
 import instancesReducer from '../store/instancesSlice'
 import App from '../App'
 import { ThemeProvider } from '../hooks/useTheme'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 
 // Mock the routed pages so App mounts without real page trees — the test
 // asserts ROUTING and the NAV RAIL, not page content. Same isolation shape as
@@ -124,26 +125,26 @@ const isActive = (el: HTMLElement) => el.className.includes('nav-active')
 describe('App Store split — route resolution', () => {
   it('/apps renders DiscoverPage', async () => {
     renderAt('/apps')
-    await waitFor(() => expect(screen.getByTestId('discover-page')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('discover-page')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
   })
 
   it('/apps/library renders LibraryPage, NOT the /apps/:name catch-all', async () => {
     renderAt('/apps/library')
-    await waitFor(() => expect(screen.getByTestId('library-page')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('library-page')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
     expect(screen.queryByTestId('app-page')).not.toBeInTheDocument()
   })
 
   it('/apps/detail/:name and /apps/migrate/:name keep working unchanged', async () => {
-    const { unmount } = renderAt('/apps/detail/code-review-sage')
-    await waitFor(() => expect(screen.getByTestId('app-detail-page')).toBeInTheDocument())
+    const { unmount } = renderAt('/apps/detail/issue-radar')
+    await waitFor(() => expect(screen.getByTestId('app-detail-page')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
     unmount()
-    renderAt('/apps/migrate/code-review-sage')
-    await waitFor(() => expect(screen.getByTestId('migration-page')).toBeInTheDocument())
+    renderAt('/apps/migrate/issue-radar')
+    await waitFor(() => expect(screen.getByTestId('migration-page')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
   })
 
   it('/apps/:name still reaches the installed-app page for non-reserved names', async () => {
     renderAt('/apps/oncall-radar')
-    await waitFor(() => expect(screen.getByTestId('app-page')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('app-page')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
   })
 })
 
@@ -163,12 +164,12 @@ describe('App Store split — sidebar active states', () => {
   })
 
   it('/apps/detail/* and /apps/migrate/* light Discover (storefront flows)', async () => {
-    const { unmount } = renderAt('/apps/detail/code-review-sage')
+    const { unmount } = renderAt('/apps/detail/issue-radar')
     await waitFor(() => expect(navRow('Discover')).toBeInTheDocument())
     expect(isActive(navRow('Discover'))).toBe(true)
     expect(isActive(navRow('Library'))).toBe(false)
     unmount()
-    renderAt('/apps/migrate/code-review-sage')
+    renderAt('/apps/migrate/issue-radar')
     await waitFor(() => expect(navRow('Discover')).toBeInTheDocument())
     expect(isActive(navRow('Discover'))).toBe(true)
   })

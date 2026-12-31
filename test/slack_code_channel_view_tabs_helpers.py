@@ -227,6 +227,13 @@ def _row(item_id: str = "it_00000001", state: str = model.WORKING, **kw: Any) ->
     )
 
 
+@pytest.fixture(name="two_pr_slots")
+def two_pr_slots_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two PR slots instead of Slack's ten: which tab gives way is one rule at any
+    limit, and two PRs are enough to fill it."""
+    monkeypatch.setattr(views, "MAX_PR_TABS", 2)
+
+
 def _link(key: str) -> str:
     return f"https://dash.example/chat?sid={key}" if key else ""
 

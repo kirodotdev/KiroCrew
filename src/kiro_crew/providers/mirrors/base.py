@@ -82,8 +82,8 @@ RESOURCES_NO_READER = (
     "no-reader: the harness is handed no spec file, so it loads neither scheme. "
     "skill:// still arrives as the skill directory Crew injects on every backend; "
     "file:// steering is not loaded from this field, since Crew's steering load "
-    "serves only the default agent, on claude, codex, opencode and pi "
-    "(ACP_BACKENDS_CREW_LOADS_SPEC_STEERING; folder steering and crew member "
+    "serves only the default agent, on the ACP_BACKENDS_CREW_LOADS_SPEC_STEERING members "
+    "(folder steering and crew member "
     "context are separate routes); a custom agent's new session gets a notice "
     "naming those entries"
 )
@@ -185,6 +185,16 @@ class SessionProjection:
     the second channel that would make re-adding safe is exactly what failed here.
     Empty on a mirror that has no such case.
     """
+    hidden_tools: frozenset[tuple[str, str]] = frozenset()
+    """``(server, tool)`` pairs kept out of the harness's tool list by Crew's relay.
+
+    A client obligation for a backend whose array has no per-tool field and whose
+    harness takes no such rule from Crew: the server stays mounted, and the client starts
+    it through :mod:`kiro_crew.acp.mcp_tool_relay`, which leaves the tool out of every
+    listing and answers a call that names it anyway. Server names are spelled as the
+    array spells them; a tool may be a ``*``/``?`` pattern. Empty for a backend that
+    honours the restriction another way.
+    """
     harness_deny_rules: tuple[str, ...] = ()
     """Tool ids the HARNESS must be told to deny, in its own spelling.
 
@@ -212,6 +222,14 @@ class SessionProjection:
     question the array has no opinion on: whether the agent's own native tools
     (the harness's built-in Bash/Read/Write, not an MCP server) should be
     callable at all. See ``AcpClient._spec_zero_tools`` for the refusal.
+    """
+    withheld_servers: tuple[tuple[str, str], ...] = ()
+    """``(server, reason code)`` for each server of the spec this array leaves out.
+
+    The array's own withholds (``SessionMcpProjection.withheld``) plus the mirror's,
+    recorded on the session's MCP report after each ``begin_session``
+    (``McpSessionReport.record_withheld``), so a Bot is told why its worker lacks a
+    server. Empty when the mirror withholds nothing it can name.
     """
     builtin_tools: tuple[str, ...] | None = None
     """The harness built-ins this session keeps, ``None`` for all of them.

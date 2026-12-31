@@ -55,6 +55,7 @@ def test_a_user_stdio_server_moves_pinned_to_legacy_with_the_block_budget():
         "plain": {"command": "p-mcp", "args": ["serve"], "env": {"MODE": "x"}},
         "slow": {"command": "s-mcp", "timeout": 200_000},  # flake-ok: server spec data
         "aliased": {"command": "a-mcp", "timeoutMs": 90_000},
+        "secs": {"command": "c-mcp", "timeout": 60},
         "modern": {"command": "m-mcp", "versionNegotiation": "auto"},
         "noop": {"command": "n-mcp", "disabled": False, "disabledTools": []},
     }
@@ -75,6 +76,7 @@ def test_a_user_stdio_server_moves_pinned_to_legacy_with_the_block_budget():
     meta = {e["name"]: e["_meta"]["kiro"] for e in array}
     assert meta["slow"] == {"versionNegotiation": "legacy", "timeout": 200_000}
     assert meta["aliased"] == {"versionNegotiation": "legacy", "timeout": 90_000}
+    assert meta["secs"] == {"versionNegotiation": "legacy", "timeout": 150_000}
     assert meta["modern"] == {"versionNegotiation": "auto", "timeout": 150_000}
     assert meta["noop"] == {"versionNegotiation": "legacy", "timeout": 150_000}
     assert STUB_SESSION_TOKEN_ENV not in json.dumps(array), "a user server gets no token"
@@ -94,11 +96,17 @@ def test_a_user_stdio_server_moves_pinned_to_legacy_with_the_block_budget():
         ({"command": "u"}, "caller", {}, "a name the caller's array carries"),
         ({"command": "u"}, "unstamped", {}, "no stamp to tell a same-named mcp.json server"),
         ({"command": "u"}, None, {"tools": ["@u/one"]}, "the agent mounts one tool of it"),
-        ({"command": "u"}, None, {"excludedTools": ["@u/two"]}, "the agent holds a tool back"),
         ({"command": "u"}, None, {"excludedTools": ["@mcp", "@powers"]}, "every MCP tool held"),
         ({"command": "u"}, None, {"excludedTools": ["@*/two"]}, "a glob may cover a tool"),
         ({"command": "u"}, None, {"excludedTools": ["@u*"]}, "a glob may cover the server"),
         ({"command": "u"}, None, {"excludedTools": ["*delete*"]}, "a glob may cross the slash"),
+        ({"command": "u"}, None, {"excludedTools": ["@u/delete_*"]}, "a glob on its own tools"),
+        ({"command": "u"}, None, {"excludedTools": ["@?/two"]}, "a one-character server glob"),
+        ({"command": "u"}, None, {"excludedTools": ["@u"]}, "the agent holds the server back"),
+        ({"command": "u"}, None, {"excludedTools": ["@m*"]}, "a glob may match the mcp tag"),
+        ({"command": "u"}, None, {"excludedTools": ["@mc?"]}, "a ? glob may match the tag"),
+        ({"command": "u"}, None, {"excludedTools": ["mcp_*"]}, "a glob may match a tool id"),
+        ({"command": "u"}, None, {"excludedTools": ["mcp_u_two"]}, "the id of one of its tools"),
     ],
 )
 def test_a_user_server_keeps_the_block_when_it_cannot_move_exactly(entry, batch, over, why):
@@ -112,12 +120,46 @@ def test_a_user_server_keeps_the_block_when_it_cannot_move_exactly(entry, batch,
     assert [e for e in array if e not in caller] == [], why
 
 
+def test_a_tool_the_agent_holds_back_by_name_moves_with_the_server_switched_off():
+    # A disabledTools list lands in excludedTools as @<server>/<tool>; the moved
+    # element carries it where KAS applies it to every agent, sub-agents included.
+    active = _active({"u": {"command": "u"}}, excludedTools=["@u/two", "@other/x"])
+    agents, array = hoist_servers_for_session([active], "kirocrew", [], user_servers=True)
+    assert "mcpServers" not in agents[0]
+    assert _element(array, "u")["_meta"]["kiro"]["disabledTools"] == ["two"]
+    assert agents[0]["excludedTools"] == ["@u/two", "@other/x"]
+
+
 def test_an_exclusion_of_another_server_or_a_built_in_still_moves_it():
     over = {"excludedTools": ["@other/x", "@builtin/fs_write", "execute_bash"]}
     agents, array = hoist_servers_for_session(
         [_active({"u": {"command": "u"}}, **over)], "kirocrew", [], user_servers=True
     )
     assert _element(array, "u") is not None and "mcpServers" not in agents[0]
+
+
+@pytest.mark.parametrize(
+    "excluded",
+    [
+        ["@powers"],
+        ["shell*"],
+        ["fs_?rite"],
+        ["delete_*"],
+        ["@other/delete_*"],
+        ["@o*/x"],
+        ["@u2/x", "@uu*"],
+    ],
+)
+def test_a_tag_or_glob_that_cannot_match_its_tools_still_moves_it(excluded):
+    # The engine matches an entry against ``mcp_u_<tool>``, ``@u/<tool>``, ``@u``
+    # and ``@mcp``; none of these can match one of those.
+    agents, array = hoist_servers_for_session(
+        [_active({"u": {"command": "u"}}, excludedTools=excluded)],
+        "kirocrew",
+        [],
+        user_servers=True,
+    )
+    assert _element(array, "u") is not None and "mcpServers" not in agents[0], excluded
 
 
 def test_without_the_engine_flag_user_servers_stay_in_the_block():
@@ -155,7 +197,7 @@ def test_a_moved_user_server_is_still_left_to_the_first_turn_when_a_person_waits
     ("bundle", "relay", "reads"),
     [
         ("0.66.111", "", True),
-        ("", "0.66.117", True),
+        ("", "0.66.117", False),  # a relay reading is no engine Crew runs
         ("3.0.0", "", True),
         ("0.66.110", "", False),
         ("", "0.66.102", False),

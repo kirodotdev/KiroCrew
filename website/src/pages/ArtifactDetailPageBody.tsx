@@ -4,9 +4,10 @@
  * publish panel, the artifact body beside the comments sidebar or the companion
  * chat column, the meta line, the thread popover and the activity timeline.
  */
-import { memo, useMemo, type ComponentType, type ReactNode, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { memo, useEffect, useMemo, useState, type ComponentProps, type ComponentType, type ReactNode, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { Trans } from 'react-i18next'
 import WebAppArtifactCard from '../components/WebAppArtifactCard'
+import TruncatedText from '../components/TruncatedText'
 import { AlertCircle, AlertTriangle } from 'lucide-react'
 import { Btn } from '../components/ui'
 import SelectionToolbar from '../components/SelectionToolbar'
@@ -16,9 +17,12 @@ import { ArtifactChatPanel } from '../components/ArtifactChatPanel'
 import { CommentThreadPopover } from '../components/CommentThreadPopover'
 // Artifact body renderers, extracted here so the chat side panel shares them.
 import { ArtifactBodyNative, ArtifactBodyIframe, ArtifactBodyImage } from '../components/ArtifactBody'
-import { PublishHub } from '../components/PublishHub'
+import { lazyRetry } from '../components/lazyRetry'
+import type { PublishHub as PublishHubType } from '../components/PublishHub'
+import { loadPublishPanel } from '../components/publishPanelLoad'
 import ArtifactVersionCompare from '../components/ArtifactVersionCompare'
 import { COMPARE_NONE } from '../lib/artifactCompare'
+import { whenIdle } from '../lib/whenIdle'
 import { publishNoticeKey } from '../lib/publishHelpers'
 import type { Artifact, ArtifactEvent, ArtifactComment } from '../types'
 
@@ -42,6 +46,26 @@ import {
 } from '../components/codeComments'
 import type { PendingAnchor } from './useArtifactDetailPageComments'
 import type { ExternalSelectionState } from '../hooks/useSelectionComposerAnchor'
+
+// The publish panel's code stays out of the dashboard's first load. The page
+// fetches it at idle once it mounts, so a Publish click renders the panel with
+// no fetch. A warm-up that fails reloads nothing (main.tsx); a Publish click
+// on a chunk an update has removed takes the normal stale-chunk recovery.
+const PUBLISH_PANEL_WARM_IDLE_TIMEOUT_MS = 2000
+// No hand-off: the page can hold an unsaved editor buffer and an unsent comment draft.
+const PublishHub = lazyRetry<ComponentProps<typeof PublishHubType>>(() => loadPublishPanel(), {
+  layout: 'block',
+  title: () => i18nT('components.publishHub.panel_load_failed'),
+  scope: 'publish-panel',
+  askAgent: false,
+})
+
+/** Starts the publish panel's fetch at idle while mounted. A failed fetch reloads
+ *  nothing (main.tsx) and is left to the panel: its own load retries on Publish. */
+function WarmPublishPanel() {
+  useEffect(() => whenIdle(() => { loadPublishPanel({ demanded: false }).catch(() => {}) }, PUBLISH_PANEL_WARM_IDLE_TIMEOUT_MS), [])
+  return null
+}
 
 /** Line-anchored code-block comments. Code fences render in Pierre's shadow
  *  DOM, which the light-DOM selection capture and the highlight overlay's text
@@ -244,10 +268,10 @@ export const ActivityTimeline = memo(function ActivityTimeline({
                 agent's reason on deletes) so the timeline stays readable after
                 the comment itself is gone. */}
             {ev.type === 'comment' && typeof ev.metadata?.comment_snippet === 'string' && ev.metadata.comment_snippet ? (
-              <div className="text-[11px] text-muted mt-0.5 truncate" title={String(ev.metadata.comment_snippet)}>
-                “{ev.metadata.comment_snippet}”
-                {typeof ev.metadata.reason === 'string' && ev.metadata.reason ? ` — ${ev.metadata.reason}` : ''}
-              </div>
+              <TruncatedText
+                full={`“${ev.metadata.comment_snippet}”${typeof ev.metadata.reason === 'string' && ev.metadata.reason ? ` — ${ev.metadata.reason}` : ''}`}
+                className="block text-[11px] text-muted mt-0.5"
+              />
             ) : null}
             {/* Source qualifier under the headline. For real chat slots this
                 is a clickable link; for dashboard / cron / unknown markers
@@ -404,7 +428,7 @@ export function ArtifactDetailPageBody({
     setSendToSessionError, showPublish, setShowPublish,
   } = stateRead
   const {
-    iframeScrollTarget, previewRef, bodyRef, iframeBodyRef, detailQuery, eventsQuery, effectiveVersion,
+    iframeScrollTarget, previewRef, scrollRef, previewScrollRef, bodyRef, iframeBodyRef, detailQuery, eventsQuery, effectiveVersion,
     isCurrent, dirty, usesIframe, contentWidthStyle, compareKey, compareArtifact, compareVersionQuery, shownKey,
   } = documentRead
   const { flushLiveEdits, editorRef } = editorRead
@@ -418,13 +442,14 @@ export function ArtifactDetailPageBody({
     openThread, setOpenThread, lastPosted,
   } = composerRead
   const {
-    sendNav, boundSlot, chatCreating, connected, newCompanionChat, pendingComments, pendingCommentIds,
+    sendNav, boundSlot, chatCreating, connected, gatewayConnecting, newCompanionChat, pendingComments, pendingCommentIds,
     submittingComments, submitCommentsToChat, openChatFull,
   } = companionRead
   const {
     activeCommentId, bodyScrollNonce, unreadRootIds, openThreadHandler, activateFromSidebar,
   } = threadsRead
   const { copyError, setCopyError } = menuRead
+  const [noticeSlot, setNoticeSlot] = useState<HTMLDivElement | null>(null)
   /** ONE definition, ONE mount point at the top of the chat column: the copy names the composer
    *  beneath it, so a page-top placement would put the instruction a column from what it means. */
   const contextNotice = (
@@ -447,8 +472,10 @@ export function ArtifactDetailPageBody({
   // read-only views.
   const showCronWarning = editing && artifact.source === 'cron'
   const hasPublishPanel = artifact.kind !== 'webapp' && artifact.kind !== 'image'
-  return (
-    <div className="px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0">
+  return (<>
+    {/* A widget button's notice: outside the scroll area, so it stays in view and covers nothing. */}
+    <div ref={setNoticeSlot} className="px-4 md:px-6 shrink-0" />
+    <div ref={scrollRef} className="px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0">
       {artifact.description && (
         <div className="mb-3 text-sm text-muted italic">{artifact.description}</div>
       )}
@@ -461,7 +488,7 @@ export function ArtifactDetailPageBody({
         <div className="mb-3 flex items-start gap-2 px-3 py-2 rounded-md border border-warn/40 bg-warn-subtle text-[13px] text-warn-text">
           <AlertCircle size={14} className="lucide-inline shrink-0 mt-0.5" />
           <span>
-            <strong>{i18nT('pages.artifactDetailPage.heads_up')}</strong> {i18nT('pages.artifactDetailPage.this_artifact_is_regenerated_by_a_cron_job_your')}
+            <Trans i18nKey="pages.artifactDetailPage.heads_up_regenerated_by_cron" components={{ strong: <strong /> }} />
           </span>
         </div>
       )}
@@ -531,6 +558,7 @@ export function ArtifactDetailPageBody({
 
       <ArtifactPublicationNotices artifact={artifact} editorRead={editorRead} className="mb-3" />
 
+      {hasPublishPanel && <WarmPublishPanel />}
       {/* Publish panel — toggled by the Publish toolbar button */}
       {showPublish && hasPublishPanel && (
         <div className="mb-3">
@@ -575,6 +603,9 @@ export function ArtifactDetailPageBody({
                 scrollToCommentId={iframeScrollTarget}
                 activeId={activeCommentId}
                 unreadRootIds={unreadRootIds}
+                shown={!narrowPanelOpen}
+                chatClosed={!isMobile && panel !== 'chat'} // on a phone the chat takes the widget's place
+                noticeSlot={noticeSlot}
               />
               {/* The frame's selections arrive through the bridge as
                   `iframeSelection`; the toolbar opens the same composer from
@@ -610,6 +641,7 @@ export function ArtifactDetailPageBody({
                   editing={editing && (artifact.kind === 'svg' || !previewDuringEdit)}
                   onChange={setEditedContent}
                   previewRef={previewRef}
+                  scrollRef={previewScrollRef}
                   editorRef={editorRef}
                   comments={overlayComments}
                   activeCommentId={activeCommentId}
@@ -640,7 +672,9 @@ export function ArtifactDetailPageBody({
             icon-toggled, never overlays. The comment stack is durable,
             threaded, and works for ALL kinds (doc-level add for HTML/widget;
             anchored add for markdown/text via the selection composer above). */}
-        {panel === 'comments' && (
+        {/* Always mounted, hidden while closed: its boxes and its submit bar hold the typed
+            text themselves, so closing the panel must not unmount them. */}
+        <div hidden={panel !== 'comments'} className={panel === 'comments' ? 'contents' : 'hidden'}>
           <CommentsSidebar
             // Per artifact: a box left open on the last one must not post here.
             key={slug}
@@ -656,26 +690,31 @@ export function ArtifactDetailPageBody({
             onReopen={reopenComment}
             onDelete={removeComment}
             onRefresh={invalidateComments}
+            selectable={usesIframe || artifact.kind === 'markdown'}
             onAskAgent={commentCount > 0 ? () => { void openCompanionChat({ address: true }) } : undefined}
-            submitBar={pendingComments.length > 0 && boundSlot ? (
+            submitBar={
               <SubmitBar
                 // A new artifact gets a fresh bar: a refusal notice and a
                 // handed-back instruction belong to the artifact they were for.
                 key={slug}
-                count={pendingComments.length}
+                // Nothing to send, or no chat to send to: the bar draws nothing and keeps its text.
+                count={boundSlot ? pendingComments.length : 0}
                 submitting={submittingComments}
                 onSubmit={submitCommentsToChat}
                 connected={connected}
+                connecting={gatewayConnecting}
                 stacked
+                shortcut={panel === 'comments'}
               />
-            ) : undefined}
+            }
             pendingSubmitIds={boundSlot ? pendingCommentIds : undefined}
             onClose={toggleSidebar}
             onCommentClick={activateFromSidebar}
             onEditComment={editComment}
-            activeCommentId={activeCommentId}
+            // Set as the panel opens, so the list scrolls to it as a fresh one does.
+            activeCommentId={panel === 'comments' ? activeCommentId : null}
           />
-        )}
+        </div>
         {/* EVERY breakpoint, not just desktop: mobile HIDES the body while a panel is open, so a
             !isMobile gate here left a mobile chat with neither body nor panel -- a blank page. */}
         {panel === 'chat' && (
@@ -706,13 +745,19 @@ export function ArtifactDetailPageBody({
           ? i18nT('pages.artifactDetailPage.showing_live_v', { version: detailQuery.data?.version ?? '?' })
           : i18nT('pages.artifactDetailPage.showing_v_historical', { version: effectiveVersion })}
         {dirty && <span className="ml-2 text-warn">{i18nT('pages.artifactDetailPage.unsaved_changes')}</span>}
-        {commentable && displayCommentCount === 0 && (
-          <span className="ml-2 text-muted/80">{i18nT('pages.artifactDetailPage.tip_select_text_to_anchor_a_comment_or_use_the')} <strong>{i18nT('pages.artifactDetailPage.comments')}</strong> {i18nT('pages.artifactDetailPage.panel_to_add_one')}</span>
+        {commentable && artifact.kind === 'markdown' && displayCommentCount === 0 && (
+          <span className="ml-2 text-muted/80"><Trans i18nKey="pages.artifactDetailPage.tip_select_text_or_comments_panel" components={{ strong: <strong /> }} /></span>
+        )}
+        {/* A text artifact is drawn in a shadow root, which a selection does not reach
+            (see useArtifactCodeComments), so the panel's own button stands in for the tip. */}
+        {commentable && artifact.kind === 'text' && (
+          <Btn className="ml-2" onClick={toggleSidebar}>
+            {panel === 'comments' ? i18nT('pages.artifactDetailPage.hide_comments') : i18nT('pages.artifactDetailPage.show_comments')}
+          </Btn>
         )}
         {!commentable && !editing && isCurrent && (
           <span className="ml-2 text-muted/80">
-            {i18nT('pages.artifactDetailPage.tip_use_the')} <strong>{i18nT('pages.artifactDetailPage.comments')}</strong> {i18nT('pages.artifactDetailPage.panel_to_comment')}
-            {i18nT('pages.artifactDetailPage.or')} <strong>{i18nT('pages.artifactDetailPage.agent_chat')}</strong> {i18nT('pages.artifactDetailPage.to_chat_with_the_agent')}.
+            <Trans i18nKey="pages.artifactDetailPage.tip_comments_panel_or_agent_chat" components={{ strong: <strong /> }} />
           </span>
         )}
       </div>
@@ -750,5 +795,5 @@ export function ArtifactDetailPageBody({
         />
       </div>
     </div>
-  )
+  </>)
 }

@@ -130,7 +130,7 @@ def _stub_otlp_readers(monkeypatch):
 
     seen: list = []
 
-    def _build(dest, cfg):
+    def _build(dest, cfg, **_):
         seen.append(dest)
         return provider_mod.PeriodicExportingMetricReader()
 

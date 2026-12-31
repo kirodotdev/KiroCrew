@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -26,7 +27,7 @@ from kiro_crew.dashboard.handlers import spawn_resume
 from kiro_crew.dashboard.handlers import tasks as tasks_mod
 from kiro_crew.taskq import model
 from kiro_crew.taskq.adapters import runner as taskq_runner
-from kiro_crew.taskq.store import TaskStore
+from kiro_crew.taskq.store import TaskStore, TaskStoreUnavailable
 from kiro_crew.taskq.waits import WaitRecord
 
 
@@ -813,6 +814,32 @@ async def test_summary_shape_depth_oldest_wait_and_waits(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("n_starting", [1, 5])
+async def test_summary_running_counts_rows_still_starting(
+    store: TaskStore, clock: Clock, monkeypatch: pytest.MonkeyPatch, n_starting: int
+) -> None:
+    """A sub-agent row is ``starting`` from its claim until its first stream event,
+    holding its lane slot all that time: the Running number counts it, and no other
+    depth number does."""
+    monkeypatch.setattr(tasks_mod.resource_status, "adaptive_state", lambda: None)
+    ids = [f"sub-{i}" for i in range(n_starting + 1)]
+    store.accept(
+        [model.TaskRecord(id=i, kind=model.KIND_SUBAGENT, session_key="web-a") for i in ids]
+    )
+    for task_id in ids:
+        assert store.claim(task_id) is not None
+        assert store.transition(task_id, model.STARTING)
+    assert store.transition(ids[0], model.RUNNING)
+
+    resp = await tasks_mod.api_tasks_summary(_req("GET", "/api/tasks/summary", _state(store)))
+    depth = _body(resp)["depth"]
+    assert depth["by_state"] == {"running": 1, "starting": n_starting}
+    assert depth["running"] == n_starting + 1, depth
+    assert depth["queued"] == 0 and depth["waiting"] == 0 and depth["recovering"] == 0
+    assert depth["total"] == n_starting + 1
+
+
+@pytest.mark.asyncio
 async def test_every_depth_number_counts_the_same_rows_as_by_state(
     store: TaskStore, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -969,6 +996,124 @@ async def test_summary_survives_a_mock_state(monkeypatch: pytest.MonkeyPatch) ->
     )
     assert resp.status == 200
     assert _body(resp)["available"] is False
+
+
+def _count_reads(store: TaskStore, monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
+    """Count the summary's store reads; the real method still answers each one."""
+    calls: Counter[str] = Counter()
+    for name in ("count_by_state", "oldest_wait_secs", "active_rows", "list_rows"):
+        real = getattr(store, name)
+
+        def counted(*args: Any, _name: str = name, _real: Any = real, **kwargs: Any) -> Any:
+            calls[_name] += 1
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(store, name, counted)
+    return calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("n_rows", [0, 1, 10, 50, 200])
+async def test_summary_poll_reads_each_depth_once(
+    store: TaskStore, monkeypatch: pytest.MonkeyPatch, n_rows: int
+) -> None:
+    """The health monitor and the body share one reading of the store per poll.
+
+    Both halves want the per-state counts, the oldest wait and the active rows,
+    and the System page asks for them every 5 s. Odd rows are claimed (active),
+    even rows wait in ``retry_wait``; one row is a single state.
+    """
+    store.accept(
+        [
+            model.TaskRecord(
+                id=f"t{i}",
+                kind=model.KIND_SUBAGENT,
+                session_key=f"web-{i}",
+                state=model.QUEUED if i % 2 else model.RETRY_WAIT,
+            )
+            for i in range(n_rows)
+        ]
+    )
+    for i in range(1, n_rows, 2):
+        assert store.claim(f"t{i}") is not None
+    monkeypatch.setattr(tasks_mod.resource_status, "adaptive_state", lambda: None)
+    calls = _count_reads(store, monkeypatch)
+
+    body = _body(
+        await tasks_mod.api_tasks_summary(_req("GET", "/api/tasks/summary", _state(store)))
+    )
+
+    assert body["available"] is True
+    assert body["depth"]["total"] == n_rows
+    assert len(body["recovering"]["tasks"]) == (n_rows + 1) // 2
+    assert body["counts"]["queued"] == body["depth"]["queued"] == n_rows
+    assert calls == {
+        "count_by_state": 1,
+        "oldest_wait_secs": 1,
+        "active_rows": 1,
+        "list_rows": 1,
+    }, (
+        f"{sum(calls.values())} task-store reads for one summary poll of {n_rows} rows "
+        f"({dict(calls)}); one reading of each depth answers both halves"
+    )
+
+
+@pytest.mark.asyncio
+async def test_summary_asks_the_store_again_after_a_failed_read(
+    store: TaskStore, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that raised is not shared: the next half to ask reaches the store.
+
+    The health monitor reads first. Its failed ``count_by_state`` empties its
+    queued section as before, and the body's own read still answers.
+    """
+    _seed(store, clock)
+    monkeypatch.setattr(tasks_mod.resource_status, "adaptive_state", lambda: None)
+    real = store.count_by_state
+    failures = [TaskStoreUnavailable("task store read failed: database is locked")]
+
+    def fails_once() -> dict[str, int]:
+        if failures:
+            raise failures.pop()
+        return real()
+
+    monkeypatch.setattr(store, "count_by_state", fails_once)
+
+    body = _body(
+        await tasks_mod.api_tasks_summary(_req("GET", "/api/tasks/summary", _state(store)))
+    )
+
+    assert failures == [], "the health monitor never read the store"
+    assert body["counts"]["queued"] == 0
+    assert body["available"] is True
+    assert body["depth"]["total"] == 8
+
+
+@pytest.mark.asyncio
+async def test_summary_counts_one_reading_while_the_store_moves(
+    store: TaskStore, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row accepted mid-poll is in both halves' numbers or in neither."""
+    _seed(store, clock)
+    monkeypatch.setattr(tasks_mod.resource_status, "adaptive_state", lambda: None)
+    real = store.active_rows
+    late = [model.TaskRecord(id="late-1", kind=model.KIND_SUBAGENT, session_key="web-c")]
+
+    def accept_after_reading() -> list[model.TaskRecord]:
+        rows = real()
+        if late:
+            store.accept([late.pop()])
+        return rows
+
+    monkeypatch.setattr(store, "active_rows", accept_after_reading)
+
+    body = _body(
+        await tasks_mod.api_tasks_summary(_req("GET", "/api/tasks/summary", _state(store)))
+    )
+
+    assert late == [], "the poll never read the active rows"
+    assert body["counts"]["queued"] == body["depth"]["queued"] == 3
+    assert body["depth"]["total"] == 8
 
 
 # ── auth ─────────────────────────────────────────────────────────────────────

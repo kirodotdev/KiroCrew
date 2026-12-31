@@ -13,6 +13,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from redaction_structured_cases import github_classic
+from teammate_caller import TEAMMATE_INVITE, enable_teammates, publish_teammate
 
 from kiro_crew import agent_files, member_goals, member_notes, members
 from kiro_crew.agent_discovery import AgentInfo
@@ -174,6 +175,82 @@ async def test_catalog_uses_requesting_project_and_preserves_scope(catalog, tmp_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "user, key, expected",
+    [
+        # The owner's read of a chat names the agent and the project its rows were
+        # listed for, as the slot holds them (a trailing space kept, a field the
+        # slot lacks answered empty).
+        (
+            "catalog-owner",
+            "dashboard:chat-spaced",
+            {"agent": "reviewer", "agent_kind": "template", "project": "SPACED"},
+        ),
+        ("catalog-owner", "dashboard:chat-empty", {"agent": "", "agent_kind": "", "project": ""}),
+        # No chat, or a reader outside the owner gate, gets none of it.
+        ("catalog-owner", None, None),
+        ("someone-else", "dashboard:chat-spaced", None),
+    ],
+)
+async def test_the_owners_chat_read_names_the_binding_it_listed(
+    catalog, tmp_path, user, key, expected
+):
+    spaced = f"{tmp_path} "
+    catalog.state._slots["chat-spaced"] = SimpleNamespace(
+        project=spaced, agent="reviewer", agent_kind="template", _app=""
+    )
+    catalog.caller.user = user
+    headers = {"X-Session-Key": key} if key else {}
+    async with TestClient(TestServer(catalog.app)) as client:
+        response = await client.get("/api/agents/catalog", headers=headers)
+        assert response.status == 200
+        body = await response.json()
+    if expected is None:
+        assert "session_source" not in body
+    else:
+        if expected["project"] == "SPACED":
+            expected = {**expected, "project": spaced}
+        assert body["session_source"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", ["teammate", "relayed-pane"])
+async def test_a_teammates_chat_read_names_the_binding_and_a_relayed_panes_does_not(
+    catalog, tmp_path, monkeypatch, reader
+):
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+    from kiro_crew.shared_crew import ssm_invites
+
+    enable_teammates(monkeypatch)
+    monkeypatch.setattr(ssm_invites, "_cache", {TEAMMATE_INVITE: {"secret_sha256": "x"}})
+    catalog.state._slots["chat-project"] = SimpleNamespace(
+        project=str(tmp_path), agent="reviewer", agent_kind="template", _app=""
+    )
+
+    async def served(request):
+        if reader == "teammate":
+            publish_teammate(request)
+        return await agent_catalog.api_agent_catalog(request)
+
+    catalog.app.router.add_get("/catalog", served)
+    headers = {"X-Session-Key": "dashboard:chat-project"}
+    if reader == "relayed-pane":
+        headers[PANE_RELAY_MARKER] = "1"
+    async with TestClient(TestServer(catalog.app)) as client:
+        response = await client.get("/catalog", headers=headers)
+        assert response.status == 200
+        body = await response.json()
+    if reader == "relayed-pane":
+        assert "session_source" not in body
+    else:
+        assert body["session_source"] == {
+            "agent": "reviewer",
+            "agent_kind": "template",
+            "project": str(tmp_path),
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "case, scoped",
     [
         ("owner", True),
@@ -221,7 +298,7 @@ async def test_a_named_project_the_path_screen_refuses_is_never_resolved(
     if screen_refuses:
         monkeypatch.setattr("kiro_crew.hooks.validate_file_path", lambda raw: None)
     validator = Mock(side_effect=AssertionError("resolved before the path screen"))
-    monkeypatch.setattr(agent_catalog, "_validate_project_dir", validator)
+    monkeypatch.setattr(agent_catalog, "_resolve_project_dir", validator)
     audit = Mock()
     monkeypatch.setattr(agent_catalog, "sel", lambda: audit)
     async with TestClient(TestServer(catalog.app)) as client:
@@ -864,7 +941,6 @@ async def test_a_crewmate_record_on_disk_is_own_setup(catalog, tracker, write, c
         {"worker_model": "auto"},
         {"worker_reasoning_effort": "low"},
         {"approval_mode": "trust_reads"},
-        {"dynamic_capabilities": True},
     ],
     ids=lambda pin: next(iter(pin)),
 )

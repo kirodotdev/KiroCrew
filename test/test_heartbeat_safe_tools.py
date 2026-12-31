@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
 from unittest.mock import MagicMock
 
 import pytest
@@ -216,6 +217,26 @@ class TestHeartbeatSafeTools:
 
         for name in ["Read", "Grep", "Glob", "WorkspaceSearch"]:
             assert name not in _HEARTBEAT_SAFE_CORE_MCP_TOOLS, name
+
+    def test_the_charter_lists_what_the_gate_approves(self) -> None:
+        """A tool the charter leaves out is one the agent says it does not have, and one
+        it lists wrongly costs a refused call."""
+        from kiro_crew.agent import _HEARTBEAT_SYSTEM_PROMPT
+        from kiro_crew.slack.gateway import _HEARTBEAT_SAFE_CORE_MCP_TOOLS
+
+        tools = _HEARTBEAT_SYSTEM_PROMPT.partition("## Tools")[2]
+        _, _lead, listed, rest = tools.split("\n\n")
+        commands = {"cat", "ls", "df"}
+        assert set(re.findall(r"`(\w+)`", listed)) == (
+            _HEARTBEAT_SAFE_CORE_MCP_TOOLS | commands | {"git"}
+        )
+        for command in commands:
+            assert _is_heartbeat_safe_tool(_shell(f"{command} notes.txt")), command
+        assert not _is_heartbeat_safe_tool(_shell("git log"))
+        left_out = re.findall(r"`(\w+)`", rest.partition("are not on this list")[0])
+        assert left_out == ["memory_recall", "skill_search", "nothing_to_do"]
+        for name in left_out:
+            assert not _is_heartbeat_safe_tool(_mcp("kirocrew-core", name)), name
 
 
 # ── _is_heartbeat_safe_tool ──
@@ -877,7 +898,10 @@ class TestHeartbeatHooks:
         from kiro_crew.hooks import TOOL_DENY
         from kiro_crew.slack.gateway import _build_heartbeat_hooks
 
-        hb = _build_heartbeat_hooks(self._user_hooks())
+        # The owner turned the row on; the heartbeat manager keeps it on.
+        hb = _build_heartbeat_hooks(
+            self._user_hooks(denied_commands_enabled_ids=["local-destructive-rm-rf-root"])
+        )
         assert (
             hb.on_tool_call(
                 "Running: rm -rf /", tool_kind="execute", is_shell=True, command="rm -rf /"

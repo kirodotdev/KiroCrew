@@ -19,6 +19,7 @@ import pytest
 from skill_script_helpers import load_skill_script
 
 from kiro_crew import live_checkout
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 GUARD = (
     Path(__file__).resolve().parents[1]
@@ -53,13 +54,35 @@ def _run_dir(tmp_path: Path, pid: int, launcher: str) -> Path:
     return run
 
 
+def _dev_gateway_behind_a_pointer(tmp_path: Path, monkeypatch, pid: int) -> Path:
+    """A gateway on ``<clone>/.kirocrew-dev``, listed only by a pointer in the default home."""
+    clone = _clone(tmp_path)
+    launcher = clone / ".venv/bin/kirocrew"
+    dev_run = clone / ".kirocrew-dev" / "run"
+    dev_run.mkdir(parents=True)
+    (dev_run / "gateway-48765.pid").write_text(f"{pid}\n")
+    (dev_run / "gateway-48765.bin").write_text(str(launcher))
+    user = tmp_path / "user"
+    default_run = user / ".kiro" / "crew" / "run"
+    default_run.mkdir(parents=True)
+    (default_run / "gateway-48765.home").write_text(f"{clone / '.kirocrew-dev'}\n{launcher}\n")
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: user))
+    monkeypatch.setenv("KIROCREW_HOME", str(default_run.parent))
+    return clone
+
+
 class TestBootWarning:
     def test_a_source_checkout_that_is_a_work_tree_warns_with_the_root(self, tmp_path, caplog):
         clone = _clone(tmp_path)
         with caplog.at_level(logging.WARNING, logger="kiro_crew.live_checkout"):
             root = live_checkout.warn_if_running_from_git_checkout(clone)
         assert root == clone
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.live_checkout" and r.levelno == logging.WARNING
+        ]
         assert len(warnings) == 1
         assert str(clone) in warnings[0].getMessage()
 
@@ -71,14 +94,14 @@ class TestBootWarning:
         monkeypatch.setattr(live_checkout, "_source_checkout_root", lambda: None)
         with caplog.at_level(logging.WARNING, logger="kiro_crew.live_checkout"):
             assert live_checkout.warn_if_running_from_git_checkout() is None
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.live_checkout"]
 
     def test_a_source_tree_without_git_does_not_warn(self, tmp_path, caplog):
         plain = tmp_path / "plain"
         plain.mkdir()
         with caplog.at_level(logging.WARNING, logger="kiro_crew.live_checkout"):
             assert live_checkout.warn_if_running_from_git_checkout(plain) is None
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.live_checkout"]
 
 
 class TestSkillGuard:
@@ -118,6 +141,22 @@ class TestSkillGuard:
         run = _run_dir(tmp_path, os.getpid(), "")
         code, _ = guard.check(clone, run)
         assert code == guard.EXIT_REFUSED
+
+    def test_a_gateway_on_another_data_home_is_found_through_its_pointer(
+        self, guard, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.chdir(tmp_path)
+        clone = _dev_gateway_behind_a_pointer(tmp_path, monkeypatch, os.getpid())
+        assert guard.main(["live_checkout_guard.py", str(clone)]) == guard.EXIT_REFUSED
+        assert f"pid {os.getpid()}" in capsys.readouterr().err
+
+    @pytest.mark.skipif(
+        not Path("/proc").is_dir(), reason="without /proc a recorded pid counts as live"
+    )
+    def test_a_pointer_to_a_dead_gateway_is_safe(self, guard, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        clone = _dev_gateway_behind_a_pointer(tmp_path, monkeypatch, UNALLOCATABLE_PID)
+        assert guard.main(["live_checkout_guard.py", str(clone)]) == guard.EXIT_SAFE
 
     def test_no_run_directory_is_safe(self, guard, tmp_path):
         code, _ = guard.check(_clone(tmp_path), tmp_path / "missing")

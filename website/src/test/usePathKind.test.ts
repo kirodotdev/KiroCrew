@@ -10,7 +10,7 @@
  * request, which is the point of the shared probe.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 
 import { usePathKind, __resetPathKindCache } from '../hooks/usePathKind'
 import { kindsRequestCount, probedPaths, stubPathKinds, type StubKind } from './pathKindStub'
@@ -150,5 +150,38 @@ describe('usePathKind', () => {
     rerender({ p: '/x/known-dir' })
     // Synchronously: the cached 'dir' for the NEW path, never the previous 'file'.
     expect(result.current).toBe('dir')
+  })
+
+  /** Let the batch microtask, the stubbed fetch and the hook's state settle. */
+  async function settle(ms = 0) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    for (let i = 0; i < 5; i++) await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  }
+
+  it('a mounted consumer holding missing asks again once the verdict expires', async () => {
+    // The chip is already on screen when the agent writes the file, so nothing
+    // re-resolves the path unless the consumer asks again by itself.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    let written = false
+    const fn = stubPathKinds(() => (written ? 'file' : null))
+    const { result } = renderHook(() => usePathKind('/x/later.md'))
+    await settle()
+    expect(result.current).toBe('missing')
+    expect(kindsRequestCount(fn)).toBe(1)
+
+    written = true
+    await settle(10_001)
+    expect(result.current).toBe('file')
+    expect(kindsRequestCount(fn)).toBe(2)
+  })
+
+  it('stops asking about a path that stays missing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const fn = stub(null)
+    const { result } = renderHook(() => usePathKind('/x/never.md'))
+    for (let i = 0; i < 12; i++) await settle(400_000)
+    expect(result.current).toBe('missing')
+    // The first probe plus six re-checks, then no more.
+    expect(kindsRequestCount(fn)).toBe(7)
   })
 })

@@ -3,12 +3,21 @@ import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { arrivedByFreshNavigation, isTrapEntry, routerEntry, type TrapEntryState } from '../lib/routeHistoryPosition'
 
 /** The mounted page's answer to "may I navigate away from you?". `true` allows
- *  the navigation, `false` keeps the user exactly where they are. */
-export type NavigationLeaveGuard = () => boolean
+ *  the navigation, `false` keeps the user exactly where they are.
+ *
+ *  `resume`, when the asking exit passes one, carries out the refused
+ *  navigation later. A guard that refuses only to raise its own async discard
+ *  dialog calls it once the user confirms the discard, so the click they made
+ *  still lands where they asked; a guard that never refuses ignores it. */
+export type NavigationLeaveGuard = (resume?: () => void) => boolean
+
+/** Ask the page on screen; pass `resume` to have a confirmed async discard
+ *  finish the navigation that was refused. */
+export type MayLeaveForNavigation = (resume?: () => void) => boolean
 
 type Channel = {
   register: (guard: NavigationLeaveGuard) => () => void
-  ask: () => boolean
+  ask: MayLeaveForNavigation
   /** Publish whether the page on screen is holding work an exit would destroy.
    *  Separate from `ask` because it must answer WITHOUT prompting: the browser
    *  Back guard needs to know there is something at stake before the user
@@ -90,11 +99,20 @@ export function NavigationLeaveGuardProvider({ children }: { children: React.Rea
     // has already said "stay" must not then be asked about a second draft for a
     // navigation that is no longer going to happen. Iterated over a copy, since a
     // guard's own confirm can unmount a surface and mutate the set.
-    ask: () => {
-      for (const g of [...guards.current]) {
-        if (g() === false) return false
+    //
+    // A guard that resumes has just discarded its own draft, but its closure has
+    // not re-rendered yet, so the resume asks every OTHER guard again (another
+    // draft must still get its say) and skips the one that resumed.
+    ask: resume => {
+      const askAll = (skip?: NavigationLeaveGuard): boolean => {
+        for (const g of [...guards.current]) {
+          if (g === skip) continue
+          const resumeAfter = resume && (() => { if (askAll(g)) resume() })
+          if (g(resumeAfter) === false) return false
+        }
+        return true
       }
-      return true
+      return askAll()
     },
     // Per PUBLISHER, for the same reason `register` keeps a set: one page can hold two
     // drafts, and with a single shared boolean whichever surface published `false` last
@@ -140,7 +158,7 @@ export function useRegisterNavigationLeaveGuard(guard: NavigationLeaveGuard) {
   latest.current = guard
   React.useEffect(() => {
     if (!channel) return
-    return channel.register(() => latest.current())
+    return channel.register(resume => latest.current(resume))
   }, [channel])
 }
 
@@ -193,7 +211,7 @@ export function useNavigationStakeNow(): () => boolean {
 }
 
 /** Ask the page on screen before an action that navigates away from it. */
-export function useMayLeaveForNavigation(): () => boolean {
+export function useMayLeaveForNavigation(): MayLeaveForNavigation {
   const channel = React.useContext(NavigationLeaveGuardContext)
   return channel?.ask ?? ALWAYS_MAY_LEAVE
 }
@@ -235,16 +253,20 @@ export function useIsCurrentUrl(): (target: string) => boolean {
  * when the handler's target is data-driven and could be the address already on
  * screen, so a note pointing at the current page does not pop a discard-confirm
  * over a click that unmounts nothing.
+ *
+ * A page that refuses in order to raise its own discard dialog runs the handler
+ * once the user confirms the discard, so the exit still finishes.
  */
 export function useGuardedLeave(): (perform: () => void | Promise<void>, to?: string) => void {
   const mayLeave = useMayLeaveForNavigation()
   const isCurrentUrl = useIsCurrentUrl()
   return React.useCallback((perform: () => void | Promise<void>, to?: string) => {
-    if (!(to !== undefined && isCurrentUrl(to)) && !mayLeave()) return
     // A returned promise is deliberately not awaited: the gate answers "may this
     // run", and the handler owns its own async failure path (each one already
     // catches and logs).
-    void perform()
+    const run = () => { void perform() }
+    if (!(to !== undefined && isCurrentUrl(to)) && !mayLeave(run)) return
+    run()
   }, [mayLeave, isCurrentUrl])
 }
 
@@ -403,10 +425,12 @@ export function NavigationBackGuard() {
   // from a Forward branch the user built, so the truncation test would refuse to
   // arm ever again and leave a re-dirtied editor unguarded.
   const trapIdx = React.useRef<number | null>(null)
-  // Set while a move this guard issued is in flight. A programmatic `go(-1)` /
-  // `forward()` fires `popstate` exactly like a press, and reading it as one is
-  // what would turn a single carry-through into a walk down the stack.
-  const selfMove = React.useRef(false)
+  // The stack position a move this guard issued will land on, null when none is
+  // in flight. A programmatic `go(-1)` / `forward()` fires `popstate` exactly like
+  // a press, and reading it as one is what would turn a single carry-through into
+  // a walk down the stack. A position, not a flag: with nowhere to go the browser
+  // fires nothing, and a flag left set would swallow the user's next Back unasked.
+  const selfMove = React.useRef<number | null>(null)
   // Set while a push this guard issued is in flight, so the recalibration effect
   // does not read its own new duplicate as a stranger's entry and disown it.
   const selfPush = React.useRef(false)
@@ -418,6 +442,8 @@ export function NavigationBackGuard() {
   // The stack position of the entry we were on before the current pop, which is
   // how a Back is told from a Forward.
   const lastIdx = React.useRef<number | null>(null)
+  // And that entry's address, which is how a duplicate is told from a page.
+  const lastAt = React.useRef<string | null>(null)
 
   /** Take the below-count from a moment where nothing can be above us. */
   const calibrate = React.useCallback(() => {
@@ -444,7 +470,8 @@ export function NavigationBackGuard() {
   /** Move the stack ourselves, marked so the resulting `popstate` is not read as
    *  a user press. */
   const selfGo = React.useCallback((direction: -1 | 1) => {
-    selfMove.current = true
+    const { idx } = routerEntry()
+    selfMove.current = idx === null ? null : idx + direction
     if (direction === -1) window.history.go(-1)
     else window.history.forward()
   }, [])
@@ -479,6 +506,8 @@ export function NavigationBackGuard() {
     const { idx, state } = routerEntry()
     if (navigationType === 'PUSH') {
       calibrate()
+      // The new entry can sit where a move of ours found nothing to go to.
+      selfMove.current = null
       // A push truncates everything above the entry it lands on, so a duplicate
       // that sat up there is gone — unless this push IS the duplicate.
       if (selfPush.current) selfPush.current = false
@@ -502,6 +531,7 @@ export function NavigationBackGuard() {
       }
     }
     lastIdx.current = idx
+    lastAt.current = addressOf(window.location)
   }, [location.key, navigationType, calibrate, mayPush, pushTrap])
 
   // A document that arrived by a plain navigation landed on the top of the stack
@@ -558,13 +588,30 @@ export function NavigationBackGuard() {
   React.useEffect(() => {
     if (!channel) return
     const onPop = () => {
-      const { idx } = routerEntry()
+      const { idx, state } = routerEntry()
       const from = lastIdx.current
+      // A tab switch replaces the entry it is made on, also the one beneath a duplicate.
+      // Back from the duplicate then leaves the page, so it is a page of its own now. A
+      // Forward from right beneath shows it, and the mark goes, so that no later pop or
+      // reload takes the entry for ours.
+      if (idx !== null && from === idx - 1 && isTrapEntry(state)
+        && lastAt.current !== addressOf(window.location)) {
+        window.history.replaceState({ ...window.history.state, usr: null }, '')
+        selfMove.current = null
+        armed.current = false
+        return
+      }
+      // A reload loses the position of every duplicate above the entry it was on.
+      // Only a higher one is taken: passing an older duplicate must not forget the
+      // newer one, which would then read as the user's Forward branch.
+      if (idx !== null && idx > (trapIdx.current ?? -1) && isTrapEntry(state)) trapIdx.current = idx
       const trap = trapIdx.current
       // A move this guard issued, arriving back as a `popstate`. Not a press, so
       // it decides nothing — reading it as one is what would turn a single
       // carry-through into a walk down the stack.
-      if (selfMove.current) { selfMove.current = false; lastIdx.current = idx; return }
+      const target = selfMove.current
+      selfMove.current = null
+      if (target !== null && target === idx) { lastIdx.current = idx; return }
       // No duplicate of ours in play (or no index to reason with): this pop is
       // somebody else's business.
       if (trap === null || idx === null) { armed.current = false; return }
@@ -574,9 +621,11 @@ export function NavigationBackGuard() {
         // beneath it, so stopping here spends the user's press on a move they
         // cannot see — carry on the way they were going. Ownership is KEPT: the
         // entry still exists, and this guard is the only thing allowed to replace
-        // it.
-        armed.current = false
-        selfGo(from !== null && idx > from ? 1 : -1)
+        // it. Forward may find nothing ahead and stay here, so a draft typed on the
+        // entry beneath is guarded from this one.
+        const forward = from !== null && idx > from
+        armed.current = forward && channel.stakeNow()
+        selfGo(forward ? 1 : -1)
         return
       }
 
@@ -611,6 +660,12 @@ export function NavigationBackGuard() {
         // is caught too. The one entry above is the duplicate this pop just left —
         // this guard's own, so replacing it truncates nothing of the user's.
         pushTrap()
+      } else {
+        // Vetoed where nothing may be pushed, as after a reload (the count is
+        // unknown). The duplicate this pop just left is still directly above:
+        // stand on it again.
+        armed.current = true
+        selfGo(1)
       }
     }
     window.addEventListener('popstate', onPop)

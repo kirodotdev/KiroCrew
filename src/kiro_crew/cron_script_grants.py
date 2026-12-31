@@ -121,7 +121,7 @@ def validate_secret_env_grant(secret_env: dict[str, str]) -> None:
             f"secret_env holds {len(secret_env)} entries; max {_SECRET_ENV_MAX_ENTRIES}"
         )
     for key, name in secret_env.items():
-        if not isinstance(key, str) or not _SECRET_ENV_NAME_RE.match(key):
+        if not isinstance(key, str) or not _SECRET_ENV_NAME_RE.fullmatch(key):
             raise ValueError(
                 f"secret_env key {key!r} is not a valid env-var name " "(expected [A-Z][A-Z0-9_]*)"
             )
@@ -133,7 +133,7 @@ def validate_secret_env_grant(secret_env: dict[str, str]) -> None:
             not isinstance(name, str)
             or not name
             or name != name.strip()
-            or not _SECRET_ENV_VAULT_NAME_RE.match(name)
+            or not _SECRET_ENV_VAULT_NAME_RE.fullmatch(name)
         ):
             # Mirrors the vault storage boundary (names are stripped on store)
             # AND constrains the value to slug grammar: the grant map is
@@ -402,7 +402,14 @@ def _grant_epochs_guard() -> Any:
     blocking each other inside the flock wait.
     """
     lock_path = _grant_epochs_path().with_name(".grant_epochs.lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        # Python 3.12's mkdir raised the OS refusing this process a stat of an existing
+        # vault; from 3.14 it reads that refusal as "not a directory" and raises "File
+        # exists", which the CLI's one-line refusal of an OS refusal does not catch.
+        platform_compat.stat_unless_absent(lock_path.parent)
+        raise
     with _GRANT_EPOCHS_LOCK:
         fd = platform_compat.open_create_or_existing(str(lock_path), os.O_RDWR, 0o600)
         try:
@@ -469,7 +476,6 @@ def commit_grant_epoch(job_id: str, value: int, *, expected_current: int | None 
     OTHER job's counter and revive their revoked pins.
     """
     path = _grant_epochs_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     with _grant_epochs_guard():
         data = _read_grant_epochs(path)
         if expected_current is not None:
@@ -500,7 +506,6 @@ def bump_grant_epoch(job_id: str) -> int:
     direction stays closed (see :func:`_read_grant_epochs`).
     """
     path = _grant_epochs_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     with _grant_epochs_guard():
         data = _read_grant_epochs(path)
         try:
@@ -724,7 +729,7 @@ def _filter_grant_env(resolved: dict[str, str]) -> dict[str, str]:
     skipped = 0
     for key, value in resolved.items():
         if (
-            not _SECRET_ENV_NAME_RE.match(key)
+            not _SECRET_ENV_NAME_RE.fullmatch(key)
             or key in _SECRET_ENV_DENIED_EXACT
             or any(key.startswith(p) for p in _SECRET_ENV_DENIED_PREFIXES)
         ):

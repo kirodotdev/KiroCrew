@@ -58,6 +58,15 @@ class TestOutboundSendsAreNotRefused:
             ),
             # gh's lowercase -f sends its text as is and reads no file.
             "gh api repos/o/r/issues/1/comments -f body=@literal",
+            *named_cases(
+                "test_a_lowercase_format_flag_is_allowed",
+                "command",
+                [
+                    # PowerShell's -f format operator, then an array or a hash.
+                    "'{0}' -f 'a'; $list=@(1,2,3)",
+                    "\"{0}\" -f 'a'; $h=@{a=1}",
+                ],
+            ),
         ],
     )
     def test_the_command_is_allowed(self, command: str) -> None:
@@ -97,19 +106,3 @@ class TestAtFileReadsStillRefused:
         # Stated residual: as text this is `curl -F --author=@file`.
         reason = audit("git log -F --author=@example.com") or ""
         assert "rule=data-exfil-curl-multipart-upload " in reason
-
-
-class TestOrdinaryCommandsNeverRefused:
-    """GETs, downloads, pipes into tools with `-d`-style flags, and non-curl
-    programs are never refused."""
-
-    @pytest.mark.parametrize(
-        "command",
-        [
-            # PowerShell's -f format operator, then an array or a hash.
-            "'{0}' -f 'a'; $list=@(1,2,3)",
-            "\"{0}\" -f 'a'; $h=@{a=1}",
-        ],
-    )
-    def test_a_lowercase_format_flag_is_allowed(self, command: str) -> None:
-        assert audit(command) is None, command

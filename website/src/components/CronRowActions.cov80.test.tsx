@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import CronRowActions from './CronRowActions'
 import type { CronJob } from '../types'
 import type { CronFolder } from '../utils/cronFolders'
@@ -29,6 +29,8 @@ function setup(over: Partial<CronJob> = {}, handlers: Record<string, unknown> = 
     onToggleStrict: vi.fn(),
     onMove: vi.fn(),
     onNewFolder: vi.fn(),
+    onDelete: vi.fn(),
+    deleting: false,
     ...handlers,
   }
   render(
@@ -68,6 +70,17 @@ describe('CronRowActions', () => {
     expect(item('Run Now')).toHaveAttribute('data-disabled')
     // A paused job offers Resume instead of Pause.
     expect(screen.getByText('Resume')).toBeInTheDocument()
+  })
+
+  it('a job that only the owner starts can be paused and neither run nor resumed', async () => {
+    setup({}, { startHeld: true })
+    await screen.findByText('Run Now')
+    expect(item('Run Now')).toHaveAttribute('data-disabled')
+    expect(item('Pause')).not.toHaveAttribute('data-disabled')
+    cleanup()
+    setup({ enabled: false }, { startHeld: true })
+    await screen.findByText('Resume')
+    expect(item('Resume')).toHaveAttribute('data-disabled')
   })
 
   it('a running job offers Cancel running execution instead', async () => {
@@ -192,11 +205,29 @@ describe('CronRowActions', () => {
         onToggleStrict={vi.fn()}
         onMove={vi.fn()}
         onNewFolder={vi.fn()}
+        deleting={false}
+        onDelete={vi.fn()}
       />,
     )
     fireEvent.keyDown(screen.getByLabelText('Actions'), { key: 'Enter' })
     await openMoveSubmenu()
     expect(document.querySelectorAll('[role="menuitem"] span.truncate')).toHaveLength(0)
     expect(screen.getByText('New folder')).toBeInTheDocument()
+  })
+
+  it('ends with Delete, after a separator, in the danger colour, and asks the caller', async () => {
+    const spies = setup()
+    const del = await screen.findByRole('menuitem', { name: 'Delete' })
+    const items = screen.getAllByRole('menuitem')
+    expect(items[items.length - 1]).toBe(del)
+    expect(del.previousElementSibling).toHaveAttribute('role', 'separator')
+    expect(within(del).getByText('Delete')).toHaveClass('text-danger')
+    fireEvent.click(del)
+    await waitFor(() => expect(spies.onDelete).toHaveBeenCalledTimes(1))
+  })
+
+  it('disables Delete while that job is deleting', async () => {
+    setup({}, { deleting: true })
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).toHaveAttribute('data-disabled')
   })
 })

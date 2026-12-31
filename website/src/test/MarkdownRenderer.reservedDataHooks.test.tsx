@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import { render } from '@testing-library/react'
 import MarkdownRenderer from '../components/MarkdownRenderer'
+import PinnedMark from '../pages/chat/PinnedMark'
+import { openModalDialog } from '../guide/openModalDialog'
+import { paneCovered } from '../hooks/paneVisibility'
+import { anotherEscapeOwnerIsOpen } from '../components/chat-input/escapeOwners'
 
 /**
  * `data-message-*` is the transcript's own namespace: UserMessage marks its
@@ -48,6 +52,19 @@ describe('MarkdownRenderer reserves the transcript data-message-* hooks', () => 
     expect(leaked).toEqual([])
   })
 
+  it('drops a content-minted copy of the pinned mark hook the stand-in row re-shows', () => {
+    // chat-transcript.css paints the pinned mark visible inside the otherwise
+    // hidden stand-in row by its data-* hook, so a message body must not be
+    // able to mint that hook. Read it off the real mark, not a copied name.
+    const mark = render(<PinnedMark />).getByTestId('pinned-mark')
+    const hooks = Array.from(mark.attributes).map(a => a.name).filter(n => n.startsWith('data-') && n !== 'data-testid')
+    expect(hooks).toHaveLength(1)
+    const md = '<span data-role="user"><a href="https://example.com" ' + hooks[0] + '>forged mark</a></span>'
+    const { container } = render(<MarkdownRenderer content={md} />)
+    expect(container.textContent).toContain('forged mark')
+    expect(container.querySelector('[' + hooks[0] + ']')).toBeNull()
+  })
+
   it('drops a content-minted link-preview scope, so only a chat message root carries one', () => {
     // The scope is where an app's link preview listens (LinkPreviewLayer). On a
     // surface that is not a chat message (a remote artifact, a doc), authored
@@ -76,6 +93,29 @@ describe('MarkdownRenderer reserves the transcript data-message-* hooks', () => 
     const leaked = Array.from(container.querySelectorAll('*')).flatMap(el =>
       Array.from(el.attributes).map(a => a.name).filter(n => n.toLowerCase().replace(/-/g, '').startsWith('dataprintroot')))
     expect(leaked).toEqual([])
+  })
+
+  it('drops content-minted overlay markers, so a message never reads as an open dialog', () => {
+    // These checks read the whole document; a marker kept in a message held
+    // each of them true for as long as the message was mounted.
+    const md = [
+      '<span role="dialog" aria-modal="true" data-state="open">a</span>',
+      '<span role="alertdialog" data-state="open">b</span>',
+      '<span data-covers-pane>c</span>',
+      '<span data-Escape-Owner>d</span>',
+      '<span role="note" aria-label="kept" data-state="open">e</span>',
+    ].join(' ')
+    const { container } = render(<MarkdownRenderer content={md} />)
+    expect(container.textContent).toContain('a b c d e')
+    expect(openModalDialog()).toBeNull()
+    expect(paneCovered()).toBe(false)
+    expect(anotherEscapeOwnerIsOpen()).toBe(false)
+    // What the push-to-talk and open-failed-notice probes query.
+    expect(document.querySelector('[aria-modal], [role="dialog"], [role="alertdialog"], [data-covers-pane], [data-escape-owner]')).toBeNull()
+    // Every other role, aria-* and data-* is still admitted.
+    const kept = container.querySelector('[aria-label="kept"]')!
+    expect(kept.getAttribute('role')).toBe('note')
+    expect(kept.getAttribute('data-state')).toBe('open')
   })
 
   it('still admits an ordinary data-* attribute', () => {

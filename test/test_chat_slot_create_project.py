@@ -77,8 +77,52 @@ async def test_a_project_over_the_data_home_is_refused(tmp_path, monkeypatch):
     project.mkdir()
     state = _turn_state(tmp_path, monkeypatch)
     before = set(state._slots)
-    monkeypatch.setattr(chat_handlers, "voice_runtime_workspace_conflict", lambda path: "overlap")
+    monkeypatch.setattr(
+        chat_handlers, "voice_runtime_workspace_conflict", lambda path, backend=None: "overlap"
+    )
     status, body = await _post(state, {"project": str(project)})
+    assert (status, body.get("code")) == (400, "workspace_overlaps_data_home")
+    assert set(state._slots) == before
+
+
+def _data_home_inside(tmp_path, monkeypatch, backend: str) -> None:
+    """Pin macOS, put the voice runtime under *tmp_path*, and make *backend* the default."""
+    import kiro_crew.sandbox as sandbox_mod
+    from kiro_crew.config import KiroCrewConfig
+
+    monkeypatch.setattr(sandbox_mod.sys, "platform", "darwin")
+    runtime = tmp_path / "data" / "run" / "voice-runtime"
+    runtime.mkdir(parents=True)
+    monkeypatch.setattr(sandbox_mod, "_voice_runtime_sandbox_paths", lambda: (str(runtime),))
+    cfg = KiroCrewConfig()
+    cfg.agent.acp_backend = backend
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
+
+
+@pytest.mark.asyncio
+async def test_a_project_over_the_data_home_is_judged_by_the_backend_the_chat_spawns(
+    tmp_path, monkeypatch
+):
+    """The create judges its project as the project route does: by the backend the new
+    chat will launch on. A Claude chat never runs the voice-runtime guard, so a directory
+    containing the data home (``~``) is accepted on the create as it is on the route."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+    _data_home_inside(tmp_path, monkeypatch, ACP_BACKEND_CLAUDE)
+    state = _turn_state(tmp_path, monkeypatch)
+    status, body = await _post(state, {"project": str(tmp_path)})
+    assert status == 200, body
+    assert state._slots[body["key"]].project == os.path.realpath(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_a_project_over_the_data_home_is_refused_on_the_kiro_backend(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+
+    _data_home_inside(tmp_path, monkeypatch, ACP_BACKEND_KIRO)
+    state = _turn_state(tmp_path, monkeypatch)
+    before = set(state._slots)
+    status, body = await _post(state, {"project": str(tmp_path)})
     assert (status, body.get("code")) == (400, "workspace_overlaps_data_home")
     assert set(state._slots) == before
 

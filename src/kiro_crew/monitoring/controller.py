@@ -33,7 +33,7 @@ from kiro_crew.monitoring.models import (
     resolve_probe_result,
     transient_probe_failure,
 )
-from kiro_crew.monitoring.plugins import registered_monitor_kinds
+from kiro_crew.monitoring.plugins import registered_monitor_kind, registered_monitor_kinds
 from kiro_crew.monitoring.pull_request import provider_error_result
 from kiro_crew.monitoring.registry import monitor_kind
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -41,9 +41,20 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 MONITOR_WAKE_MAX_CHARS = 4096
 # GitHub and GitLab monitors intentionally retain their existing ambient CLI
 # identity outside an explicitly authenticated dashboard creation. Every other
-# provider fails closed on channel or legacy-unknown provenance unless it is
-# explicitly added here with matching security docs.
+# built-in provider fails closed on channel or legacy-unknown provenance unless
+# it is explicitly added here with matching security docs. A contributed kind
+# gets the same treatment only when its registration sets
+# ``channel_owner_credentials`` (see ``MonitorKindPlugin``).
 _CHANNEL_OWNER_CREDENTIAL_KINDS = frozenset({"github_pull_request", "gitlab_merge_request"})
+
+
+def _channel_owner_credentials(kind: str) -> bool:
+    """Whether a monitor of *kind* probes with the owner's credentials on any surface."""
+    if kind in _CHANNEL_OWNER_CREDENTIAL_KINDS:
+        return True
+    plugin = registered_monitor_kind(kind)
+    return plugin is not None and plugin.channel_owner_credentials is True
+
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +72,8 @@ class _Loop(Protocol):
 
 
 class _Service(Protocol):
+    async def align_monitor_budget_clock(self, monitor_id: str) -> None: ...
+
     async def stop_monitor_if_budget_exhausted(
         self,
         monitor_id: str,
@@ -200,6 +213,7 @@ class MonitorController:
                     now=now,
                 )
             return MonitorVerdict(decision=MonitorDecision.STOP_BLOCKED)
+        await self._service.align_monitor_budget_clock(loop.id)
         if state.wake_in_flight:
             deadline = state.completion_evidence_deadline
             if state.wake_delivery is MonitorDispatchResult.BUSY:
@@ -262,7 +276,7 @@ class MonitorController:
                     (target, *extras),
                     previous_observations={target: previous_observation},
                     use_owner_credentials=(
-                        dashboard_owner_credentials or state.kind in _CHANNEL_OWNER_CREDENTIAL_KINDS
+                        dashboard_owner_credentials or _channel_owner_credentials(state.kind)
                     ),
                 )
         except Exception:

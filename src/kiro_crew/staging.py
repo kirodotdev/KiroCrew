@@ -1,51 +1,45 @@
 """Large-transfer staging under the data home, off the system temp dir.
 
-Snapshot build and snapshot restore stage multi-hundred-MB-to-GB trees before
-they produce their final artifact: the snapshot build copies the whole data home
-in the clear, and the restore extracts a bundle. The dashboard import extracts
-separately under the gateway-only, sandbox-masked ``import-staging`` leaf on the
-same disk. This module still owns its upload spool. Done
-with a bare ``tempfile.TemporaryDirectory()`` -- no ``dir=`` -- they land in the
-system temp dir, which under the shipped systemd unit is ``/tmp``. On a host
-whose ``/tmp`` is a tmpfs (the default on Fedora, Arch, Amazon Linux 2023 and
-Debian 13) those bytes are held in RAM until they are deleted, so a multi-GB
-extraction, or a nightly backup of a large data home, can fill ``/tmp`` (50% of
-RAM) or push the gateway's cgroup into reclaim; with no swap the pages cannot be
-reclaimed, and a full ``/tmp`` hands every other process on the host ``ENOSPC``.
+Snapshot build, snapshot restore and the dashboard state import stage
+multi-hundred-MB-to-GB trees before they produce their final artifact. Done with a
+bare ``tempfile.TemporaryDirectory()`` -- no ``dir=`` -- they would land in the system
+temp dir, which under the shipped systemd unit is ``/tmp``. On a host whose ``/tmp`` is
+a tmpfs (the default on Fedora, Arch, Amazon Linux 2023 and Debian 13) those bytes are
+held in RAM until they are deleted, so a multi-GB extraction, or a nightly backup of a
+large data home, can fill ``/tmp`` (50% of RAM) or push the gateway's cgroup into
+reclaim; with no swap the pages cannot be reclaimed, and a full ``/tmp`` hands every
+other process on the host ``ENOSPC``.
 
-The import's UPLOAD spool (the up-to-2 GiB ``.zip`` written before extraction)
-stages here too, in a per-request ``kc_import_*`` directory the dashboard import
-handler creates and removes entirely off the event loop
-(``part_stream.stream_part_off_loop``), because the data home may be NFS.
+Each of them holds the data home in the clear, so each stages under a leaf every
+sandbox masks: the snapshot build and the restore in a per-call directory of the
+gateway's ``transfer-staging`` root (``snapshot_scratch``), and the dashboard import in
+``import-staging`` -- the up-to-2 GiB ``.zip`` upload spool, a per-request
+``kc_import_*`` directory the import handler creates and removes entirely off the event
+loop (``part_stream.stream_part_off_loop``) because the data home may be NFS, and the
+extraction beside it. :func:`staging_dir` resolves either visible or masked leaf.
 
-:func:`staging_dir` returns ``<data home>/staging``, a sibling of the scratch
-and work roots on the SAME real disk as the destination the staged bytes are
-renamed toward. Staging there costs RAM only where the data home itself is a
-tmpfs (which it is not under any shipped layout), and the final rename stays on
-one filesystem, so it stays atomic. The other callers keep using their own
-``tempfile`` context managers and simply pass this directory as ``dir=``. Every
-site removes its per-call subtree on success AND on failure, so the only residue
-is a tree orphaned by a hard crash (SIGKILL) between the create and that
-cleanup.
+``<data home>/staging`` is VISIBLE to every sandbox. Only a snapshot or restore that
+the sandbox itself launched stages there: the masked root is an empty read-only
+stand-in inside the sandbox, and such a run copies only what its own sandbox already
+reads.
 
-That residue is what :func:`sweep_staging` reclaims, in ``staging`` and in
-``import-staging``. It is NOT redirecting the
+Every root is a direct child of the data home, on the SAME real disk as the destination
+the staged bytes are renamed toward, so staging costs RAM only where the data home itself
+is a tmpfs (which it is not under any shipped layout) and the final rename stays atomic.
+Every site removes its per-call subtree on success AND on failure, so the only residue is
+a tree orphaned by a hard crash (SIGKILL) between the create and that cleanup.
+
+That residue is what :func:`sweep_staging` reclaims, in ``staging``, ``import-staging``
+and ``transfer-staging``. It is NOT redirecting the
 gateway's ``tempfile`` base: ``sandbox_mount_sweep._mount_source_candidate_roots``
 deliberately keys the namespace launcher's last-resort bind-source root on
 ``tempfile.gettempdir()`` and documents that the two must agree, so this module
 touches only the named staging sites and leaves ``tempfile.tempdir``
 alone.
 
-The root is owner-only (0700) and link-checked, the same tightening every
-directory in the data home gets -- NOT a sandbox mask. Its sandbox disposition is
-VISIBLE, matching the destinations these transfers produce: a snapshot's archive
-lands in the fully-visible ``snapshots`` leaf (or a user-named path), and a
-restore/import installs into the sandbox-visible data home. A staging copy is no
-more exposed than the artifact it becomes -- a sibling agent could already read
-the finished snapshot -- so staging adds no new exposure and gets no mask the
-issue did not ask for (AGENTS.md). Because it is unmasked, an agent shelling out
-to ``kirocrew snapshot``/``restore`` from inside the sandbox stages here on real
-disk exactly like the unsandboxed gateway, with no tmpfs mask to fall back around.
+Each root is owner-only (0700) and link-checked, the same tightening every directory in
+the data home gets. The masks are the sandbox's (``sandbox_leaves._CREW_HIDDEN_LEAVES``);
+this module adds none.
 
 Sweep hygiene follows the house rules of :mod:`kiro_crew.work_root` and
 :mod:`kiro_crew.agents_janitor`: ``lstat`` classification, symlinks and
@@ -66,7 +60,7 @@ directory's mtime, but every write refreshes the file's own) reuses the shared
 :func:`work_root._tree_newest_mtime`, and is re-confirmed inside the pinned
 ``approve`` callback against the scanned descriptors before anything is removed.
 Unlike ``work_root`` there is no caller-supplied key, no allocation marker and no
-rejoin: every entry here is a per-call ``tempfile`` name owned by exactly one
+rejoin: every entry here is a per-call directory owned by exactly one
 in-flight transfer, so idleness past a short grace is the whole decision and an
 entry a live transfer is still writing never reaches the window, because every
 write refreshes the tree's newest mtime.
@@ -88,13 +82,13 @@ from kiro_crew.work_root import _activity_time, _tree_newest_mtime
 
 logger = logging.getLogger(__name__)
 
-#: Leaf of the data home holding every large-transfer staging directory. A
-#: sibling of the scratch and work roots, and -- like the ``snapshots`` leaf the
-#: archive lands in -- an ordinary VISIBLE data-home directory, not a masked one.
+#: Leaf of the data home where a snapshot or restore run inside a sandbox stages. A
+#: sibling of the scratch and work roots, and an ordinary VISIBLE data-home directory,
+#: not a masked one.
 STAGING_DIRNAME = "staging"
 
-#: Leaf of the data home where the dashboard import extracts its upload. The
-#: gateway creates it owner-only, and the sandbox hides it from agents.
+#: Leaf of the data home where the dashboard import spools and extracts its upload.
+#: The gateway creates it owner-only, and the sandbox hides it from agents.
 #: :func:`sweep_staging` reclaims crash orphans here too (``leaf=`` this name).
 IMPORT_STAGING_DIRNAME = "import-staging"
 
@@ -110,27 +104,27 @@ IMPORT_STAGING_DIRNAME = "import-staging"
 IDLE_GRACE_SECONDS = 6 * 3600.0
 
 
-def staging_dir() -> Path:
-    """The managed staging root: ``<data home>/staging``, owner-only.
+def staging_dir(leaf: str = STAGING_DIRNAME) -> Path:
+    """A managed staging root: ``<data home>/<leaf>``, owner-only.
 
+    *leaf* is :data:`STAGING_DIRNAME` (the default) or :data:`IMPORT_STAGING_DIRNAME`.
     Created 0700 on first use and re-asserted owner-only on every call -- the same
     tightening every data-home directory gets, so a tree staged here is not
-    readable by another local account between its create and its rename. This is
-    NOT a sandbox mask: the leaf's disposition is VISIBLE, matching the
-    destinations these transfers produce (the ``snapshots`` archive leaf and the
-    data home a restore/import installs into), so an in-sandbox ``kirocrew
-    snapshot``/``restore`` stages here on real disk exactly like the unsandboxed
-    gateway. Link-checked the way ``storage_staging.staging_root`` and
+    readable by another local account between its create and its rename. Whether a
+    sandbox sees the leaf is the sandbox's mask, not this function's: the default
+    leaf is VISIBLE, so an in-sandbox ``kirocrew snapshot``/``restore`` stages there
+    on real disk. Link-checked the way ``storage_staging.staging_root`` and
     ``work_root`` are: a symlink or Windows junction planted at the leaf would put
     every staged file outside the data home, which no per-file check downstream can
     see, so it is refused rather than followed.
 
     One function so the callers share one root and one test can point it at a temp
     dir. The caller passes the returned path as ``dir=`` to its own ``tempfile``
-    context manager; the per-call subtree's lifetime and cleanup stay the caller's.
+    context manager, or pins it and cuts its own directory in it; the per-call
+    subtree's lifetime and cleanup stay the caller's.
     """
     base = config_dir()
-    staging = base / STAGING_DIRNAME
+    staging = base / leaf
     # Refuse a link at the leaf BEFORE and AFTER the mkdir: ``mkdir(exist_ok=True)``
     # happily accepts a pre-existing link to a directory, so resolving both sides
     # is what catches a leaf (or a component above it) swapped for a link that
@@ -142,7 +136,7 @@ def staging_dir() -> Path:
     # as long as the gateway (or the CLI's resolved home) does. A missing parent is
     # a real error, not something to paper over with a freshly minted tree.
     staging.mkdir(mode=0o700, exist_ok=True)
-    if staging.resolve() != (base.resolve() / STAGING_DIRNAME):
+    if staging.resolve() != (base.resolve() / leaf):
         raise ValueError("staging directory resolves outside the data home")
     if not staging.is_dir():
         raise ValueError("staging directory is not a real directory")
@@ -162,8 +156,10 @@ def sweep_staging(
     """Remove staging directories idle past *grace*; return how many went.
 
     *leaf* names the managed root under the data home: :data:`STAGING_DIRNAME`
-    (the default) or :data:`IMPORT_STAGING_DIRNAME`. The maintenance wake sweeps
-    both. Every safety rule below holds the same for either leaf.
+    (the default), :data:`IMPORT_STAGING_DIRNAME` or the masked
+    ``transfer_staging.STAGING_DIR_LEAF`` a snapshot build or restore stages under.
+    The maintenance wake sweeps all three. Every safety rule below holds the same
+    for each leaf.
 
     Reclaims only crash orphans: a successful or failed transfer removes its own
     per-call ``TemporaryDirectory`` subtree itself, so an entry is left here only
@@ -178,9 +174,9 @@ def sweep_staging(
       listed, so a link planted at it is refused by the open itself;
     * a missing root -- nothing to do;
     * an unlistable root -- reported, nothing swept;
-    * a plain DIRECTORY (a snapshot build or restore extraction
-      ``TemporaryDirectory`` subtree or an import upload spool in ``staging``, or an
-      import extraction subtree in ``import-staging``) idle past *grace*
+    * a plain DIRECTORY (a snapshot build or restore directory in
+      ``transfer-staging``, or in ``staging`` for a run inside a sandbox, or an import
+      upload spool or extraction subtree in ``import-staging``) idle past *grace*
       -- removed; idle less -- kept; unwalkable -- kept (reads as active);
     * anything else (a plain file, a symlink, a Windows junction, a socket, a FIFO)
       -- skipped, never deleted. Every staging site creates a directory subtree, so a
@@ -231,8 +227,8 @@ def sweep_staging(
             if root_pin.is_dir(name):
                 removed += _reclaim_dir_if_idle(root_pin, name, reference, grace, leaf=leaf)
             # A top-level non-directory is left untouched: every staging site
-            # (snapshot build, restore extraction, import upload spool, and the
-            # import extraction in ``import-staging``) creates a directory SUBTREE,
+            # (snapshot build, restore extraction, import upload spool and import
+            # extraction, an AWS CLI transfer) creates a directory SUBTREE,
             # so a bare file here is not a shape this leaf produces and the sweep
             # does not claim to reclaim it.
     return removed

@@ -64,7 +64,7 @@ def _live_session_key(state: DashboardState, sk: str) -> str:
     ``KIROCREW_SESSION_KEY``, the HMAC host-pid sidecar -- yields one, and that
     gate requires its caller to send back the key it returned. Passing it through
     is also what every other reader of an allocation's selection does
-    (``messaging``, ``solo_spawn``, ``subagent`` and the admission gate all hand
+    (``messaging``, ``subagent`` and the admission gate all hand
     over the session key as they received it).
 
     A bare slot name therefore resolves to nothing and the publish is refused

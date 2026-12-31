@@ -74,15 +74,13 @@ _LINUX_AARCH64_DOTPROD_DIRNAME = "linux_aarch64_dotprod"
 #: Redistributable, and a clean Windows install may carry none of them.
 #:
 #: Read off the PE import tables of the four DLLs in ``win_amd64`` rather than
-#: guessed: ``llama.dll`` and ``ggml.dll`` need the first three, and
-#: ``ggml-base.dll``/``ggml-cpu.dll`` additionally pull ``VCOMP140.DLL``, the MSVC
+#: guessed: ``llama.dll`` and the ``ggml`` DLL need the first three, and the
+#: ``ggml-base`` and ``ggml-cpu`` DLLs additionally pull ``VCOMP140.DLL``, the MSVC
 #: OpenMP runtime. Both Linux payloads DO vendor their equivalent
 #: (``libgomp-*.so.1.0.0``), which is what makes this an omission on the Windows
 #: lane rather than a deliberate asymmetry. Redistributing the runtime is
 #: allowed when the files come from Microsoft's own redistributable and are
-#: sha256-pinned: the Windows desktop build does exactly that for the bundled
-#: kiro-cli (``packaging/vc_runtime.py``, ``packaging/vc-runtime-pin.json``).
-#: This package does not vendor them yet, so the gap is reported precisely
+#: sha256-pinned. This package does not vendor them yet, so the gap is reported precisely
 #: instead of being papered over.
 _WINDOWS_MSVC_RUNTIME_DLLS = (
     "MSVCP140.dll",

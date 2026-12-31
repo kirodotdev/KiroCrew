@@ -34,7 +34,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     it.
 
     Every writer these tests drive -- ``_get_telemetry_salt``,
-    ``open_log_for_append_owner_only`` and the two store savers -- runs on the
+    ``open_log_for_append_owner_only`` and the appearance store's saver -- runs on the
     calling thread, so a lockdown made anywhere
     else is not one of theirs. A writer that moves to a worker thread fails
     here loudly (the Windows test sees no call) instead of being counted.
@@ -52,15 +52,6 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def _names(calls: list[str]) -> list[str]:
     return [Path(c).name for c in calls]
-
-
-def test_crew_companion_store_temp_is_restricted(tmp_path: Path, seen: list[str]) -> None:
-    from kiro_crew.apps.builtins.crew_companion.store import CompanionStore
-
-    store = CompanionStore(tmp_path)
-    with store._lock:
-        store._save_locked()
-    assert any(n.startswith("crew-companion-reminders.json.tmp.") for n in _names(seen)), seen
 
 
 def test_appearance_colour_maps_temp_is_restricted(tmp_path: Path, seen: list[str]) -> None:

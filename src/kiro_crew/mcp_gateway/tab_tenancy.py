@@ -24,14 +24,47 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Optional
 
-_TAB_LINE = re.compile(
-    r"^- (?P<index>\d+): (?P<current>\(current\) )?\[.*\]\(.*\)"
-    r"(?: \[isolatedContext: (?P<ctx>[^\]]+)\])?\s*$"
-)
+# A tab line is ``- <index>: [(current) ][<title>](<url>)[ [crashed]][ [isolatedContext: <ctx>]]``.
+# Only the prefix is matched by a regex; the tails are peeled off the right end
+# with plain string operations, so a page-chosen title full of ``]`` and ``(``
+# costs linear time whether or not the line turns out to be a tab line.
+_TAB_PREFIX = re.compile(r"- (?P<index>\d{1,9}): (?P<current>\(current\) )?")
+_CTX_OPEN = " [isolatedContext: "
+_CRASHED = " [crashed]"
 _ACTIONS = frozenset({"list", "new", "close", "select"})
+
+
+def _parse_tab_line(line: str) -> Optional[tuple[Tab, int]]:
+    """``(tab, end of its index digits)`` for one tab line, or ``None`` when *line* is not one."""
+    m = _TAB_PREFIX.match(line)
+    if m is None:
+        return None
+    body = line[m.end() :].rstrip()
+    if not body.startswith("["):
+        return None
+    ctx = ""
+    if body.endswith("]"):
+        # The context name holds no ``]``, so its opener is the last one after
+        # the last ``]`` before the closing one. A fixed number of scans, none
+        # repeated per opener, keeps a title full of openers linear. Context
+        # names are ``kc-<hex>``, so one that holds the opener text itself is
+        # not read.
+        floor = body.rfind("]", 0, len(body) - 1) + 1
+        at = body.rfind(_CTX_OPEN, floor)
+        if at >= 0 and at + len(_CTX_OPEN) < len(body) - 1:
+            ctx = body[at + len(_CTX_OPEN) : -1]
+            body = body[:at]
+    body = body.removesuffix(_CRASHED)
+    # ``[<title>](<url>)``: a title and URL may hold any of ``[]()``.
+    if not (body.endswith(")") and body.find("](", 1) != -1):
+        return None
+    if body.find("](", 1) + 2 > len(body) - 1:
+        return None
+    return Tab(int(m["index"]), bool(m["current"]), ctx), m.end("index")
 
 
 def ceiling_bundled() -> bool:
@@ -80,20 +113,73 @@ def find_tabs_tool(tools: Any) -> Optional[tuple[str, str]]:
     return None
 
 
-def single_page_browser(tools: Any) -> bool:
-    """A browser server with one page and no caller-ownable tab (puppeteer-style).
+#: A launch part that names chrome-devtools-mcp: the package, its binary or its script.
+_CHROME_DEVTOOLS_RE = re.compile(
+    r"(?:.*/)?chrome-devtools-mcp(?:@[^/]*|\.(?:js|cmd|exe|ps1))?", re.IGNORECASE
+)
+_NPM_RE = re.compile(r"(?:.*/)?npm(?:\.cmd|\.exe)?", re.IGNORECASE)
+#: Its options that connect to a browser already running, dashes and case removed.
+_BROWSER_ENDPOINT_OPTIONS = frozenset({"browserurl", "u", "wsendpoint", "w", "autoconnect"})
 
-    Read from the listing: a tool whose name ends in ``navigate`` and that takes
-    a ``url``, on a server with no tabs tool of the :func:`find_tabs_tool` shape.
+
+def saved_profile_launch(argv: Sequence[str]) -> bool:
+    """A chrome-devtools-mcp launch that opens Chrome on one saved profile folder.
+
+    That is its default. Chrome refuses a second copy on the same folder, so with
+    a copy per chat only the first chat would get a browser. ``--isolated`` gives
+    each copy its own folder, unless ``--userDataDir`` names one.
+
+    Only the words after the last one that names the server are its options; the
+    ones before it belong to the launcher (npm's ``-w`` is a workspace).
+    """
+    # A shell wrapper holds the whole launch in one part, so read it word by word.
+    words = [word.strip("'\"").replace("\\", "/") for word in " ".join(argv).split()]
+    named = [i for i, word in enumerate(words) if _CHROME_DEVTOOLS_RE.fullmatch(word)]
+    if not named:
+        return False
+    launcher, args = words[: named[-1]], words[named[-1] + 1 :]
+    # npm keeps every option that stands before its ``--``.
+    if "--" in args:
+        args = args[args.index("--") + 1 :]
+    elif "--" not in launcher and any(_NPM_RE.fullmatch(word) for word in launcher):
+        args = []
+    options = {
+        arg.partition("=")[0].replace("-", "").lower()
+        for arg, value in zip(args, [*args[1:], ""])
+        if arg.startswith("-") and "false" not in (value.lower(), arg.lower().partition("=")[2])
+    }
+    if options & _BROWSER_ENDPOINT_OPTIONS:
+        return False
+    return "userdatadir" in options or "isolated" not in options
+
+
+def single_page_browser(tools: Any) -> bool:
+    """A browser server with one page and no caller-ownable tab.
+
+    Read from the listing, on a server with no tabs tool of the
+    :func:`find_tabs_tool` shape: a tool that takes a ``url`` and whose name ends
+    in ``navigate`` (puppeteer), or a ``*navigate_page`` beside a ``*select_page``
+    (chrome-devtools-mcp without page ids). The second acts on the page selected
+    last, whoever selected it; one that takes a ``pageId`` names its own page.
+    The caller leaves out a :func:`saved_profile_launch`.
     """
     if not isinstance(tools, list) or find_tabs_tool(tools) is not None:
         return False
+    selects = any(
+        isinstance(t, dict) and str(t.get("name", "")).endswith("select_page") for t in tools
+    )
     for tool in tools:
-        if not isinstance(tool, dict) or not str(tool.get("name", "")).endswith("navigate"):
+        if not isinstance(tool, dict):
+            continue
+        name = str(tool.get("name", ""))
+        by_page = selects and name.endswith("navigate_page")
+        if not (by_page or name.endswith("navigate")):
             continue
         schema = tool.get("inputSchema")
         props = schema.get("properties") if isinstance(schema, dict) else None
-        if isinstance(props, dict) and "url" in props:
+        if not isinstance(props, dict) or "url" not in props:
+            continue
+        if not (by_page and "pageId" in props):
             return True
     return False
 
@@ -109,9 +195,9 @@ def parse_tabs(text: str) -> list[Tab]:
     """Every tab line in a listing or an ``### Open tabs`` section."""
     tabs = []
     for line in text.splitlines():
-        m = _TAB_LINE.fullmatch(line)
-        if m:
-            tabs.append(Tab(int(m["index"]), bool(m["current"]), m["ctx"] or ""))
+        parsed = _parse_tab_line(line)
+        if parsed is not None:
+            tabs.append(parsed[0])
     return tabs
 
 
@@ -131,13 +217,13 @@ def rewrite_listing(text: str, ctx: str, *, whole: bool = False) -> str:
     for line in text.split("\n"):
         if line.startswith("### "):
             in_tabs = whole or line.strip() == "### Open tabs"
-        m = _TAB_LINE.fullmatch(line) if in_tabs else None
-        if m is None:
+        parsed = _parse_tab_line(line) if in_tabs else None
+        if parsed is None:
             out.append(line)
             continue
-        if (m["ctx"] or "") != ctx:
+        if parsed[0].context != ctx:
             continue
-        out.append(f"- {n}: " + line[m.end("index") + 2 :])
+        out.append(f"- {n}: " + line[parsed[1] + 2 :])
         n += 1
     return "\n".join(out)
 

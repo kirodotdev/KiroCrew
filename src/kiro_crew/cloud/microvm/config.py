@@ -107,7 +107,7 @@ class MicroVmConfig:
     #: The bucket the recipe zip is uploaded to for the build role to read.
     #: REQUIRED, because ``codeArtifact`` is required and must be an S3 URI.
     recipe_bucket: str = ""
-    #: The crew bundle ``packaging.build`` produced, as a path. The SAME artifact
+    #: The crew bundle ``kirocrew crew-bundle`` produced, as a path. The SAME artifact
     #: the Fargate lane builds its crew layer from: this lane zips it and has
     #: Lambda run the build instead of running ``docker build`` locally.
     #:

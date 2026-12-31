@@ -20,7 +20,7 @@
  *    run still exiting non-zero. Fake timers keep them off the wall clock.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor } from '@testing-library/react'
+import { screen, fireEvent, waitFor, act } from '@testing-library/react'
 
 import { renderWithProviders } from './helpers'
 import { api, type IMessageConfigData } from '../api/client'
@@ -158,7 +158,7 @@ describe('IMessagePanel locked hosts', () => {
   it('explains an unsupported host and hides the save button', async () => {
     seed({ supported: false })
     await hydrated()
-    expect(screen.getByText(/This host cannot reach iMessage/)).toBeInTheDocument()
+    expect(screen.getByText(/These settings are read-only on this host/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save iMessage settings' })).not.toBeInTheDocument()
   })
 
@@ -204,7 +204,7 @@ describe('IMessagePanel handle validator', () => {
     ]) {
       fireEvent.change(handleInput(), { target: { value: bad } })
       fireEvent.keyDown(handleInput(), { key: 'Enter' })
-      expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toBeInTheDocument()
+      await waitFor(() => expect(handleInput()).toHaveAccessibleDescription(/is not a valid ID/), { timeout: 5_000 })
     }
     // Nothing was accepted: the seeded handle is still the only tag.
     expect(screen.getAllByText(/^\+15550000001$/)).toHaveLength(1)
@@ -216,7 +216,8 @@ describe('IMessagePanel handle validator', () => {
 
     fireEvent.change(handleInput(), { target: { value: `${'a'.repeat(250)}@example.com` } })
     fireEvent.keyDown(handleInput(), { key: 'Enter' })
-    expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toBeInTheDocument()
+    await waitFor(() => expect(handleInput()).toHaveAccessibleDescription(/is not a valid ID/), { timeout: 5_000 })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
 
@@ -226,13 +227,13 @@ describe('IMessagePanel allowlist warning', () => {
   it('warns when the channel is enabled with nothing allowed', async () => {
     seed({ enabled: true, allowed_handles: [] })
     await hydrated()
-    expect(screen.getByText(/it will reject every message/)).toBeInTheDocument()
+    expect(screen.getByText(/rejects every message until a handle is allowed/)).toBeInTheDocument()
   })
 
   it('stays quiet while the channel is off', async () => {
     seed({ enabled: false, allowed_handles: [] })
     await hydrated()
-    expect(screen.queryByText(/it will reject every message/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/rejects every message until a handle is allowed/)).not.toBeInTheDocument()
   })
 })
 
@@ -353,5 +354,44 @@ describe('IMessagePanel save outcomes', () => {
     expect(
       await screen.findByText('Save failed. Is the gateway running?', undefined, { timeout: 5_000 }),
     ).toBeInTheDocument()
+  })
+})
+
+/* ── the saved line follows the latest save ───────────────────────────────── */
+
+describe('IMessagePanel the saved line follows the latest save', () => {
+  it('drops the Saved line when the next save is rejected', async () => {
+    const { save } = seed()
+    await hydrated()
+
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText('Saved.', undefined, { timeout: 5_000 })).toBeInTheDocument()
+
+    save.mockRejectedValue(new Error('bridge unreachable'))
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText('bridge unreachable', undefined, { timeout: 5_000 })).toBeInTheDocument()
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+
+  it("keeps the second save's line for its own six seconds", async () => {
+    const { save } = seed()
+    await hydrated()
+
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText('Saved.', undefined, { timeout: 5_000 })).toBeInTheDocument()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000) })
+    fireEvent.click(saveBtn())
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(screen.getByText('Saved.')).toBeInTheDocument()
+
+    // Seven seconds after the first save, past where its own timer would have fired.
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    expect(screen.getByText('Saved.')).toBeInTheDocument()
+
+    // Ten and a bit after the first save, six after the second.
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100) })
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
   })
 })

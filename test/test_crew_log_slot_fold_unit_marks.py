@@ -1,11 +1,13 @@
-"""A warm slot read settles each OLDER unit with two stats, and still sees every change.
+"""A warm slot read settles each quiet unit with two stats, and still sees every change.
 
-``_unit_marks`` keeps each older unit's mark beside the stats of its directory and
-segments, and reuses it while those stats hold. These tests let the units age past the
-racy window first, so the cached path is the one under test, then change an older unit
+``_unit_marks`` keeps a unit's mark beside the stats of its directory and segments, and
+reuses it while those stats hold: an older unit once its files are past the racy window,
+the newest unit once a full read finds it quiet. These tests let the units age past the
+racy window first, so the cached path is the one under test, then change a cached unit
 in each way the full mark would notice and require the warm read to equal a cold fold.
-The last test pins the cost: an empty warm read grows by at most two file system calls
-per older unit.
+The cost tests pin both sides: an empty warm read of a quiet slot costs about two file
+system calls per unit, the newest included, and a newest unit taking writes costs its
+full mark and nothing more.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import gc
 import json
 import os
 import shutil
+import time
 from typing import Any, Callable
 
 import pytest
@@ -37,6 +40,8 @@ FIRST = "acp-older"
 SECOND = "acp-newest"
 #: The racy window under test: short, so a test waits a fraction of a second for it.
 RACY_NS = 50_000_000
+#: A racy window no test outlasts, so a unit written during the test stays "being written".
+WRITING_NS = 3_600_000_000_000
 
 
 @pytest.fixture(autouse=True)
@@ -98,28 +103,46 @@ def _read_until_cached(units: tuple[str, ...], unit_id: str, *, slot: str = SLOT
     wait_until(cached, interval=0.02, describe=lambda: f"{unit_id} was never cached")
 
 
-def _warm_with_older_cached() -> tuple[str, ...]:
-    """Two units, warm, aged past the racy window, and FIRST's mark cached."""
+def _two_units() -> tuple[str, ...]:
     _unit(FIRST)
     _unit(SECOND)
     for step in range(4):
         _ledger(FIRST, goal="original goal", event=f"a{step}", event_kind="progress")
-    _ledger(SECOND, event="b", event_kind="progress")
+    _ledger(SECOND, goal="original goal", event="b", event_kind="progress")
     units = (FIRST, SECOND)
     assert _warm(units) == _cold(units)
-    _read_until_cached(units, FIRST)
-    assert _warm(units) == _cold(units)
-    assert not _cached(SECOND), "the newest unit must always read its full mark"
     return units
 
 
-def _grow(_units: tuple[str, ...]) -> None:
-    _ledger(FIRST, event="late from the older unit", event_kind="progress")
+def _warm_with_older_cached() -> tuple[str, ...]:
+    """Two units, warm, FIRST's mark cached and SECOND freshly written, so not cached."""
+    units = _two_units()
+    _read_until_cached(units, FIRST)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(mark_cache, "_MARK_RACY_NS", WRITING_NS)
+        _ledger(SECOND, event="b while the older unit is cached", event_kind="progress")
+        assert _warm(units) == _cold(units)
+    assert _cached(FIRST)
+    assert not _cached(SECOND), "a newest unit written within the racy window was cached"
+    return units
 
 
-def _rewrite_same_size(_units: tuple[str, ...]) -> None:
+def _warm_with_newest_cached() -> tuple[str, ...]:
+    """Two units, warm, aged past the racy window, and both marks cached."""
+    units = _two_units()
+    _read_until_cached(units, SECOND)
+    assert _warm(units) == _cold(units)
+    assert _cached(FIRST) and _cached(SECOND)
+    return units
+
+
+def _grow(unit_id: str) -> None:
+    _ledger(unit_id, event="late from the cached unit", event_kind="progress")
+
+
+def _rewrite_same_size(unit_id: str) -> None:
     # Same length, so only the timestamps move: the weakest change a stat can see.
-    for path in lg.segment_paths(lg.KIND_SESSION, FIRST):
+    for path in lg.segment_paths(lg.KIND_SESSION, unit_id):
         text = path.read_text()
         if "original goal" in text:
             path.write_text(text.replace("original goal", "REWRITTEN GO"))
@@ -127,17 +150,17 @@ def _rewrite_same_size(_units: tuple[str, ...]) -> None:
     raise AssertionError("nothing to rewrite")
 
 
-def _recreate_on_the_same_inode(_units: tuple[str, ...]) -> None:
-    """Remove FIRST and create it again, with the new bytes on the OLD inode."""
-    head = lg.crew_log_path(lg.KIND_SESSION, FIRST)
+def _recreate_on_the_same_inode(unit_id: str) -> None:
+    """Remove *unit_id* and create it again, with the new bytes on the OLD inode."""
+    head = lg.crew_log_path(lg.KIND_SESSION, unit_id)
     keep = head.parent / "keep.tmp"
     os.link(head, keep)
     old_inode = os.stat(head).st_ino
-    for path in lg.segment_paths(lg.KIND_SESSION, FIRST):
+    for path in lg.segment_paths(lg.KIND_SESSION, unit_id):
         path.unlink()
     crew_log_emit.reset_caches()
-    _unit(FIRST)
-    _ledger(FIRST, goal="after the recreate", event="fresh", event_kind="progress")
+    _unit(unit_id)
+    _ledger(unit_id, goal="after the recreate", event="fresh", event_kind="progress")
     fresh = head.read_bytes()
     with open(keep, "r+b") as handle:
         handle.truncate(0)
@@ -147,21 +170,21 @@ def _recreate_on_the_same_inode(_units: tuple[str, ...]) -> None:
     crew_log_emit.reset_caches()
 
 
-def _roll_a_new_segment(_units: tuple[str, ...]) -> None:
-    _ledger(FIRST, event="into the next segment", event_kind="progress")
-    _split_into_segments(lg.KIND_SESSION, FIRST, 4)
+def _roll_a_new_segment(unit_id: str) -> None:
+    _ledger(unit_id, event="into the next segment", event_kind="progress")
+    _split_into_segments(lg.KIND_SESSION, unit_id, 4)
 
 
-def _trim_leading_segments(_units: tuple[str, ...]) -> None:
-    lg.crew_log_path(lg.KIND_SESSION, FIRST).unlink()
+def _trim_leading_segments(unit_id: str) -> None:
+    lg.crew_log_path(lg.KIND_SESSION, unit_id).unlink()
 
 
-def _delete_the_unit(_units: tuple[str, ...]) -> None:
-    for path in lg.segment_paths(lg.KIND_SESSION, FIRST):
+def _delete_the_unit(unit_id: str) -> None:
+    for path in lg.segment_paths(lg.KIND_SESSION, unit_id):
         path.unlink()
 
 
-@pytest.mark.parametrize(
+_CHANGES = pytest.mark.parametrize(
     "change",
     [
         _grow,
@@ -173,9 +196,19 @@ def _delete_the_unit(_units: tuple[str, ...]) -> None:
     ],
     ids=lambda change: change.__name__.strip("_"),
 )
+
+
+@_CHANGES
 def test_a_cached_older_unit_that_changed_reads_as_a_cold_fold(change: Callable[..., None]):
     units = _warm_with_older_cached()
-    change(units)
+    change(FIRST)
+    assert _warm(units) == _cold(units)
+
+
+@_CHANGES
+def test_a_cached_newest_unit_that_changed_reads_as_a_cold_fold(change: Callable[..., None]):
+    units = _warm_with_newest_cached()
+    change(SECOND)
     assert _warm(units) == _cold(units)
 
 
@@ -250,6 +283,70 @@ def _counting(monkeypatch) -> dict[str, int]:
     return counts
 
 
+def _age_past_the_racy_window(units: tuple[str, ...]) -> None:
+    """Wait until no directory or segment of *units* moved within the racy window."""
+
+    def quiet() -> bool:
+        newest = 0
+        for unit_id in units:
+            for path in (_unit_dir(unit_id), *lg.segment_paths(lg.KIND_SESSION, unit_id)):
+                info = os.lstat(path)
+                newest = max(newest, info.st_mtime_ns, info.st_ctime_ns)
+        return newest < time.time_ns() - RACY_NS
+
+    wait_until(quiet, interval=0.02, describe=lambda: f"{units} never went quiet")
+
+
+def test_an_empty_warm_read_of_a_quiet_slot_costs_two_calls_per_unit_newest_included():
+    units = tuple(f"acp-quiet-{n:02d}" for n in range(8))
+    for unit_id in units:
+        _unit(unit_id)
+        _ledger(unit_id, event=unit_id, event_kind="progress")
+    assert _warm(units) == _cold(units)
+    _age_past_the_racy_window(units)
+    # The first read after the slot went quiet stamps every unit; the next is the idle one.
+    assert _warm(units) == _cold(units)
+
+    with pytest.MonkeyPatch.context() as patch:
+        counts = _counting(patch)
+        crew_log.fold_slot_warm("ledger", units, slot=SLOT)
+    assert counts["calls"] <= 2 * len(units) + 4, counts
+    assert _warm(units) == _cold(units)
+
+
+def test_a_newest_unit_taking_writes_costs_its_full_mark_and_nothing_more(monkeypatch):
+    units = _warm_with_newest_cached()
+    home = str(data_home())
+    monkeypatch.setattr(mark_cache, "_MARK_RACY_NS", WRITING_NS)
+    newest_dir = str(_unit_dir(SECOND))
+    stamped: list[int] = []
+    real_stamps = mark_cache._segment_stamps
+
+    def stamps(directory: str, segments: Any) -> Any:
+        if directory == newest_dir:
+            stamped.append(len(stamped))
+        return real_stamps(directory, segments)
+
+    monkeypatch.setattr(mark_cache, "_segment_stamps", stamps)
+    for step in range(3):
+        _ledger(SECOND, event=f"live {step}", event_kind="progress")
+        stamped.clear()
+        with pytest.MonkeyPatch.context() as patch:
+            counts = _counting(patch)
+            psm._unit_mark(SECOND)
+            alone = counts["calls"]
+            counts["calls"] = 0
+            psm._unit_marks(units, home)
+            together = counts["calls"]
+        # The first write after the unit was cached costs one failed stamp check, which
+        # drops the entry; every later read is the full mark plus the older unit's two.
+        allowed = alone + 2 + (2 if step == 0 else 0)
+        assert together <= allowed, (step, alone, together)
+        assert len(stamped) == (1 if step == 0 else 0), (step, stamped)
+        assert not _cached(SECOND)
+        assert _warm(units) == _cold(units)
+
+
 def test_an_empty_warm_read_costs_at_most_two_calls_per_older_unit():
     sizes = (4, 16, 64)
     slots: dict[int, tuple[str, ...]] = {}
@@ -265,8 +362,10 @@ def test_an_empty_warm_read_costs_at_most_two_calls_per_older_unit():
     for size, units in slots.items():
         crew_log.fold_slot_warm("ledger", units, slot=f"s{size}")
     for size, units in slots.items():
-        # Every older unit's mark cached: the units were written in order, so the last
-        # older one is the youngest and the last to clear the racy window.
+        # Every unit's mark cached, the newest included, so each slot's read below
+        # pays the same kind of cost for its newest unit.
+        _age_past_the_racy_window(units)
+        crew_log.fold_slot_warm("ledger", units, slot=f"s{size}")
         _read_until_cached(units, units[-2], slot=f"s{size}")
         assert all(_cached(unit_id) for unit_id in units[:-1])
 

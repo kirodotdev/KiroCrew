@@ -480,6 +480,32 @@ class TestDropped:
         assert entry["meta"]["banner"] == "short label"
 
     @pytest.mark.asyncio
+    async def test_queue_instead_keeps_the_steers_paste_blocks(self, harness):
+        # Collapsed paste blocks ride the steer row, so the entry its take-back
+        # writes keeps them and its drained row draws the chips, not the paste.
+        pasted = "line one\nline two"
+        block = {"id": "p1", "seq": 1, "lines": 2, "content": pasted}
+        async with TestClient(TestServer(harness.app)) as http:
+            resp = await http.post(
+                "/api/chat",
+                json={
+                    "slot": "test",
+                    "message": f"{pasted}\nsummarise it",
+                    "steer": True,
+                    "meta": {"pastes": [block]},
+                },
+            )
+            assert resp.status == 200
+            (row,) = _steer_rows(harness.slot)
+            assert row["meta"].get("pastes") == [block]
+            await _retract(http, row["meta"]["mid"], "queue")
+
+        await steer_retract.on_dropped(harness.state, harness.slot)
+
+        (entry,) = harness.slot._queue
+        assert entry["meta"].get("pastes") == [block]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("owner", [True, False])
     async def test_queue_instead_keeps_the_steers_owner_mark(self, harness, owner):
         async with TestClient(TestServer(harness.app)) as http:

@@ -349,9 +349,17 @@ describe('useQueuedMessageActions — cancel of a server-written entry', () => {
     return { box, restoreDraft }
   }
 
+  it('a held sign-in put-back is cancelled without a restore, since its row stays', async () => {
+    const restoreDraft = vi.fn()
+    const { get } = renderActions({ rows: [{ ...queued('q1', 'held'), meta: { queueId: 'q1', written: true, withdrawable: true } } as ChatMessage], restoreDraft })
+    await act(async () => { get().onCancel('q1') })
+    expect(restoreDraft).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['resource_wake', WAKE_TEXT],
     ['mcp_app_message', '[MCP app message from "demo"]\nclicked\n[End of MCP app message]'],
+    ['webhook_message', '[Webhook message from "CI"]\nOutside text.\n\nBuild failed\n[End of webhook message]'],
   ])('a queued %s is cancelled on the server and leaves the composer draft exactly as it was', async (kind, text) => {
     const { box, restoreDraft } = composer()
     const rows = [serverWritten('q1', kind, text), queued('q2', 'then deploy')]
@@ -359,6 +367,28 @@ describe('useQueuedMessageActions — cancel of a server-written entry', () => {
     await act(async () => { get().onCancel('q1') })
     expect(restoreDraft).not.toHaveBeenCalled()
     expect(box.draft).toBe('half-typed reply')
+    expect(apiMocks.cancelQueuedMessage).toHaveBeenCalledWith('chat-1', 'q1')
+    expect(queueIdsIn(store)).toEqual(['q2'])
+  })
+
+  // The two hosts that draw the queue: ChatPane hands only a draft sink; the chat
+  // page's busy controls (busyTurnControls.ts) also hand staged files and a project.
+  it.each([
+    ['ChatPane', {}],
+    ['the chat page busy controls', { stagedFiles: () => ['a.txt'], project: () => '/p' }],
+  ])('%s: cancelling a queued decision card answer leaves the draft exactly as it was', async (_host, extra) => {
+    const { box, restoreDraft } = composer()
+    const answer = {
+      role: 'queued', content: '[Decision card: Which page?] Go with B', cls: 'msg msg-queued', ts: '',
+      meta: { queueId: 'q1', decisionCardId: 'c'.repeat(32) },
+    } as ChatMessage
+    // Even a stash record under its id restores nothing: the words are the card's.
+    queuedSendStash.set('q1', { raw: 'Go with B', sent: answer.content, files: [] } as never)
+    const { get, store } = renderActions({ rows: [answer, queued('q2', 'then deploy')], restoreDraft, ...extra })
+    await act(async () => { get().onCancel('q1') })
+    expect(restoreDraft).not.toHaveBeenCalled()
+    expect(box.draft).toBe('half-typed reply')
+    // The server's cancel is what opens the card again (test_decision_cards_busy.py).
     expect(apiMocks.cancelQueuedMessage).toHaveBeenCalledWith('chat-1', 'q1')
     expect(queueIdsIn(store)).toEqual(['q2'])
   })
@@ -509,12 +539,13 @@ describe('useQueuedMessageActions — cancel all', () => {
     expect(queueIdsIn(store)).toEqual(['sys'])
   })
 
-  it('sends no cancel for a card already in the conversation, and leaves it', async () => {
+  it('sends no cancel for a card already in the conversation, and leaves it, unless it is held', async () => {
     const done = { ...queued('q1', 'run the tests'), meta: { queueId: 'q1', written: true } } as ChatMessage
-    const rows = [done, queued('q2', 'then deploy')]
+    const held = { ...queued('q3', 'held'), meta: { queueId: 'q3', written: true, withdrawable: true } } as ChatMessage
+    const rows = [done, queued('q2', 'then deploy'), held]
     const { get, store } = renderActions({ rows })
-    await act(async () => { get().onCancelAll(['q1', 'q2']) })
-    expect(apiMocks.cancelQueuedMessage.mock.calls).toEqual([['chat-1', 'q2']])
+    await act(async () => { get().onCancelAll(['q1', 'q2', 'q3']) })
+    expect(apiMocks.cancelQueuedMessage.mock.calls).toEqual([['chat-1', 'q2'], ['chat-1', 'q3']])
     expect(queueIdsIn(store)).toEqual(['q1'])
   })
 

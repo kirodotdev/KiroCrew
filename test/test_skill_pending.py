@@ -300,22 +300,25 @@ def test_redaction_breaking_script_aborts_promotion(loader, monkeypatch):
 
 
 def test_failed_move_restores_meta(loader, monkeypatch):
-    """If the promotion move fails after .meta.json was removed, the metadata is
-    restored so the candidate isn't stranded in pending without it."""
-    import kiro_crew.skills as S
-
+    """A refused promotion rename leaves the candidate whole in pending, with its
+    .meta.json restored, and nothing live: no copy is made in its place."""
     _stage(loader, "movefail")
-    meta = loader._pending_root() / "movefail" / ".meta.json"
+    candidate = loader._pending_root() / "movefail"
+    meta = candidate / ".meta.json"
     orig_bytes = meta.read_bytes()
+    rename = os.rename
 
-    def _boom(*a, **k):
-        raise OSError("dest unwritable")
+    def held(src, dst, *a, **k):
+        if Path(src) == candidate:
+            raise PermissionError(13, "a file in the candidate is held open", str(src))
+        return rename(src, dst, *a, **k)
 
-    monkeypatch.setattr(S.shutil, "move", _boom)
+    monkeypatch.setattr(os, "rename", held)
     with pytest.raises(PendingApprovalRefused) as refused:
         loader.approve_pending_skill_checked("movefail")
     assert refused.value.reason == "promotion_failed"
     assert meta.exists() and meta.read_bytes() == orig_bytes
+    assert (candidate / "SKILL.md").exists()
     assert not (loader._dir / "auto" / "movefail").exists()
 
 

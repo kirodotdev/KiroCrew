@@ -20,7 +20,12 @@ the run marker names wherever the port's listener can be looked up.
 Windows keeps the stop-and-spawn path (its ``execv`` starts a new process), and so
 does every gateway that refuses or cannot answer the request: an older build, a
 gateway the ownership proof refuses, a wedged one. Once the gateway has accepted,
-nothing here starts another: a supervisor may be the one starting it.
+nothing here starts another: a supervisor may be the one starting it. One refusal
+stops the command instead: a worktree removal or a cutover in progress
+(:data:`HELD_OFF_CODES`), which a stop and spawn would cut all the same, or a policy
+file the new gateway could not read. That stop asks the gateway for the removal and
+cutover codes before it ends it
+(:func:`kiro_crew.cli_server_stop._refuse_if_held_off`).
 
 Every name shared with :mod:`kiro_crew.cli_server_restart` is read from it at call
 time, so a patch through the ``kiro_crew.cli_server`` facade reaches this module too.
@@ -33,9 +38,11 @@ import json
 import sys
 import urllib.error
 import urllib.request
+from typing import NoReturn
 
 from kiro_crew import cli_server_restart as _restart_cli
 from kiro_crew import platform_compat
+from kiro_crew.cli_server_stop import EXIT_HELD_OFF, HELD_OFF_WORK
 from kiro_crew.terminal_safe import safe_terminal_line
 
 #: Seconds the restart request may take to be answered; the restart itself runs after.
@@ -43,6 +50,13 @@ _ASK_TIMEOUT_SECS = 15
 
 #: The request body: the gate's restart mode, alone.
 _RESTART_BODY = b'{"restart":true}'
+
+#: The codes the gateway refuses its restart with while a worktree removal or a cutover
+#: runs (``kiro_crew.restart_pending``). Stopping the gateway and spawning a new one
+#: would cut that work all the same, so these are no reason to fall back: the command
+#: says why, restarts nothing and exits :data:`EXIT_HELD_OFF`. So does an unreadable
+#: policy file: the spawned gateway would exit on it, with the working one stopped.
+HELD_OFF_CODES = frozenset({*HELD_OFF_WORK, "restart_policy_unusable"})
 
 
 def restart_in_place(port: int, *, headless: bool | None) -> bool:
@@ -55,7 +69,7 @@ def restart_in_place(port: int, *, headless: bool | None) -> bool:
     """
     if not platform_compat.IS_POSIX:
         return False
-    secret = _restart_cli.read_local_secret(port, dial_host=_restart_cli._CLI_LOOPBACK)
+    secret = _restart_cli.read_local_secret(port, dial_host=_restart_cli.loopback_dial_host(port))
     if not secret:
         return False
     prior_pid = _restart_cli.run_marker.read_pid(port)
@@ -113,9 +127,11 @@ def _ask_restart(port: int, secret: str) -> bool:
     accepts. A refusal the gateway explains (409) is printed in one line. Every
     other answer, and no answer, is ``False`` without a word, the 403 an
     unsupervised gateway answers included: the stop-and-spawn path that follows
-    is the restart this command always made.
+    is the restart this command always made. A 409 with one of
+    :data:`HELD_OFF_CODES` is the one exception: it exits :data:`EXIT_HELD_OFF`
+    with the gateway's sentence and stops nothing.
     """
-    url = f"http://{_restart_cli._CLI_LOOPBACK}:{port}/api/restart/when-idle"
+    url = f"http://{_restart_cli.loopback_url_host(port)}:{port}/api/restart/when-idle"
     headers = {"Content-Type": "application/json", "X-Internal-Secret": secret}
     req = urllib.request.Request(url, data=_RESTART_BODY, headers=headers, method="POST")
     try:
@@ -129,8 +145,11 @@ def _ask_restart(port: int, secret: str) -> bool:
         return False
     except urllib.error.HTTPError as e:
         if e.code == 409:
+            answer = _error_body(e)
+            if answer.get("code") in HELD_OFF_CODES:
+                _refuse_held_off(port, str(answer["code"]), _refusal_reason(answer, e.code))
             print(
-                f"ℹ️ The gateway did not restart in place ({_refusal_reason(e)}); "
+                f"ℹ️ The gateway did not restart in place ({_refusal_reason(answer, e.code)}); "
                 "stopping it and starting a new one."
             )
         return False
@@ -139,20 +158,38 @@ def _ask_restart(port: int, secret: str) -> bool:
     return isinstance(body, dict) and body.get("ok") is True and body.get("status") == "restarting"
 
 
-def _refusal_reason(error: urllib.error.HTTPError) -> str:
+def _error_body(error: urllib.error.HTTPError) -> dict:
+    """A refusal's JSON body, or ``{}`` when it has none."""
+    try:
+        body = json.loads(error.read())
+    except Exception:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _refusal_reason(answer: dict, status: int) -> str:
     """The gateway's own sentence for a 409, as one terminal-safe line without its final period.
 
     The line wraps it in parentheses, where the period would read ``(....);``.
     """
-    try:
-        body = json.loads(error.read())
-    except Exception:
-        body = None
-    sentence = body.get("error") if isinstance(body, dict) else None
+    sentence = answer.get("error")
     if not isinstance(sentence, str) or not sentence.strip():
-        return f"HTTP {error.code}"
+        return f"HTTP {status}"
     line = safe_terminal_line(sentence).rstrip()
     return line[:-1] if line.endswith(".") and len(line) > 1 else line
+
+
+def _refuse_held_off(port: int, code: str, reason: str) -> NoReturn:
+    """Say why one of :data:`HELD_OFF_CODES` holds the restart off, record it, and exit."""
+    _restart_cli.sel().log_api_access(
+        caller="cli",
+        operation="gateway_restart",
+        outcome="denied",
+        source="cli",
+        resources=f"port={port} via=in_place reason={code}",
+    )
+    print(f"❌ The gateway refused to restart: {reason}. Nothing was stopped.")
+    sys.exit(EXIT_HELD_OFF)
 
 
 def _new_generation_serves(port: int, old_secret: str) -> bool:
@@ -164,7 +201,7 @@ def _new_generation_serves(port: int, old_secret: str) -> bool:
     process the run marker names must hold the port, the check the stop-and-spawn
     path makes (:func:`kiro_crew.cli_server_restart._replacement_is_serving`).
     """
-    secret = _restart_cli.read_local_secret(port, dial_host=_restart_cli._CLI_LOOPBACK)
+    secret = _restart_cli.read_local_secret(port, dial_host=_restart_cli.loopback_dial_host(port))
     if not secret or secret == old_secret:
         return False
     if _restart_cli._probe_gateway_ready(port) != 200:

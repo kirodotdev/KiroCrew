@@ -367,3 +367,124 @@ def test_runtime_reuses_clients_oversize_drain_helper():
 
     assert runtime_mod._drain_oversize_line is client_mod._drain_oversize_line
     assert runtime_mod.OversizeLineUnrecoverable is client_mod.OversizeLineUnrecoverable
+
+
+# ── kiro-cli's order: the envelope ``id`` after its ``result`` ──
+#
+# kiro-cli writes every reply as ``{"jsonrpc":"2.0","result":{...},"id":N}`` (each
+# live capture under ``test/fixtures/acp_frames/kiro/``), so the head a drain keeps
+# never holds the envelope id. The fill puts that id past the 4096-byte head, as it
+# is for a real reply over 10 MB.
+_FILL = b"W" * 20_000
+
+
+async def _handled(reader, queue) -> None:
+    """Feed a marker frame after the oversize line and wait for it: the reader
+    handles lines in order, so once it arrives the oversize line was handled."""
+    _feed(reader, {"method": "session/update", "params": {"sessionId": "sMark"}})
+    marker = await _next(queue)
+    assert marker.params["sessionId"] == "sMark"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [b'"result":{"sessionId":"s1","modes":"', b'"error":{"m":"'],
+    ids=["result", "error"],
+)
+async def test_a_result_first_oversize_reply_fails_its_awaited_request_at_once(payload):
+    from kiro_crew.acp.session_handle import AcpFrameTooLarge
+
+    rt, _, proc = _make_runtime()
+    reader = asyncio.StreamReader(limit=256)
+    proc.stdout = reader
+    q = _register(rt, "sA", "sMark")
+    future: asyncio.Future = asyncio.get_running_loop().create_future()
+    rt._pending_requests[7] = future
+    task = await _start_reader(rt)
+    try:
+        frame = b'{"jsonrpc":"2.0",' + payload + _FILL + b'"},"id":7}\n'
+        reader.feed_data(frame)
+        await _handled(reader, q["sMark"])
+        # Failed by the time the next frame is read, not when a timeout ends it.
+        assert future.done(), "the oversize reply left its request waiting for its timeout"
+        with pytest.raises(AcpFrameTooLarge) as excinfo:
+            future.result()
+        assert f"{len(frame):,} bytes" in str(excinfo.value)
+        assert 7 not in rt._pending_requests
+        assert not rt._dead
+    finally:
+        if not future.done():
+            future.cancel()
+        await _stop_reader(task)
+
+
+@pytest.mark.asyncio
+async def test_a_result_first_oversize_prompt_reply_ends_its_sessions_turn():
+    from kiro_crew.acp.structured_error_data import OVERSIZE_REPLY_DATA
+
+    rt, _, proc = _make_runtime()
+    reader = asyncio.StreamReader(limit=256)
+    proc.stdout = reader
+    q = _register(rt, "sA", "sMark")
+    rt._routed_requests[6] = "sA"
+    task = await _start_reader(rt)
+    try:
+        reader.feed_data(b'{"jsonrpc":"2.0","result":{"stopReason":"' + _FILL + b'"},"id":6}\n')
+        await _handled(reader, q["sMark"])
+        replies = []
+        while not q["sA"].empty():
+            replies.append(q["sA"].get_nowait())
+        assert [(m.id, m.error["data"]) for m in replies if m.error] == [(6, OVERSIZE_REPLY_DATA)]
+        assert 6 not in rt._routed_requests
+    finally:
+        await _stop_reader(task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "frame",
+    [
+        # kiro-cli's own request: method first, the id last, the same number as ours.
+        b'{"jsonrpc":"2.0","method":"session/request_permission","params":{"x":"'
+        + _FILL
+        + b'"},"id":3}\n',
+        # A notification carries no id at all.
+        b'{"jsonrpc":"2.0","method":"session/update","params":{"x":"' + _FILL + b'"}}\n',
+        # No envelope id, and the result's last nested object ends in one.
+        b'{"jsonrpc":"2.0","result":{"a":"' + _FILL + b'","b":{"id":3}}}\n',
+    ],
+    ids=["host-request", "notification", "nested-trailing-id"],
+)
+async def test_an_oversize_frame_that_answers_none_of_ours_fails_nothing(frame):
+    rt, _, proc = _make_runtime()
+    reader = asyncio.StreamReader(limit=256)
+    proc.stdout = reader
+    q = _register(rt, "sA", "sMark")
+    future: asyncio.Future = asyncio.get_running_loop().create_future()
+    rt._pending_requests[3] = future
+    task = await _start_reader(rt)
+    try:
+        reader.feed_data(frame)
+        await _handled(reader, q["sMark"])
+        assert not future.done()
+        assert 3 in rt._pending_requests
+        assert q["sA"].empty()
+        assert not rt._dead
+    finally:
+        future.cancel()
+        await _stop_reader(task)
+
+
+def test_the_oversize_frame_id_is_read_from_the_tail_when_the_payload_comes_first():
+    rid = runtime_mod._oversize_frame_request_id
+    head = b'{"jsonrpc":"2.0","result":{"availableModes":[{"id":"kiro_default"}'
+    assert rid(head, b'"}]},"id":12}\n') == 12
+    assert rid(b'{"jsonrpc":"2.0","error":{"code":-32603,', b'"x"},"id":9}') == 9
+    # A "method" field inside a payload that opens the envelope is the payload's.
+    assert rid(b'{"jsonrpc":"2.0","result":{"tools":[{"method":"x"}', b'"}]},"id":8}') == 8
+    # Id first: read from the head, whatever the tail says.
+    assert rid(b'{"jsonrpc":"2.0","id":12,"result":{', b'"},"id":4}\n') == 12
+    assert rid(head, b'"}]},"b":{"id":4}}\n') is None
+    assert rid(head, b'"}]},"method":"x","id":4}\n') is None
+    assert rid(head) is None

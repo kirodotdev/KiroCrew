@@ -171,9 +171,7 @@ async def _run_oracle(recorder: _Recorder, questions, *, timeout_ms=5000, model=
         await server.close()
 
 
-# ---------------------------------------------------------------------------
 # The request that goes over the wire
-# ---------------------------------------------------------------------------
 
 
 class TestRequestShape:
@@ -187,9 +185,18 @@ class TestRequestShape:
         """``provider.api_key`` is agent-writable: a literal there could be any
         secret the agent read, so it is not a credential and nothing is sent."""
         rec = _Recorder(body=_ok_body({"is_urgent": _yes()}))
-        with pytest.raises(JevProtocolError, match="no api key"):
+        with pytest.raises(JevProtocolError, match="no api key") as raised:
             asyncio.run(_run(rec, [URGENT], api_key="sk-live-abc"))
         assert rec.requests == []
+        # Not "No key" on the Decisions card: a saved key would not be read either.
+        assert not hasattr(raised.value, "failure")
+
+    def test_a_reference_to_another_entry_is_not_a_missing_key(self):
+        rec = _Recorder(body=_ok_body({"is_urgent": _yes()}))
+        with pytest.raises(JevProtocolError, match="no api key") as raised:
+            asyncio.run(_run(rec, [URGENT], api_key="secret://ANOTHER_KEY"))
+        assert rec.requests == []
+        assert not hasattr(raised.value, "failure")
 
     @pytest.mark.parametrize(
         "model",
@@ -302,9 +309,7 @@ class TestRequestShape:
             _to_wire("hi", "jev-latest", [object()])  # type: ignore[list-item]
 
 
-# ---------------------------------------------------------------------------
 # 200: parsing each answer type back into the question's own units
-# ---------------------------------------------------------------------------
 
 
 class TestSuccessfulParse:
@@ -355,9 +360,7 @@ class TestSuccessfulParse:
         assert asyncio.run(_run(rec, [URGENT]))["is_urgent"].p == pytest.approx(0.3)
 
 
-# ---------------------------------------------------------------------------
 # Response metadata: model, usage and request id, read off a successful call
-# ---------------------------------------------------------------------------
 
 
 class TestResponseMetadata:
@@ -468,9 +471,7 @@ class TestResponseMetadata:
         assert len(oracle.last_response_meta["provider_model"]) == _META_STR_MAX
 
 
-# ---------------------------------------------------------------------------
 # Failures: each raises, so the gate can convert it into None + a logged reason
-# ---------------------------------------------------------------------------
 
 
 class TestLocalModelServer:
@@ -649,8 +650,9 @@ class TestFailures:
     def test_no_api_key_raises_before_any_request(self):
         """An empty bearer would come back 401 and be indistinguishable from a bad key."""
         rec = _Recorder(body=_ok_body({"is_urgent": _yes(0.1)}))
-        with pytest.raises(JevProtocolError, match="no api key"):
+        with pytest.raises(JevProtocolError, match="no api key") as raised:
             asyncio.run(_run(rec, [URGENT], api_key=""))
+        assert raised.value.failure == "no_key"
         assert rec.requests == [], "nothing may reach the network without a key"
 
     def test_no_questions_raises(self):
@@ -659,9 +661,7 @@ class TestFailures:
             asyncio.run(_run(rec, []))
 
 
-# ---------------------------------------------------------------------------
 # api_key resolution
-# ---------------------------------------------------------------------------
 
 
 class TestResponseBound:
@@ -792,7 +792,8 @@ class TestResolveApiKey:
             constructed == []
         ), "only TYPESAFE_API_KEY may be read; nothing else touches the vault"
 
-    def test_a_vault_error_resolves_to_empty_rather_than_raising(self, monkeypatch, tmp_path):
+    def test_a_vault_that_cannot_be_read_is_not_a_missing_key(self, monkeypatch, tmp_path):
+        """The key may be there, so the Decisions card must not ask for one."""
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
         import kiro_crew.secrets.vault as vault_mod
 
@@ -801,12 +802,13 @@ class TestResolveApiKey:
                 raise OSError("vault key unreadable")
 
         monkeypatch.setattr(vault_mod, "SecretVault", _Vault)
-        assert resolve_api_key("secret://ANY") == ""
+        with pytest.raises(JevProtocolError, match="vault could not be read") as raised:
+            resolve_api_key("secret://TYPESAFE_API_KEY")
+        assert not hasattr(raised.value, "failure")
+        assert "unreadable" not in str(raised.value)
 
 
-# ---------------------------------------------------------------------------
 # Defaults
-# ---------------------------------------------------------------------------
 
 
 class TestProviderDefaults:
@@ -837,9 +839,7 @@ class TestProviderDefaults:
         assert set(wire["questions"]) == {CHOICE.id, URGENT.id}
 
 
-# ---------------------------------------------------------------------------
 # Noul and Score: the provider's other two question types
-# ---------------------------------------------------------------------------
 
 IS_URGENT = Noul(
     id="is_urgent",
@@ -969,9 +969,7 @@ class TestNoulAndScoreParse:
             asyncio.run(_run(rec, [IS_URGENT, FRUSTRATION, CHOICE]))
 
 
-# ---------------------------------------------------------------------------
 # Cloudflare Workers AI envelope (Clef)
-# ---------------------------------------------------------------------------
 
 
 def _cf_envelope(answers, *, success=True, model="clef-flash"):
@@ -1124,9 +1122,7 @@ class TestCloudflareEnvelope:
         assert _to_wire("hi", model, [URGENT])["model"] == model
 
 
-# ---------------------------------------------------------------------------
 # Connection reuse: one persistent client per loop, shared by every oracle
-# ---------------------------------------------------------------------------
 
 
 class _PeerRecorder(_Recorder):
@@ -1377,9 +1373,7 @@ class TestConnectionReuse:
         ]
 
 
-# ---------------------------------------------------------------------------
 # The persistent client: HTTP/2 where offered, and an early, empty warm-up
-# ---------------------------------------------------------------------------
 
 
 class _HeadRecorder(_Recorder):
@@ -1440,9 +1434,7 @@ class TestPersistentClient:
         assert asyncio.run(scenario())["is_urgent"].p == pytest.approx(0.8)
 
 
-# ---------------------------------------------------------------------------
 # A host whose only way out is a forward proxy
-# ---------------------------------------------------------------------------
 
 
 class _TargetRecorder(_Recorder):
@@ -1509,7 +1501,22 @@ class TestForwardProxy:
         monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
         assert asyncio.run(impl_jev._proxy_for(endpoint)) is None
 
-    def test_a_socks_proxy_is_not_passed_to_the_client(self, monkeypatch):
-        # httpx needs its socks extra for one, which the product does not ship.
-        monkeypatch.setenv("HTTPS_PROXY", "socks5://proxy.invalid:1080")
-        assert asyncio.run(impl_jev._proxy_for("https://decisions.invalid/v1/systemone")) is None
+    @pytest.mark.parametrize("variable", ["HTTPS_PROXY", "ALL_PROXY"])
+    def test_a_schemeless_proxy_with_userinfo_is_an_http_proxy(self, monkeypatch, variable):
+        # httpx is not aiohttp: it reads ``user:pw@host:port`` as an HTTP proxy, as on main.
+        for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+            monkeypatch.delenv(name.lower(), raising=False)
+        monkeypatch.setenv(variable, "kc:pw@proxy.invalid:3128")
+        assert (
+            asyncio.run(impl_jev._proxy_for("https://decisions.invalid/v1/systemone"))
+            == "http://kc:pw@proxy.invalid:3128"
+        )
+
+    def test_an_unsupported_proxy_refuses_a_direct_connection(self, monkeypatch):
+        # httpx needs its socks extra for SOCKS and cannot speak FTP either.
+        monkeypatch.setenv("HTTPS_PROXY", "socks5://user:secret@proxy.invalid:1080")
+        with pytest.raises(impl_jev.ProviderProtocolError) as caught:
+            asyncio.run(impl_jev._proxy_for("https://decisions.invalid/v1/systemone"))
+        assert "socks5://proxy.invalid:1080" in str(caught.value)
+        assert "user:secret" not in str(caught.value)

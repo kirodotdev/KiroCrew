@@ -57,7 +57,7 @@ export interface CodeFenceSpan {
 /** Line text bounds in `text` for CommonMark line endings (`\r\n`, `\r`,
  *  `\n`), matching how `parseBlocks` splits lines. `starts[i]` and `ends[i]`
  *  are the offsets of line i+1's first char and one past its last char. */
-function lineBounds(text: string): { starts: number[]; ends: number[] } {
+export function lineBounds(text: string): { starts: number[]; ends: number[] } {
   const starts = [0]
   const ends: number[] = []
   for (let i = 0; i < text.length; i++) {

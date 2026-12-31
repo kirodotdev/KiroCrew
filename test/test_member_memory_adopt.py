@@ -8,6 +8,7 @@ for a store no crewmate owns, and only when named.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import unittest.mock
 
@@ -74,6 +75,26 @@ async def _created_then_deleted(client: TestClient, name: str) -> tuple[str, str
 
 
 class TestAdoptingAnOwnerlessStore:
+    @pytest.mark.asyncio
+    async def test_adoption_is_refused_when_the_kept_stores_copies_cannot_be_ended(
+        self, monkeypatch
+    ) -> None:
+        """A copy left running into the kept store must end before a new bot owns it."""
+        from kiro_crew import memory_copy_job
+
+        async with TestClient(TestServer(_app())) as client:
+            store, _member_id = await _created_then_deleted(client, "reviewer")
+
+            def locked(*_args, **_kwargs):
+                raise memory_copy_job.StoreBusy("database is locked")
+
+            monkeypatch.setattr(memory_copy_job, "hold_file", locked)
+            adopted = await _create(client, "scout", adopt_memory_store=store)
+            assert adopted.status >= 400, await adopted.text()
+        assert "scout" not in KiroCrewConfig.load().agents or (
+            KiroCrewConfig.load().agents["scout"].memory_store != store
+        )
+
     @pytest.mark.asyncio
     async def test_a_new_crewmate_takes_the_kept_store_and_its_identity(self) -> None:
         async with TestClient(TestServer(_app())) as client:
@@ -169,6 +190,48 @@ class TestAdoptingAnOwnerlessStore:
             assert opened.status == 200, await opened.text()
         slot = state.get_slot(key)
         assert slot is not None and slot.agent == "scout"
+
+    @pytest.mark.asyncio
+    async def test_an_adopt_after_a_delete_no_gateway_saw_gives_none_of_the_old_reports(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        # The CLI's delete runs with no gateway state; this gateway still holds a
+        # report for the deleted Bot's thread, and that Bot's worker is still open.
+        from chat_test_helpers import _make_state
+        from members_dm_thread_helpers import _make_members_app
+
+        from kiro_crew.dashboard import mate_thread_wakes as wakes
+        from kiro_crew.members import DM_SLOT_MODE, write_dm_binding
+        from kiro_crew.testing.wait import async_wait_until
+
+        state = _make_state(tmp_path)
+        gateway = _make_members_app(state)
+        for route in _app().router.routes():
+            gateway.router.add_route(route.method, route.resource.canonical, route.handler)
+        async with (
+            TestClient(TestServer(_app())) as no_gateway,
+            TestClient(TestServer(gateway)) as client,
+        ):
+            created = await _create(client, "reviewer")
+            body = await created.json()
+            store, slug = body["memory_store"], body["member_id"]
+            key = member_slot_key(slug, store)
+            write_dm_binding(slug, member="reviewer", slot_key=key, memory_store=store)
+            state.get_or_create_slot(key, agent="reviewer", mode=DM_SLOT_MODE)
+            # No hidden turn starts, so what is held stays held where the test reads it.
+            monkeypatch.setattr("kiro_crew.dashboard.mate_welcome.app_is_stopping", lambda s: True)
+            worker = state.get_or_create_slot("chat-worker-old", agent="reviewer")
+            worker._created_by = key
+            wakes._record_report(state, key, worker.key, "worker", "PR #12 is green")
+            assert (await no_gateway.delete("/api/agents/reviewer")).status == 200
+            assert key in wakes._pending(state)
+
+            assert (await _create(client, "scout", adopt_memory_store=store)).status == 200
+            assert key not in wakes._pending(state)
+            wakes._record_report(state, key, worker.key, "worker", "a later turn end")
+            wakes._record_report(state, key, "chat-worker-new", "worker", "scout's own")
+            await async_wait_until(lambda: key in wakes._pending(state))
+        assert list(wakes._pending(state)[key]) == ["chat-worker-new"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("close_fails", [False, True])
@@ -291,6 +354,58 @@ class TestAdoptingAnOwnerlessStore:
             assert (await listed.json())["stores"] == [{"name": store, "former_owner": "审查员"}]
             assert (await _create(client, "scout", adopt_memory_store=store)).status == 200
         assert KiroCrewConfig.load().memory_stores[store].former_owner == ""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("deleted_from", ["dashboard", "cli"])
+    async def test_a_delete_ends_the_copies_into_the_bot_only_once_it_commits(
+        self, deleted_from: str
+    ) -> None:
+        from kiro_crew import memory_copy_job
+        from kiro_crew._sqlite_compat import sqlite3
+        from kiro_crew.config import loader
+
+        async with TestClient(TestServer(_app())) as client:
+            created = await _create(client, "reviewer")
+            store = (await created.json())["memory_store"]
+            path = memory_store_dir_for(store) / "memory.db"
+            with contextlib.closing(sqlite3.connect(str(path))) as conn:
+                memory_copy_job.migrate(conn)
+                conn.execute(
+                    "INSERT INTO memory_copy_jobs (job_id, action_id, request_digest, "
+                    "source_store, target_store, phase, started_at, updated_at, plan_json, "
+                    "cursor_json) VALUES ('j1', 'a1', 'd', 'member-x', ?, 'running', 'now', "
+                    "'now', '{}', '{}')",
+                    (store,),
+                )
+                conn.commit()
+
+            def phase() -> str:
+                with contextlib.closing(sqlite3.connect(str(path))) as read:
+                    return read.execute("SELECT phase FROM memory_copy_jobs").fetchone()[0]
+
+            async def delete() -> None:
+                if deleted_from == "dashboard":
+                    await client.delete("/api/agents/reviewer")
+                else:
+                    with unittest.mock.patch(
+                        "sys.argv", ["kirocrew", "agent", "delete", "reviewer"]
+                    ):
+                        try:
+                            await asyncio.to_thread(main)
+                        except (SystemExit, OSError):
+                            pass
+
+            def refuse(*args, **kwargs):
+                raise OSError("disk full")
+
+            with unittest.mock.patch.object(loader, "write_config_atomically", refuse):
+                await delete()
+            # The write failed: the bot is still there and so is its copy.
+            assert "reviewer" in KiroCrewConfig.load().agents
+            assert phase() == "running"
+            await delete()
+            assert "reviewer" not in KiroCrewConfig.load().agents
+            assert phase() == "ended"
 
     @pytest.mark.asyncio
     async def test_a_same_named_create_without_asking_still_starts_fresh(self) -> None:
@@ -535,3 +650,16 @@ class TestTheLockedWriteRechecks:
         cfg.agents["scout"] = KiroCrewAgentConfig(kiro_agent="kirocrew")
         with pytest.raises(UnknownMemoryStore, match="kept under another name"):
             adopt_member_memory(cfg, "scout", store)
+
+
+def test_a_delete_keeps_no_store_another_bot_owns():
+    """Two Bots bound to one store (a config gap): deleting the one that does not own
+    it neither stamps the store nor hands it back to end the owner's copies."""
+    from kiro_crew.member_memory_adopt import stamp_former_owner
+
+    doc = {"memory_stores": {"member-ana": {"memory_version": 2, "owner_member": "ana"}}}
+    entry = {"memory_store": "member-ana"}
+    assert stamp_former_owner(doc, entry, "bo") is None
+    assert "former_owner" not in doc["memory_stores"]["member-ana"]
+    assert stamp_former_owner(doc, entry, "ana") == "member-ana"
+    assert doc["memory_stores"]["member-ana"]["former_owner"] == "ana"

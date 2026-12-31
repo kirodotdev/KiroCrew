@@ -341,6 +341,74 @@ class TestRun:
         args = parser.parse_args(["connected-computer", *argv])
         assert cli.run(args) == expected
 
+    @pytest.mark.parametrize("switch", [True, False, None])
+    def test_preview_reports_the_switch_with_unknown_kept_apart(
+        self, monkeypatch, capsys, store, switch
+    ):
+        from kiro_crew.connected_computers import flag
+
+        grant = store.add(helpers._grant())
+        monkeypatch.setattr(cli, "_store", lambda: store)
+        monkeypatch.setattr(cli, "_sharing_supported", lambda: True)
+        monkeypatch.setattr(flag, "local_switch", lambda cfg=None: switch)
+        monkeypatch.setattr(flag, "local_enabled", lambda cfg=None: switch is True)
+        assert cli.run(argparse.Namespace(cc_command="preview")) == 0
+        assert json.loads(capsys.readouterr().out) == {"enabled": switch is True, "switch": switch}
+        # Only a switch read as off is the Off; it is kept in the data home's
+        # own store, which every desktop app on this data home reads.
+        assert store.get(grant.grant_id).active is (switch is not False)
+
+    @staticmethod
+    def _read_off(monkeypatch, store):
+        from kiro_crew.connected_computers import flag
+
+        monkeypatch.setattr(cli, "_store", lambda: store)
+        monkeypatch.setattr(cli, "_sharing_supported", lambda: True)
+        monkeypatch.setattr(flag, "local_switch", lambda cfg=None: False)
+        monkeypatch.setattr(flag, "local_enabled", lambda cfg=None: False)
+        assert cli.run(argparse.Namespace(cc_command="preview")) == 0
+
+    def test_preview_off_moves_the_off_generation_with_no_active_grant(
+        self, monkeypatch, capsys, store
+    ):
+        # A consent still open holds the generation it started under; moving
+        # it is what refuses that consent, so an Off with no grant still runs.
+        grant = store.add(helpers._grant())
+        store.revoke(grant.grant_id)
+        assert store.active() == []
+        before = store.off_generation()
+        self._read_off(monkeypatch, store)
+        assert store.off_generation() == before + 1
+
+    def test_preview_off_writes_nothing_where_nothing_was_ever_written(
+        self, monkeypatch, capsys, store
+    ):
+        assert not store.in_use()
+        self._read_off(monkeypatch, store)
+        assert not store.in_use()
+
+    def test_preview_off_reports_the_switch_when_the_store_fails(self, monkeypatch, capsys):
+        from kiro_crew.connected_computers import flag
+
+        class _Broken:
+            def in_use(self):
+                raise VaultDocError("unreadable")
+
+        monkeypatch.setattr(cli, "_store", _Broken)
+        monkeypatch.setattr(cli, "_sharing_supported", lambda: True)
+        monkeypatch.setattr(flag, "local_switch", lambda cfg=None: False)
+        monkeypatch.setattr(flag, "local_enabled", lambda cfg=None: False)
+        assert cli.run(argparse.Namespace(cc_command="preview")) == 0
+        captured = capsys.readouterr()
+        assert json.loads(captured.out) == {"enabled": False, "switch": False}
+        assert "could not record the Off" in captured.err
+
+    def test_preview_off_linux_reads_nothing(self, monkeypatch, capsys):
+        monkeypatch.setattr(cli, "_sharing_supported", lambda: False)
+        monkeypatch.setattr(cli, "_store", lambda: pytest.fail("no store off Linux"))
+        assert cli.run(argparse.Namespace(cc_command="preview")) == 0
+        assert json.loads(capsys.readouterr().out) == {"enabled": False, "switch": False}
+
     def test_an_unknown_verb_exits_2(self, verbs):
         with pytest.raises(SystemExit) as info:
             cli.run(argparse.Namespace(cc_command="share"))

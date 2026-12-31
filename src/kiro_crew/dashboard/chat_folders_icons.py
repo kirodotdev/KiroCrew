@@ -23,22 +23,35 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_folders")
 
 _folder_icon_lock = LoopBoundLock()
 
+#: The characters a keycap emoji (``1⃣``, ``#⃣``, ``*⃣``) is drawn on.
+_KEYCAP_BASES = frozenset("0123456789#*")
+
+#: The emoji below U+1F000 whose Unicode category is not "symbol, other": ‼ ⁉
+#: are punctuation, ℹ a letter, ↔ ◻ ◼ ◽ ◾ ⤴ ⤵ math symbols, 〰 〽 punctuation.
+_NON_SYMBOL_EMOJI = frozenset(
+    {0x203C, 0x2049, 0x2139, 0x2194, 0x25FB, 0x25FC, 0x25FD, 0x25FE, 0x2934, 0x2935, 0x3030, 0x303D}
+)
+
 
 def _is_single_emoji(s: str) -> bool:
-    """True if `s` is exactly one emoji grapheme (no letters/digits/text).
+    """True if `s` is exactly one emoji grapheme, not plain text.
 
     Accepts simple emoji, variation-selector / skin-tone modified emoji, ZWJ
-    sequences (families, professions), and two-codepoint flag pairs. Rejects
-    empty strings, plain text, and multiple emoji.
+    sequences (families, professions), two-codepoint flag pairs and a keycap
+    (a digit, ``#`` or ``*``, an optional VS-16, then U+20E3). Rejects empty
+    strings, plain text, and multiple emoji.
     """
     if not s or len(s) > 16:
         return False
+    if s[0] in _KEYCAP_BASES:
+        return s[1:] in ("\u20e3", "\ufe0f\u20e3")
     modifiers = {0xFE0F, 0x200D}  # variation selector-16, zero-width joiner
 
     def _emoji_char(c: str) -> bool:
         o = ord(c)
         return (
             unicodedata.category(c).startswith("So")  # symbol, other
+            or o in _NON_SYMBOL_EMOJI
             or o > 0x1F000  # supplementary emoji planes
             or o in modifiers
             or 0x1F3FB <= o <= 0x1F3FF  # skin-tone modifiers

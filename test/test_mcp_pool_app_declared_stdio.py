@@ -92,7 +92,9 @@ def test_approval_of_another_command_under_the_same_name_does_not_admit_it(tmp_p
 
 def test_positive_control_an_operator_approved_launch_is_pooled(tmp_path, app_entry):
     mod = _approval_module()
-    approvals = _approvals_for(mod, _APP_SERVER, app_entry["command"], list(app_entry["args"]))
+    # The approval covers the entry as registered, the app's name and data folder included.
+    command, args, env = app_entry["command"], list(app_entry["args"]), app_entry.get("env")
+    approvals = _approvals_for(mod, _APP_SERVER, command, args, env)
     target_env = _rewrite(tmp_path, frozenset({_APP_SERVER}), approvals)
     # A bare key and an args-hash key, both naming the approved command.
     assert target_env

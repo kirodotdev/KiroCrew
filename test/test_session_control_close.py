@@ -3,7 +3,8 @@
 Covers closing a peer and the caller itself, including a fenced session whose
 ``_created_by`` names another, the channel-link refusal that still holds when a
 caller closes itself, and a ``SlotCloseError`` surfacing as a
-``SessionControlError`` with the same code and status, audited as denied.
+``SessionControlError`` with the same code and status, audited as denied, and the
+one ``target_not_found`` text a closed session and an unknown key share.
 
 Also pins the SEL prewarm before authorization, no ``await`` between
 ``authorize_target`` and ``close_slot``, and the pre-pop re-check: a target that
@@ -101,6 +102,36 @@ def test_close_still_refuses_a_channel_linked_caller_closing_itself(tmp_path):
     assert caller.key in state._slots
 
 
+def test_a_closed_session_and_an_unknown_key_get_the_same_next_step(tmp_path):
+    """A read, send or repeat close of a session closed a moment ago is a 404 that
+    names the way back (session_history_list, then session_revive), so the agent does
+    not retry the same call. A key that never existed gets the same words: the reply
+    must not tell the two apart."""
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    closed = _peer_target(state, "chat-2", caller)
+    asyncio.run(sc.close_target(state, caller_session_key=_key(caller), target=closed.key))
+
+    async def _refusal(target: str, operation: str) -> sc.SessionControlError:
+        with pytest.raises(sc.SessionControlError) as exc:
+            if operation == "close":
+                await sc.close_target(state, caller_session_key=_key(caller), target=target)
+            else:
+                sc.authorize_target(
+                    state, caller_session_key=_key(caller), target=target, operation=operation
+                )
+        return exc.value
+
+    reasons = set()
+    for target in (closed.key, "chat-404"):
+        for operation in ("read", "send", "close"):
+            refused = asyncio.run(_refusal(target, operation))
+            assert (refused.status, refused.code) == (404, "target_not_found")
+            reasons.add(refused.message.replace(repr(target), "<target>"))
+    (reason,) = reasons
+    assert "session_history_list" in reason and "session_revive" in reason
+
+
 def _mate_thread(state):
     """A crewmate's DM thread, the caller the member grant set auto-approves."""
     return _slot(state, "member-radar", mode=DM_SLOT_MODE)
@@ -170,7 +201,7 @@ def test_close_maps_a_close_failure_to_its_code(tmp_path, monkeypatch):
 
     from kiro_crew.dashboard import chat_handlers
 
-    async def _boom(_state, _slot, _name, *, pre_pop_check=None):
+    async def _boom(_state, _slot, _name, *, pre_pop_check=None, **_kw):
         raise chat_handlers.SlotCloseError("failed to notify the app", code="app_close_hook_failed")
 
     audited: list[tuple[str, str]] = []
@@ -220,7 +251,7 @@ def test_close_authorizes_then_acts_with_nothing_in_between(tmp_path, monkeypatc
         order.append("authorize")
         return real_authorize(*a, **kw)
 
-    async def _fake_close(_state, _slot, _name, *, pre_pop_check=None):
+    async def _fake_close(_state, _slot, _name, *, pre_pop_check=None, **_kw):
         order.append("close")
 
     monkeypatch.setattr(sc, "sel", _sel)
@@ -247,7 +278,7 @@ def test_close_reauthorizes_at_the_point_of_no_return(tmp_path, monkeypatch):
     caller = _slot(state, "chat-1")
     target = _peer_target(state, "chat-2", caller)
 
-    async def _fake_close(_state, _slot, _name, *, pre_pop_check=None):
+    async def _fake_close(_state, _slot, _name, *, pre_pop_check=None, **_kw):
         # Simulate the race: the target gains an outbound channel mirror while
         # close_slot is mid-await, then the point-of-no-return check runs.
         state.sessions.set_mirror_link(slot_history_key(target), "C123", "T1")
@@ -299,7 +330,7 @@ def test_close_aborts_if_the_key_was_reminted_during_the_close(tmp_path, monkeyp
     target = _peer_target(state, "chat-2", caller)
     original_key = target.key
 
-    async def _fake_close(_state, _slot, _name, *, pre_pop_check=None):
+    async def _fake_close(_state, _slot, _name, *, pre_pop_check=None, **_kw):
         # Simulate the re-mint: drop the original and put a fresh slot object
         # under the SAME key, then run the point-of-no-return check.
         state._slots.pop(original_key, None)
@@ -352,3 +383,96 @@ def test_close_slot_runs_the_pre_pop_check_synchronously_after_retirement(tmp_pa
     # second retirement is needed because the check itself suspends nothing.
     assert order == ["retire", "check"], order
     assert slot.key not in state._slots  # closed
+
+
+# ── A message the person typed there ─────────────────────────────────────────
+
+
+def _refused_close(state, caller, target):
+    with pytest.raises(sc.SessionControlError) as exc:
+        asyncio.run(sc.close_target(state, caller_session_key=_key(caller), target=target.key))
+    assert exc.value.code == "person_message_open"
+    assert exc.value.status == 409
+    assert "the user typed a message" in exc.value.message
+    assert state._slots[target.key] is target
+    state.sessions.remove.assert_not_awaited()
+
+
+def test_close_keeps_a_worker_whose_running_turn_the_person_asked_something(tmp_path):
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _busy(_peer_target(state, "chat-2", caller))
+    target._turn_person_asked = True
+
+    _refused_close(state, caller, target)
+    target.task.cancel.assert_not_called()
+
+
+def test_close_keeps_a_worker_that_holds_a_queued_message_of_the_person(tmp_path):
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _busy(_peer_target(state, "chat-2", caller))
+    target._queue.append({"id": "q1", "content": "one more", "_directive_user_origin": True})
+
+    _refused_close(state, caller, target)
+    assert [entry["id"] for entry in target._queue] == ["q1"]
+
+
+def test_close_keeps_a_worker_while_a_steer_of_the_person_is_on_its_way(tmp_path):
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _busy(_peer_target(state, "chat-2", caller))
+    target._pending_steers.append("one more")
+    target._steer_user_origin["one more"] = True
+
+    _refused_close(state, caller, target)
+
+
+def test_close_still_cancels_a_turn_no_person_asked_for(tmp_path):
+    """The conductor's own work, a message it sent, and what the person asked in an
+    earlier turn do not hold the close."""
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _busy(_peer_target(state, "chat-2", caller))
+    target.messages.append({"role": "user", "content": "hello", "ts": "2023-11-14T22:00:00+00:00"})
+    target._queue.append({"id": "q1", "content": "conductor's own", "kind": ""})
+
+    result = asyncio.run(sc.close_target(state, caller_session_key=_key(caller), target=target.key))
+
+    assert result == {"ok": True, "target": target.key}
+    assert target.key not in state._slots
+
+
+def test_close_reads_the_persons_message_again_at_the_point_of_no_return(tmp_path, monkeypatch):
+    """Typed after the first check, while ``close_slot`` awaited its hooks."""
+    from kiro_crew.dashboard import chat_handlers
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _peer_target(state, "chat-2", caller)
+
+    async def _late(_state, slot, _name, *, pre_pop_check, **_kw):
+        slot._queue.append({"id": "q1", "content": "late", "_directive_user_origin": True})
+        pre_pop_check()
+        raise AssertionError("the close went on over the person's message")
+
+    monkeypatch.setattr(chat_handlers, "close_slot", _late)
+    _refused_close(state, caller, target)
+
+
+@pytest.mark.parametrize("steer", [False, True])
+def test_a_session_closing_itself_keeps_only_a_message_that_still_waits(tmp_path, steer):
+    state = _make_state(tmp_path)
+    caller = _busy(_slot(state, "chat-1"))
+    caller._turn_person_asked = True
+    if steer:
+        caller._pending_steers.append("one more")
+        caller._steer_user_origin["one more"] = True
+    else:
+        caller._queue.append({"id": "q1", "content": "one more", "_directive_user_origin": True})
+    _refused_close(state, caller, caller)
+
+    caller._queue.clear()
+    caller._pending_steers.clear()
+    result = asyncio.run(sc.close_target(state, caller_session_key=_key(caller), target=caller.key))
+    assert result == {"ok": True, "target": caller.key}

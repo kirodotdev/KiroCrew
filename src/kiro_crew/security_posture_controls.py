@@ -325,6 +325,12 @@ def _audit_surface_items() -> list[PostureItem]:
     ]
 
 
+# Untrue while the signing key is too short to sign with; see ``_live_summary``.
+_AUDIT_CHAIN_CLAIM = (
+    "Append-only, HMAC-chained security event log; the chain is verifiable for tampering."
+)
+
+
 def _token_auth_items() -> list[PostureItem]:
     # circular import: token_auth lives under kiro_crew.dashboard, whose package
     # __init__ imports the server (which imports this module via handlers.core).
@@ -399,10 +405,13 @@ _CONTROLS: tuple[PostureControl, ...] = (
         label="Sensitive path blocking",
         unit="credential paths",
         summary=(
-            "Paths agent file tools cannot read or write. Enforced at the PreToolUse gate "
-            "on the resolved target, so a symlink into a blocked directory is refused too. "
-            "From a shell, each leaf's sandbox disposition decides: a READONLY leaf stays "
-            "readable by design, and a VISIBLE leaf rests on this tool gate alone."
+            (
+                "Paths agent file tools cannot read or write. The PreToolUse gate "
+                "checks the resolved target, and it refuses a symlink into a blocked "
+                "directory too. From a shell, each leaf's sandbox disposition decides: "
+                "a READONLY leaf stays readable by design, and a VISIBLE leaf rests on "
+                "this tool gate alone."
+            )
         ),
         source="src/kiro_crew/security/paths.py",
         items_fn=_sensitive_path_items,
@@ -423,10 +432,11 @@ _CONTROLS: tuple[PostureControl, ...] = (
         label="Denied commands",
         unit="built-in rules",
         summary=(
-            "Destructive and credential-exfiltrating shell operations blocked at the "
-            "PreToolUse gate. Configurable below; policy-pinned rules cannot be turned "
-            "off. The count is the SHIPPED catalogue -- the set actually enforced is "
-            "this minus any rule disabled below, so it can be smaller."
+            "Destructive and credential-exfiltrating shell operations the PreToolUse "
+            "gate can block. Every built-in rule ships off, and policy-pinned rules "
+            "cannot be turned off. The count is the SHIPPED catalogue. Only the rules "
+            "turned on, pinned or floor-enforced are enforced, and that set is usually "
+            "smaller."
         ),
         source="src/kiro_crew/security/denied_rules_catalog.py",
         items_fn=_denied_command_items,
@@ -439,7 +449,7 @@ _CONTROLS: tuple[PostureControl, ...] = (
             "Deletion, exfiltration, and pipe-to-interpreter shapes. Advisory: these "
             "are surfaced by the `kirocrew security audit` history scan, NOT blocked at the "
             "PreToolUse gate — the gate enforces the narrower denied-command rules "
-            "and exfiltration checks above."
+            "and exfiltration checks."
         ),
         source="src/kiro_crew/security/denied_rules.py",
         items_fn=_suspicious_pattern_items,
@@ -465,9 +475,8 @@ _CONTROLS: tuple[PostureControl, ...] = (
         unit="output paths",
         summary=(
             "Every boundary where agent output reaches a human or an external "
-            "service runs a redaction pass first while credential redaction is on "
-            "(Settings → Security → Redaction). Most run both scanners; the few "
-            "that run only one say so on their own row."
+            "service runs a redaction pass first while credential redaction is on. "
+            "Most run both scanners; the few that run only one say so on their own row."
         ),
         source="src/kiro_crew/security_posture.py",
         items_fn=_redaction_sink_items,
@@ -501,11 +510,13 @@ _CONTROLS: tuple[PostureControl, ...] = (
         label="SEL audit logging",
         unit="session-key surfaces",
         summary=(
-            "Append-only, HMAC-chained security event log; the chain is verifiable "
-            "for tampering. Redaction is applied on the forward path, and on-disk "
-            "records are redacted by each caller before `log`. Listed below are the "
-            "surfaces SEL infers from a session key; a call site may also stamp a "
-            "more specific source of its own, so this is a floor, not a total."
+            (
+                f"{_AUDIT_CHAIN_CLAIM} Redaction is applied on the forward path, and "
+                "each caller redacts its on-disk records before `log`. Listed below are"
+                " the surfaces SEL infers from a session key. A call site may also "
+                "stamp a more specific source of its own, and this list is a floor, not"
+                " a total."
+            )
         ),
         source="src/kiro_crew/sel.py",
         items_fn=_audit_surface_items,
@@ -521,17 +532,27 @@ _CONTROLS: tuple[PostureControl, ...] = (
 )
 
 
+def _live_summary(control: PostureControl) -> str:
+    """``control.summary``, with the audit row's chain claim replaced by the repair line
+    :func:`sel.sel_key_problem` gives while the signing key is too short to sign with."""
+    if control.key != "audit_surfaces":
+        return control.summary
+    problem = _sel_mod.sel_key_problem(_sel_mod.sel())
+    return control.summary.replace(_AUDIT_CHAIN_CLAIM, problem) if problem else control.summary
+
+
 def _control_payload(control: PostureControl) -> dict:
     """Serialize one control, degrading to a count-less entry on failure.
 
-    A control whose ``items_fn`` raises must not take down the whole posture
-    response — the panel should show the rest of the posture and mark this one
+    A control whose ``items_fn`` (or live summary) raises must not take down the whole
+    posture response — the panel should show the rest of the posture and mark this one
     unavailable, since this endpoint is purely informational.
     """
     try:
         items = control.items_fn()
+        summary = _live_summary(control)
     except Exception:
-        logger.warning("Security posture: items unavailable for %r", control.key, exc_info=True)
+        logger.warning("Security posture: %r unavailable", control.key, exc_info=True)
         return {
             "key": control.key,
             "label": control.label,
@@ -546,7 +567,7 @@ def _control_payload(control: PostureControl) -> dict:
         "key": control.key,
         "label": control.label,
         "unit": control.unit,
-        "summary": control.summary,
+        "summary": summary,
         "source": control.source,
         "count": len(items),
         "items": [{"label": i.label, "detail": i.detail} for i in items],
@@ -565,7 +586,26 @@ def build_posture_snapshot() -> dict:
     return {
         "controls": controls,
         "counts": {c["key"]: c["count"] for c in controls},
+        "sandbox": _sandbox_payload(),
     }
+
+
+def _sandbox_payload() -> dict | None:
+    """What the process sandbox does to a new session, or ``None`` when it cannot be read.
+
+    ``sandbox.applied_sandbox_state`` is the spawn path's own verdict, asked at the
+    tier a session starts at (``agent.sandbox``), so the panel states what a session
+    gets and derives nothing itself. ``None`` on a failure, for
+    the reason ``_control_payload`` degrades: one unreadable row must not take the
+    panel down, and the row then says it is unavailable instead of naming a state.
+    """
+    try:
+        from kiro_crew import sandbox
+
+        return sandbox.applied_sandbox_state(sandbox.configured_sandbox_mode())
+    except Exception:
+        logger.warning("Security posture: sandbox state unavailable", exc_info=True)
+        return None
 
 
 def posture_counts() -> dict[str, int | None]:

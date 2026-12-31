@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useVisibleTabCatchUp, settleCatchUp, type CatchUpLatch } from './useVisibleTabCatchUp'
+import type { FileWatchFrame } from './useFileWatch'
 import { isArtifactEditing } from '../utils/artifactEditGuard'
+import type { Artifact } from '../types'
 
 /**
  * Debounce applied to the change signal before refetching.
@@ -27,8 +29,9 @@ const RELOAD_DEBOUNCE_MS = 400
  * pre-edit content until it was closed and reopened.
  *
  * This subscribes to the existing `/api/file-watch` SSE for `sourcePath` as a
- * **change signal only** — the frame's `content` is deliberately discarded and
- * the artifact is refetched through its normal API instead. That keeps one
+ * **change signal only** — the frame's `content` is never rendered (the first
+ * frame's is only compared with the cached artifact, below) and the artifact is
+ * refetched through its normal API instead. That keeps one
  * serving path for artifact content (redaction, the live/snapshot fallback and
  * the `live_dirty` recompute all live there) and sidesteps the 512KB cap on what
  * the watch stream can DELIVER, which baked HTML artifacts routinely exceed. The
@@ -69,11 +72,14 @@ const RELOAD_DEBOUNCE_MS = 400
  * and refetches once when it becomes the visible tab again, under the same edit
  * guard as a frame. A surface that is always on screen leaves it `true`. A mount
  * owes no catch-up: the artifact query fetches on its own when the surface mounts,
- * so the latch starts `done` and only hiding the tab makes a read due. The
- * re-armed stream's first frame carries the whole body (`api_file_watch`
- * compares against an initial empty string), so a return also runs one
- * debounced refetch behind the catch-up; for an unchanged file it answers the
- * same artifact, which the query cache shares structurally, so nothing repaints.
+ * so the latch starts `done` and only hiding the tab makes a read due. A
+ * stream's first frame carries the whole body (`api_file_watch` compares against
+ * an initial empty string) and reports the file as it is, so it refetches only
+ * when that body differs from the cached artifact's `content` or a read of the
+ * artifact is still in flight (the catch-up's, say): an unchanged file is read
+ * once per open, and a first frame that differs (a write after the artifact
+ * read, a file past the cap, content the stream redacts differently) refetches
+ * as any change does.
  */
 export function useArtifactLiveReload(
   slug: string | null | undefined,
@@ -85,8 +91,20 @@ export function useArtifactLiveReload(
   const latchRef = useRef<CatchUpLatch>('done')
   const watchPath = slug && sourcePath ? sourcePath : null
 
-  const onFrame = useCallback(() => {
+  const onFrame = useCallback((content: string, frame: FileWatchFrame) => {
     if (!slug) return
+    // The connect-time frame reports the file as it is. When that is the content
+    // the artifact query already holds, a refetch would read the same file again
+    // and answer the same artifact. A first frame that differs (a write landed
+    // between that read and the connect) still refetches, and so does an equal
+    // one while a read is in flight: that read may have caught the file mid-write
+    // and would land after this frame, replacing the cache with older content.
+    const key = ['artifact', slug]
+    if (
+      frame.initial
+      && queryClient.getQueryState(key)?.fetchStatus !== 'fetching'
+      && content === queryClient.getQueryData<Artifact>(key)?.content
+    ) return
     clearTimeout(timerRef.current)
     timerRef.current = setTimeout(() => {
       // Re-checked HERE, not when the frame arrived: the editor may have been

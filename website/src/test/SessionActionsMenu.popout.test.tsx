@@ -28,6 +28,8 @@ vi.mock('../api/client', () => ({
 
 import { ChatHeaderMenu } from '../pages/chat/ChatHeaderMenu'
 import { registerPopout, __resetForTests, __setNavigateForTests } from '../utils/chatPopout'
+import { FilePopoutHost } from '../components/FilePopoutHost'
+import { useFilePopout } from '../components/filePopoutContext'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
 
@@ -102,9 +104,32 @@ describe('SessionActionsMenu popout items', () => {
   // omission -- the self-popout case above keeps pinning it.
   it('omitPopout: leaves out pop out / focus and keeps the rest of the menu', async () => {
     renderMenu({ omitPopout: true })
-    expect(await screen.findByText('Copy link')).toBeTruthy()
+    expect(await screen.findByTestId('session-menu-copy')).toBeTruthy()
     expect(screen.queryByText('Pop out to window')).toBeNull()
     expect(screen.queryByText('Focus popped-out window')).toBeNull()
+  })
+})
+
+// The shell denies every window.open from an app's desktop window, so the row did nothing there.
+describe("in an app's desktop window", () => {
+  afterEach(() => window.history.replaceState(null, '', '/'))
+
+  it('offers no pop out in the session menu, and keeps the rest', async () => {
+    window.history.replaceState(null, '', '/popout/desktop/pets/panel')
+    renderMenu()
+    expect(await screen.findByTestId('session-menu-copy')).toBeTruthy()
+    expect(screen.queryByText('Pop out to window')).toBeNull()
+  })
+
+  it("offers a file link no pop out", () => {
+    const Probe = () => <i data-testid="probe" data-offered={String(useFilePopout('/a.md') !== null)} />
+    const host = () => render(<FilePopoutHost slot="chat-1"><Probe /></FilePopoutHost>)
+    const main = host()
+    expect(screen.getByTestId('probe').dataset.offered).toBe('true')
+    main.unmount()
+    window.history.replaceState(null, '', '/popout/desktop/pets/panel')
+    host()
+    expect(screen.getByTestId('probe').dataset.offered).toBe('false')
   })
 })
 
@@ -122,7 +147,8 @@ describe('ChatHeaderMenu split down row', () => {
     const rows = labels()
     const at = rows.indexOf('Pop out to window')
     expect(at).toBeGreaterThan(-1)
-    expect(rows.slice(at, at + 3)).toEqual(['Pop out to window', 'Split down', 'Copy link'])
+    // The Copy submenu row opens the next group.
+    expect(rows.slice(at, at + 3)).toEqual(['Pop out to window', 'Split down', 'Copy'])
     expect(rows.indexOf('Pin')).toBeLessThan(at)
     expect(rows).not.toContain('Split right')
   })
@@ -134,7 +160,7 @@ describe('ChatHeaderMenu split down row', () => {
     first.unmount()
 
     renderMenu()
-    await screen.findByText('Copy link')
+    await screen.findByTestId('session-menu-copy')
     const without = labels()
 
     const upTo = withSplit.indexOf('Pop out to window') + 1

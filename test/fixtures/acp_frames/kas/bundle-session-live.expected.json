@@ -12,7 +12,10 @@
             "max": 80,
             "min": 0
           },
+          "autoMoveToBackground": true,
           "checkpoints": true,
+          "codeReview": false,
+          "codeReviewDecisions": true,
           "executionTargets": [
             "local"
           ],
@@ -24,16 +27,21 @@
             "_kiro/memory/update",
             "_kiro/memory/delete",
             "_kiro/memory/import",
+            "_kiro/memory/previewImport",
             "_kiro/memory/export",
             "_kiro/memory/getImportPrompt",
             "_kiro/memory/getSyncStatus",
             "_kiro/memory/sync",
+            "_kiro/codeReview/list",
+            "_kiro/codeReview/get",
             "_kiro/codeIntelligence",
             "_kiro/environment/start_ssh_session",
             "_kiro/environment/get_network_configuration",
             "_kiro/session/context",
             "_kiro/session/compact",
+            "_kiro/session/recap",
             "_kiro/session/export",
+            "_kiro/session/unfreeze",
             "_kiro/session/history",
             "_kiro/session/recordRelationship",
             "_kiro/session/delete",
@@ -41,6 +49,9 @@
             "_kiro/job/cancel",
             "_kiro/job/output",
             "_kiro/job/moveToBackground",
+            "_kiro/events/list",
+            "_kiro/events/unsubscribe",
+            "_kiro/events/getEvent",
             "_kiro/config/template",
             "_kiro/permissions/presets/list",
             "_kiro/permissions/presets/stores",
@@ -48,6 +59,8 @@
             "_kiro/permissions/presets/remove",
             "_kiro/configuration/getState",
             "_kiro/configuration/set",
+            "_kiro/gateway/setKey",
+            "_kiro/gateway/removeKey",
             "_kiro/workflow/new",
             "_kiro/workflow/invoke",
             "_kiro/workflow/load",
@@ -66,19 +79,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "~/.kiro/logs/20261117T021542088-64730/kiro.log",
+                "filePath": "~/.kiro/logs/20261230T194712405-36328/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "~/.kiro/logs/20261117T021542088-64730/mcp.log",
+                "filePath": "~/.kiro/logs/20261230T194712405-36328/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "~/.kiro/logs/20261117T021542088-64730/powers.log",
+                "filePath": "~/.kiro/logs/20261230T194712405-36328/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "~/.kiro/logs/20261117T021542088-64730"
+            "logDir": "~/.kiro/logs/20261230T194712405-36328"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
@@ -87,9 +100,11 @@
           "sessionListScopes": [
             "workspace"
           ],
+          "sessionSandbox": true,
           "sessionSources": [
             "local"
           ],
+          "sharedModelPicker": true,
           "sourceProviders": false,
           "strictSessionLoad": true
         }
@@ -201,8 +216,7 @@
                     "origin": "bundled"
                   }
                 },
-                "source": "bundled",
-                "welcomeMessage": "Transform any idea into fully working code. What do you want to build today?"
+                "source": "bundled"
               }
             },
             "description": "Plan-only mode that helps break ideas down into an implementation plan without making any changes",
@@ -224,23 +238,6 @@
             "description": "Autonomous agent execution",
             "name": "Autonomous",
             "value": "autonomous"
-          },
-          {
-            "_meta": {
-              "kiro": {
-                "resource": {
-                  "resourceType": "agent",
-                  "source": {
-                    "origin": "bundled"
-                  }
-                },
-                "source": "bundled",
-                "welcomeMessage": "You are using Default v2, an experimental agent mode."
-              }
-            },
-            "description": "Adaptive agent that plans, delegates, and verifies as the task demands",
-            "name": "Default v2",
-            "value": "default-v2"
           },
           {
             "_meta": {
@@ -298,9 +295,77 @@
       },
       {
         "currentValue": "off",
+        "description": "Let this session start and manage workflows",
+        "id": "workflows",
+        "name": "Workflows",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "currentValue": "off",
         "description": "Let other sessions message this session, and let it message them",
         "id": "sessionToolsMessaging",
         "name": "Session messaging",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "currentValue": "off",
+        "description": "Let this session list, search and read your other sessions",
+        "id": "sessionToolsAwareness",
+        "name": "Session awareness",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "currentValue": "off",
+        "description": "Let this session create sessions on this machine and message them",
+        "id": "sessionToolsLocal",
+        "name": "Local sessions",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "currentValue": "off",
+        "description": "Offer this session the bundled conductor skill for coordinating your other sessions",
+        "id": "sessionToolsConductor",
+        "name": "Conductor skill",
         "options": [
           {
             "name": "On",
@@ -344,7 +409,6 @@
         "bug-fix",
         "plan",
         "autonomous",
-        "default-v2",
         "semantic_reviewer"
       ]
     },

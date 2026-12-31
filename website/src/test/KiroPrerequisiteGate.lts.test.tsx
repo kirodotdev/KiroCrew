@@ -126,6 +126,45 @@ describe('KiroPrerequisiteGate LTS login gate', () => {
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
   })
 
+  it('opens Crew sign-in over a stored sign-in that has lapsed', async () => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(
+      status({ ...locked, lts_sign_in_only: true, lts_sign_in_lapsed: true }),
+    )
+    // The lapsed entry is still stored, so the sign-in status reads as signed in.
+    vi.mocked(api.kasLoginStatus).mockResolvedValue({
+      authenticated: true, provider: 'idc', identity: 'identity_center', transport: 'device',
+    })
+    renderGate()
+    // Lost-run bound: the same two chained queries as the signed-out case.
+    expect(await screen.findByTestId('kas-login-sso-form', undefined, { timeout: 10_000 })).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Your crew is almost ready.' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
+  })
+
+  it('waits for the desktop app to start Kiro Crew again once the sign-in landed', async () => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(
+      status({
+        ...locked,
+        lts_sign_in_only: true,
+        lts_signed_in_restart: true,
+        lts_restarting: true,
+      }),
+    )
+    vi.mocked(api.kasLoginStatus).mockResolvedValue({
+      authenticated: false, provider: null, identity: null, transport: 'device',
+    })
+    renderGate()
+    // Lost-run bound: the prerequisite query resolves before this renders.
+    expect(
+      await screen.findByRole('status', { name: 'Your crew is almost ready.' }, { timeout: 10_000 }),
+    ).toBeInTheDocument()
+    // Nothing to run: no command, and no sign-in form again.
+    expect(screen.queryByTestId('lts-signed-in-restart')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('lts-start-command')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('kas-login-sso-form')).not.toBeInTheDocument()
+    expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
+  })
+
   it('shows the sign-in step instead of the dashboard for an established install', async () => {
     vi.mocked(api.kiroPrerequisite).mockResolvedValue(
       status({ ...locked, initial_setup_complete: true }),

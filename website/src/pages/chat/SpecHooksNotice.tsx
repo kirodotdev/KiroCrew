@@ -10,8 +10,7 @@ import NoticeCard from './NoticeCard'
 
 /**
  * Set once the user dismisses the session-start notice that says nothing runs
- * the agent spec's hooks on this backend. Global, like the composer's
- * list-indent hint: one Dismiss hides the notice for every agent and backend,
+ * the agent spec's hooks on this backend. Global: one Dismiss hides the notice for every agent and backend,
  * whatever agent and events a row names. The gateway leaves the tag off a row
  * that names a `preToolUse` hook, so that row has no link and keeps showing.
  * Written only by the click, through `savePrefExplicitly`, and backed up to the
@@ -213,7 +212,7 @@ function DismissibleNotice({
  * The "hooks have no effect" notice with a Dismiss link after its copy.
  * Dismissing changes only what the dashboard draws: the gateway still appends
  * the row, and which hooks run is decided by the backend's capabilities, not
- * here. No setting brings it back, as with the list-indent hint.
+ * here. No setting brings it back.
  */
 export default memo(function SpecHooksRunNowhereNotice({
   content,

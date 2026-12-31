@@ -84,6 +84,49 @@ async def test_an_unavailable_steer_is_injected_at_the_next_tool_boundary(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delivery", ["immediate", "held", "queued-without-tab"])
+async def test_recap_does_not_label_late_delivery_as_send_time(tmp_path, monkeypatch, delivery):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from pending_steer_helpers import _send_plain
+
+    from kiro_crew.dashboard import chat_delivery, deferred_steer
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _last_task
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _running(_peer_target(state, "chat-2", caller))
+    sent = datetime(2026, 11, 5, 10, tzinfo=timezone.utc)
+    delivered = sent.replace(minute=5) if delivery == "held" else sent
+    monkeypatch.setattr(deferred_steer, "time", SimpleNamespace(time=sent.timestamp))
+    monkeypatch.setattr(chat_delivery, "datetime", SimpleNamespace(now=lambda tz: delivered))
+    try:
+        if delivery == "queued-without-tab":
+            caller._tab_id = ""
+            await _send_plain(state, caller, TEXT)
+            await _hand_off(state, target)
+        else:
+            if delivery == "immediate":
+                target._acp_client = _steerable(accepted=True)
+            result = await _send(state, caller)
+            if delivery == "held":
+                assert result["pending_steer"]
+                assert target._deferred_steers[0].created_ts == sent.timestamp()
+                target._acp_client = _steerable(accepted=True)
+                await deferred_steer.flush_at_boundary(state, target)
+            else:
+                assert result["steered"]
+        assert _last_task(target.messages, {caller.key}) == (
+            TEXT,
+            sent.isoformat() if delivery == "immediate" else "",
+        )
+    finally:
+        if target.task is not None:
+            target.task.cancel()
+
+
+@pytest.mark.asyncio
 async def test_a_steer_whose_turn_ends_first_is_queued_and_the_next_turn_starts_at_once(tmp_path):
     """(b) The turn ends before any boundary delivered it: end-of-turn path, no idle wait."""
     state = _make_state(tmp_path)
@@ -579,6 +622,30 @@ def test_the_mcp_status_line_shows_steer_receipts():
     )
 
     assert "ab12cd34ef56ab12 pending-steer" in line
+    # A state the send reply already explained carries no gloss.
+    assert "unconfirmed" not in line
+
+
+def test_the_mcp_status_line_says_what_an_unconfirmed_steer_means():
+    """An ``unconfirmed`` receipt is neither delivered nor queued: the row says what to do."""
+    from kiro_crew.mcp_dashboard_session_runs import _status_activity_suffix
+
+    line = _status_activity_suffix(
+        {
+            "steer_receipts": [
+                {"steer_id": "ab12cd34ef56ab12", "state": "unconfirmed@2026-12-11T17:00:00Z"},
+                {"steer_id": "cd34ef56ab12cd34", "state": "unconfirmed@2026-12-11T16:00:00Z"},
+                {"steer_id": "ef56ab12cd34ef56", "state": "delivered@2026-12-11T15:00:00Z"},
+            ]
+        }
+    )
+
+    assert "ab12cd34ef56ab12 unconfirmed@2026-12-11T17:00:00Z" in line
+    assert "may not have run and it is not queued" in line
+    assert "session_read_message" in line
+    assert "send it again if the target did not act on it" in line
+    # Once per row, however many receipts read unconfirmed.
+    assert line.count("may not have run") == 1
 
 
 @pytest.mark.asyncio

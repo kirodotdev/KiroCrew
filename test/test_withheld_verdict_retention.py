@@ -39,6 +39,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -82,7 +83,7 @@ def _discover_verdict_steps() -> dict[str, tuple[str, dict]]:
     """
     found: dict[str, tuple[str, dict]] = {}
     for path in sorted(WORKFLOWS.glob("*.yml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        doc = load_yaml_file(path)
         if not isinstance(doc, dict):
             continue
         for job_name, job in (doc.get("jobs") or {}).items():
@@ -120,9 +121,7 @@ def _shell_function(script: str, name: str) -> str:
     raise AssertionError(f"{name}() is never closed")
 
 
-# --------------------------------------------------------------------------- #
 # The mechanism reaches every lane that produces a verdict.
-# --------------------------------------------------------------------------- #
 class TestEveryVerdictLaneRetainsAWithheldVerdict:
     def test_discovery_still_selects_the_known_publishing_lanes(self) -> None:
         """The control on the predicate itself.
@@ -307,9 +306,7 @@ class TestEveryVerdictLaneRetainsAWithheldVerdict:
         )
 
 
-# --------------------------------------------------------------------------- #
 # The name is what makes the record additive and findable.
-# --------------------------------------------------------------------------- #
 class TestTheRecordIsAdditiveAndFindable:
     @pytest.mark.parametrize("lane", LANE_PARAMS)
     def test_the_name_is_unique_per_run_and_per_attempt(self, lane: str) -> None:
@@ -359,9 +356,7 @@ class TestTheRecordIsAdditiveAndFindable:
         assert "could not confirm whether it published" in retain, retain
 
 
-# --------------------------------------------------------------------------- #
 # Behavioural: the lane's REAL bash, driven with a scripted `gh`.
-# --------------------------------------------------------------------------- #
 def _bash() -> str | None:
     if os.name == "nt":
         git = shutil.which("git")
@@ -869,7 +864,6 @@ class TestASecondRunDoesNotReplaceTheFirstRecord:
             assert name.startswith(f"{ARTIFACT_PREFIX}{HEAD}"), name
 
 
-# --------------------------------------------------------------------------- #
 # The withhold-BEFORE-write arms.
 #
 # `retry_comment_write` retains on every arm that means "this run's verdict is
@@ -880,7 +874,6 @@ class TestASecondRunDoesNotReplaceTheFirstRecord:
 # retain too -- and, because they are reached with bodies that are not verdicts,
 # they must retain nothing when the run reached no verdict and nothing when the
 # revision the verdict judged has been superseded by the one under review.
-# --------------------------------------------------------------------------- #
 UPSERT = "guarded_comment_upsert"
 
 
@@ -1167,9 +1160,7 @@ class TestAVerdictWithheldBeforeAnyWriteIsRetained:
         assert ARTIFACT_OUTPUT not in (tmp_path / "step-output.txt").read_text(encoding="utf-8")
 
 
-# --------------------------------------------------------------------------- #
 # The harness itself: the backoff is intercepted, not slept through.
-# --------------------------------------------------------------------------- #
 def test_the_retry_backoff_is_intercepted_not_slept(tmp_path: Path) -> None:
     """The lane's backoff schedule reaches the override, so no test waits it out.
 

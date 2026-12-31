@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from aiohttp import web
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         KiroCrewConfig,
         LLMProvider,
         _app_cancel_denied,
+        _background_jobs_response,
         _ChatSlot,
         _CommitToken,
         _default_template_stamp,
@@ -62,6 +63,7 @@ if TYPE_CHECKING:
         switch_announcement,
         warm_project_agent_names,
     )
+    from kiro_crew.history import ConversationLog
 
 
 async def _append_session_switch_notice(slot: _ChatSlot, switch: str, value: str) -> None:
@@ -285,8 +287,44 @@ def _has_user_message(slot: _ChatSlot) -> bool:
     return any(isinstance(row, dict) and row.get("role") == "user" for row in slot.messages)
 
 
+def _transcript_has_user_message(log: ConversationLog, key: str) -> bool:
+    """Whether *key*'s chained transcript has a user row, its size-rotated archive included.
+
+    Blocking, so run off the loop. The live files are read first and the archive
+    only when they hold none: a rotation archives its rows before it rewrites the
+    live head, so one landing between the two reads is still seen. Also True when
+    archived rows are gone, cut or unreadable and the chat has rotated (a live file
+    whose ``rotation_generation`` is past 0) or still has archive segments: one of
+    them may be that row. And True for a file whose live transcript is missing while
+    its archive segments remain: those rows are not read without the live file. A
+    record of archived rows alone never locks a chat that has not rotated: the trash
+    leaves a chat's record behind, and a new chat that reuses the key reads it.
+    """
+    from kiro_crew.history_archive_tail import has_archive, newest_first
+
+    def has_user(rows: Iterable[dict]) -> bool:
+        return any(row.get("role") == "user" for row in rows)
+
+    if log.read_oldest_first(key, has_user, chained=True):
+        return True
+    found, whole = newest_first(log, key, has_user, chained=True, all_recorded=True)
+    if found:
+        return True
+    members = log._read_projection._chain_keys(key)
+    if not whole and any(
+        has_archive(log, member) or (log.has_log(member) and log.rotation_generation(member) > 0)
+        for member in members
+    ):
+        return True
+    return any(not log.has_log(member) and has_archive(log, member) for member in members)
+
+
 def _crew_mode_lock_refusal(
-    slot: _ChatSlot, agent_name: str, agent_kind: Any, caller: SlotAgentSwitchCaller
+    slot: _ChatSlot,
+    agent_name: str,
+    agent_kind: Any,
+    caller: SlotAgentSwitchCaller,
+    transcript_has_user: bool = False,
 ) -> web.Response | None:
     """409 ``crew_mode_locked`` when *slot* is a Crew Mode root and this switch moves it.
 
@@ -299,6 +337,9 @@ def _crew_mode_lock_refusal(
     (``agent.crew_mode_agent``) in the template namespace, whoever asks: the Crew
     Mode migration, or a person moving a root the migration never visited. Read under
     the slot lock, so a switch that turned Crew Mode on just before this one is seen.
+    *transcript_has_user* is the conversation's transcript, size-rotated archive
+    included, read off the loop: a tab can hold none of its rows (the result tab of
+    a closed chat).
     """
     from kiro_crew import crew_mode
 
@@ -317,6 +358,7 @@ def _crew_mode_lock_refusal(
     if (
         agent_kind in ("", "template")
         and not crew_mode.stamp_for_switch(agent_name, "template")
+        and not transcript_has_user
         and not _has_user_message(slot)
     ):
         return None
@@ -568,7 +610,23 @@ async def switch_slot_agent(
                 },
                 status=503,
             )
-        locked = _crew_mode_lock_refusal(slot, agent_name, agent_kind, caller)
+        # A root's window may hold none of its conversation's rows (the result tab
+        # of a closed chat), so the transcript itself is read too, its size-rotated
+        # archive included. Unread, the lock answers from the window alone.
+        transcript_has_user = False
+        if crew_mode.slot_is_crew_mode_root(slot) and not _has_user_message(slot):
+            try:
+                log = state.conversation_log
+                transcript_has_user = log is not None and await asyncio.to_thread(
+                    _transcript_has_user_message, log, slot_history_key(slot)
+                )
+            except Exception:
+                logger.warning(
+                    "agent switch: transcript of %s unread, so the lock reads its window alone",
+                    slot.key,
+                    exc_info=True,
+                )
+        locked = _crew_mode_lock_refusal(slot, agent_name, agent_kind, caller, transcript_has_user)
         if locked is not None:
             return locked
         owner_request = caller.owner
@@ -659,6 +717,11 @@ async def switch_slot_agent(
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
+        # A background job runs between turns, so the turn probe above reads idle,
+        # and the reset would stop it. The reset re-reads it in its lock hold.
+        jobs_409 = _background_jobs_response(busy_provider)
+        if jobs_409 is not None:
+            return jobs_409
         # Rollback baseline for the session_rebound path below. The commit is
         # otherwise deliberately not rolled back on a failing reset (see the
         # teardown_incomplete comment), so this is the ONE case that unwinds.
@@ -906,7 +969,7 @@ async def switch_slot_agent(
         # above ran before agent resolution, and a send that lands while resolution
         # awaits (a slash command completes without either switch lock) gives an
         # empty root its first user message, which is what locks it.
-        locked = _crew_mode_lock_refusal(slot, agent_name, agent_kind, caller)
+        locked = _crew_mode_lock_refusal(slot, agent_name, agent_kind, caller, transcript_has_user)
         if locked is not None:
             return locked
         # The channel pin, read again in this no-await window with the resolved
@@ -1102,6 +1165,13 @@ async def switch_slot_agent(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
         teardown_incomplete = False
+        from kiro_crew.agent_sdk.background_tasks import provider_running_jobs
+
+        def _runs_jobs() -> bool:
+            # Read in the reset's pop lock hold: a job recorded after every check
+            # above, while the reset waited for that lock, still declines it.
+            return provider_running_jobs(state.sessions.get_provider(session_key)) > 0
+
         reset_ok = True
         # The switch is COMMITTED already (slot.agent above), so a POST-POP
         # teardown raise is answered as a success with a degraded-teardown
@@ -1119,7 +1189,7 @@ async def switch_slot_agent(
         # reads.
         try:
             reset_verdict = await _reset_slot_session_or_warn(
-                state, slot, session_key, switch_kind="agent"
+                state, slot, session_key, switch_kind="agent", refuse_if=_runs_jobs
             )
         except BaseException:
             # The identity probe proved the pop never happened: the old
@@ -1147,6 +1217,11 @@ async def switch_slot_agent(
             # there was nothing to tear down — the next message cold-starts
             # under the new binding, which is what the reset would arrange.
             busy_provider = state.sessions.get_provider(session_key)
+            jobs_409 = _background_jobs_response(busy_provider)
+            if jobs_409 is not None:
+                # The reset declined on a job recorded after the check above.
+                _rollback_switch()
+                return jobs_409
             if isinstance(busy_provider, LLMProvider):
                 if busy_provider.has_active_turn():
                     _rollback_switch()
@@ -1161,7 +1236,7 @@ async def switch_slot_agent(
                 # the first-attempt guard prevents.
                 try:
                     reset_verdict = await _reset_slot_session_or_warn(
-                        state, slot, session_key, switch_kind="agent"
+                        state, slot, session_key, switch_kind="agent", refuse_if=_runs_jobs
                     )
                 except BaseException:
                     _rollback_switch()
@@ -1171,6 +1246,11 @@ async def switch_slot_agent(
                     teardown_incomplete = True
                 else:
                     reset_ok = reset_verdict
+                if not reset_ok and not teardown_incomplete:
+                    jobs_409 = _background_jobs_response(state.sessions.get_provider(session_key))
+                    if jobs_409 is not None:
+                        _rollback_switch()
+                        return jobs_409
                 if (
                     not reset_ok
                     and not teardown_incomplete
@@ -1356,7 +1436,7 @@ async def switch_slot_agent(
                     raise PermissionError("member memory needs the owner")
                 if slot.messages:
                     raise _MemberMemoryRequiresNewConversation(
-                        "Open a new conversation to choose member memory."
+                        "Open a new conversation to use this bot's memory."
                     )
                 await release_prewarmed_session(state, session_key, held_name, cfg)
                 await pin_private_agent_store(

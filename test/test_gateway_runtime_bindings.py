@@ -32,6 +32,7 @@ import types
 from pathlib import Path
 
 import pytest
+import source_corpus
 from test_campaign_facades_base_public_names import _BASE_PUBLIC_NAMES
 from test_slack_gateway_composition_contract import _BASE_SURFACE
 
@@ -59,6 +60,10 @@ _PATCHED_WITHOUT_A_GLOBAL_READ = {
     # Imported inside the update paths that use it, never bound on the facade: the
     # one patch is ``create=True`` and asserts the method-local import wins.
     "respawn_executable": "method-local import; the patch creates the name",
+    # ``cli_server.run_gateway`` imports it from the facade when the gateway starts,
+    # so the CLI never loads the gateway process; test_cli_server_import_weight.py
+    # patches it here to check that call-time import forwards to it.
+    "run_gateway": "read by cli_server.run_gateway's call-time import from the facade",
 }
 
 
@@ -222,6 +227,7 @@ def _patched_names(text: str) -> set[str]:
     return names
 
 
+@source_corpus.untraced()
 def _test_patched_names() -> dict[str, set[str]]:
     found: dict[str, set[str]] = {}
     for path in sorted(_TEST_DIR.rglob("*.py")):
@@ -326,6 +332,7 @@ def test_the_reach_check_fails_a_name_no_function_reads() -> None:
     assert "_a_name_no_gateway_function_reads" not in reads
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_gateway_runtime_bindings")
 def test_every_name_a_test_patches_on_the_facade_reaches_the_code() -> None:
     patched = _test_patched_names()
     assert len(patched) >= 100, sorted(patched)

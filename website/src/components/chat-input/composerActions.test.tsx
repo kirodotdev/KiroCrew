@@ -5,7 +5,9 @@ import type { ComposerActionHostOptions as InvocationFrameOptions } from '../../
 import type { ComposerActionItem } from '../../composerActions/composerActionRegistry'
 import type { PasteBlock } from '../../utils/pasteTokens'
 import { ComposerActionMenuItems, useComposerActions } from './composerActions'
+import { useComposerEngine } from './engine'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../ui/dropdown-menu'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 
 // The frame host is tested in composerActions/composerActionHost.test.ts; here it is a
 // stand-in that records its options so the test can answer as the app.
@@ -33,6 +35,7 @@ function Host({ items = [item], scope = 's1', initial = '', locked = false }: { 
   const actions = useComposerActions({
     items, value, onChange: setValue, pasteBlocks: blocks,
     composerControl: () => ({ focus() {}, getRootElement: () => null, getSelection: () => null, setSelection() {} }),
+    placeCaret: () => () => {},
     scopeKey: scope, locked, anchor: () => null,
   })
   api = { start: actions.start, value, setValue, setBlocks }
@@ -170,6 +173,86 @@ describe('useComposerActions', () => {
   })
 })
 
+// The popover answers Escape through the Escape stack (issue #25202), above the
+// composer's own layer and a docked panel.
+function Below({ log, name, priority }: { log: string[]; name: string; priority: number }) {
+  useEscapeLayer(true, () => { log.push(name); return 'take' }, priority)
+  return null
+}
+
+const escape = (target: EventTarget, init: KeyboardEventInit = {}) =>
+  target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init }))
+
+describe('useComposerActions: Escape', () => {
+  it('closes the popover', () => {
+    render(<Host />)
+    act(() => api!.start(item))
+    act(() => { escape(document.body) })
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('closes only the popover: the composer layer and a docked panel under it are not asked', () => {
+    const log: string[] = []
+    render(<><Below log={log} name="panel" priority={ESCAPE_PRIORITY.panel} /><Below log={log} name="composer" priority={ESCAPE_PRIORITY.composer} /><Host /></>)
+    act(() => api!.start(item))
+    act(() => { escape(document.body) })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(log).toEqual([])
+    // The next Escape reaches the composer.
+    act(() => { escape(document.body) })
+    expect(log).toEqual(['composer'])
+  })
+
+  it.each([
+    ['a hover card or sheet', ESCAPE_PRIORITY.flyout],
+    ['a menu', ESCAPE_PRIORITY.menu],
+  ])('stays open while %s opened after it takes the Escape', (_name, priority) => {
+    const log: string[] = []
+    render(<Host />)
+    act(() => api!.start(item))
+    // Mounted after the popover, so its layer is the newer one.
+    render(<Below log={log} name="newer" priority={priority} />)
+    act(() => { escape(document.body) })
+    expect(log).toEqual(['newer'])
+    expect(screen.getByRole('dialog', { name: /Insert snippet/ })).toBeTruthy()
+  })
+
+  it('closes on the Escape after a newer hover card took one', () => {
+    const log: string[] = []
+    render(<Host />)
+    act(() => api!.start(item))
+    const card = render(<Below log={log} name="card" priority={ESCAPE_PRIORITY.flyout} />)
+    act(() => { escape(document.body) })
+    card.unmount()
+    act(() => { escape(document.body) })
+    expect(log).toEqual(['card'])
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('stays open under a dialog in front of it, whose Escape it is', () => {
+    render(<Host />)
+    act(() => api!.start(item))
+    const front = document.createElement('div')
+    front.setAttribute('role', 'dialog')
+    const field = document.createElement('input')
+    front.appendChild(field)
+    document.body.appendChild(front)
+    try {
+      act(() => { escape(field) })
+      expect(screen.getByRole('dialog', { name: /Insert snippet/ })).toBeTruthy()
+    } finally {
+      front.remove()
+    }
+  })
+
+  it('leaves an IME composition alone', () => {
+    render(<Host />)
+    act(() => api!.start(item))
+    act(() => { escape(document.body, { isComposing: true }) })
+    expect(screen.getByRole('dialog')).toBeTruthy()
+  })
+})
+
 describe('ComposerActionMenuItems', () => {
   it('lists each action as an item of the touch overflow menu and starts it on select', async () => {
     const onPick = vi.fn()
@@ -203,5 +286,36 @@ describe('ComposerActionMenuItems', () => {
       </DropdownMenu>,
     )
     expect(screen.queryByRole('menuitem')).toBeNull()
+  })
+})
+
+describe('useComposerActions: the caret after an inserted text', () => {
+  let engine: ReturnType<typeof useComposerEngine> | null = null
+  function EngineHost() {
+    const [value, setValue] = useState('')
+    engine = useComposerEngine({ lexicalComposer: true, scopeKey: 's1' })
+    const actions = useComposerActions({
+      items: [item], value, onChange: setValue, pasteBlocks: [],
+      composerControl: engine.composerControl, placeCaret: engine.placeCaret, scopeKey: 's1', anchor: () => null,
+    })
+    api = { start: actions.start, value, setValue, setBlocks: () => {} }
+    return <>{actions.popover}</>
+  }
+  const nextFrame = () => act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+
+  it('lands after the text an app inserted before the rich editor mounted', async () => {
+    render(<EngineHost />)
+    act(() => api!.start(item))
+    act(() => { frames[0].opts.onText('Standup notes') })
+    await nextFrame()
+    await nextFrame()
+    const setSelection = vi.fn()
+    act(() => {
+      engine!.lexicalControlRef.current = { focus() {}, getRootElement: () => document.createElement('div'), getSelection: () => null, setSelection }
+      engine!.markLexicalReady()
+    })
+    await nextFrame()
+    await nextFrame()
+    expect(setSelection).toHaveBeenCalledWith(13, 13, { focus: true })
   })
 })

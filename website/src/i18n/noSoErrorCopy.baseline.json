@@ -1,0 +1,14 @@
+[
+  "components.jobForm.chat_folder_list_unavailable",
+  "components.kiroPrerequisiteGate.the_files_are_on_disk_but_kiro_cli_refuses_them",
+  "components.tailnetMobile.peers_offline",
+  "pages.kiroCrewAgentsPage.harness_models_failed",
+  "pages.mcpManagement.stub_error_cwd_roots",
+  "pages.membersPage.import_refused_text",
+  "pages.overview.memoryTab.consolidate_list_failed_summary",
+  "pages.overview.promptsTab.read_only_failed",
+  "pages.sessionStorage.cannot_delete_running",
+  "pages.settings.defaultMcpGrantsSection.failed_to_load_session_control",
+  "pages.settings.remoteCrewPanel.identity_lookup_failed",
+  "pages.settings.slackPanel.connect_error_enterprise_validation_failed"
+]

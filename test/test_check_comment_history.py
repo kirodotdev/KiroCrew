@@ -15,6 +15,8 @@ import gate_script_checks
 import pytest
 import yaml
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check_comment_history.py"
 FAST_GATE = ROOT / ".github" / "workflows" / "fast-gate.yml"
@@ -291,6 +293,7 @@ class TestEnforceDiff:
                 encoding="utf-8",
                 check=True,
                 env=_fixture_git_env(),
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         target = repo / "src" / "kiro_crew" / "pkg.py"
@@ -365,6 +368,7 @@ class TestEnforceDiff:
                 encoding="utf-8",
                 check=True,
                 env=_fixture_git_env(),
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         base = '"""Module.\n\nSee issue\n"""\nvalue = 1\n'

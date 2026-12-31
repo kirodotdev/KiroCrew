@@ -28,10 +28,6 @@ vi.mock('../hooks/useIsMobile', async (importOriginal) => ({
   useIsMobile: () => viewport.mobile,
 }))
 
-// jsdom lays nothing out, so the side panel's on-screen check would read the
-// open panel as lost and close it; the close rules below need it left alone.
-vi.mock('../hooks/useSidePanelHealth', () => ({ useSidePanelHealth: () => {} }))
-
 // --- Stub the chat message components: AssistantMessage exposes the real
 // handler props as clickable buttons so we can fire the actual ChatPage
 // handlers without rendering the full markdown/tool tree.
@@ -642,5 +638,32 @@ describe('virtualKeyFor — #253 stability extended to the virtualizer/HeightCac
     const msgKey = makeMsgKey()
     const lead: ChatMessage = { role: 'assistant', content: 'x', cls: '', ts: 'z9' }
     expect(turnLeadKey({ kind: 'single', msg: lead, idx: 0 }, msgKey)).toBe('row-z9')
+  })
+})
+
+/* The session chat's column (an ordinary chat or a worker's) fills its pane in
+ * the phone layout, so the rows' and the composer's own px-4 is the whole side
+ * inset, whatever Content Width says; from md up the setting applies. */
+describe('ChatPage – the chat column in the phone layout', () => {
+  beforeEach(() => {
+    Object.keys(apiMocks).forEach(k => delete apiMocks[k])
+    globalThis.fetch = fileReadStub()
+    viewport.mobile = false
+  })
+  afterEach(() => { viewport.mobile = false })
+  const widths = () => {
+    const host = document.querySelector<HTMLElement>('[data-chat-scope][style*="--mc-content-width"]')!
+    return { messages: host.style.getPropertyValue('--mc-content-width'), input: host.style.getPropertyValue('--mc-input-width') }
+  }
+
+  it('fills the pane on a phone', () => {
+    viewport.mobile = true
+    renderChatPage()
+    expect(widths()).toEqual({ messages: '100%', input: '100%' })
+  })
+
+  it('keeps the Content Width choice on a desktop', () => {
+    renderChatPage()
+    expect(widths()).toEqual({ messages: '900px', input: '916px' })
   })
 })

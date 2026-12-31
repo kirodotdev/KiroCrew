@@ -1,6 +1,7 @@
 """Reasoning effort: the selection-capabilities read,
 ``POST /api/chat/slots/{slot}/reasoning-effort`` and the on/off switches beside it
-(``POST /api/chat/slots/{slot}/ultracode``, ``POST /api/chat/slots/{slot}/fast`` and
+(``POST /api/chat/slots/{slot}/ultracode``, ``POST /api/chat/slots/{slot}/fast``,
+``POST /api/chat/slots/{slot}/auto-mode`` and
 ``POST /api/chat/slots/{slot}/approve-for-me``).
 """
 
@@ -30,12 +31,15 @@ if TYPE_CHECKING:
         _ChatSlot,
         _deny_approval_mode,
         _remember_reasoning_effort_for_restore,
+        _replay_gap_open,
         _reset_slot_session,
         _reset_slot_session_or_warn,
+        _shared_crew_teammate,
         _slot_replaced_while_queued,
         _slot_switch_session_lock,
         _subagents_attached_response,
         _switch_target_busy,
+        _take_turn_lease,
         apply_approval_mode,
         approve_for_me_engine_supported,
         approve_for_me_keys,
@@ -95,6 +99,7 @@ def configured_backend_for_session(session_key: str | None, config: Any) -> str:
         config.agent.acp_backend,
         backend_override=pick,
         crew_backend=crewmate_backend_pin(config, session_key) if pick is None else None,
+        required_pick=None,
     )
 
 
@@ -159,6 +164,38 @@ def _inherited_effort(config: KiroCrewConfig, slot: _ChatSlot) -> str:
         return ""
 
 
+def _pin_row_field(slot: _ChatSlot, backend: str, provider: Any = None) -> dict[str, Any]:
+    """``pin_row``: ``{"pin", "row"}``, the list row the slot's own pick is a spelling of.
+
+    Present only when the pick applies to this harness (``pin_applies``, the session
+    factory's scope check) and the wire's fold (``resolve_pin_spelling``) finds a row in
+    the live session's list, else in the list this harness last advertised.
+    """
+    pin = slot.model or ""
+    if not pin.strip() or pin.strip().lower() == "auto":
+        return {}
+    from kiro_crew import model_scope
+    from kiro_crew.agent_sdk.backends import model_registry_namespace
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.drivers.acp import advertised_model_ids, resolve_pin_spelling
+
+    live: list[str] = []
+    getter = getattr(provider, "available_models", None) if provider is not None else None
+    if callable(getter):
+        try:
+            live = advertised_model_ids(getter())
+        except Exception:  # noqa: BLE001 - a read for display; no row is the answer
+            live = []
+    if not model_scope.pin_applies(
+        pin, capabilities_for(backend).model_id_namespace, advertised=live
+    ):
+        return {}
+    row = resolve_pin_spelling(
+        pin, live or model_registry.advertised_models(model_registry_namespace(backend))
+    )
+    return {"pin_row": {"pin": pin, "row": row}} if row else {}
+
+
 async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Response:
     """Report the live ACP session's model and effort selection capabilities.
 
@@ -214,6 +251,7 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
                 "model_effort_pair_ids": backend in ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
                 **await _own_models_field(backend, config),
                 **_approve_for_me_field(state, slot, backend),
+                **_pin_row_field(slot, backend),
                 **harness_effort(
                     state,
                     backend,
@@ -262,8 +300,10 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
     unapplied = (
         provider.effort_left_unapplied(stored_effort) if supported and stored_effort else None
     )
+    harness_default = provider.harness_default_effort() if supported else None
     ultracode = provider.ultracode_enabled()
     fast = provider.fast_mode_enabled()
+    auto_mode = provider.auto_mode_enabled()
     # Asked only of a switch that reads off: the harness names no blocker for one on.
     fast_unavailable = provider.fast_mode_unavailable() if fast is False else None
     return web.json_response(
@@ -278,18 +318,27 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
             # (or the inherited one), because this model does not offer it: that
             # level and the one that runs (``""``: the model's own, no name).
             **_effort_unapplied_fields(unapplied, inherited=not slot.reasoning_effort),
+            # The level Default runs when the harness chose it itself; absent when it
+            # chose none, where the composer says the model decides.
+            **({"effort_harness_default": harness_default} if harness_default in levels else {}),
             # Each present only while the session advertises that switch.
             **({} if ultracode is None else {"ultracode": ultracode}),
             **({} if fast is None else {"fast": fast}),
             # The harness's own words for why the Fast mode switch would not stay on.
             **({} if fast_unavailable is None else {"fast_unavailable": fast_unavailable}),
+            # True while the session runs in its harness's auto mode, false once the user
+            # turned it off in this session (until it restarts), absent otherwise.
+            **({} if auto_mode is None else {"auto_mode": auto_mode}),
             # Present only on a harness that offers approve-for-me.
             **_approve_for_me_field(state, slot, backend),
+            **_pin_row_field(slot, backend, provider),
         }
     )
 
 
-async def _push_live_effort(provider: AcpProvider, effort: str, slot_name: str) -> str:
+async def _push_live_effort(
+    state: DashboardState, session_key: str, provider: AcpProvider, effort: str, slot_name: str
+) -> str:
     """Push *effort* to the live *provider*: the one live push both effort routes share.
 
     ``change_effort`` for a level, ``clear_effort(every_model=True)`` for ``""``
@@ -299,13 +348,27 @@ async def _push_live_effort(provider: AcpProvider, effort: str, slot_name: str) 
     supports effort, offers the level and runs no turn, since a push during a
     turn would race the streaming prompt loop.
 
-    Returns ``"applied"`` (the session runs the level now), ``"not_applied"``
+    The push holds *session_key*'s turn lease until its reply is in
+    (:func:`_take_turn_lease`). ``"busy"`` means another holder has it or a replay
+    gap holds the key, a turn in flight that ``has_active_turn`` cannot see, and
+    nothing was sent.
+
+    Otherwise returns ``"applied"`` (the session runs the level now), ``"not_applied"``
     (the session takes it only on a restart), ``"overlay_busy"`` (nothing
     changed: another writer holds the workspace effort overlay), ``"refused"``
     (the harness refused the level and kept its prior one) or ``"failed"`` (the
     push raised for another reason). The exception text of the last two stays
     in the log line: it can carry agent-authored words, a path or a host.
     """
+    lease_key = await _take_turn_lease(state, session_key)
+    if lease_key is None:
+        return "busy"
+    logger.info(
+        "Slot %s pushing effort %r live under the turn lease it took on %s",
+        slot_name,
+        effort or "default",
+        lease_key,
+    )
     try:
         if effort:
             pushed: bool | None = await provider.change_effort(effort)
@@ -336,6 +399,9 @@ async def _push_live_effort(provider: AcpProvider, effort: str, slot_name: str) 
             exc,
         )
         return "failed"
+    finally:
+        # Before the caller's reset fallback, which declines a held lease.
+        state.sessions.release(lease_key, wake_queue=True)
     if pushed is None:
         # clear_effort changed nothing: neither the overlay nor the provider's map.
         return "overlay_busy"
@@ -491,6 +557,14 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
         # Whether ``clear_effort`` handled the workspace overlay for a Default.
         # A Default committed without it marks the slot for its next spawn.
         _live_cleared = False
+        # What this request saw of the session's turn, named on each outcome line
+        # below: the gateway's own record of why a level went live or waited.
+        replay_gap = _replay_gap_open(state, session_key)
+        lease_seen = (
+            f"live_session={provider is not None} "
+            f"lease_held={state.sessions.is_busy(session_key) is True} replay_gap={replay_gap}"
+        )
+        outcome = ""
         if isinstance(provider, AcpProvider) and provider.supports_effort():
             # Guard against racing the in-flight prompt read loop: a live
             # change_effort issues session/set_config_option and its response wait
@@ -498,41 +572,60 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
             # _prompt_loop → dropped/misrouted frame or a stuck turn. The override
             # is already persisted on the slot, so defer the live push to the next
             # turn instead of pushing now or resetting (effort is a cheap knob).
-            if provider.has_active_turn():
-                logger.info("Slot %s deferred live effort push: turn active", name)
-                if not effort:
-                    # Default does now what a respawn reads, with no RPC under the
-                    # turn: the stored levels and the model's workspace cli.json
-                    # entry go, so neither this provider's respawn nor a reset
-                    # successor brings the old level back.
-                    if not await provider.forget_effort():
-                        return web.json_response(
-                            {
-                                "error": "the workspace effort overlay is locked by another writer",
-                                "code": "effort_overlay_busy",
-                            },
-                            status=409,
-                        )
-                    state.sessions.record_effort_override(session_key, "")
-                # This path's success point: the override is recorded on the
-                # slot now and pushed to the live session next turn. A rebind
-                # during the await above leaves the Default to the new binding's
-                # next spawn.
-                slot.reasoning_effort = effort
-                set_effort_overlay_clear_mark(
-                    slot, not effort and effective_session_key(slot) != session_key
-                )
-                normalized = normalize_legacy_model()
-                state.push_slots_update()
-                return web.json_response(
-                    {"ok": True, "reasoning_effort": effort, "deferred": True, **normalized}
-                )
             # change_effort handles both backends and persists the per-model
             # override + overlay. "" clears the slot's level → fall back to the
             # model default (kiro: /effort with the workspace default; claude: the
             # adapter's ``default`` live). A push the session cannot take live,
             # or one that failed, leaves _updated_live False for the reset below.
-            outcome = await _push_live_effort(provider, effort, name)
+            # The push also defers while another holder has the session's turn
+            # lease ("busy"): a channel turn that holds it has no prompt in flight
+            # yet, which has_active_turn cannot see.
+            outcome = (
+                "busy"
+                if provider.has_active_turn()
+                else await _push_live_effort(state, session_key, provider, effort, name)
+            )
+        elif provider is None and replay_gap:
+            # A cron or channel turn popped the session to re-claim it. Nothing is
+            # live to push to, and the reset fallback below would tear down nothing
+            # while it advanced the generation of the key that turn is re-claiming.
+            outcome = "busy"
+        if outcome == "busy":
+            logger.info(
+                "Slot %s deferred live effort push: a turn holds the session (%s)",
+                name,
+                lease_seen,
+            )
+            forgot = False
+            if not effort and isinstance(provider, AcpProvider):
+                # Default does now what a respawn reads, with no RPC under the
+                # turn: the stored levels and the model's workspace cli.json
+                # entry go, so neither this provider's respawn nor a reset
+                # successor brings the old level back.
+                if not await provider.forget_effort():
+                    return web.json_response(
+                        {
+                            "error": "the workspace effort overlay is locked by another writer",
+                            "code": "effort_overlay_busy",
+                        },
+                        status=409,
+                    )
+                state.sessions.record_effort_override(session_key, "")
+                forgot = True
+            # This path's success point: the override is recorded on the slot now
+            # and pushed to the live session next turn. A Default with no live
+            # session to forget it, or a rebind during the await above, leaves it
+            # to the next spawn.
+            slot.reasoning_effort = effort
+            set_effort_overlay_clear_mark(
+                slot, not effort and (not forgot or effective_session_key(slot) != session_key)
+            )
+            normalized = normalize_legacy_model()
+            state.push_slots_update()
+            return web.json_response(
+                {"ok": True, "reasoning_effort": effort, "deferred": True, **normalized}
+            )
+        if outcome:
             _live_cleared = not effort and outcome in ("applied", "not_applied")
             if outcome == "refused":
                 # A fixed sentence: the exception text can carry agent-authored
@@ -552,7 +645,9 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
             # Model does not support effort: persist the slot value for when the
             # user switches to a capable model, but do not touch the live session.
             _updated_live = True
-            logger.info("Slot %s effort persisted (model not effort-capable)", name)
+            logger.info(
+                "Slot %s effort persisted (model not effort-capable) (%s)", name, lease_seen
+            )
 
         if _updated_live is None:
             # clear_effort's third outcome: NOTHING changed -- not the workspace
@@ -599,6 +694,12 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
             )
 
         if not _updated_live:
+            logger.info(
+                "Slot %s effort %r not pushed live; resetting the session for it (%s)",
+                name,
+                effort or "default",
+                lease_seen,
+            )
             if effective_session_key(slot) != session_key:
                 # Rebound while a FAILED live push awaited: the reset fallback
                 # below would tear down the wrong session, and nothing is
@@ -816,6 +917,25 @@ async def api_chat_slot_fast_mode(request: web.Request) -> web.Response:
     )
 
 
+async def api_chat_slot_auto_mode(request: web.Request) -> web.Response:
+    """POST /api/chat/slots/{slot}/auto-mode — move the session out of its harness's auto mode.
+
+    Body: ``{"enabled": false}``; answers ``{"ok": true, "auto_mode": false}`` once the
+    session has left it, and the same, with nothing sent, for a session already off. Only off is written: ``{"enabled": true}`` is refused (400
+    ``auto_mode_on_not_offered``) and nothing is sent, so the dashboard never puts a
+    session into a mode that approves calls without asking Crew. The other refusals are
+    :func:`_write_session_switch`'s, with the ``auto_mode_`` codes.
+    """
+    return await _write_session_switch(
+        request,
+        "auto_mode",
+        "auto mode",
+        read=lambda provider: provider.auto_mode_enabled(),
+        write=lambda provider, _enabled: provider.leave_auto_mode(),
+        off_only=True,
+    )
+
+
 def _approve_for_me_field(state: DashboardState, slot: _ChatSlot, backend: str) -> dict[str, bool]:
     """``{"approve_for_me": <on?>}`` for a slot on a harness that offers it, else ``{}``.
 
@@ -842,9 +962,14 @@ async def _restart_for_approve_for_me(
     The record is already changed, so the turn's next settle holds the option off,
     every verdict the engine sends meanwhile takes the card (the owner check now says
     no), and the restart waits for an idle session.
+
+    With no session yet there is nothing to end, but the chat's background start may
+    be on its way with the switch as it was: the count makes that start end itself
+    (``eager_spawn._slot_binding``), so the next message starts an engine with this pick.
     """
     provider = state.sessions.get_provider(session_key)
     if provider is None:
+        slot._approve_for_me_missed_restarts += 1
         return True
     if _switch_target_busy(state, slot, session_key, provider):
         return False
@@ -916,6 +1041,12 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             {"error": "enabled must be true or false", "code": "invalid_value"}, status=400
         )
     mode = APPROVE_FOR_ME_MODE
+    # A teammate's press is recorded under their own subject; the owner's keeps its label.
+    subject = str(request.get("user") or "teammate") if _shared_crew_teammate(request) else ""
+
+    def named(label: str) -> str:
+        return ":".join((label, subject)) if subject else label
+
     async with contextlib.AsyncExitStack() as _stack:
         await _stack.enter_async_context(slot._lock)
         if _slot_replaced_while_queued(state, slot, name, request, "chat.slot_approve_for_me"):
@@ -924,6 +1055,11 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         await _stack.enter_async_context(_slot_switch_session_lock(session_key))
         if _slot_replaced_while_queued(state, slot, name, request, "chat.slot_approve_for_me"):
             return slot_not_found()
+        from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
+
+        if not teammate_still_acting(request):
+            # Admitted before the two locks above: a revoke meanwhile ends it.
+            return teammate_access_ended()
         provider = state.sessions.get_provider(session_key)
         if isinstance(provider, AcpProvider):
             backend = provider.capabilities.backend
@@ -953,23 +1089,62 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             not approve_for_me_permitted()
             or approve_for_me_profile_binds(session_key, getattr(slot, "agent", "") or "")
         ):
-            # The policy does not list the mode, or a governance profile binds the
+            # The policy does not permit the mode, or a governance profile binds the
             # session and may narrow it: the owner check would hold it off anyway.
             return _deny_approval_mode(
-                caller="dashboard:approve_for_me",
+                caller=named("dashboard:approve_for_me"),
                 operation=f"mode_change:{mode}",
                 mode=mode,
                 resource=slot.key,
             )
+        from kiro_crew.dashboard import chat_trust_restart, mode_scope
+        from kiro_crew.dashboard.crewmate_approval import seed_before_pick
+
+        if enabled and await mode_scope.overtaken(request, state, slot, mode):
+            return mode_scope.superseded_response()
+        # A teammate's admission, apart from the pick order: asked before the pick takes
+        # its place and once more at the write.
+        admitted = (lambda: teammate_still_acting(request)) if subject else None
+        if admitted is not None and not admitted():
+            return teammate_access_ended()
+        # Before this pick's first write: an All chats press in flight yields to it.
+        undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
+        await mode_scope.until_kept_is_read(state)
+        if enabled:
+            await seed_before_pick(state, [slot])
         keys = approve_for_me_keys(state)
         was_on = session_key in keys
         if was_on == enabled:
             # Already so: nothing changes, so a running turn is no reason to refuse.
+            # A pick of it is still this chat's own (All chats then leaves it alone).
+            if enabled:
+                await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick, mode=mode)
+                state.push_slots_update()
+            else:
+                # The one it kept over a restart can still be on its way back to it.
+                chat_trust_restart.note_mode_pick(state, slot, "normal")
+                await mode_scope.record_or_notify(state)
             return web.json_response({"ok": True, "approve_for_me": enabled})
         if _switch_target_busy(state, slot, session_key, provider):
+            undo_pick()
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
+        # Saved before it takes effect, once every check above passed: a record the
+        # disk refused turns nothing on.
+        if enabled and not await mode_scope.save_widening(
+            state, [slot], "approve_for_me", owner_set=True, pick=undo_pick
+        ):
+            undo_pick()
+            return mode_scope.not_saved_response()
+
+        def _undo_on_raise(exc_type: object, _exc: object, _tb: object) -> bool:
+            # A raise below releases the saved entry, as each refusal below does.
+            if exc_type is not None:
+                undo_pick()
+            return False
+
+        _stack.push(_undo_on_raise)
         if enabled:
             answer = await apply_approval_mode(
                 state,
@@ -978,10 +1153,23 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 slot_key=slot.key,
                 request_app="",
                 cron_creator="",
-                audit_caller=lambda label: label,
+                audit_caller=named,
+                still_live=undo_pick.is_newest,
+                admitted=admitted,
             )
             if answer.status != 200:
+                undo_pick()
                 return answer
+        if not undo_pick.is_newest():
+            # A newer pick in this chat began while this one wrote: it decides.
+            undo_pick()
+            return web.json_response(
+                {"error": "a newer pick decides", "code": "pick_superseded"}, status=409
+            )
+        if admitted is not None and not admitted():
+            undo_pick()
+            return teammate_access_ended()
+        if enabled:
             keys.add(session_key)
         else:
             keys.discard(session_key)
@@ -991,18 +1179,27 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 keys.add(session_key)
             else:
                 keys.discard(session_key)
+            undo_pick()
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
+        if not enabled:
+            chat_trust_restart.note_mode_pick(state, slot, "normal")
     try:
         sel().log_api_access(
-            caller="dashboard:approve_for_me",
+            caller=named("dashboard:approve_for_me"),
             operation=f"mode_change:{mode}",
             outcome="enabled" if enabled else "disabled",
             resources=slot.key,
         )
     except Exception:
         logger.warning("SEL audit failed for approve-for-me change", exc_info=True)
+    from kiro_crew.dashboard import mode_scope
+
+    # A pick in this chat: its own, recorded for a restart, and it ends its own YOLO.
+    await mode_scope.after_pick(
+        state, slot, owner_set=True, pick=undo_pick, mode=mode if enabled else "normal"
+    )
     state.push_slots_update()
     logger.info("Slot %s approve_for_me switched to %s", name, enabled)
     return web.json_response({"ok": True, "approve_for_me": enabled})
@@ -1015,6 +1212,7 @@ async def _write_session_switch(
     *,
     read: Callable[[LLMProvider], bool | None],
     write: Callable[[LLMProvider, bool], Awaitable[bool | None]],
+    off_only: bool = False,
 ) -> web.Response:
     """Write one of the session's on/off switches and answer the value it reads back.
 
@@ -1026,6 +1224,8 @@ async def _write_session_switch(
     harness's output beside the streaming turn, the hazard the effort route defers
     its live push for. A write the adapter rejects answers 502 ``<key>_refused``.
     Nothing is persisted here: the switch is the adapter's own per-session state.
+    A switch that is *off_only* refuses ``enabled: true`` (400 ``<key>_on_not_offered``)
+    before the session is read or anything is sent.
     """
     state: DashboardState = request.app["state"]
     name = request.match_info["slot"]
@@ -1043,6 +1243,14 @@ async def _write_session_switch(
     if not isinstance(enabled, bool):
         return web.json_response(
             {"error": "enabled must be true or false", "code": "invalid_value"}, status=400
+        )
+    if off_only and enabled:
+        return web.json_response(
+            {
+                "error": f"{switch_name} can only be turned off here",
+                "code": f"{key}_on_not_offered",
+            },
+            status=400,
         )
     # The lock order and re-checks of the effort route: a model switch on the same
     # session must not run its own config write beside this one.
@@ -1066,12 +1274,11 @@ async def _write_session_switch(
                 },
                 status=409,
             )
-        # The write also holds the session's turn lease, taken without waiting: a
-        # channel turn holds it before its prompt is in flight, which the busy probe
-        # cannot see, and that prompt would read the stdout this write's reply wait reads.
-        lease_key = state.sessions._fold_key(session_key)
-        if _switch_target_busy(state, slot, session_key, provider) or not (
-            await state.sessions.try_acquire(lease_key)
+        # The write also holds the session's turn lease until its reply is in
+        # (_take_turn_lease).
+        if (
+            _switch_target_busy(state, slot, session_key, provider)
+            or (lease_key := await _take_turn_lease(state, session_key)) is None
         ):
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409

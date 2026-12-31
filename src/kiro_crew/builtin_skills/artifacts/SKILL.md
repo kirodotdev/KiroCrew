@@ -1,6 +1,6 @@
 ---
 name: artifacts
-description: Persist, version, and iterate on LLM-generated UI (widgets, HTML, markdown). Load for Dynamic Dashboards on long workflows and conductor runs, or when saving, finding or updating a previously-rendered widget.
+description: "Load when saving, finding or updating a rendered widget, or for Dynamic Dashboards on long workflows and conductor runs: persist, version and iterate on LLM-generated UI (widgets, HTML, markdown)."
 triggers: artifact, save widget, save this, iterate, iterate on, update the widget, change the widget, widget version, library, find widget, iterate again, redo the
 ---
 
@@ -133,7 +133,7 @@ about style when the user delegated that choice.
 | `artifact_reply_comment` | Reply in an existing thread |
 | `artifact_mark_review` | Advance a thread to REVIEW — addressed, awaiting human check |
 | `artifact_delete_comment` | Delete a thread you demonstrably applied; requires a reason |
-| `deploy_artifact` | Preview-only deploy of a static artifact (`widget`/`html`/`markdown`) or a local built directory; a `kind=webapp` slug is rejected |
+| `deploy_artifact` | Preview-only deploy of a static artifact (`widget`/`html`/`markdown`) or a local built directory; a `kind=webapp` slug deploys its app's static root, refused with `webapp_root_unavailable` when that root cannot be resolved |
 
 All under the `@kirocrew-core` MCP server.
 
@@ -231,6 +231,9 @@ The user says "iterate on artifact <slug> — change X". Flow:
 3. `artifact_update(slug, content=new_html)` → version bumps to vN+1
 4. Re-emit the same widget body in chat (so the user sees the result inline)
 
+A `content: masked` line in the reply means stop after step 1: saving that copy
+writes placeholders over the hidden values. Tell the user.
+
 ### Companion chat sessions
 
 Some sessions are **artifact-bound companions**: the user opened them from an
@@ -275,39 +278,8 @@ try to save there, and say plainly that the revision is not persisted.
 
 ## Comment triage when addressing feedback
 
-Comments delegate work: once a comment's directive is carried out, the
-comment has done its job. When you address artifact comments (the user asked
-you to iterate / "address the comments"), triage EVERY open comment as part
-of the same pass — never leave the human to re-read and clean up stale
-annotations by hand.
-
-A comment may be **anchored**: `artifact_get_comments` returns the exact quoted
-span it was attached to, because the human selected that text in the artifact
-before writing the note. Treat an anchored comment as an instruction *about that
-span* — resolve it there rather than applying it globally, and re-read the span
-before editing, since a prior edit may have moved it. An anchor whose quote no
-longer exists in the content comes back flagged as orphaned; say so instead of
-guessing where it used to point.
-
-| Case | Action |
-|---|---|
-| Unambiguous directive, fully applied ("delete this", "fix typo", a clear reframe) | `artifact_delete_comment` with a reason ("applied in vN: <what you did>") |
-| Applied with interpretation or judgment the human may want to check | `artifact_mark_review` + short `artifact_reply_comment` stating what was done |
-| Not applied / you disagree / needs discussion | `artifact_reply_comment` with your reasoning; leave the thread open |
-| Anchor text deleted *as part of* applying the comment | Same as row 1 — delete |
-
-Rules:
-
-- Delete means the comment's job is done and re-reading it adds zero value.
-  When in doubt between delete and REVIEW, choose REVIEW.
-- Never delete provider-synced comments (the tool refuses); mark those
-  REVIEW instead.
-- Resolution (`resolved` status) is human-only — never attempt it.
-- Do the triage in the SAME turn as the `artifact_update`, comment by
-  comment. Deletions are audited and appear in the artifact's activity feed
-  with your reason, so nothing disappears without a trace.
-- In your summary to the user, account for the comments in one line:
-  "Applied 5 comments (4 deleted as done, 1 marked for your review)."
+Read `references/comment-triage.md` before you act on, reply to, resolve or
+delete any artifact comment, including when you iterate on a commented artifact.
 
 ## Naming and slugs
 
@@ -352,34 +324,14 @@ way.
 - To roll back, call `artifact_revert(slug, target_version=N)`. It reads version
   N and writes it as the new live state, creating a fresh snapshot tagged
   `reverted` so the activity timeline shows the rollback. Do not hand-roll a
-  rollback with `artifact_get` + `artifact_update`.
+  rollback with `artifact_get` + `artifact_update`. A version whose read masked
+  a credential or a link is refused and nothing is written: tell the user it
+  cannot be restored automatically.
 
 ## Tags and kinds
 
-Tags are free-form, ≤ 16 per artifact. Useful tag conventions:
-- Workflow scope: `cr`, `pipeline`, `ticket`, `oncall`, `op`
-- Data source: `slack`, `web`, `upload`
-- State: `wip`, `archived`
-
-Kind on the agent tools is one of `widget`, `html`, `markdown`, `svg`, `json`,
-`text`, `webapp`, `dashboard` or `canvas` — that is the enum `artifact_save` and
-`artifact_list` accept. Omitted, it is inferred from the content (an HTML-ish
-body is `widget`, markdown text is `markdown`). Use `widget` for `<mcwidget>`
-bodies; the others for raw content the dashboard renders differently. `svg`
-stores vector source, versioned and revertible like any other kind. `webapp` is a
-deployed web application, rendered as an infra control card and carrying
-`webapp_metadata`. `dashboard` is a dynamic dashboard's layout package (a JSON
-object with exactly `kind`, `bound_to`, `model`, `view` and `theme`, and no
-values); to put a page live use the `dashboard_save` tool, which writes it for
-you. `canvas` is a whiteboard: a [JSON Canvas 1.0](https://jsoncanvas.org/spec/1.0/)
-document of `nodes` and `edges`.
-
-There is one more store-level kind, `image`, and you cannot create it with
-these tools: raster artifacts are registered by the backend when your finalized
-message embeds `![alt](/absolute/path.png)`. So to keep a generated diagram,
-chart or screenshot, embed it that way rather than passing `kind="image"` —
-which the tool does not offer and which would store your text under an image
-label.
+Read `references/tags-and-kinds.md` before you set `tags` or `kind`, or save
+an image, dashboard, canvas, SVG or webapp.
 
 ## Theme safety (widget / html kinds)
 

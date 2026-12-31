@@ -78,7 +78,7 @@ customize":
 - **There is no overview surface.** `/overview` is a redirect to
   `/settings?tab=overview` (the `/overview` route in `website/src/App.tsx`). Overview is a settings
   tab reached through `OverviewPanel` (`website/src/pages/settings/OverviewPanel.tsx`), which only renders `OverviewPage`.
-- **It is one fixed layout for everyone.** The six stat tiles are a hardcoded
+- **It is one fixed layout for everyone.** The stat tiles are a hardcoded
   literal with no conditional (`website/src/pages/OverviewPage.tsx::OverviewPage`).
   There is no per-user, per-role, or per-workspace variation on it or on any
   sibling summary surface. The four variation mechanisms that exist are all

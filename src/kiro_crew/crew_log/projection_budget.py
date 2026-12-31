@@ -19,24 +19,20 @@ from kiro_crew.crew_log.schema import MAX_ENTRY_BYTES
 #: What ONE RETAINED ROW of each slot fold costs, measured: the marginal bytes of the
 #: WIDEST row kind that fold keeps.
 #:
-#: PER ROW, NOT PER CELL. Three of the four nest a capped list INSIDE each capped item, so
+#: PER ROW, NOT PER CELL. Two of the three nest a capped list INSIDE each capped item, so
 #: their cap-state is the PRODUCT of two caps and no per-cell figure can bound it:
 #:
-#:   ``radar``   :data:`RADAR_ITEM_LIMIT` items x :data:`RADAR_TRIED_LIMIT` tried rows,
-#:               and one ``phase_lines`` key per item x :data:`RADAR_PHASE_LINE_LIMIT`
 #:   ``work``    :data:`WORK_ITEM_LIMIT` items x :data:`WORK_EVENT_LIMIT` events
 #:   ``panel``   :data:`PANEL_OWNER_LIMIT` owners x :data:`PANEL_HISTORY_LIMIT` rows
 #:   ``ledger``  flat
 #:
-#: Cap-state charges: ``radar`` 156,500 rows = 24,402 MiB, ``work`` 165.6 MiB, ``panel``
-#: 10.1 MiB, ``ledger`` 2.8 MiB.
+#: Cap-state charges: ``work`` 165.6 MiB, ``panel`` 10.1 MiB, ``ledger`` 2.8 MiB.
 #:
 #: HOW MEASURED. Free-text fields at the FOLD's clamp in 4-byte UTF-8 characters (clamps
 #: count CHARACTERS). Cost is ``(bytes at N rows - bytes at 1 row) / (N - 1)`` of
-#: ``len(json.dumps(state, ensure_ascii=False).encode("utf-8"))``, except ``radar`` (the
-#: widest item weighed alone; its narrow companion rows would pull an average down) and
-#: ``panel`` (ASCII: its row is one entry kept whole, so the entry byte cap binds).
-#: ``test_every_slot_folds_row_cost_is_derived_from_its_own_rows`` re-derives all four,
+#: ``len(json.dumps(state, ensure_ascii=False).encode("utf-8"))``, except ``panel``
+#: (ASCII: its row is one entry kept whole, so the entry byte cap binds).
+#: ``test_every_slot_folds_row_cost_is_derived_from_its_own_rows`` re-derives all three,
 #: so a clamp raised without re-measuring fails CI.
 #:
 #: ONE FIGURE PER FOLD, its widest kind, so smaller rows are over-charged: the budget
@@ -44,8 +40,6 @@ from kiro_crew.crew_log.schema import MAX_ENTRY_BYTES
 _SLOT_FOLD_ROW_BYTES: Final[dict[str, int]] = {
     # a published document per owner, filling one entry (51,655 measured)
     "panel": 52_000,
-    # a work item with every field it keeps at its clamp (163,464 measured)
-    "radar": 163_500,
     # a tried row: two fields at LEDGER_TEXT_LIMIT (16,065 measured)
     "ledger": 16_100,
     # an item with title, summary and decision at their clamps; its acceptance and
@@ -76,19 +70,20 @@ _SLOT_FOLD_ROW_BYTES: Final[dict[str, int]] = {
     # WORKERS_TEXT_LIMIT -- serializes to 2,034 bytes; a one-unit fixture can only
     # drive the crewmate's own creates, so the figure is set from that widest row
     "workers": 2_100,
-    # one worker's row: the same widest row ``workers`` is measured from, and the
-    # parent slot it was opened under at TEXT_LIMIT
-    "worker": 2_400,
+    # one worker's row with every text cell at its clamp in 4-byte characters -- slot
+    # and stop reason at TEXT_LIMIT, task, agent, last line, the unfinished line a later
+    # part of its reply joins, report and close reason at WORKERS_TEXT_LIMIT -- is
+    # 7,657 bytes; the cell's header row covers the parent slot it was opened under
+    "worker": 7_700,
 }
 
 #: Default ceiling on the bytes EVERY warm slot cell may hold together, across every
 #: data home, slot and fold. 256 MiB.
 #:
-#: Sized so every fold at its caps FITS except ``radar`` (24,402 MiB), which is refused
-#: (:func:`_remember_slot_fold`): ``work`` at 256 items x 200 events is 165.6 MiB (133.6
-#: for rows, 32 for ``acceptance`` and ``artifacts``, :func:`_work_opaque`), ``panel``
-#: 10.1 MiB, ``ledger`` 2.8 MiB. Smaller would refuse the biggest work board, the
-#: costliest to cold-fold.
+#: Sized so every fold at its caps FITS: ``work`` at 256 items x 200 events is 165.6 MiB
+#: (133.6 for rows, 32 for ``acceptance`` and ``artifacts``, :func:`_work_opaque`),
+#: ``panel`` 10.1 MiB, ``ledger`` 2.8 MiB. Smaller would refuse the biggest work board,
+#: the costliest to cold-fold.
 #:
 #: A ceiling on CHARGES, which run about 4x a cell's serialized size, so a full table is
 #: nearer 60 MiB resident.
@@ -134,7 +129,8 @@ def slot_fold_cache_bytes() -> int:
 #:
 #: PER ROW, NOT PER CELL: the two row kinds ADD -- ``boards``
 #: (:data:`WORKTREE_BOARD_LIMIT`) plus the item-to-board map
-#: (:data:`WORKTREE_OWNER_LIMIT`), 200 + 4,000 = 4,200 rows, 4.2 MiB at the figure below --
+#: (:data:`WORKTREE_OWNER_LIMIT` plus :data:`WORKTREE_RECENT_LIMIT`), 200 + 4,000 + 400 =
+#: 4,600 rows, 4.6 MiB at the figure below --
 #: and the second cap is set by the RECORD's item count, so no one-shape figure fits.
 #:
 #: The figure is a BOARD row, the widest kind (it carries the clamped goal preview,

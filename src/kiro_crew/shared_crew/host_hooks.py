@@ -204,15 +204,47 @@ async def _deliver(state: Any, item: _Note) -> bool:
             meta[MESSAGE_AUTHOR_META_KEY] = dict(item.author)
         if item.card_origin:
             # The accepted send was a Dashboard card's: stamp the marker back so
-            # ``latest_user_row_is_card`` sees it and a Continue on this recovered
+            # ``archived_prefix.request_marks`` sees it and a Continue on this recovered
             # row stays untrusted, as the live path would have (lazy import: this
             # module is on the gateway boot path, card_send pulls the dashboard in).
             from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 
             meta[CARD_ORIGIN_META_KEY] = True
         slot.append("user", item.prompt, _USER_CLS, meta=meta or None)
+    elif item.text == NOTE_UNKNOWN and _restart_row_follows(slot, item.send_id):
+        # The restore already told this send's turn that the restart cut it,
+        # with the Resume the session offers; a second note would say it again.
+        return True
     slot.append("error", item.text, _ERROR_CLS)
     return True
+
+
+def _restart_row_follows(slot: Any, send_id: str) -> bool:
+    """Whether the restore's restart-interruption row follows the row of *send_id*."""
+    if not send_id:
+        return False
+    # Lazy import: this module is on the gateway boot path.
+    from kiro_crew.dashboard.gateway_notice import (
+        GATEWAY_NOTICE_META_KEY,
+        GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART,
+    )
+
+    rows = getattr(slot, "messages", None)
+    if not isinstance(rows, list):
+        return False
+    seen_send = False
+    for row in rows[-_USER_ROW_SCAN:]:
+        if not isinstance(row, dict):
+            continue
+        meta = row.get("meta")
+        meta = meta if isinstance(meta, Mapping) else {}
+        if row.get("role") == "user":
+            seen_send = meta.get(CHAT_SEND_ID_PAYLOAD_KEY) == send_id
+        elif seen_send and meta.get(GATEWAY_NOTICE_META_KEY) == (
+            GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART
+        ):
+            return True
+    return False
 
 
 def _holds_user_row(slot: Any, prompt: str, send_id: str = "") -> bool:

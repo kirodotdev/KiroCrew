@@ -600,9 +600,9 @@ ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL = frozenset({ACP_BACKEND_ANTIGRAVI
 # this set drives the RE-SEED on ``set_model``, because claude's
 # ``settings.local.json`` pins the model. What opencode is handed is inline config in
 # its own environment carrying ``permission`` (plus, on a conductor's or a Bot's own
-# chat, an ``mcp`` switch-off of opencode's own servers) and never a model: its model
-# travels as a config option, so a claim that switches model leaves nothing stale to re-seed --
-# and there is no file of Crew's in the work dir at all.
+# chat and a sub-agent, an ``mcp`` switch-off of opencode's own servers) and never a
+# model: its model travels as a config option, so a claim that switches model leaves
+# nothing stale to re-seed -- and there is no file of Crew's in the work dir at all.
 #
 # deepseek is NOT a member, and for it the answer is simpler than for either
 # harness above: Crew writes no file for it at all. What it supplies to the child is
@@ -621,9 +621,10 @@ def resolve_cc_permission_mode(explicit: str | None, backend: str) -> str | None
 
     Two opt-ins, one answer: the caller's own per-session request (the dashboard
     slot's Auto intent) first, then :data:`CC_PERMISSION_MODE_ENV` for an operator
-    who wants every session on the backend's classifier. ``None`` leaves the
-    seeded ``settings.local.json`` without a ``defaultMode`` key at all, so the
-    user's own settings name the starting mode. With
+    who wants every session on the backend's classifier. On ``None`` the seeded
+    ``settings.local.json`` names ``defaultMode: default`` unless another settings
+    file picks the mode; then it names none and the session starts in that file's
+    mode. With
     :data:`CC_PIN_INHERITED_MODE_ENV` on, ``AcpClient._pin_claude_starting_mode``
     then moves an ``auto`` or ``bypassPermissions`` start of a session that
     carries Crew's tools to ``default``, at or above the adapter's version floor.

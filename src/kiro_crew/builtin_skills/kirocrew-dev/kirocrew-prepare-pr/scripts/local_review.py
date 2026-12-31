@@ -27,6 +27,11 @@ and assembles one task file per reviewer:
     We lift the wrapper block scalars verbatim and stage the base-ref prompt
     files exactly as the workflow does (no fallback - a missing prompt is a hard
     failure there and here).
+  * UX, First Principles, Design and Security Scope lanes (profile shape
+    ``action-prompts``, ``_review_action_lanes.py``): the inline wrappers and
+    system prompt lifted verbatim, their base-ref contract file and data files
+    staged, and the lane skipped when its workflow's ``id: scope`` step would
+    skip this diff.
 
 It also assembles the same auxiliary inputs the workflows assemble: base-ref
 AUTOSDE rule snapshots (so a PR cannot weaken the rules that govern it), a
@@ -50,11 +55,14 @@ Usage:
     python3 local_review.py [--worktree PATH] [--base REF]
                             [--out-dir DIR] [--stage-dir DIR] [--json]
                             [--served-models ID,ID,... | --model-inherited]
+                            [--lane-model NAME=MODEL ...]
+                            [--screenshot PATH ...] [--body-file PATH]
 
 Exit:
     0  briefs assembled (paths printed)
     2  environment / state error (not a git repo, no diff, no reviewers, a
-       reviewer whose pin and tier are both unserved to this account, ...)
+       reviewer whose pin and tier are both unserved to this account, ...).
+       Such a reviewer refuses only its own brief: the others are written.
     40 PARITY FAILURE - a workflow does not have the shape we extract from.
        Deliberately loud: emitting a stale hand-written paraphrase instead is
        the exact failure mode this script exists to prevent. When the running
@@ -69,7 +77,6 @@ import os
 import posixpath
 import re
 import secrets
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -80,14 +87,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 EXIT_OK = 0
 EXIT_ENV = 2
 EXIT_PARITY = 40
-
-#: Where this skill lives in the Kiro Crew repository. The copy that runs is
-#: often an installed one outside any checkout, so this is the path the base
-#: commit's copy is looked up under when parity fails.
-SKILL_REPO_PARTS = ("src", "kiro_crew", "builtin_skills", "kirocrew-dev", "kirocrew-prepare-pr")
-SKILL_REPO_DIR = posixpath.join(*SKILL_REPO_PARTS)
-#: This script, relative to the repository root, as path components.
-_SCRIPT_PARTS = SKILL_REPO_PARTS + ("scripts", "local_review.py")
 
 
 class ParityError(Exception):
@@ -122,7 +121,8 @@ def run(args: list[str], cwd: Optional[str] = None) -> tuple[int, str, str]:
         )
         return p.returncode, p.stdout, p.stderr
     except OSError as exc:
-        return 127, "", "{}: {}".format(args[0], exc)
+        # ``resolve`` answered a missing tool with 127: a resolved one that did not start is 126.
+        return _tool_argv.RC_REFUSED, "", "{}: {}".format(args[0], exc)
 
 
 def _load_sibling(module_name: str, filename: str) -> Any:
@@ -155,8 +155,26 @@ _base_ref = _load_sibling("_lr_base_ref", "_base_ref.py")
 _tool_argv = _load_sibling("_lr_tool_argv", "_tool_argv.py")
 # The base-side reads of one review, through one git process.
 _base_files = _load_sibling("_lr_base_files", "_review_base_files.py")
-# Quoting for the spawn lines printed for PowerShell and cmd.exe.
+# The printed commands: the base commit's copy, and their quoting for each shell.
 _quoting = _load_sibling("_lr_quoting", "_review_quoting.py")
+#: Where this skill lives in the Kiro Crew repository, the path the base commit's copy
+#: is looked up under when parity fails.
+SKILL_REPO_PARTS = _quoting.SKILL_REPO_PARTS
+SKILL_REPO_DIR = posixpath.join(*SKILL_REPO_PARTS)
+#: This script, relative to the repository root, as path components.
+_SCRIPT_PARTS = SKILL_REPO_PARTS + ("scripts", "local_review.py")
+# Which model each review lane runs on: its pin, its tier, or an operator's choice.
+_models = _load_sibling("_lr_models", "_review_models.py")
+# A timed run that a launcher's child cannot hold past its timeout on Windows.
+_bounded_run = _load_sibling("_lr_bounded_run", "_bounded_run.py")
+# The UX / First Principles / Design / Security Scope lanes: scope, stages, data files.
+_action = _load_sibling("_lr_action_lanes", "_review_action_lanes.py")
+# Why a parity failure may be a stale installed copy of this script.
+_stale = _load_sibling("_lr_stale_copy", "_review_stale_copy.py")
+# The patch every lane reads, rendered with the target branch tip's attributes.
+_patch = _load_sibling("_lr_patch", "_review_patch.py")
+# The PR title and body, or the commit message, framed as untrusted text.
+_intent = _load_sibling("_lr_intent", "_review_intent.py")
 
 
 def _show_base(worktree: str, base_sha: str, relpath: str, base: Any = None) -> tuple[int, str, str]:
@@ -707,11 +725,9 @@ def stage_files(
     return written
 
 
-def stage_diff(worktree: str, base_sha: str, head_sha: str, stage_dir: str) -> tuple[str, int]:
-    """Prefetch the reviewable diff exactly as the workflow does."""
-    rc, out, errtext = run(
-        ["git", "diff", "--no-color", "{}...{}".format(base_sha, head_sha)], cwd=worktree
-    )
+def stage_diff(worktree: str, base_sha: str, head_sha: str, stage_dir: str, base_ref: str = "") -> tuple[str, int]:
+    """Prefetch the reviewable diff as the workflow does, from the merge base ``base_sha``."""
+    rc, out, errtext = _patch.review_diff(run, worktree, base_sha, head_sha, base_ref)
     if rc != 0:
         raise ParityError("git diff {}...{} failed: {}".format(base_sha, head_sha, errtext.strip()))
     path = os.path.join(stage_dir, "pr.diff")
@@ -722,63 +738,12 @@ def stage_diff(worktree: str, base_sha: str, head_sha: str, stage_dir: str) -> t
 # --------------------------------------------------------------------------
 # PR intent
 # --------------------------------------------------------------------------
-# Functional mirror of the workflow's perl media filter. Media links are pure
-# prompt-budget cost with no review signal; this is the one auxiliary transform
-# whose implementation is ours rather than lifted, because a perl regex is not
-# portable into Python verbatim. It carries no contract meaning.
-_MEDIA_SUBS = (
-    (re.compile(r"!\[[^\]]*\]\([^)]*\)"), "[image removed]"),
-    (re.compile(r"<img\b[^>]*>", re.IGNORECASE), "[image removed]"),
-    (re.compile(r"<video\b[^>]*>.*?</video>", re.IGNORECASE | re.DOTALL), "[video removed]"),
-    (re.compile(r"<source\b[^>]*>", re.IGNORECASE), ""),
-    (re.compile(r"^\s*https?://\S*user-attachments/\S+\s*$", re.IGNORECASE | re.MULTILINE),
-     "[media removed]"),
-)
-
-
 def collect_intent(worktree: str, no_description: str) -> tuple[str, str]:
     """Return (intent_text, source) - the PR's title/body, else the commit message."""
-    rc, out, _ = run(
-        ["gh", "pr", "view", "--json", "title,body"], cwd=worktree
-    )
-    if rc == 0 and out.strip():
-        try:
-            payload = json.loads(out)
-        except ValueError:
-            payload = {}
-        title = (payload.get("title") or "").strip()
-        if title:
-            body = (payload.get("body") or "").strip() or no_description
-            return "Title: {}\n\nDescription:\n{}".format(title, body), "pull request"
-    rc, out, _ = run(["git", "log", "-1", "--pretty=%B"], cwd=worktree)
-    message = out.strip()
-    if not message:
-        return "", "unavailable"
-    lines = message.splitlines()
-    body = "\n".join(lines[1:]).strip() or no_description
-    return "Title: {}\n\nDescription:\n{}".format(lines[0].strip(), body), "commit message"
+    return _intent.collect_intent(run, worktree, no_description)
 
 
-def frame_intent(
-    intent: str, framing: str, unavailable: str, truncation_notice: Optional[str], cap: int
-) -> str:
-    """Wrap the intent in the workflow's own UNTRUSTED framing + nonce markers."""
-    for pattern, replacement in _MEDIA_SUBS:
-        intent = pattern.sub(replacement, intent)
-    encoded = intent.encode("utf-8")
-    truncated = len(encoded) > cap
-    if truncated:
-        intent = encoded[:cap].decode("utf-8", "ignore")
-    nonce = secrets.token_hex(16)
-    out = [framing, "PR_INTENT_BEGIN::{}".format(nonce)]
-    if intent.strip():
-        out.append(intent)
-        if truncated and truncation_notice:
-            out.append(truncation_notice)
-    else:
-        out.append(unavailable)
-    out.append("PR_INTENT_END::{}".format(nonce))
-    return "\n".join(out)
+frame_intent = _intent.frame_intent
 
 
 # --------------------------------------------------------------------------
@@ -801,6 +766,9 @@ class Lane(NamedTuple):
     profile_model: str = ""
     served_checked: bool = False
     model_inherited: bool = False
+    model_override: bool = False
+    # What the repository already decided near this change, for a lane CI gives it to.
+    memory: str = ""
 
 
 def _normalise_model(model: str) -> str:
@@ -824,16 +792,10 @@ def _model_note(ci_model: str, local_model: str) -> list[str]:
 #: How long the model listing may take before the pins are reported unverified.
 _LIST_MODELS_TIMEOUT_SECS = 60
 
-#: ``assemble``'s default: the pins are not checked against any served list.
-SERVED_NOT_CHECKED = object()
-
-#: ``assemble``'s ``served`` when the dispatch cannot pin a model (an engine
-#: sub-agent): every lane runs on the dispatching chat's own model.
-MODEL_INHERITED = object()
-
-
-class UnservedModel(EnvironmentError):
-    """Neither a reviewer's pin nor any model in its tier is served to this account."""
+SERVED_NOT_CHECKED = _models.SERVED_NOT_CHECKED
+MODEL_INHERITED = _models.MODEL_INHERITED
+UnservedModel = _models.UnservedModel
+resolve_served_model = _models.resolve_served_model
 
 
 def list_served_models() -> Optional[list[str]]:
@@ -847,8 +809,12 @@ def list_served_models() -> Optional[list[str]]:
     if refused:
         return None
     try:
-        proc = subprocess.run(
-            argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        proc = _bounded_run.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_LIST_MODELS_TIMEOUT_SECS,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -863,67 +829,6 @@ def list_served_models() -> Optional[list[str]]:
         return None
     ids = [row.get("model_id") for row in rows if isinstance(row, dict)]
     return [i for i in ids if isinstance(i, str) and i and i != "auto"]
-
-
-def _in_tier(model: str, tier: str) -> bool:
-    """Whether *model* belongs to *tier*: ``gpt-6.x`` is every ``gpt-6.`` id, else an exact id."""
-    if tier.endswith(".x"):
-        return model.startswith(tier[:-1])
-    return model == tier
-
-
-def resolve_served_model(
-    name: str, pin: str, tier: Optional[str], served: Optional[list[str]]
-) -> tuple[str, list[str]]:
-    """The model reviewer *name* runs on here, and the notes that say why.
-
-    The pin when it is served; else the first served model in *tier*, in the
-    listing's order, with a note naming both; with no listing, the pin, noted as
-    unverified. Raises :class:`UnservedModel` when the tier has no served model
-    either: a review spawned on an unserved pin would otherwise run on the
-    account's default and be read as the pinned model's verdict.
-    """
-    if served is None:
-        return pin, [
-            "SERVED MODEL UNVERIFIED: the account's model list could not be read, so "
-            "{!r} is passed on as pinned. Check the run's served model before reading "
-            "its verdict as that model's.".format(pin)
-        ]
-    if pin in served:
-        return pin, []
-    match = next((m for m in served if tier and _in_tier(m, tier)), None)
-    if match is None:
-        raise UnservedModel(
-            "the {} reviewer pins {!r} (tier {!r}), and this account is served neither "
-            "it nor any model in that tier. Served: {}.".format(
-                name, pin, tier, ", ".join(served) or "none"
-            )
-        )
-    return match, [
-        "MODEL FALLBACK: {!r} is not served to this account, so this lane runs on {!r} "
-        "from tier {!r}. Local green is weaker than server green.".format(pin, match, tier)
-    ]
-
-
-def _on_served_model(lane: Lane, tier: Optional[str], served: Optional[list[str]]) -> Lane:
-    """*lane* moved onto the model :func:`resolve_served_model` picks.
-
-    The profile-against-CI drift note stays as it was: a fallback's own note
-    already says the lane runs on a model other than the pin.
-    """
-    if served is MODEL_INHERITED:
-        note = (
-            "MODEL INHERITED: this lane runs on the dispatching chat's own model, not "
-            "{!r}. Local green is weaker than server green.".format(lane.profile_model)
-        )
-        return lane._replace(notes=lane.notes + [note], model_inherited=True)
-    model, notes = resolve_served_model(lane.name, lane.profile_model, tier, served)
-    return lane._replace(
-        local_model=model,
-        notes=lane.notes + notes,
-        # Unverified (no listing) keeps the brief's instruction to drop to the tier.
-        served_checked=served is not None,
-    )
 
 
 def build_spliced_lane(
@@ -1026,7 +931,10 @@ def build_prompt_file_lane(
     staged_prompts: list[str],
 ) -> Lane:
     """The Opus lane: contract lives in base-ref prompt files + inline wrappers."""
-    wrappers = [s for s in scalars if s.key == "prompt"]
+    # A step that resumes an earlier session runs only when that call ended
+    # early, so it is a continuation of that stage, not a stage of its own.
+    resumes = {s.step for s in scalars if s.key == "claude_args" and "--resume " in s.text}
+    wrappers = [s for s in scalars if s.key == "prompt" and s.step not in resumes]
     if not wrappers:
         raise ParityError(
             "no inline `prompt: |` block found in {} - the workflow no longer "
@@ -1429,6 +1337,14 @@ def render_task_file(
             "- Model: the dispatching chat's own (profile pins `{}`, CI pins `{}`). Name "
             "the model you ran on in your output.".format(lane.profile_model, lane.ci_model)
         )
+    elif lane.model_override:
+        parts.append(
+            "- Model: `{}`, the operator's override (profile pins `{}`, CI pins `{}`). It "
+            "is a weaker model than CI's lane runs, so local green is weaker than server "
+            "green. Name the model you ran on in your output.".format(
+                lane.local_model, lane.profile_model, lane.ci_model
+            )
+        )
     elif lane.served_checked:
         parts.append(
             "- Model: `{}` (profile pins `{}`, CI pins `{}`), checked as served to this "
@@ -1436,10 +1352,16 @@ def render_task_file(
                 lane.local_model, lane.profile_model, lane.ci_model
             )
         )
+        if lane.local_model == lane.profile_model and lane.local_model != lane.fallback_model:
+            parts.append(
+                "- If a call fails for capacity or throttling (HTTP 429 or 503, throttled, "
+                f"at capacity), drop to `{lane.fallback_model}` and say so in your output."
+            )
     else:
         parts.append(
-            "- Model pin: `{}` (CI pins `{}`). If unavailable, drop to `{}` and say so "
-            "in your output - local green is then weaker than server green.".format(
+            "- Model pin: `{}` (CI pins `{}`). If unavailable, or a call fails for capacity "
+            "or throttling (HTTP 429 or 503, throttled, at capacity), drop to `{}` and say "
+            "so in your output - local green is then weaker than server green.".format(
                 lane.local_model, lane.ci_model, lane.fallback_model
             )
         )
@@ -1470,6 +1392,9 @@ def render_task_file(
     for label, text in lane.stages:
         _section(parts, label)
         parts.append(text)
+    if lane.memory:
+        _section(parts, "Project memory (from the base commit)")
+        parts.append(lane.memory)
     _section(parts, "PR intent")
     parts.append(intent_block)
     parts.append("")
@@ -1486,6 +1411,9 @@ def assemble(
     stage_dir: str,
     resolved: Optional[dict[str, str]] = None,
     served: Any = SERVED_NOT_CHECKED,
+    lane_models: Optional[dict[str, str]] = None,
+    rerun: Optional[tuple[str, list[str]]] = None,
+    evidence: Any = None,
 ) -> dict[str, Any]:
     """Assemble every reviewer brief the profile declares. Raises ParityError.
 
@@ -1495,14 +1423,24 @@ def assemble(
 
     ``served`` is the account's served model ids (``None`` when they could not
     be read). Given, each pinned lane runs on :func:`resolve_served_model`'s
-    answer, and a lane whose tier has no served model raises
-    :class:`UnservedModel`. :data:`MODEL_INHERITED` briefs every lane on the
+    answer, and a lane whose tier has no served model is refused: its brief is
+    not written, every other lane's is, and the summary's ``refused`` says why.
+    ``lane_models`` names the model an operator runs a lane on instead
+    (``--lane-model``). :data:`MODEL_INHERITED` briefs every lane on the
     dispatching chat's own model. Left out, the pins are passed on as before.
+
+    ``rerun`` is the ``(script, arguments)`` a refusal of the running profile prints to
+    run from the base commit's copy. Left out, the refusal names resolve_profile.py.
+    ``evidence`` is the screenshots and PR body draft (``_action.Evidence``) the UX and
+    Design lanes read.
     """
     # One reader for this review's base-side files: it starts git at its first read
     # and is closed here however the assembly ends.
     with _base_files.BaseFiles(run, _tool_argv.resolve, worktree) as base:
-        return _assemble(worktree, base_ref, out_dir, stage_dir, resolved, base, served)
+        return _assemble(
+            worktree, base_ref, out_dir, stage_dir, resolved, base, served, lane_models or {}, rerun,
+            evidence,
+        )
 
 
 def _assemble(
@@ -1513,6 +1451,9 @@ def _assemble(
     resolved: Optional[dict[str, str]],
     base: Any,
     served: Any,
+    lane_models: dict[str, str],
+    rerun: Optional[tuple[str, list[str]]],
+    evidence: Any = None,
 ) -> dict[str, Any]:
     resolve_profile = _load_sibling("_lr_resolve_profile", "resolve_profile.py")
     # The ref the profile is READ from is settled BEFORE any profile value is
@@ -1522,7 +1463,7 @@ def _assemble(
     profile_ref = base_ref or resolve_profile.default_base_ref(worktree) or _base_ref.ORIGIN_MAIN
     profile_ref = _base_ref.base_revision(profile_ref, lambda a: run(["git", *a], cwd=worktree)[0])
     try:
-        profile = resolve_profile.resolve(worktree, base_ref=profile_ref)
+        profile = resolve_profile.resolve(worktree, base_ref=profile_ref, rerun=rerun)
     except (EnvironmentError, ParityError):
         raise
     except Exception as exc:
@@ -1580,7 +1521,7 @@ def _assemble(
             "files it did not stage.".format(stage_dir)
         )
 
-    diff_path, diff_bytes = stage_diff(worktree, base_sha, head_sha, stage_dir)
+    diff_path, diff_bytes = stage_diff(worktree, base_sha, head_sha, stage_dir, base_ref)
     if diff_bytes == 0:
         raise EnvironmentError(
             "the diff {}...{} is empty - there is nothing to review.".format(
@@ -1612,13 +1553,26 @@ def _assemble(
     claimed: dict[str, str] = {}
     tiers: dict[str, Optional[str]] = {}
     pinned: dict[str, bool] = {}
+    host, actions, skipped, samples = _action.Host(globals()), {}, {}, {}
+    # CI takes the project memory, and the scripts that pick it, from the target branch's tip.
+    tip = run(["git", "rev-parse", "--verify", base_ref + "~0"], cwd=worktree)[1].strip()
+    tip = tip or base_sha
+    # One read for the whole run: the records and every lane's text come from the same words.
+    description = _action.stated(host, worktree, evidence)
+    memory = _action.project_memory(
+        host, worktree, tip, diff_path, stage_dir,
+        lambda path: _show_base(worktree, tip, path, base), description,
+    )
+    touched = _action.changed_paths(host, worktree, base_sha, head_sha)
+    unpaired = _action.changed_paths(host, worktree, base_sha, head_sha, renames=False)
+    read_labels = _action.lazy_labels(host, worktree, pr_number)
 
-    for reviewer in reviewers:
+    for index, reviewer in enumerate(reviewers, 1):
         contract = reviewer["contract"]
         # Claim the brief path FIRST: a name that collides with an earlier lane
         # or with a file already in out_dir is fatal, and finding that out after
         # staging inputs and reading workflows only makes the failure slower.
-        name = reviewer.get("name") or "reviewer{}".format(len(lanes) + 1)
+        name = reviewer.get("name") or "reviewer{}".format(index)
         brief_paths[name] = _claim_brief_path(out_dir, name, claimed)
         contract_relpath = _contract_relpath(contract, name)
         # Reviewer authority is exactly two inputs: the lexically validated
@@ -1629,16 +1583,21 @@ def _assemble(
         # a branch edit to it would be the branch grading its own paper.
         workflow_text = read_base_contract(worktree, base_sha, contract_relpath, name, base)
         scalars = block_scalars(workflow_text)
+        action = reviewer.get("shape") == _action.SHAPE
+        scope = _action.scope_of(host, workflow_text, scalars, contract_relpath) if action else None
+        if scope is not None and not _action.in_scope(scope, touched, read_labels, unpaired):
+            skipped[name] = _action.skip_reason(scope, read_labels)
+            continue
 
-        lane_rules = stage_files(
-            worktree, base_sha, stage_dir, extract_base_rule_specs(workflow_text), base
-        )
+        rule_specs = [] if action else extract_base_rule_specs(workflow_text)
+        lane_rules = stage_files(worktree, base_sha, stage_dir, rule_specs, base)
         for path in lane_rules:
             if path not in rule_paths:
                 rule_paths.append(path)
-        staged_prompts = stage_files(
-            worktree, base_sha, stage_dir, extract_prompt_file_specs(workflow_text), base
-        )
+        specs = extract_prompt_file_specs(workflow_text)
+        if action:
+            specs = _action.contract_specs(host, workflow_text)
+        staged_prompts = stage_files(worktree, base_sha, stage_dir, specs, base)
 
         local_model = _profile_model(
             reviewer.get("model"), "model", name, "(profile declares no model)"
@@ -1656,12 +1615,21 @@ def _assemble(
             (s.text for s in scalars if s.key == "run" and "PR INTENT" in s.text), None
         )
         if intent_run is not None:
-            intents[name] = _intent_block(worktree, intent_run)
+            intents[name] = _intent_block(description, intent_run)
         if _prompt_target(workflow_text) is not None:
             lane = build_spliced_lane(
                 name, contract, workflow_text, scalars, local_model, fallback_model,
                 values, stage_dir,
             )
+            lane = _action.with_lenses(
+                host, lane, workflow_text, lambda path: _show_base(worktree, base_sha, path, base)
+            )
+        elif action and any(s.key == "prompt" for s in scalars):
+            actions[name] = _action.build(
+                host, name, contract, workflow_text, scalars, local_model, fallback_model,
+                values, stage_dir, staged_prompts, scope,
+            )
+            lane = actions[name].lane
         elif staged_prompts and any(s.key == "prompt" for s in scalars):
             lane = build_prompt_file_lane(
                 name, contract, workflow_text, scalars, local_model, fallback_model,
@@ -1677,15 +1645,41 @@ def _assemble(
             )
         tiers[name] = reviewer.get("model_tier")
         pinned[name] = bool(reviewer.get("model"))
-        lanes.append(lane._replace(profile_model=local_model))
+        samples[name] = _action.sample_count(reviewer.get("samples"))
+        told = os.path.basename(_action.MEMORY_SCRIPT) in _show_base(
+            worktree, tip, contract_relpath, base
+        )[1]
+        lanes.append(lane._replace(profile_model=local_model, memory=memory if told else ""))
+    refused, blind_jobs = _action.stage_lanes(
+        host, actions, lanes, evidence, touched, worktree, base_sha, head_sha, stage_dir, diff_path,
+        out_dir, claimed, intents, description,
+    )
+    lanes = [lane for lane in lanes if lane.name not in refused]
 
+    declared = {r.get("name") or "reviewer{}".format(i) for i, r in enumerate(reviewers, 1)}
+    unknown = sorted(set(lane_models) - declared)
+    if unknown:
+        raise EnvironmentError(
+            "--lane-model names {}, but the profile's review lanes are {}.".format(
+                ", ".join(unknown), ", ".join(lane.name for lane in lanes)
+            )
+        )
     # Only after every lane extracted: a contract that does not parse is reported
-    # whatever this host's account is served.
-    if served is not SERVED_NOT_CHECKED:
-        lanes = [
-            _on_served_model(lane, tiers[lane.name], served) if pinned[lane.name] else lane
-            for lane in lanes
-        ]
+    # whatever this host's account is served. Each lane is placed on its own, so a
+    # lane refused for an unserved model leaves every other lane's brief written.
+    refused = list(refused.values())
+    placed: list[Lane] = []
+    listed = None if served is SERVED_NOT_CHECKED else served
+    for lane in lanes:
+        override = lane_models.get(lane.name)
+        if override is None and (served is SERVED_NOT_CHECKED or not pinned[lane.name]):
+            placed.append(lane)
+            continue
+        try:
+            placed.append(_models.place_lane(lane, tiers[lane.name], listed, override))
+        except UnservedModel as exc:
+            refused.append(str(exc))
+    lanes = placed
 
     os.makedirs(out_dir, exist_ok=True)
     for lane in lanes:
@@ -1713,6 +1707,7 @@ def _assemble(
                 "it.".format(path)
             )
         written[lane.name] = path
+    pre_tasks = _action.write_blind(blind_jobs, written)
 
     return {
         "worktree": worktree,
@@ -1725,6 +1720,10 @@ def _assemble(
         "diff": {"path": diff_path, "bytes": diff_bytes},
         "rule_snapshots": rule_paths,
         "tasks": written,
+        "refused": refused,
+        "skipped": skipped,
+        "pre_tasks": pre_tasks,
+        "samples": {n: samples.get(n) or 1 for n in written},
         "lanes": [
             {
                 "name": lane.name,
@@ -1734,6 +1733,7 @@ def _assemble(
                 "local_model": lane.local_model,
                 "profile_model": lane.profile_model,
                 "model_inherited": lane.model_inherited,
+                "model_override": lane.model_override,
                 "fallback_model": lane.fallback_model,
                 "stages": [label for label, _ in lane.stages],
                 "blocking_budget": lane.budget,
@@ -1745,7 +1745,7 @@ def _assemble(
     }
 
 
-def _intent_block(worktree: str, run_text: str) -> str:
+def _intent_block(intent: str, run_text: str) -> str:
     framing = extract_echo_block(run_text, "PR INTENT", "PR_INTENT_BEGIN")
     unavailable = find_echo_payload(run_text, "unavailable") or (
         "(PR title/description unavailable -- judge scope from the diff.)"
@@ -1753,11 +1753,6 @@ def _intent_block(worktree: str, run_text: str) -> str:
     truncation = find_echo_payload(run_text, "TRUNCATED")
     cap_match = re.search(r"head -c (\d+)", run_text)
     cap = int(cap_match.group(1)) if cap_match else 8000
-    no_description = "(no description provided)"
-    match = re.search(r"\"(\(no description provided\))\"", run_text)
-    if match is not None:
-        no_description = match.group(1)
-    intent, _source = collect_intent(worktree, no_description)
     return frame_intent(intent, framing, unavailable, truncation, cap)
 
 
@@ -1787,91 +1782,21 @@ def _pr_number(worktree: str) -> Optional[str]:
     return None if number is None else str(number)
 
 
-def _shell_lines(commands: list[list[str]], windows: bool) -> list[str]:
-    """Indented lines that run ``commands`` in order, under a label per Windows shell.
+# One layout for every printed command, shared with resolve_profile.py's refusal.
+_shell_lines = _quoting.shell_lines
 
-    PowerShell reads a line that opens with a quoted path as a string, so its lines
-    put the call operator before single-quoted words. cmd.exe gets every word
-    double-quoted, and no lines when a word holds ``%`` or ``!``, which it expands
-    even inside quotes, or a ``"``, which would end the quoting. The quoting follows
-    the launcher hints in ``kiro_prerequisite_status.py``, which this stdlib-only
-    script cannot import.
+
+_read_text = _stale.read_text
+
+
+def stale_copy_hint(
+    worktree: str, base_sha: str, base_ref: str, extra: tuple[str, ...] = ()
+) -> Optional[list[str]]:
+    """Why a parity failure may be this copy's age, with the base copy's commands; else None.
+
+    ``extra`` is this run's evidence flags, which the printed command carries too.
     """
-    if not windows:
-        return ["    " + shlex.join(command) for command in commands]
-    lines = ["In PowerShell:"]
-    lines += ["    & " + " ".join(map(_quoting.powershell_quoted, command)) for command in commands]
-    if not any(ch in word for command in commands for word in command for ch in '%!"'):
-        lines.append("In cmd.exe:")
-        lines += ["    " + " ".join(map(_quoting.cmd_quoted, command)) for command in commands]
-    return lines
-
-
-def _read_text(path: str) -> Optional[str]:
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            return handle.read()
-    except OSError:
-        return None
-
-
-def stale_copy_hint(worktree: str, base_sha: str, base_ref: str) -> Optional[list[str]]:
-    """Explain a parity failure caused by running an out-of-date copy of this script.
-
-    The workflows are read from the base commit, but the script that parses
-    them is whichever copy the caller ran - usually the installed skill. When
-    the base changes a workflow and the extractor together, an install from
-    before that commit fails parity against a base its own extractor already
-    handles. Returns the lines that say so and name the commands that run the
-    base commit's copy - creating the empty private directory those commands
-    check the base out into - or None, creating nothing, when the running copy matches the base commit's
-    copy (the extractor really is behind its workflows), when the base has no
-    copy at ``SKILL_REPO_DIR`` (another repository), or when the running copy
-    IS the checkout's copy (the branch under review is changing the extractor).
-    """
-    relpath = posixpath.join(*_SCRIPT_PARTS)
-    # cat-file, not show: `git show <rev>:<path>` also stats the argument as a
-    # filename, which fails with "Filename too long" on Windows for a deep
-    # worktree, and that error would read as "no copy at the base". One read, so
-    # one process: a batch reader would start as many.
-    rc, base_text, _ = run(
-        ["git", "cat-file", "blob", "{}:{}".format(base_sha, relpath)], cwd=worktree
-    )
-    if rc != 0 or not base_text:
-        return None
-    running = os.path.abspath(__file__)
-    running_text = _read_text(running)
-    if running_text is None or running_text == base_text:
-        return None
-    checkout_copy = os.path.join(worktree, *_SCRIPT_PARTS)
-    if os.path.exists(checkout_copy) and os.path.samefile(running, checkout_copy):
-        return None
-    # Never the checkout's copy, even when it matches the base: it loads its
-    # sibling scripts and bundled profile from the branch, so the branch would
-    # choose its own reviewers. A detached worktree of the base supplies all of
-    # them from the base commit. Its directory is created here, empty, private
-    # and unpredictable (mkdtemp), because a fixed name under a shared temp dir
-    # lets another local user plant the code the printed command then runs.
-    # `git worktree add` accepts an existing empty directory; --lock keeps a prune off it.
-    detached = tempfile.mkdtemp(prefix="kirocrew-prepare-pr-base-")
-    commands = [
-        ["git", "-C", worktree, "worktree", "add", "--lock", "--detach", detached, base_sha],
-        [sys.executable, os.path.join(detached, *_SCRIPT_PARTS),
-         "--worktree", worktree, "--base", base_ref],
-        ["git", "-C", worktree, "worktree", "unlock", detached],
-        ["git", "-C", worktree, "worktree", "remove", detached],
-    ]
-    return [
-        "The local_review.py running here ({}) is not the base commit's copy "
-        "({} at {}). The workflows come from the base commit, so a copy from "
-        "another release can fail parity on a shape the base's own copy "
-        "handles.".format(running, relpath, base_sha[:12]),
-        "Run the base commit's copy instead:",
-    ] + _shell_lines(commands, windows=os.name == "nt") + [
-        "If the installed skill is older than the base, update Kiro Crew to bring "
-        "it up to date. Do not fall back to the hand-written charters for this "
-        "failure.",
-    ]
+    return _stale.stale_copy_hint(_action.Host(globals()), worktree, base_sha, base_ref, extra)
 
 
 def _default_run_dir(prefix: str) -> str:
@@ -1909,7 +1834,29 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="the dispatch cannot pin a model (an engine sub-agent): brief every lane on "
         "the dispatching chat's own model",
     )
+    parser.add_argument(
+        "--lane-model",
+        action="append",
+        default=[],
+        metavar="NAME=MODEL",
+        help="run lane NAME on MODEL, a weaker served model the operator accepts when the "
+        "lane's pin and tier are not served; its brief says so (repeatable)",
+    )
+    parser.add_argument(
+        "--screenshot", action="append", default=[], metavar="PATH",
+        help="an image or recording the PR body attaches, for UX and Design (repeatable)",
+    )
+    parser.add_argument(
+        "--body-file", default=None,
+        help="the PR body draft (default: the file diff_signals.py --check-body checks)",
+    )
     args = parser.parse_args(argv)
+    if args.lane_model and args.model_inherited:
+        parser.error("--lane-model pins a lane's model, which --model-inherited cannot do")
+    try:
+        lane_models = _models.parse_lane_models(args.lane_model)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     worktree = args.worktree
     if worktree is None:
@@ -1919,6 +1866,21 @@ def main(argv: Optional[list[str]] = None) -> int:
             return EXIT_ENV
         worktree = out.strip()
     worktree = os.path.abspath(worktree)
+    # A refusal of the running profile prints this run's options, in usage order, for the base copy.
+    options = ["--worktree", worktree] + (["--base", args.base] if args.base else [])
+    for flag, path in (("--out-dir", args.out_dir), ("--stage-dir", args.stage_dir)):
+        options += [flag, os.path.abspath(path)] if path else []
+    options += ["--json"] if args.json else []
+    options += ["--served-models", args.served_models] if args.served_models is not None else []
+    options += ["--model-inherited"] if args.model_inherited else []
+    options += [arg for value in args.lane_model for arg in ("--lane-model", value)]
+    for path in ([args.body_file] if args.body_file else []) + args.screenshot:
+        if not os.path.isfile(path):
+            parser.error("{} is not a file".format(path))
+    before = len(options)
+    evidence = _action.evidence_of(_action.Host(globals()), args, worktree, options)
+    evidence_flags = tuple(options[before:])
+    rerun = (_SCRIPT_PARTS[-1], options)
 
     # Unique by default for both directories: a fixed name under the shared
     # temp dir lets two concurrent runs write the same brief filenames, and a
@@ -1942,12 +1904,16 @@ def main(argv: Optional[list[str]] = None) -> int:
             served = [m.strip() for m in args.served_models.split(",") if m.strip()]
         else:
             served = list_served_models()
-        summary = assemble(worktree, args.base, out_dir, stage_dir, resolved, served)
+        summary = assemble(
+            worktree, args.base, out_dir, stage_dir, resolved, served, lane_models, rerun, evidence
+        )
     except ParityError as exc:
         err("PARITY FAILURE: {}".format(exc))
         hint = None
         if resolved.get("base_sha"):
-            hint = stale_copy_hint(worktree, resolved["base_sha"], resolved["base_ref"])
+            hint = stale_copy_hint(
+                worktree, resolved["base_sha"], resolved["base_ref"], evidence_flags
+            )
         if hint is not None:
             for line in hint:
                 err(line)
@@ -1961,9 +1927,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         err("ERROR: {}".format(exc))
         return EXIT_ENV
 
+    for message in summary["refused"]:
+        err("ERROR: {}".format(message))
+    status = EXIT_ENV if summary["refused"] else EXIT_OK
     if args.json:
         print(json.dumps(summary, indent=2, sort_keys=True))
-        return EXIT_OK
+        return status
 
     print("local_review.py: assembled {} reviewer brief(s)".format(len(summary["lanes"])))
     print("  worktree : {}".format(summary["worktree"]))
@@ -1993,7 +1962,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         for warning in lane["warnings"]:
             print("  WARNING  : [{}] {}".format(lane["name"], warning))
-    return EXIT_OK
+    _action.print_extras(summary)
+    return status
 
 
 if __name__ == "__main__":

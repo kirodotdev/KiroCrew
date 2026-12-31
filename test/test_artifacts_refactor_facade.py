@@ -230,7 +230,7 @@ def test_type_checkers_resolve_every_forwarded_name_without_the_forwarding_hook(
         for node in ast.walk(ast.parse(text)):
             if isinstance(node, ast.ImportFrom) and node.module == art_mod.__name__:
                 imported.update(alias.name for alias in node.names)
-    assert "_SLUG_RE" in imported, "the scan found no production importer of a forwarded name"
+    assert "MAX_NAME_LEN" in imported, "the scan found no production importer of a forwarded name"
     assert sorted(imported - set(typed) - set(vars(art_mod))) == []
 
 

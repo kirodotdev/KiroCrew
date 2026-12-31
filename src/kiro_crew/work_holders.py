@@ -45,6 +45,8 @@ CALLBACK = "callback"
 REFUSAL_WRITE = "refusal_write"
 UPDATE_BUILD = "update_build"
 TASK_RUNNER = "task_runner"
+#: A command a chat left running after its turn; it ends with the engine that runs it.
+BACKGROUND_JOB = "background_job"
 
 #: How many holders a payload or a sentence lists before ``+N more``.
 LIST_CAP = 5
@@ -233,7 +235,9 @@ def describe(entries: object, more: object = 0) -> str:
         name = clean_name(entry.get("name"))
         count = entry.get("count")
         text = f"{name} {label}" if name else label
-        if not name and isinstance(count, int) and not isinstance(count, bool) and count > 1:
+        # A named turn's count is its provider and its task; a chat's jobs are that many jobs.
+        counted = not name or entry["kind"] == BACKGROUND_JOB
+        if counted and isinstance(count, int) and not isinstance(count, bool) and count > 1:
             text += f" x{count}"
         age = _age(entry.get("since_secs"))
         parts.append(f"{text} ({age})" if age else text)
@@ -318,3 +322,30 @@ def provider_names(sessions: Any, slots: dict[str, str]) -> dict[int, str]:
         return {id(s.provider): session_name(k, slots) for k, s in list(table.items())}
     except Exception:
         return {}
+
+
+def subagent_providers(sessions: Any) -> set[int]:
+    """``id(provider)`` of each sub-agent run's own session (``subagent:<id>``), or ``set()``."""
+    try:
+        table = sessions._allocation_boundary()._sessions
+        return {id(s.provider) for k, s in list(table.items()) if str(k).startswith("subagent:")}
+    except Exception:
+        return set()
+
+
+async def track(in_flight: set[Any], work: Any) -> Any:
+    """Await *work* with the current task in *in_flight* until it ends, however it ends.
+
+    For work the in-flight census must see that has no other registry (a cron
+    fire, a reminder's send included).
+    """
+    import asyncio
+
+    task = asyncio.current_task()
+    if task is not None:
+        in_flight.add(task)
+    try:
+        return await work
+    finally:
+        if task is not None:
+            in_flight.discard(task)

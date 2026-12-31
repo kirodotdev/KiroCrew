@@ -31,21 +31,21 @@ organized for someone browsing the repository.
 | [agent-spec-fields.md](agent-spec-fields.md) | Every agent-spec field, what it does, and how that differs per ACP backend. |
 | [skills.md](skills.md) | Drop-in markdown knowledge packs for domain-specific workflows. |
 | [steering-and-hooks.md](steering-and-hooks.md) | Steering files and their inclusion modes, the prompt library, and chat lifecycle hooks. |
+| [conductor-rules-and-worker-guidance.md](conductor-rules-and-worker-guidance.md) | `conductor.md` rules for conductor chats and the `workers/` guidance files a conductor can hand a worker. |
 | [monitoring.md](monitoring.md) | Token-efficient pull-request monitoring and finite legacy fallbacks. |
 | [cron-and-scheduling.md](cron-and-scheduling.md) | Scheduling recurring tasks. |
 | [subagents.md](subagents.md) | Spawning parallel background workers for fan-out work. |
 | [dynamic-subagent-sizing.md](dynamic-subagent-sizing.md) | How a free-memory floor, not a count, bounds concurrent sub-agents, with a fixed count ceiling above it. |
 | [task-runner.md](task-runner.md) | Autonomous multi-step execution from a spec file. |
-| [research-lab.md](research-lab.md) | Multi-cycle research campaigns with exportable reports. |
 | [memory-and-learning.md](memory-and-learning.md) | Persistent preferences, project context, and learned corrections. |
 | [knowledge-library-how-it-works.md](knowledge-library-how-it-works.md) | How the knowledge graph is built from your documents. |
 | [dashboard.md](dashboard.md) | The web dashboard: multi-session chat, memory management, live metrics. |
-| [issue-radar-pipeline.md](issue-radar-pipeline.md) | Which step of automated triage every issue is sitting in, how long it has been there, and what each agent session cost. |
 | [agent-questions.md](agent-questions.md) | Letting an agent pause mid-turn to ask a clickable question. |
 | [followup-suggestions.md](followup-suggestions.md) | Agent-proposed next steps above the composer. |
 | [feature-tips.md](feature-tips.md) | Personalized tips pointing at features you have not used. |
 | [feature-videos.md](feature-videos.md) | Short intro clips for features this install has not used yet. |
-| [inbound-webhooks.md](inbound-webhooks.md) | Letting external systems trigger an agent turn over HTTP. |
+| [inbound-webhooks.md](inbound-webhooks.md) | Letting a program on this computer send a message to a chat or a Bot over HTTP. |
+| [event-watches.md](event-watches.md) | Checking a project, file, command or MCP server and waking an agent only for something new. |
 | [deploy-web.md](deploy-web.md) | Publishing artifacts to a public HTTPS URL on your own AWS. |
 | [snapshot-and-restore.md](snapshot-and-restore.md) | Backing up and restoring Kiro Crew state. |
 | [workflows.md](workflows.md) | Multi-phase agent runs you can watch, restart in part, and save for reuse. |
@@ -56,7 +56,7 @@ organized for someone browsing the repository.
 | [work-ledger.md](work-ledger.md) | The conductor/worker record: work items, acceptance conditions, and how a dispatched worker reports. |
 | [artifacts.md](artifacts.md) | Saving, versioning, and reverting generated UI and documents. |
 | [computer-use.md](computer-use.md) | Reading and driving native desktop applications; opt-in and off by default. |
-| [decisions.md](decisions.md) | Jev decisions: letting a small fast model pick the automatic skill, the model for a chat turn, whether a mid-turn message steers or queues, which recalled memories reach the prompt and whether a watching loop wakes its session, each off by default with the shipped behaviour as the fallback; flagging a risky tool call on its own card, which changes no permission; hosted, SageMaker or local models; and a basic diagnostic log. |
+| [decisions.md](decisions.md) | Jev decisions: letting a small fast model pick the automatic skill, the model for a chat turn, whether a mid-turn message steers or queues, which recalled memories reach the prompt and whether a watching loop wakes its session, each off by default with the shipped behaviour as the fallback; hosted, SageMaker or local models; and a basic diagnostic log. |
 | [browser-control.md](browser-control.md) | Driving a real web page from the dashboard's Browser panel. |
 | [scripted-test-model.md](scripted-test-model.md) | Testing agent specs, hooks, cron scripts and apps against a stand-in model whose replies come from a file. |
 

@@ -1,8 +1,17 @@
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { act, render, renderHook } from '@testing-library/react'
+import { createElement } from 'react'
 import actWarningBaseline from './act-warning-baseline.json'
-import { LISTENER_CARRYOVER_FILES, STORAGE_CARRYOVER_FILES, isActWarning, listenerTracker } from './setup'
+import {
+  LISTENER_CARRYOVER_FILES,
+  STORAGE_CARRYOVER_FILES,
+  actScopeOpen,
+  isActWarning,
+  listenerTracker,
+  unmountWhatATimedOutTestRenders,
+} from './setup'
 import { createListenerTracker, isTestFrame } from './windowListenerGuard'
 
 // Self-tests for the determinism pieces of integration/setup.ts.
@@ -132,5 +141,94 @@ describe('each test undoes the fake timers and storage writes it leaves', () => 
   it('starts with real timers and without that write', () => {
     expect(vi.isFakeTimers()).toBe(false)
     expect(localStorage.getItem('setup-determinism-probe')).toBeNull()
+  })
+})
+
+// Not shuffled: each case after the timed-out one checks what that one left behind.
+describe('a timed-out test renders nothing into the next one', { shuffle: false }, () => {
+  it.fails('times out while a module it renders after is still loading', { timeout: 50 }, async ({ signal }) => {
+    let finishLoading = () => {}
+    ;(globalThis as { slowToLoadProbeGate?: Promise<void> }).slowToLoadProbeGate = new Promise<void>((resolve) => {
+      finishLoading = resolve
+    })
+    // The module finishes loading one task after the timeout, past Testing Library's cleanup.
+    signal.addEventListener('abort', () => setTimeout(finishLoading, 0))
+    await import('./slowToLoad.probe')
+    render(createElement('div', { 'data-testid': 'rendered-after-timeout' }))
+  })
+
+  it('starts with an empty document', async () => {
+    await import('./slowToLoad.probe')
+    // One macrotask, so the timed-out body's continuation after the same import has run.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(document.body.innerHTML).toBe('')
+  })
+
+  it('stops at once when the run is cancelled', async () => {
+    // The abort reason vitest's runner.cancel() sets on every running test's signal.
+    const cancelled = new AbortController()
+    cancelled.abort(Object.assign(new Error('The test run was aborted by the user.'), { name: 'TestRunAbortError' }))
+    const settle = vi.spyOn(vi, 'dynamicImportSettled')
+    render(createElement('div', { 'data-testid': 'rendered-before-cancel' }))
+    await unmountWhatATimedOutTestRenders(cancelled.signal)
+    expect(settle).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="rendered-before-cancel"]')).not.toBeNull()
+  })
+})
+
+// Not shuffled: each case after the timed-out one checks what that one left behind.
+describe('a test that times out inside act() leaves the next one working', { shuffle: false }, () => {
+  it('reads whether an act() scope is open', async () => {
+    expect(actScopeOpen()).toBe(false)
+    await act(async () => {
+      expect(actScopeOpen()).toBe(true)
+    })
+    expect(actScopeOpen()).toBe(false)
+  })
+
+  it.fails('times out with its act() scope still open', { timeout: 50 }, async ({ signal }) => {
+    let finishRendering = () => {}
+    const stillRendering = new Promise<void>((resolve) => {
+      finishRendering = resolve
+    })
+    // The scope stays open after the timeout, long enough for the next test to start its own act().
+    signal.addEventListener('abort', () => setTimeout(finishRendering, 100))
+    await act(async () => {
+      render(createElement('div', { 'data-testid': 'rendered-in-timed-out-act' }))
+      await stillRendering
+    })
+  })
+
+  it('renders and updates on an empty document', async () => {
+    const mounted = renderHook(() => 'mounted')
+    expect(mounted.result.current).toBe('mounted')
+    expect(document.querySelector('[data-testid="rendered-in-timed-out-act"]')).toBeNull()
+  })
+})
+
+// Not shuffled: each case after the timed-out one checks what that one left behind.
+describe('a fake-timer test that times out inside act() leaves the next one working', { shuffle: false }, () => {
+  const realTimeout = globalThis.setTimeout
+
+  it.fails('times out on fake timers with its act() scope still open', { timeout: 50 }, async ({ signal }) => {
+    vi.useFakeTimers() // flake-ok: the fake clock the timeout cleanup must not wait on
+    let finishLoading = () => {}
+    const stillLoading = new Promise<void>((resolve) => {
+      finishLoading = resolve
+    })
+    // Real time passes after the timeout; the body's last step then waits on a timer.
+    signal.addEventListener('abort', () => realTimeout(finishLoading, 100))
+    await act(async () => {
+      render(createElement('div', { 'data-testid': 'rendered-in-fake-timer-act' }))
+      await stillLoading
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  })
+
+  it('starts on real timers, renders and updates on an empty document', async () => {
+    expect(vi.isFakeTimers()).toBe(false)
+    const mounted = renderHook(() => 'mounted')
+    expect(mounted.result.current).toBe('mounted')
+    expect(document.querySelector('[data-testid="rendered-in-fake-timer-act"]')).toBeNull()
   })
 })

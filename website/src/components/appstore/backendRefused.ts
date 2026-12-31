@@ -27,13 +27,14 @@ export function backendRefusedNotice(name: string, result: unknown): string {
 }
 
 /**
- * The notice for an enable, disable or uninstall *result*: a refused backend
- * when the result names one, then the `warnings` the gateway attached (a step
- * that failed without undoing the action: a hook, the config sync, a service
- * notify or a backend stop). The action still landed, so the line says so
- * first and the gateway's own detail follows.
+ * The notice for an enable, disable, uninstall or update *result*: a refused
+ * backend when the result names one, then the `warnings` the gateway attached (a
+ * step that failed without undoing the action: a hook, the config sync, a
+ * service notify, a backend stop or a cron entry registration refused). The
+ * action still landed, so the line says so first and the gateway's own detail
+ * follows.
  */
-export function appActionNotice(name: string, result: unknown, action: 'enable' | 'disable' | 'uninstall'): string {
+export function appActionNotice(name: string, result: unknown, action: 'enable' | 'disable' | 'uninstall' | 'update'): string {
   const refused = backendRefusedNotice(name, result)
   const raw = result && typeof result === 'object' ? (result as { warnings?: unknown }).warnings : undefined
   const warnings = Array.isArray(raw) ? raw.filter((w): w is string => typeof w === 'string' && w.trim() !== '') : []
@@ -41,9 +42,19 @@ export function appActionNotice(name: string, result: unknown, action: 'enable' 
     enable: 'pages.appsPage.action_warnings_enabled',
     disable: 'pages.appsPage.action_warnings_disabled',
     uninstall: 'pages.appsPage.action_warnings_uninstalled',
+    update: 'pages.appsPage.action_warnings_updated',
   } as const)[action]
   const warned = warnings.length ? i18nT(key, { name, warnings: warnings.join('; ') }) : ''
   return joinSentences([refused, warned])
+}
+
+/** An enable *result* split in two: the gateway's words for an approval it stored that is not in
+ *  effect yet ('' when there is none), and the result without that line in its `warnings`. */
+export function splitApprovalHeld(result: unknown): { held: string; rest: unknown } {
+  const body = result && typeof result === 'object' ? (result as { approval_held?: unknown; warnings?: unknown }) : undefined
+  const held = typeof body?.approval_held === 'string' ? body.approval_held : ''
+  if (!held || !Array.isArray(body?.warnings)) return { held, rest: result }
+  return { held, rest: { ...body, warnings: body.warnings.filter(w => w !== held) } }
 }
 
 /** The Bot slugs whose chat a stop could not end, from a response's `bot_chat_stop_failed`. */

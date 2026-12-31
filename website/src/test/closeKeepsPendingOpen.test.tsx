@@ -96,7 +96,7 @@ describe('closing the active chat while a create is pending', () => {
     await vi.waitFor(() => expect(mocks.createChatSlot).toHaveBeenCalled())
     // The close waits for its landing's load, which is held, so it is not awaited yet.
     const closed = store.dispatch(deleteSlot(ACTIVE))
-    await vi.waitFor(() => expect(mocks.chatSlotDetail).toHaveBeenCalledWith(NEIGHBOUR, expect.anything()))
+    await vi.waitFor(() => expect(mocks.chatSlotDetail).toHaveBeenCalledWith(NEIGHBOUR, expect.anything(), undefined, expect.any(AbortSignal)))
     expect(activeSlot()).toBe(NEIGHBOUR)
     expect(store.getState().chat.slotLoading).toBe(true)
     land()
@@ -118,7 +118,7 @@ describe('closing the active chat while a create is pending', () => {
     const created = store.dispatch(createSlot({ memory_mode: 'persistent' }))
     await vi.waitFor(() => expect(mocks.createChatSlot).toHaveBeenCalled())
     const closed = store.dispatch(deleteSlot(ACTIVE))
-    await vi.waitFor(() => expect(mocks.chatSlotDetail).toHaveBeenCalledWith(NEIGHBOUR, expect.anything()))
+    await vi.waitFor(() => expect(mocks.chatSlotDetail).toHaveBeenCalledWith(NEIGHBOUR, expect.anything(), undefined, expect.any(AbortSignal)))
     land()
     await created
     expect(activeSlot()).toBe(NEW_KEY)

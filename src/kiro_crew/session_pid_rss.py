@@ -17,6 +17,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 from kiro_crew import platform_compat
+from kiro_crew.session_pid_tracking import (
+    _FILETIME_TICKS_PER_SECOND,
+    _FILETIME_UNIX_EPOCH_OFFSET_SECONDS,
+)
 
 #: The family logs as ``kiro_crew.session_pid``, the name callers, log filters and
 #: ``caplog`` assertions use.
@@ -151,6 +155,8 @@ def get_session_rss_mb(
     pid: int,
     exclude_pids: set[int] = frozenset(),  # type: ignore[assignment]
     proc_root: Path | None = None,
+    *,
+    session_members: bool = False,
 ) -> int:
     """Total RSS (MiB) of *pid* plus its descendant tree, via ``/proc``.
 
@@ -167,14 +173,79 @@ def get_session_rss_mb(
     only; a 0 MiB reading would never recycle a session). macOS sums libproc
     footprints (``_off_linux_tree_mb``). Other hosts return 0 and warn once.
     *exclude_pids* is not honoured on Windows: exclude the pid before calling.
+
+    ``session_members=True`` is the RSS ceiling tick's reading: it also counts the
+    runtime's session members outside the tree (``_build_child_map``'s flag of the
+    same name). On Windows the session is the runtime's Job object
+    (:func:`_windows_tree_and_job_mb`); macOS counts them either way.
     """
     if platform_compat.IS_WINDOWS and proc_root is None:
+        if session_members:
+            return _windows_tree_and_job_mb(pid)
         tree_mb = platform_compat.proc_rss_tree_mb_for_pid(pid)
         return 0 if tree_mb is None else int(tree_mb)
     if proc_root is None and sys.platform != "linux":
         return _off_linux_tree_mb(pid, exclude_pids)
-    child_map = _build_child_map(proc_root)
+    child_map = _build_child_map(proc_root, session_members=session_members)
     return _rss_mb_from_tree(pid, child_map, exclude_pids, proc_root)
+
+
+def _windows_tree_and_job_mb(pid: int) -> int:
+    """Working sets (MiB) of runtime *pid*'s lineage tree and of its job's other members.
+
+    One lineage walk, the one ``proc_rss_tree_mb_for_pid`` sums (its root alone
+    when the walk fails), and one job read. A member whose parent exited is out
+    of the walk's reach but still in the job, so it is counted here. 0 when the
+    root's own working set cannot be read, as the tree reading answers.
+    """
+    with platform_compat.windows_lineage_tree_pids(pid) as tree:
+        root_bytes = platform_compat.proc_rss_bytes_for_pid(pid)
+        if root_bytes is None:
+            return 0
+        counted = (tree or {pid}) | set(platform_compat.windows_tree_job_member_pids(pid) or ())
+        total = root_bytes + sum(
+            platform_compat.proc_rss_bytes_for_pid(member) or 0 for member in counted - {pid}
+        )
+    return total // (1024 * 1024)
+
+
+def windows_child_trees(root: int) -> list[tuple[float, int]]:
+    """``(start time, memory MiB)`` of each process *root* started, with all below it.
+
+    Windows only; empty elsewhere and when the tree cannot be read. The start time is
+    the child's own, in epoch seconds. Memory is ``windows_held_bytes_for_pid``. A
+    process whose parent exited is a row of its own. Blocking.
+    """
+    from kiro_crew.platform_compat_descendants import _windows_process_parent_map
+    from kiro_crew.platform_compat_winproc import _windows_process_query_creation
+
+    held: dict[int, int] = {}
+    with platform_compat.windows_lineage_tree_pids(root) as tree:
+        if not tree:
+            return []
+        try:
+            parents = _windows_process_parent_map()
+        except OSError:
+            return []
+        below = tree - {root}
+        for pid in below:
+            top = pid
+            for _ in below:  # bounded: a reused parent pid could close a loop
+                parent = parents.get(top, root)
+                if parent not in below:
+                    break
+                top = parent
+            held[top] = held.get(top, 0) + (platform_compat.windows_held_bytes_for_pid(pid) or 0)
+        # Read while the walk's handles are open, so no pid can be reused.
+        started = {top: _windows_process_query_creation(top) for top in held}
+    return [
+        (
+            instant / _FILETIME_TICKS_PER_SECOND - _FILETIME_UNIX_EPOCH_OFFSET_SECONDS,
+            held[top] // (1024 * 1024),
+        )
+        for top, instant in started.items()
+        if instant is not None
+    ]
 
 
 #: Longest process name a leftover report carries.
@@ -198,21 +269,36 @@ class SessionLeftovers(NamedTuple):
 
 
 def _session_member_pids(sid: int) -> set[int] | None:
-    """Running members of session *sid*, or None where they cannot be read."""
+    """Running members of session *sid*, or None where they cannot be read.
+
+    On Windows the session is the Job object of the runtime tree pinned at *sid*.
+    """
     if platform_compat.IS_LINUX:
         members = platform_compat.linux_session_members(sid)
         return None if members is None else set(members)
     if platform_compat.IS_MACOS:
         pids = platform_compat.darwin_session_pids(sid)
         return None if pids is None else set(pids)
+    if platform_compat.IS_WINDOWS:
+        pids = platform_compat.windows_tree_job_member_pids(sid)
+        return None if pids is None else set(pids)
     return None
 
 
-def _live_tree(root: int) -> set[int]:
-    """*root* and the descendants its parent edges reach right now."""
+def _live_tree(root: int, child_map: dict[int, list[int]] | None = None) -> set[int] | None:
+    """*root* and the descendants its parent edges reach right now.
+
+    On Linux the walk follows *child_map* when the caller already read one, and a
+    fresh ``/proc`` pass otherwise. On Windows the lineage-validated tree, None when
+    that walk cannot be read.
+    """
+    if platform_compat.IS_WINDOWS and not (platform_compat.IS_LINUX or platform_compat.IS_MACOS):
+        with platform_compat.windows_lineage_tree_pids(root) as tree:
+            return tree
     seen: set[int] = set()
     frontier = [root]
-    child_map = _build_child_map() if platform_compat.IS_LINUX else None
+    if child_map is None and platform_compat.IS_LINUX:
+        child_map = _build_child_map()
     while frontier:
         current = frontier.pop()
         if current in seen:
@@ -225,10 +311,39 @@ def _live_tree(root: int) -> set[int]:
     return seen
 
 
+def _session_and_tree(root: int) -> tuple[set[int], set[int]] | None:
+    """Session *root*'s running members and *root*'s live tree, or None when either is unreadable.
+
+    On Linux both come from ONE pass over ``/proc``
+    (``platform_compat.linux_session_snapshot``) instead of one pass each. A
+    runtime kill reads them before its SIGTERM, and on a gateway whose threads keep
+    the GIL busy each file of a pass waits to retake it, so one pass there takes
+    seconds.
+    """
+    child_map: dict[int, list[int]] | None = None
+    if platform_compat.IS_LINUX:
+        snapshot = platform_compat.linux_session_snapshot(root)
+        if snapshot is None:
+            return None
+        members = set(snapshot[0])
+        child_map = snapshot[1]
+    else:
+        read = _session_member_pids(root)
+        if read is None:
+            return None
+        members = read
+    tree = _live_tree(root, child_map)
+    return None if tree is None else (members, tree)
+
+
 def _process_mb(pid: int) -> int:
-    """Resident MiB of one process: statm pages on Linux, the footprint on macOS."""
+    """Resident MiB of one process: statm pages on Linux, the footprint on macOS, the
+    working set on Windows."""
     if platform_compat.IS_LINUX:
         return (_read_rss_pages(pid) * _PAGE_SIZE) // (1024 * 1024)
+    if platform_compat.IS_WINDOWS:
+        working_set = platform_compat.proc_rss_bytes_for_pid(pid)
+        return 0 if working_set is None else working_set // (1024 * 1024)
     footprint = platform_compat.proc_phys_footprint_bytes_for_pid(pid)
     return 0 if footprint is None else footprint // (1024 * 1024)
 
@@ -241,6 +356,8 @@ def _process_label(pid: int) -> str:
     """
     if platform_compat.IS_LINUX:
         raw = platform_compat.linux_process_name(pid) or ""
+    elif platform_compat.IS_WINDOWS:
+        raw = platform_compat.process_image_name(pid)
     else:
         raw = os.path.basename(platform_compat.darwin_process_path(pid) or "")
     kept = "".join(ch for ch in raw if ch.isascii() and (ch.isalnum() or ch in "._+-"))
@@ -254,7 +371,9 @@ def find_session_leftovers(root: int) -> SessionLeftovers | None:
     a timed-out shell command left running is reparented to init but keeps that
     id, and so does one started under ``set -m``, which also left the runtime's
     process group. Those are the leftovers: session members outside the live
-    parent tree of *root*.
+    parent tree of *root*. Windows has no sessions: there the session is the Job
+    object of the admitted tree pinned at *root*, which every descendant joins and
+    stays in after its parent exits, and the tree is the lineage-validated one.
 
     Read only while *root* itself is alive, and only then trusted: the session
     is listed, each leftover's start identity is read, then the session and the
@@ -262,24 +381,32 @@ def find_session_leftovers(root: int) -> SessionLeftovers | None:
     outside both trees, and only when *root* is still the process it was. A pid
     that exited and was reused in between can then only be a new process in the
     same session and outside the tree, which is a leftover in its own right.
+    When the first reading finds nothing outside the tree, the second is skipped:
+    it can only remove processes, so the answer is already empty.
 
-    None when *root* cannot be identified or the session cannot be read (Windows
-    has no sessions). Blocking: executor thread, never the loop.
+    None when *root* cannot be identified or the session or the tree cannot be
+    read (on Windows: a root no admitted tree pins, or one whose tree keeps no
+    job). Blocking: executor thread, never the loop.
     """
     if type(root) is not int or root <= 1 or root == os.getpid():
         return None
     root_start = platform_compat.get_process_start_id(root)
     if root_start is None:
         return None
-    members = _session_member_pids(root)
-    if members is None:
+    first = _session_and_tree(root)
+    if first is None:
         return None
-    outside = sorted(members - _live_tree(root) - {root, os.getpid()})
+    members, tree = first
+    outside = sorted(members - tree - {root, os.getpid()})
+    if not outside:
+        if platform_compat.get_process_start_id(root) != root_start:
+            return None
+        return SessionLeftovers(root_start, [])
     starts = {pid: platform_compat.get_process_start_id(pid) for pid in outside}
-    again = _session_member_pids(root) or set()
-    tree_after = _live_tree(root)
-    if platform_compat.get_process_start_id(root) != root_start:
+    second = _session_and_tree(root)
+    if second is None or platform_compat.get_process_start_id(root) != root_start:
         return None
+    again, tree_after = second
     items = [
         Leftover(pid, start, _process_mb(pid), _process_label(pid))
         for pid, start in starts.items()

@@ -30,7 +30,8 @@ logger = logging.getLogger(__name__)
 #: The one line an owner needs when the host setup has nothing usable.
 OWNER_STEP = (
     "The owner signs in on this host the usual way in a terminal (for example "
-    "with ada or SSO, as the default or under a profile name), and then you ask again."
+    "with ada, SSO or `aws login`, as the default or under a profile name), and then "
+    "you ask again."
 )
 _EXPORT_ARGS = ["configure", "export-credentials", "--format", "process"]
 _EXPORT_TIMEOUT_SECS = 60
@@ -44,12 +45,23 @@ class Resolved:
 
     key: IdentityKey | None
     detail: str = ""
+    #: ``False`` on a host this route is not approved for: no sign-in changes it.
+    served: bool = True
 
 
-#: Why nothing resolves on a host this route is not approved for; no step helps.
+#: Why nothing resolves on a host this route is not approved for. The agent reads
+#: it in the tool's refusal; no card shows it, because such a host holds no call
+#: (``hold.first_use``). No sign-in on the host changes it. It covers both ways a
+#: host is not served: its policy rules the route out, or its posture could not be read.
 NOT_SERVED = (
-    "Kiro Crew does not hand out AWS credentials on this host: its governance "
-    "policy or sandbox floor is not one this route is approved for."
+    "Kiro Crew does not hand out AWS credentials on this host; its policy does not "
+    "allow it, or could not be read. The host may reach AWS another way that its "
+    "administrator set up."
+)
+#: The agent's next step after :data:`NOT_SERVED`. It names no route: which one a
+#: host has is the person's to say.
+NOT_SERVED_STEP = (
+    "Tell the person which command you ran and what this said, and ask which way this host uses."
 )
 
 
@@ -77,7 +89,7 @@ async def identity(profile: str) -> Resolved:
     from kiro_crew import aws_consent
 
     if not await asyncio.to_thread(host_is_served):
-        return Resolved(None, NOT_SERVED)
+        return Resolved(None, NOT_SERVED, served=False)
     try:
         probe = await aws_consent.probe_identity(profile, "", use_cache=False)
     except Exception as exc:  # noqa: BLE001 -- an unreadable identity is no identity

@@ -1,6 +1,6 @@
 import { memo, useState, useMemo, useCallback, useEffect, useId, useRef, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, Film, Moon, Music, Sparkles, Sun } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, Film, Moon, Music, RotateCw, Sparkles, Sun } from 'lucide-react'
 
 import { i18nT } from '../i18n/t'
 import { fmtNumber } from '../i18n/format'
@@ -8,15 +8,21 @@ import { ExcalidrawBlock } from './ExcalidrawBlock'
 import ErrorNotice from './ErrorNotice'
 import FileDownloadLink from './FileDownloadLink'
 import { useCanOpenFile, useCopyAck } from './FilePathMenu'
-import { fileStreamUrl, fileOfficePreviewUrl, fileOfficeSlidesUrl, fileOfficeSlideUrl } from '../utils/fileReadUrl'
+import { fileStreamUrl, fileOfficePreviewUrl, fileOfficeSlidesUrl } from '../utils/fileReadUrl'
+import { drawDeckInBrowser, useSlideSrc, type SlideManifest } from './officeSlidesSource'
+import { LazyOfficeDocPreview } from './LazyOfficeDocPreview'
 import { sendErrorToChat } from '../utils/errorReport'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { useIsDark } from '../hooks/useIsDark'
 import { usePinchZoom, wheelZoomFactor } from '../hooks/usePinchZoom'
 import { usePagerFocus } from '../hooks/usePagerFocus'
 import { useScrollEdges } from '../hooks/useScrollEdges'
+import { useSandboxDoc } from '../hooks/useSandboxDoc'
+import { useFrameSrc } from '../hooks/useFrameSrc'
+import { Btn } from './ui'
+import { RemountOnHostMove } from './AdoptPaneHost'
 import { IS_MAC } from '../hooks/useKeyboardShortcuts'
-import { pathBasename } from '../utils/pathBasename'
+import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { AUDIO_EXTS, VIDEO_EXTS } from '../utils/mediaExts'
 import { SvgShadow } from './SvgShadow'
 import {
@@ -30,6 +36,7 @@ import {
   MD_UL_CLS,
 } from './markdown/typography'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 /* ── extension helpers ── */
 const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.avif', '.svg', '.ico'])
 const CSV_EXTS = new Set(['.csv', '.tsv'])
@@ -43,8 +50,9 @@ const PDF_EXTS = new Set(['.pdf'])
 // Excalidraw scene JSON. Without this the extension falls through to `code` and
 // the user gets a wall of raw element JSON in the code editor instead of the diagram.
 const EXCALIDRAW_EXTS = new Set(['.excalidraw'])
-// OOXML spreadsheets rendered inline by SheetViewer via /api/file-sheet
-// (server-side openpyxl parse). Legacy .xls (OLE compound) and ODF .ods stay
+// OOXML spreadsheets rendered inline by SheetViewer: drawn in the browser
+// (OfficeDocPreview), else the /api/file-sheet grid (server-side openpyxl
+// parse). Legacy .xls (OLE compound) and ODF .ods stay
 // on the OfficeViewer download card — openpyxl reads neither.
 const SHEET_EXTS = new Set(['.xlsx', '.xlsm'])
 // Office binary formats (ZIP-based OOXML + legacy OLE + ODF). These cannot be
@@ -52,7 +60,7 @@ const SHEET_EXTS = new Set(['.xlsx', '.xlsm'])
 // /api/file-read (which decodes as UTF-8 with errors='replace'). OfficeViewer
 // surfaces a download link instead. .pdf is intentionally excluded — it has
 // its own PdfViewer that iframes /api/file-raw using the browser's built-in
-// PDF renderer.
+// PDF renderer, or offers Open in new tab where the browser has none.
 const OFFICE_EXTS = new Set([
   '.docx', '.doc',
   '.xls',
@@ -155,6 +163,11 @@ function ViewerBackdrop({ children }: { children?: ReactNode }) {
  * view at fit is the default, so only zoomed views are kept. */
 const IMAGE_ZOOM_MAX = 8
 const imageViews = new Map<string, { w: number; h: number; zoom: number; pan: { x: number; y: number } }>()
+/** Test seam: no zoomed view kept, as at load. */
+function __resetImageViewsForTests(): void {
+  imageViews.clear()
+}
+registerModuleStateReset(__resetImageViewsForTests)
 
 export const ImageViewer = memo(function ImageViewer({ filePath }: { filePath: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
@@ -229,7 +242,7 @@ function ZoomableImage({ filePath }: { filePath: string }) {
         <img
           ref={imgRef}
           src={'/api/file-raw?path=' + encodeURIComponent(filePath)}
-          alt={pathBasename(filePath)}
+          alt={uploadDisplayName(filePath) ?? pathBasename(filePath)}
           className={`max-w-full max-h-full object-contain ${zoomed ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : ''}`}
           style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
           draggable={false}
@@ -435,9 +448,15 @@ function JsonNode({ value, depth }: { value: unknown; depth: number }) {
 /* ── JSONL viewer (reuses JsonViewer per line) ── */
 const JSONL_PAGE_SIZE = 100
 
-export const JsonlViewer = memo(function JsonlViewer({ content }: { content: string }) {
+/** `truncated`: `content` is a cut prefix, so a last line with no newline after
+ *  it may be cut and is left out rather than called invalid. */
+export const JsonlViewer = memo(function JsonlViewer({ content, truncated = false }: { content: string; truncated?: boolean }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
-  const lines = useMemo(() => content.split('\n').filter(l => l.trim()), [content])
+  const lines = useMemo(() => {
+    const all = content.split('\n')
+    if (truncated && !content.endsWith('\n')) all.pop()
+    return all.filter(l => l.trim())
+  }, [content, truncated])
   const [visible, setVisible] = useState(JSONL_PAGE_SIZE)
   const containerRef = useRef<HTMLDivElement>(null)
 
@@ -465,27 +484,118 @@ export const JsonlViewer = memo(function JsonlViewer({ content }: { content: str
 })
 
 /* ── HTML preview (sandboxed iframe) ── */
+/** What an empty `.html` file is shown as: a page with nothing on it. */
+const emptyHtmlDoc = '<html>'
 export const HtmlViewer = memo(function HtmlViewer({ content }: { content: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  // The file panel is a kept host: a fold moves it, the browser reloads a moved
+  // frame onto its spent single-use URL, so the frame starts over instead.
+  return <RemountOnHostMove><HtmlDocumentFrame content={content} /></RemountOnHostMove>
+})
+
+function HtmlDocumentFrame({ content }: { content: string }) {
+  // A real URL, not `srcdoc`. A srcdoc document resolves `href="#section"`
+  // against the dashboard's own URL, so an in-page link navigated the frame to
+  // the dashboard (stuck on its boot "Loading" screen, scripts blocked); a
+  // `<base>` cannot fix that because the frame inherits the dashboard CSP's
+  // `base-uri 'self'`. A minted /sandbox-doc/ document is its own URL, so the
+  // same click is a fragment navigation inside the file. The empty `sandbox`
+  // attribute still applies on top of the document's own sandbox header, so the
+  // preview stays as inert as before.
+  const frameRef = useRef<HTMLIFrameElement>(null)
+  // An empty file is still a page to show: the hook treats '' as "no document".
+  const { url, failed, pending, stalled, retry } = useSandboxDoc(content || emptyHtmlDoc)
+  // Single-use URLs: later documents (the file changed) replace in place.
+  const frameSrc = useFrameSrc(frameRef, url)
+  // The URL is served once, so a second `load` for the same URL is the frame
+  // coming back to it (Back after following a link, a reload) and showing the
+  // gateway's 404. Mint a fresh document instead. A #section link fires no
+  // `load`, so it is never counted. Once per URL: a re-mint brings a new URL,
+  // whose first load starts the count again, so this cannot loop.
+  const loadsRef = useRef<{ url: string | null; loads: number }>({ url: null, loads: 0 })
+  const onFrameLoad = () => {
+    const seen = loadsRef.current
+    if (seen.url !== url) {
+      loadsRef.current = { url, loads: 1 }
+      return
+    }
+    seen.loads += 1
+    if (seen.loads === 2) retry()
+  }
+  // A failed or stalled mint is shown even while an older document is still on
+  // screen: the hook keeps the previous URL, so without this a changed file
+  // would keep showing the old page with no sign it is not current.
+  const notice = (failed || stalled) ? (
+    <>
+      {/* A stall is "no document is coming" too, so it is the same error;
+          only a retry in flight reads as progress. */}
+      {pending ? (
+        <span role="status" className="min-w-0">{i18nT('components.artifactBody.rendering')}</span>
+      ) : (
+        <ErrorNotice variant="inline" askAgent className="min-w-0" message={i18nT('components.artifactBody.could_not_render')} />
+      )}
+      <Btn
+        aria-disabled={pending || undefined}
+        aria-busy={pending || undefined}
+        className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:active:scale-100"
+        onClick={() => { if (!pending) retry() }}
+      >
+        <RotateCw className="lucide-inline" />
+        {i18nT('components.artifactBody.retry')}
+      </Btn>
+    </>
+  ) : null
+  if (!frameSrc) {
+    return (
+      // The theme surface, not white: this box holds only status text, which is
+      // theme-coloured. White belongs behind the page itself (the iframe below).
+      <div data-testid="html-preview-status" className="h-full border border-border rounded-md overflow-hidden bg-bg flex flex-wrap items-center justify-center gap-3 text-muted">
+        {notice ?? <span role="status">{i18nT('components.artifactBody.rendering')}</span>}
+      </div>
+    )
+  }
   return (
-    <div className="h-full border border-border rounded-md overflow-hidden bg-white">
+    <div className="relative h-full border border-border rounded-md overflow-hidden">
+      {notice && (
+        <div className="absolute top-0 left-0 right-0 z-10 px-4 py-2 flex flex-wrap items-center gap-3 text-text bg-bg-elevated/95 border-b border-border">
+          {notice}
+        </div>
+      )}
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- onLoad is a document-load lifecycle handler (it notices the frame coming back to its spent URL), not a user interaction */}
       <iframe
-        srcDoc={content}
+        ref={frameRef}
+        src={frameSrc}
         sandbox=""
-        className="w-full h-full border-none"
-        // Own compositing layer: a sandboxed srcDoc frame with no transform can
+        className="w-full h-full border-none bg-white"
+        // Own compositing layer: a sandboxed frame with no transform can
         // skip its first paint and render blank. Same remedy as McpAppFrame.
         style={{ transform: 'translateZ(0)' }}
         title={i18nT('components.fileRenderers.html_preview')}
+        onLoad={onFrameLoad}
       />
     </div>
   )
-})
+}
 
 /* ── PDF viewer (embedded + fallback open externally) ── */
 export const PdfViewer = memo(function PdfViewer({ filePath }: { filePath: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const url = '/api/file-raw?path=' + encodeURIComponent(filePath)
+  // false where the browser cannot draw a PDF in a frame (Chrome on Android, a
+  // browser set to download PDFs): a frame there stays blank or "blocked", so the
+  // panel offers the new tab instead. A browser older than the flag leaves it
+  // undefined and keeps the frame.
+  if (navigator.pdfViewerEnabled === false) {
+    return (
+      <div className="h-full border border-border rounded-md bg-bg-elevated flex flex-col items-center justify-center gap-3 p-4 text-center">
+        <p className="m-0 text-[12px] text-muted">{i18nT('components.fileRenderers.pdf_no_inline_viewer')}</p>
+        <Btn primary onClick={() => window.open(url, '_blank')}>
+          <ExternalLink size={14} aria-hidden="true" />
+          {i18nT('components.fileRenderers.open_in_new_tab')}
+        </Btn>
+      </div>
+    )
+  }
   return (
     <div className="h-full border border-border rounded-md overflow-hidden bg-white flex flex-col">
       <iframe src={url} className="flex-1 w-full border-none" title={i18nT('components.fileRenderers.pdf_preview')} />
@@ -507,13 +617,17 @@ export const PdfViewer = memo(function PdfViewer({ filePath }: { filePath: strin
  * text (raw ZIP bytes starting with 'PK…').
  *
  * Three rendering states:
- *   0. **Slides** — for .pptx / .ppt, `OfficeSlidesRenderer` asks
- *      /api/file-office-slides for the deck rendered as PNGs (LibreOffice →
- *      PDF → pypdfium2 on the gateway host, cached by content) and shows a
- *      pager with a thumbstrip. When the host has no LibreOffice the endpoint
+ *   0. **Slides** — for .pptx / .ppt, `OfficeSlidesRenderer` draws the deck in
+ *      the browser with @silurus/ooxml (bytes from /api/file-office-deck, which
+ *      screens the deck's text first) and shows a pager with a thumbstrip. A
+ *      deck the browser cannot open goes to /api/file-office-slides, the deck
+ *      rendered as PNGs on the gateway (LibreOffice → PDF → pypdfium2, cached by
+ *      content). When the host has no LibreOffice either, the endpoint
  *      says so and the renderer degrades to state 1 under a row naming the
  *      install command — the product does not install system packages from a
  *      browser request, so the honest answer is to say what is missing.
+ *      A .docx is drawn the same way, as pages (`OfficeDocPreview`, same bytes
+ *      route); one the browser cannot draw shows state 1 with no notice.
  *   1. **Text preview** — for .docx and .pptx the backend can extract plaintext
  *      via `kiro_crew.doc_parser` (defusedxml-hardened, no python-docx /
  *      python-pptx dep). A .docx renders as one scrollable pre; a .pptx
@@ -970,14 +1084,11 @@ function installSlidesPrompt(hint?: string): string {
   return [lead, i18nT('components.fileRenderers.slides_install_agent_prompt_hint', { hint })].join('\n\n')
 }
 
-/** Formats the slides endpoint renders: LibreOffice's Impress import reads
- *  both. `.ppt` has no XML for the text outline, so slides are the only preview
- *  it can get. Mirrors SLIDE_EXTS in dashboard/handlers/office_slides.py. */
+/** Formats drawn as slides: @silurus/ooxml reads both in the browser, and
+ *  LibreOffice's Impress import reads both on the gateway. `.ppt` has no XML
+ *  for the text outline, so slides are the only preview it can get. Mirrors
+ *  SLIDE_EXTS in dashboard/handlers/office_slides.py. */
 const SLIDE_EXTS = new Set(['.pptx', '.ppt'])
-
-type SlideManifest =
-  | { status: 'ready'; digest: string; count: number; truncated?: boolean; slides: { n: number; width: number; height: number }[] }
-  | { status: 'unavailable'; reason: 'soffice_unavailable' | 'content_redacted' | 'platform_unsupported' | string; hint?: string }
 
 /** Why the deck is shown as text (for now): the host cannot render slides, the
  *  render failed (the failure itself is kept so ErrorNotice can hand it to the
@@ -996,15 +1107,29 @@ type SlideDegrade =
  *  the text preview / download card. Not memoized: it renders no copy of its
  *  own, and both targets are memo boundaries that subscribe to the language. */
 export function OfficeViewer({ filePath, hideHint }: { filePath: string; hideHint?: boolean }) {
-  if (SLIDE_EXTS.has(extOf(filePath))) return <OfficeSlidesRenderer filePath={filePath} hideHint={hideHint} />
+  const ext = extOf(filePath)
+  if (SLIDE_EXTS.has(ext)) return <OfficeSlidesRenderer filePath={filePath} hideHint={hideHint} />
+  // A .docx as Word lays it out; the text preview is what shows when the browser cannot draw it.
+  if (ext === '.docx') {
+    return (
+      <LazyOfficeDocPreview
+        filePath={filePath}
+        kind="docx"
+        fallback={<OfficeTextViewer filePath={filePath} hideHint={hideHint} />}
+        footer={<OfficeCard filePath={filePath} showBigDownload={false} />}
+      />
+    )
+  }
   return <OfficeTextViewer filePath={filePath} hideHint={hideHint} />
 }
 
 /* ── Slides renderer (.pptx / .ppt as pictures) ──────────────────────────── */
 
 /** The deck as pictures: one slide at a time with prev/next, a thumbstrip, and
- *  the deck's own numbering. The first open of a deck can take 10–30 s (soffice
- *  bootstraps a profile, then converts); every later open answers from cache.
+ *  the deck's own numbering. The browser draws a deck in about a second; a deck
+ *  it cannot open falls back to the gateway, whose first render can take 10–30 s
+ *  (soffice bootstraps a profile, then converts) and whose later opens answer
+ *  from cache.
  *
  *  Degrade is explicit, never silent: `status: 'unavailable'` (no LibreOffice on
  *  the gateway host) and any failure both fall back to `OfficeTextViewer` under
@@ -1016,6 +1141,10 @@ export const OfficeSlidesRenderer = memo(function OfficeSlidesRenderer({ filePat
   const query = useQuery<SlideManifest | { status: 'failed'; message: string }>({
     queryKey: ['office-slides', filePath],
     queryFn: async ({ signal }) => {
+      // The browser draws the deck first; the gateway's LibreOffice render is
+      // the fallback for a deck it cannot open. Both answer the same manifest.
+      const drawn = await drawDeckInBrowser(filePath, extOf(filePath) === '.ppt', signal)
+      if (drawn) return drawn
       const res = await fetch(fileOfficeSlidesUrl(filePath), { signal })
       if (!res.ok) {
         // 415 / 404 / 5xx: nothing to page through; the text preview still
@@ -1034,6 +1163,12 @@ export const OfficeSlidesRenderer = memo(function OfficeSlidesRenderer({ filePat
     // Content-keyed on the server, so a re-open cannot show a stale deck; the
     // only cost of refetching is one manifest round-trip on a cache hit.
     staleTime: 0,
+    // A browser-drawn deck holds its PNGs in the result: drop them as soon as
+    // no panel shows the deck, since a re-open draws it again anyway.
+    gcTime: 0,
+    // A refetch now re-downloads and redraws the whole deck in the browser, so
+    // returning to the window must not trigger one; reopening the file does.
+    refetchOnWindowFocus: false,
     retry: false,
   })
 
@@ -1069,6 +1204,7 @@ function SlidePager({ filePath, filename, manifest, onRerender }: {
 }) {
   const [current, setCurrent] = useState(1)
   const count = manifest.count
+  const slideSrc = useSlideSrc(filePath, manifest)
   // Slides whose image request failed (409 stale_digest after an edit, 404 after
   // eviction). A broken <img> is a dead end; these get the shared ErrorNotice
   // instead, with the way out beside it. Cleared when a new manifest arrives.
@@ -1130,7 +1266,7 @@ function SlidePager({ filePath, filename, manifest, onRerender }: {
             // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- onError is a load-failure hook, not a pointer or keyboard interaction; the notice it swaps in carries the actions
             <img
               key={current}
-              src={fileOfficeSlideUrl(filePath, current, manifest.digest)}
+              src={slideSrc(current)}
               alt={slideLabel(current)}
               className="max-h-full max-w-full rounded shadow-md bg-white"
               draggable={false}
@@ -1177,7 +1313,7 @@ function SlidePager({ filePath, filename, manifest, onRerender }: {
             onClick={() => setCurrent(s.n)}
             className={`shrink-0 p-0 rounded border-2 bg-transparent cursor-pointer ${s.n === current ? 'border-accent' : 'border-transparent hover:border-border-strong'}`}
           >
-            <img src={fileOfficeSlideUrl(filePath, s.n, manifest.digest)} alt="" loading="lazy" width={96} height={Math.round(96 * (s.height / (s.width || 1)))} className="block rounded-[3px] bg-white" draggable={false} />
+            <img src={slideSrc(s.n)} alt="" loading="lazy" width={96} height={Math.round(96 * (s.height / (s.width || 1)))} className="block rounded-[3px] bg-white" draggable={false} />
           </button>
         ))}
       </div>
@@ -1381,6 +1517,9 @@ type SheetGrid = {
   rows: (string | number | boolean | null)[][]
   truncated_rows: boolean
   truncated_cols: boolean
+  /** [row, col] of each cell showing its formula because the file stores no
+   *  value for it. A text cell that starts with "=" is not listed. */
+  formula_cells?: [number, number][]
 }
 type SheetPayload = { sheets: SheetGrid[]; total_sheets: number; truncated_sheets: boolean }
 
@@ -1391,7 +1530,13 @@ export function columnLetter(index: number): string {
   return s
 }
 
-export const SheetViewer = memo(function SheetViewer({ filePath }: { filePath: string }) {
+/** A workbook as Excel draws it (OfficeDocPreview); the grid below is what the
+ *  panel shows when the browser cannot draw it. */
+export function SheetViewer({ filePath }: { filePath: string }) {
+  return <LazyOfficeDocPreview filePath={filePath} kind="xlsx" fallback={<SheetGridViewer filePath={filePath} />} />
+}
+
+const SheetGridViewer = memo(function SheetGridViewer({ filePath }: { filePath: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [payload, setPayload] = useState<SheetPayload | null>(null)
   const [failed, setFailed] = useState(false)
@@ -1434,7 +1579,11 @@ export const SheetViewer = memo(function SheetViewer({ filePath }: { filePath: s
 
   const sheet = payload.sheets[Math.min(active, Math.max(payload.sheets.length - 1, 0))]
   const colCount = sheet ? sheet.rows.reduce((m, r) => Math.max(m, r.length), 0) : 0
-  const hasFormulas = !!sheet && sheet.rows.some(r => r.some(c => typeof c === 'string' && c.startsWith('=')))
+  // Only the cells the gateway marks: a text cell such as "=Cs/(Cs + Ce)" also
+  // starts with "=", and a guess from that showed the note on files that store
+  // every value.
+  const formulaCells = new Set((sheet?.formula_cells ?? []).map(([r, c]) => `${r}:${c}`))
+  const hasFormulas = formulaCells.size > 0
 
   return (
     <div className="h-full flex flex-col border border-border rounded-md bg-bg-elevated overflow-hidden">
@@ -1455,7 +1604,7 @@ export const SheetViewer = memo(function SheetViewer({ filePath }: { filePath: s
       )}
       {sheet && hasFormulas && (
         <div className="text-center text-muted text-[12px] py-1.5 border-b border-border bg-chrome shrink-0">
-          {i18nT('components.fileRenderers.sheet_formulas_note')}
+          {i18nT('components.fileRenderers.sheet_formulas_missing_values_note')}
           {' · '}
           <FileDownloadLink filePath={filePath} className="text-accent no-underline hover:underline">
             {i18nT('components.fileRenderers.download')}
@@ -1481,7 +1630,7 @@ export const SheetViewer = memo(function SheetViewer({ filePath }: { filePath: s
                   <th scope="row" className="px-2 py-1 text-right text-[10px] font-semibold text-muted border-b border-r border-border/50 bg-chrome sticky left-0">{ri + 1}</th>
                   {Array.from({ length: colCount }, (_, ci) => {
                     const cell = row[ci]
-                    const isFormula = typeof cell === 'string' && cell.startsWith('=')
+                    const isFormula = formulaCells.has(`${ri}:${ci}`)
                     const display = cell === null || cell === undefined ? '' : typeof cell === 'boolean' ? (cell ? 'TRUE' : 'FALSE') : String(cell)
                     return (
                       <td

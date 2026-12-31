@@ -47,7 +47,7 @@ describe('Settings → Shortcuts: summon-hotkey recorder', () => {
     // Off: nothing to clear, nothing that "always works".
     expect(within(row).queryByRole('button', { name: 'Clear' })).toBeNull()
     expect(within(row).queryByText('always works')).toBeNull()
-    expect(screen.getByText(/other apps cannot use the same keys/)).toBeInTheDocument()
+    expect(screen.getByTitle(/other apps cannot use the same keys/)).toBeInTheDocument()
     expect(screen.queryByText(/desktop config file/)).toBeNull()
 
     fireEvent.click(recordButton(row))
@@ -74,11 +74,11 @@ describe('Settings → Shortcuts: summon-hotkey recorder', () => {
 
     fireEvent.click(recordButton(row))
     fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', ctrlKey: true, altKey: true })
-    expect(await screen.findByText(/so the default is used instead/)).toBeInTheDocument()
+    expect(await screen.findByText(/and the default is used instead/)).toBeInTheDocument()
     expect(recordButton(row)).toHaveTextContent('Alt+Shift+K')
 
     fireEvent.click(within(row).getByRole('button', { name: 'Clear' }))
-    await waitFor(() => expect(screen.queryByText(/so the default is used instead/)).toBeNull())
+    await waitFor(() => expect(screen.queryByText(/and the default is used instead/)).toBeNull())
   })
 
   it('shows an error and keeps the hotkey when the shell refuses the change', async () => {
@@ -101,5 +101,6 @@ describe('Settings → Shortcuts: summon-hotkey recorder', () => {
     expect(within(row).getByText('Off')).toBeInTheDocument()
     expect(screen.getByText(/desktop config file/)).toBeInTheDocument()
     expect(screen.queryByText(/other apps cannot use the same keys/)).toBeNull()
+    expect(screen.queryByTitle(/other apps cannot use the same keys/)).toBeNull()
   })
 })

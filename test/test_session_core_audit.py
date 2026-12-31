@@ -48,9 +48,7 @@ def _dead_after_probe_provider() -> AsyncMock:
     return p
 
 
-# --------------------------------------------------------------------------
 # Bug 1: open_task_session fast-path post-semaphore re-validation
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -238,9 +236,7 @@ async def test_open_task_session_reuses_live_session_fast_path(cfg):
     sm.release(key)
 
 
-# --------------------------------------------------------------------------
 # Bug 2: _resolve_agent_model mtime / TTL invalidation
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -309,9 +305,7 @@ async def test_resolve_agent_model_serves_cache_within_ttl(tmp_path, monkeypatch
     assert calls["n"] == 0, "cache hit must not re-glob the agents dir"
 
 
-# --------------------------------------------------------------------------
 # Bug: _reacquire_and_validate must not leak the semaphore on cancellation
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -358,9 +352,7 @@ async def test_reacquire_and_validate_releases_semaphore_on_cancellation(cfg):
     sess.semaphore.release()
 
 
-# --------------------------------------------------------------------------
 # Bug: a reset between the reacquire's permit and its lock wait
-# --------------------------------------------------------------------------
 
 #: Lost-run ceiling for the steps below that stay a ``wait_for``. Each finishes in
 #: milliseconds once the interleaving is set up, so the ceiling only turns a hang
@@ -555,10 +547,8 @@ async def test_a_reset_while_a_claimant_is_still_parked_wakes_it_and_absorbs_the
     successor.semaphore.release()
 
 
-# --------------------------------------------------------------------------
 # Bug: teardown verbs other than reset strand waiters and let the old turn
 # unlock the next session's permit
-# --------------------------------------------------------------------------
 
 
 async def _discard(sm: SessionManager, key: str) -> None:

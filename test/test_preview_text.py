@@ -1,7 +1,7 @@
 """Tests for `preview_text.strip_markdown_preview` and its two consumers.
 
 Session-list previews (sidebar `last_message` from `_ChatSlot.to_dict()` and
-archived-session previews from `HistoryLog.last_message_preview`) are rendered
+archived-session previews from `ConversationLog.last_message_preview`) are rendered
 as a single plain-text truncated line — raw markdown markers there read as
 noise (the bug: previews showing literally ``**GitHub Triage**`` and
 `` ```diff --- /Users/... ``). The helper strips markdown to readable plain

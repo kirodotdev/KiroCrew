@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useLayoutEffect } from 'react'
 import { OverlayPortal } from './overlayRoot'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { EyeOff, Ghost, Loader2, Undo2, VenetianMask } from 'lucide-react'
 import { Glass } from './Glass'
 
@@ -35,18 +36,18 @@ export function MemoryModeChip({ memoryMode, onSwitchMode, switching = false, di
       if (popRef.current?.contains(t) || btnRef.current?.contains(t)) return
       setOpen(false)
     }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      setOpen(false)
-      btnRef.current?.focus()
-    }
     document.addEventListener('mousedown', handler)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', handler)
-      document.removeEventListener('keydown', onKeyDown)
-    }
+    return () => document.removeEventListener('mousedown', handler)
   }, [open])
+
+  // Escape closes the popover through the page-wide Escape stack (#25202), so
+  // one press closes only it, and hands focus back to the chip.
+  useEscapeLayer(open, e => {
+    if (e.isComposing) return 'yield'
+    setOpen(false)
+    btnRef.current?.focus()
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
 
   // Opens UPWARD (never over the composer): bottom edge GAP above the chip, centred and clamped to the viewport.
   useLayoutEffect(() => {

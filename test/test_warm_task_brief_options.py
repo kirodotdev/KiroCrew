@@ -56,6 +56,11 @@ _ASK = "Land it? [OPTIONS: Merge it | Rebase first | Hold]"
             "[OPTIONS: Rebase, then merge | Hold]",
         ),
         ([_row("assistant", "[OPTIONS: Rebase, then merge |]")], "[OPTIONS: Rebase, then merge |]"),
+        # A choice the comma rule keeps whole is copied as one choice.
+        (
+            [_row("assistant", "[OPTIONS: Updated it, check the install]")],
+            "[OPTIONS: Updated it, check the install |]",
+        ),
         # A newer single-select note ends the scan; older choices are not resurrected.
         (
             [

@@ -22,7 +22,7 @@
  * with no character of the target script in it is not in the target language. This is
  * decidable from the codepoints alone.
  *
- * `untranslated-english` covers the five Latin-script locales, where that question
+ * `untranslated-english` covers the Latin-script locales, where that question
  * cannot be asked of the alphabet at all — `de` and English share it. It fires when the
  * value is typographically identical to the English source, or when English function
  * words outnumber the target's by 3:1. Both need a length floor: below six words the
@@ -57,7 +57,7 @@ const SCRIPT_RANGES = {
 /**
  * The script a translation of each of these locales must actually be written in.
  * A locale absent from this map is never judged by `untranslated-script` — that
- * includes `en`, the generated pseudolocale, and the five Latin-script locales.
+ * includes `en`, the generated pseudolocale, and the Latin-script locales.
  */
 export const TARGET_SCRIPTS = {
   bn: ['Bengali'],
@@ -222,6 +222,11 @@ pode podem deve devem se seu sua seus suas teu meu minha este esta estes estas e
 quando como onde mais menos muito já também ainda sempre nunca cada todo toda todos todas outro
 outra aqui ali agora depois então porque enquanto antes durante deles nós você ele ela eles elas
 eu tu lhe lhes qual quais pelo pela pelos pelas num numa me ha`,
+  tr: `ve veya ile için gibi kadar daha en çok az bu şu bir her hiç tüm bütün değil var yok ama
+fakat ancak çünkü eğer ise de da ki mi mı mu mü olarak olan sonra önce zaten yine artık hâlâ şimdi
+burada orada nasıl neden kim hangi bunu bunun şunu onu onun bunlar onlar siz sizin size sizi biz
+bizim ben benim kendi diğer başka aynı yalnızca sadece bile hem ayrıca yani göre karşı rağmen
+üzere içinde arasında üzerinde dışında henüz ya`,
 }
 
 const wordSet = spec => new Set(spec.split(/\s+/).filter(Boolean))

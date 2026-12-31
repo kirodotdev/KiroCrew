@@ -208,9 +208,10 @@ async function main() {
 
     // The arm form opens on the goal editor; switch to the pull-request surface.
     if (!monitor) {
-      const offer = page.getByRole('button', { name: 'Watch a pull request instead' }).first()
+      const offer = page.getByRole('button', { name: 'Add a wake-up' }).first()
       if (await offer.count().then(n => n > 0).catch(() => false)) {
         await offer.click()
+        await page.getByRole('menuitem', { name: 'Pull request watch' }).click()
         await page.waitForTimeout(600)
       }
     }

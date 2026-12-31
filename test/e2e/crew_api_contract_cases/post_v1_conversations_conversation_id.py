@@ -37,10 +37,19 @@ CASES = [
         path={"conversation_id": "conv_" + "0" * 32},
     ),
     Case(
-        "an app is refused while the route serves the owner alone",
+        "an app replaces the metadata of a conversation of its own grant",
         APP,
-        403,
-        "owner_only",
+        200,
+        json={"metadata": {"doc_id": "d43"}},
+        path=lambda gateway: {"conversation_id": gateway.app_conversation()},
+        check=_holds_the_new_metadata,
+    ),
+    Case(
+        "the owner's conversation is not found to an app",
+        APP,
+        404,
+        "not_found",
         json={"metadata": {}},
+        path=lambda gateway: {"conversation_id": gateway.conversation()},
     ),
 ]

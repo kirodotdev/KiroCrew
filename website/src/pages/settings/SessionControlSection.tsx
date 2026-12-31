@@ -7,6 +7,7 @@
  * config route, then refetch the shared `['kirocrewConfig']` query. The backend
  * reads the key on every session-control call, so a change needs no restart.
  */
+import OwnerOnly from '../../components/OwnerOnly'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { api } from '../../api/client'
@@ -66,17 +67,16 @@ export function SessionControlSection() {
       {/* No switch until the value has been read: this one is on by default, so
           a placeholder in either position could show the wrong state. */}
       {cfgQ.data && (
-        <SettingsCard>
+        <OwnerOnly action="config.security" askAgent><SettingsCard>
           <SettingsToggle
             label={i18nT('pages.settings.sessionControlSection.session_control_tools')}
-            description={i18nT('pages.settings.sessionControlSection.session_control_tools_desc')}
             hint={i18nT('pages.settings.sessionControlSection.session_control_tools_hint')}
             checked={cfgQ.data.agent?.session_control !== false}
             onChange={(v) => mut.mutate(v)}
             disabled={!cfgQ.isSuccess || mut.isPending}
             configKey="agent.session_control"
           />
-        </SettingsCard>
+        </SettingsCard></OwnerOnly>
       )}
     </SettingsSection>
   )

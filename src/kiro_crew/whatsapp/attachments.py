@@ -73,11 +73,13 @@ AUDIO_MIMETYPES = ("audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/a
 
 #: Fallback suffixes where ``mimetypes`` guesses badly or not at all. ``audio/ogg``
 #: is the one that matters: the stdlib may answer ``.oga``, which the
-#: transcription backend does not recognise.
+#: transcription backend does not recognise. ``audio/mp4``, a plain audio
+#: message, has no stdlib answer at all on a host without a MIME table.
 _SUFFIX_OVERRIDES = {
     "audio/ogg": ".ogg",
     "image/webp": ".webp",
     "audio/amr": ".amr",
+    "audio/mp4": ".m4a",
 }
 
 _DEFAULT_NAMES = {

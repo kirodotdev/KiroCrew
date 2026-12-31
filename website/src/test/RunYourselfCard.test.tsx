@@ -3,7 +3,7 @@ import { screen, fireEvent, act, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderWithProviders } from './helpers'
 import RunYourselfCard, { runYourselfSummary, RUN_YOURSELF_SUMMARY_MAX } from '../components/RunYourselfCard'
-import EditableCodeBlock from '../components/EditableCodeBlock'
+import RunnableCodeBlock from '../components/RunnableCodeBlock'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import { setTerminalEnabledFlag } from '../utils/terminalRegistry'
 import { RUN_IN_TERMINAL_RESULT_FALLBACK_MS } from '../utils/fenceShell'
@@ -89,7 +89,7 @@ describe('RunYourselfCard', () => {
     act(() => { vi.advanceTimersByTime(RUN_IN_TERMINAL_RESULT_FALLBACK_MS + 1) })
     // A failed run is an error, so it goes through ErrorNotice with its hand-off.
     const notice = screen.getByTestId('run-yourself-run-unanswered')
-    expect(notice).toHaveTextContent(/The terminal didn't respond/)
+    expect(notice).toHaveTextContent(/The terminal didn't answer/)
     expect(within(notice).getByRole('button', { name: 'Ask the agent' })).toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Run in terminal' })).not.toBeInTheDocument()
@@ -149,7 +149,7 @@ describe('RunYourselfCard', () => {
   it('says the terminal is unavailable only when the dashboard has none', () => {
     setTerminalEnabledFlag(false)
     renderWithProviders(<RunYourselfCard code={INSTALL} />)
-    expect(screen.getByRole('status').textContent).toBe("Running commands isn't available here, so copy it into the Terminal app on your computer.")
+    expect(screen.getByRole('status').textContent).toBe("Running commands isn't available here. Copy the command into the Terminal app on your computer.")
   })
 
   it('leaves an explicit refusal to the host and keeps Run', () => {
@@ -180,12 +180,12 @@ describe('RunYourselfCard', () => {
   })
 
   it('is what a closed ```run-yourself fence renders as in an assistant turn', () => {
-    renderWithProviders(<EditableCodeBlock code={INSTALL} lang="run-yourself" complete={true} runYourselfCard />)
+    renderWithProviders(<RunnableCodeBlock code={INSTALL} lang="run-yourself" complete={true} runYourselfCard />)
     expect(screen.getByTestId('run-yourself-card')).toBeInTheDocument()
   })
 
   it('stays a plain code block on any other surface', () => {
-    renderWithProviders(<EditableCodeBlock code={INSTALL} lang="run-yourself" complete={true} />)
+    renderWithProviders(<RunnableCodeBlock code={INSTALL} lang="run-yourself" complete={true} />)
     expect(screen.queryByTestId('run-yourself-card')).not.toBeInTheDocument()
   })
 
@@ -207,7 +207,7 @@ describe('RunYourselfCard', () => {
   })
 
   it('streams as a plain block until the fence closes', () => {
-    renderWithProviders(<EditableCodeBlock code="curl" lang="run-yourself" complete={false} runYourselfCard />)
+    renderWithProviders(<RunnableCodeBlock code="curl" lang="run-yourself" complete={false} runYourselfCard />)
     expect(screen.queryByTestId('run-yourself-card')).not.toBeInTheDocument()
   })
 })

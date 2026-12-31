@@ -23,8 +23,9 @@ gateway side:
    :func:`kiro_crew.validation.validate_mcp_tool_arguments`) before any
    payload can reach the backend.
 4. **Governance** — the canonical ``@server/tool`` reference is resolved
-   against the governance ceiling ∩ active profile (``mcp`` scope), the same
-   decision Plane A applies to model calls. Evaluation errors DENY.
+   against the governance ceiling ∩ active profile (``mcp`` scope, then the
+   server itself under ``mcp_servers``), the same decision Plane A applies to
+   model calls. Evaluation errors DENY.
 5. **Forward** — the ``tools/call`` is forwarded through the normal
    ``forward_from_stub`` seam on an ephemeral stub, with a
    :class:`CallerContext` of ``session_type="mcp-app"`` so backends (and the
@@ -41,7 +42,7 @@ import hmac
 import logging
 import time
 import uuid
-from typing import Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_apps_render import SPOOL_ORIGIN_GATEWAY, load_spool
@@ -49,6 +50,9 @@ from kiro_crew.mcp_caller import CallerContext, new_tenant_nonce
 from kiro_crew.mcp_gateway.apps import AUDIENCE_APP, visibility_allows
 from kiro_crew.sel import SecurityEventLog
 from kiro_crew.validation import ValidationError, validate_mcp_tool_arguments
+
+if TYPE_CHECKING:
+    from kiro_crew.mcp_server_policy import StartedServers
 
 logger = logging.getLogger(__name__)
 
@@ -224,8 +228,18 @@ def _agent_for_call(record: Mapping[str, Any]) -> Optional[str]:
     return agent
 
 
+#: ``_governance_denial``'s default: re-read the policy, as gatewayd must.
+RELOAD_CEILING: Any = object()
+
+
 def _governance_denial(
-    server: str, tool_name: str, session_key: str, *, agent: Optional[str] = ""
+    server: str,
+    tool_name: str,
+    session_key: str,
+    *,
+    agent: Optional[str] = "",
+    composed_ceiling: Any = RELOAD_CEILING,
+    governed_as: Optional["StartedServers"] = None,
 ) -> Optional[str]:
     """Evaluate governance (``policy ∩ profile``) for an app-originated call.
 
@@ -254,10 +268,16 @@ def _governance_denial(
     file id resolves to nothing and denies. Every other agent resolves exactly
     as before, under its own one name.
 
+    ``governed_as`` is the producing backend's own record (``Backend.governed_as``), so
+    ``mcp_servers`` judges the process that will run the call. A caller with no shared
+    process passes none, and the session's record answers.
+
     Freshness note: Plane A uses the boot-frozen ceiling on the dashboard
-    process; gatewayd is a separate daemon, so the policy is loaded per call
+    process; gatewayd is a separate daemon, so with the default
+    ``composed_ceiling`` (:data:`RELOAD_CEILING`) the policy is loaded per call
     (small JSON, app calls are user-interaction-rate). That is strictly
-    fresher, never weaker.
+    fresher, never weaker. A caller in the dashboard passes the ceiling boot
+    composed instead, ``None`` included, and nothing is re-read.
 
     Fail-closed: any evaluation error DENIES. This is the opposite polarity
     from Plane A's soft fail-open, which is backstopped by the always-on deny
@@ -274,6 +294,7 @@ def _governance_denial(
             return "cannot resolve the calling session's agent"
         # circular import: platform.governance imports gateway-adjacent modules;
         # loaded per-call (also keeps the policy read fresh). Keep lazy.
+        from kiro_crew.mcp_server_policy import tool_call_refusal
         from kiro_crew.platform.governance import (
             assert_policy_signature_satisfied,
             load_security_policy,
@@ -284,9 +305,15 @@ def _governance_denial(
             resolve_task_bound_profile,
         )
 
-        ceiling = load_security_policy()
+        # A caller in the composition process (the dashboard, for an app the KAS
+        # engine produced) hands in the ceiling boot composed, ``None`` included:
+        # it covers a companion-bundled tier this daemon's re-read cannot see, and
+        # a re-read there would replace that process's record of the ceiling in
+        # effect with a fold nobody installed.
+        ceiling = load_security_policy() if composed_ceiling is RELOAD_CEILING else composed_ceiling
         # Enforce the signature mandate on the ceiling this LIVE re-read produced —
-        # but only when it produced one. A tampered policy file must not widen an
+        # but only when it produced one. A ceiling passed in from boot was checked
+        # there already; checking it again is harmless. A tampered policy file must not widen an
         # app callback just because this path re-reads it after boot already
         # verified the original (the raise lands in the except clause below, which
         # denies — the correct polarity here).
@@ -317,6 +344,16 @@ def _governance_denial(
             decision = resolve(ceiling, profile, "mcp", f"@{server}/{tool_name}")
             if not decision.permitted:
                 return f"blocked by governance policy: {decision.reason}"
+            refused = tool_call_refusal(
+                ceiling,
+                profile,
+                f"@{server}/{tool_name}",
+                primary,
+                session_key=session_key,
+                shared=governed_as,
+            )
+            if refused is not None:
+                return f"blocked by governance policy: {refused.reason}"
         return None
     except Exception as exc:
         logger.warning("app-call governance evaluation failed; denying: %s", exc)
@@ -479,7 +516,13 @@ async def handle_app_call(pool: Any, frame: dict[str, Any]) -> dict[str, Any]:
     # governed agent could write). See :func:`_agent_for_call`. Already in
     # memory, so it costs no read of its own.
     denial = await asyncio.to_thread(
-        lambda: _governance_denial(server, tool_name, session_key, agent=_agent_for_call(record))
+        lambda: _governance_denial(
+            server,
+            tool_name,
+            session_key,
+            agent=_agent_for_call(record),
+            governed_as=backend.governed_as,
+        )
     )
     if denial is not None:
         return _rejected(denial, **audit_kw)

@@ -45,7 +45,6 @@ class SyncScheduler:
                 if not source:
                     result["error"] = f"Source {source_id} not found"
                     return result
-                # Merge connector-specific fields from properties into source dict
                 props = json.loads(source.get("properties") or "{}")
                 source = {**props, **source}
                 connector = self.get_connector(source["source_type"])

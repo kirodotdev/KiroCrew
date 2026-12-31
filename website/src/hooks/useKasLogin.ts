@@ -7,13 +7,15 @@ import {
   type KasLoginLoopbackSession,
   type KasLoginStatus,
 } from '../api/client'
-import { ApiError, apiErrorCode, isPermissionRefusal } from '../api/apiError'
+import { ApiError, apiErrorCode, apiErrorField, isPermissionRefusal } from '../api/apiError'
 import { parseKiroUsagePayload } from '../api/kiroUsage'
 import { clearCachedModels } from '../providers/adapters/acp'
 import { RELAY_VIEWER_CREWS_KEY, closeRelayCrews } from './useRelayViewerCrews'
 import type { KasLoginProvider } from '../components/kasProviderLabel'
 import { i18nT } from '../i18n/t'
-import { sameCompanyPortal } from '../utils/companySignIn'
+import { isUntaggedPodLinkHost } from '../lib/loopbackHost'
+import { BrowserNotLocalError, browserReaches } from '../utils/browserReach'
+import { forgetCompanySignIn, rememberCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
 
 /**
  * The one cache entry every Kiro sign-in surface reads the stored sign-in
@@ -32,9 +34,17 @@ const LOOPBACK_POLL_INTERVAL_MS = 2_000
 // How often the flow re-reads the stored sign-in while it is mounted.
 const STATUS_POLL_INTERVAL_MS = 30_000
 
-// Extra begin-device fields the `idc` provider needs (the company's IAM Identity
-// Center access-portal URL, plus an optional region); other providers send none.
-export type KasLoginExtra = { start_url?: string; region?: string }
+// Extra begin fields: the `idc` provider needs the company's IAM Identity Center
+// access-portal URL (plus an optional region); `external_idp` (the organization
+// sign-in) takes an optional work e-mail domain OR Kiro start URL the portal uses
+// to find the organization, plus the optional region its Kiro profile lives in.
+// Other providers send none.
+export type KasLoginExtra = {
+  start_url?: string
+  region?: string
+  external_idp_domain?: string
+  external_idp_start_url?: string
+}
 
 // Why a loopback attempt degraded to the device code. `unreached` is a timeout,
 // a busy port or the user's own switch; the rest are the code of a failed poll,
@@ -44,6 +54,7 @@ export type KasLoginFellBack =
   | 'loopback_wrong_address'
   | 'loopback_exchange_failed'
   | 'loopback_failed'
+  | 'account_refused'
 
 // `extra` keeps Company SSO's start URL and region, so Start over can begin the
 // same sign-in again without the form.
@@ -52,27 +63,62 @@ export type ActiveSession = { provider: KasLoginProvider; extra?: KasLoginExtra 
   | ({ kind: 'loopback' } & KasLoginLoopbackSession)
 )
 
-/** True when this page is itself served from a loopback address — the only case
- *  in which a portal redirect to `http://localhost:<port>` reaches the gateway. */
-function browserOnLoopback(): boolean {
-  const h = window.location.hostname
-  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1'
+/** The `reason` a begin refusal's JSON body names (the start-URL rule it broke), or ''. */
+export function refusalReason(err: unknown): string {
+  if (!(err instanceof ApiError)) return ''
+  try {
+    const reason = (JSON.parse(err.body || '{}') as { reason?: unknown }).reason
+    return typeof reason === 'string' ? reason : ''
+  } catch {
+    return ''
+  }
 }
 
-/** The begin-loopback 409: "take the device flow", not an error to display.
- *  Reads the structured error (status + JSON body `code`); the message text is
- *  only a fallback for a transport that lost the body. */
+/** A failed sign-in request's text: for a proxy Kiro Crew cannot use, what to set
+ *  and, when the gateway could read its address, which proxy it is, in the user's
+ *  language. Anything else keeps the gateway's own words. */
+export function signInErrorText(err: Error): string {
+  if (apiErrorCode(err) !== 'proxy_unsupported') return err.message
+  const step = i18nT('components.kasLogin.proxy_unsupported_body')
+  const proxy = apiErrorField(err, 'proxy')
+  return proxy ? `${step} ${i18nT('components.kasLogin.proxy_unsupported_address', { proxy })}` : step
+}
+
+/** A company sign-in whose own poll answered authorized confirms its pair:
+ *  remembered for the next form, and marked so it fills ahead of the gateway's
+ *  default. A cancel that finds some credential stored does not count: that
+ *  credential may be another sign-in's. */
+function rememberLandedCompanySignIn(landed: ActiveSession | null): void {
+  if (landed?.provider !== 'idc' || !landed.extra?.start_url) return
+  rememberCompanySignIn(landed.extra.start_url, landed.extra.region ?? '', { confirmed: true })
+}
+
+/** True when this page is itself served from a loopback address: without that, no
+ *  portal redirect to `http://localhost:<port>` reaches the gateway. An SSH forward
+ *  passes this too, so each sign-in also asks its listener (`browserReaches`). */
+function browserOnLoopback(): boolean {
+  const h = window.location.hostname
+  return (
+    h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1'
+    || isUntaggedPodLinkHost(h, window.location.port)
+  )
+}
+
+/** The begin-loopback `loopback_unavailable`: "take the device flow", not an error to
+ *  display. Any other refusal is one, a sign-out during the begin (also a 409) included.
+ *  The message text is only a fallback for a transport that lost the body. */
 export function isLoopbackUnavailable(err: unknown): boolean {
-  if (err instanceof ApiError) {
-    if (err.status === 409) return true
-    try {
-      const parsed = JSON.parse(err.body || '{}') as { code?: unknown }
-      if (parsed.code === 'loopback_unavailable') return true
-    } catch {
-      /* non-JSON body: fall through to the message check */
-    }
-  }
+  const code = apiErrorCode(err)
+  if (code) return code === 'loopback_unavailable'
   return /loopback_unavailable/.test(String((err as { message?: string })?.message ?? err))
+}
+
+/** The poll codes of a browser sign-in that a code would not finish either: the token
+ *  cannot be saved, the organization's own rule blocks Kiro, Kiro gives this company
+ *  sign-in no profile, or the time to pick one ran out. A failed profile lookup is none:
+ *  Kiro may take the token a code gives. */
+export function isDeadEnd(code: string | undefined): boolean {
+  return ['token_store_failed', 'organization_blocked', 'no_kiro_profile', 'profile_choice_expired'].includes(code ?? '')
 }
 
 /** Open the portal in a new tab. Popup blockers may refuse; the wait screen
@@ -102,6 +148,53 @@ export function useKasLoginStatus({ enabled = true, poll }: { enabled?: boolean;
     // writes another denial row to the security event log: it is not polled again.
     ...(poll ? { refetchInterval: (query: { state: { error: unknown } }) => (isPermissionRefusal(query.state.error) ? false : poll) } : {}),
   })
+}
+
+/**
+ * Drops what the dashboard cached for the account that was signed in, once a
+ * sign-in or a profile change has landed.
+ */
+export function useSignInCacheReset() {
+  const queryClient = useQueryClient()
+  // The model list belongs to the account: on the KAS bundle route the gateway
+  // forgets the previous account's catalog the moment a sign-in lands, and
+  // `['available-models']` is refetched only on a session spawn (global
+  // `staleTime: Infinity`), so without this the picker keeps showing the
+  // previous account's models and prices. Drop localStorage first, then reset,
+  // the same pair the Agent Harness switch uses.
+  return useCallback(() => {
+    clearCachedModels()
+    void queryClient.resetQueries({ queryKey: ['available-models'] })
+    // The usage reading names the previous account too (the Kiro sign-in card
+    // shows its e-mail): drop it rather than show that name, then ask the gateway
+    // for a fresh one. A plain re-read is not enough: the GET serves its cached
+    // "sign in" marker while it refreshes in the background, and the top bar's
+    // next poll is 30 s away, so the bar kept saying "no active Kiro sign-in".
+    // A refresh already running (409) or refused falls back to the re-read.
+    // The top bar polls this key: a GET in flight when the sign-in lands read
+    // the previous account, and one sent during the refresh read the gateway
+    // before it settled. Cancel any such GET before each write, or its answer
+    // arrives after ours and puts the old reading back until the next poll.
+    void (async () => {
+      await queryClient.cancelQueries({ queryKey: ['kiro-usage'] })
+      queryClient.setQueryData(['kiro-usage'], null)
+      let res: Awaited<ReturnType<typeof api.sessionsUsageRefresh>>
+      try {
+        res = await api.sessionsUsageRefresh()
+      } catch {
+        void queryClient.invalidateQueries({ queryKey: ['kiro-usage'] })
+        return
+      }
+      await queryClient.cancelQueries({ queryKey: ['kiro-usage'] })
+      queryClient.setQueryData(['kiro-usage'], parseKiroUsagePayload(res))
+    })()
+    // A switch can keep every status field unchanged while replacing the account.
+    void queryClient.invalidateQueries({ queryKey: ['kas-login-sources'] })
+    // A hosted voice provider reports "needs a sign-in" through this query.
+    void queryClient.invalidateQueries({ queryKey: ['sttConfig'] })
+    // Team Crews are listed for the account: the new one's list, not the old one's.
+    void queryClient.resetQueries({ queryKey: RELAY_VIEWER_CREWS_KEY })
+  }, [queryClient])
 }
 
 /**
@@ -189,24 +282,43 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
       pickedProfile.current = undefined
       setSession({ kind: 'device', provider, extra, ...s })
     },
+    // AWS refused this portal: a remembered copy of it would fill the next form
+    // with the same refused URL, ahead of the gateway's default.
+    onError: (err, { provider, extra }) => {
+      if (provider !== 'idc' || !extra?.start_url) return
+      const code = apiErrorCode(err)
+      if (code === 'start_url_or_region_rejected') forgetCompanySignIn(extra.start_url, extra.region ?? '')
+      else if (code === 'invalid_start_url' && refusalReason(err) === 'aws_rejected') forgetCompanySignIn(extra.start_url)
+    },
   })
 
   const beginLoopback = useMutation({
-    mutationFn: (provider: KasLoginProvider) =>
-      replaces
-        ? api.kasLoginBeginLoopback(provider, { replaces })
-        : api.kasLoginBeginLoopback(provider),
-    onSuccess: (s, provider) => {
+    mutationFn: async ({ provider, extra }: { provider: KasLoginProvider; extra?: KasLoginExtra }) => {
+      const s = await (replaces || extra
+        ? api.kasLoginBeginLoopback(provider, { ...(extra ?? {}), ...(replaces ? { replaces } : {}) })
+        : api.kasLoginBeginLoopback(provider))
+      if (await browserReaches(s)) return s
+      // Nothing was opened, so no redirect can land: release the port and go on.
+      await api.kasLoginCancel(s.login_id).catch(() => {})
+      throw new BrowserNotLocalError()
+    },
+    onSuccess: (s, { provider, extra }) => {
       if (cancelIfAbandoned(s.login_id)) return
-      setSession({ kind: 'loopback', provider, ...s })
+      // An organization sign-in can ask for a profile too: never send an earlier pick.
+      pickedProfile.current = undefined
+      setSession({ kind: 'loopback', provider, extra, ...s })
       openAuthTab(s.auth_url)
     },
     // 409 loopback_unavailable (busy ports, or the gateway decided against it) is
     // not a failure the user can act on: silently take the device path instead.
-    onError: (err, provider) => {
-      if (isLoopbackUnavailable(err) && !abandoned.current) {
-        setFellBack('unreached')
-        beginDevice.mutate({ provider })
+    // Nor is a browser on another computer: the code is simply its way, so the code
+    // screen explains no switch. The organization sign-in has no device path, so
+    // both stay an error there.
+    onError: (err, { provider, extra }) => {
+      const remote = err instanceof BrowserNotLocalError
+      if (provider !== 'external_idp' && (remote || isLoopbackUnavailable(err)) && !abandoned.current) {
+        setFellBack(remote || refusalReason(err) === 'code_only' ? false : 'unreached')
+        beginDevice.mutate({ provider, extra })
       }
     },
   })
@@ -218,6 +330,9 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     // Off while a cancel is settling: the id is about to become unknown, and an
     // error answer here must not read as a loopback failure to degrade from.
     enabled: !!session && !settling,
+    // A transport failure stops the poll below; once the link is back it is
+    // fetched again, so a sign-in finished meanwhile still lands.
+    meta: { refetchAfterOutage: true },
     // Poll at the server-requested cadence and STOP on any terminal answer —
     // an authorized/expired login has nothing left to poll, and a transport
     // failure should surface as the problem screen rather than retry forever.
@@ -235,54 +350,21 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
 
   // Success is observed, not returned: the poll answering 'authorized' means
   // the gateway now holds a token, so re-read status (the single authority on
-  // `authenticated`) and drop the session.
-  // The model list belongs to the account: on the KAS bundle route the gateway
-  // forgets the previous account's catalog the moment a sign-in lands, and
-  // `['available-models']` is refetched only on a session spawn (global
-  // `staleTime: Infinity`), so without this the picker keeps showing the
-  // previous account's models and prices. Drop localStorage first, then reset,
-  // the same pair the Agent Harness switch uses. Called from BOTH places a
-  // sign-in is confirmed: the poll answering 'authorized', and a cancel whose
-  // fresh status read finds the credential already stored (the poll is detached
-  // by then and never reports 'authorized' for it).
-  const invalidateSignInCaches = useCallback(() => {
-    clearCachedModels()
-    void queryClient.resetQueries({ queryKey: ['available-models'] })
-    // The usage reading names the previous account too (the Kiro sign-in card
-    // shows its e-mail): drop it rather than show that name, then ask the gateway
-    // for a fresh one. A plain re-read is not enough: the GET serves its cached
-    // "sign in" marker while it refreshes in the background, and the top bar's
-    // next poll is 30 s away, so the bar kept saying "no active Kiro sign-in".
-    // A refresh already running (409) or refused falls back to the re-read.
-    // The top bar polls this key: a GET in flight when the sign-in lands read
-    // the previous account, and one sent during the refresh read the gateway
-    // before it settled. Cancel any such GET before each write, or its answer
-    // arrives after ours and puts the old reading back until the next poll.
-    void (async () => {
-      await queryClient.cancelQueries({ queryKey: ['kiro-usage'] })
-      queryClient.setQueryData(['kiro-usage'], null)
-      let res: Awaited<ReturnType<typeof api.sessionsUsageRefresh>>
-      try {
-        res = await api.sessionsUsageRefresh()
-      } catch {
-        void queryClient.invalidateQueries({ queryKey: ['kiro-usage'] })
-        return
-      }
-      await queryClient.cancelQueries({ queryKey: ['kiro-usage'] })
-      queryClient.setQueryData(['kiro-usage'], parseKiroUsagePayload(res))
-    })()
-    // A switch can keep every status field unchanged while replacing the account.
-    void queryClient.invalidateQueries({ queryKey: ['kas-login-sources'] })
-    // A hosted voice provider reports "needs a sign-in" through this query.
-    void queryClient.invalidateQueries({ queryKey: ['sttConfig'] })
-    // Team Crews are listed for the account: the new one's list, not the old one's.
-    void queryClient.resetQueries({ queryKey: RELAY_VIEWER_CREWS_KEY })
-  }, [queryClient])
+  // `authenticated`) and drop the session. The caches are dropped from BOTH
+  // places a sign-in is confirmed: the poll answering 'authorized', and a cancel
+  // whose fresh status read finds the credential already stored (the poll is
+  // detached by then and never reports 'authorized' for it).
+  const invalidateSignInCaches = useSignInCacheReset()
+
+  // Read by the authorized effect: the session is dropped in that same effect.
+  const sessionRef = useRef(session)
+  sessionRef.current = session
 
   const authorized = pollQuery.data?.status === 'authorized'
   const authorizedCode = pollQuery.data?.code
   useEffect(() => {
     if (!authorized) return
+    rememberLandedCompanySignIn(sessionRef.current)
     // A Switch account landed: open relay Crew windows ran as the old account,
     // so close them now rather than at their next renewal.
     if (reauthRef.current) void closeRelayCrews()
@@ -304,26 +386,32 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
 
   // Loopback degradation: a listener nobody reached (timeout — the browser is
   // not on this machine) or that failed before persisting a token restarts the
-  // SAME provider on the device flow. Only a persist failure is a real dead end.
+  // SAME provider on the device flow, unless a code would fail too (isDeadEnd).
   const pollCode = pollQuery.data?.code
   const pollStatus = pollQuery.data?.status
+  const pollAwsChoice = pollQuery.data?.aws_choice === true
   useEffect(() => {
     if (session?.kind !== 'loopback' || settling) return
+    // No device flow exists for the organization sign-in: its terminal answer is
+    // a problem screen, never a restart on another transport.
+    if (session.provider === 'external_idp') return
     if (pollStatus !== 'expired' && pollStatus !== 'error') return
-    if (pollCode === 'token_store_failed') return
-    const provider = session.provider
+    // Nor for an AWS account picked on the Kiro page: this provider's code would not finish it.
+    if (pollAwsChoice) return
+    if (isDeadEnd(pollCode)) return
+    const { provider, extra } = session
     setFellBack(
       pollStatus === 'expired'
         ? 'unreached'
-        : pollCode === 'loopback_wrong_address' || pollCode === 'loopback_exchange_failed'
+        : pollCode === 'loopback_wrong_address' || pollCode === 'loopback_exchange_failed' || pollCode === 'account_refused'
           ? pollCode
           : 'loopback_failed',
     )
     setSession(null)
-    beginDevice.mutate({ provider })
+    beginDevice.mutate({ provider, extra })
     // beginDevice is a stable mutation handle; listing it would re-fire on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, pollStatus, pollCode, settling])
+  }, [session, pollStatus, pollCode, pollAwsChoice, settling])
 
   const status = statusQuery.data
 
@@ -414,18 +502,21 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     else next(prev)
   }
 
-  const switchToCode = () =>
-    replaceAttempt(({ provider }) => {
+  // The organization sign-in has no device flow to switch to.
+  const switchToCode = () => {
+    if (!session || session.provider === 'external_idp') return
+    return replaceAttempt(({ provider, extra }) => {
       setFellBack('unreached')
-      beginDevice.mutate({ provider })
+      beginDevice.mutate({ provider, extra })
     })
+  }
 
   // Start over: a fresh attempt with the same provider on the same transport,
   // one click. Switching method is the chooser's job (`reset`).
   const startOver = () =>
     replaceAttempt((prev) =>
       prev.kind === 'loopback'
-        ? beginLoopback.mutate(prev.provider)
+        ? beginLoopback.mutate({ provider: prev.provider, extra: prev.extra })
         : beginDevice.mutate({ provider: prev.provider, extra: prev.extra }),
     )
 
@@ -448,9 +539,10 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
 
   // Loopback only when BOTH sides agree the browser shares this machine: the
   // gateway's install-shape verdict, and the page itself being served from a
-  // loopback address. A dashboard reached over a tunnel or tailnet fails the
-  // second test, so the portal's redirect to localhost would land on the wrong
-  // machine — the device flow is the right transport there regardless of shape.
+  // loopback address. A dashboard reached over a tailnet or a public address fails
+  // the second test, so the portal's redirect to localhost would land on the wrong
+  // machine — the device flow is the right transport there regardless of shape. An
+  // SSH forward passes both; the begin asks the listener itself.
   const loopbackOk = status?.transport === 'loopback' && browserOnLoopback()
 
   // A company sign-in re-reads the status before it begins (see `pick`).
@@ -463,15 +555,17 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     beginLoopback.reset()
     setFellBack(false)
     setReplaceWarning(false)
-    // Only the two portal-brokered social providers have a loopback flow;
-    // Builder ID / IdC run the SSO-OIDC device flow on every shape (as in kiro-cli).
-    if (loopbackOk && (provider === 'google' || provider === 'github')) {
-      beginLoopback.mutate(provider)
+    // Every sign-in has a loopback flow with the device flow as fallback, except the
+    // organization sign-in: it is loopback only, and the chooser offers it only when
+    // `loopbackOk`.
+    if (provider === 'external_idp') {
+      beginLoopback.mutate({ provider, extra })
       return
     }
+    const { mutate: begin } = loopbackOk ? beginLoopback : beginDevice
     const startUrl = extra?.start_url
     if (provider !== 'idc' || !startUrl) {
-      beginDevice.mutate({ provider, extra })
+      begin({ provider, extra })
       return
     }
     // The portals the form warns for come from the cached status, which can
@@ -486,9 +580,9 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
         fresh => warned || !(fresh.local_agent_off_start_urls ?? []).some(url => sameCompanyPortal(url, startUrl)),
         () => true,
       )
-      .then(begin => {
+      .then(goOn => {
         setRereading(false)
-        if (begin) beginDevice.mutate({ provider, extra })
+        if (goOn) begin({ provider, extra })
       })
   }
 
@@ -521,13 +615,19 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     retryDroppedCancel: (loginId: string) => void cancelDropped(loginId),
     dismissUnsettled: () => setUnsettledLoginId(null),
     pollQuery,
+    loopbackOk,
     beginBusy,
-    beginError:
-      beginDevice.error?.message ??
-      (beginLoopback.error && !isLoopbackUnavailable(beginLoopback.error)
+    beginError: beginDevice.error
+      ? signInErrorText(beginDevice.error)
+      : beginLoopback.error &&
+          (beginLoopback.variables?.provider === 'external_idp' ||
+            !(beginLoopback.error instanceof BrowserNotLocalError || isLoopbackUnavailable(beginLoopback.error)))
         ? beginLoopback.error.message
-        : ''),
-    beginErrorCode: apiErrorCode(beginDevice.error),
+        : '',
+    beginErrorCode:
+      beginLoopback.variables?.provider === 'external_idp' && beginLoopback.error instanceof BrowserNotLocalError
+        ? 'browser_not_local'
+        : apiErrorCode(beginDevice.error ?? beginLoopback.error),
     /** The device begin's error, for the SSO form's refusal reason and report. */
     beginDeviceError: beginDevice.error,
     pick,

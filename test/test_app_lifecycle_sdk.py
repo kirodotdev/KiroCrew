@@ -75,7 +75,7 @@ def test_no_method_can_name_another_app() -> None:
         for name, member in inspect.getmembers(AppLifecycleSDK)
         if not name.startswith("_") and callable(member)
     }
-    assert set(public) == {"is_enabled", "host_exec_granted", "admit"}
+    assert set(public) == {"is_enabled", "host_exec_granted", "admit", "request_host_exec_grant"}
     params = {
         name: set(inspect.signature(member).parameters) - {"self"}
         for name, member in public.items()
@@ -84,6 +84,8 @@ def test_no_method_can_name_another_app() -> None:
         "is_enabled": set(),
         "host_exec_granted": set(),
         "admit": {"check", "timeout"},
+        # The request is where the card shows, never whose grant it asks for.
+        "request_host_exec_grant": {"request", "text", "purpose", "wait_secs"},
     }
     assert isinstance(inspect.getattr_static(AppLifecycleSDK, "app_name"), property)
 

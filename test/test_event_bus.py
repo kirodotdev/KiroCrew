@@ -12,9 +12,7 @@ from hypothesis import strategies as st
 
 from kiro_crew.apps.event_bus import EventBus
 
-# ---------------------------------------------------------------------------
 # Strategies
-# ---------------------------------------------------------------------------
 
 
 def _app_name() -> st.SearchStrategy[str]:
@@ -25,9 +23,7 @@ def _event_type() -> st.SearchStrategy[str]:
     return st.from_regex(r"[a-z][a-z_]{2,15}", fullmatch=True)
 
 
-# ---------------------------------------------------------------------------
 # Property 17: EventBus permission enforcement
-# ---------------------------------------------------------------------------
 
 
 class TestEventBusPermissions:

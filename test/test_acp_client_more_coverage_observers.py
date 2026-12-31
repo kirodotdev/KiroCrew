@@ -43,10 +43,10 @@ class _Observer:
         self._credit_exc = credit_exc
         self.credited: list[list[str]] = []
 
-    def resolve_tool_read_keys(self, tool_name, raw_params, command):
+    def resolve_tool_read_openings(self, tool_name, raw_params, command):
         if self._resolve_exc:
             raise self._resolve_exc
-        return list(self._keys)
+        return dict.fromkeys(self._keys, "")
 
     def credit_skill_reads(self, keys):
         if self._credit_exc:
@@ -125,7 +125,7 @@ class TestSkillReadTelemetry:
 class TestHookFailuresAreNonFatal:
     @pytest.mark.asyncio
     async def test_pre_tool_hook_error_does_not_break_dispatch(self, tmp_path, monkeypatch):
-        client = _client(tmp_path, audit_source="code-review-sage")
+        client = _client(tmp_path, audit_source="subagent")
         monkeypatch.setattr(acp_client, "get_global_hook_store", lambda: object())
         fired: list[str] = []
 

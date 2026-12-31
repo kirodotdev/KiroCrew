@@ -79,7 +79,7 @@ interface FileMentionActionsOptions {
   currentProjectRef: MutableRefObject<string | undefined>
   /** Live composer caret (ChatInput keeps it current) and the caret to restore after a splice. */
   voiceCaretRef: MutableRefObject<{ start: number; end: number } | null>
-  voicePendingCaretRef: MutableRefObject<number | null>
+  voicePendingCaretRef: MutableRefObject<number | { start: number; end: number } | null>
   /** Set here to the reconciliation; the draft-commit sink calls it. */
   reconcileFileChipsRef: MutableRefObject<((text: string) => void) | null>
   /**
@@ -515,7 +515,8 @@ export function useFileMentionActions({
     // a DIFFERENT file's own longer mention (fork GPT review, round 18).
     // Scoped to `staged`, not the full historical `known` map (fork GPT
     // review, round 20): entries are deliberately never deleted on
-    // unstage (kept alive for revival), so `known` can carry an OLD
+    // the page's own unstage (kept alive for revival; a Split View keep
+    // drops those of a file the pane unstaged), so `known` can carry an OLD
     // project's long-abandoned alias for a file that isn't attached to
     // anything anymore. Treating that stale history as "another real
     // file to protect" forced the strict boundary onto a CURRENTLY

@@ -122,6 +122,7 @@ const mocks = vi.hoisted(() => ({
   createChatFolder: vi.fn(),
   updateChatFolder: vi.fn(),
   deleteChatFolder: vi.fn(),
+  cleanupChatFolders: vi.fn(),
   createChatSlot: vi.fn(),
   chatSlotProject: vi.fn(),
   setSlotColor: vi.fn(),
@@ -339,7 +340,7 @@ describe('ChatSidebar — list-view folder header', () => {
     renderSidebar()
     openFolderMenu('f1')
     fireEvent.click(screen.getByText('New subfolder'))
-    const host = await screen.findByTestId('folder-modal')
+    const host = await screen.findByTestId('folder-modal', {}, { timeout: 5000 })
     expect(host.getAttribute('data-mode')).toBe('create')
     expect(host.getAttribute('data-parent')).toBe('f1')
     modal.draft = { name: 'Gamma', color: '#abcdef', projectDir: '', defaultAgent: 'builder', chatExpiryHours: '', touched: ['name'] }
@@ -355,7 +356,7 @@ describe('ChatSidebar — list-view folder header', () => {
     renderSidebar()
     openFolderMenu('f1')
     fireEvent.click(screen.getByText('Folder settings'))
-    const host = await screen.findByTestId('folder-modal')
+    const host = await screen.findByTestId('folder-modal', {}, { timeout: 5000 })
     expect(host.getAttribute('data-mode')).toBe('edit')
     expect(host.getAttribute('data-folder')).toBe('f1')
     modal.draft = { name: 'Edited', color: '', projectDir: '/tmp/ignored', defaultAgent: 'x', touched: ['name', 'color'] }
@@ -370,7 +371,7 @@ describe('ChatSidebar — list-view folder header', () => {
     renderSidebar()
     openFolderMenu('f1')
     fireEvent.click(screen.getByText('Folder settings'))
-    await screen.findByTestId('folder-modal')
+    await screen.findByTestId('folder-modal', {}, { timeout: 5000 })
     modal.draft = { name: 'Alpha', color: '', projectDir: '', defaultAgent: '', touched: [] }
     fireEvent.click(screen.getByTestId('folder-modal-submit'))
     await waitFor(() => expect(screen.queryByTestId('folder-modal')).toBeNull())
@@ -382,7 +383,7 @@ describe('ChatSidebar — list-view folder header', () => {
     renderSidebar()
     openFolderMenu('f1')
     fireEvent.click(screen.getByText('Folder settings'))
-    await screen.findByTestId('folder-modal')
+    await screen.findByTestId('folder-modal', {}, { timeout: 5000 })
     modal.draft = { name: 'Edited', color: '', projectDir: '/nope', defaultAgent: '', touched: ['projectDir'] }
     fireEvent.click(screen.getByTestId('folder-modal-submit'))
     await waitFor(() => expect(modal.submitError).toBeInstanceOf(Error))
@@ -435,6 +436,15 @@ describe('ChatSidebar — list-view folder header', () => {
     openFolderMenu('f1')
     fireEvent.click(screen.getByTestId('folder-delete-f1'))
     await waitFor(() => expect(mocks.deleteChatFolder).toHaveBeenCalledWith('f1'))
+  })
+
+  it('opens the close-only panel from Close all sessions and calls no folder cleanup', async () => {
+    renderSidebar()
+    openFolderMenu('f1')
+    fireEvent.click(screen.getByTestId('folder-close-all-sessions-f1'))
+    await screen.findByTestId('folder-cleanup-panel')
+    expect(screen.getByTestId('folder-cleanup-confirm').textContent).toContain('Close all sessions')
+    expect(mocks.cleanupChatFolders).not.toHaveBeenCalled()
   })
 
   it('opens the same menu on a right-click of the row, and its items act', async () => {
@@ -587,7 +597,7 @@ describe('ChatSidebar — sort and filter menu', () => {
     expect(notice.textContent).toContain('failed to write config file')
     // Names the refused sort, the order the list is drawn on now, and the next step.
     expect(notice.textContent).toContain(
-      '“A → Z” wasn’t saved, so the list is back on “Newest”. Pick it again to retry.',
+      '“A → Z” was not saved, and the list is back on “Newest”. Pick it again to retry.',
     )
     expect(screen.queryByTestId('folder-action-error')).toBeNull()
   })

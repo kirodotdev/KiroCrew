@@ -644,6 +644,28 @@ async def test_a_failed_declared_server_is_named_once_in_the_run_detail(wired):
     assert "keytar missing" in row["detail"]
 
 
+@pytest.mark.asyncio
+async def test_a_registry_dropped_server_is_degraded_and_named_as_dropped(wired):
+    client = _FakeClient(slow_reports=False)
+    client._report.record_frame(
+        JsonRpcMessage(
+            method=METHOD_KAS_MCP_STATUS,
+            params={"servers": [], "accessModeFilteredServers": [{"name": "azure-devops"}]},
+        ),
+        owned=True,
+    )
+    client._report.record_event(EVENT_MCP_SERVER_INIT_FAILURE, "atlassian", "keytar missing")
+    row = await _run(_state(client))
+
+    assert row["outcome"] == webhooks.OUTCOME_DEGRADED
+    assert row["missing_servers"] == ["atlassian", "azure-devops"]
+    assert row["detail"] == (
+        "Declared MCP servers the organization's MCP registry dropped (they will not start): "
+        "azure-devops. MCP servers unusable in this run: failed to start: atlassian "
+        "(keytar missing) | Delivered to notifications"
+    )
+
+
 def test_degraded_is_a_recordable_outcome():
     assert webhooks.OUTCOME_DEGRADED in webhooks.VALID_OUTCOMES
 

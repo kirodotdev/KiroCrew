@@ -15,6 +15,7 @@ advances an injected clock. Pinned here:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import re
@@ -24,7 +25,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import browser_snapshots
-from kiro_crew.browser_harness import ops
+from kiro_crew.browser_harness import html_read, ops
 from kiro_crew.mcp_tools import browser as browser_tool
 
 _METHOD_RE = re.compile(r"\.(\w+)\((.*)\)$", re.DOTALL)
@@ -61,6 +62,8 @@ class FakeBrowser:
         self.calls.append((helper, kwargs))
         if helper in ("js", "js_isolated"):
             expression = kwargs["expression"]
+            if expression == html_read.INSTALL:
+                return True
             assert expression.startswith(ops.WALKER_SOURCE), "js must carry the walker"
             m = _METHOD_RE.search(expression[len(ops.WALKER_SOURCE) :])
             assert m, expression[-80:]
@@ -508,7 +511,9 @@ def test_drag_resolves_both_ends(fake: FakeBrowser) -> None:
         "ok": True,
         "x": 1 if ref == "e1" else 9,
         "y": 2,
+        "own": True,
     }
+    fake.helpers["page_info"] = {"w": 800, "h": 600}
     out = run(ops.run_op("drag", {"ref": "e1", "to_ref": "e2"}, fake.ctx()))
     assert out == {"ok": True, "from": [1.0, 2.0], "to": [9.0, 2.0]}
     assert fake.calls[-1] == ("drag", {"x": 1.0, "y": 2.0, "to_x": 9.0, "to_y": 2.0})
@@ -537,6 +542,113 @@ def test_type_by_ref_focuses_then_inserts_and_submits(fake: FakeBrowser) -> None
         ("type_text", {"text": "hello"}),
         ("press_key", {"key": "Enter", "modifiers": 0}),
     ]
+
+
+@pytest.mark.parametrize(
+    ("op", "args"),
+    [
+        ("type", {"ref": "e1", "text": "123456"}),
+        ("paste", {"ref": "e1", "text": "123456"}),
+        ("fill", {"ref": "e1", "text": "123456"}),
+        # The page's paste handler moved focus into the code box; the text lands there.
+        ("paste", {"text": "123456"}),
+    ],
+)
+def test_text_that_lands_in_a_field_the_walker_names_secret_says_so(
+    fake: FakeBrowser, op: str, args: dict[str, Any]
+) -> None:
+    """An OTP or token field, empty when focused: the turn replay keeps the length only."""
+    field = {"focused": True, "password": False, "tag": "input", "secretish": "ref" in args}
+    fake.page["focus"] = {"ok": True, "focused": True, "activeTag": "input"}
+    fake.page["activeField"] = lambda: dict(field)
+    fake.page["paste"] = lambda *_a: field.update(secretish=True) or {"ok": True, "handled": False}
+    out = run(ops.run_op(op, args, fake.ctx()))
+    assert out["ok"] is True and out.get("secret") is True
+
+
+def test_type_clears_a_rich_editor_selection_before_inserting(fake: FakeBrowser) -> None:
+    # Word on the web keeps only as many inserted characters as the selection
+    # held, so the selection is deleted first and the text goes in at a caret.
+    fake.page["activeField"] = {
+        "focused": True,
+        "password": False,
+        "tag": "div",
+        "selected": True,
+    }
+    out = run(ops.run_op("type", {"text": "users \u00d7 spend"}, fake.ctx()))
+    assert out["ok"] is True
+    # Focus is asked for again in between: the page may move it as the selection goes.
+    sent = [c for c in fake.calls if c[0] in ("press_key", "type_text")]
+    assert sent == [
+        ("press_key", {"key": "Delete", "modifiers": 0}),
+        ("type_text", {"text": "users \u00d7 spend"}),
+    ]
+
+
+def test_type_refused_after_its_delete_says_the_selection_is_gone(fake: FakeBrowser) -> None:
+    fields = [
+        {"focused": True, "tag": "div", "selected": True},
+        {"focused": True, "tag": "input", "password": True},
+    ]
+    fake.page["activeField"] = lambda: fields.pop(0)
+    out = run(ops.run_op("type", {"text": "abc"}, fake.ctx()))
+    assert out["code"] == "password_field" and "type_text" not in fake.helper_names()
+    assert "Delete was sent for the selected text and no replacement was typed" in out["error"]
+
+
+def test_type_with_an_object_in_focus_asks_what_it_shows(fake: FakeBrowser) -> None:
+    """With no live view a page in it cannot be asked; one that shows an image has none."""
+    held = {"focused": True, "tag": "object"}
+    fake.page["activeField"] = held
+    assert run(ops.run_op("type", {"text": "abc"}, fake.ctx()))["code"] == "focus_in_frame"
+    assert "type_text" not in fake.helper_names()
+    fake.page["activeField"] = {**held, "pageless": True}
+    assert run(ops.run_op("type", {"text": "abc"}, fake.ctx()))["ok"] is True
+
+
+@pytest.mark.parametrize("sent", ["Delete", "text"])
+def test_a_page_that_leaves_for_a_refused_site_mid_type_is_answered_with_what_was_done(
+    fake: FakeBrowser, sent: str
+) -> None:
+    """The refusal is raised here, not returned: the tab itself went to another site."""
+    field = {"focused": True, "tag": "div", "selected": sent == "Delete", "ref": "e1"}
+    fake.page["activeField"] = field
+    fake.helpers["landing_url"] = ["https://ok.example/"]
+    left = {"Delete": "press_key", "text": "type_text"}[sent]
+    fake.helpers["current_tab"] = lambda: {
+        "url": "https://other.example/" if left in fake.helper_names() else "https://ok.example/"
+    }
+    ctx = _gated_ctx(fake, lambda url: url.startswith("https://ok.example/"))
+    ctx.sites = ("https://ok.example/*",)
+    out = run(ops.run_op("type", {"text": "abc", "submit": True}, ctx))
+    assert out["code"] == "redirect_refused"
+    if sent == "Delete":
+        assert "Delete was sent for the selected text and no replacement was typed" in out["error"]
+        assert "type_text" not in fake.helper_names()
+    else:
+        assert "all 3 characters were typed; Enter was not sent" in out["error"]
+        assert out["chars_typed"] == 3 and "press_key" not in fake.helper_names()
+
+
+def test_type_at_a_caret_sends_no_delete(fake: FakeBrowser) -> None:
+    for active in (
+        {"focused": True, "password": False, "tag": "div", "selected": False},
+        {"focused": True, "password": False, "tag": "input"},
+        {"focused": True, "password": False, "tag": "div", "selected": "yes"},
+    ):
+        fake.calls.clear()
+        fake.page["activeField"] = active
+        assert run(ops.run_op("type", {"text": "abc"}, fake.ctx()))["ok"] is True
+        assert "press_key" not in fake.helper_names()
+
+
+def test_type_on_a_selected_password_field_is_refused_before_any_delete(
+    fake: FakeBrowser,
+) -> None:
+    fake.page["activeField"] = {"focused": True, "password": True, "tag": "div", "selected": True}
+    assert run(ops.run_op("type", {"text": "x"}, fake.ctx()))["code"] == "password_field"
+    assert "press_key" not in fake.helper_names()
+    assert "type_text" not in fake.helper_names()
 
 
 def test_type_refuses_a_password_field_by_ref(fake: FakeBrowser) -> None:
@@ -598,6 +710,22 @@ def test_type_steps_run_text_and_keys_in_order_and_stop_at_the_first_refusal(
         ("press_key", {"key": "Tab", "modifiers": 0}),
     ]
     assert "2,500" not in json.dumps(fake.calls)
+
+
+def test_type_steps_clear_a_rich_editor_selection_before_each_text_step(
+    fake: FakeBrowser,
+) -> None:
+    # A text step goes through the plain `type` path, so a selection held when the
+    # step runs is deleted first, exactly as for a single `type`.
+    fake.page["activeField"] = {"focused": True, "password": False, "tag": "div", "selected": True}
+    steps = [{"key": "Home"}, {"text": "users \u00d7 spend"}]
+    out = run(ops.run_op("type", {"steps": steps}, fake.ctx()))
+    assert out["ok"] is True
+    assert _inputs(fake) == [
+        ("press_key", {"key": "Home", "modifiers": 0}),
+        ("press_key", {"key": "Delete", "modifiers": 0}),
+        ("type_text", {"text": "users \u00d7 spend"}),
+    ]
 
 
 def test_type_steps_are_all_checked_before_anything_runs(fake: FakeBrowser) -> None:
@@ -1088,7 +1216,8 @@ def test_navigate_judges_the_url_the_page_landed_on_not_only_the_one_asked_for(
     out = run(ops.run_op("navigate", {"url": "https://public.example/r"}, _gated_ctx(fake, gate)))
     assert out["ok"] is False and out["code"] == "redirect_refused"
     assert "127.0.0.1:5173" in out["error"] and "about:blank" in out["error"]
-    assert seen == ["http://127.0.0.1:5173/admin"]
+    # Judged before opening (the URL asked for) and again where it landed.
+    assert seen == ["https://public.example/r", "http://127.0.0.1:5173/admin"]
     assert fake.calls[-1] == ("goto", {"url": "about:blank"}), "the landed page is left"
     assert "consoleMessages" not in fake.page_methods(), "nothing more is read off that page"
     # The same gate lets a public landing through untouched.
@@ -1300,6 +1429,21 @@ def test_a_bad_or_conflicting_option_takes_the_visible_page_and_warns(
     (kw,) = _calls(fake, "screenshot")
     assert set(kw) == {"path"}
     assert _calls(fake, "screenshot_clip") == []
+
+
+def test_a_ref_in_a_page_off_the_apps_list_takes_no_picture(fake: FakeBrowser) -> None:
+    """The visible page would be another picture than the one asked for, and can show that
+    very frame. A ref nobody has still gives the page and a note."""
+    _shoot_into(fake, "screenshot")
+    here, away = "https://example.com/", "https://example.com/other"
+    fake.page["resolve"] = {"ok": False, "code": "ref_stale"}
+    for lands, code in (([away, here], "site_not_allowed"), ([here, here], None), (None, None)):
+        fake.helpers["landing_url"] = lands
+        ctx = dataclasses.replace(fake.ctx(), sites=(here,), url_allowed=lambda url: url == here)
+        out = run(ops.run_op("screenshot", {"ref": "e3"}, ctx))
+        assert (out.get("code"), len(_calls(fake, "screenshot"))) == (code, 0 if code else 1)
+        assert code or "`ref` e3 ignored" in out["warning"]
+        fake.calls.clear()
 
 
 def test_a_bad_option_leaves_the_valid_ones_in_place(fake: FakeBrowser) -> None:

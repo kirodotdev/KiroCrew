@@ -10,7 +10,11 @@ import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew.hooks import TOOL_ALLOW, TOOL_AUTO_APPROVE, HookManager, HooksConfig
-from kiro_crew.security.readonly_bash import is_read_only_bash, unsafe_bash_reason
+from kiro_crew.security.readonly_bash import (
+    is_read_only_bash,
+    looks_read_only_off_windows,
+    unsafe_bash_reason,
+)
 
 #: Lines that ask on Windows.
 _ASKS_ON_WINDOWS = [
@@ -36,6 +40,28 @@ _READ_ONLY_ON_WINDOWS = [
     "echo ${HOME}",
     "head -n 5 notes.txt | wc -l",
     "ls 2>&1",
+]
+
+#: Windows read verbs: read-only on Windows, and only there.
+_WINDOWS_READS = [
+    "dir",
+    "dir /s /b src",
+    "type notes.txt",
+    "findstr /n foo notes.txt",
+    "Get-Content notes.txt",
+    "get-childitem -Recurse src",
+    "Select-String -Pattern foo -Path notes.txt",
+]
+
+#: Windows lines that still ask there: a write, a pipe into a command that is not a
+#: read, a second command that is not a read, or a verb kept off the list.
+_WINDOWS_READS_THAT_ASK = [
+    "type notes.txt > out.txt",
+    "dir | more > x",
+    "Get-Content x | Set-Content y",
+    "type notes.txt && del notes.txt",
+    "where python",
+    "more notes.txt",
 ]
 
 
@@ -81,3 +107,18 @@ def test_the_gate_still_answers_a_plain_read_on_windows():
     with patch.object(platform_compat, "IS_WINDOWS", True):
         result = manager.on_tool_call("ls", command="ls", is_shell=True, tool_kind="execute")
     assert result.action == TOOL_AUTO_APPROVE
+
+
+@pytest.mark.parametrize("command", _numbered(_WINDOWS_READS, "windows-read"))
+def test_windows_read_verbs_are_read_only_on_windows_only(command):
+    with patch.object(platform_compat, "IS_WINDOWS", True):
+        assert is_read_only_bash(command)
+        assert not looks_read_only_off_windows(command)
+    with patch.object(platform_compat, "IS_WINDOWS", False):
+        assert not is_read_only_bash(command)
+
+
+@pytest.mark.parametrize("command", _numbered(_WINDOWS_READS_THAT_ASK, "windows-asks"))
+def test_these_windows_lines_still_ask(command):
+    with patch.object(platform_compat, "IS_WINDOWS", True):
+        assert not is_read_only_bash(command)

@@ -83,14 +83,12 @@ describe('ChatInput inlineToolbarWhileFits: the one-row shape', () => {
     expect(inline()).toBe(true)
   })
 
-  it('shows the list-indent hint under the text once the draft no longer fits one row', () => {
+  it('keeps the list-indent hint screen-reader only once the draft no longer fits one row', () => {
     renderWithProviders(<ChatInput value={'- item\n- next'} onChange={vi.fn()} onSend={vi.fn()} inlineToolbarWhileFits />)
     const ta = screen.getByRole('textbox')
     fireEvent.focus(ta)
     expect(inline()).toBe(false)
-    const hint = screen.getByTestId('list-indent-hint')
-    expect(hint.className).not.toContain('sr-only')
-    expect(hint.parentElement?.className).toContain('text-[12px]')
+    expect(screen.getByTestId('list-indent-hint').className).toBe('sr-only')
   })
 
   it('opens to two rows while a file is staged: the file strip has no place on one line', () => {

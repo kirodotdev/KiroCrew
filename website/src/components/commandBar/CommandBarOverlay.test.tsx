@@ -8,6 +8,9 @@ import { SETTINGS_REGISTRY } from '../../components/commandPalette/settingsRegis
 import { localizedSettingLabel } from '../../components/commandPalette/settingsSearchCore'
 import { settingsSubtitle, settingsTabLabel } from '../../components/commandPalette/settingsTabLabel'
 import CommandBarOverlay from './CommandBarOverlay'
+import '../../surfaces/builtins'
+import { getPinnableSurfaces, surfaceLabel } from '../../surfaces/registry'
+import { PREVIEW_AUTOMATIONS, setPreviewFlag } from '../../utils/previewFlags'
 import { pressMouse } from '../../test/mousePress'
 
 /**
@@ -34,15 +37,19 @@ const storeState: {
   chat: { slotStatusDetail: {}, activeSlot: null },
 }
 
+/** One object for every render, like the real store: memos that depend on it hold. */
+const storeHandle = { getState: () => storeState }
+
 vi.mock('../../store', () => ({
   useAppDispatch: () => dispatch,
   useAppSelector: (fn: (s: unknown) => unknown) => fn(storeState),
   // The session rows read the active slot through a store HANDLE once their
   // switch settles; the same fixture state answers that read.
-  useAppStore: () => ({ getState: () => storeState }),
+  useAppStore: () => storeHandle,
 }))
 vi.mock('../../store/chatSlice', () => ({
   selectSlotStreamState: () => 'idle',
+  selectSubagentActivityCount: () => 0,
   createSlot: (arg: unknown) => ({ type: 'createSlot', arg }),
   setPendingInput: (text: string) => ({ type: 'setPendingInput', text }),
   // Mirrors the real thunk's `SwitchSlotArg`: a bare key, or an options object whose
@@ -171,7 +178,7 @@ describe('CommandBarOverlay rows', () => {
     const onClose = mount()
     pressMouse(rowByText('New Session'))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
-    expect(dispatch).toHaveBeenCalledWith({ type: 'createSlot', arg: { crewModeDefault: true } })
+    expect(dispatch).toHaveBeenCalledWith({ type: 'createSlot', arg: { crewModeDefault: true, previousProject: true } })
   })
 
   it('keeps the bar open and says so when New Session fails', async () => {
@@ -206,7 +213,7 @@ describe('CommandBarOverlay rows', () => {
     expect(screen.getAllByRole('option')[0].textContent).toContain('New Session')
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(onClose).toHaveBeenCalled())
-    expect(dispatch).toHaveBeenCalledWith({ type: 'createSlot', arg: { crewModeDefault: true } })
+    expect(dispatch).toHaveBeenCalledWith({ type: 'createSlot', arg: { crewModeDefault: true, previousProject: true } })
   })
 
   /** A create the store opened: the reducer records it under its requestId. */
@@ -272,21 +279,19 @@ describe('CommandBarOverlay rows', () => {
     expect(settingsTabLabel('computer-use')).not.toBe('computer-use')
   })
 
-  it('withholds the settings rows the other searches withhold', () => {
-    // A browser window: About draws the gateway's switch and no app updater, so a
-    // row for the app switch would land on a tab with nothing to flash.
+  it('offers the one automatic-update row About draws', () => {
     mount()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'automatic' } })
     const options = screen.getAllByRole('option').map(o => o.textContent ?? '')
-    expect(options.some(o => o.includes('Update the gateway automatically'))).toBe(true)
+    expect(options.filter(o => o.includes('Update overnight'))).toHaveLength(1)
     expect(options.some(o => o.includes('Install app updates automatically'))).toBe(false)
   })
 
   it('finds a settings row by the synonyms the other searches use', () => {
-    // "auto-update" is in neither switch's label; it is the name both shipped under.
+    // "auto-update" is not in the switch's label; it is a word people search with.
     mount()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'auto-update' } })
-    const option = screen.getAllByRole('option').find(o => o.textContent?.includes('Update the gateway automatically'))
+    const option = screen.getAllByRole('option').find(o => o.textContent?.includes('Update overnight'))
     // The synonym that matched is drawn on the row, since neither its title nor
     // its subtitle carries the word.
     expect(option).toHaveTextContent('auto-update')
@@ -304,7 +309,7 @@ describe('CommandBarOverlay rows', () => {
     mount()
     scoreSettingEntry.spy!.mockClear()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'automatic' } })
-    expect(scoreSettingEntry.spy).toHaveBeenCalledWith('automatic', expect.objectContaining({ id: 'about.update-the-gateway-automatically' }))
+    expect(scoreSettingEntry.spy).toHaveBeenCalledWith('automatic', expect.objectContaining({ id: 'about.update-overnight' }))
   })
 
   it('navigates and closes on a settings row', () => {
@@ -313,6 +318,35 @@ describe('CommandBarOverlay rows', () => {
     pressMouse(rowByText(renderedTitle(channelsEntry)))
     expect(navigate).toHaveBeenCalled()
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('finds each tab of the Customize page by its name and opens it', async () => {
+    const onClose = mount()
+    const type = (value: string) => fireEvent.change(screen.getByRole('combobox'), { target: { value } })
+    const row = (tab: string) => screen.getAllByRole('option').find(o => o.textContent === `${tab}Customize`)
+    expect(screen.getAllByRole('option').filter(o => o.textContent?.endsWith('Customize'))).toEqual([])
+    for (const tab of [...getPinnableSurfaces().map(surfaceLabel), 'Custom agents', 'Kiro Powers']) {
+      type(tab)
+      expect(row(tab), tab).toBeDefined()
+    }
+    type('workflow')
+    expect(screen.getAllByRole('option')[0]).toBe(row('Workflows'))
+    for (const [name, tab] of [['Workflows', 'workflows'], ['Custom agents', 'templates'], ['Kiro Powers', 'powers']]) {
+      type(name)
+      await pressAndSettle(row(name)!, onClose)
+      expect(navigate).toHaveBeenLastCalledWith(`/capabilities?tab=${tab}`)
+    }
+  })
+
+  it('finds the Automations tab once its preview is switched on', () => {
+    mount()
+    act(() => { setPreviewFlag(PREVIEW_AUTOMATIONS, true) })
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'automations' } })
+    expect(screen.getAllByRole('option').map(o => o.textContent)).toContain('AutomationsCustomize')
+    // Another tab clears the storage, the switch with it: the row goes.
+    localStorage.clear()
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: null })) })
+    expect(screen.getAllByRole('option').map(o => o.textContent)).not.toContain('AutomationsCustomize')
   })
 
   it('Escape leaves a scope before it closes the bar', async () => {
@@ -368,7 +402,7 @@ describe('CommandBarOverlay rows', () => {
     for (let i = 0; i < target; i++) fireEvent.keyDown(input, { key: 'ArrowDown' })
     expect(input.getAttribute('aria-activedescendant')).toBe(`command-bar-row-${target}`)
     fireEvent.keyDown(input, { key: 'Enter' })
-    await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ type: 'createSlot', arg: { crewModeDefault: true } }))
+    await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ type: 'createSlot', arg: { crewModeDefault: true, previousProject: true } }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
   })
 
@@ -438,7 +472,8 @@ describe('CommandBarOverlay rows', () => {
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'zzzznomatch' } })
     const hint = await screen.findByText(/Open Settings to make the shortcut search them/)
     pressMouse(hint.closest('[role="option"]') as HTMLElement)
-    expect(navigate).toHaveBeenCalledWith('/settings/display/view?highlight=display.use-command-bar')
+    // The switch lives in Settings > General > Controls.
+    expect(navigate).toHaveBeenCalledWith('/settings/general?highlight=general.use-command-bar')
     expect(onClose).toHaveBeenCalled()
   })
 
@@ -590,6 +625,22 @@ describe('CommandBarOverlay rows', () => {
     score: 1,
     indices: [],
     onActivate,
+  })
+
+  it('leads a session found by meaning with its Related chip, and a text hit with none', async () => {
+    sessionSearch.mockResolvedValue([
+      { ...hit('Why did Tuesday go wrong', vi.fn()), subtitle: 'the canary stage failed', badge: 'Related' },
+      { ...hit('Rollback plan', vi.fn()), id: 'sessions:text', subtitle: 'the rollback plan' },
+    ])
+    mount()
+    pressMouse(rowByText('Search Sessions'))
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'rollback' } })
+    expect(await screen.findByText('Why did Tuesday go wrong')).toBeTruthy()
+    const chips = screen.getAllByTestId('command-bar-result-badge')
+    expect(chips).toHaveLength(1)
+    expect(chips[0]).toHaveTextContent('Related')
+    // The chip leads the passage on the row's subtitle line, as its own word.
+    expect(chips[0].parentElement?.textContent).toBe('Related the canary stage failed')
   })
 
   it('latches an Enter pressed in the debounce window and fires it on the live rows', async () => {
@@ -1034,7 +1085,7 @@ describe('CommandBarOverlay rows', () => {
     // so the mock answers with the thunk's shape.
     resolvingDispatch()
     await pressAndSettle(rows[0], onClose)
-    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'slot-a', announceOnMissing: true, gesture: true })
+    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'slot-a', announceOnMissing: true, gesture: true, opensTab: true })
   })
 
   it('never drops a blocked session: past the cap a final row counts the rest and reveals them', () => {
@@ -1108,6 +1159,7 @@ describe('CommandBarOverlay rows', () => {
       key: 'slot-new',
       announceOnMissing: true,
       gesture: true,
+      opensTab: true,
     })
   })
 
@@ -1171,7 +1223,7 @@ describe('CommandBarOverlay rows', () => {
     // Activation still targets the session's own key.
     resolvingDispatch()
     await pressAndSettle(untitled, onClose)
-    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'chat-4-1785440411', announceOnMissing: true, gesture: true })
+    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'chat-4-1785440411', announceOnMissing: true, gesture: true, opensTab: true })
   })
 
   it('labels an untitled recent row "Untitled session", not its key (#20910)', async () => {
@@ -1187,7 +1239,7 @@ describe('CommandBarOverlay rows', () => {
     expect(rows[1].textContent).toContain('Named thread')
     resolvingDispatch()
     await pressAndSettle(rows[0], onClose)
-    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'chat-5-1785440411', announceOnMissing: true, gesture: true })
+    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'chat-5-1785440411', announceOnMissing: true, gesture: true, opensTab: true })
   })
 
   it('still finds an untitled session row by its key once the key is no longer shown', async () => {
@@ -1201,7 +1253,7 @@ describe('CommandBarOverlay rows', () => {
     expect(hit).toBeTruthy()
     resolvingDispatch()
     await pressAndSettle(hit!, onClose)
-    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'chat-5-1785440411', announceOnMissing: true, gesture: true })
+    expect(dispatch).toHaveBeenCalledWith({ type: 'switchSlot', key: 'chat-5-1785440411', announceOnMissing: true, gesture: true, opensTab: true })
   })
 
   it('names an open slot the backend titles "New Session…" as "Untitled session", found by its key (#29748)', () => {
@@ -1240,6 +1292,7 @@ describe('CommandBarOverlay rows', () => {
         type: 'switchSlot',
         key: 'slot-new',
         keepTargetOnMissing: true,
+        leaveSplit: true,
       }),
     )
     await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ type: 'setPendingInput', text: 'why did the deploy stall' }))
@@ -1376,6 +1429,7 @@ describe('CommandBarOverlay rows', () => {
         type: 'switchSlot',
         key: 'slot-new',
         keepTargetOnMissing: true,
+        leaveSplit: true,
       }),
     )
     const afterFirst = call

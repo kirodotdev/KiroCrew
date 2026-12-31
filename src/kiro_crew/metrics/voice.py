@@ -113,6 +113,7 @@ STT_ERROR_CODES: tuple[str, ...] = (
     "stt_max_duration_exceeded",
     "stt_session_failed",
     "stt_streaming_disabled",
+    "stt_provider_unavailable",
     "stt_consent_required",
     "stt_transcribe_vocabulary_rejected",
     "stt_aws_access_denied",
@@ -121,6 +122,7 @@ STT_ERROR_CODES: tuple[str, ...] = (
     "stt_no_wheel_for_platform",
     "stt_import_failed",
     "stt_model_missing",
+    "stt_custom_model_unusable",
     "stt_decode_failed",
     "stt_unsupported_cpu",
     "stt_load_crashed",
@@ -248,6 +250,9 @@ def stt_session_begin(provider: Any) -> None:
         session = SttSession(provider=provider_label(KIND_STT, provider))
         _SESSION.set(session)
         _emit(VOICE_STT_STARTED, {"provider": session.provider})
+        from kiro_crew.feature_days import record_feature
+
+        record_feature("voice_dictation")
     except Exception:
         logger.debug("voice stt begin failed", exc_info=True)
 

@@ -11,7 +11,6 @@ import asyncio
 import json
 import logging
 import os
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -545,40 +544,40 @@ class TestPoolSizeConfig:
         assert _get_pool_size(config) == 5
 
     def test_pool_size_clamped_to_max_10(self):
-        from kiro_crew.knowledge.llm_pool import DEFAULT_POOL_SIZE, _get_pool_size
+        from kiro_crew.knowledge.llm_pool import _get_pool_size
         config = {"knowledge": {"extraction_pool_size": 99}}
-        assert _get_pool_size(config) == DEFAULT_POOL_SIZE
+        assert _get_pool_size(config) == 10
 
     def test_pool_size_clamped_to_min_1(self):
-        from kiro_crew.knowledge.llm_pool import DEFAULT_POOL_SIZE, _get_pool_size
+        from kiro_crew.knowledge.llm_pool import _get_pool_size
         config = {"knowledge": {"extraction_pool_size": 0}}
-        assert _get_pool_size(config) == DEFAULT_POOL_SIZE
+        assert _get_pool_size(config) == 1
 
 
 # Extraction model resolution
 
 class TestExtractionModelResolution:
-    def test_empty_extraction_model_uses_agent_model(self):
+    def test_empty_extraction_model_uses_agent_model(self, tmp_path):
         """When extraction_model is empty, _install_knowledge_agent uses agent.model."""
         with patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_load:
             mock_load.return_value.knowledge.extraction_model = ""
             mock_load.return_value.agent.model = "claude-sonnet-4.5"
             with patch("kiro_crew.agent._atomic_json_write") as mock_write:
                 with patch("kiro_crew.agent.kiro_agents_dir_path") as mock_path:
-                    mock_path.return_value = Path("/tmp/agents")
+                    mock_path.return_value = tmp_path / "agents"
                     from kiro_crew.agent import _install_knowledge_agent
                     _install_knowledge_agent()
                     written = mock_write.call_args[0][1]
                     assert written["model"] == "claude-sonnet-4.5"
 
-    def test_explicit_extraction_model_overrides(self):
+    def test_explicit_extraction_model_overrides(self, tmp_path):
         """When extraction_model is set, it overrides agent.model."""
         with patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_load:
             mock_load.return_value.knowledge.extraction_model = "claude-haiku-4.5"
             mock_load.return_value.agent.model = "claude-sonnet-4.5"
             with patch("kiro_crew.agent._atomic_json_write") as mock_write:
                 with patch("kiro_crew.agent.kiro_agents_dir_path") as mock_path:
-                    mock_path.return_value = Path("/tmp/agents")
+                    mock_path.return_value = tmp_path / "agents"
                     from kiro_crew.agent import _install_knowledge_agent
                     _install_knowledge_agent()
                     written = mock_write.call_args[0][1]
@@ -1008,29 +1007,6 @@ class TestBackgroundDeferralStaysRetryable:
         finally:
             store.close()
 
-    def test_research_findings_deferral_says_why(self, tmp_path):
-        from types import SimpleNamespace
-
-        from kiro_crew.apps.builtins.auto_research.campaign import publication
-        from kiro_crew.knowledge.ingestion import ImportChunkBudgetError
-        from kiro_crew.knowledge.store import KnowledgeStore
-
-        findings = str(tmp_path / "findings.md")
-        store = KnowledgeStore(str(tmp_path / "k.db"))
-        try:
-            sid = publication._add_source_marked_syncing(store, "Research: q", findings)
-            pipeline = SimpleNamespace(ingest_file=AsyncMock(
-                side_effect=ImportChunkBudgetError(budget=50, window_secs=60.0, spent=60)))
-
-            asyncio.run(publication._ingest_findings(pipeline, store, findings, sid, "c1"))
-
-            row = store.db.execute(
-                "SELECT sync_status, properties FROM sources WHERE id = ?", (sid,)).fetchone()
-            reason = json.loads(row["properties"] or "{}").get("pending_reason")
-            assert (row["sync_status"], reason) == ("pending", "import_budget")
-        finally:
-            store.close()
-
     def test_a_bundle_import_does_not_carry_the_reason(self, tmp_path):
         from kiro_crew.knowledge.store import KnowledgeStore
 
@@ -1079,36 +1055,6 @@ class TestBackgroundDeferralStaysRetryable:
         assert self._states(store) == ["error"], store.db.statements
         errors = [r for r in caplog.records if r.name == kh.logger.name]
         assert bool(errors) is logs_error
-
-    @pytest.mark.parametrize("exc, logs_error", [
-        (RuntimeError("disk gone"), True),
-        # The pipeline already warned about an oversized file: no second ERROR.
-        (FileTooLargeError("raise knowledge.max_ingest_file_mb in config to ingest it"), False),
-    ], ids=["read_error", "oversized"])
-    def test_research_findings_ingest_failure_ends_in_error(
-            self, tmp_path, caplog, exc, logs_error):
-        from types import SimpleNamespace
-
-        from kiro_crew.apps.builtins.auto_research.campaign import publication
-        from kiro_crew.knowledge.store import KnowledgeStore
-
-        findings = str(tmp_path / "findings.md")
-        store = KnowledgeStore(str(tmp_path / "k.db"))
-        try:
-            sid = store.add_source(name="Research: q", source_type="local_file", uri=findings)
-            pipeline = SimpleNamespace(ingest_file=AsyncMock(side_effect=exc))
-
-            with caplog.at_level(logging.ERROR, logger=publication.logger.name):
-                asyncio.run(publication._ingest_findings(pipeline, store, findings, sid, "c1"))
-
-            row = store.db.execute(
-                "SELECT sync_status FROM sources WHERE id = ?", (sid,)).fetchone()
-            assert row["sync_status"] == "error"
-            errors = [r for r in caplog.records if r.name == publication.logger.name]
-            assert bool(errors) is logs_error
-        finally:
-            # The status write ran on a worker thread, which holds its own connection.
-            store._close_all_for_tests()
 
 
 class TestUploadRefusesBeforeAccepting:

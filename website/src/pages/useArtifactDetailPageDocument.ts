@@ -204,6 +204,10 @@ export function useArtifactDetailPageDocument({
   // sidebar comment is clicked. Nonce forces a re-trigger on repeat clicks.
   const [iframeScrollTarget, setIframeScrollTarget] = useState<{ id: string; nonce: number } | null>(null)
   const previewRef = useRef<HTMLDivElement>(null)
+  /** The page's scroll wrapper and the preview's own scroll box inside it: the
+   *  reader's place is at the lower of their top edges. */
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const previewScrollRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const iframeBodyRef = useRef<HTMLDivElement>(null)
 
@@ -303,7 +307,17 @@ export function useArtifactDetailPageDocument({
     ? undefined
     : compareSnapshotNo === null ? detailQuery.data : compareVersionQuery.data
   const shownKey = stateKey(selectedVersion)
-  const editable = !!artifact && isEditableKind(artifact.kind) && isCurrent
+  // The type control sends only the kind, so a masked read keeps it.
+  const kindChangeable = !!artifact && isEditableKind(artifact.kind) && isCurrent
+  // A read that had text masked is not editable: a save writes the whole document, so
+  // the placeholders would replace the text they hide (the canvas editor does the same).
+  const editable = !!artifact && kindChangeable && !artifact.content_redacted
+  // The same holds for every other write that sends back what the read showed: a
+  // rename sends the whole name, a tag change the whole list, a revert the past
+  // version's whole text.
+  const renamable = !!artifact && !artifact.name_redacted
+  const tagsEditable = !!artifact && !artifact.tags_redacted
+  const revertable = !!artifact && !isCurrent && !artifact.content_redacted
   const dirty = editing && !!artifact && editedContent !== (artifact.content ?? '')
 
   // ── Export helpers (Open-in-new-tab + Download) ───────────────────────────
@@ -323,8 +337,9 @@ export function useArtifactDetailPageDocument({
   )
 
   return {
-    iframeScrollTarget, setIframeScrollTarget, previewRef, bodyRef, iframeBodyRef, detailQuery, versionsQuery,
-    eventsQuery, versions, effectiveVersion, isCurrent, versionQuery, artifact, editable, dirty, usesIframe,
+    iframeScrollTarget, setIframeScrollTarget, previewRef, scrollRef, previewScrollRef, bodyRef, iframeBodyRef, detailQuery, versionsQuery,
+    eventsQuery, versions, effectiveVersion, isCurrent, versionQuery, artifact, kindChangeable, editable, renamable,
+    tagsEditable, revertable, dirty, usesIframe,
     compareKey, compareArtifact, compareVersionQuery, shownKey,
     contentWidthStyle, exportSrcdoc,
   }

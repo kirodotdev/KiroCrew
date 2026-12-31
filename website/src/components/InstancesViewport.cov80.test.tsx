@@ -35,7 +35,13 @@ vi.mock('../api/client', () => ({
     refreshInstanceToken: vi.fn().mockResolvedValue({ state: 'connected', local_port: 7778, token: 'tok2' }),
   },
 }))
+
 import { api } from '../api/client'
+
+/** The needs-a-local-address card is `React.lazy` (`PaneRelayCards`): its first
+ *  render waits on that dynamic import, which a cold, instrumented worker can
+ *  take longer than `waitFor`'s one-second default to resolve. */
+const LAZY_CARD_WAIT = { timeout: 10_000 }
 
 const ORIGIN = 'http://127.0.0.1:7778'
 
@@ -305,7 +311,8 @@ describe('InstancesViewport origin embeddability', () => {
     renderWithProviders(<InstancesViewport />, { store })
 
     await waitFor(() =>
-      expect(document.body.textContent).toContain('This pane needs a local dashboard address'),
+      expect(document.body.textContent).toContain('Allow opening remote crews from this address'),
+      LAZY_CARD_WAIT,
     )
     // No doomed iframe, no timeout-error card.
     expect(document.querySelector('iframe')).toBeNull()
@@ -318,7 +325,7 @@ describe('InstancesViewport origin embeddability', () => {
     renderWithProviders(<InstancesViewport />, { store })
 
     await waitFor(() => expect(document.querySelector('iframe')).not.toBeNull())
-    expect(document.body.textContent).not.toContain('This pane needs a local dashboard address')
+    expect(document.body.textContent).not.toContain('Allow opening remote crews from this address')
   })
 
   it('keeps the pane src on http even under an https loopback parent (plain-http forwarded port)', async () => {
@@ -343,7 +350,8 @@ describe('InstancesViewport origin embeddability', () => {
       const store = warmStore()
       const { unmount } = renderWithProviders(<InstancesViewport />, { store })
       await waitFor(() =>
-        expect(document.body.textContent).toContain('This pane needs a local dashboard address'),
+        expect(document.body.textContent).toContain('Allow opening remote crews from this address'),
+        LAZY_CARD_WAIT,
       )
       expect(document.querySelector('iframe')).toBeNull()
       unmount()
@@ -370,7 +378,8 @@ describe('InstancesViewport origin embeddability', () => {
     renderWithProviders(<InstancesViewport />, { store })
 
     await waitFor(() =>
-      expect(document.body.textContent).toContain('This pane needs a local dashboard address'),
+      expect(document.body.textContent).toContain('Allow opening remote crews from this address'),
+      LAZY_CARD_WAIT,
     )
     // The card renders (viewport did not take the empty-warm `return null`
     // path that blanked the window), with no doomed iframe mounted.

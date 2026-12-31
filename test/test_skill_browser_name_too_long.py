@@ -1,15 +1,17 @@
 """Pins the name-too-long refusal on the skill browser's tree and file routes.
 
 ``_resolve_skill_root`` joins the URL name onto a skills root and stats it. A
-POSIX host refuses a too-long component with ``ENAMETOOLONG``, which
-``Path.is_dir()`` re-raises, so ``/-/tree`` and ``/-/file`` answered an uncoded
-500. They now answer the coded 400 ``GET /api/skills/{name}`` already returns, and
-leave every other ``OSError`` as it was.
+POSIX host refuses a too-long component with ``ENAMETOOLONG``, which CPython 3.12's
+and 3.13's ``Path.is_dir()`` re-raise, so ``/-/tree`` and ``/-/file`` answered an
+uncoded 500. They now answer the coded 400 ``GET /api/skills/{name}`` already returns,
+and leave every other ``OSError`` as it was. From 3.14 ``is_dir()`` reports the name
+absent, and both routes answer 404.
 """
 
 from __future__ import annotations
 
 import errno
+import sys
 from unittest.mock import MagicMock
 
 import pytest
@@ -113,19 +115,24 @@ def _is_dir_raises_on_a_long_name(root) -> bool:
 async def test_the_real_resolver_refuses_a_too_long_name(
     fake_home, sel, suffix, _tool_name, prefix
 ):
-    """No fake: the resolver's own ``is_dir()`` raises on a 300-byte component.
+    """No fake: the resolver's own ``is_dir()`` on a 300-byte component.
 
-    The skills roots exist, as on any install: a POSIX lookup under a MISSING
-    root stops at ``ENOENT`` before it reaches the long component.
+    It raises on CPython 3.12 and 3.13, and the coded 400 answers; from 3.14 it
+    reports the name absent, and the route answers 404. The skills roots exist, as
+    on any install: a POSIX lookup under a MISSING root stops at ``ENOENT`` before
+    it reaches the long component.
     """
     roots = (skills_dir(), fake_home / ".kiro" / "skills")
     for root in roots:
         root.mkdir(parents=True, exist_ok=True)
-    if not all(_is_dir_raises_on_a_long_name(root) for root in roots):
-        # Windows reports a missing path, and a pathlib that swallows every
-        # OSError in is_dir() never reaches the handler with one.
-        pytest.skip("this host's Path.is_dir() does not raise on a too-long name")
+    raises = all(_is_dir_raises_on_a_long_name(root) for root in roots)
+    if not raises and sys.platform == "win32":
+        pytest.skip("Windows reports a too-long name as a missing path")
     async with TestClient(TestServer(_make_app(_state()))) as client:
         resp = await client.get(f"/api/skills/{prefix}{'a' * 300}{suffix}")
-        assert resp.status == 400
-        assert (await resp.json())["code"] == "name_too_long"
+        if raises:
+            assert resp.status == 400
+            assert (await resp.json())["code"] == "name_too_long"
+        else:
+            assert resp.status == 404
+            assert (await resp.json())["code"] == "skill_not_found"

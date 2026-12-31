@@ -9,6 +9,7 @@ transcript, restores the slot, flushes and reads the file back.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from unittest.mock import AsyncMock, MagicMock
@@ -311,7 +312,7 @@ async def _reconciled_after_a_late_writer(tmp_path, monkeypatch):
     from kiro_crew.dashboard.chat_utils import UNKNOWN_ROW_FIELDS_KEY
 
     pairs = [p for i in range(50) for p in (("user", f"q{i}"), ("assistant", f"a{i}"))]
-    state, path = _saved_slot(tmp_path, monkeypatch, *pairs)
+    state, path = await asyncio.to_thread(_saved_slot, tmp_path, monkeypatch, *pairs)
     _edit_rows(path, lambda rows: [row.update(blob="x" * 8000) for row in rows])
     restored = _restore(state)
     before = list(restored.messages)

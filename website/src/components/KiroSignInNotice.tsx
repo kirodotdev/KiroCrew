@@ -16,7 +16,10 @@ import { settingsPath } from './settingsPath'
 import { KIRO_ACCOUNT_SETTINGS_TAB } from '../pages/developer/kiroSignInLink'
 import { useKiroSignInOfferedQuery } from '../pages/developer/useKiroSignInOffered'
 import { signInLapsed } from '../pages/developer/kiroSignInState'
+import { useObservedEngineStatus } from '../pages/developer/KiroSignInSources'
 import { useKasLoginStatus } from '../hooks/useKasLogin'
+import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
+import { SignInOwnerOnly } from './KasLoginGate'
 
 /**
  * How often the notice re-reads the stored sign-in.
@@ -82,9 +85,12 @@ const REFUSED_DETAIL = {
  * runs nothing on KAS, with no stored sign-in, or while it works.
  *
  * The lapsed and status-failure shapes carry a "Sign in" button in their
- * footer: signing in again is the fix the user can make. It opens the shared
- * sign-in dialog (`KiroSignInDialog`) in place, so nothing on the page below
- * is left; the agent hand-off (where shown) asks the page's leave guard first.
+ * footer: signing in again is the fix the user can make. For a Shared Crew
+ * teammate the owner-only notice stands in its place, and both shapes' line
+ * asks them to ask the owner. The button
+ * opens the shared sign-in dialog (`KiroSignInDialog`) in place, so nothing on
+ * the page below is left; the agent hand-off (where shown) asks the page's
+ * leave guard first.
  * The dialog shows the provider choices, so a banner press is never a one-click
  * browser sign-in, a misclick hazard.
  * Dismissing hides a lapsed notice for its cause
@@ -133,12 +139,15 @@ export default function KiroSignInNotice() {
     statusQuery.errorUpdatedAt,
     () => statusQuery.refetch({ cancelRefetch: false }),
   )
+  const { notOwner } = useViewerIsNotOwner()
+  const engine = useObservedEngineStatus()
 
   if (pathname === settingsPath({ tab: KIRO_ACCOUNT_SETTINGS_TAB })) return null
 
   // Signing in again is the fix the user can make: the shared sign-in dialog,
   // opened over the stored sign-in, the same one Settings and the chat open.
-  const openSignIn = (
+  // For a Shared Crew teammate it is the Crew's owner's, so the notice says so.
+  const openSignIn = notOwner ? <SignInOwnerOnly text={i18nT('components.kasLogin.crew_owner_only')} /> : (
     <>
       <Btn primary data-testid="kiro-sign-in-notice-open" onClick={() => setSignInOpen(true)}>
         {i18nT('components.kiroSignInPrompt.sign_in')}
@@ -213,7 +222,8 @@ export default function KiroSignInNotice() {
         // What to do, in words: the server's text ("token_store_failed: ...")
         // is no instruction. The hand-off still gets it, with the endpoint and
         // status, from the report the transport pinned to this rejection.
-        message={i18nT('components.kiroSignInNotice.status_unavailable_detail')}
+        // Signing in again is the owner's, so a teammate's line asks the owner.
+        message={notOwner ? i18nT('components.kasLogin.crew_ask_owner') : i18nT('components.kiroSignInNotice.status_unavailable_detail')}
         report={reportForError(failedRead.error)}
         messagePlacement="below"
         actionPlacement="below"
@@ -232,12 +242,15 @@ export default function KiroSignInNotice() {
   // Who runs as the sign-in decides the copy and the hand-off below, so wait
   // for the config rather than show one shape and swap it.
   if (cfgQuery.data === undefined) return null
+  // The account still needs renewal while chats keep using the key.
+  const keyInUse = engine?.api_key_in_use === true
   // A refusal that has since expired is its own cause: "the agents have
   // stopped" is new information after a dismissed "they will stop".
   const cause = status.refresh_rejected
     ? (status.expired ? 'refresh_rejected_expired' : 'refresh_rejected')
     : 'expired'
-  if (dismissedCause === cause) return null
+  const dismissalKey = `${cause}:${keyInUse}`
+  if (dismissedCause === dismissalKey) return null
 
   // Both lapsed states render the same way, at the same weight: in each the
   // agents' credential requests are now refused (or will be), and only signing
@@ -260,7 +273,12 @@ export default function KiroSignInNotice() {
     : i18nT('components.kiroSignInNotice.sign_in_expired')
   // Expired: the agents (or Bots) running as it have stopped; off KAS the
   // agents keep running, so only the account features need the sign-in.
-  const detail = cause === 'refresh_rejected'
+  // A teammate cannot sign in again, so they are pointed at the owner instead.
+  const detail = notOwner
+    ? i18nT('components.kasLogin.crew_ask_owner')
+    : keyInUse
+    ? i18nT('pages.developer.kiroApiKey.sign_in_expired_body')
+    : cause === 'refresh_rejected'
     ? i18nT(REFUSED_DETAIL[audience])
     : i18nT(audience === 'account'
       ? 'components.kiroSignInNotice.expired_detail_account'
@@ -272,12 +290,12 @@ export default function KiroSignInNotice() {
     messagePlacement: 'below',
     actionPlacement: 'below',
     footer: <div className="mt-1.5">{openSignIn}</div>,
-    onDismiss: () => setDismissedCause(cause),
+    onDismiss: () => setDismissedCause(dismissalKey),
     testId: cause === 'expired' ? 'kiro-sign-in-notice' : 'kiro-sign-in-refused',
   } as const
   // A refusal whose access token still works leaves the agents running until
   // it expires, so one can still look into it.
-  if (cause === 'refresh_rejected' || !mainOnKas) return <ErrorNotice {...lapsed} askAgent />
+  if (cause === 'refresh_rejected' || !mainOnKas || keyInUse) return <ErrorNotice {...lapsed} askAgent />
   return (
     <ErrorNotice
       {...lapsed}

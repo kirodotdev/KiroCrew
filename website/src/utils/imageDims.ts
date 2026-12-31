@@ -17,6 +17,7 @@
 // a re-uploaded image (new bytes, same slug) overwrites on its next load, so a
 // stale entry self-corrects after one render.
 import { safeSetItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 // localStorage key — a storage identifier, never rendered.
 const CACHE_KEY = 'mc-image-dims'
@@ -105,7 +106,7 @@ function isPersistable(key: string): boolean {
   return !/^[a-z][a-z0-9+.-]*:/i.test(key) && !key.startsWith('//')
 }
 
-const cache: Map<string, ImageDims> = (() => {
+function readStoredDims(): Map<string, ImageDims> {
   try {
     const stored = localStorage.getItem(CACHE_KEY)
     if (!stored) return new Map<string, ImageDims>()
@@ -122,7 +123,9 @@ const cache: Map<string, ImageDims> = (() => {
   } catch {
     return new Map<string, ImageDims>()
   }
-})()
+}
+
+const cache = readStoredDims()
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -145,6 +148,15 @@ function schedulePersist(): void {
     persist()
   }, PERSIST_DEBOUNCE_MS)
 }
+
+/** Test seam: no write pending and the cache read from storage again, as at load. */
+export function __resetImageDimsForTests(): void {
+  if (persistTimer !== null) clearTimeout(persistTimer)
+  persistTimer = null
+  cache.clear()
+  for (const [key, dims] of readStoredDims()) cache.set(key, dims)
+}
+registerModuleStateReset(__resetImageDimsForTests)
 
 /** Dimensions learned from a prior load of this slug's image, if any. */
 export function getImageDims(ref: string): ImageDims | undefined {

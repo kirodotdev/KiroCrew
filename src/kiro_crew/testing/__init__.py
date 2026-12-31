@@ -3,8 +3,11 @@
 Everything under ``kiro_crew.testing`` is intended for downstream test
 suites that want to exercise code against a populated ``$KIROCREW_HOME``
 without hand-rolling setup. The module is in the runtime wheel (not
-``dev_requirements``) so third-party packages can ``pip install kirocrew``
-and use it immediately.
+``dev_requirements``), so a third-party package that installs Kiro Crew can
+use it immediately. Kiro Crew is not on PyPI, and a different project holds
+the ``kirocrew`` name there: install from the release channel's index with uv
+(as the first index), or from the signed wheel URL with ``#sha256=``, as the
+install guide says.
 
 Public entry points:
 

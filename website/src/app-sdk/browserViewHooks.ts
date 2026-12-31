@@ -33,6 +33,7 @@ import { PREVIEW_APP_BROWSER_SDK } from '../utils/previewFlags'
 import { useAppIdentity } from './identity'
 import { useAppStateSeen } from './appState'
 import { AppSdkContext } from './scopedApi'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Whether the page may show *slot*: `off` (preview off), `app_off` (the app is
@@ -165,3 +166,4 @@ export function useBrowserCoords(slot: string): BrowserCoords {
 export function __resetBrowserViewGeometryForTests(): void {
   geometry.clear()
 }
+registerModuleStateReset(__resetBrowserViewGeometryForTests)

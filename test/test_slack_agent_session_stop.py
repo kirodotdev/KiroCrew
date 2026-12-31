@@ -766,9 +766,9 @@ class TestDispatchGate:
     async def test_the_socket_listener_routes_session_events_here(self) -> None:
         import inspect
 
-        src = inspect.getsource(events.init_socket_mode)
+        src = inspect.getsource(events.dispatch_envelope)
         assert "event_type in AGENT_SESSION_EVENTS" in src
-        assert "dispatch_agent_session_event(orch, req.payload or {}, event)" in src
+        assert "dispatch_agent_session_event(orch, payload, event)" in src
 
 
 class TestTitleChanged:
@@ -1401,6 +1401,7 @@ class TestStopParityWithBangStop:
 
         sessions.on_stop = bang_stop_by_another_member
         assert await session_events.handle_stopped(orch, stop_event()) == "soft"
+        await _drain_tasks(orch)
         assert mine not in sessions.restored and mine in sessions.cleared
 
     @pytest.mark.asyncio

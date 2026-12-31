@@ -40,13 +40,10 @@ is.
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import logging
 import os
 import re
-import shutil
-import tempfile
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -65,7 +62,6 @@ from kiro_crew.messaging.outbound_files import (
     Rejection,
     extract_local_refs_off_loop,
 )
-from kiro_crew.platform_compat import restrict_dir_to_owner
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls, refuses
 from kiro_crew.sel import sel
 
@@ -371,16 +367,17 @@ async def upload_outbound_files(
 
     **The bytes travel, not the path.** ``OutboundFile.data`` is what every gate
     in :mod:`kiro_crew.messaging.outbound_files` was applied to, and the
-    agent-authored path is never re-opened. Slack's verb reads a path, so the
-    validated bytes are staged into an owner-only directory this process just
-    created and removed as soon as the call returns: the name handed to Slack
-    exists for one upload and nothing else can write it.
+    agent-authored path is never re-opened. Slack's SDK reads a path it is
+    handed with a blocking ``open().read()`` on the event loop, so no path is
+    handed to it.
     """
     rejections: list[Rejection] = []
     for index, file in enumerate(files):
         filename = upload_filename(file, index)
         try:
-            await _upload_one(client, channel, thread_ts, file, filename)
+            await client.upload_file(
+                channel, thread_ts, file.data, filename, upload_title(file, filename)
+            )
         except Exception:
             logger.warning("slack: uploading %s failed", filename, exc_info=True)
             rejections.append(
@@ -389,59 +386,35 @@ async def upload_outbound_files(
     return rejections
 
 
-async def _upload_one(
-    client: SlackClientOps,
-    channel: str,
-    thread_ts: str,
-    file: OutboundFile,
-    filename: str,
-) -> None:
-    """Stage one file's validated bytes and hand Slack the path it wants.
+async def resolve_file_references(client: SlackClientOps, files: list[dict]) -> list[dict]:
+    """*files* with each Slack Connect reference replaced by the file's own entry.
 
-    Every filesystem step runs off the event loop: this is the gateway's only
-    thread, and a 10 MiB write on it stalls every other session.
+    A file shared in a Slack Connect conversation arrives as its id and
+    ``"file_access": "check_file_info"`` alone: no name, type or download URL, and
+    the app is to ask ``files.info`` for them. A reference Slack will not describe
+    stays as it came, which the ingest reports as a file with no download URL.
+    Only the entries the ingest's per-message cap admits are looked up, so one
+    message costs at most that many calls.
     """
-    # A cancel can land while the thread is still making the directory, before
-    # ``staging`` is bound and the ``finally`` below can remove it. Shield the hop
-    # and, on a cancel, wait for the thread -- through any further cancel too --
-    # and remove what it made before the cancel propagates.
-    mkdtemp_task = asyncio.ensure_future(
-        asyncio.to_thread(tempfile.mkdtemp, prefix="kirocrew-slack-upload-")
-    )
-    try:
-        staging = await asyncio.shield(mkdtemp_task)
-    except asyncio.CancelledError:
-        while not mkdtemp_task.done():
+    resolved: list[dict] = []
+    for index, entry in enumerate(files):
+        file_id = entry.get("id")
+        if (
+            index < _LIMITS.max_attachments
+            and entry.get("file_access") == "check_file_info"
+            and file_id
+        ):
             try:
-                await asyncio.wait({mkdtemp_task})
-            except asyncio.CancelledError:
-                pass
-        # A failed mkdtemp made no dir; the cancel is what propagates either way.
-        if not mkdtemp_task.cancelled() and mkdtemp_task.exception() is None:
-            await asyncio.to_thread(shutil.rmtree, mkdtemp_task.result(), True)
-        raise
-    try:
-        # mkdtemp is already 0700 on POSIX; this adds the Windows DACL (where a
-        # mode is inert) and is fail-loud, so a directory that could not be
-        # locked down becomes a reported rejection rather than a world-readable
-        # copy of whatever the agent rendered.
-        await asyncio.to_thread(restrict_dir_to_owner, staging)
-        staged = os.path.join(staging, filename)
-        await asyncio.to_thread(_write_bytes, staged, file.data)
-        await client.upload_file(
-            channel,
-            thread_ts,
-            staged,
-            filename,
-            upload_title(file, filename),
-        )
-    finally:
-        await asyncio.to_thread(shutil.rmtree, staging, True)
-
-
-def _write_bytes(path: str, data: bytes) -> None:
-    with open(path, "wb") as fh:
-        fh.write(data)
+                entry = await client.file_info(str(file_id)) or entry
+            except Exception as exc:
+                # The type only: an API error's text can quote the request.
+                logger.warning(
+                    "slack: files.info failed for Slack Connect file %s (%s)",
+                    file_id,
+                    type(exc).__name__,
+                )
+        resolved.append(entry)
+    return resolved
 
 
 def _to_attachment(f: dict) -> Attachment:

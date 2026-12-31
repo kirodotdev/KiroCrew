@@ -126,4 +126,9 @@ describe('pendingSubmitComments', () => {
     ]
     expect(pendingSubmitComments(comments, new Set(['s1'])).map(c => c.id)).toEqual(['h1'])
   })
+
+  it('never includes a comment an app wrote', () => {
+    const comments = [mkComment({ id: 'h1' }), mkComment({ id: 'p1', author: 'app', from_app: true })]
+    expect(pendingSubmitComments(comments, new Set()).map(c => c.id)).toEqual(['h1'])
+  })
 })

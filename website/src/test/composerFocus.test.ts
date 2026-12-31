@@ -19,11 +19,11 @@
  *      so a label-based lookup matches in English only and silently no-ops for
  *      every other locale.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, extname, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { COMPOSER_EXPAND_EVENT, focusComposer, focusComposerAfter, focusComposerForOpenedSession, focusComposerForResumedSession, focusComposerNow, queryComposer, revealComposer, releaseComposerForKeyboardSwitch, consumeComposerRelease } from '../pages/chat/composerFocus'
+import { COMPOSER_EXPAND_EVENT, focusComposer, focusComposerAfter, focusComposerForOpenedSession, focusComposerForResumedSession, focusComposerNow, queryComposer, revealComposer, revealComposerIn, releaseComposerForKeyboardSwitch, consumeComposerRelease } from '../pages/chat/composerFocus'
 
 let touch = false
 vi.mock('../utils/isTouchDevice', () => ({ isTouchDevice: () => touch }))
@@ -97,6 +97,27 @@ describe('revealComposer', () => {
     composer.remove()
     revealComposer()
     await expect(flushFrame()).resolves.toBeUndefined()
+  })
+})
+
+describe('revealComposerIn', () => {
+  it('focuses the composer inside the given root, not the first one on the page', async () => {
+    const root = document.createElement('div')
+    const own = document.createElement('textarea')
+    own.setAttribute('data-composer-input', '')
+    root.appendChild(own)
+    document.body.appendChild(root)
+    onTestFinished(() => root.remove())
+    revealComposerIn(root)
+    await flushFrame()
+    expect(document.activeElement).toBe(own)
+  })
+
+  it('does nothing without a root or a composer inside it', async () => {
+    revealComposerIn(null)
+    revealComposerIn(document.createElement('div'))
+    await flushFrame()
+    expect(document.activeElement).not.toBe(composer)
   })
 })
 
@@ -174,6 +195,51 @@ describe('focusComposerForOpenedSession — a quick-search surface opened a sess
     expect(document.activeElement).not.toBe(composer)
     await flushFrame()
     expect(document.activeElement).toBe(composer)
+  })
+
+  /** A focused text field, with the clock the wait reads held at a fixed instant. */
+  const focusedField = () => {
+    vi.setSystemTime(1_000)
+    const field = document.body.appendChild(document.createElement('input'))
+    onTestFinished(() => { vi.useRealTimers(); field.remove() })
+    field.focus()
+    return field
+  }
+
+  it('waits for the surface to close when the switch lands first', async () => {
+    const field = focusedField()
+    focusComposerForOpenedSession(Promise.resolve({ key: OPENED }), OPENED, storeOn(OPENED))
+    await flushFrame()
+    await flushFrame()
+    expect(document.activeElement).toBe(field)
+    field.remove()
+    await flushFrame()
+    await flushFrame()
+    expect(document.activeElement).toBe(composer)
+  })
+
+  it('stops waiting after a second for a surface that stays open', async () => {
+    const field = focusedField()
+    focusComposerForOpenedSession(Promise.resolve({ key: OPENED }), OPENED, storeOn(OPENED))
+    await flushFrame()
+    vi.setSystemTime(3_000)
+    await flushFrame()
+    await flushFrame()
+    field.remove()
+    await flushFrame()
+    await flushFrame()
+    expect(document.activeElement).not.toBe(composer)
+  })
+
+  it('does not wait for a field the user went to after the choice', async () => {
+    const own = focusedField()
+    focusComposerForOpenedSession(Promise.resolve({ key: OPENED }), OPENED, storeOn(OPENED), document.createElement('input'))
+    await flushFrame()
+    await flushFrame()
+    own.remove()
+    await flushFrame()
+    await flushFrame()
+    expect(document.activeElement).not.toBe(composer)
   })
 
   it('focuses nothing when the switch rejects — the unwind restored the origin — and does not leak the rejection', async () => {

@@ -34,6 +34,16 @@ listing's ceiling the way the wheel's ``mcpServers`` is this grant's. A frozen
 ceiling is the last shipped copy's own declaration, so it keeps today's grant and
 never widens it.
 
+The gate's agent-to-app map serves two rows: ``app-own-server`` and ``app-own-tools``
+(``own_agent_tools.gate_grants``). Each refresh maps the agents of an adopted app this
+module names a server for, and of one ``app_agent_tools.adopted_first_party_apps``
+names (its wheel copy, or the block its pin row froze, declares agent tools), from
+the wheel manifest or, once a release deleted the copy, the names its pin row froze.
+Mapping an agent adds the app to neither set above, so the own-server grant is
+unchanged; the tools row still needs the run's own app stamp and a tool that app
+lists within its wheel copy's ceiling, read at each call. That is the grant the
+built-in's agents had, and no more.
+
 A built-in's grant rests on code the wheel ships. An adopted record's tree lives in
 the data home instead, so its grant rests on the repository trust above: the
 operator's grant to the repository the wheel pins, the same grant under which the
@@ -97,6 +107,52 @@ def _server_ceiling(name: str, wheel_root: Path | None) -> object:
         return frozen_limit_input(adoption_pin(name), "mcpServers")
     shipped = AppManifest.from_json_file(wheel_root / "app.json")
     return shipped.mcpServers if shipped.name == name else None
+
+
+def adopted_record(name: str) -> bool:
+    """Whether *name*'s active record was adopted from its pin, trusted to run or not.
+
+    For its strict internal paths, with :func:`may_run_now`: a lost or withdrawn
+    grant must not lift them, and the gateway reads the set once, before a lost grant
+    is put back (``builtin_adoption_heal``). Never raises (unreadable is False).
+    """
+    try:
+        from kiro_crew.apps.builtin_adoption import record_is_adopted_from
+        from kiro_crew.apps.builtin_adoption_pins import adoption_pin
+        from kiro_crew.apps.builtin_adoption_state import read_ledger
+        from kiro_crew.apps.manager import _read_installed
+
+        pin = adoption_pin(name)
+        if pin is None:
+            return False
+        # The ledger first: a swap killed between the two records leaves none on disk
+        # until it is recovered, after the gateway read its strict paths.
+        ledger = read_ledger(name)
+        if ledger is not None and ledger.state == "adopted":
+            return True
+        return record_is_adopted_from(_read_installed(name), pin.repository)
+    except Exception:  # noqa: BLE001 - unknown provenance is no adopted record
+        logger.warning("app %s: adopted record unreadable", name, exc_info=True)
+        return False
+
+
+def may_run_now(name: str) -> bool:
+    """Whether *name*'s app may run as it is: turned on and admitted to execute.
+
+    Writes no audit row: nothing is run on this answer. Never raises (unreadable is
+    False, which keeps the strict paths on).
+    """
+    try:
+        from kiro_crew.apps.execution import third_party_ceiling_closed
+        from kiro_crew.apps.manager import get_app
+
+        record = get_app(name, grant_rows=False)
+        if not record or not record.get("enabled") or record.get("sessionApprovalConsentPending"):
+            return False
+        return third_party_ceiling_closed(name) is None
+    except Exception:  # noqa: BLE001 - unknown is not running
+        logger.warning("app %s: run state unreadable", name, exc_info=True)
+        return False
 
 
 def adopted_under_pin_trust(name: str) -> bool:
@@ -199,6 +255,8 @@ def _publish() -> None:
 
     with _publish_lock:
         try:
+            from kiro_crew.apps.app_agent_tools import adopted_first_party_apps
+            from kiro_crew.apps.builtin_adoption_pins import load_adoption_pins
             from kiro_crew.apps.execution import (
                 builtin_app_agents,
                 builtin_app_mcp_servers,
@@ -211,8 +269,11 @@ def _publish() -> None:
             names = builtin_app_names() | adopted_apps
             servers = builtin_app_mcp_servers() | adopted
             # Agent -> owning app, so a builtin whose UI is not an app iframe
-            # (empty Slot._app) can still auto-approve calls to its OWN server.
-            agents = builtin_app_agents(adopted_apps)
+            # (empty Slot._app) can still auto-approve calls to its OWN server, and
+            # an app's own agent its calls to its own tools. An adopted app whose
+            # copy declares tools joins the map only, never the two sets above.
+            tool_apps = adopted_first_party_apps(load_adoption_pins())
+            agents = builtin_app_agents(adopted_apps | tool_apps)
         except Exception:  # noqa: BLE001 - a failed refresh only costs prompts
             logger.warning("Failed to refresh the gate's builtin app sets", exc_info=True)
             names, servers, agents = frozenset(), frozenset(), {}

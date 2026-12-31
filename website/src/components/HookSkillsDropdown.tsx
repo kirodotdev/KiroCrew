@@ -39,6 +39,7 @@ interface Props {
   filter: string
   setFilter: (v: string) => void
   onClose: () => void
+  catalogStatus: 'pending' | 'error' | 'success'
   selected: string[]
   filtered: CatalogSkill[]
   byKey: Map<string, CatalogSkill>
@@ -48,7 +49,7 @@ interface Props {
 
 export default function HookSkillsDropdown({
   anchorRef, dropdownRef, inputRef, filter, setFilter,
-  onClose, selected, filtered, byKey, onAdd, onRemove,
+  onClose, catalogStatus, selected, filtered, byKey, onAdd, onRemove,
 }: Props) {
   // The menu is a fixed-position portal, so it must be positioned from the
   // trigger's viewport rect. Reading getBoundingClientRect() once during render
@@ -67,6 +68,8 @@ export default function HookSkillsDropdown({
   useLayoutEffect(() => {
     // Sync the rect on mount (the trigger may have moved between the initial
     // state read and the effect) and whenever the layout can shift under us.
+    // Catalog settlement can move the trigger. Failure adds the notice above
+    // it, while success swaps chip labels.
     recompute()
     window.addEventListener('scroll', recompute, true)
     window.addEventListener('resize', recompute)
@@ -74,9 +77,16 @@ export default function HookSkillsDropdown({
       window.removeEventListener('scroll', recompute, true)
       window.removeEventListener('resize', recompute)
     }
-  }, [recompute, selected])
+  }, [catalogStatus, recompute, selected])
 
   if (!rect) return null
+  // The box is 18rem wide and 15rem tall at most, so its size follows the root
+  // font size. It opens on the side of the trigger with room, capped to it.
+  const rootFont = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+  const boxWidth = Math.min(18 * rootFont, window.innerWidth - 16)
+  const below = window.innerHeight - rect.bottom - 12
+  const above = rect.top - 12
+  const up = below < 15 * rootFont && above > below
   return <OverlayPortal>{
     // The panel's only listener is keyboard-only Escape-to-dismiss (plus the
     // focus restore the trigger needs), delegated to the container because focus
@@ -86,10 +96,12 @@ export default function HookSkillsDropdown({
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- container-level Escape dismissal, which IS the keyboard path, not a mouse-only affordance
     <div
       ref={dropdownRef}
-      className="fixed z-50 bg-bg-elevated border border-border rounded-lg shadow-xl p-1 w-72 max-h-60 overflow-y-auto"
+      className="fixed z-50 bg-bg-elevated border border-border rounded-lg shadow-xl p-1 w-[min(18rem,calc(100vw-16px))] overflow-y-auto"
       style={{
-        top: rect.bottom + 4,
-        left: rect.left,
+        ...(up ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
+        maxHeight: Math.min(15 * rootFont, up ? above : below),
+        // Kept on screen: the box is at most 18rem and the screen less 16px wide.
+        left: Math.max(8, Math.min(rect.left, window.innerWidth - boxWidth - 8)),
       }}
       onKeyDown={e => { if (e.key === 'Escape') { onClose(); restoreFocusIfSafe(anchorRef.current) } }}
     >

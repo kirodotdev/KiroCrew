@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import shlex
 import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -630,6 +631,63 @@ class TestLinuxServiceScopesStatus:
         assert "failed (failed)" in failure.reason
         assert "start-limit-hit" in failure.reason
 
+    @pytest.mark.parametrize("scope", ["system", "user"])
+    def test_planned_restarts_never_spend_the_start_limit(self, scope):
+        """The manager counts every start against ``StartLimitBurst``; each planned
+        restart clears that count first, in the scope it restarts."""
+        from kiro_crew.service import linux as svc_linux
+        from kiro_crew.service.linux_unit import START_LIMIT_BURST
+
+        limited = {"ActiveState": "failed", "SubState": "failed", "Result": "start-limit-hit"}
+        refused = subprocess.CompletedProcess(
+            [], 1, "", "Job for kirocrew.service failed: Start request repeated too quickly."
+        )
+        up = _fake_systemctl(**{scope: _RUNNING})
+        down = _fake_systemctl(**{scope: limited}, overrides={"restart": refused})
+        prefix = ["sudo", "systemctl"] if scope == "system" else ["systemctl", "--user"]
+        # The optional step must never wait at a sudo password prompt.
+        reset = ["sudo", "-n", "systemctl"] if scope == "system" else prefix
+        reset = [*reset, "reset-failed", _UNIT]
+        starts = 1  # the start that brought the unit up
+        hit = False
+        changes: list[list[str]] = []
+
+        def manager(argv, *args, **kwargs):
+            nonlocal starts, hit
+            if argv == reset:
+                changes.append(argv)
+                starts = 0
+            elif argv == [*prefix, "restart", _UNIT]:
+                changes.append(argv)
+                hit = starts >= START_LIMIT_BURST
+                starts += not hit
+            return (down if hit else up)(argv, *args, **kwargs)
+
+        with patch("kiro_crew.service.linux.subprocess.run", side_effect=manager):
+            reports = [svc_linux.restart() for _ in range(START_LIMIT_BURST + 1)]
+
+        assert [r.ok for r in reports] == [True] * (START_LIMIT_BURST + 1), reports
+        assert changes == [reset, [*prefix, "restart", _UNIT]] * (START_LIMIT_BURST + 1)
+
+    def test_a_refused_reset_failed_does_not_stop_the_restart(self):
+        """Clearing the start count is best-effort: the restart decides the outcome."""
+        from kiro_crew.service import linux as svc_linux
+
+        running = _fake_systemctl(system=_RUNNING, user=None)
+        verbs = []
+
+        def manager(argv, *args, **kwargs):
+            verbs.extend(v for v in ("reset-failed", "restart") if v in argv)
+            if "reset-failed" in argv:
+                return subprocess.CompletedProcess(argv, 1, "", "Access denied")
+            return running(argv, *args, **kwargs)
+
+        with patch("kiro_crew.service.linux.subprocess.run", side_effect=manager):
+            report = svc_linux.restart()
+
+        assert verbs == ["reset-failed", "restart"]
+        assert report.ok is True
+
     def test_restart_reports_a_manager_that_vanished_mid_window_as_unconfirmed(self):
         """The bus goes away between the restart and the re-read: the unit's
         health is UNKNOWN — not "exits on start", not "restarted" — so the kind
@@ -1084,7 +1142,8 @@ class TestLinuxStatusNamesAStaleLoadedUnit:
 class TestLinuxStatusNamesAUnitStartingTheInstallerVenv:
     """``service status`` names a LOADED ``ExecStart`` program in the legacy
     ``crew-venv`` once ``crew-venv-current`` names a tree an in-app update
-    installed, with the command that points the unit through the link."""
+    installed, with the command that points the unit through the link, and one
+    inside a Toolbox version dir, with the remedy that names the launcher."""
 
     @pytest.fixture(autouse=True)
     def _not_root(self, _floor_monkeypatch, tmp_path):
@@ -1186,6 +1245,37 @@ class TestLinuxStatusNamesAUnitStartingTheInstallerVenv:
         value = named[0].rpartition(" at `")[2].partition("`")[0]
         assert value == systemd_quote(str(stable)), named
         assert "%%" in value, named
+
+    def test_a_unit_starting_a_removed_toolbox_version_dir_names_the_launcher(
+        self, _floor_monkeypatch, tmp_path
+    ):
+        toolbox = tmp_path / ".toolbox"
+        current = toolbox / "tools" / "kirocrew" / "0.14.0"
+        launcher, script = toolbox / "bin" / "kirocrew", current / "bin" / "kirocrew"
+        mine = current / "python3.12" / "bin" / "kirocrew"
+        for path in (launcher, script, mine):
+            path.parent.mkdir(parents=True)
+            path.write_text("#!/bin/sh\n", encoding="utf-8")
+            path.chmod(0o755)
+        _floor_monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        _floor_monkeypatch.setattr(sys, "executable", str(mine.parent / "python3"))
+        # Never created: the update that installed 0.14.0 removed it.
+        program = toolbox / "tools" / "kirocrew" / "0.13.1.2" / "python3.12" / "bin" / "kirocrew"
+        phrase = "from a Toolbox version folder"
+
+        system = [line for line in self._status(program).splitlines() if phrase in line]
+        assert len(system) == 1, system
+        assert f"`{program}`" in system[0], system
+        assert "re-run `kirocrew service install` without `sudo`" in system[0], system
+        user = [line for line in self._status(program, user=True).splitlines() if phrase in line]
+        assert len(user) == 1, user
+        assert f" at `{systemd_quote(str(launcher))}`, then run" in user[0], user
+        assert "`systemctl --user reset-failed kirocrew.service`" in user[0], user
+        assert "`systemctl --user restart kirocrew`" in user[0], user
+        assert phrase not in self._status(launcher)
+        # Without the script the launcher execs, this build's unit names the version dir too.
+        script.unlink()
+        assert phrase not in self._status(program)
 
 
 class TestLinuxStatusNamesALoadedStartLimitOtherThanTheUnits:

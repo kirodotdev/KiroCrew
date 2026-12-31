@@ -159,6 +159,31 @@ async def test_turn_gate_picks_up_admission_enabled_by_config(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_store_that_did_not_open_is_retried_with_the_limits_unchanged(
+    tmp_path, monkeypatch
+):
+    limits = _limits()
+    storeless = ag.AdmissionService(None, limits=limits, slices=SliceManager())
+    store = WorkStore(TaskStore(tmp_path / "retry.db").open())
+    opened: list[WorkStore | None] = [None, store]
+    monkeypatch.setattr(ag, "_load_limits", lambda: limits)
+    monkeypatch.setattr(ag, "_open_default_store", lambda: opened.pop(0))
+    monkeypatch.setattr(ag, "_start_ticker", lambda service: None)
+    monkeypatch.setattr(ag, "_SERVICE_LOOP", asyncio.get_running_loop())
+    ag.install_service(storeless)
+    try:
+        monkeypatch.setattr(ag, "_last_config_at", -1e9)
+        assert await ag.current_service() is storeless
+        monkeypatch.setattr(ag, "_last_config_at", -1e9)
+        reopened = await ag.current_service()
+        assert reopened is not storeless and reopened._store is store
+        assert reopened._slices is storeless._slices
+    finally:
+        ag.install_service(None)
+        store.tasks.close()
+
+
+@pytest.mark.asyncio
 async def test_turn_gate_without_a_gateway_service_stays_off(monkeypatch):
     monkeypatch.setattr(ag, "_SERVICE", None)
     assert await turn_gate.admission_on() is False
@@ -229,16 +254,19 @@ def test_concurrent_service_callers_share_initialization_across_loops(
 
 @pytest.mark.asyncio
 async def test_gateway_start_builds_the_service_before_any_restored_turn(monkeypatch):
-    """The startup restore builds admission's service before it pauses or restores.
+    """The startup restore builds admission's service before it restores a chat.
 
     A channel turn then finds a service from the first message on, so an
     enabled config gates it even before any HTTP admission call.
     """
     from unittest.mock import AsyncMock, MagicMock
 
+    from restore_window_helpers import no_pause_between_tries
+
     from kiro_crew.dashboard import server
     from kiro_crew.shared_crew import wiring
 
+    no_pause_between_tries(monkeypatch, tries=1)
     order: list[str] = []
     state = MagicMock()
 
@@ -248,8 +276,8 @@ async def test_gateway_start_builds_the_service_before_any_restored_turn(monkeyp
     async def build():
         order.append("service")
 
-    async def pause(_what):
-        order.append("pause")
+    async def restore(*_args, **_kwargs):
+        order.append("restore")
         raise _Stop
 
     def install(gateway):
@@ -258,10 +286,10 @@ async def test_gateway_start_builds_the_service_before_any_restored_turn(monkeyp
 
     monkeypatch.setattr(wiring, "install", install)
     monkeypatch.setattr(ag, "current_service", AsyncMock(side_effect=build))
-    monkeypatch.setattr(server.cautious_boot, "pause_before", pause)
+    monkeypatch.setattr(server.chat, "restore_open_slots_async", restore)
     with pytest.raises(_Stop):
         await server._restore_dashboard_sessions(state, MagicMock())
-    assert order == ["wiring", "service", "pause"]
+    assert order == ["wiring", "service", "restore"]
 
 
 def test_admission_on_builds_nothing_without_an_installed_service(monkeypatch):

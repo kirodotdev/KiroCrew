@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 
 from kiro_crew.skills import _BUILTIN_SKILLS_DIR, SkillsLoader, _iter_skill_files
 from kiro_crew.testing.fixtures import seeded_home
+from kiro_crew.testing.wait import default_timeout
 
 _DESCRIPTION = (
     "Classify a red test as a real regression, a flake, or an environment "
@@ -14,11 +17,27 @@ _DESCRIPTION = (
 _TRIGGERS = "flaky test, red shard, rerun failed, triage failure"
 
 
+@contextmanager
+def _loader(home: Path) -> Iterator[SkillsLoader]:
+    """A loader over *home*'s skills whose worker has ended when the block exits.
+
+    ``close()`` does not wait for the catalog worker, and a build or prune still
+    running there keeps the search index open. ``seeded_home`` deletes *home* right
+    after the block, so the index must be closed by then.
+    """
+    loader = SkillsLoader(skills_path=home / "skills", install_builtins=False)
+    try:
+        yield loader
+    finally:
+        loader.close()
+        worker = loader._catalog_worker
+        if worker is not None:
+            worker.join(timeout=default_timeout())
+            assert not worker.is_alive(), "the catalog worker outlived its loader"
+
+
 def test_skills_custom_fixture_drives_live_and_pending_readers() -> None:
-    with (
-        seeded_home("skills-custom") as home,
-        closing(SkillsLoader(skills_path=home / "skills", install_builtins=False)) as loader,
-    ):
+    with seeded_home("skills-custom") as home, _loader(home) as loader:
         pending_dir = home / "skills" / "auto" / ".pending" / "flaky-triage"
         meta_file = pending_dir / ".meta.json"
         assert pending_dir.is_dir()
@@ -52,10 +71,7 @@ def test_skills_custom_fixture_drives_live_and_pending_readers() -> None:
         assert approved == {"release-notes", "auto/flaky-triage"}
         assert approved.isdisjoint(builtin_names)
 
-    with (
-        seeded_home("skills-custom") as home,
-        closing(SkillsLoader(skills_path=home / "skills", install_builtins=False)) as loader,
-    ):
+    with seeded_home("skills-custom") as home, _loader(home) as loader:
         assert loader.dismiss_pending_skill("flaky-triage") is True
         assert loader.list_pending_skills() == []
         assert {entry["key"] for entry in loader.list_skills()} == {"release-notes"}

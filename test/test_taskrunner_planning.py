@@ -430,6 +430,20 @@ class TestSelfReview:
         assert step.error.startswith("Self-review could not verify the step")
 
     @pytest.mark.asyncio
+    async def test_review_reports_a_codex_setting_refusal(self, tmp_path: Path) -> None:
+        from kiro_crew.session_allocation_parts.errors import TaskSessionModelError
+
+        sessions = _make_mock_sessions()
+        refusal = "Codex could not apply the Task Runner reasoning effort."
+        sessions.open_task_session = AsyncMock(side_effect=TaskSessionModelError(refusal))
+        runner = TaskRunner(sessions=sessions, auto_test=False, work_dir=tmp_path)
+        run = TaskRun(spec_path=str(tmp_path / "t.md"), spec_content="s")
+        step = Step(index=1, title="Test", description="d")
+
+        assert await runner.self_review(run, step) is False
+        assert step.error == f"Self-review could not verify the step: {refusal}"
+
+    @pytest.mark.asyncio
     async def testself_review_no_diff_on_a_git_run_is_unverified(self, tmp_path: Path) -> None:
         """A git run whose step left no diff has nothing to review: not passed."""
         sessions = _make_mock_sessions()
@@ -714,7 +728,7 @@ class TestEdgeCases:
 
     @pytest.mark.asyncio
     async def testself_review_fail_then_retry_succeeds(self, tmp_path: Path) -> None:
-        """Self-review fails → step retried → succeeds without second review."""
+        """Self-review fails → step retried → the re-run is reviewed too."""
         sessions = _make_mock_sessions()
         provider = _make_mock_provider("done")
         sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
@@ -726,7 +740,7 @@ class TestEdgeCases:
 
         review_calls = 0
 
-        async def _review_once(r, s, sessions, agent, session_key="", *, ctx=None):
+        async def _review_once(r, s, sessions, agent, session_key="", *, ctx=None, **_kw):
             nonlocal review_calls
             review_calls += 1
             if review_calls == 1:
@@ -738,8 +752,7 @@ class TestEdgeCases:
             success = await runner._execute_single_task(run, step, "key")
 
         assert success is True
-        # Self-review called once (not called again after retry)
-        assert review_calls == 1
+        assert review_calls == 2
 
     def test_group_parallel_tasks_deadlock(self) -> None:
         """Steps with circular deps → fallback to sequential."""

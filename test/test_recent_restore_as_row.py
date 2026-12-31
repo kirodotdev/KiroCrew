@@ -7,6 +7,7 @@ history still pages in from disk in full.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -130,7 +131,7 @@ async def test_a_foldered_row_saves_back_byte_for_byte_after_it_loads(home):
 
     slot.append("user", "new", "msg msg-u", ts="2026-03-24T00:00:00")
     slot.drain()
-    cp._save_slot_to_history(state, slot, force=True)
+    await asyncio.to_thread(cp._save_slot_to_history, state, slot, force=True)
 
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()[1:]]
     assert [r["content"] for r in rows] == [f"m{i}" for i in range(ROWS)] + ["new"]

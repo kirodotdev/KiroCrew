@@ -56,7 +56,12 @@ import {
   type ThemeSoundDetail,
 } from '../hooks/themeSound'
 import { MC_NOTIFICATION_EVENT, type McNotificationDetail } from '../hooks/notificationEvent'
-import { isSoundMuted, loadSoundSettings, themeTriggerForNotification } from '../hooks/useNotificationSound'
+import {
+  isSoundMuted,
+  loadSoundSettings,
+  themeTriggerForNotification,
+  type SoundSettings,
+} from '../hooks/useNotificationSound'
 import { useIsNarrowViewport } from '../hooks/useIsMobile'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
@@ -108,6 +113,13 @@ const topbarUrl = (slug: string, mode: string) =>
 const isSafeId = (s: string) => /^[a-z0-9-]{1,64}$/.test(s)
 /** A theme:sound name must be a bare audio filename (no path, allowed ext). */
 const isSafeAudioFile = (s: string) => /^[a-z0-9-]{1,64}\.(mp3|ogg|wav)$/.test(s)
+
+/** True while the Sound card keeps the dashboard silent: "Play sound on new
+ *  notifications" is off, the volume is 0, a timed mute runs or the time is
+ *  outside the sound hours. Every theme pack sound follows it. */
+function isSoundCardSilent(settings: SoundSettings): boolean {
+  return !settings.enabled || settings.volume <= 0 || isSoundMuted(settings)
+}
 
 /**
  * Normalize one raw `assets.overlays` entry into a `ThemeOverlayDecl`, tolerating
@@ -232,7 +244,11 @@ function ConsentDialogShell({ onEscape, initialFocusRef, children }: {
 }
 
 export default function ThemeExperienceLayer() {
-  const { theme: mode, colorTheme, customThemeDataMap } = useTheme()
+  // The pack is the STORED pick, so its choice and persona consent stay
+  // reachable. While the Contrast setting paints High Contrast instead
+  // (`paintedTheme` differs), the pack's overlays, top-bar strip and sounds stay off.
+  const { theme: mode, colorTheme, paintedTheme, customThemeDataMap } = useTheme()
+  const paintHeld = paintedTheme !== colorTheme
 
   // A remote Crew is a separate SPA in a full-bleed iframe; switching Crews only
   // toggles `display` on the local dashboard's wrapper inside `App`. This layer is
@@ -330,8 +346,8 @@ export default function ThemeExperienceLayer() {
   const dialogAnswered = failed ? failed.answered : experience.answered
   const showConsent = anyExperience && dialogAsk.length > 0
   // While the dialog is open nothing of the experience runs.
-  const soundsOn = experience.sounds && !showConsent
-  const overlaysOn = experience.overlays && !showConsent
+  const soundsOn = experience.sounds && !showConsent && !paintHeld
+  const overlaysOn = experience.overlays && !showConsent && !paintHeld
 
   const reduced = useReducedMotion()
   const [muted, setMuted] = useState(() => safeGetItem(MUTE_KEY) === '1')
@@ -522,7 +538,13 @@ export default function ThemeExperienceLayer() {
   )
   useEffect(() => {
     const prev = prevAudioRef.current
-    if (prev && prev.slug && prev.slug !== slug && prev.canPlay) {
+    // While the Sound card keeps the dashboard silent, the activate and
+    // deactivate cues and the ambient bed stay silent as well.
+    // shortcut: the Sound card is read once per activation, so a later change
+    // neither starts nor stops the ambient bed until the next activation;
+    // follow the setting live if users need it.
+    const soundCardSilent = isSoundCardSilent(loadSoundSettings())
+    if (prev && prev.slug && prev.slug !== slug && prev.canPlay && !soundCardSilent) {
       const d = prev.manifest?.triggers?.deactivate
       if (d && typeof d.src === 'string') {
         enqueueAudio(`${assetBase(prev.slug)}/${d.src}`, {
@@ -533,14 +555,16 @@ export default function ThemeExperienceLayer() {
       }
     }
     if (audioEnabled && slug && activatedForSlugRef.current !== slug) {
-      playTrigger('activate')
       const amb = assets?.audio?.ambient
-      if (amb && typeof amb.src === 'string') {
-        enqueueAudio(`${assetBase(slug)}/${amb.src}`, {
-          volume: amb.volume,
-          loop: amb.loop !== false,
-          fadeIn: amb.fadeIn,
-        })
+      if (!soundCardSilent) {
+        playTrigger('activate')
+        if (amb && typeof amb.src === 'string') {
+          enqueueAudio(`${assetBase(slug)}/${amb.src}`, {
+            volume: amb.volume,
+            loop: amb.loop !== false,
+            fadeIn: amb.fadeIn,
+          })
+        }
       }
       // Mark this (slug, enabled) activation done so an unrelated theme-list
       // rebuild (fresh `assets` identity, same content) can't replay the cue or
@@ -571,17 +595,21 @@ export default function ThemeExperienceLayer() {
   // given notification, and a category the user chose a sound for in Settings
   // keeps that sound. playTrigger self-gates on consent/mute/reduced-motion + a
   // matching manifest entry, so an event with no matching trigger (or a muted
-  // theme) is a silent no-op. Only attach while Sounds is on.
+  // theme) is a silent no-op. Only attach while Sounds is on. Both listeners also
+  // follow the notification sound settings the built-in tone follows: they stay
+  // silent while "Play sound on new notifications" is off, the notification
+  // volume is 0, a timed mute runs or the time is outside the sound hours.
   useEffect(() => {
     if (!soundsOn) return
     const onThemeSound = (e: Event) => {
-      if (isSoundMuted(loadSoundSettings())) return
+      const settings = loadSoundSettings()
+      if (isSoundCardSilent(settings)) return
       const trig = (e as CustomEvent<ThemeSoundDetail>).detail?.trigger
       if (typeof trig === 'string' && trig) playTrigger(trig)
     }
     const onNotification = (e: Event) => {
       const settings = loadSoundSettings()
-      if (isSoundMuted(settings)) return
+      if (isSoundCardSilent(settings)) return
       const kind = (e as CustomEvent<McNotificationDetail>).detail?.kind
       const trig = themeTriggerForNotification(kind, settings, activeThemeSoundTriggers())
       if (trig) playTrigger(trig)
@@ -740,7 +768,10 @@ export default function ThemeExperienceLayer() {
         // Spec §3.3/§4.3: payload is a trigger NAME resolved via the manifest.
         // BACKWARD-COMPAT: if there's no manifest match but the payload carries a
         // legacy bare `name` filename (the shipped sample uses it), play that.
-        if (!audioEnabled || !slug) return
+        // While the Sound card keeps the dashboard silent a frame's sound
+        // request stays silent too, read on each request so it follows the
+        // Sound card live.
+        if (!audioEnabled || !slug || isSoundCardSilent(loadSoundSettings())) return
         const trig = data.trigger
         if (typeof trig === 'string' && assets?.audio?.triggers?.[trig]) {
           playTrigger(trig)

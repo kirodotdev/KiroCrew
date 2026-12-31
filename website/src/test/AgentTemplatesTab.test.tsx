@@ -14,6 +14,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
@@ -118,8 +119,8 @@ function renderTab() {
 const EDITOR_CHAIN_TIMEOUT_MS = 5000
 const EDITOR_CHAIN = { timeout: EDITOR_CHAIN_TIMEOUT_MS }
 
-/** The six background-subagent refs the one-click button adds, in order. */
-const SPAWN_FAMILY = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release'].map(t => `@kirocrew-core/${t}`)
+/** The seven background-subagent refs the one-click button adds, in order. */
+const SPAWN_FAMILY = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release', 'spawn_stop'].map(t => `@kirocrew-core/${t}`)
 
 const option = (name: string) => screen.getByRole('option', { name: new RegExp(`^${name}\\b`) })
 
@@ -265,6 +266,26 @@ describe('AgentTemplatesTab roster', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/members?member=pr-bot')
   })
 
+  it('names the conductor-mode use before a delete and in the refusal', async () => {
+    mockApi.agentTemplates.mockResolvedValue({
+      templates: [row({ name: 'reviewer', filename: 'reviewer.json', used_by: [
+        { kind: 'conductor', id: 'crew_mode_agent', label: 'conductor mode' },
+      ] })],
+    })
+    renderTab()
+    await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
+    expect(screen.getByText('Used by conductor mode')).toBeInTheDocument()
+    const items = await openMore()
+    fireEvent.click(items.find(i => i.textContent === 'Delete')!)
+    const dialog = await screen.findByRole('dialog', { name: /Can’t delete reviewer yet/ })
+    expect(mockApi.agentTemplateDelete).not.toHaveBeenCalled()
+    // The row names its kind and the config key that holds it; no Settings
+    // control edits that key, so there is no Open link to follow.
+    expect(within(dialog).getByText('Conductor mode agent')).toBeInTheDocument()
+    expect(within(dialog).getByText('agent.crew_mode_agent')).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: /Open/ })).toBeNull()
+  })
+
   it('titles an unpinned model badge as one sentence in English', async () => {
     renderTab()
     expect((await screen.findAllByTitle('Model: auto (backend default)')).length).toBeGreaterThan(0)
@@ -355,6 +376,37 @@ describe('AgentTemplatesTab editing', () => {
     await waitFor(() => expect(mockApi.agentPatch).toHaveBeenCalledTimes(1))
     expect(mockApi.agentPatch).toHaveBeenCalledWith('reviewer', { prompt: 'prompt only' })
     expect(mockApi.agentPatch.mock.calls[0][1]).not.toHaveProperty('model')
+  })
+
+  // Line breaks in a stored description (#52239): the field holds them, and Save sends them.
+  const withDescription = (description: string) => {
+    const detail = mockApi.agentDetail.getMockImplementation()!
+    mockApi.agentDetail.mockImplementation(async (name: string) => ({ ...(await detail(name)), description }))
+  }
+
+  it('keeps a multi-line description\'s line breaks through an edit, and a typed Enter adds one', async () => {
+    withDescription('zzq-line-one\nzzq-line-two')
+    renderTab()
+    const box = await screen.findByRole('textbox', { name: 'Description' })
+    await waitFor(() => expect(box).toHaveValue('zzq-line-one\nzzq-line-two'), EDITOR_CHAIN)
+    await userEvent.type(box, '{Enter}zzq-line-three')
+    fireEvent.click(screen.getByRole('button', { name: 'Save custom agent' }))
+
+    await waitFor(() => expect(mockApi.agentPatch).toHaveBeenCalledWith('reviewer', {
+      description: 'zzq-line-one\nzzq-line-two\nzzq-line-three',
+    }))
+  })
+
+  it('never resends an untouched multi-line description, Windows line breaks included', async () => {
+    withDescription('zzq-line-one\r\nzzq-line-two')
+    renderTab()
+    const prompt = await screen.findByRole('textbox', { name: 'Prompt' })
+    await waitFor(() => expect(prompt).toHaveValue('prompt of reviewer'), EDITOR_CHAIN)
+    fireEvent.change(prompt, { target: { value: 'prompt only' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save custom agent' }))
+
+    await waitFor(() => expect(mockApi.agentPatch).toHaveBeenCalledTimes(1))
+    expect(mockApi.agentPatch).toHaveBeenCalledWith('reviewer', { prompt: 'prompt only' })
   })
 
   it('writes a saved skill list into the detail cache before the refetch lands', async () => {
@@ -574,7 +626,7 @@ describe('AgentTemplatesTab actions', () => {
     await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
     const items = await openMore()
     fireEvent.click(items.find(i => i.textContent === 'Delete')!)
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('only its file is removed from “/srv/kiro-home/agents”;'))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('from “/srv/kiro-home/agents”? Chats that used it keep their history.'))
     fireEvent.click(screen.getByRole('button', { name: /New custom agent/ }))
     const dialog = await screen.findByRole('dialog', { name: 'New custom agent' })
     expect(dialog).toHaveTextContent('Saved to /srv/kiro-home/agents/<name>.json and offered in the chat picker right away.')
@@ -793,7 +845,7 @@ describe('AgentTemplatesTab actions', () => {
     renderTab()
     const add = await screen.findByTestId('tpl-allow-every-tool', {}, EDITOR_CHAIN)
     expect(add).toHaveTextContent(/^Allow every tool$/)
-    const noToolsHint = "This agent lists no tools, so it can't run commands or work with files."
+    const noToolsHint = "This agent lists no tools. It can't run commands or read and write files."
     const addedToolsHint = 'This agent file lists no tools of its own. Its sessions still get tools from added MCP servers.'
     expect(screen.getByText(session_lists_tools ? addedToolsHint : noToolsHint)).toBeInTheDocument()
     expect(screen.queryByText(session_lists_tools ? noToolsHint : addedToolsHint)).toBeNull()
@@ -1129,14 +1181,15 @@ describe('AgentTemplatesTab — the default custom agent bar (#18411)', () => {
     // bar without a second request, and a pick seeds that same entry.
     mockApi.defaultAgent.mockImplementation(() => new Promise(() => {}))
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    qc.setQueryData<DefaultAgentReadout>(defaultAgentQuery.queryKey, { default_agent: 'default', default_template: 'atlas', overridden: false })
+    qc.setQueryData<DefaultAgentReadout>(defaultAgentQuery.queryKey, { default_agent: 'default', default_template: 'atlas', default_template_stamp: 'atlas', overridden: false })
     render(<QueryClientProvider client={qc}><MemoryRouter><AgentTemplatesTab /></MemoryRouter></QueryClientProvider>)
     await waitFor(() => expect(trigger()).toHaveTextContent('atlas'))
     expect(mockApi.defaultAgent).not.toHaveBeenCalled()
     await pick('reviewer')
     await waitFor(() => expect(screen.getByTestId('default-template-saved')).toBeInTheDocument())
-    // The refetch never answers: the seeded shared entry is what the select shows.
-    expect(qc.getQueryData<DefaultAgentReadout>(defaultAgentQuery.queryKey)).toEqual({ default_agent: 'default', default_template: 'reviewer', overridden: false })
+    // The refetch never answers: the seeded shared entry is what the select shows,
+    // and its stamp moved with it, so Save as favorite meanwhile reads the new default.
+    expect(qc.getQueryData<DefaultAgentReadout>(defaultAgentQuery.queryKey)).toEqual({ default_agent: 'default', default_template: 'reviewer', default_template_stamp: 'reviewer', overridden: false })
     expect(trigger()).toHaveTextContent('reviewer')
     const defaultKeys = qc.getQueryCache().getAll().map(q => q.queryHash).filter(h => h.includes('default'))
     expect(defaultKeys).toEqual([JSON.stringify(defaultAgentQuery.queryKey)])
@@ -1252,12 +1305,26 @@ describe('AgentTemplatesTab — the default custom agent bar (#18411)', () => {
     expect(within(screen.getByTestId('default-template-bar')).queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 
+  it('keeps the read failure line up, and the picker disabled, while the failed read re-reads', async () => {
+    // A re-read of a readout that never loaded clears `error` while it runs
+    // (the failed read re-reads every 30s, and Retry starts one too).
+    mockApi.defaultAgent.mockRejectedValue(new StubApiError(500, 'boom', { code: 'config_unreadable' }))
+    renderTab()
+    await screen.findByTestId('default-template-error', {}, { timeout: 5000 })
+    const calls = mockApi.defaultAgent.mock.calls.length
+    mockApi.defaultAgent.mockImplementation(() => new Promise(() => {}))
+    fireEvent.click(within(screen.getByTestId('default-template-bar')).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(mockApi.defaultAgent).toHaveBeenCalledTimes(calls + 1))
+    expect(screen.getByTestId('default-template-error')).toHaveTextContent(/^Couldn’t read which custom agent new sessions use\.$/)
+    expect(trigger()).toBeDisabled()
+  })
+
   it('says a config.local.json pin up front and disables the picker before any pick', async () => {
     mockApi.defaultAgent.mockResolvedValue({ default_agent: 'default', default_template: 'atlas', overridden: true, override_path: '/home/u/.kiro/crew/config.local.json' })
     renderTab()
     const note = await screen.findByTestId('default-template-overridden')
     // The fact leads; the file is a second, smaller line under it.
-    expect(note.firstElementChild).toHaveTextContent(/^Set by a local config file, so it can’t be changed here\. New sessions use atlas\.$/)
+    expect(note.firstElementChild).toHaveTextContent(/^A local config file sets this\. New sessions use atlas\.$/)
     expect(within(note).getByTestId('default-template-overridden-file')).toHaveTextContent(/^File: \/home\/u\/\.kiro\/crew\/config\.local\.json$/)
     expect(trigger()).toBeDisabled()
     expect(mockApi.setDefaultAgent).not.toHaveBeenCalled()

@@ -99,6 +99,21 @@ describe('parseKiroUsagePayload warming vs settled', () => {
     expect(parseKiroUsagePayload(undefined)).toBeNull()
   })
 
+  it('keeps a bonus grant above a million and drops the int32 placeholder', () => {
+    const grant = (name: string, used: number, total: number) => ({ name, used, total, days_left: 5 })
+    const parsed = parseKiroUsagePayload({
+      usage: {
+        credits_plan: 50,
+        credits_used: 1,
+        bonus_credits: [grant('Big', 1_500_000, 2_000_000), grant('Placeholder', 1, 2_147_483_647)],
+      },
+    })
+    expect(parsed).toMatchObject({
+      bonusCredits: [{ name: 'Big', used: 1_500_000, total: 2_000_000, daysLeft: 5 }],
+    })
+    expect((parsed as KiroCreditUsage).bonusCredits).toHaveLength(1)
+  })
+
   it('maps an explicit unavailable answer to a terminal sentinel', () => {
     expect(parseKiroUsagePayload({ usage: { available: false } })).toBe('none')
     // API-key auth is not terminal: the /usage scrape reads its balance, so an unavailable answer is 'none'.

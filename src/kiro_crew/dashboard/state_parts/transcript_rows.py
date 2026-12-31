@@ -12,7 +12,16 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard.system_notices import is_harness_advisory_row, is_system_notice
+from kiro_crew.dashboard.gateway_notice import (
+    GATEWAY_NOTICE_DECISION_CARD_SAVE_FAILED,
+    GATEWAY_NOTICE_META_KEY,
+)
+from kiro_crew.dashboard.system_notices import (
+    is_gateway_subagent_card,
+    is_harness_advisory_row,
+    is_system_notice,
+    newest_first_past_file_changes_row,
+)
 from kiro_crew.history_schema import transcript_sort_key
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -35,6 +44,11 @@ def parse_cls_meta(cls_val: str) -> dict | None:
     (live WS push) so the frontend sees an identical ``meta`` structure.
     """
     if not cls_val:
+        return None
+    # Only a JSON object becomes meta, and its text opens with "{" after any
+    # whitespace. Most rows carry a CSS class ("msg msg-a"), answered here
+    # without a json.loads that can only fail.
+    if isinstance(cls_val, str) and not cls_val.lstrip().startswith("{"):
         return None
     try:
         meta = json.loads(cls_val)
@@ -60,7 +74,7 @@ def chat_message_frame(note: dict, *, include_metadata: bool) -> dict[str, Any]:
     """Serialise a broadcast note into the wire ``chat_message`` frame.
 
     ONE serialiser for both delivery doors — the WebSocket arm in
-    ``_broadcast_note`` and the SSE arm in ``handlers/updates_streams.py:api_stream``.
+    ``slots_push._broadcast`` and the SSE arm in ``handlers/updates_streams.py:api_stream``.
     They are fed the same note by ``_broadcast()``, so a field added here
     reaches both; building the frame twice is how the SSE door drifts into
     dropping ``meta`` while the WS one carries it.
@@ -227,7 +241,11 @@ def chat_message_note(slot_key: str, msg: dict, *, workspace: str | None = None)
     # it further without re-checking that meta is still absent.
     direct_meta = msg.get("meta")
     if direct_meta and isinstance(direct_meta, dict):
-        payload["meta"] = {**(payload.get("meta") or {}), **direct_meta}
+        from kiro_crew.dashboard.crew_tool_data import without_tool_data
+        from kiro_crew.dashboard.decision_card_face import without_held_page
+
+        sent = without_held_page(without_tool_data(direct_meta))
+        payload["meta"] = {**(payload.get("meta") or {}), **sent}
     # The blocked-link records of the text this frame sends, under the same
     # allowed-host scope as _prepare_messages, so the live frame and the history
     # agree on which links render as a Blocked link card. A value the row's meta
@@ -328,6 +346,10 @@ _TURN_INJECT_KINDS: frozenset[str] = frozenset(
         "automation_notice",
         "workflow",
         "heartbeat",
+        "subagent_health",
+        "terminal_run",
+        "approval_answered",
+        "webhook",
     }
 )
 
@@ -401,6 +423,10 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     (:func:`is_model_unavailable_row`). Resume would send the same turn to the
     same refused model, so the card offers the model picker instead.
 
+    A sub-agent card under the assistant role is looked through. After a restart
+    the cards of the runs it cut land below the parent turn's interruption row, and
+    a card read as the reply would leave the chat with no resume and no Resume.
+
     Selects the wording injected for the model (``_MANUAL_RESUME_MSG`` vs
     ``_MANUAL_CONTINUE_MSG``), gates whether the composer offers the Resume
     control (the ``continuable && interrupted`` composition in
@@ -470,6 +496,8 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
             ):
                 saw_compaction_result = True
             continue
+        if is_gateway_subagent_card(m):
+            continue
         if role == "inject" and m.get("content") and _is_turn_inject(meta):
             return saw_trailing_error if saw_advisory else True
         if role == "subagent":
@@ -504,6 +532,13 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
             # user, inject or assistant row returns above first.
             if is_model_unavailable_row(m) and not saw_later_opener:
                 return False
+            # A decision card's news is an error row (a Bot's chat draws no
+            # notice row), but no turn ended in it.
+            if (
+                isinstance(meta, dict)
+                and meta.get(GATEWAY_NOTICE_META_KEY) == GATEWAY_NOTICE_DECISION_CARD_SAVE_FAILED
+            ):
+                continue
             saw_trailing_error = True
     # The walk ran off the start of the window without meeting a conversational
     # row: a long turn can push its own opener and reply into the frozen prefix,
@@ -511,6 +546,66 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     # the assistant branch above honors -- the turn ended in it and nothing
     # newer proves completion -- so it decides the same way.
     return saw_trailing_error
+
+
+def holds_spoken_row(messages: list[dict]) -> bool:
+    """True when *messages* hold a user or assistant row with content; a system notice
+    such as a compaction notice is scaffolding."""
+    return any(
+        m.get("role") in ("user", "assistant")
+        and bool(m.get("content"))
+        and not is_system_notice(m.get("role"), m.get("meta"))
+        for m in messages
+    )
+
+
+def unspoken_request_rows(rows: list[dict]) -> list[dict]:
+    """The rows of the turn at the end of *rows*, from the message that opened it, when no
+    person typed that message (a webhook's, a cron delivery's); else none.
+
+    Not for a heartbeat's prompt, which is the owner's own text.
+    """
+    for i in range(len(rows) - 1, -1, -1):
+        row = rows[i]
+        meta = row.get("meta")
+        kind = meta.get("injectKind") if isinstance(meta, dict) else None
+        if row.get("role") == "inject" and kind in TURN_OPENING_INJECT_KINDS:
+            return [] if kind == "heartbeat" else rows[i:]
+        if row.get("role") in ("user", "nudge", "subagent"):
+            return []
+    return []
+
+
+def holds_conversation(messages: list[dict], *, older_rows: bool) -> bool:
+    """True when *messages*, a slot's window, hold a real turn to continue FROM.
+
+    The conversation's floor qualifies: a user or assistant row with content
+    (:func:`holds_spoken_row`), or an ``inject`` row that opened a turn of its own
+    (:data:`TURN_OPENING_INJECT_KINDS`: a webhook's message, a heartbeat's prompt),
+    which delivered to an unused chat is the only request there. A recovery or a
+    replay goes on with the rows above it, so alone it is no request. Rows are walked
+    with the same skip rules as ``is_turn_interrupted``, so the two cannot disagree
+    about what the floor is.
+
+    With *older_rows* (rows older than the window are on disk), a ``tool`` row
+    qualifies too: a long turn pushes its own opener and reply out of the window
+    and leaves its tool rows here. An error row or notices alone are no turn of
+    their own and never qualify.
+    """
+    if holds_spoken_row(messages):
+        return True
+    saw_tool = False
+    for m in messages:
+        meta = m.get("meta")
+        if (
+            m.get("role") == "inject"
+            and m.get("content")
+            and isinstance(meta, dict)
+            and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS
+        ):
+            return True
+        saw_tool = saw_tool or m.get("role") == "tool"
+    return older_rows and saw_tool
 
 
 #: How long an interrupted turn stays on offer to the bulk Resume: a week, the
@@ -552,13 +647,15 @@ def newest_error_is_sign_in(messages: list[dict]) -> bool:
     session's row names the sign-in first, as the composer's hint does.
     ``test/fixtures/sign_in_newest_rows.json`` holds both to the same answers.
     """
-    for m in reversed(messages):
+    for m in newest_first_past_file_changes_row(messages):
         role = m.get("role")
         meta = m.get("meta")
         if not isinstance(meta, dict):
             meta = {}
         if role == "error":
             return m.get("kind") in _SIGN_IN_KINDS or meta.get("kind") in _SIGN_IN_KINDS
+        if is_gateway_subagent_card(m):
+            continue
         if role in ("assistant", "nudge", "subagent") or (role == "user" and not meta.get("steer")):
             return False
         if role == "inject" and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS:

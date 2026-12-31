@@ -22,8 +22,11 @@ from member_essential_context_helpers import (
 )
 
 from conftest import make_dir_link, requires_symlinks
+from kiro_crew import context_omissions, crewmate_prompts
 from kiro_crew import member_essential_context as _mec
+from kiro_crew import pinned_fs
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.member_essential_context import ESSENTIAL_MAX_CHARS, MemberEssentialContextError
 
 # Fixtures shared with the sibling modules, bound by assignment so pytest registers
@@ -247,6 +250,142 @@ def test_over_budget_declared_resources_leave_out_the_tail_and_the_turn_runs(env
     assert len(warned) == 1 and "g3.md" in warned[0].getMessage()
 
 
+def _over_budget_guides(env) -> dict[str, str]:
+    """Four declared guides that together overflow the envelope, by absolute path."""
+    names = [f"context/g{i}.md" for i in range(4)]
+    (env.project / "context").mkdir()
+    body = "y" * (ESSENTIAL_MAX_CHARS // 3)
+    guides = {}
+    for i, name in enumerate(names):
+        text = f"GUIDE_{i}_HEAD\n" + body
+        (env.project / name).write_text(text, encoding="utf-8")
+        guides[str(env.project / name)] = text
+    _declare_resources(env, names)
+    return guides
+
+
+def test_guides_the_engine_already_loaded_cost_only_their_header(env, caplog):
+    """A guide whose body equals its launch-record entry is kept, uncounted and unnamed.
+
+    The native form, the one the session receives, carries every held guide's
+    header and no notice; nothing is logged at warning. The complete form, what
+    a session that does not hold them receives, is fitted on full bodies as
+    before.
+    """
+    guides = _over_budget_guides(env)
+    native_out: list[str] = []
+    with caplog.at_level("WARNING"):
+        envelope = env.builder._build_v2_essentials(
+            env.store,
+            member=env.member,
+            project=str(env.project),
+            native_documents=dict(guides),
+            native_envelope_out=native_out,
+        )
+    native = native_out[0]
+    assert "essential-context#omitted" not in native
+    for path in guides:
+        assert f"[Essential source: {path}]" in native
+    assert "GUIDE_0_HEAD" not in native and "GUIDE_3_HEAD" not in native
+    assert "GUIDE_0_HEAD" in envelope and "GUIDE_3_HEAD" not in envelope
+    assert "[Essential source: essential-context#omitted]" in envelope
+    assert len(envelope) <= ESSENTIAL_MAX_CHARS
+    assert not [r for r in caplog.records if "left out" in r.getMessage()]
+
+
+@pytest.mark.skipif(
+    not pinned_fs.supports_pinned_tree_walk(),
+    reason="folder steering refuses to walk by name on this platform",
+)
+def test_folder_steering_is_fitted_against_the_native_form(env, tmp_path):
+    """Room the held guides leave in the native form goes to folder steering."""
+    guides = _over_budget_guides(env)
+    folder = tmp_path / "folder-steering"
+    folder.mkdir()
+    (folder / "rules.md").write_text(
+        "FOLDER_RULES_HEAD\n" + "z" * (ESSENTIAL_MAX_CHARS // 2), encoding="utf-8"
+    )
+    native_out: list[str] = []
+    with context_omissions.collect() as omitted:
+        envelope = env.builder._build_v2_essentials(
+            env.store,
+            member=env.member,
+            project=str(env.project),
+            native_documents=dict(guides),
+            native_envelope_out=native_out,
+            steering_dirs=(str(folder),),
+        )
+    assert "FOLDER_RULES_HEAD" in native_out[0]
+    assert "FOLDER_RULES_HEAD" not in envelope
+    assert context_omissions.FOLDER_STEERING not in omitted
+    assert context_omissions.MEMBER_GUIDES not in omitted
+
+
+def test_held_headers_leave_silently_when_even_they_do_not_fit():
+    """A core that fits is never refused because held guides' headers do not."""
+    from kiro_crew.context_assembly.member import _fit_member_guides_into_envelope
+    from kiro_crew.member_essential_context import render_essentials
+
+    core = ("template://bot#prompt", "c" * (ESSENTIAL_MAX_CHARS - 2_000))
+    held = [(f"/repo/context/{'g' * 80}{i}.md", "") for i in range(60)]
+    unheld = ("/repo/context/plain.md", "PLAIN_HEAD")
+    documents = [core, *held, unheld]
+    fitted, _ = _fit_member_guides_into_envelope(
+        documents,
+        frozenset(source for source, _ in [*held, unheld]),
+        identity="[MEMBER IDENTITY] Bot",
+        owner="bot",
+        held=frozenset(source for source, _ in held),
+    )
+    rendered = render_essentials(fitted, identity="[MEMBER IDENTITY] Bot")
+    assert core in fitted and len(rendered) <= ESSENTIAL_MAX_CHARS
+    assert any(source in dict(held) for source, _ in fitted)
+    named = [body for source, body in fitted if source == "essential-context#omitted"]
+    assert all(source not in body for source, _ in held for body in named)
+
+
+@pytest.mark.parametrize("record", ["none", "differs"])
+def test_guides_the_engine_does_not_hold_verbatim_are_still_left_out(env, record):
+    """No launch record, or one whose body differs, keeps full-body accounting.
+
+    A kiro-cli record past its byte gate reads as no record
+    (``native_context_documents``), so it lands in the first case.
+    """
+    guides = _over_budget_guides(env)
+    native = {} if record == "none" else {path: "an older body" for path in guides}
+    native_out: list[str] = []
+    envelope = env.builder._build_v2_essentials(
+        env.store,
+        member=env.member,
+        project=str(env.project),
+        native_documents=native,
+        native_envelope_out=native_out,
+    )
+    for form in (envelope, native_out[0]):
+        assert "GUIDE_0_HEAD" in form and "GUIDE_3_HEAD" not in form
+        assert "[Essential source: essential-context#omitted]" in form
+        assert list(guides)[3] in form
+
+
+def test_the_notice_names_only_guides_the_engine_does_not_hold(env):
+    """With one guide held and the rest still over the cap, the notice skips the held one."""
+    guides = _over_budget_guides(env)
+    held = list(guides)[0]
+    native_out: list[str] = []
+    env.builder._build_v2_essentials(
+        env.store,
+        member=env.member,
+        project=str(env.project),
+        native_documents={held: guides[held]},
+        native_envelope_out=native_out,
+    )
+    header = "[Essential source: essential-context#omitted]"
+    assert header in native_out[0]
+    notice = native_out[0].split(header, 1)[1].split("[Essential source:", 1)[0]
+    assert held not in notice
+    assert any(path in notice for path in list(guides)[1:])
+
+
 def test_a_fitting_envelope_carries_no_omission_notice(env):
     assert "essential-context#omitted" not in _member_message(env)
 
@@ -267,6 +406,77 @@ def test_an_over_budget_core_still_refuses_with_the_source_named(env, core):
     ) as raised:
         _member_message(env)
     assert named in str(raised.value)
+
+
+@pytest.mark.parametrize("written_by", ["crew", "user"])
+def test_a_prompt_crew_writes_for_its_own_agent_leaves_the_guides_their_room(env, written_by):
+    """A Bot on the shipped conductor keeps the user's always-on steering.
+
+    The spec Kiro Crew's installer writes for one of its own agents carries a
+    prompt the user cannot trim, so that prompt rides on top of the cap. The same
+    name and prompt in the Bot's project is the user's own template and still
+    counts: its guides leave from the tail and a profile save that overflows the
+    core is refused, as before.
+    """
+    cfg = KiroCrewConfig.load()
+    cfg.agents["writer"].kiro_agent = "kirocrew-ledger-conductor"
+    cfg.save()
+    root = Path.home() if written_by == "crew" else env.project
+    (root / ".kiro" / "agents").mkdir(parents=True, exist_ok=True)
+    (root / ".kiro" / "agents" / "kirocrew-ledger-conductor.json").write_text(
+        json.dumps({"name": "kirocrew-ledger-conductor", "prompt": "CHARTER\n" + "c" * 40_000}),
+        encoding="utf-8",
+    )
+    steering = Path.home() / ".kiro" / "steering"
+    steering.mkdir(parents=True, exist_ok=True)
+    for i in range(5):
+        body = f"RULES_{i}_HEAD\n" + "r" * 5_000
+        (steering / f"rules-{i}.md").write_text(body, encoding="utf-8")
+    message = _member_message(env)
+    kept = [i for i in range(5) if f"RULES_{i}_HEAD" in message]
+    assert "CHARTER" in message
+    validate = dict(project=str(env.project), profile_overrides={"preferences.md": "p" * 30_000})
+    if written_by == "crew":
+        assert kept == [0, 1, 2, 3, 4]
+        assert "essential-context#omitted" not in message
+        assert env.builder._build_v2_essentials(env.store, member=env.member, **validate)
+    else:
+        assert 0 < len(kept) < 5 and kept == list(range(len(kept)))
+        assert "[Essential source: essential-context#omitted]" in message
+        # The knowledge text Kiro Crew writes for the Bot, and the newline that joins
+        # it, ride on top of the cap; the user's prompt does not.
+        limit = ESSENTIAL_MAX_CHARS + len(crewmate_prompts.text("conductor.knowledge_item")) + 1
+        with pytest.raises(MemberEssentialContextError, match=f"exceeds {limit} "):
+            env.builder._build_v2_essentials(env.store, member=env.member, **validate)
+
+
+@requires_symlinks
+def test_the_installed_prompt_read_through_a_linked_home_folder_is_still_crews(
+    env, tmp_path, monkeypatch
+):
+    """The home folder as the Bot's project reads the installer's file, by another path.
+
+    The project scan reads ``<project>/.kiro/agents`` by its resolved path, so with
+    a linked home folder as the project the installer's own file arrives under a
+    second spelling. It is still that file, so its prompt still rides on top.
+    """
+    link = tmp_path / "home-link"
+    link.symlink_to(Path.home(), target_is_directory=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: link))
+    agents = link / ".kiro" / "agents"
+    monkeypatch.setattr("kiro_crew.agent.KIRO_AGENTS_DIR", agents)
+    monkeypatch.setattr("kiro_crew.agent_discovery._KIRO_AGENTS_DIR", agents)
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / "kirocrew-ledger-conductor.json").write_text(
+        json.dumps({"name": "kirocrew-ledger-conductor", "prompt": "CHARTER"}), encoding="utf-8"
+    )
+    generated: set[str] = set()
+    documents = _mec.documents_for_member(
+        "kirocrew-ledger-conductor", str(link), generated_sources_out=generated
+    )
+    prompts = [source for source, body in documents if body == "CHARTER"]
+    assert len(prompts) == 1 and not prompts[0].startswith(str(link))
+    assert generated == set(prompts)
 
 
 def _context_settings(env, data: dict) -> tuple[str, bool]:

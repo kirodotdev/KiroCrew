@@ -192,6 +192,7 @@ async def test_claude_unreadable_probe_keeps_existing_inline_settings(monkeypatc
     result = await holds.hold_session_params("claude", "worker", params)
     assert result["_meta"]["claudeCode"]["options"] == {
         "settings": {"model": "auto"},
+        "settingsDelivery": "argv",
         "strictMcpConfig": True,
     }
     assert "strictMcpConfig" not in params["_meta"]["claudeCode"]["options"]

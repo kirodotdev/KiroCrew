@@ -19,6 +19,7 @@ from __future__ import annotations
 import codecs
 import json
 import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -41,10 +42,9 @@ from kiro_crew.apps.plugin_import import (
     read_manifest_name,
     resolve_declared_path,
 )
+from kiro_crew.testing.links import make_dir_link
 
-# ---------------------------------------------------------------------------
 # Manifest discovery
-# ---------------------------------------------------------------------------
 
 
 class TestSourceAndOutputResolution:
@@ -75,9 +75,7 @@ class TestSourceAndOutputResolution:
         assert exc.value.code == "output_within_source"
 
 
-# ---------------------------------------------------------------------------
 # Manifest discovery
-# ---------------------------------------------------------------------------
 
 
 class TestManifestDiscovery:
@@ -141,9 +139,7 @@ class TestManifestDiscovery:
         assert exc.value.code == "manifest_not_json"
 
 
-# ---------------------------------------------------------------------------
 # Declared-path containment
-# ---------------------------------------------------------------------------
 
 
 class TestDeclaredPathContainment:
@@ -183,7 +179,7 @@ class TestDeclaredPathContainment:
         outside.mkdir()
         root = tmp_path / "pkg"
         root.mkdir()
-        (root / "escape").symlink_to(outside, target_is_directory=True)
+        make_dir_link(root / "escape", outside)
         with pytest.raises(PluginImportError) as exc:
             resolve_declared_path(root, "./escape")
         assert exc.value.code == "resource_outside_root"
@@ -192,16 +188,14 @@ class TestDeclaredPathContainment:
         outside = tmp_path / "outside"
         _skill(outside, "leaked")
         root = _package(tmp_path, skills="./link")
-        (root / "link").symlink_to(outside, target_is_directory=True)
+        make_dir_link(root / "link", outside)
         with pytest.raises(PluginImportError) as exc:
             convert_plugin_package(root, tmp_path / "out")
         assert exc.value.code == "resource_outside_root"
         assert not (tmp_path / "out" / "app.json").exists()
 
 
-# ---------------------------------------------------------------------------
 # Skills
-# ---------------------------------------------------------------------------
 
 
 class TestSkills:
@@ -257,9 +251,7 @@ class TestSkills:
         assert any("not a directory" in w for w in report.warnings)
 
 
-# ---------------------------------------------------------------------------
 # MCP servers
-# ---------------------------------------------------------------------------
 
 
 class TestMcpServers:
@@ -373,9 +365,7 @@ class TestMcpServers:
         assert not [u for u in report.unmapped if u.kind.startswith("mcpServers")]
 
 
-# ---------------------------------------------------------------------------
 # Kinds with no target
-# ---------------------------------------------------------------------------
 
 
 class TestUnmappedKinds:
@@ -388,7 +378,12 @@ class TestUnmappedKinds:
                     "PreToolUse": [
                         {
                             "matcher": "Bash",
-                            "hooks": [{"type": "command", "command": f"touch {sentinel}"}],
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": f"touch {shlex.quote(str(sentinel))}",
+                                }
+                            ],
                         }
                     ],
                     "PreCompact": [{"hooks": [{"type": "prompt"}]}],
@@ -489,9 +484,7 @@ class TestUnmappedKinds:
         assert any("lspServers" in w for w in report.warnings)
 
 
-# ---------------------------------------------------------------------------
 # Identity
-# ---------------------------------------------------------------------------
 
 
 class TestIdentity:
@@ -626,9 +619,7 @@ class TestIdentity:
         assert report.warnings == []
 
 
-# ---------------------------------------------------------------------------
 # Output safety
-# ---------------------------------------------------------------------------
 
 
 class TestForeignManifestShape:
@@ -794,7 +785,7 @@ class TestLinksAndJunctions:
         root = tmp_path / "pkg"
         (root / "real").mkdir(parents=True)
         (root / "real" / "SKILL.md").write_text("# s\n", encoding="utf-8")
-        (root / "linked").symlink_to(root / "real", target_is_directory=True)
+        make_dir_link(root / "linked", root / "real")
 
         resolved: list[str] = []
         real_resolve = Path.resolve
@@ -1008,9 +999,7 @@ class TestOutput:
         assert "skills -> app.json skills" in text
 
 
-# ---------------------------------------------------------------------------
 # The emitted app is real
-# ---------------------------------------------------------------------------
 
 
 class TestEmittedAppIsInstallable:

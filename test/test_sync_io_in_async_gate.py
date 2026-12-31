@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 from pathlib import Path
 
 import gate_script_checks
@@ -30,15 +31,15 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check_sync_io_in_async.py"
 BASELINE = ROOT / ".github" / "sync-io-in-async-baseline.txt"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
-PROFILE = (
+GATE_MAP = (
     ROOT
     / "src"
     / "kiro_crew"
     / "builtin_skills"
     / "kirocrew-dev"
     / "kirocrew-prepare-pr"
-    / "profiles"
-    / "kirocrew.json"
+    / "scripts"
+    / "gate_map.json"
 )
 
 SPEC = importlib.util.spec_from_file_location("check_sync_io_in_async", SCRIPT)
@@ -82,11 +83,11 @@ class TestCiWiring:
         raise AssertionError("gate step not found")
 
     def test_prepare_pr_floor_carries_both_invocations(self) -> None:
-        # The floor ships frozen into every install, so a gate CI gains but the
-        # floor never learns about is one a contributor cannot run locally.
-        floor = PROFILE.read_text(encoding="utf-8")
-        assert "python3 scripts/check_sync_io_in_async.py --test" in floor
-        assert '"python3 scripts/check_sync_io_in_async.py"' in floor
+        # A gate CI gains but the floor never learns about is one a contributor
+        # cannot run locally.
+        gates = json.loads(GATE_MAP.read_text(encoding="utf-8"))["gates"]
+        (gate,) = [g for g in gates if "scripts/check_sync_io_in_async.py" in g["cmd"]]
+        assert gate["self_test"] is True
 
     def test_scope_helpers_coupling_is_alive(self) -> None:
         # The gate loads scripts/ratchet_scope.py, which OWNS both answers. A
@@ -457,15 +458,16 @@ class TestBaselineRatchet:
         with pytest.raises(SystemExit):
             gate._read_baseline(tmp_path / "nope.txt")
 
-    def test_malformed_baseline_line_is_rejected(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            pytest.param("not-a-count src/x.py\n", id="malformed_baseline_line"),
+            pytest.param("1 src/x.py\n2 src/x.py\n", id="duplicate_baseline_entry"),
+        ],
+    )
+    def test_bad_baseline_is_rejected(self, tmp_path: Path, text: str) -> None:
         path = tmp_path / "b.txt"
-        path.write_text("not-a-count src/x.py\n", encoding="utf-8")
-        with pytest.raises(SystemExit):
-            gate._read_baseline(path)
-
-    def test_duplicate_baseline_entry_is_rejected(self, tmp_path: Path) -> None:
-        path = tmp_path / "b.txt"
-        path.write_text("1 src/x.py\n2 src/x.py\n", encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
         with pytest.raises(SystemExit):
             gate._read_baseline(path)
 

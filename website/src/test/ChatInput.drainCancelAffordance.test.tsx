@@ -164,6 +164,17 @@ describe('the streaming drain, in full', () => {
     expect(strip).toHaveTextContent('Your dictation is kept and will be transcribed, or discard it to stop waiting.')
   })
 
+  it('says transcription is under way once the dictation has produced words', () => {
+    renderWithProviders(
+      <ComposerVoiceSliceOverride inputProps={{ ...STREAM, voiceTranscriptStarted: true, onVoiceCancel: vi.fn() }}>
+        <ChatInput {...base} />
+      </ComposerVoiceSliceOverride>,
+    )
+    const strip = screen.getByTestId('voice-status-draining')
+    expect(strip).toHaveTextContent('Transcribing your dictation.')
+    expect(strip).not.toHaveTextContent('Getting ready')
+  })
+
   it('answers what the discard does not stop, but only where a download is reported', () => {
     const { unmount } = renderWithProviders(
       <ComposerVoiceSliceOverride inputProps={{ ...STREAM, voiceDownload: DOWNLOAD, onVoiceCancel: vi.fn() }}>
@@ -171,7 +182,7 @@ describe('the streaming drain, in full', () => {
       </ComposerVoiceSliceOverride>,
     )
     expect(screen.getByTestId('voice-status-download'))
-      .toHaveTextContent('The download continues even if you discard, so nothing is fetched twice.')
+      .toHaveTextContent('The download continues even if you discard. Nothing is fetched twice.')
     unmount()
 
     // No announced stage, so there is no download to be truthful about.

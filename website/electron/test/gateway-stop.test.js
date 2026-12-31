@@ -1,3 +1,4 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 const { test } = require("node:test");
 const assert = require("node:assert");
 const http = require("http");
@@ -11,9 +12,11 @@ const {
   forceStopPort,
   classifyPortOwner,
   isKirocrewCommand,
+  isKirocrewGatewayCommand,
   markUserStop,
 } = require("../gateway-stop");
 const { listenerSecretPath } = require("../local-token");
+const { windowsGatewayExecutablePaths } = require("../windows-port");
 
 // The gateway supervisor's source: the runtime/gateway/ owners that define code
 // these pins read, then the facade, as one text because the pins hold over all of
@@ -114,7 +117,9 @@ test("postShutdown says user_stop only for a stop the user chose", async () => {
     const backendUrl = `http://127.0.0.1:${port}`;
     assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home, userStop: true }), true);
     assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home }), true);
-    assert.deepStrictEqual(bodies, ['{"user_stop":true}', ""]);
+    // A stop before the app's own relaunch says so, so the chats it cuts resume.
+    assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home, restart: true }), true);
+    assert.deepStrictEqual(bodies, ['{"user_stop":true}', "", '{"restart":true}']);
   } finally { server.close(); fs.rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -233,9 +238,12 @@ test("postShutdown does not reach for .local_secret when listener entries are re
   } finally { server.close(); fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-test("postShutdown sends nothing to localhost when the entries cover one family only", async () => {
+test("postShutdown sends nothing to localhost when the entries cover one family only", async (t) => {
   // v4 is published but not v6 (another process holds [::1]:<port>), so
-  // `localhost` may reach that other process.
+  // `localhost` may reach that other process. The host has IPv6, whatever runs this.
+  t.mock.method(os, "networkInterfaces", () => ({
+    lo: [{ address: "127.0.0.1", family: "IPv4" }, { address: "::1", family: "IPv6" }],
+  }));
   const home = tmpHomeWithSecret("home-wide");
   const { server, port, seen } = await startServer({ secret: "home-wide", status: 200 });
   writeListenerSecret(home, port, "127.0.0.1", "v4-only");
@@ -406,6 +414,7 @@ test("stopGatewayGracefully: the Windows fallback reaps the TREE, not just the g
   // real tree: the point is WHICH call the fallback makes, and a test cannot
   // portably assert on grandchildren it did not create.
   const treeKills = [];
+  const logs = [];
   // Collect EVERY 'exit' listener: stopGatewayGracefully registers more than one
   // (the resolver plus the timer-clearing cleanup), so a mock that keeps only the
   // last one never resolves and the test hangs instead of failing.
@@ -426,6 +435,7 @@ test("stopGatewayGracefully: the Windows fallback reaps the TREE, not just the g
     postShutdownFn: async () => false,
     platform: "win32",
     killTreeFn: async (pid) => { treeKills.push(pid); proc._finish(); },
+    log: (line) => logs.push(line),
   });
   assert.deepStrictEqual(
     treeKills,
@@ -433,6 +443,7 @@ test("stopGatewayGracefully: the Windows fallback reaps the TREE, not just the g
     "on Windows a failed /api/shutdown must escalate to a TREE kill; a single-pid " +
       "kill frees the port but orphans every kiro-cli and MCP child"
   );
+  assert.deepStrictEqual(logs, [], "a tree kill that succeeds logs nothing");
 });
 
 test("stopGatewayGracefully: a REJECTED tree kill still falls back to killing the pid", async () => {
@@ -464,6 +475,42 @@ test("stopGatewayGracefully: a REJECTED tree kill still falls back to killing th
     ["SIGTERM"],
     "a refused tree kill must degrade to the single-pid kill, not to no kill at all"
   );
+});
+
+test("stopGatewayGracefully: a rejected tree kill logs its code, not its message, before the single-pid kill", async () => {
+  // Without the line, a kiro-cli or MCP child the single-pid kill left running
+  // cannot be matched to the stop that left it. The message is never logged: an
+  // exec error's carries taskkill's path and output.
+  const rejections = [
+    [Object.assign(new Error("Command failed: C:\\Windows\\System32\\taskkill.exe /T /F /PID 4242\nERROR: Access is denied."), { code: 1, signal: null }), "1"],
+    [Object.assign(new Error("spawn C:\\Windows\\System32\\taskkill.exe ENOENT"), { code: "ENOENT" }), "ENOENT"],
+    [Object.assign(new Error("Command failed: C:\\Windows\\System32\\taskkill.exe"), { code: null, signal: "SIGTERM", killed: true }), "SIGTERM"],
+    [new Error("Refusing taskkill for pid 4242: process identity changed"), "refused"],
+  ];
+  for (const [rejection, code] of rejections) {
+    const events = [];
+    const proc = {
+      pid: 4242,
+      exitCode: null,
+      signalCode: null,
+      _onExit: [],
+      kill(sig) { events.push(`kill ${sig}`); this.exitCode = 1; for (const fn of this._onExit) fn(); },
+      once(event, fn) { if (event === "exit") this._onExit.push(fn); },
+    };
+    await stopGatewayGracefully(proc, {
+      backendUrl: "http://127.0.0.1:1",
+      kirocrewHome: "/nope",
+      timeoutMs: 50,
+      postShutdownFn: async () => false,
+      platform: "win32",
+      killTreeFn: async () => { throw rejection; },
+      log: (line) => events.push(line),
+    });
+    assert.deepStrictEqual(events, [
+      `gateway tree kill failed for pid=4242: ${code}; falling back to a single-pid kill`,
+      "kill SIGTERM",
+    ]);
+  }
 });
 
 test("stopGatewayGracefully: does not resolve while the tree kill is still reaping", async () => {
@@ -566,7 +613,7 @@ test("wedge recovery kills the gateway TREE, not just the wedged pid", () => {
   // that the wedge kill go through a tree-scoped path on win32, not that it use
   // any particular helper name.
   const supervisor = SUPERVISOR_FILES
-    .map((file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8"))
+    .map((file) => readSource(path.join(__dirname, "..", file), "utf8"))
     .join("\n");
   const marker = "liveness: backend unresponsive — force-killing wedged gateway";
   const at = supervisor.indexOf(marker);
@@ -615,7 +662,7 @@ test("the gateway supervisor bounds the shutdown tree kill to the hard deadline"
   // the parent alone and orphaning the tree it exists to reap), the call site
   // passes TIGHTER timeouts so the whole tree kill provably completes first.
   const supervisor = SUPERVISOR_FILES
-    .map((file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8"))
+    .map((file) => readSource(path.join(__dirname, "..", file), "utf8"))
     .join("\n");
   const start = supervisor.indexOf("function killGatewayTreeOnWindowsBounded");
   assert.notStrictEqual(
@@ -1316,4 +1363,23 @@ test("isKirocrewCommand: a composed edition's `-m kirocrew_<edition>` gateway is
   assert.ok(!isKirocrewCommand("python -m kirocrew_enterprise --port 5476 gateway"));
   assert.ok(!isKirocrewCommand("python -m kiro_crew"));
   assert.ok(!isKirocrewCommand("python -m kiro_crew run /tmp/spec.md"));
+});
+
+// The Windows bundle's `bin\kirocrew.exe` and `bin\kirocrew.cmd` start a gateway
+// with this command line; test/test_build_desktop_windows_launcher.py holds both
+// launchers to it.
+test("a gateway started by either Windows bundle launcher is ours", () => {
+  const backend = "C:\\Program Files\\Kiro Crew\\resources\\backend";
+  // The app resolves the bundle's `.cmd` and trusts the interpreter it names.
+  const trustedExecutablePaths = windowsGatewayExecutablePaths(`${backend}\\bin\\kirocrew.cmd`, {
+    accessSync: () => {},
+    realpathSync: (candidate) => candidate,
+  });
+  // The `.cmd` spells the interpreter through `bin\..`; Python may resolve it.
+  for (const python of [`${backend}\\bin\\..\\python.exe`, `${backend}\\python.exe`]) {
+    for (const name of ["kiro_crew", "kirocrew_amazon"]) {
+      const line = `"${python}" -s -P -m ${name} gateway`;
+      assert.strictEqual(isKirocrewGatewayCommand(line, { trustedExecutablePaths }), true, line);
+    }
+  }
 });

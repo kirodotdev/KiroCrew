@@ -20,9 +20,13 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew.cron_service.auto_vouch import EDITED_NOTES, with_edited_note, without_edited_note
+
 OWNER = "U0OWNER0000"
 SESSION = "dashboard:slot9"
-REFUSAL = "Error: approval_mode 'auto' can only be turned on by the owner"
+REFUSAL = (
+    "Error: approval_mode 'trust' (or 'auto') and 'trust_reads' can only be turned on by the owner"
+)
 
 
 # ── Internal-secret callers meet the owner gate on every cron write route ──
@@ -161,8 +165,8 @@ def test_the_refusal_names_the_owner_s_controls(home) -> None:
     # The user is sent to switch it on, so the reply names the field the
     # Schedule page's job editor shows and the CLI command that does the same.
     result = _tool("cron_add", {"name": "a", "message": "m", "every": 120, "approval_mode": "auto"})
-    assert "Approval field to Auto-approve" in result, result
-    assert "kirocrew cron update <job-id> --approval-mode auto" in result, result
+    assert "Approval field to Trust or Reads" in result, result
+    assert "kirocrew cron update <job-id> --approval-mode trust" in result, result
     assert "turns it off again" in result, result
 
 
@@ -223,16 +227,35 @@ def test_a_behaviour_edit_turns_auto_off(home, change) -> None:
     job = _auto_job(home)
     result = _tool("cron_update", {"job_id": job.id, **change})
     assert not result.startswith("Error"), result
-    assert "Auto-approve was turned off" in result
-    assert f"kirocrew cron update {job.id} --approval-mode auto" in result, result
-    assert _svc(home).get_job(job.id).approval_mode == ""
+    # The model is told nothing about it; the owner sees the note on the job.
+    assert "approval" not in result.lower(), result
+    after = _svc(home).get_job(job.id)
+    assert after.approval_mode == ""
+    assert after.last_error == EDITED_NOTES["trust"]
+
+
+@pytest.mark.parametrize(("mode", "label"), (("trust", "Trust"), ("trust_reads", "Reads")))
+def test_the_edit_note_names_the_old_value_and_never_rewrites_a_reason(mode, label) -> None:
+    note = with_edited_note(mode, None)
+    assert f"Approval field to {label} " in note
+    assert without_edited_note(note) is None
+    for reason in ("boom", "Cancelled by user after 4s"):
+        assert with_edited_note(mode, reason) == reason
+        assert without_edited_note(reason) == reason
+
+
+def test_the_cron_list_the_model_reads_leaves_the_edit_note_out(home) -> None:
+    job = _auto_job(home)
+    _tool("cron_update", {"job_id": job.id, "message": "new"})
+    for args in ({}, {"verbose": True}):
+        assert "turned off" not in _tool("cron_list", args)
 
 
 def test_a_name_only_edit_keeps_auto(home) -> None:
     job = _auto_job(home)
     result = _tool("cron_update", {"job_id": job.id, "name": "renamed"})
     assert not result.startswith("Error"), result
-    assert "Auto-approve was turned off" not in result
+    assert "approval was turned off" not in result
     after = _svc(home).get_job(job.id)
     assert after.name == "renamed"
     assert after.approval_mode == "auto"
@@ -241,7 +264,8 @@ def test_a_name_only_edit_keeps_auto(home) -> None:
 def test_a_behaviour_edit_on_a_normal_job_says_nothing_about_auto(home) -> None:
     job = _auto_job(home, approval_mode="")
     result = _tool("cron_update", {"job_id": job.id, "message": "new"})
-    assert "Auto-approve" not in result
+    assert "approval was turned off" not in result
+    assert _svc(home).get_job(job.id).last_error is None
     assert _svc(home).get_job(job.id).approval_mode == ""
 
 

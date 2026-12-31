@@ -41,6 +41,20 @@ def read_projection(session_id: str, name: str) -> Projection:
     return bundle.projection(name)
 
 
+def fold_session_from_memo(session_id: str, names: "tuple[str, ...]") -> SessionProjections:
+    """*names* for *session_id*, continued from this process's warm cell without changing it.
+
+    For a reader that runs on every growth of the unit and needs no revision, so it
+    stores nothing and mints nothing. The held bundle is only the ``since=`` of an ordinary
+    :func:`fold_session`, which reads the entries after it and writes nothing. With no
+    cell held (a unit not folded yet, or one forgotten at close) the fold resumes from the
+    savepoint, as any other read of the unit does, and leaves no cell behind.
+    """
+    with _session_memo_guard:
+        held = _session_memos.get((str(data_home()), session_id))
+    return fold_session(session_id, names, since=held.bundle if held is not None else None)
+
+
 # --------------------------------------------------------------------------- #
 # A session's folds, kept warm
 # --------------------------------------------------------------------------- #
@@ -131,9 +145,9 @@ class WarmSession(NamedTuple):
     """What :func:`fold_session_warm` answers.
 
     ``changed`` names the folds whose revision this pass MINTED, in registry order --
-    the ones whose value differs from the last one this process handed out. It is what
-    the eager folder publishes, and why an entry that moved only ``status`` costs one
-    event rather than seven.
+    the ones whose value differs from the last one this process handed out. The eager
+    folder does not publish from it: a reader may have minted first, so the folder
+    compares ``revisions`` with the last revision it published.
     """
 
     bundle: SessionProjections

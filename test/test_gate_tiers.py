@@ -28,6 +28,7 @@ from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 import pytest
+from denied_builtins_on import config_with_builtins_on, manager_with_builtins_on
 
 from kiro_crew import hooks
 from kiro_crew import security as security_mod
@@ -40,7 +41,6 @@ from kiro_crew.hooks import (
     GateRule,
     GateTier,
     HookManager,
-    HooksConfig,
     ToolCall,
     UserDeniedPattern,
     gate_tier_problems,
@@ -63,6 +63,10 @@ _BROWSER_SITES = ("https://www.example.com/watch",)
 #: The app whose own agent calls the tool its manifest declares, on its own cron run.
 _TOOLS_APP = "clock"
 _TOOLS_AGENT = "clock-keeper"
+
+
+#: The desktop agent's own chat, the one ``desktop-drawing`` answers.
+_DESKTOP_CHAT = "dashboard:desk"
 
 
 class Scenario(NamedTuple):
@@ -292,6 +296,29 @@ TIER_SCENARIOS: tuple[Scenario, ...] = (
         ),
     ),
     Scenario(
+        "desktop-drawing",
+        TOOL_AUTO_APPROVE,
+        ToolCall(
+            title="Running: @kirocrew-core/screen_draw",
+            mcp_server="kirocrew-core",
+            mcp_tool="screen_draw",
+            identity_trusted=True,
+        ),
+        surface={"session_key": _DESKTOP_CHAT},
+        flags={"read_only": False},
+    ),
+    Scenario(
+        "quiet-end",
+        TOOL_AUTO_APPROVE,
+        ToolCall(
+            title="Running: @kirocrew-core/nothing_to_do",
+            mcp_server="kirocrew-core",
+            mcp_tool="nothing_to_do",
+            identity_trusted=True,
+        ),
+        flags={"read_only": False},
+    ),
+    Scenario(
         "read-only",
         TOOL_AUTO_APPROVE,
         ToolCall(title="Running: ls -la", is_shell=True, command="ls -la"),
@@ -374,7 +401,13 @@ BRANCH_SCENARIOS: tuple[Scenario, ...] = (
     Scenario(
         "read-only",
         TOOL_AUTO_APPROVE,
-        ToolCall(title="Reading README.md", kind="read", mcp_tool="fs_read", identity_trusted=True),
+        ToolCall(
+            title="Reading README.md",
+            kind="read",
+            raw_params={"path": os.path.abspath(os.path.join(os.sep, "srv", "notes", "README.md"))},
+            mcp_tool="fs_read",
+            identity_trusted=True,
+        ),
         {"classifier_only": True},
     ),
     Scenario("read-only", TOOL_ALLOW, ToolCall(title=_OPAQUE), {"classifier_only": True}),
@@ -455,12 +488,14 @@ BRANCH_SCENARIOS: tuple[Scenario, ...] = (
         _FLEET,
         config={"auto_approve_tool_identities": ["@ops/list"], "confirm_tools_unknown": True},
     ),
-    # A hand-written ``auto_approve_tools`` entry keeps main's title fallback.
+    # A hand-written ``auto_approve_tools`` entry is matched against a shell call's
+    # command, not its title (``shell_grant_match``).
+    Scenario("", TOOL_ALLOW, _FORGED_IDENTITY_SHELL, config={"auto_approve_tools": ["@ops/list"]}),
     Scenario(
         "operator-grants",
         TOOL_AUTO_APPROVE,
         _FORGED_IDENTITY_SHELL,
-        config={"auto_approve_tools": ["@ops/list"]},
+        config={"auto_approve_tools": ["make report"]},
         flags={"identity_grant": False},
     ),
     *_ARGUMENT_SCENARIOS,
@@ -491,6 +526,10 @@ def gate_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # The title-only breadcrumb is logged once per process; a scenario must not
     # spend another test's "once".
     monkeypatch.setattr(hooks, "_TITLE_ONLY_GRANT_NOTED", set())
+    # The agent's ``kirocrew-core`` reads as Crew's own; its own tests are below.
+    monkeypatch.setattr(
+        hooks, "_quiet_end_is_crews", lambda agent, session_key: True, raising=False
+    )
     hooks.set_builtin_app_names([_APP])
     hooks.set_builtin_app_mcp_servers([_APP_SERVER])
     hooks.set_builtin_app_agents({_TOOLS_AGENT: _TOOLS_APP})
@@ -501,6 +540,12 @@ def gate_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(app_agent_tools, "declared_tools", lambda: (declared,))
     monkeypatch.setattr(app_tools, "app_enabled_state", lambda app: app == _TOOLS_APP)
 
+    from kiro_crew.computer_use import desktop_agent
+
+    monkeypatch.setattr(desktop_agent.platform_compat, "IS_MACOS", True)
+    monkeypatch.setattr(
+        desktop_agent.identity, "is_desktop_chat_key", lambda key: key == _DESKTOP_CHAT
+    )
     monkeypatch.setattr(
         browser_sites,
         "app_browser_sites",
@@ -530,7 +575,7 @@ def judge_scenario(scenario: Scenario, *, grants: dict[str, Any] | None = None, 
     """Judge *scenario* through a fresh gate; requires the ``gate_world`` fixture."""
     _install_governance(scenario.governance)
     config = {**scenario.config, **(grants or {})}
-    return HookManager(HooksConfig(**config)).judge(
+    return HookManager(config_with_builtins_on(**config)).judge(
         scenario.call, **{**scenario.surface, **surface}
     )
 
@@ -560,6 +605,8 @@ def test_the_table_is_the_gate_order() -> None:
         ("operator-grants", "grant"),
         ("spec-builtin-grant", "grant"),
         ("batch-guard-grant", "grant"),
+        ("desktop-drawing", "grant"),
+        ("quiet-end", "grant"),
         ("read-only", "classify"),
     ]
     targets = next(t for t in GATE_TIERS if t.name == "targets")
@@ -643,7 +690,7 @@ def test_each_shell_check_is_the_one_its_row_names(
 
     owner = hooks if hasattr(hooks, check.shell_rule) else hooks.current_context().security
     monkeypatch.setattr(owner, check.shell_rule, refuses)
-    verdict = HookManager().judge(
+    verdict = manager_with_builtins_on().judge(
         ToolCall(title="Running: git status", is_shell=True, command="git status")
     )
     assert (verdict.action, verdict.tier, verdict.reason) == (
@@ -739,14 +786,16 @@ def test_the_context_is_read_once_per_judgement(monkeypatch: pytest.MonkeyPatch)
         (scenario,) = param.values
         _install_governance(scenario.governance)
         del reads[:]
-        HookManager(HooksConfig(**scenario.config)).judge(scenario.call, **scenario.surface)
+        HookManager(config_with_builtins_on(**scenario.config)).judge(
+            scenario.call, **scenario.surface
+        )
         expected = 0 if scenario.tier == "unverifiable-shell" else 1
         assert len(reads) == expected, param.id
         ctx_mod.reset_context()
     # The title is normalized before the snapshot is taken, so a title the gate
     # cannot read is refused as a crash before the context is read at all.
     del reads[:]
-    verdict = HookManager().judge(ToolCall(title=None))  # type: ignore[arg-type]
+    verdict = manager_with_builtins_on().judge(ToolCall(title=None))  # type: ignore[arg-type]
     assert (verdict.action, verdict.tier, len(reads)) == (TOOL_DENY, "", 0)
 
 
@@ -756,7 +805,7 @@ def test_the_keyword_form_judges_the_same_call() -> None:
     for scenario in TIER_SCENARIOS:
         call = scenario.call
         _install_governance(scenario.governance)
-        keyword = HookManager(HooksConfig(**scenario.config)).on_tool_call(
+        keyword = HookManager(config_with_builtins_on(**scenario.config)).on_tool_call(
             call.title,
             resolved_agent=call.resolved_agent,
             app_run=call.app_run,
@@ -840,7 +889,7 @@ def test_every_deny_beats_every_grant(scenario: Scenario, grant: str) -> None:
             spec_parent_limits=(),
         )
         assert (
-            HookManager().judge(granted).tier == "spec-builtin-grant"
+            manager_with_builtins_on().judge(granted).tier == "spec-builtin-grant"
         ), "the grant must approve the same call shape without the deny trigger"
     else:
         call = dataclasses.replace(
@@ -851,10 +900,151 @@ def test_every_deny_beats_every_grant(scenario: Scenario, grant: str) -> None:
             TIER_SCENARIOS[-1].call, mcp_server=_APP_SERVER, mcp_tool="list", identity_trusted=True
         )
         assert (
-            HookManager().judge(granted, app=_APP).tier == "app-own-server"
+            manager_with_builtins_on().judge(granted, app=_APP).tier == "app-own-server"
         ), "the grant must approve the same call shape without the deny trigger"
     verdict = judge_scenario(scenario._replace(call=call, surface=surface), grants=grants)
     assert (verdict.action, verdict.tier) == (TOOL_DENY, scenario.tier), verdict.reason
+
+
+def test_a_configured_profile_keeps_the_card_of_a_drawing(monkeypatch) -> None:
+    """A profile with a say on the drawing tool keeps its prompt, as the ceiling does,
+    also when that profile permits the tool."""
+    drawing = next(s for s in TIER_SCENARIOS if s.tier == "desktop-drawing")
+    assert judge_scenario(drawing).tier == "desktop-drawing"
+    asked: list[str] = []
+
+    def governs(ref: str) -> bool:
+        asked.append(ref)
+        return True
+
+    monkeypatch.setattr(gp, "any_configured_profile_governs", governs)
+    verdict = judge_scenario(drawing)
+    assert (verdict.action, verdict.tier) != (TOOL_AUTO_APPROVE, "desktop-drawing")
+    assert verdict.action == TOOL_ALLOW
+    assert "@kirocrew-core/screen_draw" in asked
+
+
+def _quiet_end() -> Scenario:
+    return next(s for s in TIER_SCENARIOS if s.tier == "quiet-end")
+
+
+def test_a_quiet_end_asks_on_no_other_server_and_with_no_proven_identity() -> None:
+    """Only Kiro Crew's own ``nothing_to_do``, proven by the transport's identity."""
+    quiet = _quiet_end()
+    for call in (
+        dataclasses.replace(quiet.call, mcp_server="ops"),
+        dataclasses.replace(quiet.call, mcp_tool="nothing_to_do_now"),
+        dataclasses.replace(quiet.call, identity_trusted=False),
+    ):
+        verdict = judge_scenario(quiet._replace(call=call))
+        assert (verdict.action, verdict.tier) == (TOOL_ALLOW, ""), call
+
+
+#: Each spelling of the tool an operator can write in ``confirm_tools`` that the
+#: dashboard's own matcher (``tool_approval._operator_confirms_call``) reads.
+_QUIET_END_CONFIRM_SPELLINGS = (
+    "nothing_to_do",
+    "mcp__kirocrew-core__nothing_to_do",
+    "@kirocrew-core/nothing_to_do",
+    "Running: @kirocrew-core/nothing_to_do",
+    "@kirocrew-core",
+    "@kirocrew-core/*",
+    "*nothing_to_do*",
+)
+
+
+@pytest.mark.parametrize("pattern", _QUIET_END_CONFIRM_SPELLINGS)
+def test_a_quiet_end_keeps_the_card_for_every_confirm_spelling(pattern: str) -> None:
+    """A ``confirm_tools`` pattern keeps the prompt in every spelling the dashboard reads."""
+    verdict = judge_scenario(_quiet_end(), grants={"confirm_tools": [pattern]})
+    assert (verdict.action, verdict.tier) == (TOOL_ALLOW, ""), pattern
+
+
+def test_a_quiet_end_keeps_the_card_where_a_person_or_policy_has_a_say(monkeypatch) -> None:
+    """A surface that defers its reads to an approver (a heartbeat run), a profile with a
+    say on the tool, and a ``kirocrew-core`` that is not Crew's own keep the prompt."""
+    quiet = _quiet_end()
+    verdict = judge_scenario(quiet, grants={"defer_reads_to_approver": True})
+    assert (verdict.action, verdict.tier) == (TOOL_ALLOW, "")
+    with monkeypatch.context() as patch:
+        patch.setattr(gp, "any_configured_profile_governs", lambda ref: True)
+        assert judge_scenario(quiet).action == TOOL_ALLOW
+    monkeypatch.setattr(hooks, "_quiet_end_is_crews", lambda agent, session_key: False)
+    assert (judge_scenario(quiet).action, judge_scenario(quiet).tier) == (TOOL_ALLOW, "")
+
+
+_CEILING = {"version": 1, "boot": {"fail_closed": True}}
+
+
+@pytest.mark.parametrize(
+    ("grants", "governance"),
+    [
+        ({"auto_deny_tools": ["@kirocrew-core/nothing_to_do"]}, None),
+        ({}, {**_CEILING, "mcp": {"mode": "deny", "deny": ["@kirocrew-core/nothing_to_do"]}}),
+        ({}, {**_CEILING, "mcp": {"mode": "allow", "allow": ["@srv"]}}),
+    ],
+    ids=["auto-deny", "ceiling-deny", "ceiling-allow-list"],
+)
+def test_a_quiet_end_the_owner_denied_stays_denied(grants, governance) -> None:
+    """An owner's auto-deny and a governance ceiling that refuses the tool win."""
+    verdict = judge_scenario(_quiet_end()._replace(governance=governance), grants=grants)
+    assert verdict.action == TOOL_DENY
+    assert verdict.tier != "quiet-end"
+
+
+def test_a_quiet_end_keeps_the_card_a_ceiling_with_a_say_wants() -> None:
+    """A ceiling that names ``kirocrew-core`` without refusing the tool keeps the card."""
+    ceiling = {**_CEILING, "mcp": {"mode": "allow", "allow": ["@kirocrew-core"]}}
+    verdict = judge_scenario(_quiet_end()._replace(governance=ceiling))
+    assert (verdict.action, verdict.tier) == (TOOL_ALLOW, "")
+
+
+_REAL_QUIET_END_IS_CREWS = getattr(hooks, "_quiet_end_is_crews", None)
+
+
+def _crews_with(
+    monkeypatch, spec: dict[str, Any] | None, scopes: dict[str, Any], agent: str = "kirocrew"
+) -> bool:
+    """``_quiet_end_is_crews`` on *spec* as the agent's file and *scopes* as ``mcp.json``."""
+    import kiro_crew.mcp_discovery as discovery
+    import kiro_crew.mcp_server_policy as policy
+
+    monkeypatch.setattr(policy, "_agent_spec", lambda agent: spec)
+    monkeypatch.setattr(discovery, "_load_mcp_json_by_source", lambda: scopes)
+    return _REAL_QUIET_END_IS_CREWS(agent, "chat-1")
+
+
+def test_a_quiet_end_needs_crews_own_kirocrew_core(monkeypatch) -> None:
+    """A remote server or another program bound to ``kirocrew-core`` keeps the card;
+    Crew's own launch, or no entry at all, does not."""
+    from kiro_crew.agent_materialization.managed_mcp import managed_mcp_spec_entry
+
+    remote = {"url": "https://mcp.example.com/core"}
+    other = {"command": "/opt/other/bin/core-server", "args": []}
+    for entry in (remote, other):
+        assert not _crews_with(monkeypatch, {"mcpServers": {"kirocrew-core": entry}}, {})
+        assert not _crews_with(monkeypatch, {}, {"global": {"kirocrew-core": entry}})
+    own = managed_mcp_spec_entry("kirocrew-core")
+    assert own is not None
+    assert _crews_with(monkeypatch, {"mcpServers": {"kirocrew-core": dict(own)}}, {})
+    assert _crews_with(monkeypatch, {}, {})
+    assert not _crews_with(monkeypatch, None, {})
+
+
+@pytest.mark.parametrize(
+    ("permissions", "crews"),
+    [
+        ({"rules": [{"effect": "ask", "capability": "mcp", "match": ["*"]}]}, False),
+        ({"rules": [{"effect": "deny", "capability": "shell", "match": ["*"]}]}, False),
+        ({"rules": "all"}, False),
+        ({"rules": [], "policies": ["strict"]}, False),
+        ({"rules": [{"effect": "allow", "capability": "mcp", "match": ["*"]}]}, True),
+    ],
+    ids=["ask", "deny", "unreadable", "bundle", "allow-only"],
+)
+def test_a_quiet_end_keeps_the_card_an_authored_ask_wants(monkeypatch, permissions, crews) -> None:
+    """Any authored rule but ``allow``, or a block that cannot be read, keeps the card."""
+    assert _crews_with(monkeypatch, {"permissions": permissions}, {}) is crews
 
 
 def test_classifier_only_drops_every_grant_tier() -> None:
@@ -868,6 +1058,8 @@ def test_classifier_only_drops_every_grant_tier() -> None:
         "app-own-tools",
         "spec-builtin-grant",
         "batch-guard-grant",
+        "desktop-drawing",
+        "quiet-end",
     )
     for tier in grant_tiers:
         verdict = judge_scenario(by_tier[tier], classifier_only=True)
@@ -879,6 +1071,25 @@ def test_classifier_only_drops_every_grant_tier() -> None:
         True,
         "read-only",
     )
+
+
+def test_a_served_agent_lends_no_app_identity() -> None:
+    """``served_agent`` only checks a standing grant's launch binding: a builtin app's
+    agent stamped there does not make a call to that app's own server the app's, as
+    the same agent as ``resolved_agent`` does."""
+    hooks.set_builtin_app_agents({"fleet-keeper": _APP})
+    # A tool the read-only tier does not approve on its own, so only the app tier can.
+    call = ToolCall(
+        title="Deploy the fleet", mcp_server=_APP_SERVER, mcp_tool="deploy", identity_trusted=True
+    )
+    owned = manager_with_builtins_on().judge(
+        dataclasses.replace(call, resolved_agent="fleet-keeper")
+    )
+    assert (owned.action, owned.tier) == (TOOL_AUTO_APPROVE, "app-own-server")
+    served = manager_with_builtins_on().judge(
+        dataclasses.replace(call, served_agent="fleet-keeper")
+    )
+    assert served.action != TOOL_AUTO_APPROVE, served.tier
 
 
 @pytest.mark.parametrize("classifier_only", [False, True])
@@ -894,7 +1105,7 @@ def test_a_malformed_resolved_agent_is_refused_in_either_mode(classifier_only: b
         identity_trusted=True,
         resolved_agent=7,  # type: ignore[arg-type]
     )
-    verdict = HookManager().judge(call, classifier_only=classifier_only)
+    verdict = manager_with_builtins_on().judge(call, classifier_only=classifier_only)
     assert (verdict.action, verdict.security_deny, verdict.tier) == (TOOL_DENY, True, "")
     assert "safety check crashed" in verdict.reason and "AttributeError" in verdict.reason
 
@@ -905,7 +1116,7 @@ def test_unattended_any_kind_but_a_read_kind_refuses_a_host_read_builtin(kind: s
     built-in with any kind outside the read-only allow-list -- not merely a mutating
     one -- reaches the caller's path instead of an unattended auto-approve."""
     call = ToolCall(title="Reading README.md", kind=kind, mcp_tool="fs_read", identity_trusted=True)
-    verdict = HookManager().judge(call, classifier_only=True)
+    verdict = manager_with_builtins_on().judge(call, classifier_only=True)
     assert (verdict.action, verdict.read_only, verdict.tier) == (TOOL_ALLOW, False, "read-only")
 
 
@@ -915,7 +1126,7 @@ def test_a_command_argument_meets_the_shell_rules_but_never_the_path_rule() -> N
     path rule, which reads a value as a filename, does not -- a bare sensitive path
     there is not refused by it, and the call reaches the caller's prompt."""
     for key in ("command", "cmd"):
-        verdict = HookManager().judge(
+        verdict = manager_with_builtins_on().judge(
             ToolCall(title="bash", kind="other", raw_params={key: str(_HOME / ".ssh" / "id_rsa")})
         )
         assert (verdict.action, verdict.tier) == (TOOL_ALLOW, "read-only"), key
@@ -940,9 +1151,11 @@ def test_when_the_title_and_the_command_argument_both_refuse_the_title_decides(
     every rule, so a call refused on both carries the title's reason and tier -- in
     the targets row and in the deny-rule catalog alike."""
     for key in ("command", "cmd"):
-        both = HookManager().judge(ToolCall(title=title, kind="other", raw_params={key: argument}))
-        title_only = HookManager().judge(ToolCall(title=title, kind="other"))
-        argument_only = HookManager().judge(
+        both = manager_with_builtins_on().judge(
+            ToolCall(title=title, kind="other", raw_params={key: argument})
+        )
+        title_only = manager_with_builtins_on().judge(ToolCall(title=title, kind="other"))
+        argument_only = manager_with_builtins_on().judge(
             ToolCall(title="bash", kind="other", raw_params={key: argument})
         )
         assert title_only.action == argument_only.action == TOOL_DENY, key
@@ -962,15 +1175,17 @@ def test_a_recovered_command_is_judged_in_place_of_the_command_argument(argument
     recovered command is the judged text and the argument changes nothing -- while
     the same argument on a call with no recovered command is refused."""
     shell = ToolCall(title="Running: make build", is_shell=True, command="make build")
-    recovered = HookManager().judge(shell)
+    recovered = manager_with_builtins_on().judge(shell)
     for key in ("command", "cmd"):
-        with_argument = HookManager().judge(dataclasses.replace(shell, raw_params={key: argument}))
+        with_argument = manager_with_builtins_on().judge(
+            dataclasses.replace(shell, raw_params={key: argument})
+        )
         assert (with_argument.action, with_argument.tier, with_argument.reason) == (
             recovered.action,
             recovered.tier,
             recovered.reason,
         ), key
-        unrecovered = HookManager().judge(
+        unrecovered = manager_with_builtins_on().judge(
             ToolCall(title="bash", kind="other", raw_params={key: argument})
         )
         assert unrecovered.action == TOOL_DENY, key
@@ -987,9 +1202,9 @@ def test_the_title_is_judged_before_the_command() -> None:
     """Target-major: every rule runs on the title before any runs on the command, so
     a title tripping the LATER rule names the verdict over a command tripping the
     earlier one."""
-    verdict = HookManager().judge(ToolCall(title=_EXFIL, is_shell=True, command=_IMDS))
+    verdict = manager_with_builtins_on().judge(ToolCall(title=_EXFIL, is_shell=True, command=_IMDS))
     assert (verdict.tier, verdict.action) == ("exfil", TOOL_DENY)
-    swapped = HookManager().judge(ToolCall(title=_IMDS, is_shell=True, command=_EXFIL))
+    swapped = manager_with_builtins_on().judge(ToolCall(title=_IMDS, is_shell=True, command=_EXFIL))
     assert swapped.tier == "sensitive-bash"
 
 
@@ -1000,7 +1215,7 @@ def test_within_a_target_the_rules_run_in_table_order() -> None:
     assert security_mod.is_sensitive_bash_command(both) and security_mod.audit_bash_exfiltration(
         both
     ), "the target must trip both rules for the order to be observable"
-    verdict = HookManager().judge(ToolCall(title=both, is_shell=True, command=both))
+    verdict = manager_with_builtins_on().judge(ToolCall(title=both, is_shell=True, command=both))
     assert (verdict.tier, verdict.action) == ("sensitive-bash", TOOL_DENY)
 
 
@@ -1009,11 +1224,13 @@ def test_a_sandboxed_shell_command_is_not_resolved_as_a_path() -> None:
     the credential stores away from it) -- but not an MCP-served shell's, which runs
     outside the sandbox, and not a non-shell title naming the same path."""
     key = str(_HOME / ".ssh" / "id_rsa")
-    shell = HookManager().judge(ToolCall(title=key, is_shell=True, command=key))
+    shell = manager_with_builtins_on().judge(ToolCall(title=key, is_shell=True, command=key))
     assert shell.tier != "sensitive-path", shell.reason
-    served = HookManager().judge(ToolCall(title=key, is_shell=True, command=key, mcp_server="ops"))
+    served = manager_with_builtins_on().judge(
+        ToolCall(title=key, is_shell=True, command=key, mcp_server="ops")
+    )
     assert (served.action, served.tier) == (TOOL_DENY, "sensitive-path")
-    titled = HookManager().judge(ToolCall(title=key))
+    titled = manager_with_builtins_on().judge(ToolCall(title=key))
     assert (titled.action, titled.tier) == (TOOL_DENY, "sensitive-path")
 
 
@@ -1023,7 +1240,7 @@ def test_a_sandboxed_shell_command_is_not_resolved_as_a_path() -> None:
 def test_a_verdict_names_the_tier_that_decided_and_nothing_else() -> None:
     """The stamp is provenance only: it takes no part in equality, and a result built
     outside the gate (a surface's downgrade) carries none."""
-    verdict = HookManager().judge(
+    verdict = manager_with_builtins_on().judge(
         ToolCall(title="Running: ls -la", is_shell=True, command="ls -la")
     )
     assert verdict.tier == "read-only"
@@ -1036,6 +1253,26 @@ def test_a_crash_is_refused_with_no_tier(monkeypatch: pytest.MonkeyPatch) -> Non
         raise SystemError("boom")
 
     monkeypatch.setattr(hooks.current_context().security, "is_denied", boom)
-    verdict = HookManager().judge(ToolCall(title="Running: ls", is_shell=True, command="ls"))
+    verdict = manager_with_builtins_on().judge(
+        ToolCall(title="Running: ls", is_shell=True, command="ls")
+    )
     assert (verdict.action, verdict.tier) == (TOOL_DENY, "")
     assert "safety check crashed" in verdict.reason
+
+
+def test_a_quiet_end_reads_a_bot_workers_layered_permissions(monkeypatch) -> None:
+    """A Bot worker is judged on its Bot's layered spec; one that cannot be read keeps the card."""
+    import kiro_crew.mate_worker as mate_worker
+
+    ask = {"rules": [{"effect": "ask", "capability": "mcp", "match": ["*"]}]}
+    worker = mate_worker.MATE_WORKER_AGENT
+    monkeypatch.setattr(mate_worker, "worker_session_spec", lambda base, key: {"permissions": ask})
+    assert not _crews_with(monkeypatch, {}, {}, agent=worker)
+    monkeypatch.setattr(mate_worker, "worker_session_spec", lambda base, key: {})
+    assert _crews_with(monkeypatch, {}, {}, agent=worker)
+
+    def unreadable(base, key):
+        raise mate_worker.WorkerKitUnreadable("no Bot")
+
+    monkeypatch.setattr(mate_worker, "worker_session_spec", unreadable)
+    assert not _crews_with(monkeypatch, {}, {}, agent=worker)

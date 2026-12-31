@@ -18,6 +18,8 @@
  * moves over several frames.
  */
 
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
+
 interface Note {
   anchor: Element
   top: number
@@ -26,6 +28,7 @@ interface Note {
 }
 
 const notes = new Set<Note>()
+registerModuleStateReset(() => notes.clear())
 
 /** Record that the reader is about to change a row's height in place at `top`
  *  (viewport y), inside `anchor`, over `durationMs` (0 for a single step). */

@@ -28,6 +28,7 @@ def _fresh_shared_session_marks(_floor_monkeypatch):
         for name, fresh in (
             ("_shared_sessions", None),
             ("_pending_marks", set()),
+            ("_session_senders", {}),
             ("_marks_write_due", False),
             ("_marks_warned", False),
             ("_marks_write_warned", False),

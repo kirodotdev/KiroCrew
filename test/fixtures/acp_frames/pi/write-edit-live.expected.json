@@ -12,11 +12,12 @@
         "image": true
       },
       "sessionCapabilities": {
+        "close": {},
         "delete": {},
         "list": {}
       }
     },
-    "agent_version": "0.0.34",
+    "agent_version": "0.0.36",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -26,13 +27,8 @@
     "events": [
       {
         "kind": "tool_call",
-        "raw_tool_params": {
-          "content": "hello\n",
-          "path": "probe.txt"
-        },
         "title": "write",
         "tool_call_id": "call_1_0",
-        "tool_input": "{\n  \"content\": \"hello\\n\",\n  \"path\": \"probe.txt\"\n}",
         "tool_kind": "edit",
         "wire_title": "write"
       }
@@ -50,9 +46,37 @@
           "path": "probe.txt"
         },
         "tool_call_id": "call_1_0",
-        "tool_input": "{\n  \"content\": \"hello\\n\",\n  \"path\": \"probe.txt\"\n}"
+        "tool_input": "{\n  \"path\": \"probe.txt\",\n  \"content\": \"hello\\n\"\n}"
       }
     ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "content": "hello\n",
+          "path": "probe.txt"
+        },
+        "tool_call_id": "call_1_0",
+        "tool_input": "{\n  \"path\": \"probe.txt\",\n  \"content\": \"hello\\n\"\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
     "frame": "session/update",
     "session_update": "tool_call_update"
   },
@@ -74,18 +98,8 @@
     "events": [
       {
         "kind": "tool_call",
-        "raw_tool_params": {
-          "edits": [
-            {
-              "newText": "hello world",
-              "oldText": "hello"
-            }
-          ],
-          "path": "probe.txt"
-        },
         "title": "edit",
         "tool_call_id": "call_2_0",
-        "tool_input": "{\n  \"edits\": [\n    {\n      \"newText\": \"hello world\",\n      \"oldText\": \"hello\"\n    }\n  ],\n  \"path\": \"probe.txt\"\n}",
         "tool_kind": "edit",
         "wire_title": "edit"
       }
@@ -108,9 +122,42 @@
           "path": "probe.txt"
         },
         "tool_call_id": "call_2_0",
-        "tool_input": "{\n  \"edits\": [\n    {\n      \"newText\": \"hello world\",\n      \"oldText\": \"hello\"\n    }\n  ],\n  \"path\": \"probe.txt\"\n}"
+        "tool_input": "{\n  \"path\": \"probe.txt\",\n  \"edits\": [\n    {\n      \"oldText\": \"hello\",\n      \"newText\": \"hello world\"\n    }\n  ]\n}"
       }
     ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "edits": [
+            {
+              "newText": "hello world",
+              "oldText": "hello"
+            }
+          ],
+          "path": "probe.txt"
+        },
+        "tool_call_id": "call_2_0",
+        "tool_input": "{\n  \"path\": \"probe.txt\",\n  \"edits\": [\n    {\n      \"oldText\": \"hello\",\n      \"newText\": \"hello world\"\n    }\n  ]\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
     "frame": "session/update",
     "session_update": "tool_call_update"
   },

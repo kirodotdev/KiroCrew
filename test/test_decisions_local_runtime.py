@@ -9,9 +9,12 @@ that a stop always reaches the server.
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import hashlib
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -25,7 +28,7 @@ from conftest import requires_symlinks
 from kiro_crew import sandbox, sandbox_plan
 from kiro_crew.decisions import local_models
 from kiro_crew.decisions import local_runtime as lr
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import DEFAULT_INTERVAL_SECS, default_timeout, wait_until
 
 _LAYA = local_models.get("laya")
 
@@ -180,6 +183,12 @@ def short_stop_grace(monkeypatch):
     monkeypatch.setattr(lr, "STOP_GRACE_SECS", 0.2)
 
 
+@pytest.fixture(autouse=True)
+def glibc_unread(_floor_monkeypatch):
+    """The host's own glibc decides nothing here; a test that needs one sets it."""
+    _floor_monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: None)
+
+
 @pytest.fixture
 def free_port(monkeypatch):
     monkeypatch.setattr(lr, "_port_free", lambda port: True)
@@ -306,6 +315,63 @@ class TestVerification:
         assert "uv" in _wait_for(h.runtime, "error")["error"]
 
 
+class TestHostGlibc:
+    """torch's Linux wheels need glibc 2.28: an older host is told so before any download."""
+
+    def test_an_older_glibc_downloads_nothing_and_names_the_floor(
+        self, tmp_path, free_port, linux, monkeypatch
+    ):
+        monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: (2, 26))
+        h = _Harness(tmp_path)
+        h.runtime.activate(_model(), 41015)
+        assert _wait_for(h.runtime, "error")["error"] == (
+            "local models need glibc 2.28 or newer to install torch; this host has glibc 2.26"
+        )
+        assert h.downloads == [] and h.commands == [] and h.spawns == []
+        assert not (tmp_path / "laya").exists()
+
+    @pytest.mark.parametrize("glibc", [(2, 28), None])
+    def test_the_floor_itself_or_an_unread_version_installs_as_before(
+        self, tmp_path, free_port, linux, monkeypatch, glibc
+    ):
+        monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: glibc)
+        h = _Harness(tmp_path)
+        h.runtime.activate(_model(), 41016)
+        _wait_for(h.runtime, "running")
+        assert len(h.downloads) == 2
+        h.runtime.deactivate(wait=True)
+
+    def test_the_floor_follows_the_torch_pin(self):
+        """torch 2.14.1's Linux wheels are manylinux_2_28 only; a bump re-reads the floor."""
+        pins = {
+            line.strip()
+            for m in local_models.LOCAL_MODELS
+            for line in (lr.SERVERS_DIR / m.requirements).read_text(encoding="utf-8").splitlines()
+            if line.startswith("torch==")
+        }
+        assert pins == {"torch==2.14.1"}, "check the new torch's manylinux tag, then the floor"
+        assert lr.TORCH_GLIBC_FLOOR == (2, 28)
+
+
+def test_weights_whose_environment_never_built_are_downloaded_not_installed(
+    tmp_path, free_port, linux, monkeypatch
+):
+    m = _model()
+    monkeypatch.setattr(local_models, "LOCAL_MODELS", (m,))
+    h = _Harness(tmp_path)
+
+    def _install_fails(argv, *args, **kwargs):
+        if argv[1] == "pip":
+            return 1, "no wheels with a matching platform tag"
+        return h.run_command(argv, *args, **kwargs)
+
+    h.runtime._run_command = _install_fails
+    h.runtime.activate(m, 41017)
+    assert "matching platform tag" in _wait_for(h.runtime, "error")["error"]
+    assert h.runtime.downloaded_ids() == ["laya"]
+    assert h.runtime.installed_ids() == []
+
+
 class TestPlantedLinks:
     """A link left in a preset directory never carries a gateway write elsewhere."""
 
@@ -403,6 +469,8 @@ class TestSupervision:
     def test_a_crash_after_running_restarts_it(self, tmp_path, free_port, linux):
         procs = iter([_Proc(dies_after=0.2), _Proc()])
         h = _Harness(tmp_path, proc_factory=lambda: next(procs))
+        told: list[str] = []
+        h.runtime.on_serving_change = lambda: told.append(h.runtime.status()["state"])
         h.runtime.activate(_model(), 41021)
         _wait_for(h.runtime, "running")
         wait_until(
@@ -410,6 +478,9 @@ class TestSupervision:
         )
         assert len(h.spawns) == 2
         _wait_for(h.runtime, "running")
+        # Told when it starts to answer and when it stops, not at the steps between.
+        wait_until(lambda: len(told) >= 3, describe=lambda: f"told={told}")
+        assert told == ["running", "starting", "running"]
         h.runtime.deactivate(wait=True)
 
     def test_a_held_port_is_reported_not_fought_over(self, tmp_path, linux, monkeypatch):
@@ -694,18 +765,33 @@ class TestSandboxedSeams:
         assert seen["mode"] == "strict" and seen["kw"]["strip_python_env"] is True
         assert not profile.exists()
 
-    def test_run_reports_a_timeout(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("posix", [True, False])
+    def test_a_timeout_kills_the_handle_when_no_tree_stop_works(self, monkeypatch, tmp_path, posix):
+        """A tree stop that raises (POSIX), or none (Windows), leaves ``kill``.
+
+        The installer here outlives the kill, so its output stays open past the
+        grace: the run still ends.
+        """
         import subprocess
 
         self._fake_sandbox(monkeypatch, tmp_path)
+        tree_stops: list = []
+
+        def _tree_stop(proc):
+            tree_stops.append(proc)
+            raise OSError("no process table")
+
+        monkeypatch.setattr(lr.platform_compat, "IS_POSIX", posix)
+        monkeypatch.setattr(lr.platform_compat, "terminate_popen_tree_pinned", _tree_stop)
+        procs: list = []
+        waits: list = []
 
         class _P:
             returncode = None
             killed = False
 
             def communicate(self, timeout=None):
-                if self.killed:
-                    return "", None
+                waits.append(timeout)
                 raise subprocess.TimeoutExpired("uv", timeout)
 
             def kill(self):
@@ -714,11 +800,14 @@ class TestSandboxedSeams:
         monkeypatch.setattr(lr, "RUN_POLL_SECS", 0.01)
 
         def _run(argv, **kw):
-            return _P()
+            procs.append(_P())
+            return procs[-1]
 
         monkeypatch.setattr(lr, "popen_limited", _run)
-        code, out = lr._sandboxed_run(["/x/uv", "pip"], 5, tmp_path)
-        assert code == 1 and "timed out after 5s" in out
+        code, out = lr._sandboxed_run(["/x/uv", "pip"], 0, tmp_path)
+        assert code == 1 and "timed out after 0s" in out
+        assert procs[0].killed and tree_stops == (procs if posix else [])
+        assert waits == [lr.RUN_POLL_SECS, lr.STOP_GRACE_SECS]
 
     def test_spawn_adds_the_secret_after_the_scrub_and_returns_the_profile(
         self, monkeypatch, tmp_path
@@ -750,13 +839,33 @@ class TestSandboxedSeams:
         assert not profile.exists()
 
 
+#: The Linux sandbox launcher's shape: it forks the command and only waits for it.
+_LAUNCHER = ["/bin/sh", "-c", '"$@" & wait $!', "launcher"]
+#: An installer in its working directory: it writes to ``log`` whatever the test
+#: feeds it. Shell builtins only, so no search path decides whether it runs.
+_INSTALLER = [
+    "/bin/sh",
+    "-c",
+    'echo $$ > pid; while read -r x; do echo "$x"; done < feed >> log',
+]
+
+
+def _set_child_subreaper(on: bool) -> None:
+    """Make this process the reaper of its subtree's orphans (Linux), or stop being it."""
+    pr_set_child_subreaper = 36
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(pr_set_child_subreaper, int(on), 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
+
+
 class TestInstallStop:
     def test_a_stop_ends_a_running_install(self, tmp_path, monkeypatch):
         """A deactivation mid-install kills the installer instead of waiting it out.
 
         The stop is set from inside the first poll of the running installer, and
-        the installer's own ``communicate`` and ``kill`` are recorded: the next
-        wait on it must follow a kill and be bounded by the stop grace. A further
+        the installer's own ``communicate`` and the first signal to it (SIGTERM on
+        POSIX, ``kill`` on Windows) are recorded: the next collect from it must
+        follow a signal and be bounded by the stop grace. A further
         poll of a live installer after the stop, or an unbounded wait on it, is
         refused on the spot.
         """
@@ -774,21 +883,27 @@ class TestInstallStop:
         def _popen(*args, **kwargs):
             proc = real_popen(*args, **kwargs)
             real_communicate, real_kill = proc.communicate, proc.kill
+            real_terminate = proc.terminate
 
             def communicate(*c_args, timeout=None, **c_kwargs):
-                killed = ("kill",) in events
+                signalled = ("signal",) in events
                 events.append(("communicate", timeout))
-                if not killed and (timeout is None or stop.is_set()):
+                if not signalled and (timeout is None or stop.is_set()):
                     real_kill()  # the refusal leaves no installer behind
                     raise AssertionError(f"waited on the installer after the stop: {events}")
                 stop.set()
                 return real_communicate(*c_args, timeout=timeout, **c_kwargs)
 
-            def kill():
-                events.append(("kill",))
-                real_kill()
+            def signalling(send):
+                def _send():
+                    if ("signal",) not in events:
+                        events.append(("signal",))
+                    send()
 
-            proc.communicate, proc.kill = communicate, kill
+                return _send
+
+            proc.communicate = communicate
+            proc.kill, proc.terminate = signalling(real_kill), signalling(real_terminate)
             procs.append(proc)
             return proc
 
@@ -797,8 +912,93 @@ class TestInstallStop:
             [sys.executable, "-c", "import time; time.sleep(60)"], 120, tmp_path, stop=stop
         )
         assert code != 0 and "stopped" in out
-        assert events == [("communicate", lr.RUN_POLL_SECS), ("kill",), ("communicate", 5)], events
+        assert events == [
+            ("communicate", lr.RUN_POLL_SECS),
+            ("signal",),
+            ("communicate", 5),
+        ], events
         assert len(procs) == 1 and procs[0].returncode is not None, "the installer was not reaped"
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="the forking launcher is Linux's")
+    @pytest.mark.parametrize("ending", ["stopped", "timed out"])
+    def test_no_installer_writes_on_behind_its_launcher(self, tmp_path, monkeypatch, ending):
+        """The launcher only waits for the installer, so ending it alone is no stop.
+
+        This process is the subreaper of its orphans and collects the installer as
+        soon as it ends, so no zombie depends on what init the host runs.
+        """
+        import subprocess
+
+        # An eighth of the runner's timeout, so a step that hangs fails by name first.
+        step_secs = default_timeout() / 4
+        log, feed = tmp_path / "log", tmp_path / "feed"
+        os.mkfifo(feed)
+        # The first end reads and writes, so no open of the feed ever waits.
+        feeds = [os.open(feed, os.O_RDWR), os.open(feed, os.O_WRONLY)]
+        procs: list = []
+        reapers: list = []
+        give_up = threading.Event()
+
+        def _collect(pid):
+            while not give_up.wait(DEFAULT_INTERVAL_SECS):
+                try:
+                    if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                        return
+                except ChildProcessError:
+                    continue  # still the launcher's child
+
+        def _group_collected():
+            # The launcher's own group, so nothing but this test's orphans is reaped.
+            try:
+                while os.waitpid(-procs[0].pid, os.WNOHANG)[0]:
+                    pass
+            except ChildProcessError:
+                return True
+            return False
+
+        def _popen(argv, **kwargs):
+            proc = subprocess.Popen(argv, cwd=tmp_path, start_new_session=True, **kwargs)
+            procs.append(proc)
+            os.write(feeds[1], b"one\n")
+            wait_until(lambda: log.read_bytes() == b"one\n", ignoring=(FileNotFoundError,))
+            os.close(feeds.pop(0))  # the installer is now the feed's only reader
+            pid = int((tmp_path / "pid").read_text(encoding="utf-8"))
+            reapers.append(threading.Thread(target=_collect, args=(pid,), daemon=True))
+            reapers[0].start()
+            return proc
+
+        monkeypatch.setattr(
+            lr, "sandboxed_spawn_argv", lambda argv, **kw: ([*_LAUNCHER, *argv], {}, None)
+        )
+        monkeypatch.setattr(lr, "popen_limited", _popen)
+        stop = threading.Event()
+        if ending == "stopped":
+            stop.set()
+        _set_child_subreaper(True)
+        try:
+            limit = step_secs if ending == "stopped" else 0
+            code, out = lr._sandboxed_run(_INSTALLER, limit, tmp_path, stop=stop)
+            assert code == 1 and ending in out
+            # Nothing has the feed open any more, so nothing can write to the log.
+            with pytest.raises(BrokenPipeError):
+                os.write(feeds[0], b"two\n")
+            assert log.read_bytes() == b"one\n"
+        finally:
+            try:
+                for fd in feeds:
+                    os.close(fd)  # ends an installer the stop did not reach
+                give_up.set()
+                for reaper in reapers:
+                    reaper.join(timeout=step_secs)
+                    assert not reaper.is_alive(), "the reaper thread did not stop"
+                for proc in procs:
+                    if proc.returncode is None:  # unreaped, so its group is still its own
+                        with contextlib.suppress(ProcessLookupError, PermissionError):
+                            os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait(timeout=step_secs)
+                    wait_until(_group_collected)
+            finally:
+                _set_child_subreaper(False)
 
     def test_an_install_without_a_stop_still_returns_its_output(self, tmp_path, monkeypatch):
         import sys

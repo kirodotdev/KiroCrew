@@ -189,7 +189,7 @@ def test_the_otlp_reader_is_reaped_too_when_init_fails(tmp_path, monkeypatch):
         raise RuntimeError("meter provider init failed")
 
     monkeypatch.setattr(provider_mod, "PeriodicExportingMetricReader", FakeReader)
-    monkeypatch.setattr(provider_mod, "_build_otlp_reader", lambda dest, cfg: FakeOtlpReader())
+    monkeypatch.setattr(provider_mod, "_build_otlp_reader", lambda dest, cfg, **_: FakeOtlpReader())
     monkeypatch.setattr(provider_mod, "MeterProvider", _boom)
     try:
         assert get_recorder().enabled is False

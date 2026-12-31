@@ -69,9 +69,7 @@ def _isolated_home(tmp_path, _floor_monkeypatch):
     emit.reset_caches()
 
 
-# --------------------------------------------------------------------------- #
 # transcript half
-# --------------------------------------------------------------------------- #
 
 
 def _write_transcript(path: Path, target_bytes: int) -> int:
@@ -136,7 +134,9 @@ def parsed_rows(monkeypatch) -> dict[str, int]:
 
 def _prefetch(log: ConversationLog, *, lazy: bool) -> None:
     key = chat_persistence.slot_transcript_key(BIG_KEY.removeprefix("dashboard:"))
-    chat_persistence._prefetch_open_slot_inputs(log, key, kiro_model_map={}, lazy=lazy)
+    chat_persistence._prefetch_open_slot_inputs(
+        log, key, reads=chat_persistence.RestoreReads(), lazy=lazy
+    )
 
 
 def test_fixture_is_at_the_threshold(large_home):
@@ -196,7 +196,9 @@ def test_the_focused_large_tab_is_built_first_of_the_whole_open_set(
 def test_an_eager_tab_reads_only_a_tail_window(large_home, parsed_rows):
     log, _ = large_home
     key = chat_persistence.slot_transcript_key(BIG_KEY.removeprefix("dashboard:"))
-    window = chat_persistence._prefetch_open_slot_inputs(log, key, kiro_model_map={}, lazy=False)[2]
+    window = chat_persistence._prefetch_open_slot_inputs(
+        log, key, reads=chat_persistence.RestoreReads(), lazy=False
+    )[2]
     assert parsed_rows["full"] + parsed_rows["tail"] == 0
     assert len(window.rows) <= TAIL_WINDOW_ROWS
 
@@ -205,7 +207,9 @@ def test_an_eager_tab_over_the_threshold_pages_in_the_full_history(large_home):
     """The window holds the newest rows; paging back returns every older row, unchanged."""
     log, rows = large_home
     key = chat_persistence.slot_transcript_key(BIG_KEY.removeprefix("dashboard:"))
-    inputs = chat_persistence._prefetch_open_slot_inputs(log, key, kiro_model_map={}, lazy=False)
+    inputs = chat_persistence._prefetch_open_slot_inputs(
+        log, key, reads=chat_persistence.RestoreReads(), lazy=False
+    )
     window = inputs[2]
     assert len(window.rows) == chat_persistence._WINDOW_ROWS
     assert window.total == rows
@@ -221,14 +225,14 @@ def test_a_transcript_below_the_threshold_is_read_in_full(tmp_path, parsed_rows)
     key = chat_persistence.slot_transcript_key("chat-1-small")
     for i in range(TAIL_WINDOW_ROWS + 20):
         log.append(key, "user", f"row {i}")
-    inputs = chat_persistence._prefetch_open_slot_inputs(log, key, kiro_model_map={}, lazy=False)
+    inputs = chat_persistence._prefetch_open_slot_inputs(
+        log, key, reads=chat_persistence.RestoreReads(), lazy=False
+    )
     assert isinstance(inputs[2], list)
     assert len(inputs[2]) == TAIL_WINDOW_ROWS + 20
 
 
-# --------------------------------------------------------------------------- #
 # settle-sensitive tabs read in full
-# --------------------------------------------------------------------------- #
 
 _OLD_ROWS = chat_persistence._WINDOW_ROWS + 20
 
@@ -294,9 +298,7 @@ def test_a_tab_without_either_still_takes_the_tail_window(tmp_path):
     assert len(messages.rows) == chat_persistence._WINDOW_ROWS
 
 
-# --------------------------------------------------------------------------- #
 # the transient-role guard
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -360,9 +362,7 @@ def test_a_version_two_sidecar_is_ignored(guarded_tab):
     assert history_page_index.load(log._path(key)) is None
 
 
-# --------------------------------------------------------------------------- #
 # crew-log half
-# --------------------------------------------------------------------------- #
 
 
 def _write_unit() -> tuple[CrewLog, int]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 
 import pytest
 
@@ -88,3 +89,31 @@ def test_a_row_with_cjk_parts_counts_its_words_and_parts() -> None:
     for row_tokens in (vm._row_stem_tokens, ts._row_stem_tokens_uncached):
         _, sizes, _ = _lessons._shared_lesson_stems(entries, {"reply"}, row_tokens)
         assert sizes == [expected]
+
+
+def test_a_scan_wider_than_the_memo_scans_each_row_once(monkeypatch) -> None:
+    """Past the memo width, the tokenizer's own ``re.findall`` also yields the count."""
+    entries = [({}, text) for text in TEXTS]
+    monkeypatch.setattr(vm, "_ROW_STEM_CACHE_SIZE", len(entries) - 1)
+    row_tokens = ts._row_stem_tokens_for_scan(len(entries))
+    assert row_tokens is ts._row_stem_tokens_uncached
+    row_scanners = {
+        ts._row_stem_tokens_uncached.__code__,
+        ts._row_distinct_words.__code__,
+        _lessons._shared_lesson_stems.__code__,
+        _lessons.cjk_parts.__code__,
+    }
+    calls: list[str] = []
+    real = re.findall
+
+    def counting(pattern, string, *args, **kwargs):
+        if sys._getframe(1).f_code in row_scanners:
+            calls.append(string)
+        return real(pattern, string, *args, **kwargs)
+
+    monkeypatch.setattr(re, "findall", counting)
+    _, sizes, _ = _lessons._shared_lesson_stems(entries, QUERIES[0], row_tokens)
+    monkeypatch.setattr(re, "findall", real)
+    assert sorted(calls) == sorted(text.lower() for text in TEXTS)
+    assert sizes == [len(set(real(r"\w+", text.lower()))) for text in TEXTS]
+    assert vm._row_stem_tokens.cache_info().currsize == 0

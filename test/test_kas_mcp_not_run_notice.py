@@ -136,6 +136,40 @@ def test_the_refusal_is_read_from_the_agent_config(home, stored, on):
     assert kas_env_launch.refuses_plain_http_headers() is on
 
 
+_REFUSE_ON = '{"agent": {"kas_refuse_plain_http_mcp_headers": true}}'
+
+
+@pytest.mark.parametrize(
+    ("config", "local", "on"),
+    [
+        # Nothing to say the owner turned it on: off, as before.
+        (None, None, False),
+        ('{"memory": 5}', None, False),
+        # The read cannot say what the owner chose: the refusal stays on.
+        (_REFUSE_ON[:30], None, True),
+        ('{"agent": []}', None, True),
+        ("{}", _REFUSE_ON[:30], True),
+        ("raise", None, True),
+    ],
+    ids=["absent", "other-section-bad", "torn", "agent-bad", "local-torn", "load-raises"],
+)
+def test_the_refusal_stays_on_when_the_config_cannot_be_read(home, monkeypatch, config, local, on):
+    """A broken config never drops the owner's opt-in; a fresh install stays off."""
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    if config == "raise":
+
+        def _unreadable(cls):
+            raise OSError("config unreadable")
+
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(_unreadable))
+    else:
+        for name, text in (("config.json", config), ("config.local.json", local)):
+            if text is not None:
+                (home / name).write_text(text, encoding="utf-8")
+    assert kas_env_launch.refuses_plain_http_headers() is on
+
+
 class TestRegistryMode:
     def test_every_server_is_named_crews_own_conditionally(self, monkeypatch):
         """Crew withholds the third-party server itself. Its own server is still

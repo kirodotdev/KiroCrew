@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -47,6 +48,25 @@ def test_search_docs_finds_where_closed_chats_live():
     d = mcp_guide.search_docs("closed sessions older sessions")
     blob = json.dumps(d).lower()
     assert "older sessions" in blob
+
+
+def test_search_docs_says_where_the_default_approval_mode_is_set():
+    """A result line is cut short, so the row must say it before the cut."""
+    d = mcp_guide.search_docs("default approval mode")
+    lines = [ln for r in d["results"] for ln in r["lines"]]
+    row = next(ln for ln in lines if "`dashboard.default_approval_mode`" in ln)
+    # Set in Settings > Chat > Sessions, named before the cut.
+    assert "Default Approval Mode" in row
+
+
+def test_the_config_page_says_a_key_has_no_control_before_the_line_cut():
+    """ "No UI control" at the end of a long row is cut out of every result line."""
+    text = mcp_guide._doc_text(mcp_guide._doc_pages()["configuration"])
+    no_control = re.compile(r"no (settings page|ui control)", re.IGNORECASE)
+    said = [(ln.strip(), m) for ln in text.splitlines() if (m := no_control.search(ln.strip()))]
+    assert said, "the page names no key without a control; the pattern no longer matches"
+    cut_out = [ln[:60] for ln, m in said if m.end() > mcp_guide._DOCS_LINE_CHARS]
+    assert not cut_out
 
 
 def test_search_docs_needs_no_caller_identity(monkeypatch):
@@ -161,7 +181,7 @@ def test_the_prompt_sends_a_withheld_grant_question_to_the_page_that_answers_it(
     from pathlib import Path
 
     prompt = (Path(mcp_guide.__file__).parent / "config" / "prompt.md").read_text("utf-8")
-    (bullet,) = [ln for ln in prompt.splitlines() if ln.startswith("- **Your agent config is")]
+    (bullet,) = [ln for ln in prompt.splitlines() if "rebuilds your agent config" in ln]
     assert "`allowedTools`" in bullet and "`autoApprove`" in bullet
     query = bullet.split('`search_docs` "', 1)[1].split('"', 1)[0]
     top, *_rest = mcp_guide.search_docs(query)["results"]

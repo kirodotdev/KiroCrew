@@ -63,6 +63,12 @@ class TestModelSupportsEffort:
     def test_opus_sonnet_fable_gpt_supported(self, model: str):
         assert model_supports_effort(model)
 
+    @pytest.mark.parametrize("model", ["amazon-ergo", "amazon-ergo-1.0", "amazon.ergo-1.0"])
+    def test_ergo_unsupported(self, model: str):
+        # One fixed effort: a level is accepted and ignored. The last id has no
+        # registry row, so the name fallback answers for it.
+        assert not model_supports_effort(model)
+
     @pytest.mark.parametrize(
         "model",
         [
@@ -399,6 +405,35 @@ class TestCliOverlay:
         cli = tmp_path / ".kiro" / "settings" / "cli.json"
         data = json.loads(cli.read_text(encoding="utf-8"))
         assert "gpt-5.6-luna" not in data.get("chat.modelDefaults", {})
+
+    @pytest.mark.asyncio
+    async def test_a_level_saved_for_ergo_is_neither_applied_nor_rewritten(self, tmp_path):
+        """The cli.json entry an earlier build wrote for Ergo stays, and claims nothing."""
+        from unittest.mock import AsyncMock, patch
+
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+        from kiro_crew.providers.acp import AcpProvider
+
+        cli = tmp_path / ".kiro" / "settings" / "cli.json"
+        cli.parent.mkdir(parents=True)
+        saved = {"chat.modelDefaults": {"amazon-ergo": {"reasoning": {"effort": "high"}}}}
+        cli.write_text(json.dumps(saved), encoding="utf-8")
+        with patch("kiro_crew.providers.acp.AcpClient"):
+            provider = AcpProvider(acp_backend=ACP_BACKEND_KIRO, model="amazon-ergo")
+        provider._client.backend = ACP_BACKEND_KIRO
+        provider._client._model = "amazon-ergo"
+        provider._client._work_dir = tmp_path
+        provider._client.send_command = AsyncMock()
+
+        await provider._recover_effort_overlay()
+        assert provider._effort_per_model == {"amazon-ergo": "high"}
+
+        assert provider.supports_effort() is False
+        assert provider._resolve_effort() is None
+        assert provider._apply_effort_overlay() is True
+        assert await provider.change_effort("low") is False
+        provider._client.send_command.assert_not_awaited()
+        assert json.loads(cli.read_text(encoding="utf-8")) == saved
 
 
 class TestFactoryEffortThreading:

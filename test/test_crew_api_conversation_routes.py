@@ -11,7 +11,6 @@ import threading
 from typing import Any
 
 import pytest
-import yaml
 from test_crew_api_conversations import (
     NOT_IDS,
     PATH,
@@ -26,6 +25,7 @@ from test_crew_api_conversations import (
 )
 from test_crew_api_responses import AS_OWNER, ASK, CALLERS, MODEL, SPEC_DIR, _ask, _valid
 from test_crew_api_responses import client as _responses_client
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_conversation_lists as lists
 from kiro_crew.dashboard import crew_api_conversations as conversations
@@ -42,7 +42,7 @@ def _hermetic_home(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
 
 
-OPERATIONS = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))["paths"]
+OPERATIONS = load_yaml_file(SPEC_DIR / "crew-public.yaml")["paths"]
 QUOTA = ["X-Crew-Quota-Limit", "X-Crew-Quota-Remaining", "X-Crew-Quota-Reset"]
 
 
@@ -404,7 +404,6 @@ async def test_an_update_replaces_the_metadata_whole(client, monkeypatch) -> Non
     response, body = await _update(client, made["id"], {"metadata": {}})
     _refusal(response, body, 404, "not_found")
     assert OPERATIONS[PATH + "/{conversation_id}"]["post"]["x-crew-not-served-yet"] == {
-        "request-headers": ["Idempotency-Key"],
         "response-headers": QUOTA,
     }
 
@@ -415,8 +414,10 @@ async def test_an_empty_metadata_removes_every_pair(client) -> None:
     again = {**AS_OWNER, "Idempotency-Key": "one-key"}
     response, body = await _update(client, made["id"], {"metadata": {}}, headers=again)
     assert (response.status, body["metadata"]) == (200, {})
-    # The same key with another body is served: the header is not read.
+    # The same key with another body is refused (crew_api_idempotency); a new key runs.
     response, body = await _update(client, made["id"], {"metadata": {"k": "v"}}, headers=again)
+    assert (response.status, body["error"]["code"]) == (422, "idempotency_key_reused")
+    response, body = await _update(client, made["id"], {"metadata": {"k": "v"}})
     assert (response.status, body["metadata"]) == (200, {"k": "v"})
 
 
@@ -538,17 +539,16 @@ async def test_a_new_conversation_is_claimed_before_its_record_is_readable(
     client, monkeypatch
 ) -> None:
     store = _conversations(client)
-    create = store.create
-    entered, proceed = asyncio.Event(), threading.Event()
-    loop = asyncio.get_running_loop()
+    create_whole = store.create_whole
+    entered, proceed = asyncio.Event(), asyncio.Event()
 
-    def _held(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        record = create(*args, **kwargs)
-        loop.call_soon_threadsafe(entered.set)
-        assert proceed.wait(default_timeout()), "the create was never let on"
-        return record
+    async def _held(*args: Any) -> None:
+        # Held past the write, not inside it: the other requests need the records' lock.
+        await create_whole(*args)
+        entered.set()
+        await await_until(proceed, what="the create to be let on")
 
-    monkeypatch.setattr(store, "create", _held)
+    monkeypatch.setattr(store, "create_whole", _held)
     running = asyncio.ensure_future(_ask(client))
     try:
         await await_until(entered, what="the new conversation record to be written")
@@ -606,16 +606,17 @@ async def test_no_turn_starts_in_a_conversation_that_is_being_deleted(client, mo
     _response, made = await _create(client)
     _response, first = await _ask(client, {**ASK, "conversation": made["id"]})
     store = _conversations(client)
-    delete = store.delete
-    entered, proceed = asyncio.Event(), threading.Event()
-    loop = asyncio.get_running_loop()
+    ask = conversations.stream_ask
+    entered, proceed = asyncio.Event(), asyncio.Event()
 
-    def _held(*args: Any, **kwargs: Any) -> bool:
-        loop.call_soon_threadsafe(entered.set)
-        assert proceed.wait(default_timeout()), "the delete was never let on"
-        return delete(*args, **kwargs)
+    async def _held(request: Any, fn: Any, *args: Any) -> Any:
+        # Held before the delete runs, not inside it: the others need the records' lock.
+        if fn == store.delete:
+            entered.set()
+            await await_until(proceed, what="the delete to be let on")
+        return await ask(request, fn, *args)
 
-    monkeypatch.setattr(store, "delete", _held)
+    monkeypatch.setattr(conversations, "stream_ask", _held)
     deleting = asyncio.ensure_future(_delete(client, made["id"]))
     try:
         await await_until(entered, what="the delete to hold the conversation")

@@ -42,8 +42,8 @@ _DEFAULTS = Path(kas_harness.__file__).parents[2] / "config" / "defaults.json"
 _HELPER = "kirocrew-helper"
 _DASHBOARD = "dashboard:t1"
 _GATE_ONLY = (
-    "(Kiro Crew applies its shell or file-write limits, its blocked web addresses "
-    "and its preToolUse hooks only"
+    "(Kiro Crew applies its shell or file-write limits and its blocked web addresses "
+    "only to the agent a chat runs"
 )
 
 #: A plain URL and ``.*``: no host glob names it, so the engine gets no deny for it
@@ -351,6 +351,23 @@ async def test_each_key_an_entry_keeps_for_kiro_crew_alone_is_judged(
 
 
 @pytest.mark.asyncio
+async def test_a_limit_from_the_checkouts_hooks_folder_is_not_called_the_files(
+    agents_dir, setting, monkeypatch, caplog
+):
+    """The folder-hooks mark comes from the checkout, not the agent's file, so the
+    reason names a limit the agent carries."""
+    caplog.set_level(logging.INFO, logger="kiro_crew.acp.kas_subagent_targets")
+
+    batch = await _mounted_with(agents_dir, setting, monkeypatch, {"_crewFolderPreToolHooks": True})
+
+    assert _kept_out(batch)
+    assert (
+        "'mine' of 'kirocrew' is not registered: it carries a Kiro Crew setting, such as "
+        "a blocked web address, that is not applied to a sub-agent"
+    ) in caplog.text
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["_crewSomethingNew", "_somethingNew"])
 async def test_a_key_nobody_judged_keeps_the_agent_out(agents_dir, setting, monkeypatch, key):
     assert _kept_out(await _mounted_with(agents_dir, setting, monkeypatch, {key: ["x"]}))
@@ -368,6 +385,8 @@ _EMPTY_RECORD: dict[str, Any] = {
     "webFetchBlockedComplete": True,
     "webFetchTrusted": [],
     "askedCommands": [],
+    "askedRules": [],
+    "hookShellAsk": True,
 }
 
 #: field -> (a value that makes the field count, whether the agent still joins).
@@ -376,6 +395,8 @@ _RECORD_FIELDS: dict[str, tuple[Any, bool]] = {
     "commands": (["ls"], True),
     "webFetchTrusted": (["https://docs.example.com/"], True),
     "askedCommands": (["sudo .*"], True),
+    "askedRules": ([{"match": [".*"], "exclude": ["ls"]}], True),
+    "hookShellAsk": (True, True),
     "deniedCommands": (["rm .*"], False),
     "deniedPaths": (["/secret/**"], False),
     "webFetchBlocked": (["https://internal.example.com/admin"], False),
@@ -391,7 +412,12 @@ def test_the_judged_fields_are_every_field_the_projection_writes():
             "fs_write": {"deniedPaths": ["secret/**"]},
             "web_fetch": {"blocked": [_BLOCKED_URL], "trusted": [_TRUSTED_URL]},
         },
-        "permissions": {"rules": [{"capability": "shell", "match": ["sudo *"], "effect": "ask"}]},
+        "permissions": {
+            "rules": [
+                {"capability": "shell", "match": ["sudo *"], "effect": "ask"},
+                {"capability": "shell", "match": ["*"], "exclude": ["ls"], "effect": "deny"},
+            ]
+        },
     }
     record = kas_spec_denies.spec_denies_record(
         spec,
@@ -400,6 +426,7 @@ def test_the_judged_fields_are_every_field_the_projection_writes():
         policy=None,
         commands=[],
         commands_answered=False,
+        hook_shell_ask=True,
     )
     assert record is not None
     written = {**record, **kas_spec_denies.web_fetch_gate(spec["toolsSettings"])}

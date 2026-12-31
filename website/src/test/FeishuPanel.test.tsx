@@ -23,6 +23,8 @@ vi.mock('../api/client', () => ({
     // it reads the same mocks, so its own shape is set per test.
     getWeComConfig: mocks.getConfig,
     saveWeComConfig: mocks.saveConfig,
+    // The card's desktop restart asks what is running first; nothing is, here.
+    confirmRestartIfWorkRunning: vi.fn(async () => {}),
   },
 }))
 
@@ -574,7 +576,7 @@ describe('FeishuPanel missing-SDK card', () => {
       ...base, sdk_installed: false, sdk_install_supported: false, sdk_install_command: '',
     })
     renderPanel()
-    expect(await screen.findByText(/cannot install extra packages/i)).toBeInTheDocument()
+    expect(await screen.findByText(/can't install extra packages/i)).toBeInTheDocument()
     expect(screen.queryByText(CMD)).not.toBeInTheDocument()
   })
 

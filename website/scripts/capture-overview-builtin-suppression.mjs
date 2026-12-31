@@ -68,6 +68,14 @@ function build(label, outDir, env) {
   )
 }
 
+// Both builds load the auto stamp plugin, which fails on any stamped file changed
+// since its manifest was written, so write the manifest from this text first.
+execFileSync('npm', ['run', 'gen:ui:auto'], {
+  cwd: WEBSITE,
+  stdio: 'inherit',
+  shell: process.platform === 'win32',
+})
+
 const stockDist = join(work, 'dist-stock')
 const editionDist = join(work, 'dist-edition')
 build('stock', stockDist, { KIROCREW_EDITION_DIR: '', KIROCREW_ALLOW_EDITION: '' })

@@ -15,7 +15,7 @@ import { Card, CardTitle, Btn, Input, EmptyState, Badge } from './ui'
 import InfoTip from './InfoTip'
 import Clickable from './Clickable'
 import { useImeGuard } from '../hooks/useImeGuard'
-import { useConnected } from '../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import { offlineProps } from '../utils/offline'
 import { recordEvent } from '../rum'
 
@@ -126,9 +126,10 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
   // while it is offline (offlineProps names why); opening the add form and the
   // repository link stay live.
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const offlineVerb = i18nT('utils.offline.manage_apps')
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isFetching, error: loadError, refetch } = useQuery({
     queryKey: ['registries'],
     queryFn: () => api.listRegistries(),
     // handleAdd sends a REPLACE-ALL PUT built from this cached list, so a stale
@@ -136,6 +137,10 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
     // staleTime so focus-refetch fires here (the global default is Infinity).
     staleTime: 30_000,
   })
+  // A list never read (still loading, or the read failed) is unknown, not empty:
+  // a PUT built from it would carry only the new row and erase every saved one.
+  const listUnread = data === undefined
+  const loadErrorDetail = loadError instanceof Error ? loadError.message : ''
   const registries: Registry[] = data?.registries || []
   // Registries this build pins. Deliberately NOT merged into `registries`:
   // handleAdd/handleRemove send a replace-all PUT built from that list, so a
@@ -196,7 +201,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
   })
 
   const handleAdd = () => {
-    if (!connected) return
+    if (!connected || listUnread) return
     const repo = editRepo.trim()
     // Send an empty name/branch when omitted so the BACKEND owns the defaults
     // (safe slug derivation + the 'main' branch default). Sending `name = repo`
@@ -274,6 +279,21 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
 
       {isLoading ? (
         <div className="text-center py-8 text-muted text-sm">{i18nT('components.registryManager.loading')}</div>
+      ) : listUnread ? (
+        // No dismiss: Add stays off until the list is read, so the notice stays
+        // until Retry reads it. The hand-off is off while the add form is open:
+        // its navigation would discard the form's unsaved input.
+        <ErrorNotice
+          title={loadErrorDetail ? i18nT('components.registryManager.load_failed') : undefined}
+          message={loadErrorDetail || i18nT('components.registryManager.load_failed')}
+          askAgent={!adding}
+          actions={(
+            <Btn onClick={() => { void refetch() }} disabled={isFetching}>
+              {i18nT('components.registryManager.retry_load')}
+            </Btn>
+          )}
+          className="mb-3 animate-rise"
+        />
       ) : registries.length === 0 && pinned.length === 0 && !adding ? (
         <EmptyState
           icon={<Database size={32} />}
@@ -425,7 +445,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
                 className={`text-muted hover:text-accent transition-colors opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 aria-disabled:cursor-not-allowed aria-disabled:[&>svg]:opacity-30 ${refreshMutation.isPending ? 'pointer-events-none opacity-30 [@media(hover:none)]:opacity-30' : '[@media(hover:none)]:opacity-100'}`}
                 onClick={() => { if (connected) refreshMutation.mutate(reg.repo) }}
                 aria-label={i18nT('components.registryManager.refresh_registry', { name: reg.label || reg.name || reg.repo })}
-                {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.refresh_registry', { name: reg.label || reg.name || reg.repo }))}
+                {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.refresh_registry', { name: reg.label || reg.name || reg.repo }), connecting)}
               >
                 <RefreshCw size={14} className={refreshMutation.isPending && refreshMutation.variables === reg.repo ? 'animate-spin' : ''} />
               </Clickable>
@@ -434,7 +454,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
                   className={`text-muted hover:text-danger transition-colors opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 aria-disabled:cursor-not-allowed aria-disabled:[&>svg]:opacity-30 ${mutation.isPending ? 'pointer-events-none opacity-30 [@media(hover:none)]:opacity-30' : '[@media(hover:none)]:opacity-100'}`}
                   onClick={() => handleRemove(reg.repo)}
                   aria-label={i18nT('components.registryManager.remove_registry', { name: reg.name })}
-                  {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.remove_registry', { name: reg.name }))}
+                  {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.remove_registry', { name: reg.name }), connecting)}
                 >
                   <Trash2 size={14} />
                 </Clickable>
@@ -465,7 +485,12 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
                 className="w-full"
                 placeholder={i18nT('components.registryManager.https_github_com_org_app_registry')}
                 value={editRepo}
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEditRepo(e.target.value)}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                  setEditRepo(e.target.value)
+                  // A repo answers only the "required" message; any other one
+                  // stays until the next submit, Cancel or dismiss.
+                  if (e.target.value.trim() && error === i18nT('components.registryManager.repo_name_is_required')) setError('')
+                }}
                 {...ime.bindComposition()}
                 onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
                   if (e.key !== 'Enter') return
@@ -499,8 +524,8 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
             <Btn
               className="border-border-strong bg-bg-elevated"
               onClick={handleAdd}
-              disabled={mutation.isPending || !connected}
-              {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.add_registry'))}
+              disabled={mutation.isPending || !connected || listUnread}
+              {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.add_registry'), connecting)}
             >
               {mutation.isPending ? i18nT('components.registryManager.adding') : i18nT('components.registryManager.add_registry')}
             </Btn>
@@ -517,7 +542,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
                 onClick={() => { if (connected) refreshMutation.mutate(undefined) }}
                 disabled={refreshMutation.isPending || !connected}
                 aria-label={i18nT('components.registryManager.sync_registry_apps')}
-                {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.sync_registry_apps'))}
+                {...offlineProps(connected, offlineVerb, i18nT('components.registryManager.sync_registry_apps'), connecting)}
               >
                 <RefreshCw size={14} className={refreshMutation.isPending && !refreshMutation.variables ? 'animate-spin' : ''} />
                 {refreshMutation.isPending && !refreshMutation.variables ? i18nT('components.registryManager.syncing') : i18nT('components.registryManager.sync_apps')}

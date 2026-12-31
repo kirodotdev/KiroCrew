@@ -13,12 +13,14 @@ New refusal paths for a save belong here.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
+from kiro_crew.dashboard.state import _TRANSIENT_ROLES, row_mid
 from kiro_crew.execution_context import STRICTEST_MEMORY_MODE
 from kiro_crew.history import METADATA_LINE_CORRUPT, transcript_lock_stems
 
@@ -638,14 +640,14 @@ def paired_window_snapshot(
             window = list(_loaded_window(slot))
             if (
                 slot._disk_older_count == disk_older
-                and slot.durable_queue_entries() == queue_snapshot
+                and slot.durable_queue_view()[0] == queue_snapshot
             ):
                 break
         else:
             disk_older = slot._disk_older_count
             queue_snapshot, queue_candidates = slot.durable_queue_view()
             window = list(_loaded_window(slot))
-            if slot.durable_queue_entries() != queue_snapshot:
+            if slot.durable_queue_view()[0] != queue_snapshot:
                 # The pair could not be proven inside the retry budget. Refuse
                 # rather than commit a file that may show neither the entry nor
                 # its row: nothing is written, the queue stays owed by the drift
@@ -677,6 +679,93 @@ def saved_rows_still_held(slot: _ChatSlot, window: list[dict]) -> int:
         if row is first:
             return len(window) - i
     return len(window)
+
+
+def rotation_generation(meta: object) -> int:
+    """The ``rotation_generation`` of metadata line *meta*; 0 when it has none or no number."""
+    try:
+        return int(meta.get("rotation_generation", 0) or 0) if isinstance(meta, dict) else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def may_have_rotated_unseen(conv_log, history_key: str) -> bool:
+    """Whether a transcript pinned at generation 0 rotated after the edit read it.
+
+    Every rotation advances the generation, a file with no metadata line included,
+    so the pin catches it; the edit's own probe refused archived rows, so any now
+    also mean a rotation landed.
+    """
+    from kiro_crew.dashboard.chat_rewind import _rotated
+
+    return _rotated(conv_log, history_key)
+
+
+def prefix_rows_after_rotation(
+    slot: _ChatSlot, path: Path, existing_meta: dict, generation: int, window: list[dict]
+) -> int | None:
+    """How many rows a save keeps as its frozen prefix after a rotation, or ``None`` for none.
+
+    ``_disk_older_count`` counts the rows older than the window in the transcript
+    at ``rotation_generation`` *generation* (``slot._disk_older_generation``). A
+    size rotation by another writer (``ConversationLog.append``: a workflow or cron
+    result, a channel turn) keeps only the newest rows and advances that
+    generation, so the count can then name rows the window holds, and a save that
+    copies that many writes them twice. On another generation the prefix is the
+    rows above the last copy of the window's first row (an earlier one is an
+    older twin or an earlier save's duplicate), else above the first copy of any
+    other window row (the first row reads differently on disk, or the rotation
+    took it). With no copy it is 0 when the window had rows on disk, since the
+    rotation took the older rows with it, and every row when it had none.
+    ``None``, keep the count, on the same generation. The caller never raises
+    the count. Called under the lock; *existing_meta* is the line read there.
+    """
+    if not existing_meta or rotation_generation(existing_meta) == generation:
+        return None
+    from kiro_crew import history_state_line
+    from kiro_crew.history_projection import _split_transcript_head
+
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    try:
+        lines, _undecodable = _split_transcript_head(data)
+    except UnicodeDecodeError:
+        # Rows that are not UTF-8 read as U+FFFD, as the full read gives them
+        # (the save repairs such a file before it writes): counting them here
+        # must not fail every save of the chat.
+        text = data.decode("utf-8", errors="replace")
+        lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines(keepends=True)
+    del data
+    # A state line is no row, so it takes no place in the count.
+    lines[1:] = [line for line in lines[1:] if not history_state_line.is_line(line)]
+
+    def key(row: dict) -> object:
+        if mid := row_mid(row):
+            return mid
+        content = row.get("content")
+        return (row.get("ts"), row.get("role"), content) if isinstance(content, str) else None
+
+    keys = [key(row) for row in window if row.get("role") not in _TRANSIENT_ROLES]
+    first_key, held = (keys[0] if keys else None), set(keys) - {None}
+    found = other = None
+    for i, line in enumerate(lines[1:] if held else ()):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or (row_key := key(row)) not in held:
+            continue
+        if row_key == first_key:
+            found = i
+        elif other is None:
+            other = i
+    if found is not None or other is not None:
+        return found if found is not None else other
+    if any(row.get("role") not in _TRANSIENT_ROLES for row in window[: slot._disk_window_len]):
+        return 0
+    return max(0, len(lines) - 1)
 
 
 def routing_snapshot(slot: _ChatSlot) -> tuple[str, str, TranscriptBinding]:
@@ -756,11 +845,20 @@ class AppliedSwap:
     Until then ``slot.messages`` still holds the pre-swap window, so a save
     taking its snapshot in that stretch needs this record to write the window
     the swap committed.
+
+    *added* are rows the write put after the window that memory does not hold yet
+    (a decision card's answer, written before it is appended): a re-taken copy gets
+    each one, told by ``meta.mid`` (memory's own copy when it holds one). They
+    go right after *after*, the window's last row when the write copied it (first when
+    the window was empty), so a row that arrived since stays after them; at the end
+    when *after* has left the window.
     """
 
     retired: tuple[dict, ...]
     reply: dict
     swapped: dict
+    added: tuple[dict, ...] = ()
+    after: dict | None = None
 
 
 def swap_basis(slot: _ChatSlot) -> tuple[int, AppliedSwap | None]:
@@ -812,7 +910,21 @@ def apply_committed_swap(window: list[dict], swap: AppliedSwap | None) -> list[d
     if swap is None:
         return window
     retired = {id(row) for row in swap.retired}
-    return [swap.swapped if row is swap.reply else row for row in window if id(row) not in retired]
+    out = [swap.swapped if row is swap.reply else row for row in window if id(row) not in retired]
+    if not swap.added:
+        return out
+    # Memory's own copy, when the copy already holds one, goes where the write put the
+    # row too: it may have been taken mid-append, at the window's tail.
+    mids = {row_mid(row) for row in swap.added}
+    held = {row_mid(row): row for row in out if row_mid(row) in mids}
+    out = [row for row in out if row_mid(row) not in mids]
+    placed = [held.get(row_mid(row), row) for row in swap.added]
+    at = (
+        0
+        if swap.after is None
+        else next((i + 1 for i, row in enumerate(out) if row is swap.after), len(out))
+    )
+    return out[:at] + placed + out[at:]
 
 
 def read_line_for_save(

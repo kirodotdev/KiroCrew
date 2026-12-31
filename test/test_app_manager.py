@@ -365,7 +365,9 @@ class TestInstall:
         secret. The copied tree is now asked the data directory's own question
         before the record exists, and the whole copy goes with the refusal."""
         src = _make_app_source(tmp_path)
-        (src / "data").write_text("a file where the gateway's data directory goes\n", encoding="utf-8")
+        (src / "data").write_text(
+            "a file where the gateway's data directory goes\n", encoding="utf-8"
+        )
 
         result = install_app(src)
 
@@ -390,9 +392,8 @@ class TestInstall:
         self, tmp_path, app_home
     ):
         """`.<name>-data-tmp` is where the install parks a leftover `data/` while it
-        copies. A LINK planted there is not the gateway's stale copy: moving the
-        directory onto it would deposit `data/` inside the link's target, and the
-        restore would rename the link -- not the data -- back. Refused before any
+        copies. A LINK planted there is not the gateway's set-aside copy, and the
+        set-aside rename would fail on it with an opaque OS error. Refused before any
         move: the leftover directory stays where it is, the link's target receives
         nothing, the link itself is untouched, no record is written."""
         assert install_app(_make_app_source(tmp_path / "first")).ok
@@ -622,6 +623,57 @@ class TestUninstall:
         assert result.ok
         assert not (app_home / "apps" / "test-app").exists()
 
+    @pytest.mark.parametrize("keep_data", [True, False])
+    def test_an_uninstall_keeps_the_apps_work_folder(
+        self, tmp_path, app_home, monkeypatch, keep_data
+    ):
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard import crew_api_conversations
+        from kiro_crew.dashboard.local_authorization import KIND_INSTALLED
+
+        monkeypatch.setenv("KIROCREW_WORKSPACE", str(tmp_path / "workspace"))
+        install_app(_make_app_source(tmp_path))
+        installed = SimpleNamespace(kind=KIND_INSTALLED, app="test-app")
+        (folder,) = crew_api_conversations.workspace_roots(installed)
+        (Path(folder) / "proj").mkdir()
+
+        result = uninstall_app("test-app", keep_data=keep_data)
+
+        assert result.ok
+        assert os.path.isdir(os.path.join(folder, "proj"))
+        # Only an uninstall that deletes the App's data names the folder and stops
+        # granting it.
+        assert (folder in result.message) is not keep_data
+        # It is listed for the owner to look at, never as one to delete.
+        assert "elete" not in result.message.split("WARNING:")[-1]
+        # The dashboard route shows ``warnings``, so the folder is named there too.
+        assert any(folder in w for w in result.warnings) is not keep_data
+        assert os.path.exists(crew_api_conversations._work_folder_record("test-app")) is keep_data
+
+    def test_an_uninstall_that_cannot_withdraw_the_grant_says_so(
+        self, tmp_path, app_home, monkeypatch
+    ):
+        from kiro_crew.dashboard import crew_api_conversations
+
+        install_app(_make_app_source(tmp_path))
+        monkeypatch.setattr(
+            crew_api_conversations,
+            "leave_work_folders",
+            lambda name: (["/w/apps/test-app"], "/records/test-app"),
+        )
+
+        result = uninstall_app("test-app", keep_data=False)
+
+        assert result.ok and "delete /records/test-app before installing" in result.message
+
+    def test_an_uninstall_with_no_work_folder_names_none(self, tmp_path, app_home):
+        install_app(_make_app_source(tmp_path))
+
+        result = uninstall_app("test-app", keep_data=False)
+
+        assert result.ok and "work folder" not in result.message
+
     @staticmethod
     def _sharing_violation(path):
         """The ``PermissionError`` Windows raises deleting a file another process holds open."""
@@ -640,7 +692,7 @@ class TestUninstall:
         attempts = []
 
         def held_rmtree(path, *args, **kwargs):
-            if str(path) == str(app_root):
+            if platform_compat.strip_extended_length_prefix(str(path)) == str(app_root):
                 attempts.append(path)
                 if releases_after is None or len(attempts) <= releases_after:
                     raise exc_factory(Path(path) / "backend.log")
@@ -984,9 +1036,7 @@ class TestUninstall:
         if not _mgr.platform_compat.IS_WINDOWS:
             linked_home = tmp_path / "home-link"
             linked_home.symlink_to(app_home)
-            monkeypatch.setattr(
-                _mgr, "app_dir", lambda name: linked_home / "apps" / name
-            )
+            monkeypatch.setattr(_mgr, "app_dir", lambda name: linked_home / "apps" / name)
 
         src = _make_app_source(tmp_path)
         install_app(src)
@@ -1092,9 +1142,7 @@ class TestUninstall:
         assert marker.exists(), "preserved data must be restored to data/"
         assert not (app_home / "apps" / ".test-app-data-tmp").exists()
 
-    def test_app_owned_names_sharing_the_deps_prefix_survive_uninstall(
-        self, tmp_path, app_home
-    ):
+    def test_app_owned_names_sharing_the_deps_prefix_survive_uninstall(self, tmp_path, app_home):
         """The sweep deletes only the gateway's own generated names: an
         app-owned entry that merely shares the .kirocrew-deps prefix (a
         user's backup dir) is preserved data, not a purge target."""
@@ -1118,9 +1166,7 @@ class TestUninstall:
             app_root / "data" / ".kirocrew-deps-staging-assets" / "art.bin"
         ).exists(), "app-owned staging-prefix data must survive"
 
-    def test_a_file_shaped_deps_artifact_is_purged_and_does_not_poison(
-        self, tmp_path, app_home
-    ):
+    def test_a_file_shaped_deps_artifact_is_purged_and_does_not_poison(self, tmp_path, app_home):
         """rmtree refuses non-directories, so a FILE written at a deps-tree
         name survives every uninstall and poisons the next quarantine
         rename. Shape-aware removal purges it - and a second
@@ -1273,8 +1319,8 @@ class TestUninstall:
         assert (data_dir / "myfile.md").read_text(encoding="utf-8") == "precious data\n"
         assert not stale_tmp.exists()
 
-    def test_install_stale_tmp_removed_when_current_data_exists(self, tmp_path, app_home):
-        """If both stale .data-tmp and current data/ exist, current wins."""
+    def test_install_refuses_data_in_two_places(self, tmp_path, app_home):
+        """If both .data-tmp and data/ exist, the install refuses and deletes neither."""
         src = _make_app_source(tmp_path)
         install_app(src)
         dest = app_home / "apps" / "test-app"
@@ -1292,15 +1338,16 @@ class TestUninstall:
         stale_tmp.mkdir(parents=True, exist_ok=True)
         (stale_tmp / "old.md").write_text("old stale data\n")
 
-        # Reinstall — current data/ must win; stale tmp must be cleaned
+        # Reinstall — refused with both copies left where they are
         src2 = _make_app_source(tmp_path / "src2")
         result = install_app(src2)
-        assert result.ok
+        assert not result.ok
+        assert ".test-app-data-tmp" in result.error, result.error
+        assert "retry the install" in result.error, result.error
 
-        # Current data must survive; stale tmp must be gone
         assert (data_dir / "current.md").read_text(encoding="utf-8") == "current data\n"
-        assert not (data_dir / "old.md").exists()
-        assert not stale_tmp.exists()
+        assert (stale_tmp / "old.md").read_text(encoding="utf-8") == "old stale data\n"
+        assert get_app("test-app") is None
 
     def test_install_emits_success_sel_event(self, tmp_path, app_home, monkeypatch):
         """Successful install must emit SEL audit event."""
@@ -1503,12 +1550,20 @@ class TestAppAdmission:
         assert not result.ok
         assert "blocked by admission policy" in result.error
 
-    def test_enable_builtin_exempt_under_require_signature(self, tmp_path, app_home):
+    @pytest.mark.parametrize("ships", [True, False])
+    def test_enable_builtin_exempt_under_require_signature(
+        self, tmp_path, app_home, monkeypatch, ships
+    ):
         # Builtins ship unsigned with defaultEnabled=False; a require_signature
         # policy must NOT strand them (they are trusted first-party code). The
-        # admission gate governs third-party enable, not builtins.
+        # admission gate governs third-party enable, not builtins. Only a copy that
+        # ships here makes one: the install record alone does not say it.
         from kiro_crew.apps.manager import _write_installed
 
+        monkeypatch.setattr(
+            "kiro_crew.apps.execution.shipped_builtin_app_root",
+            lambda _name: tmp_path if ships else None,
+        )
         src = _make_app_source(tmp_path, name="builtin-app")
         assert install_app(src).ok
         meta = _read_installed("builtin-app")
@@ -1525,10 +1580,10 @@ class TestAppAdmission:
             },
         )
         result = enable_app("builtin-app")
-        assert result.ok
+        assert result.ok is ships
         enabled_meta = _read_installed("builtin-app")
         assert enabled_meta is not None
-        assert enabled_meta.enabled is True
+        assert enabled_meta.enabled is ships
 
     def test_enable_third_party_still_denied_under_require_signature(self, tmp_path, app_home):
         # A non-builtin (unsigned) app is still denied under require_signature.

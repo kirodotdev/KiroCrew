@@ -44,6 +44,10 @@ class SessionBusyError(RuntimeError):
     """A caller requested an immediate turn claim while the session was held."""
 
 
+class TaskSessionModelError(ValueError):
+    """The adapter did not apply a Task Runner model or effort setting."""
+
+
 #: How long a claim or cold start waits at the door of ``get_or_create`` for a
 #: key's ending fence to lift before it is refused (:class:`SessionEndingError`).
 #: An independent caller-refusal bound, not a multiple of the fence's length: a
@@ -70,3 +74,4 @@ SessionClosingError.__module__ = "kiro_crew.session_allocation"
 SessionEndingError.__module__ = "kiro_crew.session_allocation"
 SessionBusyError.__module__ = "kiro_crew.session_allocation"
 SpeculativeResumeRefused.__module__ = "kiro_crew.session_allocation"
+TaskSessionModelError.__module__ = "kiro_crew.session_allocation"

@@ -176,13 +176,14 @@ describe('ChatInput prompt stash', () => {
     seedStash('chat-1', [makeStashEntry('kept', [])])
     renderWithProviders(<Host />)
     const count = await screen.findByTestId('prompt-stash-count')
-    expect(count.tagName).not.toBe('BUTTON')
+    // The count is its own button on the status line (ChatInput.promptStashLine.test.tsx),
+    // not a member of the composer's bottom row.
+    expect(count.tagName).toBe('BUTTON')
     expect(count).toHaveTextContent('1 draft stashed')
     expect(count).toHaveAttribute('title', expect.stringContaining('Ctrl+S'))
-    expect(count.className).not.toMatch(/cursor-pointer|hover:/)
     expect(count.parentElement).toHaveAttribute('data-testid', 'prompt-stash-status-line')
+    expect(screen.getByTestId('composer-bottom-row')).not.toContainElement(count)
     expect(screen.queryByTestId('prompt-stash-badge')).toBeNull()
-    expect(screen.queryByRole('button', { name: /stashed/ })).toBeNull()
   })
 
   it('does not paint a visible status line when the stash and notice are empty', () => {

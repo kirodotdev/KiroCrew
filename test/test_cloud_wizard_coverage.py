@@ -8,6 +8,7 @@ and every AWS, SSM and prompt seam is a stand-in: nothing runs ``aws`` or reads 
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -102,7 +103,27 @@ class TestStreamProgress:
         tail.assert_not_called()
         assert slept == [wizard._PROGRESS_POLL_SECS] * 2
 
+    def test_the_wait_for_the_instance_is_explained_once_with_its_limit(
+        self, monkeypatch, capsys, slept
+    ):
+        # CloudFormation reports the start of a resource twice.
+        events = [
+            _event("e1", "WaitCondition", "CREATE_IN_PROGRESS"),
+            _event("e2", "WaitCondition", "CREATE_IN_PROGRESS", "Resource creation Initiated"),
+        ]
+        monkeypatch.setattr(ec2, "list_stack_events", lambda *_a: events)
+        wizard._stream_progress(
+            _worker(True, True, False), "crew-a", "dev", "us-east-1", set(), set(), ""
+        )
+        out = capsys.readouterr().out
+        assert out.count("AWS waits here until the instance reports") == 1
+        template = ec2._template_path().read_text(encoding="utf-8")
+        [seconds] = re.findall(r'::WaitCondition\n(?:.+\n)+?\s+Timeout: "(\d+)"', template)
+        assert f"gives up about {int(seconds) // 60} minutes" in out
+
     def test_a_quiet_stretch_prints_the_elapsed_time(self, monkeypatch, capsys, slept):
+        # A Windows capture gets ASCII; raising=False lets prove.py run this with ui.py reverted.
+        monkeypatch.setattr(ui, "_ASCII_ONLY", False, raising=False)
         monkeypatch.setattr(ec2, "list_stack_events", lambda *_a: [])
         monkeypatch.setattr(wizard, "_now", mock.Mock(side_effect=[100, 110, 131, 140]))
         wizard._stream_progress(
@@ -214,6 +235,8 @@ class TestVerifyOperational:
     def _signed_out(self, _floor_monkeypatch):
         _floor_monkeypatch.setattr(login, "is_logged_in", lambda *_a, **_k: False)
         _floor_monkeypatch.setattr(login, "remote_identity_state", lambda *_a, **_k: "absent")
+        # A Windows capture gets ASCII; raising=False lets prove.py run this with ui.py reverted.
+        _floor_monkeypatch.setattr(ui, "_ASCII_ONLY", False, raising=False)
 
     def test_declining_the_sign_in_prompt_leaves_the_box_unsigned(self, monkeypatch):
         start = mock.Mock()
@@ -265,7 +288,8 @@ class TestVerifyOperational:
         assert "Verification code: ABCD-1234" in out
         assert ("Signed in — new chats will work now." in out) is signed
         resume.assert_called_once_with(*ARGS, target=KiroLoginTarget())
-        wait.assert_called_once_with(*ARGS, target=KiroLoginTarget())
+        wait.assert_called_once_with(*ARGS, target=KiroLoginTarget(), on_wait=mock.ANY)
+        wait.call_args.kwargs["on_wait"](90.0)  # the countdown callback runs
         prompt.close.assert_called_once_with()
 
 

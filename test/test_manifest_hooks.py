@@ -19,9 +19,7 @@ from kiro_crew.apps.manifest import (
     HooksConfig,
 )
 
-# ---------------------------------------------------------------------------
 # Strategies
-# ---------------------------------------------------------------------------
 
 
 def _identifier() -> st.SearchStrategy[str]:
@@ -78,9 +76,7 @@ def _cron_entry() -> st.SearchStrategy[CronEntry]:
     )
 
 
-# ---------------------------------------------------------------------------
 # Property 13: Manifest round-trip with hooks and extended crons
-# ---------------------------------------------------------------------------
 
 
 class TestManifestRoundTrip:
@@ -368,9 +364,7 @@ class TestManifestRoundTrip:
         assert entry.type_invalid_fields == []
 
 
-# ---------------------------------------------------------------------------
 # Property 12: Hook path validation
-# ---------------------------------------------------------------------------
 
 
 class TestHookPathValidation:

@@ -87,10 +87,13 @@ class TestANewArchiveIsBoundedBeforeSuccessAndPrune:
         """
         import inspect
 
-        readers = ("snapshot_main", "restore_main", "_redacted_upload_copy")
+        readers = ("snapshot_main", "restore_main", "redacted_bundle_copy")
         for name in readers:
             body = inspect.getsource(getattr(snap, name))
             assert (
                 "_refuse_oversized_archive(" in body
             ), f"{name} opens an archive without applying the member bound"
+        # The upload opens its archive only through the shared redacted copy.
+        upload = inspect.getsource(snap._redacted_upload_copy)
+        assert "redacted_bundle_copy(" in upload and "tarfile.open(" not in upload
         assert tarfile  # the fixtures above build real archives

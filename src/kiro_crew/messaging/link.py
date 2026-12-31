@@ -13,6 +13,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from datetime import time as dt_time
@@ -97,6 +99,35 @@ def channel_namespace_of(key: str) -> str:
     return ""
 
 
+#: Session key -> the channel conversations whose running turns drive it: a channel that
+#: resumed a dashboard session runs its turns under that session's own key. In memory only.
+_DRIVERS: dict[str, list[str]] = {}  # process-cache-ok: emptied as each driven turn ends
+
+
+@contextmanager
+def driving(session_key: str, channel_key: str) -> Iterator[None]:
+    """While the block runs, the conversation of *channel_key* drives *session_key*.
+    Nothing for an empty key."""
+    if not session_key or not channel_key:
+        yield
+        return
+    _DRIVERS.setdefault(session_key, []).append(channel_key)
+    try:
+        yield
+    finally:
+        held = _DRIVERS.get(session_key, [])
+        if channel_key in held:
+            held.remove(channel_key)
+        if not held:
+            _DRIVERS.pop(session_key, None)
+
+
+def channel_driver(session_key: str) -> str:
+    """The channel conversation key driving *session_key* now, or ``""``."""
+    held = _DRIVERS.get(session_key)
+    return held[-1] if held else ""
+
+
 #: Non-channel session-key prefixes that still deserve their own telemetry label.
 #: Kept in sync with the prefixes ``SessionManager`` mints; anything absent here
 #: folds into ``"other"`` so an unrecognised key can never mint a metric series.
@@ -132,6 +163,9 @@ _TELEMETRY_LOCAL_PREFIXES: tuple[tuple[str, str], ...] = (
     # ``channel:`` is a namespace of its own (reply-token-bound sends), distinct
     # from the per-transport namespaces above.
     ("channel", "channel"),
+    # A Bot's terminal chat runs under its own ``cli_chat:<run>`` key, bound to the
+    # Bot's memory store; the plain run keeps the exact ``cli_chat`` key below.
+    ("cli_chat", "cli"),
 )
 
 #: Exact keys for singleton sessions.
@@ -549,6 +583,15 @@ def split_dm_session_key(key: str) -> tuple[str, int] | None:
     ):
         return ":".join(segments[:2]), int(match.group(1))
     return None
+
+
+def session_key_agent(key: str) -> str:
+    """The agent a channel conversation's *key* was built under, ``""`` when it names none.
+
+    Both shapes :func:`build_dm_session_key` writes hold it as the second segment.
+    """
+    split = split_dm_session_key(key)
+    return split[0].split(":")[1] if split else ""
 
 
 #: ``direct`` (1:1 DM) is the baseline; ``forum`` keys a Telegram supergroup

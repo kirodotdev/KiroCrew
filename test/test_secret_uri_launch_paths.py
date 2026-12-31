@@ -40,6 +40,8 @@ from kiro_crew.mcp_gateway.secret_uri import routed_for_secret_reference, secret
 from kiro_crew.mcp_gateway.session_servers import injection_server_names, pooled_session_servers
 from kiro_crew.testing.wait import default_timeout
 
+pytestmark = pytest.mark.usefixtures("keep_interpreter_signals")
+
 REF = "secret://ATLASSIAN_TOKEN"
 
 
@@ -274,6 +276,26 @@ def test_the_warning_on_a_host_without_a_gateway_does_not_point_at_routing(
     assert "does not run on this platform" in messages
     assert "Turn on routing" not in messages
     assert "ATLASSIAN_TOKEN" not in messages
+
+
+def test_the_warning_under_registry_mode_does_not_point_at_routing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import kiro_crew.mcp_gateway as gw
+
+    monkeypatch.setattr(gw, "is_gateway_supported", lambda: True)
+    monkeypatch.setattr(mcp_sources.managed_mcp, "_mcp_registry_mode", lambda: True)
+    with caplog.at_level(logging.WARNING):
+        withheld = mcp_sources._unrouted_secret_reference(
+            "atl", {"command": "x", "env": {"API_TOKEN": REF}}, frozenset, dict
+        )
+    assert withheld is True
+    messages = " ".join(r.getMessage() for r in caplog.records)
+    assert "agent.mcp_registry_mode" in messages
+    assert "no secret:// reference is resolved for your own servers" in messages
+    assert "ask the registry's administrator" in messages
+    assert "Turn on routing" not in messages
+    assert "env directly" not in messages
 
 
 @pytest.mark.parametrize("served", [False, True])

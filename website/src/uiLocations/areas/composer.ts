@@ -68,54 +68,36 @@ export const LOCATIONS = {
       ],
     }],
   },
-  // The "+" drop-up (attach.tsx). Drawn only with a mouse at desktop width
-  // (`directFilePicker` is a phone or a touch device); a desktop-width touch
-  // device gets composer.attach-files instead.
+  // The "+" drop-up (attach.tsx), on every device: on touch its upload tile
+  // opens the phone's own picker.
   'composer.add-menu': {
     kind: 'button',
     label: { from: 'attr', attr: 'aria-label' },
-    // On a desktop with a mouse this "+" is where files are attached: the
-    // touch path's "Attach files" button is not drawn there.
+    // "+" is where files are attached; the hidden file input carries this name.
     aliasKeys: ['components.chatInput.attach_files'],
     terms: {
-      en: ['attach a file', 'add an attachment', 'plus button', 'add to my message'],
-      'zh-CN': ['附件', '添加附件', '加号按钮', '加号菜单'],
+      en: ['attach a file', 'add an attachment', 'attach an image', 'attach a photo', 'plus button', 'add to my message'],
+      'zh-CN': ['附件', '添加附件', '附加图片', '加号按钮', '加号菜单'],
     },
     placements: [{
       surface: 'chat', parent: 'page.chat', entry: 'toolbar',
-      requires: [{ kind: 'viewport', value: 'desktop' }, { kind: 'condition', id: 'mouse_input' }, SESSION_OPEN, EXPANDED],
+      requires: [SESSION_OPEN, EXPANDED],
     }],
   },
-  // The touch path's attach control (attach.tsx): a file-input label that
-  // stands where "+" is on a phone or a touch device and opens the file picker
-  // directly.
-  'composer.attach-files': {
-    kind: 'button',
-    label: { from: 'attr', attr: 'aria-label' },
-    terms: {
-      en: ['attach a file', 'add an attachment', 'attach an image', 'attach a photo', 'send a picture', 'send a photo'],
-      'zh-CN': ['附件', '添加附件', '附加图片', '发图片', '发照片'],
-    },
-    placements: [
-      {
-        surface: 'chat', parent: 'page.chat', entry: 'toolbar',
-        requires: [{ kind: 'viewport', value: 'mobile' }, SESSION_OPEN, EXPANDED],
-      },
-      {
-        surface: 'chat', parent: 'page.chat', entry: 'toolbar',
-        requires: [{ kind: 'viewport', value: 'desktop' }, { kind: 'condition', id: 'touch_input' }, SESSION_OPEN, EXPANDED],
-      },
-    ],
-  },
+  // Named "Photo or file" on touch, where it opens the phone's own picker.
   'composer.add-menu.upload': {
     kind: 'menu-item',
+    label: { from: 'text', key: 'components.chatInput.upload_file' },
+    aliasKeys: ['components.chatInput.upload_photo_or_file'],
     terms: {
       en: ['upload an image to the chat', 'upload an image', 'upload a picture', 'upload a photo', 'send an image', 'attach an image', 'send a picture', 'send a photo'],
       'zh-CN': ['上传图片', '上传照片', '发送图片', '附加图片', '发图片', '发照片'],
     },
     placements: [{ surface: 'chat', parent: 'composer.add-menu', entry: 'menu' }],
   },
-  // Drawn only where screen capture is supported (Electron snip or macOS).
+  // Drawn only with a mouse at desktop width (attach.tsx leaves it out on a
+  // phone or a touch device) and where screen capture is supported (Electron
+  // snip or macOS).
   'composer.add-menu.screenshot': {
     kind: 'menu-item',
     terms: {
@@ -124,11 +106,14 @@ export const LOCATIONS = {
     },
     placements: [{
       surface: 'chat', parent: 'composer.add-menu', entry: 'menu',
-      requires: [{ kind: 'condition', id: 'screen_capture_available' }],
+      requires: [
+        { kind: 'viewport', value: 'desktop' },
+        { kind: 'condition', id: 'mouse_input' },
+        { kind: 'condition', id: 'screen_capture_available' },
+      ],
     }],
   },
-  // The "+" menu's Sketch row. The touch "More actions" item on the main
-  // chat is another host (ChatInput), not marked here.
+  // The "+" menu's Sketch row.
   'composer.add-menu.sketch': {
     kind: 'menu-item',
     label: { from: 'text', key: 'components.chatInput.sketch' },

@@ -19,6 +19,9 @@ import {
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import BotChatStopActions from '../../components/appstore/BotChatStopActions'
 import { botChatStopBotName, botChatStopFailedNotice } from '../../components/appstore/backendRefused'
 
@@ -295,10 +298,6 @@ export function ThirdPartyAppsCard() {
   return (
     <>
       <SettingsCard>
-        <div className="text-[12px] text-muted mb-1 leading-relaxed">
-          {i18nT('pages.settings.securityPanel.trustedApps.description')}
-        </div>
-
         {/* UNKNOWN is not OFF. If the snapshot has not resolved, the persisted
             flag may well be on, and rendering the switch at OFF would be wrong
             twice over: the blanket-trust warning below stays hidden while
@@ -330,9 +329,11 @@ export function ThirdPartyAppsCard() {
             saying an already-running app stays up; that stopped being true once
             the falling edge gained a teardown sweep, so the copy was corrected
             and is rendered here rather than left orphaned in the catalogs. */}
-        <div className="text-[12px] text-muted py-1 leading-relaxed">
-          {i18nT('pages.settings.securityPanel.third_party_apps_scope_note')}
-        </div>
+        {ta?.allowAll === true && (
+          <div className="text-[12px] text-muted py-1 leading-relaxed">
+            {i18nT('pages.settings.securityPanel.third_party_apps_scope_note')}
+          </div>
+        )}
 
         {/* The blanket flag's real cost, in the words #1414 already shipped and
             translated: it trusts every third-party app including future ones. */}
@@ -358,16 +359,15 @@ export function ThirdPartyAppsCard() {
                     sentence in the confirm), because revoking stops an app the
                     user is actively using — learning that afterwards is the
                     failure a first-run reviewer flagged as a blocker. */}
-                <span className="text-[11px] text-muted hidden sm:inline">
-                  {i18nT('pages.settings.securityPanel.trustedApps.revoke_hint')}
-                </span>
                 <Btn
                   danger
+                  className="whitespace-nowrap"
                   disabled={untrust.isPending}
                   onClick={() => setConfirm({ kind: 'revoke-app', name })}
                 >
                   {i18nT('pages.settings.securityPanel.trustedApps.revoke')}
                 </Btn>
+                <InfoTip text={i18nT('pages.settings.securityPanel.trustedApps.revoke_hint')} />
               </div>
             ))}
           </div>
@@ -574,6 +574,7 @@ export function TrustedRegistriesCard() {
   // The registry awaiting its grant confirm. Null when no modal is open.
   const [confirm, setConfirm] = useState<TrustedRegistryRow | null>(null)
   const [changeError, setChangeError] = useState<string | null>(null)
+  const held = useOwnerOnlyAction('security_policy.write')
 
   const applyRegistrySnapshot = (snap: TrustedRegistriesData) => {
     qc.setQueryData(['trusted-registries'], snap)
@@ -623,13 +624,6 @@ export function TrustedRegistriesCard() {
   return (
     <>
       <SettingsCard>
-        <div className="text-[12px] text-muted mb-1 leading-relaxed">
-          {i18nT('pages.settings.securityPanel.trustedRegistries.description')}
-        </div>
-        <div className="text-[12px] text-muted py-1 leading-relaxed">
-          {i18nT('pages.settings.securityPanel.trustedRegistries.pinned_note')}
-        </div>
-
         {/* The trust file is damaged: no registry is trusted until the operator
             fixes or deletes it. No product writer produces a damaged file, so
             there is no in-app repair. */}
@@ -663,6 +657,7 @@ export function TrustedRegistriesCard() {
           />
         )}
 
+        {!unavailable && registries && held && <OwnerOnlyNotice askAgent />}
         {!unavailable && registries && (registries.length === 0 ? (
           <div className="text-[12px] text-muted py-2 leading-relaxed border-t border-border mt-1 pt-2">
             {/* The empty state points at where a registry is added — the App
@@ -747,11 +742,11 @@ export function TrustedRegistriesCard() {
                 {corrupt ? null : row.granted ? (
                   // Removing trust narrows what the registry may do, so it is the
                   // safe action and carries no danger styling.
-                  <Btn disabled={revoke.isPending} onClick={() => revoke.mutate(row.repo)}>
+                  <Btn disabled={revoke.isPending || held} onClick={() => revoke.mutate(row.repo)}>
                     {i18nT('pages.settings.securityPanel.trustedRegistries.revoke')}
                   </Btn>
                 ) : row.served !== false ? (
-                  <Btn disabled={grant.isPending} onClick={() => setConfirm(row)}>
+                  <Btn disabled={grant.isPending || held} onClick={() => setConfirm(row)}>
                     {i18nT('pages.settings.securityPanel.trustedRegistries.grant')}
                   </Btn>
                 ) : null}

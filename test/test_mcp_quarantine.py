@@ -33,6 +33,20 @@ def _fail(name: str, status: str = "error", error: str = "boom"):
     return [(name, status, error)]
 
 
+def _server(name: str):
+    """A configured local server, as the handlers pass it beside the rows."""
+    from kiro_crew.mcp_discovery import McpServerInfo
+
+    return McpServerInfo(name=name, command="bin")
+
+
+def _launch(name: str) -> dict[str, str]:
+    """The launch ``_record_probe_verdicts`` records for ``_server(name)``."""
+    from kiro_crew.mcp_discovery import _probe_identity
+
+    return {name: _probe_identity(_server(name))}
+
+
 def _failing() -> set[str]:
     """Names currently past the threshold, read back through the PUBLIC surface.
 
@@ -143,10 +157,21 @@ class TestLaunch:
     def test_launches_stay_off_the_wire(self, store):
         from kiro_crew.dashboard.handlers import mcp as mcp_mod
 
-        mcp_quarantine.record_verdicts(_fail("a"), {"a": "local:old"})
+        mcp_quarantine.record_verdicts(_fail("a"), _launch("a"))
         rows: list[dict] = [{"name": "a", "status": "error"}]
-        mcp_mod._annotate_quarantine(rows)
-        assert rows == [{"name": "a", "status": "error", "probeFailures": 1, "probeFailing": False}]
+        mcp_mod._annotate_quarantine(rows, [_server("a")])
+        assert set(rows[0]) == {
+            "name",
+            "status",
+            "probeFailures",
+            "probeFailing",
+            "answeredSinceFailure",
+            "lastError",
+            "lastErrorHint",
+            "lastFailedAt",
+        }
+        assert rows[0]["probeFailing"] is False
+        assert rows[0]["probeFailures"] == 1
 
 
 # statuses that carry no verdict
@@ -159,12 +184,41 @@ class TestNonVerdictStatuses:
 
         ``needs_auth`` is the load-bearing one: a server asking for OAuth sign-in
         is working correctly and saying so. Counting it would label every
-        connection the user has not signed into yet as failing.
+        connection the user has not signed into yet as failing. It only marks the
+        record as answered.
         """
         mcp_quarantine.record_verdicts(_fail("srv"))
         before = mcp_quarantine.state_for("srv")
+        assert before["answered"] is False
         mcp_quarantine.record_verdicts([("srv", status, "")])
-        assert mcp_quarantine.state_for("srv") == before
+        assert mcp_quarantine.state_for("srv") == {**before, "answered": status == "needs_auth"}
+
+    def test_a_sign_in_answer_marks_the_record_until_the_next_failure(self, store):
+        launch = {"srv": "remote:now"}
+        for _ in range(3):
+            mcp_quarantine.record_verdicts(_fail("srv"), launch)
+
+        mcp_quarantine.record_verdicts([("srv", "needs_auth", "")], {"srv": "remote:other"})
+        assert mcp_quarantine.state_for("srv")["answered"] is False
+
+        mcp_quarantine.record_verdicts([("srv", "needs_auth", "")], launch)
+        state = mcp_quarantine.state_for("srv")
+        assert (state["answered"], state["fails"], state["failing"]) == (True, 3, True)
+
+        mcp_quarantine.record_verdicts(_fail("srv"), launch)
+        assert mcp_quarantine.state_for("srv")["answered"] is False
+
+    def test_a_repeated_sign_in_answer_does_not_write_the_store_again(self, store, monkeypatch):
+        mcp_quarantine.record_verdicts(_fail("srv"))
+        mcp_quarantine.record_verdicts([("srv", "needs_auth", "")])
+        save = MagicMock()
+        monkeypatch.setattr(mcp_quarantine, "_save", save)
+        mcp_quarantine.record_verdicts([("srv", "needs_auth", "")])
+        save.assert_not_called()
+
+    def test_a_sign_in_answer_with_no_failure_on_file_writes_no_record(self, store):
+        mcp_quarantine.record_verdicts([("srv", "needs_auth", "")])
+        assert mcp_quarantine.snapshot() == {}
 
     def test_a_nameless_row_is_skipped(self, store):
         mcp_quarantine.record_verdicts([("", "error", "")])
@@ -427,6 +481,7 @@ class TestStore:
             "last_error",
             "launch",
             "last_failed_at",
+            "answered",
             "crossed_at",
         }
         assert all(isinstance(v, (int, float, str)) for v in rec.values())
@@ -693,6 +748,27 @@ class TestResetEndpoint:
         row = endpoint.mod._mcp_probe_cache[0]
         assert "probeFailing" not in row and "probeFailures" not in row
 
+    async def test_reset_drops_the_last_failure_from_the_probe_cache(self, endpoint):
+        mcp_quarantine.record_verdicts(_fail("airbnb", error="timeout"))
+        endpoint.mod._mcp_probe_cache[:] = [
+            {
+                "name": "airbnb",
+                "status": "error",
+                "lastError": "timeout",
+                "lastErrorHint": "timeout",
+                "lastFailedAt": 1.0,
+                "answeredSinceFailure": True,
+            }
+        ]
+        client = await _client(endpoint.mod)
+        try:
+            await client.post("/api/mcp/quarantine/clear", json={"name": "airbnb"})
+        finally:
+            await client.close()
+        row = endpoint.mod._mcp_probe_cache[0]
+        stamped = {"lastError", "lastErrorHint", "lastFailedAt", "answeredSinceFailure"}
+        assert not stamped & set(row)
+
     async def test_a_failed_store_write_reports_500_and_a_code(self, endpoint, monkeypatch):
         for _ in range(3):
             mcp_quarantine.record_verdicts(_fail("airbnb"))
@@ -815,27 +891,215 @@ class TestAnnotation:
         from kiro_crew.dashboard.handlers import mcp as mcp_mod
 
         rows: list[dict] = [{"name": "healthy", "status": "ok"}]
-        mcp_mod._annotate_quarantine(rows)
+        mcp_mod._annotate_quarantine(rows, [_server("healthy")])
         assert rows == [{"name": "healthy", "status": "ok"}]
+
+    @pytest.mark.parametrize(
+        "recorded_launch",
+        [None, {"linear": "local:old-bin"}],
+        ids=["record-names-no-launch", "record-from-another-launch"],
+    )
+    def test_a_record_from_another_launch_stays_off_the_row(self, store, recorded_launch):
+        """A server added again under an old name shows none of the old error.
+
+        Records are keyed by name and a ``needs_auth`` answer never clears one, so
+        the re-added server's row kept the earlier launch's error and count.
+        """
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+        from kiro_crew.mcp_discovery import McpServerInfo
+
+        mcp_quarantine.record_verdicts(_fail("linear", error="does not resolve"), recorded_launch)
+        readded = McpServerInfo(name="linear", url="https://mcp.example.invalid/mcp")
+        rows: list[dict] = [{"name": "linear", "status": "needs_auth"}]
+        mcp_mod._annotate_quarantine(rows, [readded])
+        assert rows == [{"name": "linear", "status": "needs_auth"}]
+        assert mcp_quarantine.state_for("linear") is not None
 
     def test_a_failing_row_carries_the_count_before_the_threshold(self, store):
         from kiro_crew.dashboard.handlers import mcp as mcp_mod
 
-        mcp_quarantine.record_verdicts(_fail("airbnb"))
+        mcp_quarantine.record_verdicts(_fail("airbnb"), _launch("airbnb"))
         rows: list[dict] = [{"name": "airbnb", "status": "error"}]
-        mcp_mod._annotate_quarantine(rows)
+        mcp_mod._annotate_quarantine(rows, [_server("airbnb")])
         assert rows[0]["probeFailures"] == 1
         assert rows[0]["probeFailing"] is False
+
+    def test_a_failing_row_carries_its_last_error_time_and_hint(self, store):
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        mcp_quarantine.record_verdicts(
+            _fail("airbnb", error="command not found: npx"), _launch("airbnb")
+        )
+        rows: list[dict] = [{"name": "airbnb", "status": "unknown"}]
+        mcp_mod._annotate_quarantine(rows, [_server("airbnb")])
+        assert rows[0].get("lastError") == "command not found: npx"
+        assert rows[0].get("lastErrorHint") == "command_not_found"
+        assert (rows[0].get("lastFailedAt") or 0) > 0
+
+    def test_the_saved_error_is_redacted_before_it_reaches_the_row(self, store):
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        token = github_classic()
+        mcp_quarantine.record_verdicts(
+            _fail("airbnb", error=f"HTTP 401 for token {token}"), _launch("airbnb")
+        )
+        rows: list[dict] = [{"name": "airbnb", "status": "error"}]
+        mcp_mod._annotate_quarantine(rows, [_server("airbnb")])
+        assert token not in (rows[0].get("lastError") or "")
+        assert rows[0].get("lastErrorHint") == "auth_rejected"
+
+    def test_an_error_with_no_known_shape_has_a_time_and_no_hint(self, store):
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        mcp_quarantine.record_verdicts(_fail("airbnb", error="boom"), _launch("airbnb"))
+        rows: list[dict] = [{"name": "airbnb", "status": "error"}]
+        mcp_mod._annotate_quarantine(rows, [_server("airbnb")])
+        assert rows[0].get("lastError") == "boom"
+        assert rows[0].get("lastErrorHint") == ""
+        assert (rows[0].get("lastFailedAt") or 0) > 0
+
+    def test_a_later_ok_removes_the_last_error_from_the_row(self, store):
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        mcp_quarantine.record_verdicts(_fail("airbnb", error="timeout"), _launch("airbnb"))
+        mcp_quarantine.record_verdicts([("airbnb", "ok", "")])
+        rows: list[dict] = [{"name": "airbnb", "status": "ok"}]
+        mcp_mod._annotate_quarantine(rows, [_server("airbnb")])
+        assert rows == [{"name": "airbnb", "status": "ok"}]
+
+    def test_the_store_format_is_unchanged_by_the_hint(self, store):
+        mcp_quarantine.record_verdicts(_fail("airbnb", error="timeout"))
+        saved = json.loads(store.read_text())
+        rec = saved["servers"]["airbnb"]
+        assert sorted(rec) == [
+            "fails",
+            "last_error",
+            "last_failed_at",
+            "last_status",
+            "launch",
+        ]
 
     def test_a_row_over_the_threshold_says_so(self, store):
         from kiro_crew.dashboard.handlers import mcp as mcp_mod
 
         for _ in range(3):
-            mcp_quarantine.record_verdicts(_fail("airbnb"))
+            mcp_quarantine.record_verdicts(_fail("airbnb"), _launch("airbnb"))
         rows: list[dict] = [{"name": "airbnb", "status": "error"}]
-        mcp_mod._annotate_quarantine(rows)
+        mcp_mod._annotate_quarantine(rows, [_server("airbnb")])
         assert rows[0]["probeFailing"] is True
         assert rows[0]["probeFailures"] == 3
+
+    @pytest.mark.parametrize(
+        ("status", "mode", "age", "launch_of", "answered"),
+        [
+            ("needs_auth", "handshake", 60, "airbnb", True),
+            ("ok", "handshake", 60, "airbnb", True),
+            ("ok", "handshake", -60, "airbnb", False),
+            ("ok", "declared", 60, "airbnb", False),
+            ("error", "handshake", 60, "airbnb", False),
+            ("needs_auth", "handshake", 60, "another-launch", False),
+        ],
+    )
+    def test_an_answer_outside_a_round_is_read_from_the_probe_cache(
+        self, store, monkeypatch, status, mode, age, launch_of, answered
+    ):
+        """*age* is the cached answer's time, in seconds after the failure."""
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+        from kiro_crew.mcp_discovery_probe_state import _probe_cache, _ProbeResult
+
+        mcp_quarantine.record_verdicts(_fail("airbnb"), _launch("airbnb"))
+        failed_at = mcp_quarantine.state_for("airbnb")["lastFailedAt"]
+        cached = _ProbeResult(
+            status=status,
+            tools=[],
+            error="",
+            probed_at=0.0,
+            probed_at_wall=failed_at + age,
+            probe_mode=mode,
+            identity=_launch("airbnb")["airbnb"] if launch_of == "airbnb" else launch_of,
+        )
+        monkeypatch.setitem(_probe_cache, "airbnb", cached)
+        rows: list[dict] = [{"name": "airbnb", "status": "outdated"}]
+        mcp_mod._annotate_quarantine(rows, [_server("airbnb")])
+        assert rows[0]["answeredSinceFailure"] is answered
+        assert rows[0]["probeFailures"] == 1
+
+    def test_a_cached_sign_in_answer_counts_until_a_later_probe_fails(self, store, monkeypatch):
+        """A cached ``needs_auth`` keeps the last good list's time, older than the failure.
+
+        So its time cannot order it; the later failed probe replacing it does.
+        """
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+        from kiro_crew.mcp_discovery_probe_state import _cache_probe, _probe_cache
+
+        monkeypatch.delitem(_probe_cache, "airbnb", raising=False)
+        server = _server("airbnb")
+
+        def answered_after(status: str) -> bool:
+            server.status = status
+            _cache_probe(server)
+            rows: list[dict] = [{"name": "airbnb", "status": "outdated"}]
+            mcp_mod._annotate_quarantine(rows, [server])
+            return rows[0]["answeredSinceFailure"]
+
+        try:
+            server.status = "ok"
+            _cache_probe(server)
+            _probe_cache["airbnb"].probed_at_wall = 1.0
+            mcp_quarantine.record_verdicts(_fail("airbnb"), _launch("airbnb"))
+            assert answered_after("needs_auth") is True
+            assert _probe_cache["airbnb"].probed_at_wall == 1.0
+            assert answered_after("error") is False
+
+            # A failure outside a round leaves the saved mark, and still comes after it.
+            mcp_quarantine.record_verdicts([("airbnb", "needs_auth", "")], _launch("airbnb"))
+            assert mcp_quarantine.state_for("airbnb")["answered"] is True
+            assert answered_after("error") is False
+        finally:
+            _probe_cache.pop("airbnb", None)
+
+    @pytest.mark.parametrize(
+        ("mode", "after", "answered"),
+        [("handshake", 5, True), ("handshake", -5, False), ("declared", 5, False)],
+    )
+    def test_an_ok_during_a_slow_round_is_newer_than_the_rounds_failure(
+        self, store, monkeypatch, mode, after, answered
+    ):
+        """The round is written later than both; *after* orders the two probes."""
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+        from kiro_crew.mcp_discovery_probe_state import _probe_cache, _ProbeResult
+
+        server = _server("airbnb")
+        server.probed_at = 1000.0
+        cached = _ProbeResult(
+            status="ok",
+            tools=[],
+            error="",
+            probed_at=0.0,
+            probed_at_wall=server.probed_at + after,
+            probe_mode=mode,
+            identity=_launch("airbnb")["airbnb"],
+        )
+        monkeypatch.setitem(_probe_cache, "airbnb", cached)
+        failed = [{"name": "airbnb", "status": "error", "error": "timeout"}]
+        mcp_mod._record_probe_verdicts(failed, [server])
+        rows: list[dict] = [{"name": "airbnb", "status": "outdated"}]
+        mcp_mod._annotate_quarantine(rows, [server])
+        assert rows[0]["answeredSinceFailure"] is answered
+        assert rows[0]["probeFailures"] == 1
+
+    def test_a_marked_record_reaches_the_row_with_an_empty_probe_cache(self, store, monkeypatch):
+        """As after a gateway start, when only the store is left."""
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+        from kiro_crew.mcp_discovery_probe_state import _probe_cache
+
+        monkeypatch.delitem(_probe_cache, "airbnb", raising=False)
+        mcp_quarantine.record_verdicts(_fail("airbnb"), _launch("airbnb"))
+        mcp_quarantine.record_verdicts([("airbnb", "needs_auth", "")], _launch("airbnb"))
+        rows: list[dict] = [{"name": "airbnb", "status": "unknown"}]
+        mcp_mod._annotate_quarantine(rows, [_server("airbnb")])
+        assert rows[0]["answeredSinceFailure"] is True
 
     def test_every_server_is_counted(self, store):
         """Including Kiro Crew's own. An earlier revision filtered these out so no
@@ -993,6 +1257,24 @@ class TestShutdownRounds:
         await probe_env._bg_mcp_probe(self._state(self._sessions()))
 
         assert _failing() == {"srv"}
+
+    @pytest.mark.asyncio
+    async def test_a_round_keeps_another_launchs_failure_off_its_row(self, probe_env, monkeypatch):
+        """A round's row shows no failure recorded under another launch of its name.
+
+        The server added again answers ``needs_auth``, which neither counts nor
+        clears, so the old launch's record stays in the store and off the row.
+        """
+        old_launch = {"srv": "local:old-bin"}
+        mcp_quarantine.record_verdicts(_fail("srv", "error", "does not resolve"), old_launch)
+        self._install_round(monkeypatch, "needs_auth")
+        await probe_env._bg_mcp_probe(self._state(self._sessions()))
+
+        [row] = probe_env._mcp_probe_cache
+        assert row["status"] == "needs_auth"
+        stamped = {"lastError", "lastErrorHint", "lastFailedAt", "probeFailures", "probeFailing"}
+        assert stamped.isdisjoint(row)
+        assert mcp_quarantine.state_for("srv")["fails"] == 1
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("drain_during_round", "expected_fails"), [(True, 2), (False, None)])

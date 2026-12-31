@@ -13,12 +13,22 @@ Four narrowings, all declared on ``OtlpDestination`` and all one-directional:
 * ``named_entity_namespaces`` -- the namespaces whose ``<namespace>.<app>`` names this
   destination may see. Any other namespaced ``Entity`` is sent as ``private``, with
   its ``entity_version``; points that then share attributes are merged into one.
+  A personal app's ``personal.<16 hex>`` is sent only to a destination that lists
+  ``personal``, in that exact shape, at most ``MAX_PERSONAL_IDS_PER_DAY`` a day;
+  the operator's own entries do not keep it.
+
+One rule is not a destination's to declare: a name in
+``product_metrics.HELD_FROM_EXPORT`` reaches no network destination at all.
+:func:`hold_back` wraps every exporter ``provider._build_otlp_reader`` builds, after
+its own narrowing, so neither an ``allow`` of ``None``, a preset, nor a list that
+names a held metric can send it. The local sink is never wrapped and records it.
 
 Three properties this module exists to guarantee, in the order they matter:
 
 1. **Containment.** The wrapper only ever touches batches handed to ITS exporter.
    The local sink and every other destination read their own, and a destination
-   that narrows nothing is not wrapped at all.
+   that narrows nothing is not wrapped by :func:`wrap_if_narrowed` (only by
+   :func:`hold_back`, while a name is held).
 2. **No shared mutation.** A collected batch reaches the wrapper as SDK
    dataclasses whose nested objects a sibling exporter may also hold. So nothing
    is assigned in place: every narrowed level is rebuilt with
@@ -42,6 +52,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import time
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 if TYPE_CHECKING:
@@ -85,7 +96,9 @@ def validate_point_attributes(attributes: Optional[Mapping[str, str]]) -> "dict[
     return {str(key): str(value) for key, value in pairs.items()}
 
 
-def narrows_export(dest: "OtlpDestination", operator_owned: bool = False) -> bool:
+def narrows_export(
+    dest: "OtlpDestination", operator_owned: bool = False, personal_ids: bool = False
+) -> bool:
     """Whether *dest* declared any narrowing, i.e. whether it needs a wrapper.
 
     Read off the descriptor with ``getattr`` defaults so a destination built by
@@ -95,11 +108,13 @@ def narrows_export(dest: "OtlpDestination", operator_owned: bool = False) -> boo
         getattr(dest, "allow", None) is not None
         or bool(getattr(dest, "point_attributes", None))
         or getattr(dest, "resource_allow", None) is not None
-        or hides_entity_names(dest, operator_owned)
+        or hides_entity_names(dest, operator_owned, personal_ids)
     )
 
 
-def hides_entity_names(dest: "OtlpDestination", operator_owned: bool = False) -> bool:
+def hides_entity_names(
+    dest: "OtlpDestination", operator_owned: bool = False, personal_ids: bool = False
+) -> bool:
     """True when *dest* is sent ``private`` for an app the edition named.
 
     The rule: the local sink and the operator's own ``telemetry.otlp_endpoint*``
@@ -107,7 +122,14 @@ def hides_entity_names(dest: "OtlpDestination", operator_owned: bool = False) ->
     namespaces it lists, and one that lists none sees none. It is False while no
     registry row declares ``appNamespace``, so a build that names no apps wraps
     nothing.
+
+    Personal app ids (``personal.<16 hex>``, :mod:`metrics.personal_app_ids`) are
+    never exempt: while the build records them (*personal_ids*), every destination
+    is wrapped, the operator's own included, and only one that lists ``personal``
+    is sent them.
     """
+    if personal_ids:
+        return True
     if operator_owned:
         return False
     from kiro_crew.apps import store_origin
@@ -137,10 +159,14 @@ class FilteredMetricExporter:
         resource_allow: "Optional[frozenset[str]]" = None,
         named_entity_namespaces: "Optional[frozenset[str]]" = None,
         hide_entity_names: bool = False,
+        keep_namespaced_names: bool = False,
+        held: "frozenset[str]" = frozenset(),
     ) -> None:
         self._exporter = exporter
         self._name = name
         self._allow = None if allow is None else frozenset(allow)
+        # Dropped before ``allow`` is read, so no allowlist can let one through.
+        self._held = frozenset(held)
         self._point_attributes = validate_point_attributes(point_attributes)
         self._resource_allow = None if resource_allow is None else frozenset(resource_allow)
         # An app name holds no ``.``, so on an app metric an ``Entity`` with one is
@@ -148,6 +174,13 @@ class FilteredMetricExporter:
         # namespace may hold a ``.`` itself, and ``a`` is not ``a.b`` or ``ab``.
         self._hide_names = hide_entity_names
         self._named = frozenset(named_entity_namespaces or ())
+        # The operator's own entries keep edition names, never personal ids.
+        self._keep_names = keep_namespaced_names
+        # The personal ids sent on one UTC day, for MAX_PERSONAL_IDS_PER_DAY.
+        # shortcut: held in memory, so a restart starts the day's count again;
+        # persist it if the lake shows installs past the cap.
+        self._personal_day = ""
+        self._personal_sent: "set[str]" = set()
         # One warning for the first narrowing failure, then debug. A per-minute
         # reader that kept warning would write one line per interval forever.
         self._warned = False
@@ -249,7 +282,9 @@ class FilteredMetricExporter:
         return Resource(kept, getattr(resource, "schema_url", None))
 
     def _narrow_metric(self, metric: Any) -> Any:
-        """Drop *metric* when the allowlist excludes it, else hide and label its points."""
+        """Drop *metric* when held or not allowed, else hide and label its points."""
+        if metric.name in self._held:
+            return None
         if self._allow is not None and metric.name not in self._allow:
             return None
         metric = self._hide_entities(metric)
@@ -284,15 +319,12 @@ class FilteredMetricExporter:
         for point in points:
             attrs = getattr(point, "attributes", None) or {}
             entity = attrs.get("Entity")
-            if not (
-                isinstance(entity, str)
-                and "." in entity
-                and entity.rpartition(".")[0] not in self._named
-            ):
+            sent = self._entity_sent(entity)
+            if sent == entity:
                 out.append(point)
                 continue
             new = dict(attrs)
-            new["Entity"] = PRIVATE
+            new["Entity"] = sent
             if "entity_version" in new:
                 new["entity_version"] = PRIVATE
             out.append(dataclasses.replace(point, attributes=new))
@@ -306,6 +338,50 @@ class FilteredMetricExporter:
             out = _summed_by_attributes(out)
         return dataclasses.replace(metric, data=dataclasses.replace(data, data_points=out))
 
+    def _entity_sent(self, entity: object) -> object:
+        """What this destination is sent for an app metric's ``Entity`` *entity*.
+
+        A value without a ``.`` is sent as it is. Anything under ``personal.`` is
+        sent only to a destination that lists ``personal``, only as
+        ``personal.<16 hex>`` or ``personal.other``, only while personal ids are on,
+        and only for the first ``MAX_PERSONAL_IDS_PER_DAY`` ids of the UTC day
+        (later ones are ``personal.other``); otherwise ``private``. Any other
+        namespaced value keeps its name for the operator's own entries or a
+        destination that lists its namespace, else ``private``.
+        """
+        if not isinstance(entity, str) or "." not in entity:
+            return entity
+        from kiro_crew.metrics import personal_app_ids as personal
+
+        if entity.startswith(personal.PERSONAL_NAMESPACE + "."):
+            from kiro_crew.metrics import feature_usage
+
+            if not (
+                personal.PERSONAL_NAMESPACE in self._named
+                and personal.is_sendable(entity)
+                and feature_usage.personal_ids_wanted()
+            ):
+                return PRIVATE
+            return self._capped(entity)
+        if self._keep_names or entity.rpartition(".")[0] in self._named:
+            return entity
+        return PRIVATE
+
+    def _capped(self, entity: str) -> str:
+        """*entity*, or ``personal.other`` once the UTC day's cap of ids is reached."""
+        from kiro_crew.metrics import personal_app_ids as personal
+
+        day = _utc_day()
+        if day != self._personal_day:
+            self._personal_day = day
+            self._personal_sent = set()
+        if entity == personal.PERSONAL_OTHER or entity in self._personal_sent:
+            return entity
+        if len(self._personal_sent) >= personal.MAX_PERSONAL_IDS_PER_DAY:
+            return personal.PERSONAL_OTHER
+        self._personal_sent.add(entity)
+        return entity
+
     def _merged_attributes(self, point: Any) -> "dict[str, str]":
         """Point attributes with this destination's fixed pairs laid over them.
 
@@ -317,6 +393,11 @@ class FilteredMetricExporter:
         existing = dict(getattr(point, "attributes", None) or {})
         existing.update(self._point_attributes)
         return existing
+
+
+def _utc_day() -> str:
+    """Today's UTC date, ``YYYY-MM-DD``: the window ``MAX_PERSONAL_IDS_PER_DAY`` counts in."""
+    return time.strftime("%Y-%m-%d", time.gmtime())
 
 
 def _summed_by_attributes(points: "list[Any]") -> "list[Any]":
@@ -341,7 +422,9 @@ def _summed_by_attributes(points: "list[Any]") -> "list[Any]":
     return list(merged.values())
 
 
-def wrap_if_narrowed(dest: "OtlpDestination", exporter: Any, operator_owned: bool = False) -> Any:
+def wrap_if_narrowed(
+    dest: "OtlpDestination", exporter: Any, operator_owned: bool = False, personal_ids: bool = False
+) -> Any:
     """Return *exporter* wrapped for *dest*, or *exporter* itself unchanged.
 
     A destination that narrows nothing is handed back untouched, so a build with
@@ -352,7 +435,7 @@ def wrap_if_narrowed(dest: "OtlpDestination", exporter: Any, operator_owned: boo
     Raises ``ValueError`` for an unreviewed point-attribute key; the caller
     degrades that destination to no reader.
     """
-    if not narrows_export(dest, operator_owned):
+    if not narrows_export(dest, operator_owned, personal_ids):
         return exporter
     return FilteredMetricExporter(
         exporter,
@@ -361,5 +444,21 @@ def wrap_if_narrowed(dest: "OtlpDestination", exporter: Any, operator_owned: boo
         point_attributes=getattr(dest, "point_attributes", None),
         resource_allow=getattr(dest, "resource_allow", None),
         named_entity_namespaces=getattr(dest, "named_entity_namespaces", None),
-        hide_entity_names=hides_entity_names(dest, operator_owned),
+        hide_entity_names=hides_entity_names(dest, operator_owned, personal_ids),
+        keep_namespaced_names=operator_owned,
     )
+
+
+def hold_back(exporter: Any, name: str = "") -> Any:
+    """Return *exporter* wrapped to drop every ``HELD_FROM_EXPORT`` name, or itself.
+
+    Applied by ``provider._build_otlp_reader`` to every network destination, last,
+    so it sees the batch first and the destination's own narrowing never sees a
+    held metric. With nothing held it hands *exporter* back untouched.
+    """
+    from kiro_crew.metrics import product_metrics
+
+    held = product_metrics.HELD_FROM_EXPORT
+    if not held:
+        return exporter
+    return FilteredMetricExporter(exporter, name=name, held=held)

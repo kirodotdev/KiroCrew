@@ -16,7 +16,9 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew.computer_use import dispatch_pool
 from kiro_crew.dashboard.handlers import computer_use_setup as setup_api
+from kiro_crew.testing.wait import await_until, default_timeout
 
 pytestmark = pytest.mark.asyncio
 
@@ -41,7 +43,7 @@ def _doc(state: str = "ready", **extra) -> dict:
     doc = {
         "state": state,
         "platform": "macos",
-        "driver": {"kind": "upstream", "version": "0.47.8", "installed": True, "healthy": True},
+        "driver": {"kind": "native", "installed": True},
         "session": {"kind": "aqua", "detail": "logged-in console session"},
         "capabilities": {
             "observe_tree": True,
@@ -53,7 +55,6 @@ def _doc(state: str = "ready", **extra) -> dict:
         "limitations": [],
         "steps": [{"id": "ready", "status": "current"}],
         "user_action": "",
-        "progress": {"last_step": "verify"},
     }
     doc.update(extra)
     return doc
@@ -66,6 +67,8 @@ class FakeSetup:
         self.status: object = _doc()
         self.result: object = _doc()
         self.actions: list[str] = []
+        #: The thread each action ran on, by action.
+        self.threads: dict[str, str] = {}
         self.status_error: BaseException | None = None
         self.action_error: BaseException | None = None
         self.release = threading.Event()
@@ -78,7 +81,8 @@ class FakeSetup:
 
     def run_setup_action(self, action: str) -> object:
         self.actions.append(action)
-        self.release.wait(5)
+        self.threads[action] = threading.current_thread().name
+        self.release.wait(default_timeout())
         if self.action_error is not None:
             raise self.action_error
         return self.result
@@ -128,7 +132,7 @@ async def test_non_owner_is_refused(fake: FakeSetup, method: str) -> None:
     app = _app(_identity(user="U0SOMEONEELSE", app=""))
     async with TestClient(TestServer(app)) as client:
         response = await getattr(client, method)(
-            "/api/computer-use/setup", json={"action": "install"}
+            "/api/computer-use/setup", json={"action": "verify"}
         )
         assert response.status == 403
         assert (await response.json())["code"] == "owner_only"
@@ -140,7 +144,7 @@ async def test_app_token_is_refused_with_its_own_code(fake: FakeSetup, method: s
     app = _app(_identity(user="dashboard", app="some-app"))
     async with TestClient(TestServer(app)) as client:
         response = await getattr(client, method)(
-            "/api/computer-use/setup", json={"action": "install"}
+            "/api/computer-use/setup", json={"action": "verify"}
         )
         assert response.status == 403
         assert (await response.json())["code"] == "dashboard_user_required"
@@ -149,7 +153,7 @@ async def test_app_token_is_refused_with_its_own_code(fake: FakeSetup, method: s
 
 async def test_unauthenticated_caller_is_refused(fake: FakeSetup) -> None:
     async with TestClient(TestServer(_app())) as client:
-        response = await client.post("/api/computer-use/setup", json={"action": "install"})
+        response = await client.post("/api/computer-use/setup", json={"action": "verify"})
         assert response.status == 403
     assert fake.actions == []
 
@@ -164,7 +168,7 @@ async def test_cross_site_post_is_stopped_by_the_csrf_barrier(fake: FakeSetup) -
     async with TestClient(TestServer(app)) as client:
         response = await client.post(
             "/api/computer-use/setup",
-            json={"action": "install"},
+            json={"action": "verify"},
             headers={"Origin": "https://evil.example"},
         )
         assert response.status == 403
@@ -189,6 +193,18 @@ async def test_routes_are_registered_beside_the_config_pair() -> None:
 async def test_unknown_action_is_a_400(fake: FakeSetup, body: object) -> None:
     async with TestClient(TestServer(_owner_app())) as client:
         response = await client.post("/api/computer-use/setup", json=body)
+        assert response.status == 400
+        assert (await response.json())["code"] == "unknown_action"
+    assert fake.actions == []
+
+
+@pytest.mark.parametrize("action", ["install", "restart_driver", "use_builtin_driver"])
+async def test_a_removed_driver_action_is_a_400(fake: FakeSetup, action: str) -> None:
+    # The downloaded driver's actions are gone: a page from an older release that
+    # posts one is refused before the setup module runs anything.
+    assert action not in setup_api.SETUP_ACTIONS
+    async with TestClient(TestServer(_owner_app())) as client:
+        response = await client.post("/api/computer-use/setup", json={"action": action})
         assert response.status == 400
         assert (await response.json())["code"] == "unknown_action"
     assert fake.actions == []
@@ -219,8 +235,7 @@ async def test_no_action_turns_the_feature_on() -> None:
     from kiro_crew.computer_use import setup
 
     # The handler accepts exactly what the setup module runs, and none of it is an
-    # enable: that stays the keystone PUT. ``use_builtin_driver`` only sets the
-    # keystone's driver choice back to auto.
+    # enable: that stays the keystone PUT.
     assert set(setup_api.SETUP_ACTIONS) == set(setup.ACTIONS)
     assert not any("enable" in action for action in setup_api.SETUP_ACTIONS)
 
@@ -229,18 +244,71 @@ async def test_no_action_turns_the_feature_on() -> None:
 
 
 async def test_a_slow_action_answers_with_current_status(fake: FakeSetup, monkeypatch) -> None:
-    monkeypatch.setitem(setup_api.ACTION_TIMEOUT_SECS, "install", 0.05)
+    monkeypatch.setitem(setup_api.ACTION_TIMEOUT_SECS, "reset", 0.05)
     fake.release.clear()
-    fake.status = _doc("installing")
+    fake.status = _doc("not_configured")
     async with TestClient(TestServer(_owner_app())) as client:
-        response = await client.post("/api/computer-use/setup", json={"action": "install"})
+        response = await client.post("/api/computer-use/setup", json={"action": "reset"})
         assert response.status == 200
-        assert (await response.json())["state"] == "installing"
-        # The install is still running: a second click reads status, never a second install.
-        again = await client.post("/api/computer-use/setup", json={"action": "install"})
-        assert (await again.json())["state"] == "installing"
-    assert fake.actions == ["install"]
+        assert (await response.json())["state"] == "not_configured"
+        # The reset is still running: a second click reads status, never a second reset.
+        again = await client.post("/api/computer-use/setup", json={"action": "reset"})
+        assert (await again.json())["state"] == "not_configured"
+    assert fake.actions == ["reset"]
     fake.release.set()
+
+
+@pytest.mark.parametrize("action", setup_api.SETUP_ACTIONS)
+async def test_only_the_desktop_check_runs_on_the_dispatch_pool(
+    fake: FakeSetup, action: str
+) -> None:
+    async with TestClient(TestServer(_owner_app())) as client:
+        response = await client.post("/api/computer-use/setup", json={"action": action})
+        assert response.status == 200
+    on_pool = fake.threads[action].startswith(dispatch_pool.THREAD_NAME_PREFIX)
+    assert on_pool is (action == "verify")
+
+
+async def test_a_desktop_check_asked_for_while_stopping_is_refused(
+    fake: FakeSetup, monkeypatch
+) -> None:
+    stopping = type(dispatch_pool.shutdown_event)()
+    stopping.set()
+    monkeypatch.setattr(dispatch_pool, "shutdown_event", stopping)
+    async with TestClient(TestServer(_owner_app())) as client:
+        response = await client.post("/api/computer-use/setup", json={"action": "verify"})
+        assert response.status == 200
+        body = await response.json()
+    # The check never started: no driver was asked and nothing was recorded.
+    assert fake.actions == []
+    assert body["state"] == "temporarily_unavailable"
+    assert body["user_action"] == setup_api.STOPPING_TEXT
+    assert body["problem"] == {
+        "code": "action_failed",
+        "message": setup_api.STOPPING_TEXT,
+        "recoverable": True,
+    }
+
+
+async def test_a_running_desktop_check_holds_the_slot(fake: FakeSetup, monkeypatch) -> None:
+    monkeypatch.setitem(
+        setup_api.ACTION_TIMEOUT_SECS,
+        "verify",
+        0.05,  # flake-ok: the check blocks on a gate opened after the response; the bound is the trigger
+    )
+    fake.release.clear()
+    fake.status = _doc("validating")
+    async with TestClient(TestServer(_owner_app())) as client:
+        first = await client.post("/api/computer-use/setup", json={"action": "verify"})
+        assert (await first.json())["state"] == "validating"
+        again = await client.post("/api/computer-use/setup", json={"action": "verify"})
+        assert (await again.json())["state"] == "validating"
+        assert fake.actions == ["verify"]
+        fake.release.set()
+        slot = setup_api._inflight
+        assert slot is not None
+        await await_until(slot, what="the running desktop check")
+    assert fake.actions == ["verify"]
 
 
 async def test_a_wedged_status_read_is_temporarily_unavailable(
@@ -252,7 +320,7 @@ async def test_a_wedged_status_read_is_temporarily_unavailable(
         "STATUS_TIMEOUT_SECS",
         0.05,  # flake-ok: the read blocks on a gate opened after the response; the bound is the trigger
     )
-    fake.get_setup_status = lambda: gate.wait(5) or _doc()  # type: ignore[method-assign]
+    fake.get_setup_status = lambda: gate.wait(default_timeout()) or _doc()  # type: ignore[method-assign]
     sys.modules[setup_api.SETUP_MODULE].get_setup_status = fake.get_setup_status  # type: ignore[attr-defined]
     try:
         async with TestClient(TestServer(_owner_app())) as client:
@@ -285,9 +353,7 @@ async def test_missing_setup_module_is_a_shaped_error(monkeypatch) -> None:
         "limitations",
         "steps",
         "user_action",
-        "progress",
         "problem",
-        "blocked",
     }
 
 
@@ -306,7 +372,7 @@ async def test_undocumented_keys_and_values_are_dropped(fake: FakeSetup) -> None
         "ready",
         stderr="driver panicked at /private/var/x",
         driver={
-            "kind": "upstream",
+            "kind": "native",
             "version": "0.47.8",
             "installed": True,
             "healthy": True,
@@ -333,14 +399,38 @@ async def test_undocumented_keys_and_values_are_dropped(fake: FakeSetup) -> None
     async with TestClient(TestServer(_owner_app())) as client:
         body = await (await client.get("/api/computer-use/setup")).json()
     assert "stderr" not in body
-    assert "path" not in body["driver"]
+    assert body["driver"] == {"kind": "native", "installed": True}
     assert "permissions" not in body
-    assert body["steps"] == [
-        {"id": "install", "status": "done"},
-        {"id": "verify", "status": "current"},
-    ]
+    # A step id from an older release (``install``) is dropped like any unknown one.
+    assert body["steps"] == [{"id": "verify", "status": "current"}]
     assert body["limitations"] == ["Background input is off"]
     assert len(body["user_action"]) == setup_api.MAX_TEXT
+
+
+@pytest.mark.parametrize(
+    ("state", "ready_status"),
+    [("ready", "done"), ("disabled", "current"), ("temporarily_unavailable", "failed")],
+)
+async def test_a_native_verify_step_reaches_the_browser_as_not_applicable(
+    fake: FakeSetup, state: str, ready_status: str
+) -> None:
+    # The built-in Windows driver runs no desktop check: shaping must keep that,
+    # never turn it into a pending check the rail would show as still to run.
+    steps = [
+        {"id": "verify", "status": "not_applicable"},
+        {"id": "ready", "status": ready_status},
+    ]
+    fake.status = _doc(
+        state,
+        platform="windows",
+        session={"kind": "windows_interactive", "detail": "interactive desktop session"},
+        driver={"kind": "native", "installed": True},
+        steps=steps,
+    )
+    async with TestClient(TestServer(_owner_app())) as client:
+        body = await (await client.get("/api/computer-use/setup")).json()
+    assert body["steps"] == steps
+    assert body["driver"] == {"kind": "native", "installed": True}
 
 
 async def test_an_invented_state_becomes_error(fake: FakeSetup) -> None:
@@ -364,7 +454,10 @@ async def test_a_non_dict_document_is_shaped() -> None:
     assert shaped["capabilities"] == {key: False for key in setup_api._CAPABILITY_KEYS}
 
 
-async def test_use_builtin_driver_runs_under_the_shared_config_lock(fake: FakeSetup) -> None:
+@pytest.mark.parametrize("action", ["start_private_desktop", "stop_private_desktop"])
+async def test_a_keystone_action_runs_under_the_shared_config_lock(
+    fake: FakeSetup, action: str
+) -> None:
     """It rewrites the keystone, so it serializes with the other keystone writers and
     holds the lock until its worker is done (a concurrent disable is never undone)."""
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
@@ -380,8 +473,6 @@ async def test_use_builtin_driver_runs_under_the_shared_config_lock(fake: FakeSe
     sys.modules[setup_api.SETUP_MODULE].run_setup_action = run  # type: ignore[attr-defined]
     fake.result = _doc("ready")
     async with TestClient(TestServer(_owner_app())) as client:
-        response = await client.post(
-            "/api/computer-use/setup", json={"action": "use_builtin_driver"}
-        )
+        response = await client.post("/api/computer-use/setup", json={"action": action})
         assert response.status == 200
     assert held == [True]

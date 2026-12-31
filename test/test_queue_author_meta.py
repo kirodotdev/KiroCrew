@@ -24,6 +24,7 @@ _AUTHOR = {
     "id": "p_sam",
     "kind": "human",
     "display": {"name": "Sam Avila", "login": "sam", "captured_at": None},
+    "provider": "",
 }
 _CLAIM = {"id": "p_forged", "kind": "human", "display": {"name": "Not Me", "login": "x"}}
 
@@ -41,10 +42,10 @@ class TestQueueAuthorMeta:
 
     @pytest.mark.parametrize("author", [{}, {"id": ""}, {"id": "p_sam", "kind": "nobody"}])
     def test_a_malformed_stamp_reads_as_unknown_like_the_drained_row(self, author):
-        from kiro_crew.shared_crew.attribution import message_author
+        from kiro_crew.shared_crew.attribution import author_stamp, message_author
 
         assert chat_delivery.queue_author_meta({"author": author}) == {
-            "author": message_author({"author": author}).to_public_dict()
+            "author": author_stamp(message_author({"author": author}))
         }
         assert chat_delivery.queue_author_meta({"author": author})["author"]["kind"] == "unknown"
 

@@ -312,6 +312,8 @@ def _kas_runtime(monkeypatch, policy: str):
     rt, _, _ = _make_runtime()
     rt._can_load_session = True
     rt._acp_backend = ACP_BACKEND_KAS
+    # The start id the runtime read at spawn; a record without one is refused.
+    rt._start_time = "start-1"
     sent: list[tuple[str, dict]] = []
     users = {"name": "their-server", "command": "/usr/bin/true", "args": [], "env": []}
     crew = [_element("kirocrew-core", "tok-chat"), _element("kirocrew-cron", "tok-chat")]
@@ -405,6 +407,36 @@ async def test_a_refused_start_is_sent_again_with_web_entries(monkeypatch, _quie
 
 
 @pytest.mark.asyncio
+async def test_a_start_sent_web_entries_records_the_digest_a_re_inject_load_takes(
+    monkeypatch, _quiet_drain
+):
+    """The re-inject's load digests its servers before any web entries.
+
+    A start sent web entries records its digest over the same form, so an unchanged
+    set keeps the session, and a changed one still reloads it.
+    """
+    from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged
+
+    rt, _sent, users = _kas_runtime(monkeypatch, "in-force")
+    start = {"cwd": "/work", "agent": "kirocrew", "channel_id": "chan-1"}
+    handle = await rt.create_session(**start)
+    assert handle.mcp_projection_fingerprint
+    loads: list[str] = []
+
+    async def before_send(fingerprint: str) -> bool:
+        loads.append(fingerprint)
+        return fingerprint != handle.mcp_projection_fingerprint
+
+    with pytest.raises(McpProjectionUnchanged):
+        await rt.load_session("", handle.session_id, **start, before_send=before_send)
+    assert loads == [handle.mcp_projection_fingerprint]
+
+    users["args"] = ["--changed"]
+    await rt.load_session("", handle.session_id, **start, before_send=before_send)
+    assert loads[1] != handle.mcp_projection_fingerprint
+
+
+@pytest.mark.asyncio
 async def test_a_refused_start_waits_for_the_early_pin_of_the_session_it_keeps(
     monkeypatch, _quiet_drain
 ):
@@ -484,8 +516,10 @@ async def test_a_refused_start_waits_for_the_early_pin_of_the_session_it_keeps(
         "the start the sandbox rule refused once",
     )
     assert handle.session_id == "sid-2"
-    # The refused session's effort does not count for the session the start keeps.
-    assert provider._start_effort_applied is False
+    # The refused session's effort does not count for the session the start keeps: the
+    # live session's own task holds the start's effort, and pushes it below.
+    assert slot.task is handle.start_pin_task and not slot.task.done()
+    assert provider._start_effort_applied is True
     finish = asyncio.ensure_future(kas_start_pin.finish_early_pin(slot))
     try:
         await async_wait_until(

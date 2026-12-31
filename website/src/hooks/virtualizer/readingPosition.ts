@@ -145,14 +145,17 @@ export function useReadingPositionEntry<T>(ctx: {
   altIdAtIndex: (idx: number) => string | null
   setWindowRange: SetWindowRange
   setIsAtBottom: (next: boolean) => void
-  follow: Pick<FollowState, 'stickRef' | 'lastWriteTopRef' | 'lastWriteClientHRef' | 'lastHardInputAtRef' | 'lastProgrammaticTopRef' | 'lastDirectionalInputAtRef'>
+  follow: Pick<FollowState, 'stickRef' | 'lastWriteTopRef' | 'lastWriteClientHRef' | 'lastHardInputAtRef' | 'lastProgrammaticTopRef' | 'lastDirectionalInputAtRef' | 'noteHiddenBox' | 'forgetHiddenBox' | 'restOnShownBox'>
 }): ReadingPositionEntry<T> {
   const {
     sessionId, itemCount, overscan, initialPlacement, followOutput, bottomThreshold,
     scrollerRef, elIndexRef, itemsRef, getKeyRef, getStableIdRef, getAltIdRef, altIdAtIndex,
     setWindowRange, setIsAtBottom,
   } = ctx
-  const { stickRef, lastWriteTopRef, lastWriteClientHRef, lastHardInputAtRef, lastProgrammaticTopRef, lastDirectionalInputAtRef } = ctx.follow
+  const {
+    stickRef, lastWriteTopRef, lastWriteClientHRef, lastHardInputAtRef, lastProgrammaticTopRef, lastDirectionalInputAtRef,
+    noteHiddenBox, forgetHiddenBox, restOnShownBox,
+  } = ctx.follow
 
   // ---- Reading-position anchor (persisted; see ScrollAnchorCache) ----
   //
@@ -304,6 +307,7 @@ export function useReadingPositionEntry<T>(ctx: {
     setWindowRange(initialWindow(itemCount, overscan, initialPlacement))
     lastWriteTopRef.current = -1
     lastWriteClientHRef.current = -1
+    forgetHiddenBox()
     setIsAtBottom(true)
     // A pending debounced save belongs to the OUTGOING session: flush it NOW,
     // synchronously, instead of dropping it — a scroll-then-switch inside the
@@ -332,9 +336,13 @@ export function useReadingPositionEntry<T>(ctx: {
         // persisted that transient as a reading anchor; switching back then
         // restored it, yanking the reader off a bottom they never left.
         devLog('LEAVE.flush', `stick=${stickRef.current ? 1 : 0} bot=${computeAtBottom(geom, bottomThreshold) ? 1 : 0} dist=${Math.round(geom.scrollHeight - geom.clientHeight - geom.scrollTop)}`)
+        // Each write updates the debounced save's record, as its own writes do.
         if (stickRef.current || computeAtBottom(geom, bottomThreshold)) {
           clearScrollAnchor(prevSession)
-        } else {
+          anchorSavedStateRef.current = { session: prevSession, anchor: null }
+        } else if (performance.now() - lastHardInputAtRef.current <= ANCHOR_SAVE_INTENT_WINDOW_MS) {
+          // Saved only when the reader's own input put them there, as the
+          // debounced save it replaces would (ANCHOR_SAVE_INTENT_WINDOW_MS).
           const a = captureTopAnchorFrom(el, elIndexRef.current.entries(), (idx) => {
             const it = ctx.items[idx]
             if (!it) return null
@@ -353,13 +361,17 @@ export function useReadingPositionEntry<T>(ctx: {
             const leadFn = getAltIdRef.current
             const leadIt = ctx.items[a.index]
             const alt = leadFn && leadIt ? leadFn(leadIt, a.index) : null
-            saveScrollAnchor(prevSession, alt ? { key: a.key, top: a.top, alt } : { key: a.key, top: a.top })
+            const anchor = alt ? { key: a.key, top: a.top, alt } : { key: a.key, top: a.top }
+            saveScrollAnchor(prevSession, anchor)
+            anchorSavedStateRef.current = { session: prevSession, anchor }
           }
         }
       }
     }
     lastScrollCtxRef.current = null
     liveAnchorRef.current = null
+    // The reader's input belongs to the session they left; the flush was its last use.
+    lastHardInputAtRef.current = Number.NEGATIVE_INFINITY
     // Latch the entered session's saved reading position (if any). With an
     // anchor pending, follow starts RELEASED so the bulk-hydration path below
     // doesn't tail-pin before the restore runs; without one, the default
@@ -531,7 +543,17 @@ export function useReadingPositionEntry<T>(ctx: {
   const replaceCollapsedEntry = useCallback(() => {
     const entry = collapsedEntryRef.current
     collapsedEntryRef.current = null
-    if (!entry || entry.session !== sessionIdRef.current || readerMovedSinceEntry()) return
+    if (!entry) {
+      // A reader still following when the box comes back (the pane hidden
+      // behind another Crew tab) is placed by follow itself, from where the
+      // box came back: the same resize's auto-pin carries them to the end,
+      // with its own guard for input already under way.
+      if (scrollerRef.current) restOnShownBox(scrollerRef.current)
+      return
+    }
+    // The entry places this box, or the reader has.
+    forgetHiddenBox()
+    if (entry.session !== sessionIdRef.current || readerMovedSinceEntry()) return
     slotPinDoneRef.current = null
     pendingRestoreRef.current = entry.anchor
     returnRestoreRef.current = entry.returning
@@ -541,7 +563,7 @@ export function useReadingPositionEntry<T>(ctx: {
     lastWriteTopRef.current = -1
     lastWriteClientHRef.current = -1
     setRestoreEval((n) => n + 1)
-  }, [readerMovedSinceEntry, stickRef, lastWriteTopRef, lastWriteClientHRef])
+  }, [readerMovedSinceEntry, scrollerRef, stickRef, lastWriteTopRef, lastWriteClientHRef, forgetHiddenBox, restOnShownBox])
   // A pane hidden under a released reader collapses too. On show the chat lays
   // out again from estimates, so the old scrollTop no longer holds their row, and
   // a deep one is clamped to the end, which reads as a return to the bottom.
@@ -550,13 +572,14 @@ export function useReadingPositionEntry<T>(ctx: {
   // its own gate: an entry still waiting for its row stays behind the skeleton.
   // A hidden document is the visibility return's to place.
   const noteCollapsedBox = useCallback(() => {
+    noteHiddenBox()
     if (stickRef.current || document.hidden) return
     const anchor = liveAnchorRef.current ?? loadScrollAnchor(sessionIdRef.current)
     if (!anchor) return
     const returning = returnRestoreRef.current || !restoreOwnsPosition()
     collapsedEntryRef.current = { session: sessionIdRef.current, anchor, returning }
     entryAtRef.current = performance.now()
-  }, [stickRef, restoreOwnsPosition])
+  }, [stickRef, noteHiddenBox, restoreOwnsPosition])
 
   return {
     collapsedEntryRef,
@@ -793,7 +816,7 @@ export function useReadingPositionRestore<T>(ctx: {
   const {
     pendingRestoreRef, returnRestoreRef, restoreDeadlineRef, restoreLastCountRef, restoreTimerRef, slotPinDoneRef,
     settleRafRef, settleMeasuringRef, settleGateRef, restoreEval, setRestoreEval, sessionIdRef,
-    readerMovedSinceEntry, scheduleAnchorSave, collapsedEntryRef,
+    readerMovedSinceEntry, scheduleAnchorSave, collapsedEntryRef, entryAtRef,
   } = ctx.reading
   const { dropShiftCapture } = ctx.shift
   const { stickRef, lastWriteTopRef, lastWriteClientHRef, lastHardInputAtRef, writeScrollTop } = ctx.follow
@@ -1007,6 +1030,9 @@ export function useReadingPositionRestore<T>(ctx: {
     ],
   )
 
+  // The last scroller the slot-entry effect below saw, so a new one is told apart.
+  const seenScrollerRef = useRef<HTMLDivElement | null>(null)
+
   // ---- Slot entry: restore the saved reading position, else force the
   //      scroller to the true bottom ----
   // Runs after the new session's tail window has committed (windowRange reset
@@ -1042,8 +1068,30 @@ export function useReadingPositionRestore<T>(ctx: {
     if (slotPinDoneRef.current && slotPinDoneRef.current !== sessionId) {
       slotPinDoneRef.current = null
     }
+    const scroller = scrollerRef.current
+    if (scroller && scroller !== seenScrollerRef.current) {
+      // A new scroller for a session already placed (the chat's own, mounted
+      // again when Split View closes over it or a cleared chat's welcome screen
+      // gives way to rows) opens at its top. Enter the session again from the
+      // tail window: a reader who was not following gets their saved row while
+      // it is still in the list; anyone else gets the bottom.
+      if (seenScrollerRef.current && slotPinDoneRef.current === sessionId) {
+        const stored = stickRef.current ? null : loadScrollAnchor(sessionId)
+        const saved = stored && itemCount > 0 && findAnchorIndex(stored) >= 0 ? stored : null
+        slotPinDoneRef.current = null
+        pendingRestoreRef.current = saved
+        returnRestoreRef.current = false
+        entryAtRef.current = performance.now()
+        stickRef.current = saved ? false : followOutput
+        setWindowRange(initialWindow(itemCount, overscan, initialPlacement))
+      }
+      seenScrollerRef.current = scroller
+    }
     if (scrollerRef.current) devWatchScroller(scrollerRef.current, itemCount)
     if (slotPinDoneRef.current === sessionId) return
+    // Rows but no scroller yet (Split View): nothing can be placed, so keep the
+    // entry owed. `scrollerEl` re-runs this when the scroller mounts.
+    if (!scrollerRef.current && itemCount > 0) return
     const anchor = pendingRestoreRef.current
     if (anchor && readerMovedSinceEntry()) {
       // The reader moved while the restore was owed: their position wins. Drop
@@ -1078,9 +1126,9 @@ export function useReadingPositionRestore<T>(ctx: {
         }
         slotPinDoneRef.current = sessionId
         // The reader did not choose the position we are about to write -- WE did.
-        // Revoke the gesture that brought them here (the tap that switched slots
-        // stamps hard input, and the debounced save only asks whether SOME hard
-        // input happened within its window) so our own placement cannot be
+        // Revoke any gesture stamped before it (a tap during the hold, input from
+        // before a hidden pane came back: the debounced save only asks whether SOME
+        // hard input happened within its window) so our own placement cannot be
         // persisted as if it were a reading position. Without this the save fires
         // ~200ms later against a height index that is still resolving estimates
         // into measured rows, so it records a DRIFTED offset and the next return

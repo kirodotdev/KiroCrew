@@ -24,7 +24,7 @@ from __future__ import annotations
 import pytest
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import windows_driver
+from kiro_crew.computer_use import windows_desktop, windows_driver
 from kiro_crew.computer_use.backend import ComputerUseBackend, select_default_backend
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_GLOBAL,
@@ -50,6 +50,15 @@ _REC = ElementRec(index=0, role="Button", title="Save")
 @pytest.fixture
 def driver() -> WindowsBackend:
     return WindowsBackend()
+
+
+@pytest.fixture
+def signed_in_session(monkeypatch) -> None:
+    """A signed-in desktop session (id 1), so ``status()`` reads the client alone.
+
+    Off Windows the id cannot be read, which ``status()`` reports as its reason.
+    """
+    monkeypatch.setattr(windows_desktop, "session_id", lambda: 1)
 
 
 class TestNoInputVerbRaisesAcrossTheSeam:
@@ -236,6 +245,7 @@ class TestNoExceptionCrossesTheSeam:
         assert call().ok is False
 
 
+@pytest.mark.usefixtures("signed_in_session")
 class TestStatusAndPermissions:
     def test_status_is_supported_when_the_client_loads(
         self, driver: WindowsBackend, monkeypatch

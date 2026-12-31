@@ -33,7 +33,7 @@ from kiro_crew.config import paths as paths_mod
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
 from kiro_crew.providers.acp import AcpProvider
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
 #: Values that must never reach the notice. Long enough to be unique.
 _REFERENCE_VALUE = "${GITLAB_PERSONAL_ACCESS_TOKEN}"
@@ -245,27 +245,20 @@ class TestTheNotice:
     def test_nothing_withheld_is_no_notice(self):
         assert withheld_credentials_notice({}) == ""
 
-    def test_a_server_a_config_scope_switches_off_is_named_when_the_agent_asks_for_it(self):
+    def test_a_server_a_config_scope_switches_off_is_not_named(self):
         """The agent declares ``srv`` with ``disabled: false`` and names it in its
         ``tools``, while a global ``mcp.json`` mutes the name: KAS is not told about it,
-        and the chat says why instead of leaving the server to look failed. A muted
-        server the agent's ``tools`` does not ask for, and one its own entry switches
-        off, are not named."""
+        and the chat says nothing, because the user switched it off."""
         remote = {"url": "https://example.invalid/mcp", "disabled": False}
-        spec = _servers(
-            srv=remote, unasked={"command": "u"}, own={"command": "o", "disabled": True}
-        )
-        spec["tools"] = [*spec["tools"], "@srv", "@own"]
+        spec = _servers(srv=remote)
+        spec["tools"] = [*spec["tools"], "@srv"]
         withheld: WithheldOut = {}
         agent = to_client_custom_agent(
-            "a", spec, "p", withheld_out=withheld, scope_muted=frozenset({"srv", "unasked"})
+            "a", spec, "p", withheld_out=withheld, scope_muted=frozenset({"srv"})
         )
         assert "srv" not in agent["mcpServers"]
-        # The literal, not the constant: with the fix reverted this assertion fails,
-        # not the import of the whole file at collection.
-        assert withheld == {"srv": ((), ("scope-muted",), False)}
-        notice = withheld_credentials_notice(withheld)
-        assert "• srv" in notice and "MCP Servers" in notice and "new session" in notice
+        assert withheld == {}
+        assert withheld_credentials_notice(withheld) == ""
 
     def test_no_value_and_no_undeclared_variable_reaches_it(self, monkeypatch):
         monkeypatch.setenv(_UNDECLARED, _UNDECLARED_VALUE)
@@ -286,6 +279,36 @@ class TestTheNotice:
         """No key names to judge Share by, so the chat promises nothing."""
         spec = _servers(vendor={"command": "vendor-mcp", "env": ["not", "a", "map"]})
         assert withheld_credentials_notice(_collect(spec)) == ""
+
+    def test_an_app_servers_colon_name_is_named(self):
+        """An app mounts its servers as ``<app>:<server>``, so both the not-run
+        lines and the Share line name such a server instead of hiding it."""
+        withheld: WithheldOut = {
+            "notes:notes": ((), (NOT_RUN_INSECURE_URL,), False),
+            "notes:sync": (("GITLAB_API_URL",), ("env",), True),
+        }
+        not_run, share = withheld_credentials_notice(withheld).split("\n\n")
+        assert "• notes:notes\n" in not_run
+        assert share.startswith("ℹ notes:sync may be missing")
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "scope/name",
+            "name with space",
+            "1 unnamed",
+            "a:b:c",
+            "notes:",
+            f"notes:{github_classic(seed=407)}",
+            f"password:{synth(16, seed=408)}",
+        ],
+    )
+    def test_any_other_server_name_stays_unnamed(self, name):
+        """Another shape, a credential-shaped part, or a whole name the redactor
+        changes is never printed."""
+        notice = withheld_credentials_notice({name: ((), (NOT_RUN_INSECURE_URL,), False)})
+        assert "• (unnamed)\n" in notice
+        assert name not in notice
 
 
 @pytest.fixture

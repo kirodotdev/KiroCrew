@@ -688,6 +688,23 @@ class TestReport:
         assert "Tools: lookup_" in report
 
     @pytest.mark.asyncio
+    async def test_a_tool_name_is_scanned_again_as_it_is_printed(self) -> None:
+        # The report's renderer drops a carriage return, which the scan reads as content.
+        name = _TOKEN[:20] + "\r" + _TOKEN[20:]
+        result, _turn = await _run([_call(name)])
+        report = format_results([result])
+        assert _TOKEN not in report
+        assert "Tools: [REDACTED" in report
+
+    @pytest.mark.asyncio
+    async def test_an_assertion_label_is_scanned_again_as_it_is_printed(self) -> None:
+        value = _TOKEN[:20] + "\r" + _TOKEN[20:]
+        result, _turn = await _run([_call("grep")], Assertion(T.TOOL_CALLED, value))
+        report = format_results([result])
+        assert _TOKEN not in report
+        assert "tool_called: `[REDACTED" in report
+
+    @pytest.mark.asyncio
     async def test_an_unnamed_call_prints_the_placeholder_and_the_reason(self) -> None:
         unnamed = LLMEvent(
             kind=EVENT_TOOL_CALL, title="Read File", wire_title="Read File", tool_call_id="t1"

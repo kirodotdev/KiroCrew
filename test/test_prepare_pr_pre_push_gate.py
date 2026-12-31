@@ -19,6 +19,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -40,7 +41,7 @@ BAD_GATE_2 = {
 NO_TOOL_GATE = {
     "id": "needs-tool",
     "cmd": ["{py}", "-c", "raise SystemExit(9)"],
-    "module": "no_such_module_for_the_gate_test",
+    "tool": "no_such_tool_for_the_gate_test",
     "ci": {"file": "ci.yml", "text": "x"},
 }
 BASE_GATE = {
@@ -85,6 +86,7 @@ def _git(cwd: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         env=_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return done.stdout.strip()
 
@@ -162,9 +164,9 @@ def test_a_missing_tool_is_skipped_with_its_code_and_the_proof_says_so(
     assert gate.main(["pre_push_gate.py"]) == 0
     proof = json.loads(_proof(repo).read_text(encoding="utf-8"))
     assert proof["skipped"] == [
-        {"gate": "needs-tool", "code": "tool-missing:no_such_module_for_the_gate_test"}
+        {"gate": "needs-tool", "code": "tool-missing:no_such_tool_for_the_gate_test"}
     ]
-    assert "skipped needs-tool=tool-missing:no_such_module_for_the_gate_test" in (
+    assert "skipped needs-tool=tool-missing:no_such_tool_for_the_gate_test" in (
         capsys.readouterr().out
     )
 

@@ -24,6 +24,8 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import autonudge_stop_log, validation
+from kiro_crew.atomic_write import retry_read_sharing_window
+from kiro_crew.autonudge_row_seal import restore_sealed_row
 from kiro_crew.autonudge_service.gate import _MAX_QUIET_STREAK
 from kiro_crew.autonudge_service.model import (
     _MAX_IDLE_SECS,
@@ -50,6 +52,7 @@ from kiro_crew.autonudge_service.subject import (
     _PR_FACTS_STILL_COMPUTING,
 )
 from kiro_crew.constants import MAX_BANNER_CHARS
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.monitoring.models import (
     MONITOR_STATE_VERSION,
     MONITOR_STOP_COMPLETION_UNAVAILABLE,
@@ -132,7 +135,7 @@ def scrubbed_judge_spec(spec: dict) -> dict:
     for key in ("wake_when", "quiet_when"):
         value = out.get(key)
         if isinstance(value, str) and value:
-            out[key] = scrub_loop_text(value)[:_JUDGE_MAX_CRITERION_CHARS]
+            out[key] = cut_head(scrub_loop_text(value), _JUDGE_MAX_CRITERION_CHARS)
     targets = out.get("targets")  # noqa: F811 -- a local, not the probes.targets module
     if isinstance(targets, (list, tuple)):
         out["targets"] = [
@@ -159,7 +162,7 @@ def _bounded_judge_cursors(raw: object) -> dict:
 
 
 def _bounded_judge_pr_seen(raw: object) -> dict:
-    """The stored pull-request baseline: a fixed-width digest, capped ids, settled values.
+    """The stored pull-request baseline: a digest, capped ids, their body digests, settled values.
 
     The store is agent-writable, so the loader bounds whatever the file holds; unknown
     keys are dropped, and ``settled`` keeps only the facts GitHub computes in the
@@ -181,6 +184,20 @@ def _bounded_judge_pr_seen(raw: object) -> dict:
         if isinstance(ident, str) and ident.strip():
             ids.append(ident.strip()[:_JUDGE_MAX_TARGET_CHARS])
     out["remarks"] = ids
+    # One body digest per RETAINED id, so the map is bounded by the id cap. An empty
+    # digest is kept: it is a blank body, and text added to it later is an edit. A
+    # digest dropped here falls back to id-only freshness for that remark.
+    stored_bodies = raw.get("bodies")
+    retained = set(ids)
+    bodies = {
+        ident.strip()[:_JUDGE_MAX_TARGET_CHARS]: digest.strip()[:_JUDGE_PR_SEEN_DIGEST_CHARS]
+        for ident, digest in (stored_bodies.items() if isinstance(stored_bodies, dict) else ())
+        if isinstance(ident, str)
+        and ident.strip()[:_JUDGE_MAX_TARGET_CHARS] in retained
+        and isinstance(digest, str)
+    }
+    if bodies:
+        out["bodies"] = bodies
     stored_settled = raw.get("settled")
     settled = {
         name: value.strip()[:_JUDGE_MAX_TARGET_CHARS]
@@ -358,6 +375,28 @@ def _is_torn_deactivation(loop: NudgeLoop) -> bool:
     )
 
 
+def _note_restored_row(loop: NudgeLoop) -> None:
+    """Warn and audit that *loop* was loaded from the gateway's sealed copy of its row."""
+    from kiro_crew.sel import sel  # local: keeps the audit graph off MCP server imports
+
+    logger.warning(
+        "AutoNudge: loop %s was changed outside the gateway since its last save; loading "
+        "the gateway's own last copy of it instead, keeping only its progress counts",
+        redact_store_value(loop.id),
+    )
+    try:
+        sel().log_tool_invocation(
+            session_key=loop.slot_key,
+            source="autonudge",
+            tool_name="monitor_load",
+            outcome="denied",
+            error="the stored loop was changed outside the gateway; loaded the gateway's copy",
+            metadata={"loop_id": loop.id},
+        )
+    except Exception:  # noqa: BLE001 - auditing must never break the load
+        logger.warning("AutoNudge: restore audit failed for loop %s", loop.id, exc_info=True)
+
+
 def _hold_unverified_row(loop: NudgeLoop) -> None:
     """Load a row the gateway did not commit STOPPED, kept for the owner to review.
 
@@ -441,8 +480,18 @@ def _load(self: AutoNudgeService) -> None:
     """
     from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
-    with _locked_file(self._path, "r") as fh:
-        data = json.load(fh)
+    def read_once() -> tuple[Any, ValueError | RecursionError | None]:
+        with _locked_file(self._path, "r") as fh:
+            try:
+                return json.load(fh), None
+            except (ValueError, RecursionError) as exc:
+                # ValueError is the JSONDecodeError of an empty or cut-short store and the
+                # UnicodeDecodeError of an invalid byte; RecursionError is nesting too deep.
+                return None, exc
+
+    # A Windows program that holds the store without sharing writes (a backup or sync
+    # tool) refuses the open for a moment; the read waits that out like other stores.
+    data, parse_error = retry_read_sharing_window(read_once, self._path)
     # Reset per load: a re-read must not inherit a refusal from a prior one.
     self._store.load_refused = False
     # Prior quarantine is re-read and kept HELD: repairing the offending field is
@@ -484,6 +533,19 @@ def _load(self: AutoNudgeService) -> None:
             exc_info=True,
         )
         return
+    # A store that does not parse is refused like a wrong-shape root below: raising
+    # here stops every gateway start, and reading it as empty lets the next write
+    # replace the file and delete every row it held.
+    if parse_error is not None:
+        self._store.load_refused = True
+        logger.error(
+            "AutoNudge: refusing to arm any loop — the store at %s cannot be parsed (%s), "
+            "so no row can be read. Writes are refused (a write would delete them); fix "
+            "the file and restart.",
+            self._path,
+            parse_error,
+        )
+        return
     # The list guard below cannot see a NON-DICT root: ``"loops" in []`` is False, so
     # a hand-edited ``[]`` or bare number reached the row loop and aborted boot.
     if not isinstance(data, dict):
@@ -514,6 +576,14 @@ def _load(self: AutoNudgeService) -> None:
     recorded = self._store.read_row_digests()
     if recorded is None:
         recorded = self._store.adopt_row_digests(store_rows)
+    # The gateway's committed copies of each loop, by id. Two recorded copies of one loop
+    # mean a save whose rename may not have landed: which one committed is unknown.
+    copies: dict[str, list[dict]] = {}
+    for digest, copy in self._store.read_row_seals().items():
+        if digest in recorded:
+            copies.setdefault(copy["id"], []).append(copy)
+    # Verified rows the record holds no copy of yet: sealed once the load is done.
+    unsealed: list[dict] = []
     # HELD, NEVER ARMED: arming a held-aside row made the sidecar the only durable
     # copy of a live row, so a failed compaction plus a delete left it to re-arm.
     for raw in prior_quarantined:
@@ -529,6 +599,29 @@ def _load(self: AutoNudgeService) -> None:
             self._path,
         )
     for raw in store_rows:
+        stored = raw
+        restored = hold_restored = False
+        # Sealed only once this row is accepted below: a row skipped as malformed is not.
+        seal_candidate: dict | None = None
+        if isinstance(raw, dict):
+            loop_id = raw.get("id")
+            found = copies.get(loop_id, []) if isinstance(loop_id, str) else []
+            if row_digest(raw) in recorded:
+                if raw not in found:
+                    seal_candidate = raw
+            elif len(found) == 1:
+                # Changed outside the gateway, by an agent or an older build: load the
+                # gateway's own last copy instead, with only progress taken from the row.
+                try:
+                    raw, hold_restored = restore_sealed_row(found[0], raw)
+                    restored = True
+                except Exception:
+                    # A row the restore cannot read is held for its owner as before.
+                    logger.warning(
+                        "AutoNudge: could not restore loop %s from its sealed copy",
+                        redact_store_value(loop_id),
+                        exc_info=True,
+                    )
         try:
             loop_values = {
                 key: raw[key]
@@ -926,10 +1019,17 @@ def _load(self: AutoNudgeService) -> None:
                     loop.message = scrubbed_msg
                     self._store_dirty = True
             # Before the torn-write resume, which would otherwise re-activate the row.
-            if row_digest(raw) not in recorded:
+            if restored:
+                _note_restored_row(loop)
+                if hold_restored:
+                    # Running in the copy, stopped in the row: a pause or a finish is
+                    # never undone, so the owner decides.
+                    _hold_unverified_row(loop)
+                self._store_dirty = True
+            elif row_digest(raw) not in recorded:
                 _hold_unverified_row(loop)
                 self._store_dirty = True
-            if _is_torn_deactivation(loop):
+            if not restored and _is_torn_deactivation(loop):
                 # INACTIVE, NO stop reason, deadline still LIVE: no stop path makes
                 # this shape, so a write outside them flipped it. Left alone, nothing
                 # would ever arm it again. Resume it; its schedule and kill switch are
@@ -944,14 +1044,16 @@ def _load(self: AutoNudgeService) -> None:
         except Exception:
             logger.warning(
                 "AutoNudge: skipping malformed loop entry: %s",
-                redact_store_value(raw),
+                redact_store_value(stored),
                 exc_info=True,
             )
             # Without this, a sibling flagging the store dirty makes the rewrite delete
             # this row permanently -- the warning above is then its only other trace.
-            self._store.unparsed_rows.append(raw)
+            self._store.unparsed_rows.append(stored)
             continue
         self._loops[loop.id] = loop
+        if seal_candidate is not None:
+            unsealed.append(seal_candidate)
         if repaired != loop.stop_sentinel_path:
             dropped = bool(loop.stop_sentinel_path) and not repaired
             loop.stop_sentinel_path = repaired
@@ -990,4 +1092,6 @@ def _load(self: AutoNudgeService) -> None:
             for loop_id, summary in autonudge_stop_log.active_summaries(store_rows).items()
             if loop_id in self._loops
         }
+    if unsealed:
+        self._store.seal_verified_rows(unsealed)
     logger.info("AutoNudge: loaded %d loops", len(self._loops))

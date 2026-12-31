@@ -25,8 +25,8 @@ export function isFindChordKey(key: string, code: string): boolean {
  *  (readline forward-char, page-forward in less/man/vim):
  *  - macOS: Cmd+F finds, Cmd+Shift+F toggles fullscreen. Ctrl+F is the shell's.
  *  - Linux/Windows: Ctrl+Shift+F finds. Bare Ctrl+F is the shell's and passes
- *    through unchanged. Fullscreen has no chord there; the dock header's
- *    Fullscreen button is the way in.
+ *    through unchanged. Fullscreen has no chord there; its overflow-menu item
+ *    is the way in.
  *  Alt, and Cmd+Ctrl together, never match. */
 export type TerminalChord = 'find' | 'fullscreen' | null
 
@@ -48,7 +48,7 @@ export function findKeycap(mac: boolean): string {
   return mac ? '⌘F' : 'Ctrl+Shift+F'
 }
 
-/** The keycap the Fullscreen button's tooltip shows, or null where the
+/** The keycap the Fullscreen menu row and the Exit fullscreen tooltip show, or null where the
  *  platform has no fullscreen chord (Linux/Windows). */
 export function fullscreenKeycap(mac: boolean): string | null {
   return mac ? '⇧⌘F' : null

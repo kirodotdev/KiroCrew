@@ -22,12 +22,14 @@ import os
 import struct
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from kiro_crew import platform_compat as pc
 from kiro_crew import session_pid as sp
+from kiro_crew.acp import liveness_proc
 from kiro_crew.constants import KIROCREW_SPAWNED_ENV, KIROCREW_SPAWNED_VALUE
 from kiro_crew.testing.wait import wait_until
 
@@ -40,15 +42,16 @@ def _procargs(
     *,
     exe: bytes = b"/usr/bin/npx",
     argc: int | None = None,
-    padding: int = 8,
 ) -> bytes:
     """One ``KERN_PROCARGS2`` answer: argc, exec path, NUL padding, argv, environ.
 
-    *argc* overrides the count the kernel reports, which is how a record whose
-    argv runs past the strings actually present gets built.
+    The exec path's NUL is padded out to the next 8-byte boundary from the
+    path's start, as xnu's ``exec_extract_strings`` pads it. *argc* overrides
+    the count the kernel reports, which is how a record whose argv runs past
+    the strings actually present gets built.
     """
     count = len(argv) if argc is None else argc
-    body = exe + b"\0" * padding
+    body = exe + b"\0" * (8 - len(exe) % 8)
     for entry in argv + environ:
         body += entry + b"\0"
     return struct.pack("<i", count) + body
@@ -110,6 +113,47 @@ class TestDarwinProcessEnviron:
         """An empty argument is a real argv slot; miscounting it shifts the split."""
         libc({77: _procargs([b"npx", b"", b"--headless"], [_MARKER])})
         assert pc.darwin_process_environ(77) == [_MARKER]
+
+    @pytest.mark.parametrize("leading", [1, 2])
+    def test_leading_empty_argv_entries_are_not_read_as_padding(self, libc, leading: int) -> None:
+        """An empty argv[0] is a bare NUL, like the padding before it."""
+        argv = [b""] * leading + [b"server.js"]
+        libc({77: _procargs(argv, [_MARKER, b"PATH=/bin"], exe=b"/usr/local/bin/node")})
+        assert pc.darwin_process_environ(77) == [_MARKER, b"PATH=/bin"]
+        assert pc.darwin_process_argv(77) == [""] * leading + ["server.js"]
+
+    @pytest.mark.parametrize("exe", [b"/a", b"/bin/zs", b"/bin/zsh", b"/usr/bin/npx"])
+    def test_padding_of_every_length_is_skipped(self, libc, exe: bytes) -> None:
+        """No padding (a path filling its 8 bytes) through seven NULs of it."""
+        libc({77: _procargs([b"", b"x"], [_MARKER], exe=exe)})
+        assert pc.darwin_process_argv(77) == ["", "x"]
+        assert pc.darwin_process_environ(77) == [_MARKER]
+
+    def test_a_record_padded_short_of_the_boundary_still_parses(self, libc) -> None:
+        """The skip stops at the first non-NUL byte, so argv[0] is never cut."""
+        record = struct.pack("<i", 2) + b"/usr/bin/npx\0" + b"npx\0x\0" + _MARKER + b"\0"
+        libc({77: record})
+        assert pc.darwin_process_argv(77) == ["npx", "x"]
+        assert pc.darwin_process_environ(77) == [_MARKER]
+
+    def test_empty_middle_argument_is_kept_in_argv(self, libc) -> None:
+        libc({77: _procargs([b"npx", b"", b"--headless"], [_MARKER])})
+        assert pc.darwin_process_argv(77) == ["npx", "", "--headless"]
+
+    @pytest.mark.parametrize("count", [1, 2])
+    def test_an_argv_of_only_empty_strings_falls_back_to_the_executable_path(
+        self, libc, monkeypatch: pytest.MonkeyPatch, count: int
+    ) -> None:
+        """No program named: None, so the libproc row uses the image path instead."""
+        libc({77: _procargs([b""] * count, [_MARKER], exe=b"/usr/local/bin/node")})
+        assert pc.darwin_process_argv(77) is None
+        assert pc.darwin_process_environ(77) == [_MARKER]
+        live = SimpleNamespace(zombie=False, start_secs=10.0)
+        monkeypatch.setattr(pc, "darwin_process_facts", {77: live}.get)
+        monkeypatch.setattr(pc, "darwin_process_path", {77: "/usr/local/bin/node"}.get)
+        row = liveness_proc.LibprocBackend().row(77)
+        assert row is not None
+        assert row.cmdline == "/usr/local/bin/node"
 
     def test_record_without_an_environment_is_unreadable(self, libc) -> None:
         """argv alone filling the record is not evidence of an empty environment."""
@@ -419,3 +463,42 @@ class TestDarwinEnvironIsReadableSameUid:
             {k: v for k, v in os.environ.items() if k != KIROCREW_SPAWNED_ENV}
         )
         assert verdict is False, state
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="reads the real Darwin kernel")
+@pytest.mark.xdist_group(name="subprocess_spawn")
+@pytest.mark.usefixtures("fresh_darwin_libc_handles")
+class TestDarwinArgvIsReadExactly:
+    """The fake-libc padding model checked against the real kernel.
+
+    Exec paths of eight consecutive lengths give every amount of alignment
+    padding, zero to seven NULs, and an empty argv[0] sits right after it,
+    where the old ``lstrip`` ate it. Each link points at this process's own
+    final image (``proc_pidpath``), not at ``sys.executable``: a framework
+    build's ``bin/python3.x`` is a stub that re-execs ``Python.app`` with an
+    argv of its own, so only the final image keeps the argv given here.
+    """
+
+    _SCRIPT = "import sys, time; sys.stdout.write('ready\\n'); sys.stdout.flush(); time.sleep(30)"
+
+    @pytest.mark.parametrize("argv0", ["", "named"])
+    @pytest.mark.parametrize("name_len", range(1, 9))
+    def test_argv_and_environ_read_back_exactly(self, tmp_path, argv0: str, name_len: int) -> None:
+        image = pc.darwin_process_path(os.getpid()) or os.path.realpath(sys.executable)
+        link = tmp_path / ("p" * name_len)
+        link.symlink_to(image)
+        argv = [argv0, "-c", self._SCRIPT]
+        env = {"KC_ARGV_PROBE": "x" * name_len, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        proc = subprocess.Popen(argv, executable=str(link), env=env, stdout=subprocess.PIPE)
+        try:
+            TestDarwinEnvironIsReadableSameUid._await_ready(proc)
+            assert pc.darwin_process_argv(proc.pid) == argv
+            environ = pc.darwin_process_environ(proc.pid)
+            expected = [f"{k}={v}".encode() for k, v in env.items()]
+            # The kernel may append its own strings after envp; ours come first, in order.
+            assert environ is not None and environ[: len(expected)] == expected, environ
+        finally:
+            proc.kill()
+            proc.wait()
+            assert proc.stdout is not None
+            proc.stdout.close()

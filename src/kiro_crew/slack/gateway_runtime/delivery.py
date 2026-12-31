@@ -92,7 +92,12 @@ def _record_cron_delivery(self: GatewayOrchestrator, job: CronJob, result_hash: 
     dashboard-notification-only path must NOT: the bell is passive and the
     operator may never open it, so counting it as delivered would suppress a
     result nobody has seen.
+
+    A run before a one-time job's time (``run_before_due``) leaves no anchor: the run
+    at that time is delivered even when it says the same.
     """
+    if job.run_before_due:
+        return
     job.last_posted_hash = result_hash
     job.consecutive_dupes = 0
     job.last_posted_at = time.time()
@@ -267,6 +272,7 @@ async def _deliver_cron_to_channel(
     *,
     actor_key: str,
     pin: tuple[str, str] | None = None,
+    markdown: bool = False,
 ) -> bool:
     """Deliver cron output to the non-Slack channel that owns *origin_key*.
 
@@ -300,6 +306,10 @@ async def _deliver_cron_to_channel(
     *actor_key*, the job's own key. A script run passes the pair it launched with
     as *pin*, so its output goes where its grant fingerprint bound it. A pin whose
     job is gone delivers nothing, never to the origin.
+
+    *markdown* picks the send on either leg, the pin's or the origin's: True for an
+    agent's result, False for host text such as a failure alert or script output,
+    which must arrive as written.
     """
     if not text.strip():
         return False
@@ -318,6 +328,7 @@ async def _deliver_cron_to_channel(
             text,
             caller_session=actor_key,
             request_app=app,
+            markdown=markdown,
         )
         return sent.status == 200
     if not origin_key:
@@ -359,7 +370,7 @@ async def _deliver_cron_to_channel(
         )
         return False
     return await self._deliver_channel_reply(
-        origin_key, text, resolved_link=resolved, caller="cron"
+        origin_key, text, resolved_link=resolved, caller="cron", markdown=markdown
     )
 
 

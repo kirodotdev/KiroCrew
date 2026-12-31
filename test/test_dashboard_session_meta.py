@@ -3,7 +3,7 @@
 Pinned here:
 
 * a session on disk answers its list row, found by its transcript stem or by the
-  slot key a chat link carries;
+  slot key a chat link carries, a closed cron tab's name included;
 * a key with no transcript is a 404, never an empty 200 (``GET
   /api/sessions/{key}`` answers ``[]`` for both, which is why a link could not
   use it to tell them apart);
@@ -123,6 +123,39 @@ async def test_closed_session_answers_its_row_by_slot_key_or_stem(state, asked):
         assert resp.status == 200
         body = await resp.json()
     assert body == {"key": "dashboard_chat-7-1784661951", "title": "Earlier work"}
+
+
+_JOB = "abcdef12"
+_RUN = "0123abcd"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asked", "stem", "title"),
+    [
+        (f"cron-{_JOB}-{_RUN}", f"cron_{_JOB}_{_RUN}", "One run"),
+        (f"cron-{_JOB}", f"cron_{_JOB}", "The job"),
+    ],
+)
+async def test_closed_cron_tab_answers_the_session_it_showed(state, asked, stem, title):
+    # A run's own tab (``new_chat_per_run``) shows ``cron:<job>:<run>``; the
+    # job's tab shows ``cron:<job>``.
+    await _transcript(state, f"cron:{_JOB}", "The job")
+    await _transcript(state, f"cron:{_JOB}:{_RUN}", "One run")
+    async with _serve(state) as client:
+        resp = await client.get(f"/api/sessions/{asked}/meta", params=_q())
+        assert resp.status == 200
+        body = await resp.json()
+    assert body == {"key": stem, "title": title}
+
+
+@pytest.mark.asyncio
+async def test_tab_named_like_a_cron_run_is_not_read_as_one(state):
+    # ``nightly`` is no minted job id, so the name stands for its own tab only.
+    await _transcript(state, "cron:nightly:run", "Not this one")
+    async with _serve(state) as client:
+        resp = await client.get("/api/sessions/cron-nightly-run/meta", params=_q())
+        assert (resp.status, await resp.json()) == (404, _NOT_FOUND)
 
 
 @pytest.mark.asyncio

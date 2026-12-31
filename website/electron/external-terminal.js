@@ -37,6 +37,7 @@
 const fs = require("fs");
 const nodePath = require("path");
 const { spawn } = require("child_process");
+const { withoutAppImageMount } = require("./gateway-env");
 
 // The gateway route that redeems a launch grant. Machine-only: loopback plus
 // the internal secret, the same channel the native browser panel drains on.
@@ -167,6 +168,18 @@ function resolveTerminal(id, { platform = process.platform, fs: fsMod = fs } = {
 }
 
 /**
+ * Whether the allowlist names any app for this platform. False on Windows,
+ * which has no entry yet, so there is nothing to detect or pick there.
+ *
+ * @param {object} [deps]
+ * @param {string} [deps.platform] - `process.platform`
+ * @returns {boolean}
+ */
+function platformHasTerminals({ platform = process.platform } = {}) {
+  return TERMINALS.some((t) => (t.candidates[platform] || []).length > 0);
+}
+
+/**
  * The allowlisted apps installed on this machine, in allowlist order.
  *
  * @param {object} [deps] - see {@link resolveTerminal}
@@ -259,6 +272,8 @@ function launchDirectory(dir, fsMod = fs) {
  * @param {string} [deps.platform]
  * @param {typeof import("fs")} [deps.fs]
  * @param {typeof spawn} [deps.spawnFn]
+ * @param {NodeJS.ProcessEnv} [deps.env] - the terminal gets it without the
+ *   AppImage's own mount entries
  * @param {(line: string) => void} [deps.log]
  * @returns {Promise<{ok: boolean, app?: string, error?: string}>}
  */
@@ -266,6 +281,7 @@ function launchExternalTerminal(id, dir, {
   platform = process.platform,
   fs: fsMod = fs,
   spawnFn = spawn,
+  env = process.env,
   log = () => {},
 } = {}) {
   const app = resolveTerminal(id, { platform, fs: fsMod });
@@ -289,6 +305,7 @@ function launchExternalTerminal(id, dir, {
     try {
       child = spawnFn(app.bin, app.args(cwd), {
         cwd,
+        env: withoutAppImageMount(env),
         detached: true,
         stdio: "ignore",
         shell: false,
@@ -337,6 +354,7 @@ module.exports = {
   LINUX_BIN_DIRS,
   TERMINALS,
   resolveTerminal,
+  platformHasTerminals,
   detectTerminals,
   redeemGrant,
   launchDirectory,

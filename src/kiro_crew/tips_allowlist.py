@@ -49,7 +49,6 @@ TIP_DOC_ALLOWLIST: frozenset[str] = frozenset(
         "mcp-apps.md",
         "memory-and-learning.md",
         "monitor-loops.md",
-        "research-lab.md",
         "secrets-vault.md",
         "session-ledger.md",
         "skills.md",

@@ -8,12 +8,18 @@ the Node.js runtime and every npm package in the engine's ``node_modules``, each
 with the license and notice files at its package root, as paths relative to that
 directory.
 
-A package with no license file there takes its license text from
+A package with no license file there takes its license text from the files in
 ``packaging/kas-licenses/<package name>-<version>/``, and that text is written
 into the notices file. Any other package with no license text fails the build,
 so a new engine pin cannot ship a package without one. The engine's own package
 is part of the product, not a third party's: it is listed with its notice files
 and is not held to that rule.
+
+Code from other projects compiled into a package's binaries (a library linked
+into its native addon, a grammar built into its WebAssembly file) has its
+license and notice texts in subfolders of that same folder, one per project.
+They are written under the package, each under its path, whether or not the
+package ships a license file of its own.
 """
 
 from __future__ import annotations
@@ -38,7 +44,8 @@ THIRD-PARTY SOFTWARE NOTICES: BUNDLED KAS ENGINE
 This directory holds the KAS engine, the Node.js runtime it runs on, and the
 npm packages listed below. Each entry names the license and notice files that
 ship with it, relative to this file's directory, or carries the license text
-itself.
+itself. The texts of code a package's binaries compile in from other projects
+follow its entry, each after the project and file it comes from.
 """
 
 
@@ -87,22 +94,42 @@ def render(home: Path, extra_licenses: Path) -> tuple[str, list[str]]:
         )
         heading = f"{meta['name']} {meta['version']}"
         entry = heading + "\n" + "".join(f"  {p.relative_to(home).as_posix()}\n" for p in files)
-        if meta["name"] == record["package"] or any(_is_license(p) for p in files):
-            sections.append(entry)
-            continue
         kept_name = f"{meta['name']}-{meta['version']}"
         kept = extra_licenses / kept_name
-        texts = sorted(p for p in kept.iterdir() if p.is_file()) if kept.is_dir() else []
-        if not texts:
-            missing.append(
-                f"{heading}: add its license text under {extra_licenses.name}/{kept_name}/"
+        if meta["name"] != record["package"] and not any(_is_license(p) for p in files):
+            texts = sorted(p for p in kept.iterdir() if p.is_file()) if kept.is_dir() else []
+            if not texts:
+                missing.append(
+                    f"{heading}: add its license text under {extra_licenses.name}/{kept_name}/"
+                )
+                continue
+            entry += (
+                "  Its package ships no license file; the license text kept for it follows.\n\n"
+                + "\n".join(p.read_text(encoding="utf-8") for p in texts)
             )
-            continue
-        sections.append(
-            f"{entry}  Its package ships no license file; the license text kept for it"
-            " follows.\n\n" + "\n".join(p.read_text(encoding="utf-8") for p in texts)
-        )
+        sections.append(entry + _compiled_in(kept))
     return "\n".join(sections), missing
+
+
+def _compiled_in(kept: Path) -> str:
+    """The texts in *kept*'s subfolders, for the code other projects compiled into the
+    package's binaries, each under its path relative to *kept*."""
+    texts = (
+        sorted(
+            (p for p in kept.rglob("*") if p.is_file() and p.parent != kept),
+            key=lambda p: p.relative_to(kept).as_posix(),
+        )
+        if kept.is_dir()
+        else []
+    )
+    if not texts:
+        return ""
+    # utf-8-sig: some upstream license files start with a byte order mark; some end
+    # without a newline, and the next heading must still start on a line of its own.
+    return "\n  Its binaries compile in code from other projects; their texts follow.\n" + "".join(
+        f"\n  {p.relative_to(kept).as_posix()}\n\n{p.read_text(encoding='utf-8-sig').rstrip()}\n"
+        for p in texts
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

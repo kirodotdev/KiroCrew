@@ -9,18 +9,22 @@ to check, so its final HostName must be a dotted name or an IP literal and no
 other word may spell an address or name this machine. Host patterns treat only ``*``
 and ``?`` as wildcards, as in OpenSSH. A matching Host or Match block
 that sets a destination key, other proxies, extra flags, hop chains and
-nonliteral hop destinations refuse. Proxy forms require a literal final HostName
+nonliteral hop destinations refuse, except that an ``ssh -W`` hop whose own route
+is one plain ProxyCommand (no ProxyJump, a literal network HostName) is proven the
+same way a final host behind a plain ProxyCommand is; in a hop's block an exact ``ProxyCommand none``
+is a direct connection and does not count. Proxy forms require a literal final HostName
 and check its IP literal or locally resolved addresses, without checking its Host
 block; a literal name with no local DNS answer is left for the proxy to resolve.
 A route-cleared name has the same standing as a DNS-cleared name: outer
 ``-F``/``-S``/``rsync -e`` routing remains the documented network-fence residual.
-Config bytes and Includes are sandbox-read into a snapshot fed to ssh -G on stdin.
+Config bytes and Includes are read at the configured sandbox tier (unconfined when
+that tier is off) into a snapshot fed to ssh -G on stdin.
 NUL, lone CR and whitespace other than space, tab and newline refuse before
 parsing; CRLF line endings are accepted.
 The proof runs ssh, sh and head from trusted system directories, never through PATH.
 An Include inside a block is inlined there, and its file may not open a block
-of its own. Unreadable files, unsafe Match criteria and absent sandboxing or
-trusted executables refuse. Runs off-loop; failures cannot retain
+of its own. Unreadable files, unsafe Match criteria, a sandbox tier no backend can
+confine, and missing trusted executables refuse. Runs off-loop; failures cannot retain
 a route-only allow.
 """
 
@@ -90,6 +94,10 @@ class _Block:
     kind: str  # "all", "host" or "match"
     patterns: "list[str]"
     routes: bool = False  # it sets one of _DESTINATION_KEYS
+    # The same, less exact ``ProxyCommand none`` lines: such a line makes a hop
+    # connect directly, but ssh keeps the first ProxyCommand it reads, so for a
+    # target's spellings it can still decide which later route each one gets.
+    hop_routes: bool = False
 
 
 def _config_roots() -> "list[tuple[str, str]]":
@@ -116,6 +124,22 @@ def _keyword(line: str) -> str:
     return words[0] if words else ""
 
 
+def _connects_directly(line: str) -> bool:
+    """True for exactly ``ProxyCommand none``, which every OpenSSH release reads as no proxy.
+
+    Only the unquoted lowercase value alone counts: some releases compare it
+    case-sensitively, and ``"none"`` or a trailing comment is a command. ``ProxyJump
+    none`` is not one: OpenSSH 7.x and older jump through a host named ``none``.
+    """
+    key = "proxycommand"
+    if line[: len(key)].lower() != key:
+        return False
+    value = line[len(key) :].strip(" \t")
+    if value.startswith("="):
+        value = value[1:].lstrip(" \t")
+    return value == "none"
+
+
 def _is_match_exec(line: str) -> bool:
     """True for a ``Match`` line that could hold an ``exec`` criterion in any spelling."""
     return _keyword(line) == "match" and "exec" in _bare(line)
@@ -126,11 +150,17 @@ def _has_match_exec(text: str) -> bool:
 
 
 def _sandbox_mode() -> "str | None":
-    """The agent's sandbox tier after the governance clamp, or None when it confines nothing."""
+    """The tier the agent's own commands run at, after the governance clamp.
+
+    ``"off"`` is returned as is: the operator chose no Kiro Crew sandbox, so the
+    proof reads and runs unconfined. What it learns is one allow-or-refuse answer,
+    still held to every own-host check below. None when a sandbox tier was asked
+    for but no backend can confine it, so nothing is read or run.
+    """
     from kiro_crew import sandbox_tiers, sandbox_wrap
 
     mode = sandbox_tiers.effective_sandbox_mode(sandbox_tiers.configured_sandbox_mode())
-    if mode == "off" or sandbox_wrap.detect_backend(mode) == "none":
+    if mode != "off" and sandbox_wrap.detect_backend(mode) == "none":
         return None
     return mode
 
@@ -282,6 +312,8 @@ def _read_config(
             if not blocks:
                 blocks.append(_Block("all", []))
             blocks[-1].routes = True
+            if not _connects_directly(stripped):
+                blocks[-1].hop_routes = True
         out.append(line)
 
 
@@ -307,14 +339,15 @@ def _host_pattern_matches(name: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(name, pattern.replace("[", "[[]"))
 
 
-def _config_routes(name: str, blocks: "list[_Block]") -> bool:
+def _config_routes(name: str, blocks: "list[_Block]", *, hop: bool = False) -> bool:
     """True if a section that applies to *name* sets a destination key.
 
-    Match sections are conservatively assumed to apply, without evaluating them.
+    For a *hop*, an exact ``ProxyCommand none`` line does not count. Match
+    sections are conservatively assumed to apply, without evaluating them.
     A section counts when it applies to the name as written or lowercased.
     """
     for block in blocks:
-        if not block.routes:
+        if not (block.hop_routes if hop else block.routes):
             continue
         if block.kind in ("all", "match"):
             return True
@@ -424,7 +457,7 @@ def _hop_is_remote(host: str, blocks: "list[_Block]") -> bool:
 
     if not _is_literal_host(host) or _host_is_self(host.lower(), dns_fallback=False):
         return False
-    if _config_routes(host, blocks):
+    if _config_routes(host, blocks, hop=True):
         return False
     try:
         addrs = [ipaddress.ip_address(host)]
@@ -504,6 +537,47 @@ def _plain_proxy_command(value: str) -> bool:
     return True
 
 
+def _final_host_is_not_self(hostname: str) -> bool:
+    """True for a literal name or IP that is not this machine by name or by any address.
+
+    A temporary or unknown resolver failure proves nothing, so it refuses. A name with
+    no DNS answer passes: a proxy resolves it.
+    """
+    from .argv_floor_hosts import _host_is_self
+
+    # A known own name refuses even when only the hop's DNS resolves it.
+    if not _is_literal_host(hostname) or _host_is_self(hostname.lower(), dns_fallback=False):
+        return False
+    try:
+        addrs = [ipaddress.ip_address(hostname)]
+    except ValueError:
+        found = _addresses(hostname)
+        if found is None:
+            return False
+        addrs = found
+    return not any(_host_is_self(str(ip)) for ip in addrs)
+
+
+def _hop_reached_by_plain_proxy(hop: str, snapshot: str, mode: str) -> bool:
+    """Prove a hop whose own route is one plain ProxyCommand, with the checks a final host gets.
+
+    The hop's effective route must be a plain ProxyCommand and nothing else, dialing a
+    literal network name that is not this machine.
+    shortcut: one hop level only (the hop's own route is never another ``ssh -W``).
+    """
+    if not _final_host_is_not_self(hop):
+        return False
+    route = _ssh_g(hop, snapshot, mode)
+    if route is None or route.get("proxyjump", "").lower() not in ("", "none"):
+        return False
+    hostname = route.get("hostname", "")
+    return (
+        _is_network_name(hostname)
+        and _final_host_is_not_self(hostname)
+        and _plain_proxy_command(route.get("proxycommand", ""))
+    )
+
+
 def _ssh_g(host: str, snapshot: str, mode: str) -> "dict[str, str] | None":
     """Parse route keys from sandboxed ``ssh -G``, with checked config bytes on stdin.
 
@@ -531,7 +605,7 @@ def _ssh_g(host: str, snapshot: str, mode: str) -> "dict[str, str] | None":
 def route_is_not_self(host: str) -> bool:
     """True only when ssh's effective config proves no hop to *host* is this machine."""
     try:
-        # No sandbox to confine the reads and ssh -G: nothing is read or run.
+        # A sandbox tier no backend can confine: nothing is read or run.
         mode = _sandbox_mode()
         if mode is None or platform_compat.trusted_system_bin("ssh") is None:
             return False
@@ -549,30 +623,16 @@ def route_is_not_self(host: str) -> bool:
         proxycommand = route.get("proxycommand", "")
         has_jump = proxyjump.lower() not in ("", "none")
         has_command = proxycommand.lower() not in ("", "none")
-        if has_jump or has_command:
-            from .argv_floor_hosts import _host_is_self
-
-            # A known own name refuses even when only the hop's DNS resolves it.
-            if not _is_literal_host(hostname) or _host_is_self(
-                hostname.lower(), dns_fallback=False
-            ):
-                return False
-            try:
-                addrs = [ipaddress.ip_address(hostname)]
-            except ValueError:
-                # A temporary or unknown resolver failure proves nothing; refuse.
-                found = _addresses(hostname)
-                if found is None:
-                    return False
-                addrs = found
-            if any(_host_is_self(str(ip)) for ip in addrs):
-                return False
+        if (has_jump or has_command) and not _final_host_is_not_self(hostname):
+            return False
         if has_jump:
             return not has_command and _hop_is_remote(_hop_host(proxyjump), blocks)
         if has_command:
             hop = _ssh_w_host(proxycommand)
             if hop:
-                return _hop_is_remote(hop, blocks)
+                return _hop_is_remote(hop, blocks) or _hop_reached_by_plain_proxy(
+                    hop, snapshot, mode
+                )
             return _is_network_name(hostname) and _plain_proxy_command(proxycommand)
         return hostname.lower() != host.lower() and _hop_is_remote(hostname, blocks)
     except Exception:

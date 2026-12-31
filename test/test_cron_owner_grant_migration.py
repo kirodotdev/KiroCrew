@@ -14,6 +14,7 @@ import pytest
 
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service import owner_grant
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
 
 _MEMBER = "m-slack-1"
@@ -49,7 +50,8 @@ def _world(_floor_monkeypatch):
 def _add(tmp_path, name: str, **record: object) -> str:
     """A job as an older build left it, with *record* written over its row."""
     job = CronService(base_dir=tmp_path).add_job(name=name, message="go", every_secs=3600)
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
     data = json.loads(path.read_text())
     for row in data["jobs"]:
         if row["id"] == job.id:
@@ -69,7 +71,7 @@ def _bot_job(tmp_path, name: str = "retro") -> str:
 
 
 def _row(tmp_path, job_id: str) -> dict:
-    data = json.loads((tmp_path / "crons.json").read_text())
+    data = json.loads((tmp_path / _CRONS_FILE).read_text())
     return next(r for r in data["jobs"] if r["id"] == job_id)
 
 
@@ -143,11 +145,11 @@ def test_a_second_start_stamps_nothing(tmp_path, _world) -> None:
     owner_grant.migrate_owner_grants(tmp_path, _world["cfg"])
     assert (tmp_path / owner_grant.MIGRATION_MARKER).exists()
     late = _bot_job(tmp_path, "late")
-    before = (tmp_path / "crons.json").read_text()
+    before = (tmp_path / _CRONS_FILE).read_text()
 
     assert owner_grant.migrate_owner_grants(tmp_path, _world["cfg"]) == []
 
-    assert (tmp_path / "crons.json").read_text() == before
+    assert (tmp_path / _CRONS_FILE).read_text() == before
     assert not _row(tmp_path, late).get("owner_member_id")
 
 

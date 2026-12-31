@@ -1,5 +1,6 @@
 import type { ChatMessage } from '../types'
 import { isHiddenReplyAt } from '../app-sdk/turnPolicyBlock'
+import { perMessage } from './perMessage'
 
 /**
  * Detect the URL the Web Preview tab should load, from the session's chat.
@@ -53,14 +54,22 @@ export function detectPreviewUrl(messages: ChatMessage[]): PreviewUrlHit | null 
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
     if (msg.role !== 'assistant' || isHiddenReplyAt(msg, messages, i)) continue
-    const content = msg.content || ''
-    const marker = lastMatch(MARKER_RE, content, 1)
-    if (marker) return { url: marker, source: 'marker' }
-    const loopback = lastMatch(LOCALHOST_URL_RE, content, 0)
-    if (loopback) return { url: loopback, source: 'heuristic' }
+    const hit = previewHitOf(msg)
+    if (hit) return hit
   }
   return null
 }
+
+/** One message's own signal, kept per message object (`perMessage`). Within one
+ *  message the explicit marker wins over an incidental URL. */
+const previewHitOf = perMessage((msg): PreviewUrlHit | null => {
+  const content = msg.content || ''
+  const marker = lastMatch(MARKER_RE, content, 1)
+  if (marker) return { url: marker, source: 'marker' }
+  const loopback = lastMatch(LOCALHOST_URL_RE, content, 0)
+  if (loopback) return { url: loopback, source: 'heuristic' }
+  return null
+})
 
 /** What a detected preview signal should do. `open=true` → open the tab and
  *  live-load; `open=false` → pre-fill only (never auto-open, never fire a GET). */

@@ -25,7 +25,7 @@ from kiro_crew.dashboard.handlers import artifacts as art_handlers
 
 #: Every name the facade exposes to callers: the public API plus the private
 #: names other modules import from it (``slugify``, ``_validate_slug``,
-#: ``_SLUG_RE``, ``_infer_kind``) and the module attributes tests rebind.
+#: ``_infer_kind``) and the module attributes tests rebind.
 FACADE_NAMES = (
     "ALLOWED_EVENT_TYPES",
     "ALLOWED_KINDS",
@@ -68,7 +68,6 @@ FACADE_NAMES = (
     "_ExpectAbsent",
     "_IMAGE_MIME_EXT",
     "_NO_GENERATIONS",
-    "_SLUG_RE",
     "_default_folder_store",
     "_default_store",
     "_fence_refusal",
@@ -175,6 +174,8 @@ ROUTES = (
     "api_artifact_versions",
     "api_artifacts_create",
     "api_artifacts_list",
+    "api_canvas_asset_read",
+    "api_canvas_asset_upload",
     "api_remote_artifact_comments",
     "api_remote_artifact_delete_comment",
     "api_remote_artifact_get",
@@ -391,10 +392,12 @@ class TestHttpContract:
         agent = await art_handlers.api_artifact_update(
             _request(match={"slug": "v"}, body={"content": "3"}, mcp=True)
         )
-        assert (agent.status, _body(agent)["version"]) == (200, 2)
+        # The page's save had no version, so the agent's write gives it v2 first.
+        assert (agent.status, _body(agent)["version"]) == (200, 3)
+        assert store.get("v", version=2).content == "2"
         assert store.get("v").events[-1]["type"] == "iterated"
         versions = await art_handlers.api_artifact_versions(_request(match={"slug": "v"}))
-        assert _body(versions) == {"slug": "v", "versions": [1, 2]}
+        assert _body(versions) == {"slug": "v", "versions": [1, 2, 3]}
 
     async def test_folder_routes(self, stores) -> None:
         store, folders = stores

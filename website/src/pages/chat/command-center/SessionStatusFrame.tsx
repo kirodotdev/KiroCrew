@@ -46,7 +46,7 @@ export default function SessionStatusFrame({ slot, title, active }: { slot: stri
   const eligible = canCarryCard(owner)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const vars = useMemo(() => readThemeVars(), [theme, colorTheme, themeVersion])
-  const query = useQuery({ queryKey: ['dashboard-card', slot, owner?.linked_session_key ?? '', owner?.memory_mode ?? 'persistent'], queryFn: () => api.dashboardCard(slot),
+  const query = useQuery({ queryKey: ['dashboard-card', slot, owner?.linked_session_key ?? '', owner?.memory_mode ?? 'persistent'], queryFn: ({ signal }) => api.dashboardCard(slot, signal),
     enabled: active && eligible, staleTime: Infinity, gcTime: 60_000, retry: false, refetchOnWindowFocus: false })
   const card = eligible ? query.data?.card : null
   // The crew main card's numbers arrive as English plus phrases; the phrases are rendered

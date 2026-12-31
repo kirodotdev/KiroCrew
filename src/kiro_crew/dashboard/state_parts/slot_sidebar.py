@@ -175,8 +175,8 @@ def init_sidebar_fields(self: _ChatSlot) -> None:
     self._folder_changed = False  # re-inject [FOLDER] breadcrumb next turn after move
     # One-shot claim for the post-titling folder suggestion (see
     # chat_folder_suggest.maybe_suggest_folder). In-memory only: a restored
-    # slot is already titled, so the suggestion hook never re-fires for it
-    # and a reset flag cannot produce a second card.
+    # slot is already titled, so the suggestion hook re-fires for it only when a
+    # refresh replaces a title that was just its first message, once per chat.
     self._folder_suggested = False
     self.pinned = False  # pinned to top of sidebar
     # When set on a creating session, every session it opens (and anything
@@ -189,9 +189,13 @@ def init_sidebar_fields(self: _ChatSlot) -> None:
     self.mutes_opened = False
     # Per-row mute of THIS session, set by the user from its own kebab
     # menu: no turn-done chime, background-finished toast or unread badge
-    # on the client. Tool-approval prompts stay exempt. Durable like ``pinned``; never set by an agent.
+    # on the client. Tool-approval prompts stay exempt. Durable like ``pinned``; never toggled by an
+    # agent. A cron job may ask for it once, on a tab it mints (``muted`` on slot create).
     self.muted = False
     self.tags = []  # assigned tag ids (see DashboardState._tags)
+    # Persisted ids the vocabulary does not list: hidden, written back on save
+    # (`tag_vocabulary_read.split_tag_ids`).
+    self._hidden_tag_ids = []
     # Change identity for tag snapshots. Orderable (see mint_tags_revision):
     # equality identifies a specific frame, and the sequence prefix lets a
     # client classify an unseen older snapshot as stale rather than newer.

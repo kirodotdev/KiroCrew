@@ -13,11 +13,13 @@ import time
 import uuid
 from typing import Any
 
+from kiro_crew import crew_pause
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     SUBAGENT_DELIVERY_KINDS,
+    signout_hold_active,
     teardown_hold_active,
 )
-from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key, effective_session_key
+from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 logger = logging.getLogger("kiro_crew.dashboard.chat_utils")
@@ -239,10 +241,16 @@ async def background_wake_pending(state: DashboardState, slot: _ChatSlot, operat
     A probe failure RAISES rather than answering False: each caller decides
     which way unknown activity must fail.
     """
-    if slot._pending_synthesis:
+    # circular import: stop_report_hold loads this module through the queue drain.
+    from kiro_crew.dashboard import stop_report_hold
+
+    # After a person's Stop the tab's children and the synthesis they arm wait for the
+    # person's next turn: neither starts one.
+    held = stop_report_hold.holds(slot)
+    if slot._pending_synthesis and not held:
         return True
     session_key = effective_session_key(slot)
-    if await subagents_attached_async(state, slot, session_key, operation):
+    if not held and await subagents_attached_async(state, slot, session_key, operation):
         return True
     workflows = getattr(state, "workflow_service", None)
     if workflows is not None and workflows.registry.has_pending_work_for(session_key):
@@ -343,22 +351,26 @@ async def chat_done_payload(
     turn = slot._turn_generation
     turn_gen = chunk_generation()
 
-    # Restored cards the user has not sent wait for them: no drain runs them, so
-    # a queue holding only those is not work that continues. Imported here so the
-    # two keys do not become names this facade owner serves.
+    # Restored cards the user has not sent wait for them, and a webhook message whose
+    # connection cannot be read waits for that: no drain runs them, so a queue holding
+    # only those is not work that continues. Imported here so the keys do not become
+    # names this facade owner serves.
+    from kiro_crew.dashboard.chat_utils_injected_rows import WEBHOOK_UNREAD_KEY
     from kiro_crew.dashboard.slot_queue_repository import (
         RESTORED_QUEUE_KEY,
         RESTORED_SEND_CHOSEN_KEY,
     )
 
     queue = getattr(slot, "_queue", None)
-    only_restored_cards = (
+    only_held_cards = (
         isinstance(queue, list)
         and bool(queue)
         and all(
             isinstance(item, dict)
-            and item.get(RESTORED_QUEUE_KEY)
-            and not item.get(RESTORED_SEND_CHOSEN_KEY)
+            and (
+                item.get(WEBHOOK_UNREAD_KEY)
+                or (item.get(RESTORED_QUEUE_KEY) and not item.get(RESTORED_SEND_CHOSEN_KEY))
+            )
             for item in queue
         )
     )
@@ -368,8 +380,8 @@ async def chat_done_payload(
             or (
                 slot.queue_depth
                 and not queue_held
-                and not only_restored_cards
-                and not slot._last_turn_auth_required
+                and not only_held_cards
+                and not signout_hold_active(slot)
                 and not teardown_hold_active(state, slot)
             )
             or await background_wake_pending(state, slot, "completion_sound")
@@ -393,9 +405,10 @@ def wire_session_subagent_probe(state: DashboardState) -> None:
 
     The manager cannot see the dashboard's sub-agent registry or slots, so the
     predicate is built here, over :func:`subagents_attached_async`, and
-    installed via ``set_subagent_probe``. The slot is resolved through
-    :func:`dashboard_slot_key` (the same mapping the recycle notice uses); a
-    session with no open tab passes ``None``, which the predicate accepts.
+    installed via ``set_subagent_probe``. The slot is the open tab showing the
+    session (``_displaying_slot``, so a Task Runner result chat and a workflow
+    result tab are found); a session with no open tab passes ``None``, which the
+    predicate accepts.
 
     A COROUTINE predicate: the RSS sweep that consults it runs on the gateway
     loop, and the queued half of the guard reads the task store. The manager
@@ -404,8 +417,9 @@ def wire_session_subagent_probe(state: DashboardState) -> None:
     """
 
     async def _probe(session_key: str) -> bool:
-        slot_key = dashboard_slot_key(session_key)
-        slot = state.get_slot(slot_key) if slot_key else None
+        from kiro_crew.dashboard.state import _displaying_slot
+
+        slot = _displaying_slot(state, session_key)
         return await subagents_attached_async(state, slot, session_key, "rss_recycle")
 
     state.sessions.set_subagent_probe(_probe)
@@ -427,8 +441,9 @@ def idle_compaction_blocker(
     dashboard. *cache_left_secs* is how long the prompt cache still lives
     (``None`` when unknown); an active loop refuses only when it fires within it.
     """
-    slot_key = dashboard_slot_key(session_key)
-    slot = state.get_slot(slot_key) if slot_key else None
+    from kiro_crew.dashboard.state import _displaying_slot
+
+    slot = _displaying_slot(state, session_key)
     if slot is None:
         return "no_slot"
     if slot.running:
@@ -440,7 +455,16 @@ def idle_compaction_blocker(
         return "slot_queue"
     if slot._question_pending:
         return "question"
-    if slot._compacting or slot._pending_synthesis or slot._subagent_deliveries_inflight:
+    # circular import: stop_report_hold loads this module through the queue drain.
+    from kiro_crew.dashboard import stop_report_hold
+
+    # A synthesis a person's Stop or a Pause all keeps armed waits for them, not this check.
+    _synthesis = (
+        slot._pending_synthesis
+        and not stop_report_hold.holds(slot)
+        and not crew_pause.holds_slot(slot)
+    )
+    if slot._compacting or _synthesis or slot._subagent_deliveries_inflight:
         return "slot_activity"
     approvals = getattr(state, "_pending_approvals", {}) or {}
     if any(record.get("slot") == slot.key for record in approvals.values()):

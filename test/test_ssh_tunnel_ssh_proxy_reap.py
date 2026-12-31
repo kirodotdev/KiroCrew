@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import signal
 import sys
@@ -24,6 +25,7 @@ import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew.instances import ssh_tunnel_manager as stm
+from kiro_crew.instances import ssh_tunnel_manager_child as child_mod
 from kiro_crew.instances.ssh_tunnel_manager import TunnelState, _SshTunnel
 from kiro_crew.testing.wait import await_until
 
@@ -160,3 +162,45 @@ async def test_an_ssh_child_that_does_not_lead_its_group_gets_no_group_signal(
     assert grouped == []
     assert proc.terminated
     assert tunnel._proc is None
+
+
+@pytest.mark.asyncio
+async def test_an_ssh_child_without_a_group_that_outlives_its_kill_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With no group to signal, the single-process kill is the last step, so a
+    child still running after it is logged once with the port it may hold."""
+    monkeypatch.setattr(child_mod, "_TERMINATE_WAIT_SECS", 0)
+    monkeypatch.setattr(child_mod, "_EXITED_SETTLE_SECS", 0)
+
+    class _Unkillable:
+        returncode: int | None = None
+        pid = 4242
+
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        def terminate(self) -> None:
+            self.sent.append("terminate")
+
+        def kill(self) -> None:
+            self.sent.append("kill")
+
+        async def wait(self) -> int:
+            await asyncio.Event().wait()  # never exits
+            return 0
+
+    proc = _Unkillable()
+    tunnel = _ssh_tunnel()
+    tunnel._proc = proc  # type: ignore[assignment]
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.instances.ssh_tunnel_manager"):
+        await tunnel._terminate()
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.instances.ssh_tunnel_manager" and r.levelno == logging.WARNING
+    ]
+    assert warnings == [
+        "SSH forwarder for cd-1 did not exit after kill; port 127.0.0.1:53998 may still be held"
+    ]
+    assert proc.sent == ["terminate", "kill"]

@@ -519,6 +519,47 @@ class TestSearch:
         assert row.description == ""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(_SKILL_MD.encode(), id="no-bom"),
+            pytest.param(b"\xef\xbb\xbf" + _SKILL_MD.encode(), id="bom"),
+            pytest.param(b"\xef\xbb\xbf" + _SKILL_MD.replace("\n", "\r\n").encode(), id="bom-crlf"),
+            pytest.param(
+                b"\xef\xbb\xbf" + _SKILL_MD.replace("Body text.", "Body \ufefftext.").encode(),
+                id="bom-and-mark-in-body",
+            ),
+        ],
+    )
+    async def test_a_byte_order_mark_does_not_hide_the_frontmatter(self, body):
+        # A Windows "UTF-8 with BOM" save is valid UTF-8 whose leading U+FEFF is
+        # not content; the installed skill's loader strips it, so the row must too.
+        fake = _Fake(
+            json_routes={"/git/trees/": _tree(("skills/review-helper/SKILL.md", len(body)))},
+            text_routes={"/commits/": _COMMIT, "/SKILL.md": body},
+        )
+        with fake.install():
+            (row,) = await gh.GitHubRepoProvider().search("acme/widgets")
+        assert (row.name, row.description) == ("reviewer", "Reviews a diff for missing tests.")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(b"\xef\xbb\xbf# Reviewer\n\nNo frontmatter.\n", id="bom-no-frontmatter"),
+            pytest.param(b"\xff\xfe-\x00-\x00-\x00", id="not-utf-8"),
+        ],
+    )
+    async def test_a_skill_md_without_readable_frontmatter_keeps_its_folder_name(self, body):
+        fake = _Fake(
+            json_routes={"/git/trees/": _tree(("skills/review-helper/SKILL.md", len(body)))},
+            text_routes={"/commits/": _COMMIT, "/SKILL.md": body},
+        )
+        with fake.install():
+            (row,) = await gh.GitHubRepoProvider().search("acme/widgets")
+        assert (row.name, row.description) == ("review-helper", "")
+
+    @pytest.mark.asyncio
     async def test_root_skill_falls_back_to_repo_name(self):
         fake = _Fake(
             json_routes={"/git/trees/": _tree(("SKILL.md", 10))},
@@ -777,9 +818,10 @@ class TestFetchBundle:
 
     @pytest.mark.asyncio
     async def test_repo_copy_of_the_pin_filename_refuses_the_bundle(self):
-        # Our pin is appended AFTER the collision check, so the check has to
-        # RESERVE the name. Dropping the repository's file instead would be one
-        # more silent omission; overwriting it would be worse.
+        # Our pin is appended AFTER the collision check, so the repository's own
+        # copy has to refuse the bundle: the path allowlist admits no leading dot.
+        # Dropping the repository's file instead would be one more silent
+        # omission; overwriting it would be worse.
         fake = _Fake(
             json_routes={"/git/trees/": _tree(("SKILL.md", 10), (gh.PIN_FILENAME, 10))},
             text_routes={
@@ -1544,10 +1586,11 @@ class TestInstallKey:
     def test_a_label_that_survives_nothing_falls_back_to_the_digest(self):
         # Digest-only is still a valid key: hex always starts with an alphanumeric.
         from kiro_crew.dashboard.handlers.discover import _SAFE_SLUG_RE
+        from kiro_crew.skill_providers.base import _KEY_DIGEST_CHARS
 
         key = gh.GitHubRepoProvider().install_slug(f"acme/...@{_COMMIT}")
         assert _SAFE_SLUG_RE.match(key)
-        assert len(key) == gh._KEY_DIGEST_CHARS
+        assert len(key) == _KEY_DIGEST_CHARS
 
     def test_an_unparseable_id_yields_no_key(self):
         # The handler falls back to its own derivation rather than installing
@@ -1586,13 +1629,19 @@ class TestInstallSlugHook:
         )
         assert _install_slug(None, "a/b", "a/b") == _slugify("a/b")
 
-    def test_the_skillsh_provider_is_unaffected(self):
-        # The regression that would matter most: the other built-in must not change.
+    def test_the_skillsh_provider_keys_distinct_ids_apart(self):
         from kiro_crew.dashboard.handlers.discover import _install_slug, _slugify
         from kiro_crew.skill_providers.skillsh import SkillsShProvider
 
-        skill_id = "vercel/ai/react-perf"
-        assert _install_slug(SkillsShProvider(), skill_id, skill_id) == _slugify(skill_id)
+        provider = SkillsShProvider()
+        long_repo = "acme/" + "r" * 61
+        pairs = [
+            ("acme/tools-x/deploy", "acme-tools/x/deploy"),
+            (f"{long_repo}/alpha", f"{long_repo}/beta"),
+        ]
+        for a, b in pairs:
+            assert _slugify(a) == _slugify(b)
+            assert _install_slug(provider, a, a) != _install_slug(provider, b, b)
 
     def test_the_providers_key_is_used_when_it_supplies_one(self):
         from kiro_crew.dashboard.handlers.discover import _install_slug

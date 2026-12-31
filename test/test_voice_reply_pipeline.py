@@ -460,7 +460,14 @@ class TestTextTypeAutoDetection:
         _patch_aws_on_path(_floor_monkeypatch)
 
     @pytest.mark.asyncio
-    async def test_ssml_input_uses_ssml_text_type(self, tmp_path) -> None:
+    @pytest.mark.parametrize(
+        "text, text_type",
+        [
+            pytest.param("<speak><prosody>hello</prosody></speak>", "ssml", id="ssml_input"),
+            pytest.param("Hello world plain text", "text", id="plain_text_input"),
+        ],
+    )
+    async def test_input_picks_its_text_type(self, tmp_path, text, text_type) -> None:
         proc = _mock_subprocess(returncode=0)
         captured_cmd: list[str] = []
 
@@ -471,29 +478,11 @@ class TestTextTypeAutoDetection:
             return proc
 
         with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
-            result = await _synthesize_polly("<speak><prosody>hello</prosody></speak>")
+            result = await _synthesize_polly(text)
         assert result is not None
         os.unlink(result)
         idx = captured_cmd.index("--text-type")
-        assert captured_cmd[idx + 1] == "ssml"
-
-    @pytest.mark.asyncio
-    async def test_plain_text_input_uses_text_type(self, tmp_path) -> None:
-        proc = _mock_subprocess(returncode=0)
-        captured_cmd: list[str] = []
-
-        async def fake_exec(*cmd, **kwargs):
-            captured_cmd.extend(cmd)
-            with open(cmd[-1], "wb") as f:
-                f.write(b"x" * 200)
-            return proc
-
-        with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
-            result = await _synthesize_polly("Hello world plain text")
-        assert result is not None
-        os.unlink(result)
-        idx = captured_cmd.index("--text-type")
-        assert captured_cmd[idx + 1] == "text"
+        assert captured_cmd[idx + 1] == text_type
 
     @pytest.mark.asyncio
     async def test_neural_engine_text_to_ssml_returns_ssml_without_prosody(self) -> None:

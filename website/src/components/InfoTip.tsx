@@ -1,9 +1,10 @@
 import { useState, useRef, useEffect, useId, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
-import { OverlayPortal, useLocalCrewHidden } from './overlayRoot'
+import { OverlayPortal } from './overlayRoot'
 import { Info } from 'lucide-react'
 
 import { i18nT } from '../i18n/t'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useGuideTrustRootAttrs } from '../guide/trustRoot'
 
 /**
@@ -135,27 +136,17 @@ export default function InfoTip({ text, placement = 'auto' }: {
   // an opaque overlay across the rows beneath, and content shown on hover
   // must be dismissible without moving the pointer (WCAG 2.1 SC 1.4.13).
   // A pinned tip also outlives the trigger's focus by design (a reader clicks
-  // into the bubble to copy text, which blurs the glyph), so the same
-  // window capture listener covers it once the glyph is no longer focused,
-  // claiming Escape before Radix's document capture listener can dismiss a dialog.
-  // Not while its Crew is hidden behind a remote one (components/overlayRoot): the
-  // Escape belongs to the Crew in front.
-  const crewHidden = useLocalCrewHidden()
-  useEffect(() => {
-    if (!open || crewHidden) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      // Claim the key before closing: an enclosing Modal's window Escape
-      // listener checks `defaultPrevented`, so this Escape closes the tip
-      // only, not the dialog around it.
-      e.preventDefault()
-      e.stopPropagation()
-      cancelOpen()
-      setPinned(false); setHovered(false); setFocused(false)
-    }
-    window.addEventListener('keydown', onKeyDown, { capture: true })
-    return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
-  }, [open, crewHidden])
+  // into the bubble to copy text, which blurs the glyph), so the same layer
+  // covers it once the glyph is no longer focused. An overlay layer on the
+  // Escape stack (issue #25202): the press is consumed ahead of every document
+  // listener, so it closes the tip and not the dialog around it (Modal skips a
+  // `defaultPrevented` Escape; a Radix dialog never hears it), and a tip opened
+  // later, or a viewer opened over this one, answers first. The stack stands
+  // the layer down while its Crew is hidden behind a remote one.
+  useEscapeLayer(open, () => {
+    cancelOpen()
+    setPinned(false); setHovered(false); setFocused(false)
+  }, ESCAPE_PRIORITY.overlay)
 
   // The pointer and focus dismissals are for a PINNED tip only: a pointer
   // down outside it, or focus moving outside it (Tab onward). A hover- or

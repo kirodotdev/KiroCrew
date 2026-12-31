@@ -11,7 +11,9 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import KiroPrerequisiteGate from '../components/KiroPrerequisiteGate'
 import { useFirstRunSignInHeld } from '../components/FirstRunSignInHold'
-import { renderWithProviders } from './helpers'
+import { applyShortList } from '../store/dashboard/shortList'
+import type { ChatSlot } from '../types'
+import { createTestStore, renderWithProviders } from './helpers'
 
 vi.mock('../utils/clipboard', () => ({
   copyToClipboard: vi.fn().mockResolvedValue(true),
@@ -31,6 +33,7 @@ vi.mock('../api/client', async () => ({
     kasLoginStatus: vi.fn(),
     kasBundleStatus: vi.fn(),
     reportOnboardingStep: vi.fn(),
+    viewerOwnerOk: vi.fn(async () => true),
   },
 }))
 
@@ -62,8 +65,12 @@ function RoleField() {
   return <input aria-label="Your role" value={role} onChange={e => setRole(e.target.value)} />
 }
 
-const renderGate = (queryDefaults?: Record<string, unknown>, app = <AppStub />) =>
-  renderWithProviders(<KiroPrerequisiteGate>{app}</KiroPrerequisiteGate>, { queryDefaults })
+const renderGate = (queryDefaults?: Record<string, unknown>, app = <AppStub />, store = createTestStore()) =>
+  renderWithProviders(<KiroPrerequisiteGate>{app}</KiroPrerequisiteGate>, { queryDefaults, store })
+
+// The session list a page shows first: one chat that holds `messages`.
+const chatWith = (key: string, messages: number) =>
+  applyShortList({ rows: [{ key, messages, running: false } as ChatSlot], partial: false })
 
 // The status request has answered and React has rendered from it.
 async function settledStatus() {
@@ -111,6 +118,7 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
   })
   afterEach(() => {
     notifyManager.setScheduler((cb) => setTimeout(cb, 0))
+    vi.mocked(api.viewerOwnerOk).mockReset()
   })
 
   it('holds a first run behind the sign-in, with a Skip', async () => {
@@ -176,6 +184,23 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
     // At most the early read that decides the paint while the status was pending; never the hold's own.
     expect(vi.mocked(api.kasBundleStatus).mock.calls.length).toBeLessThanOrEqual(1)
     expect(api.kasLoginStatus).not.toHaveBeenCalled()
+  })
+
+  it("never holds a Shared Crew teammate, since signing the Crew in is the owner's", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValueOnce(false)
+    nextStatus(firstRun)
+    signInNeeded(true)
+    renderGate()
+    await settledStatus()
+    await waitFor(() => expect(api.viewerOwnerOk).toHaveBeenCalled(), CHAIN)
+    await act(async () => {
+      await vi.mocked(api.viewerOwnerOk).mock.results[0].value
+    })
+    await settledBundle(2)
+    await waitFor(() => expect(screen.getByText('Dashboard loaded')).toBeVisible(), CHAIN)
+    expect(screen.getByText('Dashboard loaded')).toHaveAttribute('data-held', 'false')
+    expect(screen.queryByRole('button', CHOOSER)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', SKIP)).not.toBeInTheDocument()
   })
 
   it('keeps holding after the first-run marker is written mid-load', async () => {
@@ -265,6 +290,40 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
     expect(app).toHaveAttribute('data-held', 'false')
   })
 
+  it('hides a new home until setup is decided, and shows one whose list names a chat with a message', async () => {
+    vi.mocked(api.kiroPrerequisite).mockReturnValue(new Promise(() => {}) as never)
+    vi.mocked(api.kasBundleStatus).mockResolvedValue({ engine_choice: 'engine', chat_needs_sign_in: true } as never)
+    const store = createTestStore()
+    renderGate(undefined, undefined, store)
+    await settledBundle(1)
+    const app = screen.getByText('Dashboard loaded')
+    expect(app).not.toBeVisible()
+    // The empty chat a new home's first page opens.
+    act(() => { store.dispatch(chatWith('new', 0)) })
+    expect(app).not.toBeVisible()
+    act(() => { store.dispatch(chatWith('old', 2)) })
+    expect(app).toBeVisible()
+    expect(app).toHaveAttribute('data-held', 'false')
+  })
+
+  it('keeps a home with chats on screen while the gateway decides, and still shows the setup it asks for', async () => {
+    nextStatus(firstRun)
+    let answer!: (value: { engine_choice: string; chat_needs_sign_in: boolean }) => void
+    vi.mocked(api.kasBundleStatus).mockReturnValue(new Promise(resolve => { answer = resolve }) as never)
+    // The early read has said the built-in engine is on; the hold's own read is pending.
+    vi.mocked(api.kasBundleStatus).mockResolvedValueOnce({ engine_choice: 'engine', chat_needs_sign_in: true } as never)
+    const store = createTestStore()
+    store.dispatch(chatWith('old', 2))
+    renderGate(undefined, undefined, store)
+    await waitFor(() => expect(api.kasBundleStatus).toHaveBeenCalledTimes(2), CHAIN)
+    await act(async () => { await vi.mocked(api.kasBundleStatus).mock.results[0].value })
+    const app = screen.getByText('Dashboard loaded')
+    expect(app).toBeVisible()
+    await act(async () => { answer({ engine_choice: 'engine', chat_needs_sign_in: true }) })
+    expect(await screen.findByRole('heading', { name: 'How do you want to start?' }, CHAIN)).toBeInTheDocument()
+    expect(app).not.toBeVisible()
+  })
+
   it('with the built-in engine off, paints the app at once while the first-run answer is still being read', async () => {
     nextStatus(firstRun)
     vi.mocked(api.kasBundleStatus).mockReturnValue(new Promise(() => {}) as never)
@@ -325,7 +384,7 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
     await screen.findByRole('heading', { name: 'How do you want to start?' }, CHAIN)
     fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro', {}, CHAIN))
     await waitFor(() => expect(rereadModelsAfterSwitch).toHaveBeenCalled(), CHAIN)
-    expect(api.patchConfig).toHaveBeenCalledWith('agent.kas_bundle', true)
+    expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'kas')
   })
 
   it('with the built-in engine on, someone who may not do setup gets no harness step', async () => {
@@ -338,6 +397,28 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
     await settledBundle(2)
     await waitFor(() => expect(screen.getByText('Dashboard loaded')).toBeVisible(), CHAIN)
     expect(screen.queryByTestId('harness-setup-later')).not.toBeInTheDocument()
+  })
+
+  it('with the built-in engine on, a teammate known only after the answer is let go from the harness step', async () => {
+    let owner!: (ok: boolean) => void
+    vi.mocked(api.viewerOwnerOk).mockReturnValueOnce(new Promise<boolean>(resolve => { owner = resolve }))
+    nextStatus(firstRun)
+    vi.mocked(api.kasBundleStatus).mockResolvedValue(
+      { enabled: true, engine_choice: 'engine', chat_needs_sign_in: true } as never,
+    )
+    renderGate()
+    await settledStatus()
+    await settledBundle(2)
+    // The hold has latched the harness step before the owner read answers.
+    expect(await screen.findByRole('heading', { name: 'How do you want to start?' }, CHAIN)).toBeInTheDocument()
+    await act(async () => {
+      owner(false)
+    })
+    await waitFor(() => expect(screen.getByText('Dashboard loaded')).toBeVisible(), CHAIN)
+    expect(screen.getByText('Dashboard loaded')).toHaveAttribute('data-held', 'false')
+    expect(screen.queryByTestId('harness-setup-later')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'How do you want to start?' })).not.toBeInTheDocument()
+    expect(api.reportOnboardingStep).not.toHaveBeenCalled()
   })
 
   it('with the built-in engine off, keeps the plain sign-in hold', async () => {

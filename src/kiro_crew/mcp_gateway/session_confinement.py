@@ -28,13 +28,17 @@ def uses_shared_backends(backend: str, tier: str) -> bool:
     *tier* is the tier the session starts at (``harness_sandbox_mode``). False when
     the tier the wrap applies (the governed ``sandbox.min_level`` floor included) is
     stricter than ``standard``, or when *backend* is an enforced harness whose
-    credential mask applies at that tier.
+    credential mask applies at that tier: through a sandbox backend, or on native
+    Windows through the harness mask, whose Low-integrity child could not open the
+    gateway's pipe in any case.
     """
-    from kiro_crew.agent_sdk.tool_gate import is_enforced
+    from kiro_crew.agent_sdk.tool_gate import is_enforced, windows_mask_state
     from kiro_crew.sandbox_spawn import credential_mask_applies
     from kiro_crew.sandbox_tiers import _TIER_ORDINALS, _mode_to_level, effective_sandbox_mode
 
     level = _mode_to_level(effective_sandbox_mode(tier))
     if _TIER_ORDINALS[level] > _TIER_ORDINALS["standard"]:
         return False
-    return not (is_enforced(backend) and credential_mask_applies(tier))
+    if not is_enforced(backend):
+        return True
+    return not (credential_mask_applies(tier) or windows_mask_state(backend, tier) is not None)

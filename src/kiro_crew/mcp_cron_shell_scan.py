@@ -36,7 +36,9 @@ from kiro_crew.security.readonly_bash import _EXTGLOB_RE
 # match and reports WHICH name it hit (``match.group("name")``), so no second per-name
 # pass is needed to name the path.
 # A lone backslash (one not next to another) also separates, but only in a Windows
-# path: after a drive letter (`C:\Users\u\.aws\credentials`) or after `%VAR%\`.
+# path: after a drive letter (`C:\Users\u\.aws\credentials`), after `%VAR%\`, or
+# after a PowerShell home variable (`$env:USERPROFILE\`, `${env:USERPROFILE}\`,
+# `$env:HOME\`, `$HOME\`). A `$` escaped as `\$` is a regex literal, not a lead-in.
 # Any other backslash before the name (`\w`, `\S`, `(?:`, `}`) is a regex escape or
 # shell syntax and stays allowed, so r"\.aws\b" or r"~/\.ssh/\S+" scrubbers pass.
 # shortcut: a doubled backslash (a non-raw literal, or a regex scrubber) stays
@@ -50,7 +52,8 @@ from kiro_crew.security.readonly_bash import _EXTGLOB_RE
 _CRON_CRED_PATH_RE = re.compile(
     r"(?:^|[\s'\"=@/~`]|\$\{?HOME\}?"
     r"|(?P<win>(?<![\w?\\-])[A-Za-z]:\\(?:[^\t\n\r\f\v'\"\\:]{1,255}\\){0,32}"
-    r"|%[A-Za-z_][\w()]{0,255}%\\))"
+    r"|%[A-Za-z_][\w()]{0,255}%\\"
+    r"|(?<!\\)\$(?:env:(?:USERPROFILE|HOME)|\{env:(?:USERPROFILE|HOME)\}|\{?HOME\}?)\\(?!\\)))"
     r"(?P<name>"
     + "|".join(re.escape(d).replace("/", r"(?(win)(?:/|\\(?!\\))|/)") for d in _SENSITIVE_HOME_DIRS)
     + r")"
@@ -111,8 +114,12 @@ def _protected_path_refusal(surface: str, matched: str | None) -> str:
 # the cron subprocess env, but AWS_*/token vars may still be present (or arrive
 # via a future regression), so denying a by-name reference at storage time is a
 # cheap, precise backstop that mirrors the existing execute_bash deniedCommands
-# AWS patterns in config/defaults.json.
-_CRON_SECRET_ENV_NAMES = list(_AGENT_DENIED_ENV_KEYS) + [
+# AWS patterns in config/defaults.json. The Connections client secrets are not
+# refused by name: every cron child already starts without them, and a script may
+# name one without reading it (a compose file it writes, for example).
+_CRON_SECRET_ENV_NAMES = [
+    key for key in _AGENT_DENIED_ENV_KEYS if not key.startswith("KIROCREW_CONNECTIONS_")
+] + [
     "AWS_SECRET_ACCESS_KEY",
     "AWS_ACCESS_KEY_ID",
     "AWS_SESSION_TOKEN",

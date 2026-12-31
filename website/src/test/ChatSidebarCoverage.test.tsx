@@ -8,7 +8,7 @@
  * Radix DropdownMenu cannot be opened by mouse in jsdom (needs PointerEvent),
  * so every trigger here is activated by keyboard — the path jsdom does handle.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -105,7 +105,8 @@ Object.defineProperty(window, 'matchMedia', {
 import ChatSidebar from '../pages/ChatSidebar'
 import { requestFolderReveal, requestSlotReveal } from '../store/chatSlice'
 import { sseSlots, updateSlot } from '../store/dashboardSlice'
-import { stubAppConfirm } from './appConfirmStub'
+import { confirmText, stubAppConfirm } from './appConfirmStub'
+import { queryClient } from '../api/queryClient'
 import { pressMouse } from './mousePress'
 
 interface TestSlot {
@@ -617,7 +618,8 @@ describe('ChatSidebar — Switch All Sessions panel', () => {
     await openHeaderPanel('Switch all to model…')
     fireEvent.click(screen.getByRole('option', { name: /auto/i }))
     fireEvent.click(screen.getByText(/^Switch 1 session$/))
-    expect(await screen.findByText('gateway down')).toBeTruthy()
+    expect(await screen.findByText('Could not switch the sessions. Check the connection to the gateway, then try again.')).toBeTruthy()
+    expect(screen.queryByText('gateway down')).toBeNull()
   })
 
   it('renders the failure notice as a block on its own line above the button row', async () => {
@@ -725,7 +727,8 @@ describe('ChatSidebar — header menu view + tag entries', () => {
     fireEvent.click(await screen.findByText('Switch to board view'))
     const banner = await screen.findByTestId('lane-seed-error')
     expect(banner.textContent).toContain('Could not add the automatic columns')
-    expect(banner.textContent).toContain('persist failed')
+    expect(banner.textContent).toContain('Check the connection to the gateway, then press Try again.')
+    expect(banner.textContent).not.toContain('persist failed')
     // The notice is the shared ErrorNotice (hand-off inside); the retry is a
     // separate control beside it, not text inside the banner.
     expect(within(banner).getByRole('button', { name: /ask the agent/i })).toBeInTheDocument()
@@ -1128,6 +1131,26 @@ describe('ChatSidebar — Older Sessions pane', () => {
     confirmSpy.mockImplementation(() => Promise.resolve(true))
     fireEvent.click(screen.getAllByLabelText('Delete history session')[0])
     await waitFor(() => expect(mocks.deleteSession).toHaveBeenCalledWith('h1'))
+  })
+
+  it('names the scheduled jobs a history delete releases to the Schedule page (#45688)', async () => {
+    const confirmSpy = stubAppConfirm(false)
+    queryClient.setQueryData(['cron-jobs'], [
+      { id: 'j1', name: 'Morning digest', message: '', enabled: true, schedule: '', last_status: '', script: 'digest.py', session_key: 'dashboard:h1' },
+    ])
+    onTestFinished(() => { queryClient.removeQueries({ queryKey: ['cron-jobs'] }) })
+    renderSidebar({ history: HISTORY })
+    openHistory()
+    const released = 'The scheduled job “Morning digest” reports to this chat. Deleting the chat releases the job '
+      + 'to the Schedule page, where it keeps running with no chat.'
+    fireEvent.click(screen.getAllByLabelText('Delete history session')[0])
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1))
+    expect(confirmText(confirmSpy.mock.calls[0][0])).toContain('Are you sure you want to delete this history session?')
+    expect(confirmText(confirmSpy.mock.calls[0][0])).toContain(released)
+    // A row that owns no job keeps the one question.
+    fireEvent.click(screen.getAllByLabelText('Delete history session')[1])
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(2))
+    expect(confirmSpy.mock.calls[1][0].body).toBe('Are you sure you want to delete this history session?')
   })
 
   it('clears all closed sessions behind a confirmation', async () => {

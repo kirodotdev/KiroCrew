@@ -53,6 +53,8 @@ export interface ComposerAttachments {
   /** A refusal or failure to show above the composer; '' for none. */
   notice: string
   dismissNotice: () => void
+  /** Abort the uploads in flight (the Cancel on the uploading line). */
+  cancelUploads: () => void
   addFiles: (files: File[]) => void
   removeFile: (path: string) => void
   /** Drop the staged files (after a send took them). */
@@ -153,6 +155,9 @@ export function useComposerAttachments({ resetKey, granted, post, deniedNotice }
     setFiles(prev => [...prev, ...paths.filter(p => !prev.includes(p))])
   }, [])
   const dismissNotice = useCallback(() => setNotice(''), [])
+  /** End every upload still in flight, as the composer's per-file cancel does:
+   *  the requests abort, nothing is staged and no notice is raised. */
+  const cancelUploads = useCallback(() => { controllers.current.forEach(c => c.abort()) }, [])
 
   const onPaste = useCallback((e: ClipboardEvent<HTMLTextAreaElement>) => {
     const data = e.clipboardData
@@ -178,7 +183,7 @@ export function useComposerAttachments({ resetKey, granted, post, deniedNotice }
   }, [addFiles])
 
   return {
-    granted, files, resizedInfo, uploading: inFlight.length > 0, uploadingNames, notice, dismissNotice,
+    granted, files, resizedInfo, uploading: inFlight.length > 0, uploadingNames, notice, dismissNotice, cancelUploads,
     addFiles, removeFile, clear, restore, stage, onPaste, onDragOver, onDrop,
   }
 }

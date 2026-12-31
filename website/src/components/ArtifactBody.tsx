@@ -1,5 +1,7 @@
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { createPortal } from 'react-dom'
 import { Download, Eye, Image as ImageIcon, ImageOff, RotateCw } from 'lucide-react'
+import { RemountOnHostMove } from './AdoptPaneHost'
 import { useTheme } from '../hooks/useTheme'
 import { useSandboxDoc } from '../hooks/useSandboxDoc'
 import { useFrameSrc } from '../hooks/useFrameSrc'
@@ -8,12 +10,17 @@ import { useSilentLoadWatch } from '../hooks/useSilentLoadWatch'
 import { useScrollMemory } from '../hooks/useScrollMemory'
 import { useCommentBridge, type IframeSelection } from '../hooks/useCommentBridge'
 import { useFrameLinkBridge } from '../hooks/useFrameLinkBridge'
+import { hasGesture } from '../hooks/useFrameOpenLink'
 import { useFrameFragmentScroll } from '../hooks/useFrameFragmentScroll'
+import { BANNER_AUTO_HIDE_MS } from '../hooks/notificationBanner'
+import { useLocalCrewHidden } from './overlayRoot'
 import { InlineCommentOverlay } from './InlineCommentOverlay'
 import { Btn } from './ui'
 import ErrorNotice from './ErrorNotice'
+import StatusNotice from './StatusNotice'
 import { buildSrcdoc, readThemeVars } from '../lib/widgetSrcdoc'
 import { artifactFrame } from '../lib/artifactFrame'
+import { offerWidgetAction } from '../lib/widgetAction'
 import {
   widgetHeightKey, getWidgetHeight, setWidgetHeight, estimateWidgetHeight,
   clampFrameHeight,
@@ -25,6 +32,7 @@ import type { PierreEditorHandle } from '../pierre'
 import MarkdownOutlineRail from './MarkdownToc'
 
 import { i18nT } from '../i18n/t'
+import { saveBlob } from '../utils/download'
 import { dispatchLightbox } from './markdown/Lightbox'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 // Shared renderer for the full-page route and the chat side-panel Artifacts
@@ -124,7 +132,7 @@ export function isEditableKind(kind: Artifact['kind']): boolean {
 export const ArtifactBodyNative = memo(function ArtifactBodyNative({
   kind, content, editing, onChange, previewRef, editorRef,
   comments, activeCommentId, scrollNonce, onActivateComment, unreadRootIds,
-  heightStyle, flush, scrollMemoryKey, headingRail = false,
+  heightStyle, flush, scrollMemoryKey, headingRail = false, scrollRef,
 }: {
   kind: Artifact['kind']
   content: string
@@ -160,11 +168,14 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
   scrollMemoryKey?: string
   /** Show the heading rail beside a read-only markdown body, the same rail a
    *  markdown FILE gets (#26608). Opt-in per caller: the full-page viewer
-   *  passes it. It wraps the scroller in a positioned box for the rail, so a
+   *  and the chat side panel pass it. It wraps the scroller in a positioned box for the rail, so a
    *  caller keeps it fixed for an instance's life, which keeps the scroller
    *  (and its scroll position) mounted across edit toggles. The rail itself
    *  shows only for two or more headings. */
   headingRail?: boolean
+  /** The body's own scroll box, for a host that reads where the reader is in it
+   *  (the detail page's Edit opens at the block at its top edge). */
+  scrollRef?: React.RefObject<HTMLDivElement>
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const fileType = fileTypeForKind(kind)
@@ -172,7 +183,8 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
   const isRichType = fileType === 'json' || fileType === 'svg' || fileType === 'html' || fileType === 'image' || fileType === 'csv' || fileType === 'pdf'
   const isMarkdown = fileType === 'markdown'
   const lang = langFor(ext)
-  const scrollerRef = useRef<HTMLDivElement>(null)
+  const ownScrollerRef = useRef<HTMLDivElement>(null)
+  const scrollerRef = scrollRef ?? ownScrollerRef
   // This div is the REAL scroll container for natively-rendered artifacts —
   // the panel's outer wrapper never overflows (measured in the #5701 capture
   // harness), so the memory must live here to observe anything.
@@ -224,9 +236,11 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
   )
   if (!headingRail) return scroller
   // The rail floats over the scroller's right edge, so it sits in a box that
-  // shares the scroller's size rather than inside the scrolled content.
+  // shares the scroller's size rather than inside the scrolled content. A
+  // caller's `heightStyle` sizes the scroller from its container (the side
+  // panel's `height: 100%`), so the box fills that container too.
   return (
-    <div className="relative">
+    <div className={heightStyle ? 'relative h-full' : 'relative'}>
       {scroller}
       {showRail && <MarkdownOutlineRail containerRef={scrollerRef} />}
     </div>
@@ -234,10 +248,16 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
 })
 
 /** Renders widget / html artifacts in a sandboxed iframe with theme-var
- * injection. */
-export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
+ * injection. In a kept host that moves (the chat's side panel across a fold),
+ * the browser reloads the frame onto its spent single-use document URL, a 404,
+ * so the frame starts over with a new document instead (`RemountOnHostMove`). */
+export const ArtifactBodyIframe = memo(function ArtifactBodyIframe(props: ComponentProps<typeof ArtifactDocumentFrame>) {
+  return <RemountOnHostMove><ArtifactDocumentFrame {...props} /></RemountOnHostMove>
+})
+
+function ArtifactDocumentFrame({
   artifact, slug, previewStyle, comments, onSelect, onOpenThread, scrollToCommentId, activeId, unreadRootIds,
-  heightStyle, relayWheel = false,
+  heightStyle, relayWheel = false, shown = true, chatClosed = false, noticeSlot,
 }: {
   artifact: Artifact
   slug: string
@@ -257,6 +277,13 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
    *  frame relays only once that host arms it, so a page with no swipe is
    *  unchanged. Set by the side panel, whose swipe can close it over the frame. */
   relayWheel?: boolean
+  /** False while the host keeps this frame mounted out of view: a page nobody
+   *  sees must not change the draft. */
+  shown?: boolean
+  /** The page has an Agent chat that is not open: the notice says to open it. */
+  chatClosed?: boolean
+  /** Where the host shows the notice; above the frame without one. */
+  noticeSlot?: HTMLElement | null
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const { theme, colorTheme, themeVersion } = useTheme()
@@ -344,7 +371,21 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
   // acknowledges the click.
   // See hooks/useSandboxDoc.ts for why each rule
   // exists.
-  const { url: blobUrl, failed, pending, retry } = useSandboxDoc(srcdoc)
+  const { url: blobUrl, failed, tooLarge, pending, retry } = useSandboxDoc(srcdoc)
+  // A document the gateway refused as too large fails the same way on every
+  // retry, so the notice offers the file itself instead. It is the toolbar's
+  // export (useArtifactDetailPageDocument): a downloaded report keeps the CSP it
+  // opens with. Built on the click, not memoized: the document is the large one.
+  const [downloadFailed, setDownloadFailed] = useState(false)
+  const downloadContent = () => {
+    setDownloadFailed(false)
+    const html = buildSrcdoc({
+      html: artifact.content ?? '', themeVars, mode: theme,
+      offlineScripts: frame.offlineScripts, pageScripts: frame.pageScripts,
+    })
+    saveBlob(new Blob([html], { type: 'text/html' }), `${slug}.html`)
+      .catch(() => setDownloadFailed(true))
+  }
   // Later documents replace the first in place: an attribute change would leave
   // the spent url in the page's history for Back to 404 on (hooks/useFrameSrc.ts).
   const frameSrc = useFrameSrc(iframeRef, blobUrl)
@@ -399,16 +440,50 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
   // A frame sized to its document cannot scroll to its own `#section` links, so
   // the page around it does. A side panel's fixed-height frame scrolls itself.
   useFrameFragmentScroll(iframeRef, !heightStyle)
-  return (
-    // The side panel's heightStyle still wins outright — that surface fits a
-    // fixed pane and scrolls inside it. On the full page the wrapper takes no
-    // height of its own: the frame it contains is exactly its document's height,
-    // so a floor here would put a short artifact in a taller frame and bring
-    // back the nested scroll on a phone. The placeholder/failure box is the one
-    // case with no document to size against.
+  // Whether a chat took the last button's text. Said beside this frame: full screen
+  // or a phone's side panel covers the page's toast, and some pages have none.
+  const [action, setAction] = useState<{ taken: boolean | 'failed' } | null>(null) // an object: each press starts its time over
+  const inView = !useLocalCrewHidden() && shown
+  useEffect(() => {
+    setAction(null)
+    if (!inView) return
+    function onMessage(e: MessageEvent) {
+      if (!iframeRef.current || e.source !== iframeRef.current.contentWindow) return
+      if (e.data?.type !== 'mc-widget-action') return
+      // Only for a press in this frame; a script's message without one gets no notice either. Once somebody has
+      // pressed there, the script can still take the focus and pass with their next keys, so nothing is ever sent.
+      if (!hasGesture(iframeRef.current)) return
+      const taken = offerWidgetAction(e.data)
+      if (taken !== null) setAction({ taken })
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [inView, chatClosed, slug])
+  useEffect(() => {
+    if (action?.taken !== true) return
+    const timer = setTimeout(() => setAction(null), BANNER_AUTO_HIDE_MS)
+    return () => clearTimeout(timer)
+  }, [action])
+  // In the layout flow, so it covers none of the document.
+  const notice = action && (action.taken === 'failed' ? (
+    // No hand-off: the page's form and an unsent comment beside it would be lost.
+    <ErrorNotice className="mb-2 shrink-0" onDismiss={() => setAction(null)} message={i18nT('components.artifactBody.widget_action_no_composer')} />
+  ) : (
+    <StatusNotice tone="info" className="mb-2 shrink-0" onDismiss={() => setAction(null)}
+      message={action.taken ? i18nT('components.webPreviewPanel.annotate_added_ack')
+        : chatClosed ? i18nT('components.artifactBody.widget_action_chat_closed') : i18nT('components.artifactBody.widget_action_no_composer')} />
+  ))
+  return (<div className="flex flex-col" style={heightStyle}>
+    {noticeSlot ? createPortal(notice, noticeSlot) : notice}
+    {/* The side panel's heightStyle still wins outright — that surface fits a
+        fixed pane and scrolls inside it. On the full page the wrapper takes no
+        height of its own: the frame it contains is exactly its document's height,
+        so a floor here would put a short artifact in a taller frame and bring
+        back the nested scroll on a phone. The placeholder/failure box is the one
+        case with no document to size against. */}
     <div
       className="relative rounded-xl border border-border bg-card overflow-hidden"
-      style={heightStyle ?? {
+      style={heightStyle ? { flex: '1 1 0', minHeight: 0 } : {
         ...(blobUrl ? {} : { minHeight: NO_DOCUMENT_BOX_HEIGHT }),
         ...previewStyle,
       }}
@@ -445,7 +520,17 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
               is in flight it carries the existing "Rendering…" string so a
               screen-reader user who pressed the action hears that something
               happened — the visual disabled state alone is silent to AT. */}
-          {failed && !pending ? (
+          {failed && tooLarge && !pending ? (
+            <ErrorNotice
+              variant="inline"
+              askAgent
+              testId="artifact-body-too-large"
+              className="min-w-0"
+              message={i18nT(downloadFailed
+                ? 'components.markdownPanel.download_failed'
+                : 'components.artifactBody.too_large')}
+            />
+          ) : failed && !pending ? (
             // The mint request itself was rejected — a read failure with nothing
             // in this subtree to lose, so the hand-off is on. `docSilent` is a
             // status about a frame that did not report, not a failure, and keeps
@@ -480,17 +565,24 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
               ignores a second press; the class repeats the default disabled look
               (opacity-30) so busy looks unchanged. The click is still
               acknowledged by the busy state, per the note above. */}
-          <Btn
-            aria-disabled={pending || undefined}
-            aria-busy={pending || undefined}
-            className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:active:scale-100"
-            onClick={() => { if (!pending) retry() }}
-          >
-            {failed ? <RotateCw className="lucide-inline" /> : <Eye className="lucide-inline" />}
-            {i18nT(failed
-              ? 'components.artifactBody.retry'
-              : 'components.artifactBody.show_artifact')}
-          </Btn>
+          {failed && tooLarge && !pending ? (
+            <Btn onClick={downloadContent}>
+              <Download className="lucide-inline" />
+              {i18nT('pages.artifactDetailPage.download')}
+            </Btn>
+          ) : (
+            <Btn
+              aria-disabled={pending || undefined}
+              aria-busy={pending || undefined}
+              className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:active:scale-100"
+              onClick={() => { if (!pending) retry() }}
+            >
+              {failed ? <RotateCw className="lucide-inline" /> : <Eye className="lucide-inline" />}
+              {i18nT(failed
+                ? 'components.artifactBody.retry'
+                : 'components.artifactBody.show_artifact')}
+            </Btn>
+          )}
         </div>
       )}
       {blobUrl ? (
@@ -567,8 +659,8 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
         )
       )}
     </div>
-  )
-})
+  </div>)
+}
 
 /** The URL the image bytes stream from. The server sets Content-Type, so the
  * browser renders it directly in an <img> / downloads it via an anchor — the

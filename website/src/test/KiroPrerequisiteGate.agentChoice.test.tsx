@@ -41,6 +41,13 @@ vi.mock('../api/client', async () => ({
 vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, ApiError } from '../api/client'
+import { CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL } from '../api/apiError'
+const unreadable = () => new ApiError(500, 'failed to read config file', JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }))
+const CONFIG = '/data/kirocrew/config.json'
+const unreadableAt = () => new ApiError(500, 'failed to read config file', JSON.stringify({
+  error: 'failed to read config file', code: 'config_unreadable', path: CONFIG, line: 4, column: 3, reason: 'Expecting property name enclosed in double quotes',
+}))
+const pendingReview = () => new ApiError(409, 'settings file changed', JSON.stringify({ error: 'settings file changed', code: 'file_pending_review' }))
 import { probe, status } from './KiroPrerequisiteGateTestUtils'
 
 describe('KiroPrerequisiteGate agent choice', () => {
@@ -274,11 +281,85 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
 
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'claude'))
     expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
     // The usage reading named the old harness's login (#36156): dropped with the switch.
     expect(queryClient.getQueryData(['kiro-usage'])).toBeUndefined()
+  })
+
+  // The gate is drawn before the app, and a new tab opens the gate again, so its
+  // notices say the way forward without an in-app link (as DashboardBootstrap
+  // mounts it: outside InAppLinksProvider).
+  it.each([
+    ['config_unreadable', unreadable, "Failed to save. config.json can't be read."],
+    ['config_unreadable (at a position)', unreadableAt, `Failed to save. ${CONFIG} has a JSON error at line 4, column 3 (Expecting property name enclosed in double quotes). Fix it, then try again.`],
+    // No control on the gate opens the app without the save, so the line names no place.
+    ['file_pending_review', pendingReview, 'Failed to save. This settings file was changed outside Kiro Crew.'],
+  ] as const)('a %s refusal of Use <agent> says why, with no link the gate would cover', async (_code, refusal, sentence) => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe(), probe({ id: 'codex', policy_id: 'codex' })],
+    })
+    vi.mocked(api.patchConfig).mockRejectedValue(refusal())
+    renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+      { outsideApp: true },
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
+    const notice = await screen.findByTestId('other-agent-switch-error')
+    expect(notice).toHaveTextContent(sentence)
+    expect(notice).not.toHaveTextContent('Could not save the agent choice')
+    expect(notice).not.toHaveTextContent('Settings → Security')
+    expect(within(notice).queryByRole('link', { name: /Open the note in Notifications|Review the change/ })).toBeNull()
+    expect(notice.querySelector(`a[href="${CONFIG_UNREADABLE_URL}"], a[href="${FILE_PENDING_REVIEW_URL}"]`)).toBeNull()
+    // The Use button stays the retry.
+    expect(screen.getByRole('button', { name: /Use Claude Code/ })).toBeEnabled()
+    // The person can close the notice; the Use button still retries.
+    fireEvent.click(within(notice).getByRole('button', { name: /dismiss|close/i }))
+    await waitFor(() => expect(screen.queryByTestId('other-agent-switch-error')).toBeNull())
+    expect(screen.getByRole('button', { name: /Use Claude Code/ })).toBeEnabled()
+  })
+
+  // The agent row sits low in the panel's scroll region (1440x900: the notice
+  // landed below the fold after the press), so the notice is brought whole into
+  // view, with clear space below it past the region's fade.
+  it('brings a failed switch\u2019s notice into view with space below it', async () => {
+    const scrolled: Element[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    try {
+      vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+      vi.mocked(api.acpBackends).mockResolvedValue({
+        backends: [probe(), probe({ id: 'codex', policy_id: 'codex' })],
+      })
+      vi.mocked(api.patchConfig).mockRejectedValue(unreadableAt())
+      renderWithProviders(
+        <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+        { outsideApp: true },
+      )
+      fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+      fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
+      const notice = await screen.findByTestId('other-agent-switch-error')
+      await waitFor(() => expect(scrolled.some(el => el.contains(notice))).toBe(true))
+      const wrapper = scrolled.find(el => el.contains(notice))
+      expect(wrapper).toHaveClass('scroll-mb-12')
+      // The margin reaches the region only if no box between them is a scroll
+      // container: one that is cuts the margin to its own edge, and the notice
+      // then stops inside the fade.
+      const region = screen.getByTestId('gate-scroll-region')
+      expect(region.contains(wrapper!)).toBe(true)
+      for (let box = wrapper!.parentElement; box && box !== region; box = box.parentElement) {
+        expect(box.className).not.toMatch(/\boverflow-(?:[xy]-)?(?:hidden|auto|scroll)\b/)
+      }
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
   })
 
   it('keeps a failed switch in the row of the agent it was attempted for, naming the save as what failed', async () => {
@@ -291,6 +372,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     const notice = await screen.findByTestId('other-agent-switch-error')
     // The save failed; the agent did not. The row still says the agent is ready,
     // and a notice that blamed the agent would leave the reader with two
@@ -316,6 +398,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(screen.getByTestId('other-agent-switch-error')).toHaveTextContent('Could not save the agent choice.')
     vi.mocked(api.patchConfig).mockResolvedValue({})
     fireEvent.click(screen.getByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledTimes(2))
     expect(api.patchConfig).toHaveBeenLastCalledWith('agent.acp_backend', 'claude')
     await waitFor(() => expect(screen.queryByTestId('other-agent-switch-error')).not.toBeInTheDocument())
@@ -353,6 +436,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     const notice = await screen.findByTestId('other-agent-switch-error')
     expect(notice).toHaveTextContent('Agent selection was saved, but setup completion could not be recorded. Try again.')
     expect(notice).not.toHaveTextContent('Could not save the agent choice')
@@ -378,6 +462,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
 
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'claude'))
     expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
@@ -397,6 +482,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     await screen.findByTestId('other-agent-switch-error')
     expect(api.kirocrewConfig).toHaveBeenCalledTimes(1)
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
@@ -414,6 +500,11 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    // An agent that cannot start is not preselected: its Use button could not be pressed.
+    const row = await screen.findByRole('radio', { name: 'Claude Code' })
+    expect(row).not.toBeChecked()
+    expect(screen.queryByTestId('other-agent-detail')).not.toBeInTheDocument()
+    fireEvent.click(row)
     expect(await screen.findByText('Install Claude Code on the gateway host.')).toBeInTheDocument()
     expect(codeBlock('npm install -g @zed-industries/claude-agent-acp')).toBeInTheDocument()
     // The command IS the answer. A "Missing: claude-agent-acp" line beside it
@@ -430,6 +521,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     expect(await screen.findByText('Missing: claude-agent-acp')).toBeInTheDocument()
   })
 
@@ -472,6 +564,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     const detail = await screen.findByTestId('other-agent-detail')
     // Two re-check buttons can be on screen at once and they check different
     // things, so no two of them carry the same label: the Kiro card's names
@@ -519,6 +612,20 @@ describe('KiroPrerequisiteGate agent choice', () => {
     // Checking a row is not choosing it: only Use may save the new agent.
     expect(api.patchConfig).not.toHaveBeenCalled()
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
+  })
+
+  it('names the release an agent must be when its own cannot be read, and still offers it', async () => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'opencode', policy_id: 'opencode', required_version: '1.x' })],
+    })
+    render()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    const detail = await screen.findByTestId('other-agent-detail', {}, GATE_READS_LAND)
+    expect(detail).toHaveTextContent("OpenCode is installed, but Kiro Crew can't read its version here. Kiro Crew works only with version 1.x.")
+    expect(detail).not.toHaveTextContent('ready to use')
+    expect(within(detail).getByRole('button', { name: /Use OpenCode/ })).toBeEnabled()
   })
 
   it('names no single agent as the engine in the intro', async () => {
@@ -607,6 +714,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
     const notice = await screen.findByTestId('other-agent-recheck-error')
     expect(notice).toHaveTextContent('The check for Claude Code failed. Press Check again.')
@@ -629,6 +737,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
     const notice = await screen.findByTestId('other-agent-recheck-error')
     expect(notice).toHaveTextContent('Agent check completed, but setup completion could not be recorded. Press Check again.')
@@ -650,6 +759,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
     expect(await screen.findByText('Claude Code is installed and ready to use.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Use Claude Code/ })).toBeEnabled()
@@ -667,6 +777,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     // The badge is status only, so a reader scanning the list gets one fact per
     // row; the instruction lives in the detail, beside the button it names,
     // which also says WHERE a restart happens if it comes to that, in the same
@@ -747,7 +858,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     // repeated as a heading: a reader who does not know what a sandbox is here
     // otherwise has a disabled button, a command, and no idea why.
     expect(within(detail).getByText(
-      'Kiro Crew runs OpenAI Codex inside a sandbox that keeps your credentials out of its reach. This host cannot provide that sandbox right now, so OpenAI Codex stays unavailable until it can.',
+      'Kiro Crew runs OpenAI Codex inside a sandbox that keeps your credentials out of its reach. This host cannot provide that sandbox right now, and OpenAI Codex stays unavailable until it can.',
     )).toBeInTheDocument()
     expect(within(detail).getByText(/Run this on the gateway host for a full prerequisite report/)).toBeInTheDocument()
     expect(within(detail).getByRole('button', { name: 'Copy command' })).toHaveTextContent('kirocrew doctor')
@@ -854,6 +965,31 @@ describe('KiroPrerequisiteGate agent choice', () => {
     const selectedRow = screen.getByRole('radio', { name: 'OpenAI Codex' }).closest('label')
     expect(within(selectedRow!).getByText("Host can't sandbox")).toBeInTheDocument()
     expect(within(selectedRow!).queryByText('Sandbox turned off')).not.toBeInTheDocument()
+  })
+
+  it('says an agent native Windows cannot run does not run there, and names the way forward', async () => {
+    // The probe row's `platform` cause: no host check or wait can change the
+    // answer, so neither "right now" nor `kirocrew doctor` is offered.
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      platform: 'Windows',
+      sandbox_backend_available: false,
+      unsandboxed_exec_permitted: true,
+      sandbox_blocked_backends: ['goose'],
+    }))
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'goose', policy_id: 'goose', sandbox_refusal: 'platform' })],
+    })
+    render()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'goose' }))
+    expect(screen.getByRole('button', { name: /Use goose/ })).toBeDisabled()
+    const detail = screen.getByTestId('other-agent-detail')
+    expect(within(detail).getByText(
+      'Kiro Crew runs goose inside a sandbox that keeps your credentials out of its reach. Kiro Crew cannot build that sandbox for goose on native Windows, and goose does not run here. Choose an agent that runs on Windows, or run Kiro Crew under WSL, on Linux or on macOS to use goose.',
+    )).toBeInTheDocument()
+    expect(detail).not.toHaveTextContent('right now')
+    expect(detail).not.toHaveTextContent('kirocrew doctor')
   })
 
   it('lets a non-enforced agent start on a backend-less host that permits unsandboxed exec', async () => {

@@ -197,34 +197,11 @@ class TestTheCrewLibraryIsItsOwn:
         assert "crew_companion.backend" not in source
         assert "app_dir(" not in source and "app_data_dir(" not in source
 
-    def test_the_companion_app_does_not_import_the_dashboard_store(self):
-        """And the other direction: the app stays independent of the dashboard.
-
-        One import statement is allowed, once, and only in the routes module:
-        the shared owner gate, which every owner-gated app route uses. Any other
-        dashboard reference, this store included, fails.
-        """
-        from kiro_crew.apps.builtins.crew_companion import hooks
-        from kiro_crew.apps.builtins.crew_companion.backend import routes
-
-        owner_gate = (
-            "from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request\n"
-        )
-        for mod in (hooks, routes):
-            source = Path(mod.__file__).read_text(encoding="utf-8")
-            if mod is routes:
-                source = source.replace(owner_gate, "", 1)
-            assert "kiro_crew.dashboard" not in source, mod.__name__
-
 
 class TestRoutesDoNotDependOnTheApp:
     @pytest.mark.asyncio
-    async def test_the_library_lists_while_the_companion_is_disabled(self, monkeypatch):
-        """A crew's face must render while the Companion app is off."""
-        monkeypatch.setattr(
-            "kiro_crew.apps.builtins.crew_companion.backend.routes.is_app_enabled",
-            lambda _name: False,
-        )
+    async def test_the_library_lists_with_no_companion_app_installed(self):
+        """A crew's face must render on a host where the Companion app is not installed."""
         _seed_pack(shared.library_dir(), "aurora")
         async with TestClient(TestServer(_app())) as client:
             resp = await client.get("/api/appearances")
@@ -1240,6 +1217,26 @@ class TestMalformedRequests:
             assert (await resp.json())["code"] == "invalid_bundle"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "part",
+        [
+            b'Content-Disposition: form-data; name="file"; filename="a\x00"\r\n\r\n{}',
+            b'Content-Disposition: form-data; name="_charset_"\r\n\r\n' + b"x" * 40,
+        ],
+        ids=["nul in filename", "charset part too long"],
+    )
+    async def test_a_part_header_the_reader_cannot_parse_is_a_400(self, part):
+        async with TestClient(TestServer(_app())) as client:
+            resp = await client.post(
+                "/api/appearances/import",
+                data=b"--x\r\n" + part + b"\r\n--x--\r\n",
+                headers={"Content-Type": "multipart/form-data; boundary=x"},
+            )
+            text = await resp.text()
+            assert resp.status == 400, text
+            assert json.loads(text)["code"] == "invalid_bundle"
+
+    @pytest.mark.asyncio
     async def test_a_multipart_part_that_is_not_json_is_a_400(self):
         from aiohttp import FormData
 
@@ -1288,9 +1285,8 @@ class TestUntrustedSvgIsServedInert:
         async with TestClient(TestServer(_app())) as client:
             resp = await client.get("/api/appearances/aurora/slot/idle")
             assert resp.status == 200
-            assert (
-                resp.headers["Content-Security-Policy"]
-                == "script-src 'none'; style-src 'unsafe-inline'"
+            assert resp.headers["Content-Security-Policy"] == (
+                "script-src 'none'; style-src 'unsafe-inline'; form-action 'none'; sandbox"
             )
             assert resp.headers["X-Content-Type-Options"] == "nosniff"
 

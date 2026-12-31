@@ -1,19 +1,22 @@
 /**
- * The switches that keep bot sessions in the person's own Sessions list.
+ * A bot's own switch that keeps its sessions in the person's Sessions list, and
+ * the hook behind the global one.
  *
  * Two settings, one rule (`crew_mode.mate_lists_sessions`): the global
  * `dashboard.show_bot_sessions_in_list` lists every bot's sessions, and while it
  * is on no bot's own switch applies; while it is off, each bot's own
- * `show_sessions_in_list` decides for that bot. A bot's own switch therefore
- * reads on and cannot be pressed while the global one is on.
+ * `show_sessions_in_list` (off by default) decides for that bot.
  *
- * Both sit at the top of a bot's Sessions list, in the Profile card and the bot
- * page side panel; the global one is also in Settings > Chat > Sessions
- * (`ShowAllBotsSessionsRow`). Every copy of the global switch reads the full
- * config query (`['kirocrewConfig']`), which every refresh frame re-reads, and the
- * gateway sends one when either setting is saved, so every list and switch follows.
+ * Only the bot's own switch sits at the top of its Sessions list, in the Profile
+ * card and the bot page side panel; the global one lives in Settings > Chat >
+ * Sessions (`ShowAllBotsSessionsRow`). While the global one is on, the bot's
+ * switch reads on, cannot be pressed, and its line says the Settings switch is why.
+ * Both read the full config query (`['kirocrewConfig']`), which every refresh
+ * frame re-reads, and the gateway sends one when either setting is saved, so every
+ * list and switch follows.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { List } from 'lucide-react'
 import { api, type MemberRosterRow } from '../../api/client'
@@ -92,20 +95,22 @@ export default function BotSessionListSwitches({ member, displayName }: BotSessi
 
   const botSaved = member.show_sessions_in_list === true
   const botOn = botFlip.isPending ? (botFlip.variables ?? botSaved) : botSaved
-  const allLabel = t('pages.membersPage.bot_sessions_all_switch')
   const botLabel = t('pages.membersPage.bot_sessions_this_switch', { name: displayName })
+  // While the Settings switch lists every bot, this one cannot change anything,
+  // so its line names that switch instead of saying what this one does.
+  const settingsPlace = [t('nav.settings'), t('settings.tabs.chat.label'), t('pages.settings.chatPanel.sessions')].join(' > ')
+  const sub = all.on
+    ? t('pages.membersPage.bot_sessions_this_switch_all_on', { place: settingsPlace })
+    : t('pages.membersPage.bot_sessions_this_switch_desc', { name: displayName })
   const failed = all.saveFailed || (botFlip.isError && !botFlip.isPending)
   const loaded = !!all.cfg.data
+  const subId = useId()
 
   return (
     <div className="flex flex-col gap-2" data-testid="bot-session-list-switches">
       <RowGroup>
-        <RowStatic icon={<List size={16} />} tone="accent" label={allLabel} testId="bot-sessions-in-list-all" wrap>
-          <Toggle checked={all.on} onChange={all.set} busy={all.pending} disabled={!loaded} label={allLabel} />
-        </RowStatic>
-        <RowStatic icon={<List size={16} />} tone="accent" label={botLabel} testId="bot-sessions-in-list-this" wrap>
-          {/* The global switch lists every bot's sessions, so this one reads on and cannot be pressed while it is on. */}
-          <Toggle checked={all.on || botOn} onChange={(v) => botFlip.mutate(v)} busy={botFlip.isPending} disabled={all.on || !loaded} label={botLabel} {...uiLocation('members.bot-sessions-switch')} />
+        <RowStatic icon={<List size={16} />} tone="accent" label={botLabel} sub={sub} subId={subId} testId="bot-sessions-in-list-this" wrap>
+          <Toggle checked={all.on || botOn} onChange={(v) => botFlip.mutate(v)} busy={botFlip.isPending} disabled={all.on || !loaded} label={botLabel} describedBy={subId} {...uiLocation('members.bot-sessions-switch')} />
         </RowStatic>
       </RowGroup>
       <AllBotsConfigLoadNotice cfg={all.cfg} />

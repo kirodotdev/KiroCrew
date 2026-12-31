@@ -1,10 +1,12 @@
-import { useMutation, useQuery, type QueryClient } from '@tanstack/react-query'
+import { useMutation, type QueryClient } from '@tanstack/react-query'
 
 import { api } from '../../../api/client'
 import type { KiroCrewAgent } from '../../../components/AgentSelector'
 import { filterInteractiveModels, legacyCodexEffort, modelWithoutEffort } from '../../../hooks/useInteractiveModels'
 import { useDefaultEffort } from '../../../hooks/useDefaultEffort'
+import { useProjectGit } from '../../../hooks/useProjectGit'
 import { useSettingsDefaultModel } from '../../../hooks/useSettingsDefaultModel'
+import { useSlotInheritedModel } from '../../../hooks/useSlotInheritedModel'
 import { i18nT } from '../../../i18n/t'
 import { effortInForce, effortOffOnAuto, modelSupportsEffort, selectionCapabilitiesFailed } from '../../../lib/effort'
 import { displayModel, modelChipMarker } from '../../../lib/model'
@@ -32,7 +34,7 @@ interface ComposerChipsOptions {
   selectionCapabilitiesQ: {
     isError: boolean
     error?: unknown
-    data?: { models_backend?: string; effort_supported?: boolean | null; effort_levels?: string[]; effort_unapplied?: string; effort_running?: string; effort_inherited?: boolean }
+    data?: { models_backend?: string; effort_supported?: boolean | null; effort_levels?: string[]; effort_unapplied?: string; effort_running?: string; effort_inherited?: boolean; effort_harness_default?: string; pin_row?: { pin: string; row: string } }
   }
   dispatch: AppDispatch
   queryClient: QueryClient
@@ -59,15 +61,11 @@ export function useComposerChips({
   queryClient,
   showActionError,
 }: ComposerChipsOptions) {
-  // Resolve model for existing slots that don't have one stored. A slot an app
-  // owns also asks for that app's own model setting, which its session starts on.
+  // Resolve model for existing slots that don't have one stored (see
+  // useSlotInheritedModel, which the split pane reads too).
   const _slotAgentName = (currentSlot && !currentSlot.model) ? (currentSlot.agent || defaultAgent || 'default') : ''
-  const _slotApp = (_slotAgentName && currentSlot?.app) || ''
-  const { data: _slotResolvedModel } = useQuery({
-    queryKey: ['resolved-model', _slotAgentName, provider.id, _slotApp],
-    queryFn: () => provider.resolveModel(_slotAgentName, _slotApp || undefined),
-    enabled: !!_slotAgentName,
-  })
+  const _slotKind = (_slotAgentName && currentSlot?.agent_kind) || ''
+  const _slotResolvedModel = useSlotInheritedModel(currentSlot, defaultAgent, provider)
   // The agent the composer's "set as default" row acts on: the active slot's
   // agent, else whichever agent a new session would open on.
   //
@@ -106,6 +104,7 @@ export function useComposerChips({
       dispatch(addNotification({
         ts: uniqueNotificationTs(),
         kind: 'agent',
+        _local: true,
         priority: 'critical',
         title,
         body,
@@ -115,7 +114,7 @@ export function useComposerChips({
   // Derived, not mirrored into state via an effect: the effect form cost an extra
   // render pass every time the query settled, for a value that is a pure function
   // of the query result.
-  const resolvedModel = _slotResolvedModel || ''
+  const resolvedModel = _slotResolvedModel
   // The model to DISPLAY for this slot. A slot can stay pinned to a model the
   // account can no longer run (a plan downgrade leaves the pin behind): the
   // backend withholds it at spawn and runs the session on its own default, so
@@ -138,6 +137,10 @@ export function useComposerChips({
   // A slot with no pick names the model an engine promotion moved its session
   // onto while the session still serves it, else the model it inherits.
   const promoted = !!currentSlot?.served_model && currentSlot?.served_model === currentSlot?.engine_promoted_model
+  // The list row the chat's own pick is a spelling of, while it answers for that pick.
+  const _pinAnswer = selectionCapabilitiesQ.data?.pin_row
+  const _pinRowRaw = _pinAnswer && currentSlot?.model && _pinAnswer.pin === currentSlot.model ? _pinAnswer.row : ''
+  const pinRow = codexPairModels ? modelWithoutEffort(_pinRowRaw) : _pinRowRaw
   const shownModel = displayModel(
     (!currentSlot?.model && promoted && servedModel) || displayPin,
     displayModels,
@@ -146,6 +149,7 @@ export function useComposerChips({
     // Names the backend's own choice when the slot inherits, so the chip is not
     // a bare `auto` for a session running one specific model.
     servedModel,
+    pinRow,
   )
   // An unknown effort verdict leaves the currently shown model to answer.
   const effortCaps = selectionCapabilities ?? selectionCapabilitiesQ.data
@@ -170,10 +174,12 @@ export function useComposerChips({
     displayModels,
     _modelsUnconfirmed,
     currentSlot?.model_withheld,
+    '',
+    pinRow,
   )
   // The chip says `default` only for the Settings default; a model picked for
   // the user (Auto router, withheld pin's fallback) is marked `auto` instead.
-  const chipDefault = useSettingsDefaultModel(_slotAgentName, codexPairModels)
+  const chipDefault = useSettingsDefaultModel(_slotAgentName, codexPairModels, _slotKind)
   const modelMarker = modelChipMarker(
     currentSlot?.model || '',
     shownModel,
@@ -196,7 +202,8 @@ export function useComposerChips({
   // default — the backend applies `slot.reasoning_effort or agent.reasoning_effort`
   // — so the composer must show the inherited value rather than a bare
   // "Default", which read as "the model decides" and hid the real setting.
-  const defaultEffort = useDefaultEffort(provider.capabilities.reasoningEffort)
+  // With none configured, a level the harness chose itself is that default.
+  const defaultEffort = useDefaultEffort(provider.capabilities.reasoningEffort) || effortCaps?.effort_harness_default || ''
   // Effort actually in force for the active slot: per-slot override, else the
   // configured default, else what runs when the model does not offer that
   // level. Display only — the slot's raw value still drives the picker so "no
@@ -209,28 +216,9 @@ export function useComposerChips({
     effortCaps,
     !!ownEffort,
   )
-  // Branch label for the active project chip. The user can check out a
-  // different branch outside the dashboard at any time, so this refetches on a
-  // slow interval and on window focus rather than being read once. A failure
-  // (no git, path gone, not a repo) leaves the chip showing the folder name
-  // alone, which is the pre-existing behaviour.
+  // Branch label for the active project chip.
   const _slotProject = currentSlot?.project || ''
-  const { data: projectGit, isError: projectGitError } = useQuery({
-    queryKey: ['project-git', _slotProject],
-    queryFn: () => api.projectGit(_slotProject),
-    enabled: !!_slotProject,
-    staleTime: 15_000,
-    refetchInterval: 60_000,
-    refetchOnWindowFocus: true,
-    retry: false,
-  })
-  // React Query keeps the last successful data after a failed refetch, so a
-  // project that was deleted or revoked would keep showing its old branch
-  // indefinitely. Treat an errored query as "no branch" and fall back to the
-  // folder name, which is the same degradation as a non-repo project.
-  const projectBranch = projectGitError
-    ? ''
-    : projectGit?.branch || (projectGit?.detached ? projectGit.head || '' : '')
+  const { projectGit, projectGitError, projectBranch } = useProjectGit(_slotProject)
   return {
     shownModel, _pinShownModel, chipDefault, modelMarker, effortSupported, effortLevelsOverride, effortAutoNote,
     _modelPinAgent, _modelPinActive, _modelPinPinned, pinModelToAgentMut,

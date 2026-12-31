@@ -72,6 +72,20 @@ def test_a_done_or_reasoned_report_is_left_alone(status: str, reason: Any) -> No
     assert len(wl.read_events(CONDUCTOR, item_id)) == events_before
 
 
+def test_a_done_ruled_fail_gets_the_question() -> None:
+    # The conductor handed that work back, so the stopped tree is the worker's retry.
+    item_id = _bound_item_with_pointers()
+    wl.apply_worker_report(CONDUCTOR, item_id, status="done", summary="theirs", pr=123)
+    wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item_id, verdict="fail", fails=1)
+    out = wl.apply_guard_report(CONDUCTOR, item_id, summary=SUMMARY)
+    after = wl.read_work_item(CONDUCTOR, item_id)
+    assert out is not None and out["event"].kind == "report"
+    assert (after.status, after.reason, after.summary) == ("question", None, SUMMARY)
+    assert (after.verdict, after.fails) == ("fail", 1)
+    reports = [e for e in wl.read_events(CONDUCTOR, item_id) if e.kind == "report"]
+    assert [e.status for e in reports] == ["blocked", "done", "question"]
+
+
 def test_a_closed_item_is_refused() -> None:
     item_id = _bound_item_with_pointers()
     wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
@@ -166,3 +180,18 @@ def test_an_entry_that_cannot_be_built_is_undone(
     item = wl.read_work_item(CONDUCTOR, item_id)
     assert (item.status, item.summary) == ("blocked", "waiting on CI")
     assert _recorded == []
+
+
+def test_a_rebound_worker_gets_no_report_about_its_earlier_item(
+    _recorded: list[tuple[str, dict[str, Any]]],
+) -> None:
+    from kiro_crew.dashboard.memory_guard_report import record_guard_report
+
+    item_id = _bound_item_with_pointers()
+    got = asyncio.run(
+        record_guard_report(SimpleNamespace(), WORKER, SUMMARY, expect_item="it_00000000")
+    )
+    assert got == "" and _recorded == []
+    assert wl.read_work_item(CONDUCTOR, item_id).status == "blocked"
+    got = asyncio.run(record_guard_report(SimpleNamespace(), WORKER, SUMMARY, expect_item=item_id))
+    assert got == item_id

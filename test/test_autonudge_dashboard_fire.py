@@ -54,6 +54,7 @@ def _slot(key: str = "chat-1-1785", *, running: bool = False) -> MagicMock:
     slot = MagicMock()
     slot.key = key
     slot.running = running
+    slot._queue = []
     slot.is_closing = False
     slot.mode = ""
     slot.memory_mode = "persistent"

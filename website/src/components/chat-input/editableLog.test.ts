@@ -5,7 +5,7 @@ import { PANE_LOG_PREFIX } from '../../lib/paneLog'
 import { COMPOSER_LOG_LINES_PER_MINUTE, composerLockReason, useComposerEditableLog, type ComposerLockState } from './editableLog'
 
 const IDLE: ComposerLockState = {
-  disabled: false, optimizing: false, typingLocked: false, streamingDictation: false, voiceRecording: false, voiceTranscribing: false,
+  disabled: false, optimizing: false, typingLocked: false, voiceRecording: false, voiceTranscribing: false,
 }
 const LINE = new RegExp(`^\\${PANE_LOG_PREFIX} composer editable=(true|false) reason=([a-z_]+) id=[a-z0-9]+\\.\\d+ seq=(\\d+)$`)
 
@@ -29,8 +29,6 @@ describe('composerLockReason', () => {
     expect(composerLockReason({ ...IDLE, disabled: true, optimizing: true })).toEqual({ editable: false, reason: 'disabled' })
     expect(composerLockReason({ ...IDLE, optimizing: true, typingLocked: true })).toEqual({ editable: false, reason: 'optimizing' })
     expect(composerLockReason({ ...IDLE, typingLocked: true })).toEqual({ editable: false, reason: 'typing_locked' })
-    // Streaming dictation is a recording too; the read-only state wins.
-    expect(composerLockReason({ ...IDLE, streamingDictation: true, voiceRecording: true })).toEqual({ editable: false, reason: 'streaming_dictation' })
     expect(composerLockReason({ ...IDLE, voiceRecording: true })).toEqual({ editable: true, reason: 'voice_recording' })
     expect(composerLockReason({ ...IDLE, voiceTranscribing: true })).toEqual({ editable: true, reason: 'voice_transcribing' })
   })
@@ -60,7 +58,7 @@ describe('useComposerEditableLog', () => {
     const { rerender } = renderHook((state: ComposerLockState) => useComposerEditableLog(state), { initialProps: IDLE })
     for (let i = 0; i < 40; i += 1) {
       act(() => { vi.advanceTimersByTime(1000) })
-      rerender(i % 2 === 0 ? { ...IDLE, streamingDictation: true, voiceRecording: true } : IDLE)
+      rerender(i % 2 === 0 ? { ...IDLE, voiceRecording: true } : IDLE)
     }
     expect(composerLines()).toHaveLength(COMPOSER_LOG_LINES_PER_MINUTE)
     // The 40th transition left the composer editable; it lands once the first

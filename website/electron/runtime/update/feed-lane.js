@@ -13,33 +13,22 @@ const {
   withinFreshnessBound,
   createFreshnessGate,
 } = require("./freshness-gate");
-const { noteRelaunch } = require("../../relaunch-intent");
+const { isRelaunching, noteRelaunch, noteReturn, cannotBecomeRoot } = require("../../relaunch-intent");
+const { returnsAfterUpdate, returnsWithoutUpdate, openBehindAfterThis } = require("../../opened-behind");
 const { verifyLinuxUpdate: defaultVerifyLinuxUpdate } = require("./linux-manifest");
+const { createStagingHold, awaitDarwinHandoff } = require("./staging-hold");
+const { shellQuote } = require("../../sandbox-profile");
 
 const FORCE_EXIT_AFTER_MS = 5 * 1000; // failsafe: guarantee exit after quitAndInstall
-// darwin: how long after `before-quit-for-update` Squirrel's own quit may take
-// before the app exits anyway. Squirrel has already staged the update by then,
-// so its handoff to ShipIt takes well under a second; this only bounds a stall.
-const DARWIN_HANDOFF_DEADLINE_MS = 60 * 1000;
-// The longest a quit is held while Squirrel.Mac stages the update. A healthy
-// ~900MB stage takes about 40s; this bound only keeps a wedged installer from
-// leaving an app the user can never quit.
-const STAGING_QUIT_HOLD_MAX_MS = 10 * 60 * 1000;
 
-/** Native notices are optional: a platform without them must not fail the path. */
-function showNotice(Notification, title, body) {
-  try { new Notification({ title, body }).show(); } catch { /* notifications optional */ }
-}
+// The command that installs a staged Linux package by hand, by package format. For the
+// rpm it is dnf: our file has no signature of its own, and rpm 6 (Fedora) refuses such a
+// file in `rpm -U`.
+const MANUAL_INSTALL_COMMANDS = { deb: "sudo dpkg -i", rpm: "sudo dnf install" };
 
-// The "Update not installed" body. `stopCommand` stops a gateway from this
-// app's bundle that kept running; without one the holder is unidentified and no
-// command is named. Main-process copy is English-only (outside the renderer
-// catalogs, like the other update notifications here).
-function gatewayStillRunningNotificationBody(stopCommand) {
-  return stopCommand
-    ? `The background gateway Kiro Crew started earlier is still running. To install the update, run “${stopCommand}” in Terminal, then reopen Kiro Crew. It stops only that gateway; your chats and settings are kept.`
-    : "Something Kiro Crew could not identify may still be using its gateway, so the update was not installed. The update stays ready and installs when you reopen Kiro Crew once its gateway is free.";
-}
+// Updates are silent: this lane raises no OS notification and no dialog. What a
+// person needs to know reaches the dashboard through `emit` (the badge and
+// Settings > About), and the reason an install did not happen goes to the log.
 
 /**
  * The electron-updater feed lane: discovery against the per-channel feed,
@@ -57,12 +46,9 @@ function gatewayStillRunningNotificationBody(stopCommand) {
 function createFeedLane({
   app,
   autoUpdater,
-  dialog,
-  Notification,
   getAutoDownloadPreference,
   // The policy channel ("lts" on an LTS build), "" when none. Read fresh.
   getRequiredChannel = () => "",
-  notifyUpdateFound,
   stopGateway,
   onInstallDispatched,
   onInstallFailed,
@@ -75,12 +61,7 @@ function createFeedLane({
   verifyLinuxUpdate = defaultVerifyLinuxUpdate,
   nativeAutoUpdater,
   getAllWindows = () => [],
-  // On Windows, session-end fires on BaseWindow (not App). When provided, the
-  // lane registers sessionEndPendingNotice there instead of on app. Optional so
-  // tests can stub it and so non-Windows paths are unaffected.
-  getMainWindow = () => null,
   feedBase,
-  uiDriven,
   log,
   reporter: { currentChannel, emit, getInfo, policyRefusal = () => "", recordLaneVersion },
   buildFeedBase,
@@ -96,6 +77,21 @@ function createFeedLane({
   // process via update:notify-policy-governed (ipc-registrar.js) when the
   // gateway status reports a policy provider governs a bundled install.
   isPolicyGoverned = () => false,
+  // darwin and win32: told {from, to, file} just before the installer gets the
+  // update, so the next start can tell one that did not land (install-retry.js).
+  onInstallStarting = () => {},
+  // darwin: show the install window while Squirrel stages the update, for a
+  // person who has no dashboard window in front of them. Optional.
+  showInstallWindow = () => {},
+  preparer = null, // unpacks the downloaded update beside the install (win-prepare.js, mac-prepare.js)
+  // Whether the OS is ending the session (main.js).
+  isOsSessionEnding = () => false,
+  // Open the app again, behind the others, once it has ended. False when it will not.
+  openBehind = openBehindAfterThis,
+  // Whether a version is the one that the person chose before and that waits for their quit
+  // (install-retry.js).
+  waitsForQuit = () => false,
+  rootBarred = cannotBecomeRoot,
 }) {
   let updateReady = false;
   let downloading = false;
@@ -105,20 +101,24 @@ function createFeedLane({
   // the bytes came from, not just where the latest check was sent.
   let stagedChannel = null;
   let stagedNotes = "";
+  // The downloaded file, which a failed Linux package install names to the user.
+  let stagedFile = null;
   // Was the staged build fetched by the auto-download policy rather than asked
   // for? It decides whether turning the preference OFF also disarms the
   // install-on-quit: a stage the user never requested must not land on a user
   // who has just declined auto-updates, while a stage they explicitly
   // downloaded stays armed because the preference is not what put it there.
   let stagedWasAutomatic = false;
+  // The app opens again after every quit that puts in an update.
+  const returns = returnsAfterUpdate(osPlatform);
   // The user clicked Install on the staged build: it installs on their quit.
   let stagedArmed = false;
+  // It lies unpacked beside the install. Null while that goes on, a part of the download.
+  let stagePrepared = false;
   // A user-asked Restart now is in flight, so the quit-time install relaunches.
   let relaunchAfterInstall = false;
-  // The window the session-end notice is registered on. Kept so the disarm
-  // removes the listener from that same window even if getMainWindow() later
-  // returns a recreated one.
-  let sessionEndWindow = null;
+  // That restart is the overnight one: the quit-time install opens no window.
+  let unattendedInstall = false;
   // Set when startDownload() is entered from the discovery handler, and read by
   // the update-downloaded handler -- the event carries no provenance of its own.
   let downloadWasAutomatic = false;
@@ -145,10 +145,24 @@ function createFeedLane({
   //: a plain quit with the stage uninstalled. So the quit is held and replayed by
   //: `honorDeferredQuit` once the path either installs (which quits anyway) or aborts.
   let quitDeferredForInstall = false;
-  // Set while Squirrel.Mac stages the update inside quitAndInstall() (see
-  // holdQuitsWhileStaging). `stagingQuitHeld` records that a quit arrived then.
-  let stagingHold = null;
-  let stagingQuitHeld = false;
+  // Holds quits while Squirrel.Mac stages the update inside quitAndInstall().
+  const stagingHold = createStagingHold({
+    app,
+    osPlatform,
+    log,
+    isOsSessionEnding: () => sessionEnds(),
+    onSessionEnd: () => keepForNextQuit(),
+    onStuck: (limitMs) => {
+      // A quit-time install (Restart now, or the start-time retry behind the
+      // install window) is waiting on a quit it prevented, with the gateway
+      // stopped. End it as a failed install: the quit goes on, and the app
+      // comes back on this version instead of leaving the window up.
+      if (deferredInstalling) reportUpdaterFailure(new Error(`the installer did not take over within ${limitMs}ms`), "install");
+      else if (stagingHold.release()) app.quit();
+    },
+  });
+  // The OS waits for this app's quit, and an app that comes back would stand in its way.
+  const sessionEnds = () => returns && isOsSessionEnding();
   // The channel the LAST configureFeed() pointed the updater at. Captured at
   // check time because the update-available handler's direction gate must
   // compare the candidate against the channel its FEED was configured for, not
@@ -214,6 +228,34 @@ function createFeedLane({
     return foundVersion || stagedVersion || app.getVersion();
   }
 
+  /** A download without a percentage. `stage: "preparing"` once the bytes are here and
+   *  they are unpacked, so the card does not go back to "downloading". */
+  function emitDownloading() {
+    emit("downloading", updateReady && stagePrepared === null
+      ? { version: stagedVersion, stage: "preparing" }
+      : { version: pendingVersion() });
+  }
+
+  /** The waiting update is gone: nothing installs on the quit any more. */
+  function dropStage() {
+    if (updateReady && preparer) void preparer.sweep();
+    updateReady = false;
+    stagedVersion = null;
+    stagedNotes = "";
+    app.removeListener("before-quit", deferredInstallOnQuit);
+  }
+
+  /**
+   * One stage of the quit-time install, in the order it runs: `checking` (the
+   * freshness gate), `stopping` (the gateway), `preparing` (the platform
+   * installer has the update; Squirrel takes about 40s to stage it), `closing` (the
+   * installer is quitting the app). `reopens` is whether the app comes back by itself:
+   * for a Restart now, and on some systems always (opened-behind.js).
+   */
+  function emitInstalling(stage) {
+    emit("installing", { version: stagedVersion, stage, reopens: returns || relaunchAfterInstall });
+  }
+
   function configureFeed() {
     // The policy now requires a channel this build cannot follow: no feed at all,
     // rather than the display fallback currentChannel() would point it at.
@@ -268,11 +310,7 @@ function createFeedLane({
       if (updateReady) {
         log.info(`[update] policy stand-down: discarding staged ${stagedVersion}`);
       }
-      updateReady = false;
-      stagedVersion = null;
-      stagedNotes = "";
-      app.removeListener("before-quit", deferredInstallOnQuit);
-      disarmSessionEndNotice();
+      dropStage();
       emit("not-available", {});
       return;
     }
@@ -281,7 +319,7 @@ function createFeedLane({
       // updater's flow underneath the running download; report progress
       // instead. update-downloaded/error clears the flag.
       log.info("[update] check requested while download in flight — reporting progress");
-      emit("downloading", { version: pendingVersion() });
+      emitDownloading();
       return;
     }
     if (updateReady && stagedVersion) {
@@ -367,7 +405,7 @@ function createFeedLane({
       log.info("[update] download requested during install activity — skipping");
       return;
     }
-    if (downloading) { emit("downloading", { version: pendingVersion() }); return; }
+    if (downloading) { emitDownloading(); return; }
     // A click's own re-check is still in flight (below). Standing down loses
     // nothing — that call downloads whatever the check surfaces — and covers
     // both re-entrant callers: a second click, and the automatic caller the
@@ -512,9 +550,8 @@ function createFeedLane({
   // Force-exit failsafe — ONLY safe once the platform's installer has actually
   // taken over.
   //
-  // Why this is event-gated and not a plain timer: on macOS the expensive work
-  // happens INSIDE quitAndInstall(), not before it. Because
-  // autoInstallOnAppQuit=false (deliberately -- see configureUpdater),
+  // Why this is event-gated and not a plain timer: Squirrel's expensive work happens
+  // INSIDE quitAndInstall(). Because autoInstallOnAppQuit=false (see configureUpdater),
   // electron-updater withholds the downloaded zip from Squirrel until install
   // time, so quitAndInstall() returns immediately while Squirrel is still
   // fetching ~350MB from the loopback proxy, unpacking it and verifying its
@@ -562,13 +599,14 @@ function createFeedLane({
     // BaseUpdater re-emits it for the platforms it installs itself.
     const native = nativeAutoUpdater;
     if (native && typeof native.once === "function") {
-      holdQuitsWhileStaging(reason);
+      stagingHold.start(reason);
       native.once("before-quit-for-update", () => {
         // Release first: the installer's own quit follows this event and must
         // not be held.
-        releaseStagingHold();
+        stagingHold.release();
+        emitInstalling("closing");
         if (osPlatform === "darwin") {
-          awaitDarwinHandoff(reason, arm);
+          awaitDarwinHandoff({ app, log, getAllWindows, isInstalling: () => installing, windowLimitMs: FORCE_EXIT_AFTER_MS }, reason, arm);
           return;
         }
         log.info(`[update] installer took over (${reason}) — arming the exit failsafe`);
@@ -581,142 +619,63 @@ function createFeedLane({
     arm();
   }
 
-  /**
-   * Darwin half of the failsafe: wait for Squirrel's own quit, which proves
-   * ShipIt has the install request, before arming the exit timer. If a window
-   * is still open after FORCE_EXIT_AFTER_MS, destroy it: `destroy()` skips the
-   * `close` event a window can veto, and the empty window list is what lets
-   * Electron call Squirrel.
-   */
-  function awaitDarwinHandoff(reason, arm) {
-    let handedOff = false;
-    const onHandoffQuit = () => {
-      handedOff = true;
-      clearTimeout(windowBackstop);
-      clearTimeout(handoffDeadline);
-      log.info(`[update] Squirrel handed the swap to ShipIt (${reason}) — arming the exit failsafe`);
-      arm();
-    };
-    // Last resort when Squirrel's quit never comes. Without it a handoff that
-    // stalls leaves a running app with no windows. An install failure reported
-    // in the meantime clears `installing` and owns the recovery, so it is left
-    // alone.
-    const handoffDeadline = setTimeout(() => {
-      if (handedOff || !installing) return;
-      log.error(`[update] Squirrel did not quit the app within ${DARWIN_HANDOFF_DEADLINE_MS}ms of the installer taking over (${reason}) — exiting`);
-      try { app.exit(0); } catch { process.exit(0); }
-    }, DARWIN_HANDOFF_DEADLINE_MS);
-    if (typeof handoffDeadline.unref === "function") handoffDeadline.unref();
-    const windowBackstop = setTimeout(() => {
-      if (handedOff) return;
-      let open = [];
-      try { open = (getAllWindows() || []).filter((w) => w && !w.isDestroyed()); } catch { open = []; }
-      if (open.length === 0) return;
-      log.error(`[update] ${open.length} window(s) still open ${FORCE_EXIT_AFTER_MS}ms after the installer took over (${reason}) — closing them so Squirrel can hand off to ShipIt`);
-      for (const w of open) {
-        try { w.destroy(); } catch { /* already gone */ }
-      }
-    }, FORCE_EXIT_AFTER_MS);
-    if (typeof windowBackstop.unref === "function") windowBackstop.unref();
-    log.info(`[update] installer took over (${reason}) — waiting for the windows to close and Squirrel to hand off`);
-    app.once("before-quit", onHandoffQuit);
-  }
-
-  /**
-   * Hold every quit while Squirrel.Mac stages the update.
-   *
-   * On darwin quitAndInstall() returns at once and Squirrel then pulls the zip
-   * over the loopback proxy, unpacks and verifies it, about 40s for a real
-   * build. Until `before-quit-for-update` fires, ShipIt is not armed, so any quit
-   * in that window -- a second Cmd+Q, Quit from the Dock or tray, the window's
-   * close button, a logout -- kills the stage and the app reopens on the OLD
-   * version with no error. Both install paths stop holding before they call
-   * quitAndInstall() (the manual path removes deferredInstallOnQuit, the quit
-   * path's once-listener is spent), so this hold is the only guard there.
-   *
-   * Released when the installer takes over, when the install fails
-   * (reportUpdaterFailure replays a held quit), or after STAGING_QUIT_HOLD_MAX_MS.
-   * Darwin only: the Windows and Linux installers quit the app themselves at
-   * once, and holding that quit would block the install.
-   */
-  function holdQuitsWhileStaging(reason) {
-    if (osPlatform !== "darwin" || stagingHold) return;
-    const onQuit = (event) => {
-      event.preventDefault();
-      // Re-armed per quit, the pattern deferredInstallOnQuit uses.
-      app.once("before-quit", onQuit);
-      if (stagingQuitHeld) return;
-      stagingQuitHeld = true;
-      log.info(`[update] quit requested while the installer stages the update (${reason}) — holding it`);
-      showNotice(Notification, "Finishing the update", "Kiro Crew is preparing the update and will restart by itself in a moment.");
-    };
-    const timer = setTimeout(() => {
-      log.error(`[update] installer did not take over within ${STAGING_QUIT_HOLD_MAX_MS}ms (${reason}) — no longer holding quits`);
-      const held = releaseStagingHold();
-      if (held) app.quit();
-    }, STAGING_QUIT_HOLD_MAX_MS);
-    if (typeof timer.unref === "function") timer.unref();
-    stagingHold = { onQuit, timer };
-    stagingQuitHeld = false;
-    app.once("before-quit", onQuit);
-  }
-
-  /** Stop holding quits. Returns whether a quit was held, so a caller can replay it. */
-  function releaseStagingHold() {
-    if (!stagingHold) return false;
-    app.removeListener("before-quit", stagingHold.onQuit);
-    clearTimeout(stagingHold.timer);
-    stagingHold = null;
-    const held = stagingQuitHeld;
-    stagingQuitHeld = false;
-    return held;
-  }
-
-  // isForceRunAfter=true so the user lands back in the app after the swap.
+  // Prepared (win-prepare.js, mac-prepare.js): the new version already lies beside this
+  // one, so the installer only swaps folders and shows no window. Otherwise Squirrel or
+  // the assisted NSIS installer unpacks first; the latter shows its progress, whether
+  // win-prepare.js starts it (for all users) or electron-updater (isSilent=false):
+  // hidden, a minute without an app looks like a crash.
+  // The installer's launch is the only one after a quit, for Restart now (below) too.
+  // The GPU-crash fallback has already called app.relaunch(); that launch can meet the
+  // installer mid-swap, so the installer still brings the app back after it.
+  // Every quit brings the app back: in front after a relaunch, else behind what the person
+  // does by then (opened-behind.js names the systems; Squirrel and an older NSIS installer
+  // know only the front). On Linux only a relaunch does. On Windows once in a row while the
+  // update cannot go in, or nobody could quit the app: electron-updater can ask for the start
+  // only whatever comes of the update, so the app stays closed after the next quit with it.
   //
-  // Windows deliberately uses isSilent=false. The assisted NSIS installer has
-  // update-only hooks in build/installer.nsh that skip every decision page,
-  // leave the native extraction progress visible, then relaunch and close on
-  // completion. Passing /S hid that only useful feedback for several minutes,
-  // making a healthy update look exactly like a crash. The installer also
-  // converts /S back to this visible update mode for clients released before
-  // this change, so the first upgrade into the fix is covered too.
-  function notifyWindowsInstallHandoff() {
-    if (osPlatform !== "win32") return;
-    try {
-      new Notification({
-        title: "Installing Kiro Crew update",
-        // Timing and automatic relaunch stay on the installer window that they
-        // explain. A quit the user made leaves them the recovery instruction; a
-        // Restart now brings the app back itself, so it says that instead of
-        // telling them to open a second copy.
-        body: relaunchAfterInstall
-          ? "Kiro Crew will reopen after installing."
-          : "Open Kiro Crew from the Start menu when the installer finishes.",
-      }).show();
-    } catch { /* notifications optional */ }
-  }
-
-  // The user's own quit is the only point an install runs, and the app is not
-  // brought back by it: isForceRunAfter is false, so the next start is the
-  // user's. (Squirrel.Mac relaunches after its swap whatever this says; that is
-  // the platform's behavior, not ours.)
-  // The one exception is a restart the user asked for (relaunch below): that is
-  // their restart, so the app comes back after the install.
+  // With isSilent=false electron-updater ignores isForceRunAfter and reads
+  // `autoRunAppAfterInstall` (default true). On macOS it also has to be true: MacUpdater
+  // hands the staged update to Squirrel, which relaunches anyway, only when it is
+  // true; with false it just quits the app.
   function quitAndInstall() {
-    notifyWindowsInstallHandoff();
-    autoUpdater.quitAndInstall(false, relaunchAfterInstall);
+    const runAfter = relaunchAfterInstall || isRelaunching();
+    // On Windows an app that somebody opens before this one has ended starts by itself, as
+    // after any quit: the installer ends it and brings it back in front (KiroOpened).
+    if (returns && osPlatform !== "win32") noteReturn();
+    if (preparer && preparer.install({ relaunch: runAfter })) {
+      setImmediate(() => { nativeAutoUpdater.emit("before-quit-for-update"); app.quit(); }); // as electron-updater does
+      return;
+    }
+    if (osPlatform === "darwin" && !unattendedInstall) {
+      try { showInstallWindow(stagedVersion); } catch (err) { log.error("[update] could not open the install window", err); }
+    }
+    autoUpdater.autoRunAppAfterInstall = runAfter || (returns && (osPlatform !== "win32" || returnsWithoutUpdate()));
+    autoUpdater.quitAndInstall(false, runAfter);
   }
 
   /**
-   * Restart now (D-d): a plain quit and relaunch. An armed stage is installed by
-   * the quit this triggers, and the installer then relaunches the app (the one
-   * quit-time install that does); with nothing armed it is app.relaunch().
+   * Restart now (D-d): a plain quit and relaunch. A stage, armed or not, belongs
+   * to the quit this triggers: the installer relaunches the app after the
+   * install, and relaunchIfAsked() does when the quit does not install it.
+   * Calling app.relaunch() here as well would start the app during the install.
+   * With nothing staged it is app.relaunch(), and after a log-out that was called off:
+   * the quit takes that for the end of the session still and installs nothing.
    */
-  function relaunch() {
-    if (updateReady && stagedArmed) {
+  function relaunch({ unattended = false } = {}) {
+    // The overnight restart owns its own retry: an earlier Restart now's
+    // start-time record is dropped first, whichever way this restart ends, so
+    // the start after it never opens the install window at night.
+    if (unattended === true && osPlatform === "darwin") {
+      try { onInstallStarting({ unattended: true }); } catch (err) {
+        log.error("[update] could not drop the start-time retry record", err);
+      }
+    }
+    if (updateReady && !sessionEnds()) {
       relaunchAfterInstall = true;
-      // The installer relaunches the app, so this quit is a restart, not a Quit.
+      // The overnight restart: nobody is at the machine, and no update window
+      // opens by itself (docs/decisions/2026-12-08-updates-install-overnight-and-never-pop-up.md).
+      unattendedInstall = unattended === true;
+      // The app comes back, so this quit is a restart, not a Quit.
       noteRelaunch();
       app.quit();
       return;
@@ -725,6 +684,9 @@ function createFeedLane({
     app.quit();
   }
 
+  // A package installs as root, which this process can no longer ask for.
+  const mustReopen = () => !!MANUAL_INSTALL_COMMANDS[linux.format] && rootBarred();
+
   /**
    * The Install click. It ARMS; it does not install. An update is applied only
    * on the user's own quit, never while the app runs, so this does not stop the
@@ -732,8 +694,11 @@ function createFeedLane({
    * the staged build the user's choice: the quit-time install then runs even if
    * the auto-download preference is off, and the renderer is told the update is
    * armed so it can say "installs when you quit".
+   *
+   * The overnight restart arms it too (`unattended`), and nobody has chosen the
+   * build then: switching the overnight update off still keeps it out.
    */
-  async function armInstallOnQuit() {
+  async function armInstallOnQuit({ unattended = false } = {}) {
     // A quit-time install already owns this stage (or is verifying it).
     if (installing || gate.verifyingStage || quitHandled) {
       log.info("[update] arm click ignored: an install already owns this stage");
@@ -744,13 +709,17 @@ function createFeedLane({
       emit(foundVersion ? "found" : "not-available", foundVersion ? { version: foundVersion } : {});
       return;
     }
+    if (mustReopen()) {
+      log.error("[update] this process has no_new_privs, so the package cannot install before the app is opened anew");
+      emit("error", { phase: "install", code: "reopen-first", version: stagedVersion });
+      return;
+    }
     stagedArmed = true;
     // The user took ownership of the stage, so turning the auto-download
     // preference off no longer disarms the install on quit.
-    stagedWasAutomatic = false;
+    if (!unattended) stagedWasAutomatic = false;
     app.removeListener("before-quit", deferredInstallOnQuit);
     app.once("before-quit", deferredInstallOnQuit);
-    armSessionEndNotice();
     log.info(`[update] armed ${stagedVersion}: it installs when you quit, not before`);
     emit("downloaded", downloadedPayload());
   }
@@ -761,6 +730,7 @@ function createFeedLane({
       version: stagedVersion || fallbackVersion,
       notes: stagedNotes,
       ...(stagedArmed ? { armed: true } : {}),
+      ...(stagePrepared ? { installHandoff: "automatic-relaunch" } : {}), // no installer window (state-reporter.js)
     };
   }
 
@@ -801,13 +771,41 @@ function createFeedLane({
     app.relaunch();
   }
 
-  /** Quit without installing, relaunching first when the quit was a Restart now. */
-  function quitWithoutInstalling() {
+  /**
+   * This quit leaves the update out. On record as one that waits, it is staged again at the
+   * next start, without another click when the person chose it, and goes in at the quit after.
+   */
+  function keepForNextQuit() {
+    if (!returns || !updateReady) return;
+    try { onInstallStarting({ from: app.getVersion(), to: stagedVersion, file: stagedFile, asked: !stagedWasAutomatic, waits: true }); } catch (err) {
+      log.error("[update] could not record the update for the next quit", err);
+    }
+  }
+
+  /**
+   * Quit without installing. A Restart now comes back. So does, where the app returns after
+   * an update, once and behind the others, a plain quit whose update was to go in and could
+   * not (`couldNot`). One that has no update to put in stays a Quit.
+   */
+  function quitWithoutInstalling({ couldNot = false } = {}) {
+    if (sessionEnds()) relaunchAfterInstall = false;
+    else if (couldNot && !relaunchAfterInstall && !isRelaunching() && returns) {
+      try {
+        if (openBehind({ app, osPlatform })) noteReturn();
+        else log.info("[update] the app has come back without its update before: it stays closed");
+      } catch (err) { log.error("[update] could not open the app again", err); }
+    }
     relaunchIfAsked();
     app.quit();
   }
 
   function deferredInstallOnQuit(event) {
+    // No install, not even one that this quit has begun. The update waits for the next quit.
+    if (sessionEnds()) {
+      if (updateReady) log.info("[update] the OS is ending the session: quitting without installing");
+      keepForNextQuit();
+      return;
+    }
     if (quitPathVerifying) {
       // A second Cmd+Q while the quit path's own freshness gate is asking the
       // feed. main.js has already begun stopping the gateway, and this quit is
@@ -819,9 +817,9 @@ function createFeedLane({
     }
     if (quitHandled || !updateReady) return;
     // Belt-and-suspenders: if policy governance arrived just before quit,
-    // skip the install. The provider will handle it.
-    if (isPolicyGoverned()) {
-      log.info("[update] policy stand-down: skipping deferred install on quit");
+    // skip the install. The provider will handle it. Skip one that cannot become root too.
+    if (isPolicyGoverned() || mustReopen()) {
+      log.info("[update] policy stand-down or no_new_privs: skipping deferred install on quit");
       relaunchIfAsked();
       return;
     }
@@ -835,8 +833,7 @@ function createFeedLane({
     // uninstalled. Hold the quit and let that path replay it via
     // `honorDeferredQuit` when it finishes -- on success quitAndInstall quits
     // anyway, and on every abort the parked quit is the user's own request being
-    // honored late rather than dropped. No notifyInstallCanceled here, unlike the
-    // two returns below: the install IS still proceeding.
+    // honored late rather than dropped.
     if (installing || gate.verifyingStage) {
       log.info("[update] quit requested while the manual install path owns the install — deferring it");
       quitDeferredForInstall = true;
@@ -857,9 +854,9 @@ function createFeedLane({
       return;
     }
     // The opt-out has to govern the update the user opted out BECAUSE OF.
-    // Without this, the nudge says "downloading, will install on your next
-    // quit", the user follows it to the toggle and switches it off, and the
-    // stage lands anyway — the one outcome the toggle promises will not happen.
+    // Without this, a person who switches the overnight update off after an
+    // automatic download still gets the stage on the next quit, the one
+    // outcome the switch promises will not happen.
     // Only an AUTOMATIC stage is dropped: one the user downloaded on purpose
     // stays armed, because the preference is not what put it there.
     //
@@ -869,7 +866,7 @@ function createFeedLane({
     if (stagedWasAutomatic) {
       let stillAuto = false;
       try {
-        stillAuto = !!getAutoDownloadPreference();
+        stillAuto = !!getAutoDownloadPreference(stagedVersion);
       } catch (err) {
         // Unreadable preference: treat as opted OUT here. This is the same
         // fail-toward-consent direction as the discovery path, and on this path
@@ -886,11 +883,15 @@ function createFeedLane({
     }
     quitHandled = true;
     event.preventDefault();
+    // Somebody who opens the app before it has ended looks for it: it comes back in front.
+    if (returns) for (const opened of ["activate", "second-instance"]) app.once(opened, () => { relaunchAfterInstall = true; });
     (async () => {
       // Same signal as the manual path, and FIRST: main.js has already begun
       // stopping the gateway, so for the gate's round trip below the dashboard
       // would otherwise read the stoppage as an outage. A refusal quits anyway.
-      emit("installing", { version: stagedVersion });
+      emitInstalling("checking");
+      // macOS: checked once more, beside all this. One that fails, or takes too long, goes in by Squirrel.
+      const intact = preparer && preparer.confirm ? preparer.confirm() : null;
       // FRESHNESS GATE, before anything is torn down. This is the path the
       // stale-install bug actually took: "Later" arms this handler, the feed
       // moves on, and the quit that follows installs the superseded build
@@ -910,15 +911,11 @@ function createFeedLane({
       }
       if (freshness === "superseded") {
         log.info("[update] staged build is no longer the newest — quitting without installing");
-        // The user was told the update would finish on quit; explain why it did
-        // not, or the still-old version at next launch reads as a failure.
-        notifyInstallCanceled();
         quitWithoutInstalling();
         return;
       }
       if (freshness === "channel-changed") {
         log.info("[update] staged build came from a channel this install no longer follows — quitting without installing");
-        notifyInstallLeftForChannel();
         quitWithoutInstalling();
         return;
       }
@@ -926,7 +923,6 @@ function createFeedLane({
       // manual path): policy may have arrived during the gate's network round trip.
       if (isPolicyGoverned()) {
         log.info("[update] policy governed (post-verify on quit): quitting without installing");
-        notifyInstallCanceled();
         quitWithoutInstalling();
         return;
       }
@@ -935,6 +931,7 @@ function createFeedLane({
       // is it needed for the failure path's sake: that path quits rather than
       // recovering (see reportUpdaterFailure), so there is no gateway to restore.
       log.info("[update] deferred install on quit");
+      emitInstalling("stopping");
       let stillRunning = null;
       // The stop takes seconds, and a second quit during it would find no
       // listener (this one was registered with app.once) and exit before the
@@ -945,24 +942,26 @@ function createFeedLane({
         stillRunning = gatewayStillRunning(err) ? err : null;
         log.error("[update] stop on quit errored", err);
       } finally {
+        if (intact) {
+          // A quit ends an unpacking that still runs, and with it the download it counts as:
+          // what Squirrel refuses from here on is the install (failurePhase).
+          if (stagePrepared === null) downloading = false;
+          stagePrepared = await intact;
+        }
         quitPathVerifying = false;
         app.removeListener("before-quit", deferredInstallOnQuit);
       }
       // The user asked to QUIT: with a gateway from this app's bundle still
       // running, quit without installing rather than replace its files. The
       // listener state makes the re-entry safe, as for the stage check below.
-      // The next launch adopts the same gateway, so the notification names the
-      // command that stops it; without that step every later install is
-      // refused the same way.
+      // The next launch adopts the same gateway; the log names the command that
+      // stops it, since without that step every later install is refused the
+      // same way.
       if (stillRunning) {
-        log.info("[update] a gateway from this app's bundle is still running — quitting without installing");
-        try {
-          new Notification({
-            title: "Update not installed",
-            body: gatewayStillRunningNotificationBody(stillRunning.stopCommand),
-          }).show();
-        } catch { /* notifications optional */ }
-        quitWithoutInstalling();
+        log.info("[update] a gateway from this app's bundle is still running — quitting without installing"
+          + (stillRunning.stopCommand ? ` (stop it with: ${stillRunning.stopCommand})` : ""));
+        keepForNextQuit();
+        quitWithoutInstalling({ couldNot: true });
         return;
       }
       // Same stage re-check as the manual path: a feed response in flight at
@@ -984,20 +983,13 @@ function createFeedLane({
       // handler can tell apart, and refusing for it would break the fail-open
       // promise the gate just made.
       if (!updateReady || (gate.checking && !gate.abandonedCheck)) {
-        // The user was told the update would finish on quit; explain why it did
-        // not, or the still-old version at next launch reads as a failure. The two
-        // arms get DIFFERENT copy because they are different facts: an invalidated
-        // stage really was withdrawn or superseded, while a straddling check leaves
-        // the same build staged and re-offers it, so the retraction wording would be
-        // contradicted by the next launch.
         if (!updateReady) {
           log.info("[update] stage invalidated — quitting without installing");
-          notifyInstallCanceled();
         } else {
           log.info("[update] a check straddles the quit — quitting without installing");
-          notifyInstallDeferredForCheck();
         }
-        quitWithoutInstalling();
+        keepForNextQuit();
+        quitWithoutInstalling({ couldNot: updateReady });
         return;
       }
       // Claim the install BEFORE dispatching it, so a genuine installer failure
@@ -1022,142 +1014,35 @@ function createFeedLane({
       // Re-check governance after the gateway stopped (same race as manual path).
       if (isPolicyGoverned()) {
         log.info("[update] policy governed (post-gateway-stop on quit): quitting without installing");
-        notifyInstallCanceled();
         quitWithoutInstalling();
         return;
       }
-      installing = true;
-      deferredInstalling = true;
-      quitAndInstall();
-      forceExitFailsafe("deferred install on quit");
-    })();
-  }
-
-  /**
-   * "The quit did not install after all." Both quit-time refusals share one
-   * message because they are the same fact to the user and neither can claim
-   * more than this: the freshness gate reports "superseded" for a build the feed
-   * moved past AND for one it withdrew (update-not-available clears the stage
-   * the same way), so copy that announced a newer version would be a wrong
-   * statement of fact on the retraction half.
-   */
-  function notifyInstallCanceled() {
-    showNotice(Notification, "Update canceled", "The staged update was withdrawn or superseded, so it was not installed. You\u2019ll be offered the latest version next launch.");
-  }
-
-  /**
-   * "The quit did not install a build from the channel the user left." Separate
-   * copy again: nothing was withdrawn or superseded, the bytes came from the
-   * channel the user moved away from, and the next launch asks the one they chose.
-   */
-  function notifyInstallLeftForChannel() {
-    showNotice(Notification, "Update not installed", "You changed the update channel, so the update downloaded from the previous channel was not installed. You\u2019ll be offered your channel\u2019s version next launch.");
-  }
-
-  /**
-   * "The quit tried to install and the installer refused." Separate copy from
-   * notifyInstallCanceled because the two are different facts and that one's
-   * reason -- withdrawn or superseded -- would be a false statement here: the
-   * build was still the newest, the installer rejected it. The one thing both
-   * promise is the same, and is what makes the failure survivable: the stage is
-   * still on disk, so the offer comes back.
-   */
-  function notifyDeferredInstallFailed() {
-    showNotice(Notification, "Update not installed", "The update could not be installed on quit. You\u2019ll be offered it again next launch.");
-  }
-
-  /**
-   * "A check was still running, so the quit did not risk installing the wrong
-   * build." Separate copy again, for the same reason: nothing was withdrawn or
-   * superseded on this path, and the SAME version is re-offered next launch, so
-   * notifyInstallCanceled's reason would be contradicted by what the user sees a
-   * moment later -- the specific way an updater loses trust.
-   */
-  function notifyInstallDeferredForCheck() {
-    showNotice(Notification, "Update not installed", "A version check was still running at quit, so the update was left for next launch rather than risk installing a superseded build.");
-  }
-
-
-  // Windows session-end notification. Windows shutdown/restart/logout never emits
-  // before-quit, so deferredInstallOnQuit is unreachable on those paths.
-  //
-  // WHY a persistent toast notification rather than calling quitAndInstall:
-  // the NSIS installer (electron-builder's Windows update path) extracts the
-  // app directly into $INSTDIR with no backup or atomic rollback (nsisunz::Unzip
-  // writes files one-by-one into the installation directory). Windows gives each
-  // process a default shutdown window of a few seconds; a ~350 MB bundle copy
-  // takes far longer. If Windows kills the installer mid-copy, $INSTDIR ends up
-  // with a mix of old and new files — the existing app may not launch. A
-  // Windows toast notification, by contrast, is safe: it is handled by a system
-  // service, persists in Action Center across the session boundary, and the user
-  // sees it at next login as a reminder to quit from the tray to install.
-  function armSessionEndNotice() {
-    if (osPlatform !== "win32") return;
-    disarmSessionEndNotice();
-    const win = getMainWindow();
-    if (!win || (typeof win.isDestroyed === "function" && win.isDestroyed())) return;
-    win.once("session-end", sessionEndPendingNotice);
-    sessionEndWindow = win;
-  }
-
-  function disarmSessionEndNotice() {
-    const win = sessionEndWindow;
-    sessionEndWindow = null;
-    if (!win) return;
-    try {
-      if (!(typeof win.isDestroyed === "function" && win.isDestroyed())) {
-        win.removeListener("session-end", sessionEndPendingNotice);
-      }
-    } catch { /* a torn-down window holds no listener */ }
-  }
-
-  function sessionEndPendingNotice() {
-    // Registered with once(): the window has already dropped it.
-    sessionEndWindow = null;
-    if (!updateReady) return;
-    // Mirror deferredInstallOnQuit's opt-out check: an automatically staged
-    // update should not advertise "quit to install" when the user has since
-    // turned off auto-download — deferredInstallOnQuit won't install it either,
-    // so the toast would send the user on a futile trip to the tray.
-    if (stagedWasAutomatic) {
-      let stillAuto = false;
-      try {
-        stillAuto = !!getAutoDownloadPreference();
-      } catch {
-        // Fail toward NOT notifying — same direction as deferredInstallOnQuit.
+      if (sessionEnds()) {
+        // macOS has asked for a quit of its own then, which has gone on (see above). Windows
+        // asks for none.
+        if (osPlatform === "win32") {
+          log.info("[update] Windows is ending the session: quitting without installing");
+          keepForNextQuit();
+          quitWithoutInstalling();
+        }
         return;
       }
-      if (!stillAuto) return;
-    }
-    // session-end fires on shutdown, restart AND logout; use copy that
-    // covers all three. Prepend the product name so the version is
-    // readable in Action Center with no app context.
-    showNotice(Notification, "Kiro Crew update ready", `An update${stagedVersion ? ` (version ${stagedVersion})` : ""} is downloaded but was not installed, because Windows was closing. Quit Kiro Crew from the tray to install it.`);
-    log.info("[update] session-end — notified user of pending update (install on next quit)");
-  }
-
-  async function promptInstall(versionName, notes) {
-    const handoffDetail = osPlatform === "win32"
-      ? "Kiro Crew installs it when you quit. On Windows the installer shows its progress, and you open Kiro Crew again yourself afterward."
-      : "Kiro Crew installs it when you quit, and you open it again yourself afterward.";
-    const { response } = await dialog.showMessageBox({
-      type: "info",
-      buttons: ["Install When I Quit", "Later"],
-      defaultId: 0,
-      cancelId: 1,
-      title: "Kiro Crew update ready",
-      message: `Kiro Crew ${versionName || ""} is ready to install.`.trim(),
-      detail:
-        (notes || "").slice(0, 500) +
-        `\n\n${handoffDetail}`,
-    });
-    if (response === 0) {
-      await armInstallOnQuit();
-    } else {
-      app.once("before-quit", deferredInstallOnQuit);
-      armSessionEndNotice();
-      showNotice(Notification, "Update deferred", "Kiro Crew will finish updating the next time you quit.");
-    }
+      installing = true;
+      if (stagePrepared === null) downloading = false; // the installer waits for the unpacking
+      deferredInstalling = true;
+      // An overnight install that does not land stays with the overnight
+      // scheduler (one try a night, no window): it records nothing for the
+      // start-time retry (relaunch() already dropped any older record).
+      if (osPlatform !== "linux" && !unattendedInstall) {
+        try { onInstallStarting({ from: app.getVersion(), to: stagedVersion, file: stagedFile, asked: !stagedWasAutomatic }); } catch (err) {
+          log.error("[update] could not record the install for a retry at start", err);
+        }
+      }
+      emitInstalling("preparing");
+      quitAndInstall();
+      forceExitFailsafe("deferred install on quit");
+      // Whatever threw: the quit this holds goes on, and a restart comes back.
+    })().catch((err) => { deferredInstalling = true; reportUpdaterFailure(err, "install"); });
   }
 
   /** releaseNotes is string | {version,note}[] | null depending on the feed. */
@@ -1202,7 +1087,7 @@ function createFeedLane({
       // Stop holding quits before either branch below quits or recovers. A quit
       // held while Squirrel staged is the same request as one held before the
       // dispatch, so the manual branch replays it the same way.
-      if (releaseStagingHold()) quitDeferredForInstall = true;
+      if (stagingHold.release()) quitDeferredForInstall = true;
       if (deferredInstalling) {
         // Dispatched from the quit handler, so recovery is the WRONG answer here
         // even though this is the same Squirrel rejection: that quit was
@@ -1212,12 +1097,15 @@ function createFeedLane({
         // the app running with a window the user asked to close, and the host's
         // recovery could not do it anyway (it bails while the app is quitting).
         // Finish the quit instead: the stage survives on disk and is offered
-        // again next launch, which is what the notification promises.
+        // again next launch.
         deferredInstalling = false;
         log.error("[update] deferred install on quit failed — quitting without installing", err);
-        notifyDeferredInstallFailed();
+        // A .deb or .rpm whose pkexec could not elevate: the log names the
+        // command that installs the staged package by hand.
+        const manual = MANUAL_INSTALL_COMMANDS[linux.format];
+        if (manual && stagedFile) log.info(`[update] to install it by hand: ${manual} ${shellQuote(stagedFile)}`);
         emitError(phase, err);
-        quitWithoutInstalling();
+        quitWithoutInstalling({ couldNot: true });
         return;
       }
       // Tell the host to bring the gateway back. Observed live in the OTA lane: a
@@ -1383,12 +1271,8 @@ function createFeedLane({
     if (updateReady) {
       log.info(`[update] feed reports up to date -- discarding staged ${stagedVersion}`);
     }
-    updateReady = false;
-    stagedVersion = null;
-    stagedNotes = "";
+    dropStage();
     quitHandled = false;
-    app.removeListener("before-quit", deferredInstallOnQuit);
-    disarmSessionEndNotice();
     log.info("[update] up to date");
     emit("not-available");
   });
@@ -1474,12 +1358,8 @@ function createFeedLane({
       if (updateReady || stagedVersion) {
         // A downgrade staged before this guard existed (or by a race) must not
         // survive to install on the next quit.
-        updateReady = false;
-        stagedVersion = null;
-        stagedNotes = "";
+        dropStage();
         quitHandled = false;
-        app.removeListener("before-quit", deferredInstallOnQuit);
-        disarmSessionEndNotice();
       }
       foundVersion = null;
       emit("not-available");
@@ -1501,32 +1381,18 @@ function createFeedLane({
       // Superseded: drop the stale stage so the next download takes the NEWEST
       // build rather than installing an already-old one.
       log.info(`[update] staged ${stagedVersion} superseded by ${foundVersion} — discarding stage`);
-      updateReady = false;
-      stagedVersion = null;
-      stagedNotes = "";
-      app.removeListener("before-quit", deferredInstallOnQuit);
-      disarmSessionEndNotice();
+      dropStage();
     }
     let autoDownload = false;
     try {
-      autoDownload = !!getAutoDownloadPreference();
+      autoDownload = !!getAutoDownloadPreference(foundVersion);
     } catch (err) {
-      // A throwing preference reader must not cost the user the discovery
-      // nudge, and it must not be read as consent either — fall back to the
-      // consent path, which is the safe half.
+      // A throwing preference reader must not be read as consent: fall back to
+      // the consent path, which is the safe half.
       log.error("[update] getAutoDownloadPreference threw — treating as off", err);
     }
     log.info(`[update] found ${foundVersion} (running ${app.getVersion()}) — `
       + (autoDownload ? "auto-downloading" : "awaiting user consent"));
-    // Nudge hook: main.js shows a native notification (deduped there, once per
-    // version). Its copy differs by mode, so pass the mode rather than letting
-    // main.js re-read the preference and risk disagreeing with this decision.
-    // Not while quitting quietly: the download below is suppressed then, so a
-    // "downloading" nudge would be false, and its dedupe would also swallow the
-    // real one next launch.
-    if (typeof notifyUpdateFound === "function" && !gate.verifyQuiet) {
-      try { notifyUpdateFound(foundVersion, { autoDownload }); } catch (err) { log.error("[update] notifyUpdateFound threw", err); }
-    }
     // Not for the download gate's own re-check: it emits `downloading` for
     // whatever this leaves in `foundVersion`, and a `found` in between would
     // put the Download button back under the user's click.
@@ -1608,8 +1474,26 @@ function createFeedLane({
       emit("not-available");
       return;
     }
+    // The direction gate, applied to the bytes themselves. electron-updater
+    // downloads the LAST offer it reported available, which is not always the
+    // one this lane accepted: a check abandoned by a Download click's freshness
+    // wait can answer late with a same-channel older build, which the
+    // update-available handler ignores while the library keeps it, and the next
+    // fail-open download then fetches that build under the newer one's name.
+    // Staging it would arm a downgrade that discovery itself refuses.
+    if (offerVerdict((info && info.version) || null) === "not-newer") {
+      log.info(
+        `[update] downloaded ${info.version} but running ${app.getVersion()} is not older `
+          + "on the same channel — not staging it",
+      );
+      downloading = false;
+      foundVersion = null;
+      emit("not-available");
+      return;
+    }
     updateReady = true;
-    downloading = false;
+    stagePrepared = preparer ? null : false;
+    downloading = stagePrepared === null;
     stagedVersion = (info && info.version) || null;
     // electron-updater downloads what the last successful check offered, so the
     // bytes come from the channel that offered `foundVersion`. No check runs
@@ -1617,21 +1501,32 @@ function createFeedLane({
     // that record still describes this download.
     stagedChannel = foundChannel || feedChannel;
     stagedNotes = notesFrom(info);
+    stagedFile = (info && info.downloadedFile) || null;
     stagedWasAutomatic = downloadWasAutomatic;
-    stagedArmed = false;
-    log.info(`[update] downloaded ${stagedVersion} — ${uiDriven ? "notifying UI" : "prompting"}`);
+    // One that the person chose and that stayed out of a quit asks for no second click.
+    stagedArmed = returns && waitsForQuit(stagedVersion);
+    log.info(`[update] downloaded ${stagedVersion}`);
+    // No prompt: the stage installs on the next quit (or the overnight restart,
+    // overnight.js) while the auto-download preference allows it.
+    app.once("before-quit", deferredInstallOnQuit);
+    if (preparer) void prepareBeside(stagedFile); else emit("downloaded", downloadedPayload(app.getVersion()));
+  }
+
+  // Offer the restart once the new version lies unpacked beside the running one. Until
+  // then the card says that the update is prepared; a quit installs all the same.
+  async function prepareBeside(file) {
+    emitDownloading();
+    const { ready, error } = await preparer.prepare(file, stagedVersion);
+    if (installing || quitHandled) return;
+    downloading = false;
+    if (!updateReady || stagedFile !== file) { void preparer.sweep(); return; }
+    if (error) { dropStage(); emitError("download", error); return; }
+    stagePrepared = ready;
     emit("downloaded", downloadedPayload(app.getVersion()));
-    if (uiDriven) {
-      // In-app UI owns the prompt. Still install on a natural quit if the user
-      // dismisses the modal with "Later" (mirrors the native dialog's deferral).
-      app.once("before-quit", deferredInstallOnQuit);
-      armSessionEndNotice();
-    } else {
-      promptInstall(stagedVersion, stagedNotes);
-    }
   }
 
   configureFeed();
+  if (preparer) preparer.sweepAfterStart(() => updateReady);
   const launchTimer = setTimeout(safeCheck, launchCheckDelayMs);
   // The poll must keep consulting the feed even while an update is STAGED
   // (see the note in safeCheck). Gating it on !updateReady would pin a
@@ -1662,12 +1557,19 @@ function createFeedLane({
   // timers only ever DISCOVER (safeCheck emits "found") — downloading
   // requires the explicit download() consent call.
   return {
-    check: () => safeCheck(),
+    // A feed has nothing installed beside the app to read, so a check limited to
+    // what is installed (the overnight update's later looks) does nothing.
+    check: (options) => (options && options.installedOnly ? Promise.resolve() : safeCheck()),
     download: () => startDownload(),
-    install: () => armInstallOnQuit(),
-    relaunch: () => relaunch(),
+    install: armInstallOnQuit,
+    relaunch: (options) => relaunch(options),
     getInfo,
     isReady: () => updateReady,
+    // The staged build the next quit installs, or null; while it is unpacked only for `unpacking`.
+    pendingVersion: ({ unpacking = false } = {}) => (updateReady && (unpacking || stagePrepared !== null) && !installing && !quitHandled ? stagedVersion : null),
+    // The version the last check found and offered, or null; the start-time
+    // retry reads it before it downloads anything (install-retry.js).
+    offeredVersion: () => foundVersion,
     // The lane's phase flags, read and never written: auto-update.lane-phases.test.js
     // pins each combination the lane reaches to the enum values that will hold it.
     flags: () => ({
@@ -1682,8 +1584,8 @@ function createFeedLane({
       quitPathVerifying,
       installing,
       deferredInstalling,
-      stagingHold: stagingHold !== null,
-      stagingQuitHeld,
+      stagingHold: stagingHold.holds(),
+      stagingQuitHeld: stagingHold.quitHeld(),
       quitDeferredForInstall,
       stagedArmed,
       relaunchAfterInstall,
@@ -1691,4 +1593,4 @@ function createFeedLane({
   };
 }
 
-module.exports = { createFeedLane, gatewayStillRunningNotificationBody };
+module.exports = { createFeedLane };

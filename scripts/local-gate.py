@@ -11,8 +11,8 @@ owning the machine while every other session crawls, to produce a signal CI
 produces anyway on ``refs/pull/<N>/merge``.
 
 This gate never does that on its own. It runs the RELATED set on each surface,
-computed by ``scripts/run_scoped_tests.py`` (the same module the ``gates[]`` in
-the kirocrew-prepare-pr profile call one surface at a time), with a bounded worker count.
+computed by ``scripts/run_scoped_tests.py``, with a bounded worker count and a CPU
+budget. The kirocrew-prepare-pr skill's pre-push gate runs it as its last gate.
 The full suite is CI's job.
 
 Contract
@@ -35,17 +35,27 @@ Contract
   source_corpus tree reader, or a walk of ``src``), and for a ``test/`` change the
   gates CI's leaf-test lane runs beside it (``leaf_test_scope.gates_for``), since a
   ratchet or boundary guard fails on files it never names. It costs minutes, so the
-  inner loop leaves it off and runs it before a push. The kirocrew-prepare-pr
-  profile's backend gate runs the same tier
-  (``run_scoped_tests.py --surface backend --tree-scans``).
+  inner loop leaves it off and the pre-push gate turns it on. For a change under
+  ``website/`` the tier also adds every frontend spec that lists a directory
+  (``run_scoped_tests.frontend_tree_scan_targets``: node's fs directory readers, a
+  glob, ``import.meta.glob``, or a ``website/`` module that uses one), such as
+  ``settingsConfigKey.test.ts``, which holds every panel under ``website/src`` to a
+  baseline and imports none of them.
 - The frontend runner starts the lockfile's own vitest
   (``node ./node_modules/vitest/vitest.mjs`` from ``website/``), so it never fetches a
-  package or runs a global one. With that vitest not installed, a diff that touched no frontend file skips
-  the frontend set with a note (CI still runs it); a frontend diff fails
+  package or runs a global one. With that vitest not installed, or an install that is
+  not the one ``website/package-lock.json`` locks (``check_website_install.py``), a
+  diff that touched no frontend file skips
+  the frontend set with a note (CI still runs it); a frontend diff or ``--full`` fails
   closed: exit 2, run nothing, and say to run ``npm ci``.
 - There is NO automatic path to a full suite. Not for a meta change, not for a
-  diff touching both surfaces, not for a large related set (its size is printed
-  and it runs). ``--full`` exists for a human who asks for one.
+  diff touching both surfaces, not for a large related set. ``--full`` exists for a
+  human who asks for one.
+- What runs fits a CPU budget, 20 minutes over both surfaces (``--budget-minutes``, 0
+  for no limit). A widely used module selects most of the suite, which is hours, so the
+  set is ordered by how likely each test is to fail and cut there; the count left to CI
+  is printed. ``scripts/run_scoped_tests_budget.py`` owns the order. Wall time is the
+  budget over the worker cap below.
 - A diff the gate cannot read (git failure, unresolvable base, a selector target
   that could pass for an option) fails CLOSED: exit 2, run nothing, say why.
   The old fallback of "then run everything" is the behaviour this script exists
@@ -70,6 +80,7 @@ Usage
     scripts/local-gate.py --full           # both surfaces' FULL suites (human-requested)
     scripts/local-gate.py --no-reuse       # run every command, even one that passed on this tree
     scripts/local-gate.py --tree-scans     # add the whole-tree guards (before a push)
+    scripts/local-gate.py --budget-minutes 60   # run more here before CI does
     scripts/local-gate.py --fail-fast      # stop at the first failing command
 
 Every selected command runs even after one fails, so one run lists every failing
@@ -105,12 +116,18 @@ from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# One selection module for the whole local gate. The per-surface `gates[]`
-# entries in the kirocrew-prepare-pr profile call `run_scoped_tests.py --surface X`
-# directly; this driver runs the same selection for both surfaces in one go so
-# an iteration pass has one command to type and one verdict to read.
+# One selection module for both surfaces. The `related-tests` gate of the pre-push gate
+# runs this driver. An installed kirocrew-prepare-pr profile from before it calls
+# `run_scoped_tests.py --surface X` instead, so that command stays.
 sys.path.insert(0, str(_REPO_ROOT / "scripts"))
 import run_scoped_tests  # noqa: E402  (path set immediately above)
+from run_scoped_tests_budget import (  # noqa: E402  (path set immediately above)
+    BUDGET_ENV,
+    DEFAULT_MINUTES,
+    budget_minutes,
+    seconds_of,
+    split_minutes,
+)
 from run_scoped_tests import (  # noqa: E402  (path set immediately above)
     LauncherMissing,
     SelectionUntrustworthy,
@@ -118,10 +135,15 @@ from run_scoped_tests import (  # noqa: E402  (path set immediately above)
     backend_argv,
     frontend_argv,
     VITEST_ENTRY,
+    edited_left_note,
+    fit,
+    gate_workers,
     pytest_worker_env,
+    frontend_tree_scan_tier,
     related_targets,
     tree_scan_tier,
 )
+from check_website_install import install_mismatch  # noqa: E402  (path set immediately above)
 
 
 def _load_base_ref():
@@ -240,6 +262,9 @@ def _backend_full(plan: Plan) -> None:
 
 
 def _frontend_full(plan: Plan) -> None:
+    install_problem = frontend_install_problem()
+    if install_problem is not None:
+        raise GateCannotSee(f"cannot run the frontend full suite (exit 2): {install_problem}")
     plan.add("frontend (full)", ["npm", "test"], _REPO_ROOT / "website")
 
 
@@ -260,35 +285,65 @@ def _resolve_command(cmd: list[str]) -> list[str]:
     return [launcher, *cmd[1:]]
 
 
-def _add_tree_scans(plan: Plan, paths: list[str], related: list[str]) -> None:
-    """Append the whole-tree guards the diff needs (``run_scoped_tests.tree_scan_tier``).
+class Selection:
+    """One surface's selected tests: the related set, the pre-push tier, and what fits."""
 
-    A guard over a whole tree fails on a file it never names, so the related set
-    cannot reach it. This is the ``--tree-scans`` tier: costlier than the related
-    set, so it is opt-in rather than part of every inner-loop run.
+    def __init__(self, surface: str, paths: list[str], tree_scans: bool) -> None:
+        self.surface, self.paths = surface, paths
+        self.related, self.verdict = related_targets(surface, paths)
+        self.tier: list[str] = []
+        self.tier_note: str | None = None
+        if tree_scans:
+            # A guard over a whole tree fails on a file it never names, so the related
+            # set cannot reach it. Costlier than that set, so it is opt-in.
+            tier_for = tree_scan_tier if surface == "backend" else frontend_tree_scan_tier
+            self.tier, self.tier_note = tier_for(paths, self.related)
+
+    def seconds(self) -> float:
+        targets = [*self.related, *self.tier]
+        return sum(seconds_of(self.surface, targets, gate_workers()).values())
+
+    def fit(self, minutes: float) -> None:
+        """Keep what fits *minutes*, most likely to fail first."""
+        choice = fit(self.surface, self.paths, self.related, self.tier, minutes)
+        related, tier = set(self.related), set(self.tier)
+        self.related = [rel for rel in choice.run if rel in related]
+        self.tier = [rel for rel in choice.run if rel in tier]
+        self.notes = [f"{self.surface}: {choice.note()}"] if choice.run or choice.left else []
+        edited_note = edited_left_note(choice)
+        if edited_note:
+            self.notes.append(f"{self.surface}: {edited_note}")
+
+
+def _add_selection(plan: Plan, chosen: Selection, surface_changed: bool) -> None:
+    """Append one surface's commands and notes, or a note that it has nothing to run.
+
+    Raises ``SelectionUntrustworthy`` (via ``validated_targets``) when a selected target
+    could act as an option or has vanished. One bad target condemns the whole selection:
+    dropping it and running the rest would be a selection the gate cannot explain.
     """
-    targets, note = tree_scan_tier(paths, related)
-    plan.notes.append(note)
-    if targets:
-        _add_batches(plan, "backend (tree scans)", argv_batches(backend_argv, targets), _REPO_ROOT)
+    surface = chosen.surface
+    parts = [("related", chosen.related, f"{surface}: {chosen.verdict}")]
+    if chosen.tier_note is not None:
+        parts.append(("tree scans", chosen.tier, chosen.tier_note))
+    for kind, targets, note in parts:
+        if surface == "backend" or not targets:
+            plan.notes.append(note)
+        if not targets:
+            continue
+        label = f"{surface} ({kind})"
+        if surface == "backend":
+            _add_batches(plan, label, argv_batches(backend_argv, targets), _REPO_ROOT)
+        else:
+            _add_frontend(plan, label, targets, note, surface_changed)
+    if surface not in plan.skipped:
+        plan.notes += chosen.notes
 
 
-def _add_related(plan: Plan, surface: str, paths: list[str], surface_changed: bool) -> list[str]:
-    """Append ``surface``'s related set to the plan, or a note that it is empty.
-
-    Raises ``SelectionUntrustworthy`` (via ``related_targets`` /
-    ``validated_targets``) when a selected target could act as an option or has
-    vanished. One bad target condemns the whole selection: dropping it and
-    running the rest would be a selection the gate cannot explain.
-    """
-    targets, verdict = related_targets(surface, paths)
-    if not targets:
-        plan.notes.append(f"{surface}: {verdict}")
-        return targets
-    if surface == "backend":
-        plan.notes.append(f"{surface}: {verdict}")
-        _add_batches(plan, "backend (related)", argv_batches(backend_argv, targets), _REPO_ROOT)
-        return targets
+def _add_frontend(
+    plan: Plan, label: str, targets: list[str], note: str, surface_changed: bool
+) -> None:
+    """Append frontend *targets* under *label*, or say why this host cannot run them."""
     try:
         # `frontend_argv` resolves node to an absolute launcher itself, so
         # `_resolve_command` sees a non-launcher argv[0] and leaves it alone.
@@ -297,30 +352,48 @@ def _add_related(plan: Plan, surface: str, paths: list[str], surface_changed: bo
         # No Node on this box. That is an environment gap, not a reason to
         # discard the backend set already in the plan: say so, run what can run,
         # and leave these specs to CI, which runs them regardless.
-        plan.notes.append(f"{surface}: {verdict} -- NOT RUN HERE: {exc}; CI runs them")
-        plan.skipped.append(surface)
-        return targets
-    if not frontend_dependencies_installed():
-        # Node is here but the website's vitest is not (a fresh worktree, or a
-        # partial install).
+        plan.notes.append(f"{note} -- NOT RUN HERE: {exc}; CI runs them")
+        if "frontend" not in plan.skipped:
+            plan.skipped.append("frontend")
+        return
+    install_problem = frontend_install_problem()
+    if install_problem is not None:
+        # Node is here but the website's install is not the locked one (a fresh
+        # worktree, a partial install, or one older than the lockfile).
         # A diff that never touched the frontend still has CI's cross-surface
         # specs selected; skipping them here loses nothing CI does not run.
         # A frontend diff left untested locally would be a silent pass.
         if surface_changed:
             raise GateCannotSee(
-                f"cannot run the {surface} related set (exit 2): {_NO_NODE_MODULES}"
+                f"cannot run the {label} set (exit 2): {install_problem}"
             )
-        plan.notes.append(f"{surface}: {verdict} -- NOT RUN HERE: {_NO_NODE_MODULES}; CI runs them")
-        plan.skipped.append(surface)
-        return targets
-    plan.notes.append(f"{surface}: {verdict}")
-    _add_batches(plan, "frontend (related)", batches, _REPO_ROOT / "website")
-    return targets
+        plan.notes.append(f"{note} -- NOT RUN HERE: {install_problem}; CI runs them")
+        if "frontend" not in plan.skipped:
+            plan.skipped.append("frontend")
+        return
+    plan.notes.append(note)
+    _add_batches(plan, label, batches, _REPO_ROOT / "website")
 
 
-def frontend_dependencies_installed() -> bool:
-    """True when ``npm ci`` installed the vitest entry point the frontend runner starts."""
-    return (_REPO_ROOT / "website" / VITEST_ENTRY).is_file()
+def _frontend_can_run() -> bool:
+    try:
+        run_scoped_tests._node_launcher("node")
+    except LauncherMissing:
+        return False
+    return frontend_install_problem() is None
+
+
+def frontend_install_problem() -> str | None:
+    """Why the website gates cannot run on this install, or None when they can.
+
+    The vitest entry point the frontend runner starts must be there, and the
+    install must be the one ``website/package-lock.json`` locks: an install older
+    than a package main added fails on that import, which reads as a branch failure.
+    """
+    website = _REPO_ROOT / "website"
+    if not (website / VITEST_ENTRY).is_file():
+        return _NO_NODE_MODULES
+    return install_mismatch(website)
 
 
 def _add_batches(plan: Plan, label: str, batches: list[list[str]], cwd: Path) -> None:
@@ -545,10 +618,20 @@ def build_plan(args: argparse.Namespace) -> Plan:
         f" (frontend={frontend} meta={meta} backend={backend})"
     )
     try:
-        related = _add_related(plan, "backend", paths, backend)
-        _add_related(plan, "frontend", paths, frontend)
-        if args.tree_scans:
-            _add_tree_scans(plan, paths, related)
+        minutes = budget_minutes(args.budget_minutes)
+    except ValueError as exc:
+        raise GateCannotSee(f"{exc} -- running nothing (exit 2)") from exc
+    try:
+        chosen = {s: Selection(s, paths, args.tree_scans) for s in ("backend", "frontend")}
+        seconds = {surface: one.seconds() for surface, one in chosen.items()}
+        if not frontend and not _frontend_can_run():
+            seconds["frontend"] = 0.0  # it will not run, so its share is the backend's
+        shares = split_minutes(
+            minutes, frontend_only=frontend and not (backend or meta), seconds=seconds
+        )
+        for surface, one in chosen.items():
+            one.fit(shares[surface])
+            _add_selection(plan, one, frontend if surface == "frontend" else backend)
     except SelectionUntrustworthy as exc:
         raise GateCannotSee(f"cannot select related tests -- running nothing (exit 2): {exc}") from exc
     return plan
@@ -570,7 +653,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tree-scans", action="store_true",
                         help="also run every backend test that scans a whole tree when "
                              "the diff touches anything outside website/, plus CI's "
-                             "leaf-lane gates for a test/ change (a pre-push tier)")
+                             "leaf-lane gates for a test/ change, and every frontend spec "
+                             "that lists a directory when it touches website/ (a pre-push tier)")
+    parser.add_argument("--budget-minutes", metavar="N",
+                        help="CPU minutes of tests to run on both surfaces together, the "
+                             "most likely to fail first; CI runs the rest (default: "
+                             f"${BUDGET_ENV}, else {DEFAULT_MINUTES:.0f}; 0 for no limit)")
+    parser.add_argument("--pytest-args", metavar="ARGS", default="",
+                        help="more options for the backend runs, as one quoted string: CI "
+                             "deselects there what its own shards deselect")
     parser.add_argument("--fail-fast", action="store_true",
                         help="stop at the first failing command instead of running the rest")
     args = parser.parse_args(argv)
@@ -582,6 +673,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"local-gate: {exc}", file=sys.stderr)
         return 2
 
+    more = shlex.split(args.pytest_args)
+    for _label, cmd, _cwd in plan.commands:
+        if more and "pytest" in cmd:
+            at = cmd.index("pytest") + 1
+            cmd[at:at] = more
     print(f"local-gate: {plan.reason}", file=sys.stderr)
     for note in plan.notes:
         print(f"  {note}", file=sys.stderr)
@@ -614,7 +710,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.fail_fast:
                 break
             continue
-        if proc.returncode != 0:
+        # pytest's 5 is "no test left": --pytest-args deselected all of them.
+        if proc.returncode != 0 and not (more and proc.returncode == 5 and "pytest" in cmd):
             print(f"local-gate: [{label}] FAILED (rc={proc.returncode})", file=sys.stderr)
             if proofs is not None:
                 proofs.forget(cmd, cwd)

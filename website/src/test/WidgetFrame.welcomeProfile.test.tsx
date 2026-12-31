@@ -83,9 +83,11 @@ describe('the welcome widget frame profile', () => {
     vi.spyOn(window, 'open').mockReturnValue(null)
     await frameIn(container)
     ;(container.querySelector('button[aria-label="Open in new tab"]') as HTMLButtonElement).click()
-    expect(wrapper).toContain('<iframe')
-    const scripts = Array.from(new DOMParser().parseFromString(wrapper, 'text/html').body.querySelectorAll(':scope > script'))
-    expect(scripts.map(s => s.textContent ?? '').some(t => t.includes('kirocrew-dashboard:open'))).toBe(false)
+    await waitFor(() => expect(wrapper).toContain('<iframe'))
+    // No link bridge of any kind: neither inline text nor the bridge file. The
+    // tab's one script is its frame loader, which opens no links.
+    const scripts = new DOMParser().parseFromString(wrapper, 'text/html').querySelectorAll('script')
+    expect(Array.from(scripts).map((el) => el.hasAttribute('data-popout-frame-loader'))).toEqual([true])
   })
 
   it('offers no star, so it is never saved where the chat profile would draw it', async () => {

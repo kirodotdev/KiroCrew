@@ -1,8 +1,8 @@
 """``kirocrew.webhook.requests`` over the WHOLE population it claims to count.
 
 The series says it counts every inbound request the endpoint decides, and the
-run-history ring is only part of that: ``api_hooks_agent`` turns a request away
-in twenty-one places before any run exists to record. The branch that motivated
+run-history ring is only part of that: the two webhook routes and the admission they
+share turn a request away in twenty-five places before any run exists to record. The branch that motivated
 these tests is the per-source auth throttle -- a rotated credential produces a
 few ``unauthorized`` runs, the throttle then trips, and if the throttled refusal
 counted nothing the series would fall to zero while the integration was still
@@ -16,8 +16,8 @@ Three layers:
   recorder is broken, since a refusal path must answer its caller regardless;
 * the endpoint -- each refusal branch driven through the real handler, asserting
   its outcome AND its unchanged HTTP answer, plus an AST sweep proving no branch
-  in the function was missed. The sweep is the anti-regression: the defect this
-  fixes was one forgotten branch among twenty-one, so "a human read them all" is
+  in those functions was missed. The sweep is the anti-regression: the defect this
+  fixes was one forgotten branch among many, so "a human read them all" is
   not the bar.
 """
 
@@ -32,6 +32,7 @@ from webhooks_api_helpers import _payload, _req, wired_fixture  # noqa: F401
 
 from kiro_crew import webhooks
 from kiro_crew.dashboard.handlers import hooks as H
+from kiro_crew.dashboard.handlers import hooks_webhook_admission, webhook_connections
 from kiro_crew.metrics import events as ev
 
 
@@ -65,9 +66,7 @@ def _one(rec):
     return calls[0]["attrs"]["outcome"]
 
 
-# ---------------------------------------------------------------------------
 # the enum and the fold
-# ---------------------------------------------------------------------------
 
 
 def test_refusal_members_are_not_recordable_outcomes():
@@ -108,15 +107,14 @@ def test_count_request_is_the_only_emitter_of_the_series():
     assert "count_request" in record_src
     assert "emit_counter" not in record_src
 
-    endpoint_src = inspect.getsource(H.api_hooks_agent)
-    assert "count_request" in endpoint_src
-    assert "emit_counter" not in endpoint_src
-    assert "WEBHOOK_REQUESTS" not in endpoint_src
+    for module, name in _ENDPOINTS:
+        endpoint_src = inspect.getsource(getattr(module, name))
+        assert "count_request" in endpoint_src
+        assert "emit_counter" not in endpoint_src
+        assert "WEBHOOK_REQUESTS" not in endpoint_src
 
 
-# ---------------------------------------------------------------------------
 # count_request -- one increment, and nothing else
-# ---------------------------------------------------------------------------
 
 
 def test_count_request_adds_exactly_one(rec):
@@ -154,9 +152,7 @@ def test_nothing_is_recorded_with_telemetry_off():
         webhooks.count_request(webhooks.METRIC_OUTCOME_THROTTLED)
 
 
-# ---------------------------------------------------------------------------
 # the endpoint's refusal branches
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -234,18 +230,27 @@ async def test_a_recorded_refusal_is_counted_once_not_twice(rec, wired):  # noqa
     assert [r["outcome"] for r in webhooks.run_store().list_runs()] == ["unauthorized"]
 
 
-# ---------------------------------------------------------------------------
 # completeness -- the guard against the defect recurring
-# ---------------------------------------------------------------------------
 
 
-def _endpoint_tree():
-    path = pathlib.Path(H.__file__)
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+#: The two routes and the admission they share: every place a webhook call is answered.
+_ENDPOINTS = (
+    (H, "api_hooks_agent"),
+    (hooks_webhook_admission, "admit_webhook_call"),
+    (webhook_connections, "api_hooks_send"),
+)
+
+endpoints = pytest.mark.parametrize(
+    ("module", "name"), _ENDPOINTS, ids=[name for _module, name in _ENDPOINTS]
+)
+
+
+def _endpoint_tree(module=H, name="api_hooks_agent"):
+    tree = ast.parse(pathlib.Path(module.__file__).read_text(encoding="utf-8"))
     return next(
         n
         for n in ast.walk(tree)
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "api_hooks_agent"
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name
     )
 
 
@@ -262,23 +267,27 @@ def _counter_lines(fn):
 def _record_lines(fn):
     """Lines in *fn* that write a run, which counts for itself."""
     return sorted(
-        n.lineno for n in ast.walk(fn) if isinstance(n, ast.Attribute) and n.attr == "record"
+        n.lineno
+        for n in ast.walk(fn)
+        if (isinstance(n, ast.Attribute) and n.attr == "record")
+        or (isinstance(n, ast.Name) and n.id == "_record")
     )
 
 
-def test_every_refusal_branch_is_counted():
+@endpoints
+def test_every_refusal_branch_is_counted(module, name):
     """Every way the endpoint can answer reaches the counter: directly through
     ``count_request``, or through the ``record`` call that counts for itself.
-    The accepted path is the one permitted exception.
+    The accepted agent run is the one permitted exception: it records its own end.
 
     Read off the function's own syntax tree rather than from a list kept here,
-    because the defect this closes was ONE forgotten branch among twenty-one. A
+    because the defect this closes was ONE forgotten branch among many. A
     guarantee resting on a reviewer having checked them all reproduces it; this
     fails the moment a new branch answers without counting.
     """
-    fn = _endpoint_tree()
+    fn = _endpoint_tree(module, name)
     counters, records = _counter_lines(fn), _record_lines(fn)
-    source = pathlib.Path(H.__file__).read_text(encoding="utf-8").splitlines()
+    source = pathlib.Path(module.__file__).read_text(encoding="utf-8").splitlines()
 
     uncounted = []
     for node in ast.walk(fn):
@@ -295,7 +304,7 @@ def test_every_refusal_branch_is_counted():
         uncounted.append(node.lineno)
 
     accepted = [ln for ln in uncounted if "accepted" in source[ln - 1]]
-    assert len(accepted) == 1, "the accepted path should be the one uncounted answer"
+    assert len(accepted) == (name == "api_hooks_agent"), "only an accepted run is uncounted"
     assert (
         uncounted == accepted
     ), "these refusal branches answer without reaching the counter: " + ", ".join(
@@ -306,9 +315,9 @@ def test_every_refusal_branch_is_counted():
 def test_every_counted_refusal_names_a_declared_member():
     """No branch may invent an outcome string: the series key stays closed, and
     naming a constant rather than a literal keeps the enum in one place."""
-    fn = _endpoint_tree()
     seen = []
-    for node in ast.walk(fn):
+    trees = [_endpoint_tree(module, name) for module, name in _ENDPOINTS]
+    for node in (node for tree in trees for node in ast.walk(tree)):
         if not isinstance(node, ast.Call):
             continue
         if (getattr(node.func, "attr", None) or getattr(node.func, "id", None)) != "count_request":
@@ -319,7 +328,7 @@ def test_every_counted_refusal_names_a_declared_member():
         assert value in webhooks.METRIC_OUTCOMES
         seen.append(value)
 
-    assert len(seen) == 21, f"expected 21 counted refusals, found {len(seen)}"
+    assert len(seen) == 25, f"expected 25 counted refusals, found {len(seen)}"
     # Every refusal member is reached by some branch: a declared member no
     # branch emits would be a documented series that can never appear.
     assert set(seen) == webhooks.METRIC_REFUSAL_OUTCOMES | {webhooks.OUTCOME_UNAUTHORIZED}

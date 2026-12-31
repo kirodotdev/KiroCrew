@@ -1,11 +1,11 @@
 // SettingsSelect wraps Radix Select, which needs pointer APIs jsdom lacks; the
-// Display panel's View section renders one (Language), so the same lightweight
-// mock DisplayPanel.language.test.tsx uses stands in for it.
+// General page renders two (Language, Touch layout), so the same lightweight
+// mock GeneralSettings.language.test.tsx uses stands in for it.
 vi.mock('@radix-ui/react-select', async () => await import('./__mocks__/@radix-ui/react-select'))
 
 /**
- * The "Show search in the top bar" Settings switch (Settings -> Display ->
- * View): it starts on, writes `mc-topbar-search` through usePersistedBool
+ * The "Show search in the top bar" Settings switch (Settings -> General ->
+ * Controls): it starts on, writes `mc-topbar-search` through usePersistedBool
  * ('1' / '0'), and a same-tab reader of that key follows it live, even when the
  * store refuses the write. The probe below stands in for useAppShell, which
  * reads the same key; usePersistedBool.test.ts covers the hook itself. The
@@ -15,40 +15,9 @@ vi.mock('@radix-ui/react-select', async () => await import('./__mocks__/@radix-u
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { fireEvent, screen } from '@testing-library/react'
-import React from 'react'
 
-import { renderWithProviders } from './helpers'
+import { renderGeneralSettings } from './generalSettingsTestHelpers'
 import { usePersistedBool } from '../hooks/usePersistedBool'
-
-vi.mock('../hooks/ZoomProvider', () => ({
-  useZoomCtx: () => ({
-    zoom: 100, zoomSupported: true, zoomIn: vi.fn(), zoomOut: vi.fn(), reset: vi.fn(),
-    family: 'sans', setFontFamily: vi.fn(), cycleFamily: vi.fn(),
-  }),
-}))
-vi.mock('../hooks/useTheme', () => ({
-  useTheme: () => ({
-    preference: 'dark', setTheme: vi.fn(), colorTheme: 'default', setColorTheme: vi.fn(),
-    allThemes: [{ value: 'default', label: 'Default', custom: false }], theme: 'dark',
-    themeVersion: 0, themeSwitching: false, addCustomTheme: vi.fn(), deleteCustomTheme: vi.fn(),
-    loadCustomThemes: vi.fn(),
-  }),
-  ThemeProvider: ({ children }: { children: React.ReactNode }) => children,
-  CUSTOM_THEMES_CHANGED_EVENT: 'custom-themes-changed',
-}))
-vi.mock('../hooks/useUIMode', () => ({
-  useUIMode: () => ({ uiMode: 'chat', setUIMode: vi.fn(), toggleUIMode: vi.fn() }),
-  UIModeProvider: ({ children }: { children: React.ReactNode }) => children,
-}))
-vi.mock('../hooks/useSessionPalette', () => ({
-  useSessionPalette: () => ({
-    paletteColors: ['#ff0000', '#00ff00', '#0000ff'], colorMode: 'tint' as const,
-    paletteName: 'trailhead', intensity: 'clear',
-    boost: { activePct: [60, 60, 60], idlePct: [30, 30, 30] },
-  }),
-}))
-
-import { DisplayPanel } from '../pages/settings/DisplayPanel'
 
 const KEY = 'mc-topbar-search'
 
@@ -59,7 +28,7 @@ function HeaderProbe() {
 }
 
 function renderSwitchAndProbe() {
-  renderWithProviders(<><DisplayPanel /><HeaderProbe /></>, { route: '/settings?tab=display&sub=view' })
+  renderGeneralSettings(<HeaderProbe />)
   return screen.getByRole('switch', { name: 'Show search in the top bar' })
 }
 
@@ -68,13 +37,12 @@ afterEach(() => {
   localStorage.removeItem(KEY)
 })
 
-describe('Settings → Display → View switch', () => {
-  it('sits under Translucent panels, starts on, and writes the setting both ways', () => {
+describe('Settings → General → Controls top bar search switch', () => {
+  it('is the first switch under Touch screen layout, starts on, and writes the setting both ways', () => {
     const toggle = renderSwitchAndProbe()
-    const switches = screen.getAllByRole('switch')
-    const glass = switches.findIndex(s => s.getAttribute('aria-label') === 'Translucent panels')
-    expect(glass).toBeGreaterThanOrEqual(0)
-    expect(switches.indexOf(toggle)).toBe(glass + 1)
+    // Language and Touch screen layout above it are selects, so it is the
+    // page's first switch.
+    expect(screen.getAllByRole('switch').indexOf(toggle)).toBe(0)
     expect(toggle).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByTestId('header-probe')).toHaveTextContent('shown')
 

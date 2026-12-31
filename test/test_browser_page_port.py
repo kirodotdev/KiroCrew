@@ -28,6 +28,7 @@ from test_browser_ops_route import _no_stream, _request, _Supervisor
 from kiro_crew.apps import browser_page_port as port_mod
 from kiro_crew.apps.browser_page_port import PagePort
 from kiro_crew.browser_harness import live_hub as hub_mod
+from kiro_crew.browser_harness import windows
 from kiro_crew.dashboard.handlers import browser_ops as mod
 from kiro_crew.dashboard.handlers import browser_policy as policy
 from kiro_crew.testing.wait import await_until, until_parked
@@ -87,6 +88,85 @@ async def test_an_sdk_navigate_to_the_metadata_address_never_leaves_the_gateway(
     assert started == [] and sup.calls == []
 
 
+def _fronted_gateway() -> Any:
+    """A gateway Application whose trusted front serves one public origin."""
+    from aiohttp import web
+
+    from kiro_crew.dashboard import trusted_front
+
+    http_app = web.Application()
+    http_app[trusted_front.TRUSTED_FRONT_APP_KEY] = trusted_front.GateRef(
+        settings=trusted_front.Settings(
+            mode="signed", port=8444, origins=frozenset({"https://front.example.test"})
+        )
+    )
+    return http_app
+
+
+@pytest.mark.parametrize("handle", ["http_app", "gateway_app"])
+async def test_an_sdk_navigate_to_a_trusted_front_origin_never_leaves_the_gateway(
+    monkeypatch, handle
+):
+    """With the handle an app that declares a route holds, and with the one every
+    app's browser SDK is built with."""
+    from kiro_crew.apps import browser_sdk
+
+    sup = _Supervisor()
+    started = _sup(monkeypatch, sup)
+    monkeypatch.setattr(browser_sdk, "verb_refusal", lambda app, verb: None)
+    state = _State(_Slot("foo-1", "foo"))
+    sdk = browser_sdk.BrowserSDK("foo", **{handle: _fronted_gateway()})
+    out = await sdk.page("foo-1", state=state).navigate("https://front.example.test/chat")
+    assert out["ok"] is False and out["code"] == "url_blocked"
+    # Refused before the browser was even started: nothing was requested.
+    assert started == [] and sup.calls == []
+
+
+async def test_an_app_with_no_route_names_the_gateway_to_the_navigate_gate(tmp_path):
+    """Such an app holds no ``http_app``; its browser SDK is still built with the
+    Application, which the gate reads and a ``page`` call never reads for the state."""
+    from kiro_crew.apps import browser_sdk
+    from kiro_crew.apps.context import build_app_context
+
+    http_app = _fronted_gateway()
+    http_app["state"] = _State(_Slot("foo-1", "foo"))
+    ctx = build_app_context(
+        "foo", tmp_path / "data", permissions={"browser": ["read"]}, turn_host=http_app
+    )
+    assert ctx.http_app is None and ctx.browser_sdk is not None
+    port = ctx.browser_sdk.page("foo-1", state=_State(_Slot("foo-1", "foo")))
+    assert mod._own_origins(port._caller()) == ("https://front.example.test",)
+    with pytest.raises(browser_sdk.BrowserRefused) as refused:
+        ctx.browser_sdk.page("foo-1")
+    assert refused.value.code == "no_state"
+
+
+@pytest.mark.parametrize("front", ["off", "no_origin"])
+async def test_with_no_front_origin_an_apps_page_port_carries_no_origin(tmp_path, front):
+    """The feature off, or on with no origin configured: an app's port carries no
+    origin, so one of the gateway's own names is not refused for it."""
+    from aiohttp import web
+
+    from kiro_crew.apps.context import build_app_context
+    from kiro_crew.dashboard import trusted_front
+
+    http_app = web.Application()
+    http_app["allowed_origins"] = {"https://dash.example.test"}
+    if front == "no_origin":
+        http_app[trusted_front.TRUSTED_FRONT_APP_KEY] = trusted_front.GateRef(
+            settings=trusted_front.Settings(mode="signed", port=8444)
+        )
+    ctx = build_app_context(
+        "foo", tmp_path / "data", permissions={"browser": ["read"]}, turn_host=http_app
+    )
+    assert ctx.browser_sdk is not None
+    port = ctx.browser_sdk.page("foo-1", state=_State(_Slot("foo-1", "foo")))
+    own = mod._own_origins(port._caller())
+    assert own == ()
+    # The navigate gate's own predicate, with what the port carries.
+    assert mod.committed_url_allowed("https://dash.example.test/chat", own) is True
+
+
 async def test_a_direct_post_to_the_route_is_refused_by_the_same_gate(monkeypatch):
     sup = _Supervisor()
     started = _sup(monkeypatch, sup)
@@ -114,13 +194,14 @@ async def test_an_sdk_click_waits_for_the_lock_a_bot_op_holds(monkeypatch):
     sup = _Supervisor()
     _sup(monkeypatch, sup)
     _no_stream(monkeypatch)
-    await mod._OP_LOCK.acquire()  # the Bot's op, mid-run
+    lock = windows.window_lock("foo-1")
+    await lock.acquire()  # the Bot's op on the same slot's window, mid-run
     try:
         click = asyncio.ensure_future(_port().click("e1"))
-        await until_parked(mod._OP_LOCK, describe=lambda: "the SDK click awaits the lock")
+        await until_parked(lock, describe=lambda: "the SDK click awaits the window lock")
         assert sup.calls == [], "nothing of the SDK op ran inside the Bot's"
     finally:
-        mod._OP_LOCK.release()
+        lock.release()
     out = await await_until(click, what="the SDK click")
     assert sup.calls, "it ran once the lock was free"
     assert isinstance(out, dict) and "ok" in out

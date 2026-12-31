@@ -13,11 +13,17 @@ argument, so the only place to decide is its ``connect`` method, which
 :class:`ProxySelectingSocketModeClient` overrides. The choice itself is
 :func:`select_socket_mode_proxy`:
 
-* the destination host is on the bypass list -> connect directly. The list is
+* the destination host is on the bypass list (``NO_PROXY``, plus the OS list
+  when the route comes from the OS settings) -> connect directly. The list is
   matched against the bare host as well as ``host:port``, because macOS
   matches its exception patterns against the whole string and ``*.slack.com``
   never matches ``wss-primary.slack.com:443``;
-* otherwise websockets' own precedence picks the proxy;
+* otherwise websockets' own precedence (``wss``, then SOCKS, then HTTPS for a
+  ``wss://`` URL) picks the proxy from the environment, or from the OS settings
+  when the environment sets no proxy variable besides ``NO_PROXY``. A lone
+  ``NO_PROXY`` lists bypass hosts and names no route, but ``getproxies()``,
+  which websockets reads, would return the environment mapping and hide the OS
+  proxy behind it;
 * a SOCKS pick is kept when ``python-socks`` is importable, else replaced by
   the HTTPS, then HTTP, proxy -- the same entries every other Kiro Crew HTTP
   client uses (``kiro_crew.http_proxy.resolve_proxy``);
@@ -26,6 +32,14 @@ argument, so the only place to decide is its ``connect`` method, which
   change. It never falls back to a direct connection: a configured proxy may
   be the only way out of the network, and silently routing around it would
   hide that.
+
+Importing this module also quietens the SDK's ``slack_sdk.socket_mode.websockets``
+logger for every client built from it (the gateway's and the owner-claim probe's): the
+level goes to WARNING, and the one ERROR the SDK recovers from by itself, the idle
+connection drop its receive loop reports (``Failed to receive or enqueue a message:
+ConnectionClosed...``, a missed keepalive pong included), is lowered to WARNING. Every
+other ERROR on that logger keeps its level: a recv failure of another kind, a failed
+reconnect, a failed WSS URL request, a listener exception.
 """
 
 from __future__ import annotations
@@ -34,14 +48,45 @@ import asyncio
 import importlib
 import logging
 import urllib.parse
-import urllib.request
 from typing import Any
 
 import websockets
 import websockets.uri
 from slack_sdk.socket_mode.websockets import SocketModeClient
 
+from kiro_crew import http_proxy
+
 logger = logging.getLogger(__name__)
+
+_SDK_SOCKET_LOGGER = "slack_sdk.socket_mode.websockets"
+
+# The SDK logs an idle connection drop (no close frame, a missed keepalive pong, a
+# clean close) at ERROR from its receive loop, then reconnects by itself, so that
+# record is lowered to WARNING. The SDK writes the line as one preformatted string,
+# so the match is on its text: a release that rewords it brings the ERROR back, and
+# test_slack_sdk_idle_drop_log_level.py drives the real loop to catch that.
+_RECOVERED_DROP_PREFIX = "Failed to receive or enqueue a message: ConnectionClosed"
+
+
+class _IdleDropToWarning(logging.Filter):
+    """Lower the SDK's recovered idle-drop record to WARNING; pass every other record as is."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if (
+            record.levelno == logging.ERROR
+            and isinstance(record.msg, str)
+            and record.msg.startswith(_RECOVERED_DROP_PREFIX)
+        ):
+            record.levelno = logging.WARNING
+            record.levelname = logging.getLevelName(logging.WARNING)
+        return True
+
+
+# WARNING suppresses the SDK's INFO (session established, reconnecting) and DEBUG
+# (every message and ping). ERROR still passes for the failures the SDK does not
+# recover from on its own; only the idle drop above is lowered.
+logging.getLogger(_SDK_SOCKET_LOGGER).setLevel(logging.WARNING)
+logging.getLogger(_SDK_SOCKET_LOGGER).addFilter(_IdleDropToWarning())
 
 # websockets 15 is the first release that detects a proxy, and the first whose
 # ``connect`` accepts ``proxy=``. Older releases always connect directly.
@@ -73,13 +118,23 @@ def _is_socks(proxy: str) -> bool:
     return urllib.parse.urlparse(proxy).scheme.lower().startswith("socks")
 
 
-def _bypassed(uri: str) -> bool:
-    parsed = urllib.parse.urlparse(uri)
-    host = parsed.hostname or ""
-    if not host:
-        return False
-    port = parsed.port or (443 if parsed.scheme == "wss" else 80)
-    return bool(urllib.request.proxy_bypass(host) or urllib.request.proxy_bypass(f"{host}:{port}"))
+def _proxies(env: dict[str, str]) -> dict[str, str]:
+    """*env*, the environment's proxy map, or the OS settings when it names no proxy."""
+    if http_proxy.names_proxy(env):
+        return env
+    return http_proxy._system_proxies()
+
+
+def _websockets_pick(uri: str, proxies: dict[str, str]) -> str | None:
+    """``websockets.uri.get_proxy``'s choice for *uri*, made from *proxies*."""
+    secure = websockets.uri.parse_uri(uri).secure
+    for scheme in ("wss", "socks", "https") if secure else ("ws", "socks", "https", "http"):
+        proxy = proxies.get(scheme)
+        if proxy:
+            if scheme == "socks" and proxy.startswith("http://"):
+                return "socks5h://" + proxy[len("http://") :]
+            return proxy
+    return None
 
 
 def select_socket_mode_proxy(uri: str) -> str | None:
@@ -88,12 +143,15 @@ def select_socket_mode_proxy(uri: str) -> str | None:
     Raises :class:`SocksProxyUnavailable` when the only proxy configured for
     ``uri`` is a SOCKS one and ``python-socks`` is not installed.
     """
-    if _ws_get_proxy is None or _bypassed(uri):
+    if _ws_get_proxy is None:
         return None
-    proxy: str | None = _ws_get_proxy(websockets.uri.parse_uri(uri))
+    env = http_proxy.proxy_environment()
+    if http_proxy.is_bypassed(uri, env):
+        return None
+    proxies = _proxies(env)
+    proxy = _websockets_pick(uri, proxies)
     if proxy is None or not _is_socks(proxy) or _socks_supported():
         return proxy
-    proxies = urllib.request.getproxies()
     for scheme in ("https", "http"):
         candidate = proxies.get(scheme)
         if candidate and not _is_socks(candidate):

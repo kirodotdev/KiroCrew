@@ -150,7 +150,7 @@ def _bounded_workspaces(scan: _Scan, workspaces: set[str]) -> list[str]:
         # candidate read, and check each COMPONENT as well as the total: the
         # filesystem limit that bites first is NAME_MAX (255), not PATH_MAX, so a
         # 301-char path passes a total-length test and still fails to stat.
-        # _exists_safe now absorbs that, but rejecting here is what gives the
+        # _exists_safe absorbs that, but rejecting here is what gives the
         # user a reason in the "Not imported" list instead of a silent skip.
         if len(candidate) > _MAX_WORKSPACE_PATH_CHARS or any(
             len(part) > _MAX_WORKSPACE_COMPONENT_CHARS for part in expanded.parts
@@ -253,8 +253,13 @@ def _gemini_project_workspaces(scan: _Scan, root: Path) -> set[str]:
             # the same class of foreign-input failure the ``_exists_safe``
             # helpers absorb. Refuse the one bad URI with its own skip reason
             # instead of letting the whole scan escape as an HTTP 500.
+            # A POSIX path that starts with ``//`` is kept as it is for the network
+            # check below: from Python 3.14 ``url2pathname`` refuses ``//<host>/...``
+            # there, or drops the host when it is this machine's own name.
+            encoded = uri[len(_GEMINI_FILE_URI_SCHEME) :]
+            kept = os.name == "posix" and encoded.startswith("//")
             try:
-                decoded = url2pathname(uri[len(_GEMINI_FILE_URI_SCHEME) :])
+                decoded = encoded if kept else url2pathname(encoded)
             except (OSError, ValueError):
                 scan.diagnostic("workspaces", "workspace_uri_invalid")
                 continue
@@ -297,7 +302,7 @@ def _scan_gemini(scan: _Scan) -> None:
         )
     configs = root_configs + _parse_configs(scan, project_configs)
     # Diagnose the NORMALIZED view so both passes agree on what is excluded:
-    # on the raw view an EMPTY ``env`` scored as a credential field (the key
+    # on the raw view an EMPTY ``env`` scores as a credential field (the key
     # matches ``_SECRET_KEY_RE``) even though normalization drops it and
     # nothing is actually withheld from the import. Normalization only
     # rewrites ``mcpServers`` entries losslessly — a populated ``env`` is kept

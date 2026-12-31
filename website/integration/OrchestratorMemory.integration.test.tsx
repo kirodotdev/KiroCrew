@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { renderWithProviders } from './helpers'
@@ -39,11 +39,17 @@ async function ready() {
   await waitFor(() => expect(toggle()).toBeEnabled())
 }
 
+/** Every setup row starts closed. A deep link opens this one by itself. */
+async function openRow() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Kiro Agent', expanded: false }))
+  await ready()
+}
+
 describe('Kiro Memory setting', () => {
   it('labels the preview and explains read-only memory without opting in when the info tip opens', async () => {
     const user = userEvent.setup()
     open()
-    await ready()
+    await openRow()
     const row = toggle().closest('[data-setting-key]') as HTMLElement
     const label = within(row).getByText('Kiro Memory')
     const badge = within(row).getByText('Preview')
@@ -54,10 +60,14 @@ describe('Kiro Memory setting', () => {
     expect(label.compareDocumentPosition(badge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(badge.compareDocumentPosition(info) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(toggle()).toHaveAccessibleName('Kiro Memory')
-    expect(within(row).getByText('Use existing Kiro memories in personal chats. Changes apply when an agent session starts; start a new chat to use the updated setting.')).toBeVisible()
+    // The explanation lives in the info tip only; the row carries no line under it.
+    expect(within(row).queryByText(/Use existing Kiro memories/)).toBeNull()
 
     await user.click(info)
-    expect(await screen.findByRole('tooltip')).toHaveTextContent("Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged.")
+    const tip = await screen.findByRole('tooltip')
+    expect(tip).toHaveTextContent('Personal chats can read memories saved by other Kiro clients, read-only.')
+    expect(tip).toHaveTextContent('Off, Kiro Agent chats here read none of them')
+    expect(tip).toHaveTextContent('Applies from the next new chat.')
     expect(toggle()).toHaveAttribute('aria-checked', 'false')
     expect(writes).toEqual([])
     await user.keyboard('{Escape}')
@@ -68,7 +78,7 @@ describe('Kiro Memory setting', () => {
   it('defaults off, saves both values, and reads the saved value after reopening', async () => {
     const user = userEvent.setup()
     const view = open()
-    await ready()
+    await openRow()
     expect(toggle()).toHaveAttribute('aria-checked', 'false')
     await user.click(toggle())
     await waitFor(() => expect(toggle()).toHaveAttribute('aria-checked', 'true'))
@@ -77,7 +87,7 @@ describe('Kiro Memory setting', () => {
 
     view.unmount()
     open()
-    await ready()
+    await openRow()
     expect(toggle()).toHaveAttribute('aria-checked', 'true')
     await user.click(toggle())
     await waitFor(() => expect(toggle()).toHaveAttribute('aria-checked', 'false'))
@@ -91,7 +101,7 @@ describe('Kiro Memory setting', () => {
     const user = userEvent.setup()
     server.use(http.patch('/api/config/kirocrew', () => HttpResponse.json({ error: 'refused' }, { status: 403 }), { once: true }))
     open()
-    await ready()
+    await openRow()
     await user.click(toggle())
     expect(await screen.findByText('Could not save the Kiro Memory setting. Try again.')).toBeInTheDocument()
     expect(toggle()).toHaveAttribute('aria-checked', 'false')
@@ -105,12 +115,11 @@ describe('Kiro Memory setting', () => {
     const user = userEvent.setup()
     open('/settings/agent?highlight=key%3Aagent.orchestrator_memory')
     await ready()
-    expect(screen.getByRole('radio', { name: 'Kiro Agent' })).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Kiro Agent', expanded: true })).toBeInTheDocument()
     expect(toggle()).toHaveAttribute('aria-checked', 'true')
-    await user.click(screen.getByRole('radio', { name: 'Claude Code' }))
+    await user.click(screen.getByRole('button', { name: 'Claude Code' }))
     expect(screen.queryByRole('switch', { name: 'Kiro Memory' })).toBeNull()
-    await user.click(screen.getByRole('radio', { name: 'Kiro CLI' }))
-    expect(screen.queryByRole('switch', { name: 'Kiro Memory' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Kiro CLI' })).toBeNull()
     expect(writes).toEqual([])
     expect(agent.acp_backend).toBe('claude')
   })
@@ -119,7 +128,7 @@ describe('Kiro Memory setting', () => {
     agent = { acp_backend: 'claude' }
     open(`/settings/agent?highlight=${id}`)
     await ready()
-    expect(screen.getByRole('radio', { name: 'Kiro Agent' })).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Kiro Agent', expanded: true })).toBeInTheDocument()
     expect(writes).toEqual([])
   })
 })

@@ -196,6 +196,35 @@ async def test_a_script_context_lists_creates_opens_and_seeds_a_session(
             ), json.dumps(seeds)[:800]
 
 
+@pytest.mark.asyncio
+async def test_a_script_context_lists_each_sessions_state(
+    gateway_boot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        owner_slot = await gw.post_json("/api/chat/slots", {"title": "Owner chat"})
+
+        with _script_context(gw, tmp_path, monkeypatch) as ctx:
+            cron_slot = await asyncio.to_thread(ctx.open_session, "Nightly triage")
+            rows = await asyncio.to_thread(ctx.list_sessions)
+
+        by_slot = {row["slot"]: row for row in rows}
+        assert {owner_slot["key"], cron_slot} <= set(by_slot), json.dumps(rows)[:800]
+        assert by_slot[cron_slot]["title"] == "Nightly triage"
+        assert by_slot[cron_slot]["status"] == "idle"
+        assert set(by_slot[cron_slot]) == {
+            "slot",
+            "title",
+            "folder_id",
+            "status",
+            "unread",
+            "last_activity",
+            "last_reply",
+        }
+        unread = by_slot[cron_slot]["unread"]
+        assert unread is None or isinstance(unread, bool), json.dumps(rows)[:800]
+
+
 async def _assert_switched_off_refusal(resp) -> None:
     body = await resp.text()
     assert resp.status == 403, body
@@ -367,6 +396,24 @@ async def test_an_owner_opened_slot_stays_user_origin(gateway_boot) -> None:
         slot = gw.state._slots[made["key"]]
         assert slot._origin == SlotOrigin.USER
         assert slot._created_by == ""
+
+
+@pytest.mark.asyncio
+async def test_a_script_context_opens_a_muted_session_and_the_owner_cannot(
+    gateway_boot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        with _script_context(gw, tmp_path, monkeypatch) as ctx:
+            quiet = await asyncio.to_thread(ctx.open_session, "Quiet run", muted=True)
+            loud = await asyncio.to_thread(ctx.open_session, "Loud run")
+        refused = await gw.post("/api/chat/slots", {"name": "Owner tab", "muted": True})
+        refused_body = await refused.text()
+
+        assert (gw.state._slots[quiet].muted, gw.state._slots[loud].muted) == (True, False)
+        assert refused.status == 403, refused_body
+        assert json.loads(refused_body).get("code") == "muted_not_allowed"
+        assert "owner-tab" not in gw.state._slots
 
 
 _OTHER_JOB_ID = "weekly-digest"
@@ -1098,6 +1145,8 @@ async def test_a_cron_closes_its_session_after_a_gateway_restart(
 
         await gw.restart()
         _register_script_job(gw)
+        # The gateway answers before every saved chat is back; this one comes in its turn.
+        await async_wait_until(lambda: key in gw.state._slots)
         assert gw.state._slots[key]._created_by == f"cron:{_JOB_ID}"
 
         with _script_context(gw, tmp_path, monkeypatch) as ctx:
@@ -1119,6 +1168,10 @@ _OWN_SLOT_ROUTES = [
     ("POST", "/workspace", {"workspace": "default"}, (200, None)),
     ("POST", "/agent", {"agent": "kirocrew"}, (200, None)),
     ("POST", "/fork", {}, (400, "no_messages_to_fork")),
+    ("POST", "/stop", {}, (200, None)),
+    ("POST", "/interrupt", {}, (200, None)),
+    # No side panel is open on the cron's slot: the handler's own answer.
+    ("POST", "/side/stop", {}, (409, "side_not_open")),
     ("DELETE", "", None, (200, None)),
 ]
 
@@ -1127,7 +1180,7 @@ _OWN_SLOT_ROUTES = [
 @pytest.mark.parametrize(
     ("method", "suffix", "body", "answer"),
     _OWN_SLOT_ROUTES,
-    ids=["project", "workspace", "agent", "fork", "close"],
+    ids=["project", "workspace", "agent", "fork", "stop", "interrupt", "side-stop", "close"],
 )
 async def test_a_switched_off_gateway_still_admits_a_sandboxed_cron_on_its_own_slot(
     gateway_boot,
@@ -1138,7 +1191,7 @@ async def test_a_switched_off_gateway_still_admits_a_sandboxed_cron_on_its_own_s
     body: dict | None,
     answer: tuple[int, str | None],
 ) -> None:
-    """With ``agent.session_control`` off the five own-slot routes still admit a cron
+    """With ``agent.session_control`` off the own-slot routes still admit a cron
     on a slot it opened, while opening a chat and sending a turn stay refused."""
     from kiro_crew.dashboard.state import SlotOrigin
 
@@ -1168,3 +1221,202 @@ async def test_a_switched_off_gateway_still_admits_a_sandboxed_cron_on_its_own_s
         await _assert_switched_off_refusal(
             await _cron_post(gw, "/api/chat?ws=1", {"slot": slot.key, "message": "Triage."})
         )
+
+
+async def _held_turn(gw, key: str, token: str, job_id: str = ""):
+    """Start a turn on *key*, as the owner or as *job_id*, that streams one chunk and
+    then holds on *token* until it is stopped: no clock ends it under the test."""
+    from kiro_crew.testing.fake_acp_backend import SLOW_CHUNK_TEXT, slow_hold_trigger
+
+    body = {"slot": key, "message": f"{slow_hold_trigger(token)}\nOn-shift check."}
+    if job_id:
+        resp = await _cron_post(gw, "/api/chat?ws=1", body, job_id)
+    else:
+        resp = await gw.post("/api/chat?ws=1", body)
+    text = await resp.text()
+    assert resp.status == 200, text
+    slot = gw.state._slots[key]
+    await async_wait_until(
+        lambda: slot.running and SLOW_CHUNK_TEXT.strip() in json.dumps(slot.messages),
+        describe=lambda: f"the held turn on {token!r} never streamed its first chunk",
+    )
+    return slot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["stop", "interrupt"])
+async def test_a_sandboxed_cron_stops_a_turn_on_its_own_slot_and_not_on_the_owners(
+    gateway_boot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    """Stop and Interrupt from a script's sandbox: refused on the owner's running chat,
+    which runs on, and taken on a slot the job opened, whose turn ends."""
+    from kiro_crew.testing.fake_acp_backend import SLOW_HOLD_DIR_ENV
+
+    # Nothing releases the holds: each turn stays in flight until a Stop reaches it.
+    monkeypatch.setenv(SLOW_HOLD_DIR_ENV, str(tmp_path))
+    _place_cron_calls(monkeypatch, "sandbox")
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        resp = await gw.post("/api/chat/slots", {"name": "Owner chat"})
+        text = await resp.text()
+        assert resp.status == 200, text
+        owners = await _held_turn(gw, json.loads(text)["key"], "owners")
+        own = await _held_turn(gw, await _cron_opens(gw, "On-shift check"), "own", _JOB_ID)
+        if verb == "interrupt":
+            # Interrupt runs the next queued message, so each chat has one waiting.
+            for slot, sender in ((owners, ""), (own, _JOB_ID)):
+                body = {"slot": slot.key, "message": "Next."}
+                queued = await (
+                    _cron_post(gw, "/api/chat?ws=1", body, sender)
+                    if sender
+                    else gw.post("/api/chat?ws=1", body)
+                )
+                assert queued.status == 200, await queued.text()
+                await async_wait_until(
+                    lambda slot=slot: bool(slot._queue), describe=lambda: "nothing was queued"
+                )
+        owners_turn, own_turn = owners.task, own.task
+
+        for _ in range(2):  # a second Stop is the one that hard-kills
+            refused = await _cron_post(gw, f"/api/chat/slots/{owners.key}/{verb}", {})
+            text = await refused.text()
+            assert (refused.status, json.loads(text).get("code")) == (403, "owner_only"), text
+        taken = await _cron_post(gw, f"/api/chat/slots/{own.key}/{verb}", {})
+        text = await taken.text()
+        assert (taken.status, json.loads(text).get("ok")) == (200, True), text
+
+        await async_wait_until(own_turn.done, describe=lambda: "the job's own turn ran on")
+        assert not owners_turn.done() and owners._stop_state == "idle"
+        assert len(owners._queue) == (1 if verb == "interrupt" else 0)
+        # The owner's Stop still works on both.
+        for key in (owners.key, own.key):
+            resp = await gw.post(f"/api/chat/slots/{key}/stop?force=true", {})
+            assert resp.status == 200, await resp.text()
+        await async_wait_until(owners_turn.done, describe=lambda: "the owner's turn ran on")
+
+
+#: A second job, with the shape of a minted id, and the tab the gateway names for it.
+_TAB_JOB_ID = "0badf00d"
+_TAB_NAME = f"cron-{_TAB_JOB_ID}"
+_TAB_JOB_RESULT = "Weekly digest: 3 open items."
+
+#: Names the gateway gives its own tabs, in the spellings a request can carry.
+_GATEWAY_TAB_NAMES = [
+    _TAB_NAME,
+    f"cron-{_TAB_JOB_ID}-1ee7c0de",
+    f"Cron-{_TAB_JOB_ID.upper()}",
+    f"dashboard:{_TAB_NAME}",
+    "workflow-r1",
+]
+
+
+def _register_tab_job(gw):
+    """Record the second job, one that gets a ``cron-<id>`` tab at its run start."""
+    from kiro_crew.cron import CronJob
+
+    job = CronJob(id=_TAB_JOB_ID, name="weekly digest", message="", script="digest.py:run")
+    gw.state.crons._jobs.append(job)
+    return job
+
+
+async def _run_start_and_delivery(gw, job) -> None:
+    """What the gateway does for *job*'s tab around one run: pre-create, then deliver."""
+    from kiro_crew.dashboard import cron_inject
+
+    await cron_inject.ensure_cron_slot(gw.state, job)
+    cron_inject.inject_cron_result_to_dashboard(
+        gw.state,
+        job,
+        _TAB_JOB_RESULT,
+        history=await cron_inject.prefetch_cron_history(gw.state, job.id),
+        dismissed=await cron_inject.prefetch_cron_dismissed(gw.state, job.id),
+        stored_line=await cron_inject.stored_cron_line(gw.state, job.id),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", _GATEWAY_TAB_NAMES)
+async def test_a_cron_key_cannot_open_a_slot_under_a_gateway_tab_name(gateway_boot, name) -> None:
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        _register_tab_job(gw)
+        slots_before = set(gw.state._slots)
+
+        resp = await _cron_post(gw, "/api/chat/slots", {"name": name})
+
+        await _assert_not_creator_refusal(resp)
+        assert set(gw.state._slots) == slots_before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", _GATEWAY_TAB_NAMES)
+async def test_a_cron_key_cannot_seed_a_slot_under_a_gateway_tab_name(gateway_boot, name) -> None:
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        _register_tab_job(gw)
+        slots_before = set(gw.state._slots)
+
+        resp = await _cron_post(gw, "/api/chat?ws=1", {"slot": name, "message": "Seed."})
+
+        await _assert_not_creator_refusal(resp)
+        assert set(gw.state._slots) == slots_before
+
+
+@pytest.mark.asyncio
+async def test_a_cron_key_still_opens_a_slot_whose_name_only_starts_like_cron(gateway_boot) -> None:
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+
+        key = await _cron_opens(gw, "cronjob-notes")
+
+        assert gw.state._slots[key]._created_by == f"cron:{_JOB_ID}"
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_still_mints_a_jobs_tab_and_delivers_into_it(gateway_boot) -> None:
+    async with gateway_boot() as gw:
+        job = _register_tab_job(gw)
+
+        await _run_start_and_delivery(gw, job)
+
+        tab = gw.state._slots[_TAB_NAME]
+        assert tab.linked_session_key == f"cron:{_TAB_JOB_ID}"
+        assert _TAB_JOB_RESULT in json.dumps(tab.messages, default=str)
+
+
+@pytest.mark.asyncio
+async def test_a_jobs_tab_is_never_made_from_another_jobs_slot(gateway_boot) -> None:
+    """A slot one job's script holds under another job's tab name stays that script's own
+    session: the other job's run does not attach to it, so the script's mode change
+    and its turn do not land in the other job's session."""
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.dashboard.state import SlotOrigin
+
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        job = _register_tab_job(gw)
+        # The create route refuses this name, so the slot is placed directly:
+        # this checks the binder on its own, apart from admission.
+        slot = gw.state.get_or_create_slot(_TAB_NAME, origin=SlotOrigin.CRON)
+        slot._created_by = f"cron:{_JOB_ID}"
+
+        await _run_start_and_delivery(gw, job)
+
+        assert gw.state._slots[_TAB_NAME] is slot
+        assert slot.linked_session_key == ""
+        assert _TAB_JOB_RESULT not in json.dumps(slot.messages, default=str)
+
+        resp = await _cron_sets_mode(gw, _TAB_NAME, "trust")
+        assert resp.status == 200, await resp.text()
+        await _seed_and_settle(gw, _TAB_NAME, "The dispatcher's own turn.", _JOB_ID)
+
+        # Both landed on the script's own session, not on the other job's.
+        assert effective_session_key(slot) == f"dashboard:{_TAB_NAME}"
+        log = gw.state.conversation_log
+        job_key = f"cron:{_TAB_JOB_ID}"
+        job_rows = (
+            await asyncio.to_thread(log.read_messages, job_key)
+            if await asyncio.to_thread(log.has_log, job_key)
+            else []
+        )
+        assert "The dispatcher's own turn." not in json.dumps(job_rows, default=str)

@@ -37,8 +37,8 @@ from pathlib import Path
 
 import coverage
 import pytest
-import yaml
 from coverage.exceptions import ConfigError, CoverageWarning
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from scripts.ci import coverage_core
@@ -46,7 +46,7 @@ from scripts.ci import coverage_core
 ROOT = Path(__file__).resolve().parents[1]
 SETUP_CFG = ROOT / "setup.cfg"
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ci.yml"
-WORKFLOW = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+WORKFLOW = load_yaml_file(WORKFLOW_PATH)
 JOBS = WORKFLOW["jobs"]
 # PyYAML reads the workflow's bare `on` key as the boolean True.
 TRIGGERS = sorted(WORKFLOW.get("on") or WORKFLOW[True])
@@ -427,10 +427,12 @@ def test_every_step_that_measures_hands_the_repository_variable_to_the_script():
     steps = [step for job in LANES.values() for step in _coverage_steps(job)]
     for step in steps:
         assert step.get("env", {}).get(SWITCH) == f"${{{{ vars.{SWITCH} }}}}", step["name"]
-    # One variable, read only where a lane measures.
+    # One variable, read only where a lane measures, and once by the shard pin
+    # refresh, whose report names the core the variable selects.
+    readers = {WORKFLOW_PATH.name: len(steps), "shard-pin-refresh.yml": 1}
     for path in sorted(WORKFLOW_PATH.parent.glob("*.yml")):
         text = path.read_text(encoding="utf-8")
-        assert text.count(f"vars.{SWITCH}") == (len(steps) if path == WORKFLOW_PATH else 0)
+        assert text.count(f"vars.{SWITCH}") == readers.get(path.name, 0), path.name
 
 
 @pytest.mark.parametrize("switch", ["", OFF[0]])
@@ -487,7 +489,7 @@ def test_every_combine_download_has_exactly_one_uploading_lane():
 def test_no_env_block_sets_a_switch_variable():
     """An ``env:`` expression can evaluate to '', which coverage.py refuses."""
     for path in sorted(WORKFLOW_PATH.parent.glob("*.yml")):
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        document = load_yaml_file(path)
         for block in _env_blocks(document):
             assert not set(block) & set(coverage_core.SWITCH_ENV), path.name
 

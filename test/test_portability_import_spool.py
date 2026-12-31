@@ -2,10 +2,11 @@
 
 On a host whose ``/tmp`` is a tmpfs, a spool written there is held in RAM for the
 whole upload (up to the 2 GiB import cap). ``_read_upload_file`` therefore spools
-into a per-request directory of ``<data home>/staging``. The data home may be NFS,
-so ``part_stream.stream_part_off_loop`` keeps every filesystem call, the create and
-the discard included, on one worker thread; and the staging leaf is agent-writable,
-so neither the create nor the discard follows a spool name swapped for a link.
+into a per-request directory of ``<data home>/import-staging``, the sandbox-masked leaf
+the extraction uses, never the visible ``staging`` leaf: the upload is an export of a
+data home. The data home may be NFS, so ``part_stream.stream_part_off_loop`` keeps
+every filesystem call, the create and the discard included, on one worker thread; and
+neither the create nor the discard follows a spool name swapped for a link.
 """
 
 from __future__ import annotations
@@ -88,18 +89,21 @@ def home(monkeypatch, tmp_path: Path) -> Path:
 
 
 def _staged(home: Path) -> list[Path]:
-    root = home / staging.STAGING_DIRNAME
+    root = home / staging.IMPORT_STAGING_DIRNAME
     return sorted(root.iterdir()) if root.exists() else []
 
 
-def test_the_spool_lands_under_staging_not_the_system_temp_dir(home: Path) -> None:
+def test_the_spool_lands_under_the_masked_import_leaf_not_the_system_temp_dir(
+    home: Path,
+) -> None:
     payload = b"PK\x03\x04" + b"x" * 200_000
     part = _Part([payload[:100_000], payload[100_000:]])
 
     zip_path, err = asyncio.run(ph._read_upload_file(_Request(part)))  # type: ignore[arg-type]
 
     assert err is None and zip_path is not None
-    assert zip_path.parent.parent == home / staging.STAGING_DIRNAME
+    assert zip_path.parent.parent == home / staging.IMPORT_STAGING_DIRNAME
+    assert not (home / staging.STAGING_DIRNAME).exists()
     assert not zip_path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
     assert zip_path.parent.name.startswith("kc_import_")
     assert zip_path.read_bytes() == payload
@@ -218,7 +222,7 @@ def test_a_spool_name_swapped_for_a_link_is_never_followed(home: Path, tmp_path:
     hidden.mkdir()
     kept = hidden / ph._SPOOL_FILE
     kept.write_bytes(b"not the spool")
-    spool = staging.staging_dir() / "kc_import_swapped"
+    spool = staging.staging_dir(staging.IMPORT_STAGING_DIRNAME) / "kc_import_swapped"
     spool.symlink_to(hidden, target_is_directory=True)
 
     with pytest.raises(pinned_fs.PinnedPathRefusal):

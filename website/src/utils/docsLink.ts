@@ -10,6 +10,8 @@
 // (router, markdown renderer) into anything that wants the function, which both
 // bloats a lazy chunk and breaks a harness that mounts without those providers.
 
+import { safeHttpUrl } from '../lib/safeUrl'
+
 /** Where the shipped docs are published. Same base the Security and Discord
  *  settings panels link to. */
 const DOCS_BASE = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs'
@@ -33,6 +35,17 @@ export const SECRETS_GUIDE_ROUTING_URL = `${SECRETS_GUIDE_URL}#route-the-server-
 export const OAUTH_ENDPOINT_ALLOWLIST_GUIDE_URL =
   'https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/connecting-remote-oauth-mcp-server.md#if-the-host-is-not-recognized-the-oauth-endpoint-allowlist'
 
+/** The install guide's section on every way a Linux host refuses the agent
+ *  sandbox, and the fix for each. The first-run gate and the Security panel's
+ *  Process Sandbox row both link it. */
+export const LINUX_SANDBOX_GUIDE_URL =
+  'https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/install.md' +
+  '#linux-the-agent-sandbox-and-unprivileged-user-namespaces'
+
+/** The shipped security model's section on the OS sandbox: what a host without
+ *  one does instead, on each platform. */
+export const OS_SANDBOX_DOC_URL = `${DOCS_BASE}/security-model.md#os-sandbox`
+
 /**
  * The public URL for a docs filename, or `null` when the value is not one.
  *
@@ -44,6 +57,20 @@ export const OAUTH_ENDPOINT_ALLOWLIST_GUIDE_URL =
 export function tipDocHref(doc: string | undefined): string | null {
   if (!doc || !DOC_FILENAME_RE.test(doc)) return null
   return `${DOCS_BASE}/${doc}`
+}
+
+/**
+ * The href for a tip's rendering-only `doc_link`: an absolute http(s) URL as
+ * written, or a docs filename resolved by `tipDocHref`. Every other value is
+ * `null`: a `javascript:`, `data:` or any other scheme, a protocol-relative
+ * `//host` link, and a URL carrying a user name or password. Only `doc_link`
+ * takes a URL; the backend clears it on generated tips, so it comes from a
+ * hand-authored pool.
+ */
+export function tipLinkHref(link: string | undefined): string | null {
+  if (!link) return null
+  if (!/^https?:\/\//i.test(link)) return tipDocHref(link)
+  return safeHttpUrl(link)
 }
 
 /** A shipped docs file and one heading anchor in it: the registry's

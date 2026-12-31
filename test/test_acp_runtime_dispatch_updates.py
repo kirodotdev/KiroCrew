@@ -400,6 +400,26 @@ async def test_dispatch_cost_and_prompt_tokens_reach_event_complete():
         await _stop_reader(task)
 
 
+def test_handle_update_keeps_the_model_that_answered():
+    rt, _, _ = _make_runtime()
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    longest = "m" * 256
+    for meta, kept in (
+        ({"_claude/model": "model-b"}, "model-b"),
+        ({}, "model-b"),
+        ({"_claude/model": ""}, ""),
+        ({"_claude/model": longest}, longest),
+        ({"_claude/model": longest + "m"}, ""),
+    ):
+        update = {"sessionUpdate": "usage_update", "_meta": meta}
+        msg = JsonRpcMessage(
+            method=METHOD_SESSION_UPDATE, params={"sessionId": "sA", "update": update}
+        )
+        assert handle._handle_update(msg) == []
+        assert handle.last_prompt_stats.answered_by == kept
+
+
 @pytest.mark.parametrize(
     "cost",
     [
@@ -762,9 +782,11 @@ async def test_dispatch_subagent_activity_text():
         )
         _feed(reader, {"id": req_id, "result": {"stopReason": "end_turn"}})
         await await_until(driver, what="the driver finishing its turn")
+        # The child's own redactor may hold a tail until the turn's end flush:
+        # read the text the child's card receives.
         sa = [e for e in events if e.kind == EVENT_SUBAGENT_ACTIVITY]
-        assert len(sa) == 1
-        assert sa[0].text == "hello from sub"
+        assert sa and all(e.sub_session_id == "sub-2" for e in sa)
+        assert "".join(e.text for e in sa) == "hello from sub"
     finally:
         await _stop_reader(task)
 
@@ -805,9 +827,10 @@ async def test_dispatch_subagent_activity_text_is_redacted():
         _feed(reader, {"id": req_id, "result": {"stopReason": "end_turn"}})
         await await_until(driver, what="the driver finishing its turn")
         sa = [e for e in events if e.kind == EVENT_SUBAGENT_ACTIVITY]
-        assert len(sa) == 1
-        assert SAMPLE_AWS_SECRET not in sa[0].text
-        assert "[REDACTED: credential]" in sa[0].text
+        assert sa and all(e.sub_session_id == "sub-3" for e in sa)
+        card_text = "".join(e.text for e in sa)
+        assert SAMPLE_AWS_SECRET not in card_text
+        assert "[REDACTED: credential]" in card_text
     finally:
         await _stop_reader(task)
 

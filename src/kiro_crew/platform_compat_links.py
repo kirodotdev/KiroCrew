@@ -20,6 +20,7 @@ import os
 import pathlib
 import stat
 import sys
+import time
 from ctypes import wintypes
 from pathlib import Path
 from typing import TypeVar
@@ -182,6 +183,36 @@ def resolve_refusing_loops(path: Path) -> Path:
     return resolved
 
 
+#: The errors Python 3.12 and 3.13's ``Path.exists()``, ``is_dir()`` and ``is_symlink()``
+#: read as "absent"; they raised every other ``OSError``.
+_PROBE_ABSENT_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP)
+#: Their Windows twins: ``ERROR_NOT_READY``, ``ERROR_INVALID_NAME`` and error 1921.
+_PROBE_ABSENT_WINERRORS = (21, 123, _WINERROR_CANT_RESOLVE_FILENAME)
+
+
+def stat_unless_absent(
+    path: str | os.PathLike, *, follow_symlinks: bool = True
+) -> os.stat_result | None:
+    """``os.stat(path)``, or ``None`` where Python 3.12's ``Path`` probes read *path* as absent.
+
+    From 3.14, ``Path.exists()``, ``is_dir()`` and ``is_symlink()`` answer ``False`` for
+    every ``OSError``, so a probe the OS refused or failed (``EPERM``, ``ESTALE``, ``EIO``)
+    reads as a missing path; 3.12 and 3.13 raised it. A check that must tell the two apart
+    asks this instead: ``None`` for the errors those versions ignored and for a path
+    ``os.stat`` cannot take, every other ``OSError`` raised.
+    """
+    try:
+        return os.stat(path, follow_symlinks=follow_symlinks)
+    except OSError as exc:
+        if exc.errno in _PROBE_ABSENT_ERRNOS:
+            return None
+        if getattr(exc, "winerror", None) in _PROBE_ABSENT_WINERRORS:
+            return None
+        raise
+    except ValueError:
+        return None
+
+
 def names_a_verbatim_only_file(path: str | os.PathLike) -> bool:
     r"""True when *path* carries Windows' extended-length prefix and its plain
     spelling would name a DIFFERENT file.
@@ -216,7 +247,12 @@ def is_link_or_junction(path: str | os.PathLike) -> bool:
     checks ``islink`` would treat a junction as a real directory and
     ``rmtree`` THROUGH it, destroying the target's contents. Pair with
     :func:`unlink_link_or_junction` to remove one safely.
+
+    On Windows one ``lstat`` answers both: ``islink`` and ``isjunction`` each open the
+    path, and the link screens ask this about every folder of every path they check.
     """
+    if os.name == "nt" and _ISJUNCTION is getattr(os.path, "isjunction", None):
+        return _one_lstat_link_or_junction(path)
     if os.path.islink(path):
         return True
     if _ISJUNCTION is not None:
@@ -225,6 +261,17 @@ def is_link_or_junction(path: str | os.PathLike) -> bool:
         except (OSError, ValueError):
             return False
     return _is_junction_fallback(path)
+
+
+def _one_lstat_link_or_junction(path: str | os.PathLike) -> bool:
+    """``islink(path) or isjunction(path)`` from one ``lstat``, as each of the two reads it."""
+    try:
+        info = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return stat.S_ISLNK(info.st_mode) or (
+        getattr(info, "st_reparse_tag", 0) == _IO_REPARSE_TAG_MOUNT_POINT
+    )
 
 
 def first_linked_ancestor(path: str | os.PathLike) -> str | None:
@@ -248,10 +295,25 @@ def first_linked_ancestor(path: str | os.PathLike) -> str | None:
 
     The leaf is deliberately excluded -- pair this with
     :func:`is_link_or_junction` on the path itself.
+
+    Inside :func:`kiro_crew.link_screen_memo.ancestor_link_memo` each ancestor's
+    answer is kept for the rest of that block, so paths that share parents test
+    each parent once; the order and the first-hit stop are the same.
     """
+    # Deferred: a module-level import binds a new name here, and the platform_compat
+    # facade serves every name of this owner from a pinned set.
+    from kiro_crew.link_screen_memo import active_memo
+
+    memo = active_memo()
     for ancestor in reversed(pathlib.Path(os.fspath(path)).parents):
-        if is_link_or_junction(ancestor):
-            return str(ancestor)
+        key = str(ancestor)
+        linked = None if memo is None else memo.get(key)
+        if linked is None:
+            linked = is_link_or_junction(ancestor)
+            if memo is not None:
+                memo[key] = linked
+        if linked:
+            return key
     return None
 
 
@@ -419,6 +481,11 @@ _WIN_FILE_WRITE_ATTRIBUTES = 0x00000100
 #: ``FILE_READ_ATTRIBUTES``: enough for ``fstat`` and the final path of a handle.
 _WIN_FILE_READ_ATTRIBUTES = 0x00000080
 _WIN_FILE_SHARE_READ_WRITE = 0x00000001 | 0x00000002
+#: ``FILE_SHARE_DELETE``: while a handle that shares it lives, another open may still
+#: rename or delete the name, and the handle follows the renamed file. A log that is
+#: rotated by rename needs it on every handle a writer keeps, or the rotation fails
+#: while that handle lives.
+_WIN_FILE_SHARE_DELETE = 0x00000004
 #: ``FILE_SHARE_READ`` alone. Omitting ``FILE_SHARE_WRITE`` as well makes Windows
 #: refuse any OTHER process's attempt to open the object for writing while this
 #: descriptor lives, which is the one thing a descriptor cannot do on POSIX: there
@@ -667,6 +734,34 @@ class PinnedDirectory:
             _win_unlink_within(self._fd, os.path.join(self._path, name), directory=True)
             return
         os.rmdir(os.path.join(self._path, name))
+
+    def create_file(self, name: str, mode: int = 0o600) -> int:
+        """Create the new file *name* in this directory: a write descriptor.
+
+        Any entry already at the name, a link included, raises ``FileExistsError``. On
+        Windows the name is reached through this directory's NAME, which a junction set
+        in place can redirect while the directory is empty, so the file must really sit
+        in the directory pinned here. One that does not is removed and refused before
+        a byte is written. Release with ``os.close``.
+        """
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        if IS_POSIX:
+            return os.open(name, flags, mode, dir_fd=self._fd)
+        path = os.path.join(self._path, name)
+        fd = os.open(path, flags, mode)
+        if os.name == "nt":
+            try:
+                _win_check_within(self._fd, fd, path)
+            except BaseException:
+                try:
+                    created = _windows_file_identity(fd)
+                finally:
+                    os.close(fd)
+                if created is not None:
+                    unlink_path_if_identity(path, created, directory=False)
+                raise
+        return fd
 
     def child(self, name: str) -> PinnedDirectory:
         """Pin the child directory *name*, reached through this pin.
@@ -1169,7 +1264,16 @@ def open_file_no_reparse(
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         if nonblocking:
             flags |= getattr(os, "O_NONBLOCK", 0)
-        return os.open(os.fspath(path), flags)
+        deadline = time.monotonic() + 1
+        while True:
+            try:
+                return os.open(os.fspath(path), flags)
+            except BlockingIOError:
+                from kiro_crew.atomic_write import on_event_loop
+
+                if on_event_loop() or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.001)
 
     fd = _win_open_without_following(path, deny_write=deny_write)
     try:
@@ -1242,6 +1346,7 @@ def win_open_no_reparse(
     directory: bool,
     links_only: bool = False,
     append: bool = False,
+    share_delete: bool = False,
 ) -> int:  # pragma: no cover
     """Windows: open the object at *path* ITSELF, never through a reparse point.
 
@@ -1249,20 +1354,28 @@ def win_open_no_reparse(
     for listing and must already exist. ``FILE_FLAG_OPEN_REPARSE_POINT`` opens a
     junction or symlink at the name as itself, and the descriptor's own ``fstat``
     then refuses it with ``ELOOP`` -- so nothing is created, read or written
-    through it. The share mode omits ``FILE_SHARE_DELETE``: while the descriptor
-    lives, the object cannot be renamed or deleted. A directory variant refuses a
-    non-directory with ``NotADirectoryError``. ``links_only`` narrows the refusal
-    to a reparse point that stands for another name, as for
-    :func:`open_file_no_reparse`.
+    through it. Unless ``share_delete`` is given, the share mode omits
+    ``FILE_SHARE_DELETE``: while the descriptor lives, the object cannot be renamed
+    or deleted. A directory variant refuses a non-directory with
+    ``NotADirectoryError``. ``links_only`` narrows the refusal to a reparse point
+    that stands for another name, as for :func:`open_file_no_reparse`.
 
     ``append`` opens a file with append-only access so the filesystem places every
     write at end-of-file. It cannot be combined with ``directory``.
+
+    ``share_delete`` adds ``FILE_SHARE_DELETE`` to a file's share mode, so the
+    descriptor pins nothing: another open may rename or delete the file while it
+    lives, and its writes follow the renamed file. A log rotated by rename asks for
+    it on every handle a writer keeps open. It cannot be combined with
+    ``directory``.
 
     The native handle is transferred to a CRT descriptor only on success; release
     it with ``os.close``.
     """
     if append and directory:
         raise ValueError("append cannot be combined with directory")
+    if share_delete and directory:
+        raise ValueError("share_delete cannot be combined with directory")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
     kernel.CreateFileW.argtypes = [
         wintypes.LPCWSTR,
@@ -1282,10 +1395,16 @@ def win_open_no_reparse(
         desired_access = _WIN_FILE_APPEND_DATA | _WIN_FILE_READ_ATTRIBUTES | _WIN_SYNCHRONIZE
     else:
         desired_access = _WIN_GENERIC_READ | _WIN_GENERIC_WRITE
+    if directory:
+        share_mode = _WIN_FILE_SHARE_READ
+    elif share_delete:
+        share_mode = _WIN_FILE_SHARE_READ_WRITE | _WIN_FILE_SHARE_DELETE
+    else:
+        share_mode = _WIN_FILE_SHARE_READ_WRITE
     handle = kernel.CreateFileW(
         os.fspath(path),
         desired_access,
-        _WIN_FILE_SHARE_READ if directory else _WIN_FILE_SHARE_READ_WRITE,
+        share_mode,
         None,
         _WIN_OPEN_EXISTING if directory else _WIN_OPEN_ALWAYS,
         _WIN_FILE_FLAG_BACKUP_SEMANTICS | _WIN_FILE_FLAG_OPEN_REPARSE_POINT,
@@ -1326,7 +1445,8 @@ def open_create_no_reparse(path: str | os.PathLike, mode: int = 0o600) -> int:
     is race-safe against a sibling creator. Windows:
     :func:`win_open_no_reparse` with ``links_only``, refusing a link or junction
     at the name with ``ELOOP`` the same way while a regular file carrying a
-    cloud-files or dedup tag still opens. Never truncates. What was opened is still the
+    cloud-files or dedup tag still opens, and waiting out a short sharing hold
+    (:func:`platform_lock_compat.open_past_sharing_hold`). Never truncates. What was opened is still the
     caller's to check (``fstat``): a directory, FIFO or socket at the name can
     open or fail with its own errno. Release the descriptor with ``os.close``.
     """
@@ -1334,4 +1454,6 @@ def open_create_no_reparse(path: str | os.PathLike, mode: int = 0o600) -> int:
         return platform_lock_compat.open_create_or_existing(
             path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), mode
         )
-    return win_open_no_reparse(path, directory=False, links_only=True)
+    return platform_lock_compat.open_past_sharing_hold(
+        lambda: win_open_no_reparse(path, directory=False, links_only=True), path
+    )

@@ -11,6 +11,10 @@ adding a finer ending changes none of them.
 from __future__ import annotations
 
 from enum import Enum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kiro_crew.subagent import SubagentInfo
 
 
 class SubagentEnding(str, Enum):
@@ -46,6 +50,35 @@ _COARSE: dict[SubagentEnding, str] = {
     SubagentEnding.REAPED: "failed",
     SubagentEnding.FAILED: "failed",
 }
+
+
+#: What an ``INTERRUPTED_BY_PARENT`` ending is told as, after the subject that names
+#: who stopped it ("Stopped by the user", "Stopped"). The parent's completion event
+#: and the sub-agent read tools say it in these same words.
+STOPPED_BEFORE_COMPLETING = (
+    "before completing. Do NOT treat this as a finished result or retry it unprompted."
+)
+#: The same, for a stop that landed as the run finished its whole answer.
+STOPPED_AS_IT_FINISHED = "as it finished its answer. Do NOT retry it unprompted."
+#: The who/why of a run whose start card a person rejected (``SubagentInfo._stop_origin``).
+START_REJECTED_ORIGIN = "the person rejected its start"
+#: What the parent is told of that run, in the words a rejected tool call is told in
+#: (``dashboard/approval_news.py``). Said by the completion event and by every read of it.
+START_REJECTED_NOTE = (
+    "The person rejected the start of this sub-agent. It did not run. Do not start it, or "
+    "another sub-agent for the same work, again unless the person asks for it."
+)
+
+
+def mark_start_rejected(info: SubagentInfo) -> None:
+    """Record that a person said no to *info*'s start card.
+
+    A person's no is a neutral stop, not a failure of the run, so ``error`` stays unset.
+    A refusal nobody answered (no surface, a closed window) is a failure and never comes here.
+    """
+    info.user_stopped = True
+    info.start_rejected = True
+    info._stop_origin = START_REJECTED_ORIGIN
 
 
 def classify_ending(

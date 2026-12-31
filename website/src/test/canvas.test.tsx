@@ -14,7 +14,7 @@ import { fitDash, ovalDash } from '../components/canvas/dashFit'
 import { darker, hexToHsv, hsvToHex, inkOn, luminance, toHex } from '../components/canvas/colorMath'
 import { shapeLook } from '../components/canvas/shapeLook'
 import { swatchName } from '../components/canvas/swatchNames'
-import { copyShapes, pasteClip, restack } from '../components/canvas/canvasEditing'
+import { clipForCanvas, copyShapes, pasteClip, restack } from '../components/canvas/canvasEditing'
 import { STICKER_EDGE, STICKER_EDGE_W } from '../components/canvas/canvasPaint'
 import { connectorRoute, connectorSides, movedSegment, segmentDrag } from '../components/canvas/connectorGeometry'
 
@@ -41,6 +41,22 @@ describe('canvas model', () => {
     const { canvas: pasted, ids: fresh } = pasteClip(emptyCanvas(), copyShapes(many, new Set(many.shapes.map(s => s.id)))!)
     expect(new Set(fresh).size).toBe(5_000)
     expect(new Set(pasted.shapes.map(s => s.id)).size).toBe(5_000)
+  })
+
+  it('a clip pasted into another canvas leaves out its pictures and their connectors', () => {
+    const pic: Shape = { id: 'p', kind: 'image', x: 0, y: 0, w: 100, h: 100, text: '', color: 'white', file: 'assets/x.png' }
+    const b: Canvas = {
+      ...emptyCanvas(), shapes: [pic, sticky('a', 200, 0), sticky('b', 500, 0)],
+      connectors: [{ id: 'pa', from: 'p', to: 'a' }, { id: 'ab', from: 'a', to: 'b' }],
+    }
+    const clip = copyShapes(b, new Set(['p', 'a', 'b']))!
+    expect(clipForCanvas(clip, 'one', 'one')).toBe(clip)
+    expect(clipForCanvas(clip, 'one', undefined)).toBe(clip)
+    const other = clipForCanvas(clip, 'one', 'two')!
+    expect(other.shapes.map(s => s.id)).toEqual(['a', 'b'])
+    expect(other.connectors.map(c => c.id)).toEqual(['ab'])
+    expect(clipForCanvas(copyShapes(b, new Set(['p']))!, 'one', 'two')).toBeNull()
+    expect(clipForCanvas(copyShapes(b, new Set(['a']))!, undefined, 'two')!.shapes.map(s => s.id)).toEqual(['a'])
   })
 
   it('a file that repeats an id keeps both shapes, under different ids', () => {
@@ -352,6 +368,37 @@ describe('the canvas', () => {
     expect(screen.getByTestId('canvas-shape-editor')).toBeTruthy()
   })
 
+  it('arrow keys nudge the selection to the next grid snap point, one undo step each', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 5, 12, 'A'), sticky('b', 300, 300, 'B')] }} />)
+    press(20, 30)
+    release(20, 30)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowRight' }) })
+    // Off-grid x lands on the next snap point; y is untouched.
+    expect(latest().shapes[0]).toMatchObject({ x: 12, y: 12 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowRight' }) })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowUp' }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 24, y: 0 })
+    expect(latest().shapes[1]).toMatchObject({ x: 300, y: 300 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 24, y: 12 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowLeft' }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 12 })
+  })
+
+  it('an arrow key pressed mid-drag is ignored, so the drag stays one undo step', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0, 'A')] }} />)
+    press(100, 100)
+    moveTo(160, 140)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowRight' }) })
+    moveTo(184, 140)
+    release(184, 140)
+    expect(latest().shapes[0]).toMatchObject({ x: 84, y: 36 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 0, y: 0 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 0, y: 0 })
+  })
+
   it('dragging a shape moves it; Delete removes it; undo brings each step back', () => {
     render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0, 'Move me')] }} />)
     press(100, 100)
@@ -378,6 +425,14 @@ describe('the canvas', () => {
     expect(latest().shapes.find(s => s.id === 'c')).toMatchObject({ x: 116, y: 116 })
   })
 
+  it('resize handles are rounded squares and connect dots are circles', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0)] }} />)
+    press(100, 100)
+    release(100, 100)
+    expect(screen.getByTestId('handle-se').style.borderRadius).toBe('4px')
+    expect(screen.getAllByTestId('connect-dot')[0].style.borderRadius).toBe('50%')
+  })
+
   it('a corner handle resizes; a sticky stays square', () => {
     render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0)] }} />)
     press(100, 100)
@@ -387,6 +442,28 @@ describe('the canvas', () => {
     release(290, 260)
     // The dragged corner snaps to (288, 264); a sticky takes the larger side.
     expect(latest().shapes[0]).toMatchObject({ w: 288, h: 288 })
+  })
+
+  it('Shift while drawing a shape keeps it square, and follows Shift pressed or released mid-drag', () => {
+    render(<Harness initial={emptyCanvas()} />)
+    fireEvent.click(screen.getByTestId('tool-ellipse'))
+    press(100, 100)
+    moveTo(290, 160, { shiftKey: true })
+    expect(latest().shapes[0]).toMatchObject({ kind: 'ellipse', x: 96, y: 96, w: 192, h: 192 })
+    moveTo(290, 160)
+    expect(latest().shapes[0]).toMatchObject({ w: 192, h: 60 })
+    release(290, 160)
+  })
+
+  it('Shift on a corner handle scales a shape from the opposite corner at its own proportions', () => {
+    const rect: Shape = { id: 'r', kind: 'rect', x: 96, y: 96, w: 192, h: 96, text: '', color: 'sky' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [rect] }} />)
+    press(150, 150)
+    release(150, 150)
+    act(() => { fireEvent.pointerDown(screen.getByTestId('handle-se'), at(288, 192)) })
+    moveTo(384, 216, { shiftKey: true })
+    release(384, 216)
+    expect(latest().shapes[0]).toMatchObject({ x: 96, y: 96, w: 288, h: 144 })
   })
 
   it('a text box left empty leaves no undo step behind, so Undo never brings back an empty box', () => {
@@ -623,6 +700,54 @@ describe('the canvas', () => {
     // Well clear of every shape, the dots go.
     hover(250, 400)
     expect(screen.queryAllByTestId('connect-dot')).toHaveLength(0)
+  })
+
+  it('a shape on top of another keeps its dots while you reach for one, and an arrow starts from them', () => {
+    const back: Shape = { ...sticky('back', -300, -300), w: 1000, h: 1000 }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [back, sticky('a', 0, 0), sticky('b', 800, 0)] }} />)
+    const hover = (x: number, y: number) => act(() => { fireEvent.pointerMove(canvas(), at(x, y)) })
+    const dots = () => screen.queryAllByTestId('connect-dot')
+    const owner = () => dots()[0]?.getAttribute('data-connect')
+    hover(100, 100)
+    expect(owner()).toBe('a')
+    // Off a's right edge the pointer is over the big shape below: a keeps hover, so its dots stay.
+    hover(214, 100)
+    expect(owner()).toBe('a')
+    const dot = dots()[1]
+    act(() => { fireEvent.pointerMove(dot, at(214, 100)) })
+    act(() => { fireEvent.pointerDown(dot, at(214, 100)) })
+    moveTo(900, 100)
+    release(900, 100)
+    expect(latest().connectors).toEqual([expect.objectContaining({ from: 'a', to: 'b', fromSide: 'right' })])
+  })
+
+  it('a shape inside a section keeps its dots when the margin reaches the section title', () => {
+    const section: Shape = { id: 'sec', kind: 'section', x: 0, y: 0, w: 600, h: 500, text: 'To do', color: 'smoke' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [section, sticky('a', 100, 10)] }} />)
+    const hover = (x: number, y: number) => act(() => { fireEvent.pointerMove(canvas(), at(x, y)) })
+    hover(200, 100)
+    hover(200, -14)
+    expect(screen.getAllByTestId('connect-dot')[0].getAttribute('data-connect')).toBe('a')
+  })
+
+  it('hover still moves to a shape above, and to the one below once the pointer comes from it or leaves the margin', () => {
+    const back: Shape = { ...sticky('back', 0, 0), w: 600, h: 600 }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [back, sticky('a', 100, 100)] }} />)
+    const hover = (x: number, y: number) => act(() => { fireEvent.pointerMove(canvas(), at(x, y)) })
+    const owner = () => screen.getAllByTestId('connect-dot')[0].getAttribute('data-connect')
+    hover(500, 500)
+    expect(owner()).toBe('back')
+    // Entering the shape stacked above takes hover; coming back out into its margin does not give it up.
+    hover(200, 200)
+    expect(owner()).toBe('a')
+    // Arriving in a's margin from the shape below does not steal hover from it.
+    hover(500, 500)
+    hover(310, 200)
+    expect(owner()).toBe('back')
+    // Past the margin the pointer is on the shape below, which takes hover.
+    hover(200, 200)
+    hover(400, 200)
+    expect(owner()).toBe('back')
   })
 
   it('a connector dropped near a side\'s dot pins that side, even just outside the shape', () => {

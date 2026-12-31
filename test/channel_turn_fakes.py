@@ -37,7 +37,13 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
-from kiro_crew.discord.client import EDIT_FAILED, EDIT_OK
+from kiro_crew.discord.client import (
+    DISCORD_OK,
+    DISCORD_TRANSIENT,
+    EDIT_FAILED,
+    EDIT_OK,
+    DiscordApiResult,
+)
 from kiro_crew.hooks import HOOK_REPLY, TOOL_DENY
 from kiro_crew.messaging.renderer import DONE, OutputEvent, Renderer
 from kiro_crew.session_allocation import SessionBusyError, SessionClosingError
@@ -164,7 +170,7 @@ class ScriptedProvider:
     async def reject_tool(self, request_id: Any) -> None:
         self.rejected.append(request_id)
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.steered.append(message)
         return True
 
@@ -538,9 +544,46 @@ class FakeDiscordClient:
     ) -> Any:
         return await self.send_message(channel_id, text)
 
+    async def send_message_result(
+        self, channel_id: str, text: str, *, files: Any = (), **kw: Any
+    ) -> DiscordApiResult:
+        """The classified send a seal posts through; a refusal here is never a 429."""
+        mid = await self.send_message_with_files(channel_id, text, files, **kw)
+        if mid is None:
+            return DiscordApiResult(DISCORD_TRANSIENT, detail="fake send refused")
+        return DiscordApiResult(DISCORD_OK, data={"id": mid}, status=200)
+
     async def api_json(self, *_a: Any, **_kw: Any) -> Any:
         return None
 
     def shown(self) -> str:
         """Everything the conversation can read: each send and edit, in order."""
         return "\n".join([t for _c, t in self.sent] + [t for _m, t in self.edits])
+
+
+def record_spec_reads_and_reclaim(monkeypatch: Any) -> list[str]:
+    """The agent each spec read and each KAS staleness check names, in order.
+
+    The staleness check (``reproject_unattended_claim``) claims the session once more
+    through the caller's own re-claim, so a test also sees what that acquire passes.
+    """
+    from kiro_crew.agent_sdk import spec_hooks
+    from kiro_crew.agent_sdk.spec_hooks_reproject import UnattendedClaim
+
+    asked: list[str] = []
+    real_read = spec_hooks.turn_spec_hooks
+
+    async def _read(provider: Any, agent: str, *args: Any, **kwargs: Any) -> Any:
+        asked.append(agent)
+        return await real_read(provider, agent, *args, **kwargs)
+
+    async def _check(
+        sessions: Any, key: str, agent: str, claimed: Any, claim: Any, token: Any, **_kw: Any
+    ) -> UnattendedClaim:
+        asked.append(agent)
+        got, _entry = await claim()
+        return UnattendedClaim(got, False, False)
+
+    monkeypatch.setattr(spec_hooks, "turn_spec_hooks", _read)
+    monkeypatch.setattr(spec_hooks, "reproject_unattended_claim", _check)
+    return asked

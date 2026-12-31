@@ -44,6 +44,9 @@ FRAME_TYPING_LEASE = "shared_crew.typing_lease"
 FRAME_MEMORY_CHANGE = "shared_crew.memory_change"
 #: Someone changed a person's display name or picture; People pages refetch.
 FRAME_PEOPLE = "shared_crew.people"
+#: Sent to one socket only: the gateway is full and refused a kept draft it sent
+#: (``session_key``, ``reason``), so that page knows the session is not held.
+FRAME_KEPT_DRAFT_REFUSED = "shared_crew.kept_draft_refused"
 SERVER_FRAMES = frozenset(
     {
         FRAME_PRESENCE,
@@ -53,12 +56,16 @@ SERVER_FRAMES = frozenset(
         FRAME_TYPING_LEASE,
         FRAME_MEMORY_CHANGE,
         FRAME_PEOPLE,
+        FRAME_KEPT_DRAFT_REFUSED,
     }
 )
 
 #: WebSocket frame ``type`` the client sends to report its own activity. The
 #: server ignores any principal in it and stamps the connection's actor.
 FRAME_ACTIVITY = "shared_crew.activity"
+#: WebSocket frame ``type`` a page sends to hold or clear a draft it keeps for a
+#: session it is not showing: ``session_key`` and ``draft`` (``open`` or ``empty``).
+FRAME_KEPT_DRAFT = "shared_crew.kept_draft"
 
 #: Seconds a presence entry lives without a refresh.
 PRESENCE_TTL_SECONDS = 30

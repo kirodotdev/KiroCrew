@@ -245,3 +245,72 @@ def test_a_save_refused_in_the_provenance_directory_reports_the_seal(monkeypatch
     assert exc.value.code == 1
     _assert_hint(capsys.readouterr().err)
     assert (home / "config.json").read_text(encoding="utf-8") == before
+
+
+def _held(code: int, winerror: int, *names: str | None) -> PermissionError:
+    """A Windows denial as another program's hold raises it, ``winerror`` included."""
+    exc = PermissionError(code, "denied", *names)
+    exc.winerror = winerror
+    return exc
+
+
+@pytest.mark.parametrize("leaf", _CONFIG_LEAVES)
+def test_a_config_file_another_program_holds_is_not_called_sealed(home, capsys, leaf):
+    """The publishing rename over a held file is access denied (5), not the seal."""
+    from kiro_crew.cli_config import _config_cmd
+
+    tmp = home / "tmpa1b2c3.tmp"
+    with patch(
+        "kiro_crew.cli_config.update_config_locked",
+        side_effect=_held(errno.EACCES, 5, str(tmp), None, str(home / leaf)),
+    ):
+        with pytest.raises(SystemExit) as exc:
+            _config_cmd(_set_args(local=leaf == "config.local.json"))
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert f"Could not write {home / leaf}: another program may have it open" in err
+    assert "or you may not have permission to change it" in err
+    assert "read-only" not in err
+
+
+def test_a_held_temp_or_provenance_file_still_reports_the_seal(home, capsys):
+    """Only a hold on config.json or config.local.json itself is called a hold."""
+    from kiro_crew.cli_config import _config_cmd
+    from kiro_crew.config.write_provenance import record_path
+
+    with patch(
+        "kiro_crew.cli_config.update_config_locked",
+        side_effect=_held(errno.EACCES, 5, str(record_path().parent / "tmp.json")),
+    ):
+        with pytest.raises(SystemExit):
+            _config_cmd(_set_args())
+    _assert_hint(capsys.readouterr().err)
+
+
+def _read_refused(home) -> Exception:
+    """The ConfigReadError a refused read raises: CPython's open gives errno 13, no winerror."""
+    from kiro_crew.config.loader import ConfigReadError
+
+    path = home / "config.json"
+    cause = PermissionError(errno.EACCES, "Permission denied", str(path))
+    try:
+        raise ConfigReadError(f"could not read config at {path}: {cause}") from cause
+    except ConfigReadError as exc:
+        return exc
+
+
+def test_a_config_json_refused_to_a_windows_read_is_not_called_corrupt(home, monkeypatch):
+    """Another program that opened it without read sharing refuses the read: not corrupt."""
+    from kiro_crew import cli_config
+
+    monkeypatch.setattr(cli_config.platform_compat, "IS_WINDOWS", True)
+    text = cli_config._config_read_failure(_read_refused(home), "corrupt")
+    assert text.startswith(f"❌ Could not read {home / 'config.json'}: another program may")
+    assert "corrupt" not in text
+
+
+def test_a_refused_read_off_windows_keeps_its_corrupt_file_text(home, monkeypatch):
+    from kiro_crew import cli_config
+
+    monkeypatch.setattr(cli_config.platform_compat, "IS_WINDOWS", False)
+    assert cli_config._config_read_failure(_read_refused(home), "corrupt") == "corrupt"

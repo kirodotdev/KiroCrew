@@ -53,9 +53,7 @@ from pipeline_conductor_fleet_probe_helpers import mod_fixture  # noqa: F401 - f
 from pipeline_conductor_fleet_probe_helpers import sessions_fixture  # noqa: F401 - fixture
 from pipeline_conductor_fleet_probe_helpers import KEY, err_res, row, transcript
 
-# --------------------------------------------------------------------------
 # A report is a protocol form, not a word that appears first
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -88,9 +86,7 @@ def test_proto_tag_refuses_prose_that_merely_mentions_a_report(mod, text):
     assert mod._proto_tag(text) is None
 
 
-# --------------------------------------------------------------------------
 # The index counts what the session produced, and nothing sent to it
-# --------------------------------------------------------------------------
 
 
 def test_own_rows_count_excludes_inbound_rows(mod):
@@ -118,9 +114,7 @@ def test_own_rows_needle_matches_the_real_writer_spelling(mod):
     assert mod._count_own_rows(raw) == 1
 
 
-# --------------------------------------------------------------------------
 # Run scope: severity without echoing an argument
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -145,9 +139,7 @@ def test_run_scope_ranks_without_quoting(mod, argv, scope):
     assert mod._run_scope(argv) == scope
 
 
-# --------------------------------------------------------------------------
 # Reading one transcript
-# --------------------------------------------------------------------------
 
 
 def test_text_of_reads_both_content_shapes(mod):
@@ -206,6 +198,46 @@ def test_classify_raises_err_from_an_error_row(mod):
     assert tail == "dispatch failure"
 
 
+def test_an_error_row_is_still_read_under_many_later_state_lines(mod, sessions):
+    # Each close and queue change after the error adds a metadata line at the end of the file.
+    # In all they are longer than the window.
+    state = {"_type": "metadata", "after": "0" * 64, "state": {"closed": True}}
+    path = transcript(
+        sessions,
+        KEY,
+        json.dumps({"_type": "metadata", "key": KEY}),
+        row("assistant", "WORKING: fine"),
+        row("error", "dispatch failure"),
+        *[json.dumps(state)] * 2000,
+    )
+    assert path.stat().st_size > 200_000
+    entries, index = mod._tail_entries(path, 200_000)
+    assert len(entries) == 2
+    assert mod._classify(entries, err_res(mod)) == ("ERR", "dispatch failure")
+    assert index == 0
+    # Room for the error row alone, with the line end that this system wrote.
+    with open(path, "rb") as handle:
+        error = next(line for line in handle if b"dispatch failure" in line)
+    entries, _index = mod._tail_entries(path, len(error))
+    assert [entry["content"] for entry in entries] == ["dispatch failure"]
+
+
+def test_classify_raises_err_past_the_row_a_turns_file_changes_ride_on(mod):
+    # A turn that changed files and wrote no reply gets a text-less assistant row
+    # after its error row.
+    files = {"role": "assistant", "content": "", "meta": {"file_changes": [{"path": "a.py"}]}}
+    entries = [
+        json.loads(row("assistant", "WORKING: editing files")),
+        json.loads(json.dumps({"role": "tool_result", "content": "wrote a.py"})),
+        json.loads(row("error", "Not signed in to Kiro.")),
+        files,
+    ]
+    assert mod._classify(entries, err_res(mod)) == ("ERR", "Not signed in to Kiro.")
+    # After a later turn's tool row the same row is that turn's quiet ending.
+    later = [*entries[:3], json.loads(json.dumps({"role": "tool_result", "content": "ok"})), files]
+    assert mod._classify(later, err_res(mod))[0] != "ERR"
+
+
 def test_classify_raises_err_from_a_matching_pattern_on_the_last_row(mod):
     entries = [json.loads(row("assistant", "Bedrock is throttling this turn"))]
     assert mod._classify(entries, err_res(mod))[0] == "ERR"
@@ -248,9 +280,7 @@ def test_classify_on_an_empty_window(mod):
     assert mod._classify([], err_res(mod)) == ("-", "")
 
 
-# --------------------------------------------------------------------------
 # The sticky report behind a suppressed error
-# --------------------------------------------------------------------------
 
 
 def test_sticky_pending_reaches_past_an_error_row(mod):
@@ -282,9 +312,7 @@ def test_sticky_pending_walks_past_blank_rows(mod):
     assert mod._sticky_pending(entries) == ("BLOCKED", "BLOCKED: a ruling is owed")
 
 
-# --------------------------------------------------------------------------
 # Delivery counters
-# --------------------------------------------------------------------------
 
 
 def watchdog_res(mod):
@@ -322,9 +350,7 @@ def test_tail_matches_without_a_match(mod):
     assert mod._tail_matches([json.loads(row("assistant", "calm"))], watchdog_res(mod)) is False
 
 
-# --------------------------------------------------------------------------
 # What the handled set remembers
-# --------------------------------------------------------------------------
 
 
 def test_recorded_proto_prefers_the_settled_record(mod):

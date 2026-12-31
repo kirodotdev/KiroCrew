@@ -13,9 +13,10 @@ import asyncio
 import inspect
 import json
 import logging
-from typing import Any, Callable, Coroutine, Mapping
+from typing import Any, Awaitable, Callable, Coroutine, Iterable, Mapping
 
 from kiro_crew.shared_crew import admission_gate as _gate
+from kiro_crew.shared_crew import admission_parked as _parked
 from kiro_crew.shared_crew.admission import (
     TASKQ_STATE_MAP,
     AcceptedWork,
@@ -44,8 +45,15 @@ def _hold(task: "asyncio.Future[Any]") -> None:
 
 # -- chat turns ------------------------------------------------------------------
 
-#: Slot keys whose dispatched turn is still waiting for admission.
-_PENDING_SLOTS: set[str] = set()
+#: Slot key -> the work id of its dispatched turn still waiting for admission.
+_PENDING_SLOTS: dict[str, str] = {}
+#: Slot key -> the queue ids of the drained sends its waiting turn runs, in send order.
+_PENDING_QUEUE_IDS: dict[str, tuple[str, ...]] = {}
+#: Slot key -> the ``meta.mid`` of the row its waiting turn runs on, boxed per turn
+#: so a turn clears only its own entry, even when a successor names the same row.
+_PENDING_ROW_MIDS: dict[str, tuple[str]] = {}
+#: Slot key -> the work id of its admitted turn that passed revalidation and runs.
+_RUNNING_SLOTS: dict[str, str] = {}
 #: Slot key -> the admission a dashboard send waits in before its runner starts.
 _WAITING_SENDS: dict[str, _gate.Admission] = {}
 #: Canonical session key -> (owner token, admission) of each person's channel
@@ -53,16 +61,43 @@ _WAITING_SENDS: dict[str, _gate.Admission] = {}
 _WAITING_CHANNEL_TURNS: dict[str, list[tuple[str, _gate.Admission]]] = {}
 
 
-def mark_admission_pending(slot_key: str, pending: bool) -> None:
+def mark_admission_pending(slot_key: str, pending: bool, work_id: str | None = None) -> None:
+    """Set or clear *slot_key*'s pending mark; a clear naming *work_id* spares a successor's."""
     if pending:
-        _PENDING_SLOTS.add(slot_key)
-    else:
-        _PENDING_SLOTS.discard(slot_key)
+        _PENDING_SLOTS[slot_key] = work_id or ""
+    elif work_id is None or _PENDING_SLOTS.get(slot_key) == work_id:
+        _PENDING_SLOTS.pop(slot_key, None)
 
 
 def admission_pending(slot_key: str) -> bool:
     """Whether *slot_key*'s turn is accepted but not yet started. In memory."""
     return slot_key in _PENDING_SLOTS
+
+
+def pending_work_id(slot_key: str) -> str:
+    """The work id of *slot_key*'s turn still waiting for admission, else ``""``."""
+    return _PENDING_SLOTS.get(slot_key, "")
+
+
+def pending_queue_ids(slot_key: str) -> list[str]:
+    """The queue ids of the drained sends *slot_key*'s waiting turn runs, else ``[]``."""
+    return list(_PENDING_QUEUE_IDS.get(slot_key, ()))
+
+
+def pending_row_mid(slot_key: str) -> str:
+    """The ``meta.mid`` of the row *slot_key*'s waiting turn runs on, else ``""``."""
+    return _PENDING_ROW_MIDS.get(slot_key, ("",))[0]
+
+
+def startable_work_id(slot: Any, named: object) -> str:
+    """*named* when it is *slot*'s waiting or running turn, else ``""``; a parked one never is."""
+    ids = (_PENDING_SLOTS.get(slot.key), _RUNNING_SLOTS.get(slot.key))
+    return named if isinstance(named, str) and named and named in ids else ""
+
+
+def slot_work_id(slot: Any) -> str:
+    """*slot*'s waiting turn, else ``""``; a parked one, or the turn it waits behind, never is."""
+    return _PENDING_SLOTS.get(slot.key) or ""
 
 
 async def cancel_waiting_send(slot_key: str) -> bool:
@@ -229,6 +264,9 @@ async def admit_chat_turn(
 ) -> _gate.Admission:
     """Admit one chat turn charged to the request's initiator.
 
+    A person's own send (:data:`PERSON_SEND_KEY` on the request) waits for
+    capacity as long as its chat is open: the queue expiry never ends it then.
+
     The prompt is stored with the work (``CHAT_PROMPT_PAYLOAD_KEY``) until the
     work ends, so a crash before the session saves its user row still leaves
     the accepted text for reconciliation to put back in the session. No chat
@@ -246,6 +284,7 @@ async def admit_chat_turn(
         digest=chat_digest(slot_key, message),
         request_bytes=len(message.encode("utf-8", "replace")),
         payload=_chat_payload(request, message, send_id, card_origin, row_meta),
+        wait_while=_person_wait(request, slot_key),
     )
 
 
@@ -323,8 +362,31 @@ def chat_replay_response(admission: _gate.Admission, *, slot_key: str) -> Any:
     return web.json_response(body, headers=admission_headers(admission))
 
 
+#: Request key the chat send route sets to its ``_person_send`` verdict: True only
+#: for a person's own send, never for an app, a script cron or an agent.
+PERSON_SEND_KEY = "kirocrew.person_send"
+
+
+def _person_wait(request: Any, slot_key: str) -> Callable[[], bool] | None:
+    """While a person's own send waits, whether its chat (the slot it was sent to) is open."""
+    get = getattr(request, "get", None)
+    if not callable(get) or get(PERSON_SEND_KEY) is not True:
+        return None
+    state = request.app["state"]
+    slot = state.get_slot(slot_key)
+    if slot is None:
+        return None
+    from kiro_crew.dashboard.chat_slack import slot_is_live
+
+    return lambda: slot_is_live(state, slot)
+
+
 async def admit_queued_send(
-    request: Any, *, session_key: str, slot_key: str, message: str
+    request: Any,
+    *,
+    session_key: str,
+    slot_key: str,
+    message: str,
 ) -> _gate.Admission:
     """Accept a message sent to a busy session as parked work charged to its sender.
 
@@ -344,6 +406,7 @@ async def admit_queued_send(
         digest=chat_digest(slot_key, message),
         request_bytes=len(message.encode("utf-8", "replace")),
         park=True,
+        wait_while=_person_wait(request, slot_key),
     )
 
 
@@ -359,6 +422,12 @@ async def refuse_if_slot_closed(state: Any, slot: Any, admission: _gate.Admissio
 
     if slot_is_live(state, slot):
         return None
+    await cancel_parked(admission)
+    return web.json_response({"error": "session closed", "code": "slot_closed"}, status=409)
+
+
+async def cancel_parked(admission: _gate.Admission) -> None:
+    """Cancel the parked work of a queued send refused after its admission."""
     work = admission.work
     if not admission.passthrough and admission.service is not None and work is not None:
         try:
@@ -366,8 +435,7 @@ async def refuse_if_slot_closed(state: Any, slot: Any, admission: _gate.Admissio
                 work.work_id, expected_revision=work.revision, reason=ReasonCode.CANCELLED_BY_USER
             )
         except Exception:  # noqa: BLE001 -- the refusal stands; restart reconcile settles it
-            logger.debug("shared crew: cancelling %s for a closed slot failed", work.work_id)
-    return web.json_response({"error": "session closed", "code": "slot_closed"}, status=409)
+            logger.debug("shared crew: cancelling %s for a refused send failed", work.work_id)
 
 
 def stamp_queued_work(slot: Any, queue_id: str, admission: _gate.Admission) -> None:
@@ -377,13 +445,17 @@ def stamp_queued_work(slot: Any, queue_id: str, admission: _gate.Admission) -> N
     work_id = admission.work.work_id
     if admission.service is not None:
         admission.service.note_queue_id(work_id, queue_id)
+    stamped = False
     for entry in getattr(slot, "_queue", None) or ():
         if isinstance(entry, dict) and entry.get("id") == queue_id:
             meta = entry.get("meta")
             if not isinstance(meta, dict):
                 meta = entry["meta"] = {}
             meta[QUEUED_WORK_META_KEY] = work_id
-            return
+            stamped = True
+            break
+    if stamped:
+        _parked.note_stamped(admission.service, work_id)
 
 
 def queued_work_ids(entries: Any) -> list[str]:
@@ -419,6 +491,8 @@ async def admitted_chat_turn(
     on_ended: Callable[[], Any],
     stop_count: Callable[[], int] | None = None,
     stoppable: bool = False,
+    queue_ids: Iterable[str] = (),
+    row_mid: str = "",
 ) -> Any:
     """Run a dispatched chat turn through its admission: wait, revalidate, run.
 
@@ -428,15 +502,30 @@ async def admitted_chat_turn(
     Stop (:func:`cancel_waiting_send`). Right before the turn runs the slot must
     still be live and *stop_count* (the Stop count of the session the turn runs
     on) must not have grown since the wait began; either ends the work unstarted.
-    Only growth is a Stop: teardown resets the count.
+    Only growth is a Stop: teardown resets the count. *queue_ids* name the drained
+    sends the turn runs (:func:`pending_queue_ids`); *row_mid* the row it runs on
+    (:func:`pending_row_mid`), which a merge ending in a requeued steer anchors on
+    the steer's own row, a row no queue id names.
     """
-    mark_admission_pending(slot_key, True)
+    work_id = admission.work.work_id if admission.work is not None else ""
+    mark_admission_pending(slot_key, True, work_id)
+    own_queue_ids = tuple(queue_ids)
+    _PENDING_QUEUE_IDS[slot_key] = own_queue_ids
+    own_row_mid = (row_mid,)
+    if row_mid:
+        _PENDING_ROW_MIDS[slot_key] = own_row_mid
+    else:
+        _PENDING_ROW_MIDS.pop(slot_key, None)
     if stoppable:
         _WAITING_SENDS[slot_key] = admission
     stops_before = stop_count() if stop_count is not None else 0
 
     def _clear_own() -> None:
-        mark_admission_pending(slot_key, False)
+        mark_admission_pending(slot_key, False, work_id)
+        if _PENDING_QUEUE_IDS.get(slot_key) is own_queue_ids:
+            del _PENDING_QUEUE_IDS[slot_key]
+        if _PENDING_ROW_MIDS.get(slot_key) is own_row_mid:
+            del _PENDING_ROW_MIDS[slot_key]
         # A later send on the same slot may already hold the entry.
         if _WAITING_SENDS.get(slot_key) is admission:
             del _WAITING_SENDS[slot_key]
@@ -444,7 +533,11 @@ async def admitted_chat_turn(
     async def _revalidate() -> ReasonCode | None:
         _clear_own()
         stopped = stop_count is not None and stop_count() > stops_before
-        return None if still_live() and not stopped else ReasonCode.CANCELLED_BY_USER
+        if still_live() and not stopped:
+            if work_id:
+                _RUNNING_SLOTS[slot_key] = work_id
+            return None
+        return ReasonCode.CANCELLED_BY_USER
 
     try:
         return await admission.run(turn, revalidate=_revalidate)
@@ -461,6 +554,8 @@ async def admitted_chat_turn(
         return None
     finally:
         _clear_own()
+        if work_id and _RUNNING_SLOTS.get(slot_key) == work_id:
+            del _RUNNING_SLOTS[slot_key]
 
 
 def admitted_or_direct(
@@ -636,34 +731,104 @@ async def admit_app_spawn(manager: Any, app: str) -> _gate.Admission:
 # -- cron -------------------------------------------------------------------------
 
 
-async def admitted_cron_dispatch(job: Any, dispatch: Coroutine[Any, Any, Any]) -> Any:
+def _claimed_initiator(job: Any) -> str:
+    """The ``initiator`` named on the running claim of *job*, else ""."""
+    # Local: importing this module loads no cron module.
+    from kiro_crew.cron_service.claims import RUN_CLAIM
+
+    own = RUN_CLAIM.get()
+    return own[1].initiator if own is not None and own[0] == getattr(job, "id", None) else ""
+
+
+def cron_run_budget(job: Any) -> str:
+    """The budget key the running run of *job* is charged to.
+
+    A run whose claim names an initiator (a person's Run now, an agent's ``cron_trigger``)
+    is charged to it; any other run is charged to the principal the job recorded as its
+    initiator, else to the bounded automation owner. Read inside the run's cron callback,
+    where its claim is set.
+    """
+    return _claimed_initiator(job) or _gate.recorded_principal(
+        getattr(job, "created_by_principal", "")
+    )
+
+
+async def run_initiator(request: Any) -> str:
+    """The budget key a manual run *request* starts is charged to (its claim's ``initiator``).
+
+    The caller's :func:`~kiro_crew.shared_crew.admission_gate.actor_budget`. An internal
+    request (an agent's ``cron_trigger``) is charged to the person whose turn runs in its
+    proven calling session, else to Unknown, as :func:`admit_background_run` charges one.
+    An app's own credential starts none of a person's work, so its run has no initiator
+    and is charged as ``CronSDK.run_job_async``'s is (:func:`cron_run_budget`).
+    """
+    internal = request.get("internal_auth") is True
+    if internal:
+        await _gate.attest_internal_session(request)
+    elif request.get("app"):
+        return ""
+    return _gate.actor_budget(request, automation=internal)
+
+
+async def admitted_cron_dispatch(
+    job: Any,
+    dispatch: Coroutine[Any, Any, Any],
+    *,
+    still_allowed: Callable[[], Awaitable[bool]] | None = None,
+) -> Any:
     """Run one cron message dispatch through fair admission.
 
-    Charged to the principal the job recorded as its initiator, else to the
-    bounded automation owner. A refused or expired fire is skipped like a
-    governance denial: recorded on the job, never fed to the auto-pause counter.
+    Charged to :func:`cron_run_budget`. A refused or expired fire is skipped like a
+    governance denial: recorded on the job, never fed to the auto-pause counter. A run
+    whose claim names an initiator (a person's Run now, an agent's ``cron_trigger``) and
+    that admission refuses or ends before it starts, other than on a fire-time denial
+    or gate error, is also marked never started (``run_never_started``), so
+    ``run_parks_one_shot`` does not park its one-shot.
     With fair admission off this awaits *dispatch* unchanged. A retry inside
-    admitted work retains its outer reservation and deadline.
+    admitted work retains its outer reservation and deadline. Fair admission asks
+    *still_allowed* once the run has its slot, before it starts, and False cancels the
+    work (``policy_changed``) and starts nothing.
     """
     from kiro_crew.shared_crew.turn_gate import admitted_work
 
     if admitted_work():
         return await dispatch
     started = False
+    gate_refused = False
+    gate_error: Exception | None = None
 
     async def handed_over() -> Any:
         # Admitted work runs in a task of its own; the run's trace root stays its.
         nonlocal started
-        started = True
         trace_turns.adopt_root()
+        started = True
+        job.run_never_started = False
         return await dispatch
 
+    async def gate_allows(allowed: Callable[[], Awaitable[bool]]) -> ReasonCode | None:
+        # The wait for a slot can outlast the policy the run was vetted under.
+        nonlocal gate_refused, gate_error
+        mark = job.run_never_started
+        try:
+            if await allowed():
+                # The gate's verdict clears the mark; the run has not started yet.
+                job.run_never_started = mark
+                return None
+        except Exception as exc:
+            gate_error = exc
+        gate_refused = True
+        return ReasonCode.POLICY_CHANGED
+
+    # The wait starts nothing; handed_over clears the mark when the run starts.
+    if _claimed_initiator(job):
+        job.run_never_started = True
     try:
         return await _gate.admit_and_run(
             handed_over(),
-            budget_key=_gate.recorded_principal(getattr(job, "created_by_principal", "")),
+            budget_key=cron_run_budget(job),
             session_key=f"cron:{job.id}",
             operation=OperationKind.CRON,
+            revalidate=None if still_allowed is None else lambda: gate_allows(still_allowed),
         )
     except _gate.AdmissionRefused as refused:
         reason = refused.admission.reason
@@ -672,13 +837,18 @@ async def admitted_cron_dispatch(job: Any, dispatch: Coroutine[Any, Any, Any]) -
             f"fair admission refused this run ({reason.value if reason else 'refused'})"
         )
     except _gate.AdmissionEnded as ended:
-        job.last_status = "error"
-        job.last_error = (
-            f"fair admission ended this run before it started ({ended.work.state.value})"
-        )
+        # A gate refusal is the gate's to record.
+        if not gate_refused:
+            job.last_status = "error"
+            job.last_error = (
+                f"fair admission ended this run before it started ({ended.work.state.value})"
+            )
     finally:
         if not started:
             dispatch.close()
+    if gate_error is not None:
+        # A gate that failed fails the run, as it does before the wait.
+        raise gate_error
     logger.info("cron %s: %s", getattr(job, "id", "?"), job.last_error)
     return None
 
@@ -765,11 +935,16 @@ async def admit_background_run(
     probe: Callable[[str], OperationState | None] | None,
     cancel: Callable[[str], Any] | None = None,
     body: object = None,
+    request_key: bool = True,
 ) -> _gate.Admission:
     """Admit a background run that starts now or is refused; it never queues here.
 
     *body* joins the replay digest, so a retry under the same key with a
     different body is an idempotency conflict, as a chat send is.
+
+    *request_key* False keys the admission on a fresh server key instead of the
+    request's ``Idempotency-Key``, so it never replays: for a route that already
+    de-duplicates its retries itself (the Crew API's ``run_once``).
 
     The caller starts the run only when admitted, then calls
     ``attach_child(run_id)``; the gate's tick settles the record through
@@ -785,12 +960,52 @@ async def admit_background_run(
     internal = request.get("internal_auth") is True
     if internal:
         await _gate.attest_internal_session(request)
+    # A request with no header gets the same fresh server key: never a replay.
+    key_source = request if request_key else None
     admission = await service.admit(
         budget_key=_gate.actor_budget(request, automation=internal),
         session_key=session_key or operation.value,
         operation=operation,
-        idempotency_key=_gate.idempotency_key_of(request),
+        idempotency_key=_gate.idempotency_key_of(key_source),
         digest=_gate.request_digest(operation.value, session_key, body),
+        allow_queue=False,
+    )
+    if admission.admitted and not admission.replayed and admission.work is not None:
+        await service.prepare_principal_slice(admission.work.budget_key)
+    return admission
+
+
+async def admit_app_workflow_run(workflow_service: Any, app: str) -> _gate.Admission:
+    """Admit a workflow run an app starts (``apps.workflows_sdk``); it starts now or is refused.
+
+    An app starts its run with no request, so the run is charged to the app's bounded
+    system principal, the one :func:`admit_app_spawn` charges, as the operation every
+    workflow run takes, with the probe and the deadline cancel
+    :func:`admit_background_run` registers. The caller attaches the started run or
+    abandons the slot. First use reads config off-loop; disabled admission builds no
+    service.
+    """
+    if _gate.installed_service() is None:
+        from kiro_crew.config.sections_shared_crew import load_shared_crew_config
+
+        config = await asyncio.to_thread(load_shared_crew_config)
+        if not config.admission_enabled:
+            return _gate.Admission(None, "passthrough")
+    service = await _gate.current_service()
+    if not service.enabled:
+        return _gate.Admission(service, "passthrough")
+    service.register_probe(OperationKind.WORKFLOW, workflow_probe(workflow_service))
+    cancel = getattr(workflow_service, "cancel", None)
+    if cancel is not None:
+        service.register_cancel(OperationKind.WORKFLOW, _cancel_hook(cancel))
+    from kiro_crew.shared_crew.contracts import Principal
+
+    owner = f"app:{app}"[:64]
+    admission = await service.admit(
+        budget_key=Principal.system(owner).id,
+        session_key=owner,
+        operation=OperationKind.WORKFLOW,
+        idempotency_key="",
         allow_queue=False,
     )
     if admission.admitted and not admission.replayed and admission.work is not None:
@@ -837,14 +1052,19 @@ __all__ = [
     "chat_replay",
     "chat_replay_response",
     "explicit_idempotency_key",
+    "pending_queue_ids",
+    "pending_row_mid",
     "queued_work_ids",
     "refuse_if_slot_closed",
     "stamp_queued_work",
     "admit_app_spawn",
+    "admit_app_workflow_run",
     "admit_background_run",
     "admitted_chat_turn",
     "admitted_or_direct",
     "admitted_cron_dispatch",
+    "cron_run_budget",
+    "run_initiator",
     "cancel_waiting_send",
     "taskrunner_probe",
     "workflow_probe",
@@ -857,6 +1077,8 @@ __all__ = [
     "admit_subagent",
     "admitted_scope",
     "mark_admission_pending",
+    "slot_work_id",
+    "startable_work_id",
     "subagent_cancel",
     "subagent_probe",
 ]

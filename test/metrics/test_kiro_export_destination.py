@@ -18,6 +18,7 @@ loopback receiver standing in for the endpoint.
 
 from __future__ import annotations
 
+import dataclasses
 import gzip
 import hashlib
 import http.server
@@ -78,7 +79,7 @@ def _write_config(home: Path, telemetry: dict, dashboard: "dict | None" = None) 
 def _built(monkeypatch, home: Path) -> "tuple[bool, list[str]]":
     """Run the real build; return (recording, names of the readers it built)."""
     built: list = []
-    monkeypatch.setattr(pm, "_build_otlp_reader", lambda d, c: built.append(d.name) or None)
+    monkeypatch.setattr(pm, "_build_otlp_reader", lambda d, c, **_: built.append(d.name) or None)
     with patch.object(pm, "_default_metrics_dir", return_value=home / "metrics"):
         with patch("kiro_crew.sel.sel"):
             recording = pm.get_recorder().enabled
@@ -320,6 +321,13 @@ class TestProvider:
         text = _format_recording_status(KiroCrewConfig.load())
         assert "Collectors:  kiro-telemetry (included by this build)" in text
         assert "also sent to the metrics destination" in text
+
+    def test_the_switch_help_names_it(self):
+        """The help the config schema serves for both switches names the export."""
+        helps = {f.name: f.metadata["help"] for f in dataclasses.fields(TelemetryConfig)}
+        assert "Kiro telemetry" in helps["enabled"]
+        assert "no network egress" not in helps["enabled"]
+        assert "Kiro telemetry" in helps["beacon_enabled"]
 
     @pytest.mark.parametrize("hidden_by", ["ci", "lts", "tests"])
     def test_it_is_not_listed_where_it_must_not_send(self, home, monkeypatch, hidden_by):

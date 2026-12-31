@@ -24,10 +24,10 @@ misconfigured endpoint cannot OOM the gateway.
 **Egress consent.** The survey sends survey answers plus a stable per-install
 id to a third party (Aperture), so it is not a display feature — it is
 telemetry, and it rides the SAME consent gate as the usage beacon
-(``beacon.telemetry_permitted``). When that gate says no (``KIROCREW_TELEMETRY_DISABLED``,
-an enterprise ``capabilities.telemetry`` policy, ``telemetry.beacon_enabled``
-off, CI, a non-default data home, or the first-run privacy disclosure not yet
-acknowledged) the survey never reaches Aperture: eligibility fails closed and
+(``beacon.telemetry_permitted``). When that gate says no (``DO_NOT_TRACK``,
+``KIROCREW_TELEMETRY_DISABLED``, an enterprise ``capabilities.telemetry`` policy,
+``telemetry.beacon_enabled`` off, CI, or a non-default data home; no first-run
+acknowledgement is waited for) the survey never reaches Aperture: eligibility fails closed and
 submit is refused. This keeps the beacon family the
 repo's only default-on egress family (``governance.md``) rather than adding a
 second one.
@@ -318,8 +318,8 @@ async def api_feedback_submit(request: web.Request) -> web.Response:
     }
 
     # Off the event loop: the OS bypass check can run blocking DNS.
-    proxy = await asyncio.to_thread(resolve_proxy, _INGESTION_URL)
     try:
+        proxy = await asyncio.to_thread(resolve_proxy, _INGESTION_URL)
         async with aiohttp.ClientSession() as session:
             async with session.post(
                 _INGESTION_URL,
@@ -371,8 +371,8 @@ async def api_feedback_eligible(request: web.Request) -> web.Response:
         return web.json_response({"eligible": False})
 
     # Off the event loop: the OS bypass check can run blocking DNS.
-    proxy = await asyncio.to_thread(resolve_proxy, _PROMPT_URL)
     try:
+        proxy = await asyncio.to_thread(resolve_proxy, _PROMPT_URL)
         async with aiohttp.ClientSession() as session:
             async with session.get(
                 _PROMPT_URL,

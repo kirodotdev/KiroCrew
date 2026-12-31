@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from kiro_crew.acp.client import AcpAuthRequired, AcpClient, AcpError, AcpToolGateUnroutable
+from kiro_crew.acp.no_model_provider import AcpModelListRefused
 from kiro_crew.testing.wait import await_until
 
 
@@ -70,6 +71,38 @@ async def test_success_outcome_ready():
     attrs = _last_outcome(rec)
     assert attrs["outcome"] == "ready"
     assert attrs["spawned"] is True
+
+
+@pytest.mark.parametrize(
+    ("session_key", "backend", "channel", "backend_label"),
+    [
+        ("dashboard:b059", "", "dashboard", "kiro"),
+        ("subagent:b059", "claude", "subagent", "claude"),
+        (None, "", "unknown", "kiro"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_point_names_its_channel_and_backend(session_key, backend, channel, backend_label):
+    """The client's cold start is attributable the way the kiro path's is.
+
+    Without these two labels a slow start through this client cannot be told
+    apart from any other: not which surface paid it, not which harness ran.
+    """
+    client = _client()
+    client._session_key = session_key
+    client._acp_backend = backend
+    client._spawn = _spawn_ok(client)
+
+    async def _init():
+        client._session_id = "sess-ok"
+
+    client._initialize_session = _init
+    rec = _CapturingRecorder()
+    with patch("kiro_crew.metrics.provider.get_recorder", return_value=rec):
+        await client.ensure_ready()
+    attrs = _last_outcome(rec)
+    assert attrs.get("channel") == channel
+    assert attrs.get("backend") == backend_label
 
 
 @pytest.mark.asyncio
@@ -337,3 +370,32 @@ class TestKiroStartupAttrs:
 
     def test_outcome_propagates_to_every_point(self):
         assert all(a["outcome"] == "auth_required" for a in self._emit("auth_required"))
+
+
+@pytest.mark.asyncio
+async def test_a_refused_model_list_is_its_own_outcome_and_not_retried():
+    """Claude refusing every listed model is not a sign-in failure."""
+    client = _client()
+    client._spawn = _spawn_ok(client)
+    client._initialize_session = AsyncMock(side_effect=AcpModelListRefused("refused"))
+    rec = _CapturingRecorder()
+    with patch("kiro_crew.metrics.provider.get_recorder", return_value=rec):
+        with pytest.raises(AcpModelListRefused):
+            await client.ensure_ready()
+    assert _last_outcome(rec)["outcome"] == "model_list_refused"
+    assert client._initialize_session.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refused_model_list_is_its_own_outcome_on_the_shared_runtime():
+    from kiro_crew.providers import acp_runtime_start as start
+
+    seen = []
+    provider = SimpleNamespace(
+        _client=SimpleNamespace(_session_key="k", backend="claude"),
+        _start_kiro_runtime_impl=AsyncMock(side_effect=AcpModelListRefused("refused")),
+        _emit_kiro_startup_metric=lambda t0, phases, outcome, meta: seen.append(outcome),
+    )
+    with pytest.raises(AcpModelListRefused):
+        await start._start_kiro_runtime(provider)
+    assert seen == ["model_list_refused"]

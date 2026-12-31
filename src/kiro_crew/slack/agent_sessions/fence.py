@@ -121,6 +121,17 @@ def current_scope() -> TurnScope | None:
     return _CURRENT.get()
 
 
+def outside_turn() -> contextvars.Context:
+    """A copy of the caller's context with no turn scope, so no Stop fence applies.
+
+    Only for a write that carries no content, such as closing a stopped turn's own
+    stream with no final text: a Stop that muted the turn would otherwise drop it.
+    """
+    ctx = contextvars.copy_context()
+    ctx.run(_CURRENT.set, None)
+    return ctx
+
+
 def is_running(scope: TurnScope | None) -> bool:
     """Whether *scope*'s turn is still running and was not stopped."""
     return scope is not None and not scope.stopped and scope in _LIVE

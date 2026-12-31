@@ -95,7 +95,7 @@ async def _deliver_cron_response(
     assert self.sessions is not None
     # Resolved before the Slack leg so a Slack-less install still delivers.
     delivered = await self._deliver_cron_to_channel(
-        self._cron_origin_key(parent_key), text, actor_key=parent_key
+        self._cron_origin_key(parent_key), text, actor_key=parent_key, markdown=True
     )
     # One surface per response. The channel that scheduled the job is the one
     # its owner is watching, so a Slack owner DM on top of it is a duplicate
@@ -156,6 +156,7 @@ async def _deliver_channel_reply(
     *,
     resolved_link: tuple[ChannelLink, bool] | None = None,
     caller: str = "subagent",
+    markdown: bool = False,
 ) -> bool:
     """Deliver unattended output to the non-Slack channel conversation behind a session.
 
@@ -176,6 +177,10 @@ async def _deliver_channel_reply(
     surfaces share this leg (subagent completions and cron runs), and an
     allow-list decision recorded against the wrong one is an audit trail
     that points at a principal which never made the send.
+
+    ``markdown`` is True only for an agent's own reply or result; host text
+    (failure alerts, task-run and approval notices) goes out as written
+    (``send_channel_parts``).
 
     Returns True when the reply reached the channel; False degrades the
     caller to dashboard-notification-only. Never raises: a delivery
@@ -238,6 +243,7 @@ async def _deliver_channel_reply(
             parts,
             thread_id=resolved.thread_id,
             require_confirmation=True,
+            markdown=markdown,
         ):
             logger.warning(
                 "%s reply: %s returned no message id for %s; treating as undelivered",
@@ -437,15 +443,23 @@ async def _deliver_result(
                     source="gateway",
                     resources=f"requested={slot_name},resolved={slot.key}",
                 )
+                from kiro_crew.dashboard.session_deliver import drain_behind_waiting
+
                 # The gateway's words, not the person's: an `inject` row on the run
                 # and queued paths alike, and a synthetic payload for its turn, sent
                 # as injected context, so a picture its text names stays a path.
+                # On an idle slot it queues behind entries already waiting there and
+                # the queue drains, so it never runs ahead of an older entry.
+                ids_before = {item["id"] for item in slot._queue}
                 ran = slot.enqueue_or_run_prompt(
                     prompt,
                     functools.partial(_run_chat, _synthetic_payload=True, _text_injected=True),
                     self.dashboard_state,
                     gateway_prompt_kind=HEARTBEAT_PROMPT_KIND,
+                    behind_waiting=True,
                 )
+                if not ran and not slot.running:
+                    ran = await drain_behind_waiting(self.dashboard_state, slot, ids_before)
                 if ran:
                     # Only push UI updates when the prompt actually started —
                     # queued prompts produce no visible change until dequeued.

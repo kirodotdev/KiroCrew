@@ -577,13 +577,15 @@ class TestOverlappingRunCannotEatTheCancel:
 
 
 class TestCommandOutputUsesLocaleDecoding:
-    """A cron's output must not be UTF-8-decoded with replacement.
+    """A cron's output must not be pinned to UTF-8 with replacement.
 
     A command cron runs an ARBITRARY command, so its output carries the host's
     encoding. ``encoding="utf-8", errors="replace"`` turns every non-UTF-8 byte
     into U+FFFD before the output is persisted and delivered -- the original byte
     is gone, so this is irreversible corruption of the thing the user asked to
-    see, not a display quirk.
+    see, not a display quirk. An ungranted script run is read as bytes instead,
+    and ``_script_text`` puts U+FFFD only in a line that neither UTF-8 nor the
+    locale's encoding reads.
     """
 
     @pytest.fixture
@@ -1100,15 +1102,16 @@ class TestTheStrictShellProbeNoLongerLatchesOnABlip:
     ``cron_script._shell_is_posix_strict`` probes a candidate shell through
     ``run_limited`` and catches ``(OSError, SubprocessError,
     SandboxUnavailableError)`` into ``result = False``, which it then CACHES in
-    ``_POSIX_STRICT_CACHE`` for the process lifetime. ``FileNotFoundError`` is an
+    ``_POSIX_STRICT_CACHE`` as the time it failed. ``FileNotFoundError`` is an
     ``OSError``, so before the retry reached ``run_limited`` a ~1s interpreter
-    blip made the probe answer "this shell expands braces" -- permanently, for
-    every later caller, long after the tree healed.
+    blip made the probe answer "this shell expands braces" for every later
+    caller long after the tree healed.
 
-    The retry now absorbs that blip inside ``run_limited``, so it never reaches
-    the except clause and never latches. The BROADER design (caching a failure
-    permanently) is unchanged and still deferred -- a tree down longer than the
-    ~3.75s budget still latches.
+    The retry absorbs that blip inside ``run_limited``, so it never reaches the
+    except clause and never latches. A tree down longer than the ~3.75s budget
+    still caches a failure, which ``_shell_is_posix_strict`` believes for
+    ``_POSIX_STRICT_RETRY_SECS`` before probing the shell again
+    (``test_cron_script_execution.py``).
     """
 
     def test_a_transient_blip_no_longer_caches_a_wrong_answer(self):
@@ -1145,7 +1148,8 @@ class TestTheStrictShellProbeNoLongerLatchesOnABlip:
 
         Emptying the delay budget makes the loop body never run, so the
         unguarded final attempt raises immediately -- which is exactly the
-        pre-fix shape. The wrong answer is cached, which the retry budget prevents.
+        pre-fix shape. The wrong answer is cached as a failure time for the
+        re-probe interval, which the retry budget prevents.
         """
         cron = importlib.import_module("kiro_crew.cron_script")
         shell = "/bin/dash"
@@ -1163,7 +1167,7 @@ class TestTheStrictShellProbeNoLongerLatchesOnABlip:
             got = cron._shell_is_posix_strict(shell)
 
         assert got is False
-        assert cron._POSIX_STRICT_CACHE[shell] is False
+        assert isinstance(cron._POSIX_STRICT_CACHE[shell], float)
         cron._POSIX_STRICT_CACHE.pop(shell, None)
 
 

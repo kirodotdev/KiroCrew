@@ -29,7 +29,7 @@ from kiro_crew import sandbox
 from kiro_crew import sandbox_git_control as gc
 from kiro_crew.config.loader_locations import config_path
 from kiro_crew.sandbox import userns_available
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout
 
 pytestmark = [
     pytest.mark.skipif(sys.platform != "linux", reason="the namespace launcher is Linux-only"),
@@ -111,6 +111,7 @@ def _git(*args: str, cwd: Path) -> str:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
 
 

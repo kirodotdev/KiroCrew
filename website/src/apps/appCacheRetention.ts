@@ -16,6 +16,8 @@
  * re-decided here.
  */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 /**
  * A react-query key, pinned locally rather than imported.
  *
@@ -81,22 +83,28 @@ export function resolveCacheRetention(trustedAppId: string | null): CacheRetenti
 /** appIds already reported as double-prefixing, so the console stays useful. */
 const doublePrefixLogged = new Set<string>()
 
+/** Test seam: no double prefix logged yet, as at load. */
+function __resetDoublePrefixLogForTests(): void {
+  doublePrefixLogged.clear()
+}
+registerModuleStateReset(__resetDoublePrefixLogForTests)
+
 /**
  * The key a query under this app's namespace gets: `[appId, ...key]`.
  *
  * The prefix is exactly the appId — NOT `['app', appId, …]`. That is the only
  * shape under which two requirements hold at once: the host authors the prefix,
- * AND no existing app query key is renamed. AWS Control already writes
- * `['aws-control', 'drive', account]` by hand and its appId is `aws-control`, so
- * `resolveAppQueryKey('aws-control', ['drive', account])` is byte-identical to
- * what it writes today and every existing `invalidateQueries` keeps matching.
+ * AND no existing app query key is renamed. An app that writes
+ * `['my-app', 'drive', account]` by hand has the appId `my-app`, so
+ * `resolveAppQueryKey('my-app', ['drive', account])` is byte-identical to
+ * what it writes and every existing `invalidateQueries` keeps matching.
  * What changes is WHO authors the prefix, not what it is.
  *
  * A key that ALREADY starts with the appId is returned unchanged rather than
  * prefixed twice, and warns. This is the one mistake a conversion makes that
- * review does not catch: `['aws-control', 'aws-control', 'drive']` is a valid
+ * review does not catch: `['my-app', 'my-app', 'drive']` is a valid
  * key that fetches correctly and is never invalidated by the app's own
- * `['aws-control', 'drive', …]` mutations, so the symptom is stale data after a
+ * `['my-app', 'drive', …]` mutations, so the symptom is stale data after a
  * write — far from the line that caused it. Collapsing keeps the key
  * byte-identical either way; the warning is what makes the slip fixable.
  */

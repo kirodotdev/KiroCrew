@@ -44,6 +44,31 @@ async def test_detail_reports_needs_full_chat(tmp_path, monkeypatch, answer, exp
 
 
 @pytest.mark.asyncio
+async def test_detail_says_when_the_only_wait_is_an_open_mcp_question(tmp_path, monkeypatch):
+    """ChatEmbed keeps the question's own copy only when the read says so."""
+    import asyncio
+
+    from kiro_crew.dashboard import full_chat_waits
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    assert "full_chat_question_only" not in await _detail(state, "s1")
+
+    full_chat_waits.open_question(slot, fut)
+    try:
+        body = await _detail(state, "s1")
+        assert body["needs_full_chat"] is True
+        assert body["full_chat_question_only"] is True
+
+        monkeypatch.setattr(full_chat_waits, "_holds_store_wait", lambda state, key: True)
+        assert "full_chat_question_only" not in await _detail(state, "s1")
+    finally:
+        full_chat_waits.close_question(slot, fut)
+
+
+@pytest.mark.asyncio
 async def test_detail_reports_no_full_chat_wait_without_a_reader(tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     state = _make_state(tmp_path)

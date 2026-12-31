@@ -104,6 +104,26 @@ async def test_payload_carries_tasks_totals_and_history() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_static_system_read_is_made_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first read of the process starts two ``sysctl`` children on macOS."""
+    from kiro_crew.atomic_write import on_event_loop
+    from kiro_crew.dashboard import session_memory as sm
+
+    on_loop: list[bool] = []
+
+    def _read() -> dict[str, object]:
+        on_loop.append(on_event_loop())
+        return {"mem_total_gb": 48.0}
+
+    monkeypatch.setattr(sm, "_get_static_system_info", _read)
+    status, body = await _call(_make_request([_row("dashboard:a", 7)]))
+
+    assert status == 200
+    assert body["totals"]["host_mb"] == pytest.approx(49152.0)
+    assert on_loop == [False]
+
+
+@pytest.mark.asyncio
 async def test_works_before_the_subagent_manager_exists() -> None:
     """The dashboard serves requests during startup, when state.subagents is None;
     a task-manager view must degrade to sessions-only rather than 500."""
@@ -531,3 +551,31 @@ def test_a_session_tree_wider_than_the_walker_ceiling_is_counted_whole(
     assert per_pid[7]["mcp"] == wide
     # The CPU baseline spans the same set, so no figure on the row stops at 256.
     assert sampler._cpu_prev[7][0] == wide
+
+
+@pytest.mark.asyncio
+async def test_a_runtime_row_names_its_own_config_mcp_servers_scanned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The servers a harness starts from its own config reach the row by name, each
+    through the title scan, with the count the harness left out; a row without any
+    serves none, and a value of the wrong shape serves nothing."""
+    from kiro_crew.dashboard import session_memory as sm
+
+    monkeypatch.setattr(sm, "redact_credentials", lambda text: (text.replace("hush", "[R]"), 0))
+    codex = {
+        **_row("dashboard:chat-1", 7),
+        "config_mcp": ["github", "hush-store", "", 7],
+        "config_mcp_more": 3,
+    }
+    odd = {**_row("dashboard:chat-3", 9), "config_mcp": "github", "config_mcp_more": True}
+    status, body = await _call(_make_request([codex, _row("dashboard:chat-2", 8), odd]))
+
+    assert status == 200
+    rows = {row["key"]: row for row in body["sessions"]}
+    assert rows["dashboard:chat-1"]["config_mcp"] == ["github", "[R]-store"]
+    assert rows["dashboard:chat-1"]["config_mcp_more"] == 3
+    assert rows["dashboard:chat-2"]["config_mcp"] == []
+    assert rows["dashboard:chat-2"]["config_mcp_more"] == 0
+    assert rows["dashboard:chat-3"]["config_mcp"] == []
+    assert rows["dashboard:chat-3"]["config_mcp_more"] == 0

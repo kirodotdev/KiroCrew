@@ -223,7 +223,8 @@ Branch `feat/mcp-auto-share-approve`, tested heads `643f8ecaa11c` and
   and reads them only when one moved. A changed launch set (added, removed, or a
   command, argument or env edit) re-runs auto-share and restarts the broker. The
   same launch declared by one more agent, or one fewer, rewrites the overlays in
-  place and restarts nothing. A
+  place and restarts nothing. A new value of a per-launch env nonce
+  (`agent_spec_format.volatile_env_keys()`) is no change at all. A
   failed pass retries on the next poll. A poll while sharing is off does nothing.
 - **Folder answer only when needed.** A launch whose arguments and env name no
   folder needs no folder answer. A launch that names the chat's folder stays per
@@ -333,11 +334,11 @@ Branch `feat/mcp-folder-scope`, tested heads `c05422cb6358` and `7624c9298a58`
   kernel-attested session key (`folder_scope.record_session_folder`). It never
   comes from the proxy's register frame, which the peer controls.
 - **Arguments.** In a `tools/call`, a relative folder argument (`repo_path`,
-  `cwd`, `working_dir`, `workdir`, `directory`, `dir`, `project_path`) becomes
-  absolute against the caller's folder, and a missing required one is filled in.
-  Other path arguments are rewritten only for a server whose roots the gateway
-  serves. `repo` and `repository` are left alone, because hosting servers use
-  them as names.
+  `cwd`, `working_dir`, `workdir`, `directory`, `dir`) becomes absolute against
+  the caller's folder, and a missing required one is filled in. Other path
+  arguments are rewritten only for a server whose roots the gateway serves.
+  `repo`, `repository` and `project_path` are left alone, because hosting
+  servers use them as names.
 - **roots/list.** The gateway answers a server's `roots/list` itself and does
   not recycle the backend. The answer lists the folders named in the server's
   own launch arguments first (a roots answer replaces them in server-filesystem),

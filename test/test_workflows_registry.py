@@ -15,11 +15,13 @@ See ``docs/system-specs/modules/workflows.md`` (run registry) + GATES (M6).
 from __future__ import annotations
 
 import asyncio
+import threading
+from typing import Callable
 
 import pytest
 
 from kiro_crew.testing.synthetic_credentials import github_classic
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout, until_parked
 from kiro_crew.workflows import WorkflowEvent
 from kiro_crew.workflows.registry import (
     STATUS_CANCELLED,
@@ -158,6 +160,37 @@ async def test_list_newest_first_and_running_not_evicted() -> None:
     runs = reg.list()
     assert len(runs) <= 2  # bounded
     assert runs[0]["run_id"] == "wf_l2"  # newest first
+
+
+async def test_eviction_drops_the_run_that_finished_longest_ago() -> None:
+    """A long run admitted first but finished last outlives older finished runs."""
+    reg = RunRegistry(max_runs=3)
+    await reg.register_async(RunHandle(run_id="wf_long", name="d"), persist=False)
+    for rid in ("wf_a", "wf_b"):
+        await reg.register_async(RunHandle(run_id=rid, name="d"), persist=False)
+        await reg.mark_terminal_async(rid, STATUS_FINISHED)
+    await reg.mark_terminal_async("wf_long", STATUS_FINISHED)
+
+    await reg.register_async(RunHandle(run_id="wf_new", name="d"), persist=False)
+
+    assert reg.status("wf_long") is not None
+    assert reg.status("wf_a") is None
+    # The run list keeps newest-admitted-first order.
+    assert [r["run_id"] for r in reg.list()] == ["wf_new", "wf_b", "wf_long"]
+
+
+async def test_sync_eviction_drops_the_run_that_finished_longest_ago() -> None:
+    reg = RunRegistry(max_runs=3)
+    reg.register(RunHandle(run_id="wf_long", name="d"), persist=False)
+    for rid in ("wf_a", "wf_b"):
+        reg.register(RunHandle(run_id=rid, name="d"), persist=False)
+        reg.mark_terminal(rid, STATUS_FINISHED)
+    reg.mark_terminal("wf_long", STATUS_FINISHED)
+
+    reg.register(RunHandle(run_id="wf_new", name="d"), persist=False)
+
+    assert reg.status("wf_long") is not None
+    assert reg.status("wf_a") is None
 
 
 async def test_list_is_compact_no_result_payload() -> None:
@@ -328,6 +361,131 @@ async def test_async_persistence_serializes_and_discards_superseded_snapshots(
     assert store.saved_names == ["first", "latest"]
 
 
+def gate_one_save(
+    monkeypatch, registry: RunRegistry, run_id: str, match: Callable[[dict], bool]
+) -> tuple[threading.Event, threading.Event]:
+    """Hold this run's first matching checkpoint write until the test releases it."""
+    started, release = threading.Event(), threading.Event()
+    persist, bound = registry._persist_snapshot, default_timeout()
+
+    def held(rid: str, payload: dict):
+        if rid == run_id and match(payload) and not started.is_set():
+            started.set()
+            if not release.wait(bound):
+                raise AssertionError("the test never released the held checkpoint write")
+        return persist(rid, payload)
+
+    monkeypatch.setattr(registry, "_persist_snapshot", held)
+    return started, release
+
+
+def _ended_host_run(store: object) -> tuple[RunRegistry, RunHandle]:
+    registry = RunRegistry(store=store)
+    handle = RunHandle(run_id="wf_reopen", name="Old", driver="taskrunner", task_id="t1")
+    registry.register(handle, persist=False)
+    handle.status = STATUS_FAILED
+    return registry, handle
+
+
+class _RecordingStore:
+    def __init__(self) -> None:
+        self.saved: list[tuple[str, str]] = []
+
+    def save(self, _run_id: str, payload: dict) -> None:
+        self.saved.append((payload["name"], payload["status"]))
+
+
+async def test_neither_eviction_path_drops_a_run_whose_paused_reopen_is_written(
+    monkeypatch,
+) -> None:
+    class _Store(_RecordingStore):
+        def delete(self, _run_id: str) -> None:
+            pass
+
+    registry, handle = _ended_host_run(_Store())
+    registry._max_runs = 1
+    written, release = gate_one_save(
+        monkeypatch, registry, handle.run_id, lambda payload: payload["status"] == "paused"
+    )
+    reopen = asyncio.create_task(registry.reopen_host_run_paused_async(handle.run_id, task_id="t1"))
+    try:
+        await async_wait_until(written.is_set, describe=lambda: "the paused record's write")
+        assert handle.status == STATUS_FAILED  # ended, and the oldest run, while it is written
+        registry.register(RunHandle(run_id="wf_new", name="New"), persist=False)  # sync path
+        await registry._evict_async()
+        assert handle.run_id in registry._runs
+    finally:
+        release.set()
+    assert await await_until(reopen, what="the reopen") is True
+    assert registry.get(handle.run_id) is handle and handle.status == STATUS_PAUSED
+
+
+async def test_a_paused_reopen_queued_behind_a_rename_saves_the_new_name(monkeypatch) -> None:
+    store = _RecordingStore()
+    registry, handle = _ended_host_run(store)
+    rename_started, release_rename = gate_one_save(
+        monkeypatch, registry, handle.run_id, lambda payload: payload["name"] == "New"
+    )
+
+    rename = asyncio.create_task(registry.persist_async(handle.run_id, name="New"))
+    try:
+        await async_wait_until(rename_started.is_set, describe=lambda: "the rename write")
+        reopen = asyncio.create_task(
+            registry.reopen_host_run_paused_async(handle.run_id, task_id="t1")
+        )
+        await until_parked(handle._persist_lock)
+    finally:
+        release_rename.set()
+
+    assert await await_until(reopen, what="the reopen") is True
+    assert await await_until(rename, what="the rename") is True
+    assert store.saved == [("New", "failed"), ("New", "paused")]
+    assert (handle.name, handle.status) == ("New", STATUS_PAUSED)
+
+
+async def test_a_checkpoint_taken_while_a_reopen_waits_for_the_lock_keeps_it_paused() -> None:
+    store = _RecordingStore()
+    registry, handle = _ended_host_run(store)
+    at_the_lock: list[str] = []
+    open_lock = asyncio.Event()
+
+    class _GatedLock(asyncio.Lock):
+        async def acquire(self) -> bool:
+            # The writers have their turn but have not taken the free lock.
+            at_the_lock.append(asyncio.current_task().get_name())
+            await await_until(open_lock, what="the test opening the lock")
+            return await super().acquire()
+
+    handle._persist_lock = _GatedLock()
+    reopen = asyncio.create_task(registry.reopen_host_run_paused_async(handle.run_id, task_id="t1"))
+    try:
+        await async_wait_until(lambda: len(at_the_lock) == 1, describe=lambda: at_the_lock)
+        assert not handle._persist_lock.locked()
+        checkpoint = asyncio.create_task(registry.persist_async(handle.run_id))
+        await async_wait_until(lambda: len(at_the_lock) == 2, describe=lambda: at_the_lock)
+    finally:
+        open_lock.set()
+
+    assert await await_until(reopen, what="the reopen") is True
+    assert await await_until(checkpoint, what="the checkpoint") is True
+    assert store.saved[-1] == ("Old", "paused")
+    assert handle.status == STATUS_PAUSED
+
+
+async def test_a_paused_reopen_that_cannot_be_saved_records_the_checkpoint_error() -> None:
+    class FullStore:
+        def save(self, _run_id: str, _payload: dict) -> None:
+            raise OSError("disk full")
+
+    registry, handle = _ended_host_run(FullStore())
+
+    with pytest.raises(OSError):
+        await registry.reopen_host_run_paused_async(handle.run_id, task_id="t1")
+
+    assert handle.status == STATUS_FAILED
+    assert handle._persistence_error is not None
+
+
 async def test_pending_work_is_scoped_to_originating_session() -> None:
     reg = RunRegistry()
     handle = RunHandle("owned", "owned", session_key="dashboard:chat-a")
@@ -405,3 +563,98 @@ def test_runhandle_restore_bounds_fallback_fields() -> None:
     )
     assert len(handle.fallback_title) == 200
     assert len(handle.fallback_folder_id) == 64
+
+
+class _CountingEvents(list):
+    """An event list that counts the events a reverse walk visits."""
+
+    visits = 0
+
+    def __reversed__(self):
+        for event in list.__reversed__(self):
+            self.visits += 1
+            yield event
+
+
+class _CountingResults(dict):
+    """Agent results that count how often they are walked."""
+
+    walks = 0
+
+    def items(self):
+        self.walks += 1
+        return super().items()
+
+
+def _finished_run(index: int, steps: int) -> RunHandle:
+    rid = f"wf_{index:04d}"
+    events = _CountingEvents(
+        [
+            WorkflowEvent(rid, 0, NOW, "run_started"),
+            WorkflowEvent(rid, 1, NOW, "phase_started", {"title": "Review"}),
+        ]
+    )
+    for i in range(steps):
+        events.append(WorkflowEvent(rid, len(events), NOW, "agent_started"))
+        events.append(WorkflowEvent(rid, len(events), NOW, "agent_finished"))
+    events.append(WorkflowEvent(rid, len(events), NOW, "run_finished"))
+    handle = RunHandle(run_id=rid, name="d", status=STATUS_FINISHED, events=events)
+    handle.agent_results = _CountingResults({i: f"answer {i}" for i in range(steps)})
+    return handle
+
+
+def test_a_repeat_list_walks_no_unchanged_run() -> None:
+    handles = [_finished_run(i, steps=20) for i in range(20)]
+    reg = RunRegistry(max_runs=len(handles))
+    for handle in handles:
+        reg.register(handle, persist=False)
+    first = reg.list()
+    for handle in handles:
+        handle.events.visits = 0
+        handle.agent_results.walks = 0
+
+    assert reg.list() == first
+    assert sum(h.events.visits for h in handles) == 0
+    assert sum(h.agent_results.walks for h in handles) == 0
+
+
+def test_every_change_to_a_run_reaches_the_next_list() -> None:
+    handle = RunHandle(
+        run_id="wf_live",
+        name="d",
+        driver="task",
+        events=[
+            WorkflowEvent("wf_live", 0, NOW, "run_started"),
+            WorkflowEvent("wf_live", 1, NOW, "phase_started", {"title": "One"}),
+        ],
+    )
+    reg = RunRegistry()
+    reg.register(handle, persist=False)
+
+    def progress() -> tuple:
+        (row,) = reg.list()
+        return row["phase"], row["last_log"], row["ended_at"]
+
+    assert progress() == ("One", "", None)
+    reg.record_event("wf_live", WorkflowEvent("wf_live", 2, NOW, "phase_started", {"title": "Two"}))
+    reg.record_event("wf_live", WorkflowEvent("wf_live", 3, NOW, "log", {"message": "half"}))
+    assert progress() == ("Two", "half", None)
+    reg.mark_terminal("wf_live", STATUS_FAILED, error="x")
+    assert progress() == ("Two", "half", NOW)
+    reg.record_event("wf_live", WorkflowEvent("wf_live", 4, "2026-06-18T00:01:00Z", "run_failed"))
+    assert progress() == ("Two", "half", "2026-06-18T00:01:00Z")
+    assert reg.reopen_host_run("wf_live", persist=False)
+    assert progress() == ("Two", "half", None)
+    handle.events.pop()
+    handle.events.append(WorkflowEvent("wf_live", 3, NOW, "log", {"message": "again"}))
+    assert progress() == ("Two", "again", None)
+    first, *_, last = handle.events
+    handle.events = [
+        first,
+        WorkflowEvent("wf_live", 1, NOW, "phase_started", {"title": "Three"}),
+        WorkflowEvent("wf_live", 2, NOW, "agent_started"),
+        last,
+    ]
+    assert progress() == ("Three", "again", None)
+    handle.events = handle.events[:1]
+    assert progress() == ("", "", None)

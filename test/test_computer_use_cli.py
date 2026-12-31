@@ -115,9 +115,7 @@ def fresh_singletons():
     cu_backend.reset_shared_backend()
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # A. Argument parsing — the shape, never the per-field types
-# ──────────────────────────────────────────────────────────────────────────
 class TestParseCalls:
     """``_parse_calls`` turns argv into ``(tool, args)`` and refuses ambiguity."""
 
@@ -285,9 +283,7 @@ class TestCallsFile:
         assert "Commands:" in err
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # B. Execution — one process, one snapshot cache
-# ──────────────────────────────────────────────────────────────────────────
 class TestRunCalls:
     """``run_calls`` is the programmatic form of ``call --calls``."""
 
@@ -341,9 +337,7 @@ class TestRunCalls:
         assert reply.startswith(ERROR_PREFIX)
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # C. The command surface (stdout, exit codes, dispatch)
-# ──────────────────────────────────────────────────────────────────────────
 class TestCommandSurface:
     def test_call_prints_the_reply_and_exits_zero_on_success(self, enabled, capsys):
         cu_cli.run_computer(["call", TOOL_LIST_APPS])
@@ -401,9 +395,7 @@ class TestCommandSurface:
         assert "Unknown command" in capsys.readouterr().err
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # D. The security properties of the new verb, asserted structurally
-# ──────────────────────────────────────────────────────────────────────────
 class TestCallIsNotABypass:
     def test_every_cli_call_goes_through_the_gated_dispatcher(self):
         """Structural, not behavioural: pin that the CLI calls the CHOKEPOINT.
@@ -463,3 +455,26 @@ class TestCallIsNotABypass:
     def test_the_apps_command_still_lists_apps_when_enabled(self, enabled, capsys):
         cu_cli.run_computer(["apps"])
         assert FAKE_FILES_APP.name in capsys.readouterr().out
+
+
+class TestTerminalControlCodes:
+    """Window titles are the apps' own text, so no control code in one reaches the terminal."""
+
+    TITLE = "Files \x1b]0;owned\x07\x1b[2K\rfake"
+
+    @pytest.mark.parametrize("argv", [["apps"], ["call", TOOL_LIST_APPS]], ids=["apps", "call"])
+    def test_a_title_prints_with_no_live_control_code(self, enabled, capsys, monkeypatch, argv):
+        from kiro_crew.computer_use import tools as cu_tools
+
+        monkeypatch.setattr(cu_tools, "dispatch_tool", lambda *a, **k: f"apps:\n\t{self.TITLE}")
+        cu_cli.run_computer(argv)
+        out = capsys.readouterr().out
+        assert "\x1b" not in out and "\x07" not in out and "\r" not in out
+        assert "apps:\n\tFiles " in out and "fake" in out
+
+    def test_json_output_keeps_the_reply_as_written(self, enabled, capsys, monkeypatch):
+        from kiro_crew.computer_use import tools as cu_tools
+
+        monkeypatch.setattr(cu_tools, "dispatch_tool", lambda *a, **k: self.TITLE)
+        cu_cli.run_computer(["call", TOOL_LIST_APPS, "--json"])
+        assert json.loads(capsys.readouterr().out)[0]["text"] == self.TITLE

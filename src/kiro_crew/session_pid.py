@@ -26,12 +26,16 @@ from stat import S_ISREG  # noqa: F401
 from typing import TYPE_CHECKING
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat  # noqa: F401
 from kiro_crew.agent_sdk.backends import (  # noqa: F401
     agent_process_markers,
     node_adapter_entry_relpaths,
 )
-from kiro_crew.atomic_write import atomic_write  # noqa: F401
+from kiro_crew.atomic_write import (  # noqa: F401
+    append_line,
+    atomic_write,
+    retry_read_sharing_window,
+)
 from kiro_crew.config.paths import config_dir
 from kiro_crew.constants import (  # noqa: F401
     KIROCREW_SANDBOX_TOOL_ENV,
@@ -60,6 +64,7 @@ from kiro_crew.session_pid_mappings import (
     _prune_stale_session_token_files,
 )
 from kiro_crew.session_pid_orphan_kill import (
+    _end_windows_orphan_children,
     _kill_orphan_gatewayd,
     _kill_orphan_mcp_descendants,
     _orphan_descendants,
@@ -182,8 +187,9 @@ def _kill_pid_tree(pid: int, *, expected_start: str | None = None) -> tuple[int,
     recorded one proves the PID was recycled, and the entry is pruned without a
     signal — because the tracking file is same-uid-writable and a token is readable
     from ``/proc`` for any introspectable PID, so a matching token is not a
-    capability this file's contents may confer. That is the rule
-    ``kiro_pids.txt``'s own arm follows, and ``session.md`` states it for both.
+    capability this file's contents may confer. ``kiro_pids.txt``'s arms follow it too:
+    on Windows a match only names the exact process a handle ends once the parent is
+    gone and the live parent link holds. ``session.md`` states it for both.
     """
     if pid <= 0:
         return 0, False
@@ -333,13 +339,14 @@ class _DeadRootPruneLog:
     def kept(self, root_pid: int, owner_pid: int | None, token: str | None, level: int) -> bool:
         """Whether a Windows row whose root exited stays, with one line at *level*.
 
-        Windows reaches a tree only through its root's ``taskkill /T``, which an exited
-        root cannot be handed, so this row is the only record naming its children. It
-        stays while a live process lists the root as its parent and is not provably older
-        than the root's recorded token, or while the process table cannot be read. Nothing
-        is signalled: once the root's pid can be reused, a parent link plus a creation time
-        cannot prove a process belongs to the tree. A row with no token, and every POSIX
-        row, is pruned.
+        Windows reaches a tree through its root's ``taskkill /T``, which an exited root
+        cannot be handed, or through the ``kiro_pids.txt`` lines naming its recorded
+        descendants, which the dead-parent sweep ends first; this row is the only trace
+        of the rest. It stays while a live process lists the root as its parent and is not
+        provably older than the root's recorded token, or while the process table cannot
+        be read. Nothing is signalled: once the root's pid can be reused, a parent link plus
+        a creation time cannot prove a process belongs to the tree. A row with no token,
+        and every POSIX row, is pruned.
         """
         if not platform_compat.IS_WINDOWS or token is None:
             return False
@@ -680,6 +687,7 @@ def _cleanup_orphaned_mcp_servers() -> int:
     A row whose own pid or whose parent is a Windows tree holding an unretired
     cleanup pin is left untouched, kill and prune alike: that drain owns the
     tree, and this file is where the identities it still needs are recorded.
+    Every other Windows child row is judged by :func:`_end_windows_orphan_children`.
     """
     path = _pid_file_path()
     if not path.exists():
@@ -687,8 +695,9 @@ def _cleanup_orphaned_mcp_servers() -> int:
 
     # Hold the lock for the entire read-kill-write cycle so that a concurrent
     # _untrack_child_pids (clean shutdown) cannot remove an entry between our
-    # read and our kill decision.  os.kill is non-blocking so lock duration is
-    # negligible.
+    # read and our kill decision.  On POSIX os.kill is non-blocking, so the lock is
+    # held briefly; on Windows the sweep also waits up to
+    # _WINDOWS_ORPHAN_EXIT_WAIT_SECS for each child it ends.
     with _pid_file_lock():
         lines = _read_pid_file_text(path).splitlines()
         killed = 0
@@ -696,6 +705,7 @@ def _cleanup_orphaned_mcp_servers() -> int:
         # Lazily computed on the first orphan-kill decision: the /proc scan is
         # only worth paying when at least one tracked child has a dead parent.
         accepted_ppids: set[int] | None = None
+        windows_rows: list[tuple[str, int, int, str | None]] = []
 
         for line in lines:
             stripped = line.strip()
@@ -727,6 +737,9 @@ def _cleanup_orphaned_mcp_servers() -> int:
             # Optional third field: process-start identity recorded at track
             # time (see _track_child_pids). Legacy two-field entries have none.
             recorded_token = parts[2] if len(parts) >= 3 and parts[2] else None
+            if platform_compat.IS_WINDOWS:
+                windows_rows.append((stripped, child_pid, parent_pid, recorded_token))
+                continue
 
             # Is the child still alive? (os.kill(pid, 0) would terminate on Windows)
             if not platform_compat.pid_exists(child_pid):
@@ -787,6 +800,10 @@ def _cleanup_orphaned_mcp_servers() -> int:
             except (ProcessLookupError, PermissionError, OSError):
                 pass
             lines_to_remove.add(stripped)
+        if windows_rows:
+            ended, pruned = _end_windows_orphan_children(windows_rows)
+            killed += ended
+            lines_to_remove |= pruned
 
         if lines_to_remove:
             kept = [ln for ln in lines if ln.strip() not in lines_to_remove]
@@ -854,6 +871,9 @@ def cleanup_orphaned_sessions(*, narrow_with_leaders: bool = True) -> None:
             supervisor_verdicts[gw_pid] = platform_compat.is_exec_supervisor_of_this_process(gw_pid)
         return not supervisor_verdicts[gw_pid]
 
+    # On Windows the recorded children of an exited root are ended first, so the
+    # session-row pass below finds none of them and prunes the root's row.
+    mcp_killed = _cleanup_orphaned_mcp_servers() if platform_compat.IS_WINDOWS else 0
     killed, killed_or_dead, _ = _sweep_pid_entries(
         lines,
         should_skip_tagged=_skip_tagged,
@@ -868,8 +888,9 @@ def cleanup_orphaned_sessions(*, narrow_with_leaders: bool = True) -> None:
     if killed:
         logger.info("Cleaned up %d orphaned kiro-cli processes", killed)
 
-    # Second pass: sweep MCP servers that escaped process-group kill
-    mcp_killed = _cleanup_orphaned_mcp_servers()
+    # Second pass (the first, above, on Windows): MCP servers that escaped the group kill
+    if not platform_compat.IS_WINDOWS:
+        mcp_killed = _cleanup_orphaned_mcp_servers()
     if mcp_killed:
         logger.info("Cleaned up %d orphaned MCP server processes", mcp_killed)
 
@@ -884,7 +905,11 @@ def cleanup_orphaned_sessions(*, narrow_with_leaders: bool = True) -> None:
     sessions_dir = config_dir() / "sessions"
     empty_dirs = 0
     if sessions_dir.exists():
-        for d in sessions_dir.iterdir():
+        # The listing itself tells the transcripts apart, and only the rest are looked at:
+        # a stat of every chat opens every file on Windows.
+        with os.scandir(sessions_dir) as listing:
+            others = [Path(e.path) for e in listing if not e.is_file(follow_symlinks=False)]
+        for d in others:
             if d.is_dir() and not any(d.iterdir()):
                 try:
                     d.rmdir()
@@ -1174,7 +1199,7 @@ def kill_orphan_mcps(pids: list[int]) -> int:
                 # walk needs are gone.
                 if child_map is None:
                     child_map = _build_child_map()
-                subtree = _orphan_descendants(pid, child_map)
+                subtree = _orphan_descendants(pid, root_token, child_map)
                 # ── Descendants FIRST, root LAST ───────────────────────
                 # The root is the handle on this tree: it is marked and
                 # sweepable, so while it lives the whole tree stays
@@ -1419,16 +1444,20 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MANAGED_AGENT_MARKERS,
         _MANAGED_AGENT_RUNTIME_BASENAMES,
         _NODE_ADAPTER_ENTRY_SEGMENTS,
+        _RUNNING_PROGRAM_BY_PID,
         _SCOPE_REAP_ANCHOR_NAMES,
         _argv_tokens,
         _basename_names_a_harness,
         _basename_of,
         _cmdline_names_a_harness,
         _harness_naming_tokens,
+        _is_dynamic_loader_token,
+        _names_a_running_program_by_pid,
         _namespace_launcher_script_dir,
         _namespace_launcher_shape,
         _sandbox_launcher_wrapped_argv,
         _token_is_node_adapter_entry,
+        _without_dynamic_loader,
     )
     from kiro_crew.session_pid_mappings import (  # noqa: F401
         _LINK_NOFOLLOW,
@@ -1448,6 +1477,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.session_pid_orphan_kill import (  # noqa: F401
         _GATEWAYD_TERM_GRACE_SECONDS,
+        _WINDOWS_ORPHAN_EXIT_WAIT_SECS,
         _pid_parent_and_token,
         _prune_from_orphan_walk,
         _sel_orphan_mcp_subtree_kill,
@@ -1533,13 +1563,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_rss_pages,
         _rss_ceiling_inert_warned,
         _rss_mb_from_tree,
+        _session_and_tree,
         _session_member_pids,
         _warn_rss_ceiling_inert_once,
+        _windows_tree_and_job_mb,
         end_session_leftovers,
         find_session_leftovers,
         get_session_rss_mb,
+        windows_child_trees,
     )
     from kiro_crew.session_pid_tracking import (  # noqa: F401
+        _DEFAULT_PROC_ROOT,
         _FILETIME_TICKS_PER_SECOND,
         _FILETIME_UNIX_EPOCH_OFFSET_SECONDS,
         _PID_FILE,
@@ -1547,8 +1581,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROTECTED_PIDS,
         _SESSION_PID_FILE,
         SWEEP_SPAWN_GRACE_SECONDS,
+        _append_pid_entry,
         _collect_active_pids,
+        _drop_cut_entry,
+        _ledger_pairs,
         _pid_age_seconds,
+        _pid_age_unknown_logged,
+        _pid_field,
         _pid_gone_or_unmanaged,
         _protected_pids,
         _recorded_start_token,
@@ -1561,6 +1600,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _untrack_pid_if_dead,
         _untrack_root_by_identity,
         _untrack_session_pid,
+        _warn_pid_age_unknown_once,
+        recorded_session_pids,
         register_protected_pid,
         retained_gateway_pids,
         retire_windows_tree_tracking,

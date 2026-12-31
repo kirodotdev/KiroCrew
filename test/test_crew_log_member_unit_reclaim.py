@@ -21,6 +21,7 @@ from kiro_crew.crew_log.store import REMOVE_ABSENT, REMOVE_OWNED, REMOVE_REMOVED
 from kiro_crew.dashboard.handlers import agents as agents_mod
 from kiro_crew.eventlog import service as service_mod
 from kiro_crew.eventlog.types import ACTIVITY_RECORD, MEMBER_CONFIG
+from kiro_crew.testing.links import make_dir_link
 
 GONE = "retired"
 LIVE = "keeper"
@@ -344,13 +345,14 @@ def test_no_reclaim_call_sits_outside_a_namespace_lock_hold():
 
     A call moved back out of the hold still passes every behavioural case above:
     the removal is correct, only unprotected. So every mention of the reclaim
-    inside the delete route -- called directly, or handed to a thread runner as a
-    value -- has to be lexically inside a function the lock decorates.
+    inside the delete the route runs (``_delete_crew_member``, which an app's
+    ``ctx.members.retire`` runs too) -- called directly, or handed to a thread
+    runner as a value -- has to be lexically inside a function the lock decorates.
     """
     import ast
     import inspect
 
-    source = inspect.getsource(agents_mod.api_kirocrew_agent_delete)
+    source = inspect.getsource(agents_mod._delete_crew_member)
     tree = ast.parse(source)
     parents: dict[ast.AST, ast.AST] = {}
     for node in ast.walk(tree):
@@ -365,7 +367,7 @@ def test_no_reclaim_call_sits_outside_a_namespace_lock_hold():
         n
         for n in ast.walk(tree)
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and n.name == "api_kirocrew_agent_delete"
+        and n.name == "_delete_crew_member"
     )
     mentions = [
         n
@@ -542,7 +544,7 @@ def test_a_linked_member_directory_cannot_reach_a_peers_history(tmp_path):
         for child in departing.iterdir():
             child.unlink()
         departing.rmdir()
-    departing.symlink_to(home / "members" / LIVE, target_is_directory=True)
+    make_dir_link(departing, home / "members" / LIVE)
 
     captured = _captured()
     _write_roster(home, **{LIVE: {}})
@@ -992,7 +994,7 @@ def test_a_linked_unit_name_is_not_treated_as_proven_absence(tmp_path):
 
     link = _unit(GONE)
     link.parent.mkdir(parents=True, exist_ok=True)
-    link.symlink_to(peer, target_is_directory=True)
+    make_dir_link(link, peer)
 
     status = service_mod.get_service().remove_unit(GONE, still_unclaimed=lambda: True)
 

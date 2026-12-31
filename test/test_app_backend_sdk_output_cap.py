@@ -275,11 +275,11 @@ def test_a_survivor_of_the_kill_leaves_memory_bounded_by_the_cap(
     # both pipes and writes 32 MiB more to each. The cleanup drains that in bounded
     # reads and keeps none of it, so the run peaks near the cap plus one chunk; a reap
     # through communicate() would hold all 64 MiB.
-    async def scenario():
+    async def scenario(tail=_SURVIVOR_BYTES):
         parked = asyncio.Event()
         fake_child["spec"] = {
             "out": b"z" * _CHUNK if exit_path == "overflow" else b"",
-            "tail": _SURVIVOR_BYTES,
+            "tail": tail,
             "hold": True,
             "parked": parked,
         }
@@ -296,6 +296,14 @@ def test_a_survivor_of_the_kill_leaves_memory_bounded_by_the_cap(
 
     # The suite resets the platform context per test; composing it is not the cleanup traced.
     sdk_platform.ensure_context()
+    # The same exit once, untraced, with a one-chunk survivor: a first run of any code can
+    # grow memory the process keeps (under coverage, a new block of its code-object table),
+    # which is not the cleanup's; one chunk takes the same reads and leaves nothing that
+    # could hold the measured 32 MiB.
+    with pytest.raises(expected):
+        _run(scenario(_CHUNK))
+    fake_child["procs"].clear()
+    fake_child["cleanup"].write_text("x", encoding="utf-8")
     raised, peak = asyncio.run(_traced(scenario))
     assert isinstance(raised, expected), raised
     (child,) = fake_child["procs"]

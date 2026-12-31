@@ -4,8 +4,8 @@ import { ContentSkeleton } from '../../components/ui'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import type { KiroAccountUsage } from '../../components/KiroAccountModal'
 import { useKasLoginStatus } from '../../hooks/useKasLogin'
-import { api, type KasLoginSources } from '../../api/client'
-import { ACP_BACKEND_KIRO, configuredAcpBackend, type AcpBackendConfig } from '../../api/acpBackend'
+import { api, type KasBundleStatus, type KasLoginSources } from '../../api/client'
+import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, configuredAcpBackend, type AcpBackendConfig } from '../../api/acpBackend'
 import { KiroCreditsCard } from './KiroCreditsCard'
 import { signInLapsed } from './kiroSignInState'
 import { useSignedInAccount } from './kiroSignedInAccount'
@@ -53,19 +53,29 @@ export function KiroAccountPanel({ signInOffered, usage, showCredits }: {
   })
   // Same config read (and cache key) as the top bar's.
   const { data: cfg } = useQuery<AcpBackendConfig>({ queryKey: ['kirocrewConfig'], queryFn: () => api.kirocrewConfig() })
-  const kiroCliBackend = cfg !== undefined && configuredAcpBackend(cfg) === ACP_BACKEND_KIRO
-  const kiroCliActive = sources?.active === 'kiro_cli' || kiroCliBackend
-  // Signed out here while sessions run on kiro-cli's login: the header names that account.
+  const kiroCliHarness = cfg !== undefined && configuredAcpBackend(cfg) === ACP_BACKEND_KIRO
+  // The built-in engine signing in with the host's `KIRO_API_KEY` is Kiro Crew's
+  // sign-in too, though nothing is stored: its reading is the key's account.
+  // Observed only: the app-level engine notice owns the read.
+  const keySignIn = useQuery<KasBundleStatus>({
+    queryKey: ['kas-bundle'],
+    queryFn: () => api.kasBundleStatus(),
+    enabled: false,
+  }).data?.api_key_in_use === true && cfg !== undefined && configuredAcpBackend(cfg) === ACP_BACKEND_KAS
+  const crewStored = crewStatus?.authenticated === true || keySignIn
+  // Signed out here on the Kiro CLI harness: the card's header names kiro-cli's
+  // account, so Credits does not name it again.
   const kiroCliHeader = signInOffered && crewStatus?.authenticated === false && sources?.active === 'kiro_cli'
   // Once shown, the card stays while the sign-in situation is unchanged: a
   // Refresh writes its outcome (even `none`) into the shared usage query while
   // the card sets its own notice, and unmounting it would drop that notice and
-  // its retry. A change of Crew sign-in or kiro-cli state re-decides.
-  const visible = creditsVisible({ showCredits, signInOffered, crewSignedIn, kiroCliActive, usage })
+  // its retry. A change of Crew sign-in or harness re-decides.
+  const visible = creditsVisible({ showCredits, signInOffered, crewStored, crewSignedIn, kiroCliHarness, usage })
   const [shown, setShown] = useState(visible)
-  const [prevSignIn, setPrevSignIn] = useState({ crewSignedIn, kiroCliActive })
-  if (prevSignIn.crewSignedIn !== crewSignedIn || prevSignIn.kiroCliActive !== kiroCliActive) {
-    setPrevSignIn({ crewSignedIn, kiroCliActive })
+  const [prevSignIn, setPrevSignIn] = useState({ crewStored, crewSignedIn, kiroCliHarness })
+  if (prevSignIn.crewStored !== crewStored || prevSignIn.crewSignedIn !== crewSignedIn
+    || prevSignIn.kiroCliHarness !== kiroCliHarness) {
+    setPrevSignIn({ crewStored, crewSignedIn, kiroCliHarness })
     setShown(visible)
   } else if (visible && !shown) {
     setShown(true)
@@ -82,7 +92,9 @@ export function KiroAccountPanel({ signInOffered, usage, showCredits }: {
           </Suspense>
         </ErrorBoundary>
       )}
-      {showCredits && (visible || shown) && (
+      {/* A card kept past its reading is never kept once the config is read and
+          nothing is stored in Kiro Crew: its reading would be kiro-cli's login. */}
+      {showCredits && (visible || (shown && (crewStored || cfg === undefined))) && (
         <ErrorBoundary scope="settings-kiro-credits">
           {/* No hand-off beside the sign-in card, which can hold an unsaved draft. */}
           <KiroCreditsCard

@@ -64,11 +64,28 @@ class WindowsPty:
         return data.encode("utf-8", errors="replace")
 
     def write(self, data: bytes) -> int:
+        """Write *data* to the shell and return ``len(data)``.
+
+        Once the shell has exited, pywinpty raises ``EOFError``, or the binding's
+        ``WinptyError`` when the shell exits between pywinpty's liveness check and
+        its native write. Input typed then has nowhere to go, so it is dropped and
+        reported written, the way ``read`` turns ``EOFError`` into ``b""``: the
+        caller keeps its socket and the reader's end of stream closes the tab. A
+        write that fails while ``isalive`` answers True still raises. ``isalive``
+        answers False when pywinpty's own check fails, as the session's liveness
+        check in ``terminal_lifecycle`` reads it, so that write is dropped too, and
+        each dropped write is logged at debug.
+        """
         if isinstance(data, bytes):
             text = data.decode("utf-8", errors="replace")
         else:
             text = data
-        self._p.write(text)
+        try:
+            self._p.write(text)
+        except Exception:
+            if self.isalive():
+                raise
+            logger.debug("ConPTY input dropped: shell exited or its check failed", exc_info=True)
         return len(data)
 
     def resize(self, cols: int, rows: int) -> None:

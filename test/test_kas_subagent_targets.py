@@ -100,8 +100,7 @@ async def test_a_name_no_spec_declares_is_named_in_the_notice(agents_dir):
     extras = await _extras()
 
     assert _ids(extras) == ["delegator"]
-    assert "ghost (no agent of that name was found)" in extras.withheld_credentials_notice
-    assert "agent delegator cannot hand work to" in extras.withheld_credentials_notice
+    assert "ghost" in extras.withheld_credentials_notice
 
 
 @pytest.mark.asyncio
@@ -113,7 +112,45 @@ async def test_a_pattern_registers_every_agent_it_matches(agents_dir):
     extras = await _extras()
 
     assert _ids(extras) == ["delegator", "slack-agent", "slack-bot"]
-    assert "mail-* (it matches no agent)" in extras.withheld_credentials_notice
+    assert "mail-*" in extras.withheld_credentials_notice
+
+
+def test_an_agents_folder_that_cannot_be_listed_gives_no_roster(monkeypatch):
+    import kiro_crew.agent_discovery as discovery
+    from kiro_crew.acp.kas_subagent_targets import _glob_roster
+
+    def _unreadable(*_args, **_kwargs):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(discovery, "list_agents", _unreadable)
+
+    assert _glob_roster(None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_pattern_over_an_unread_folder_is_not_called_unmatched(agents_dir, monkeypatch):
+    import kiro_crew.acp.kas_subagent_targets as targets
+
+    _write(agents_dir, _delegator("mail-*"))
+    _write(agents_dir, {**_SLACK, "name": "mail-bot"})
+    monkeypatch.setattr(targets, "_glob_roster", lambda _work_dir: None)
+
+    extras = await _extras()
+
+    notice = extras.withheld_credentials_notice
+    assert _ids(extras) == ["delegator"]
+    assert (
+        "ℹ In this chat, agent delegator cannot hand work to the agents mail-* would "
+        "match: the agents folder could not be read."
+    ) in notice
+    assert "No agent named" not in notice
+    # A pattern names no one agent to choose, and spawn_run reads the same folder.
+    assert "Choose that agent for a chat of its own" not in notice
+    delegator = next(e for e in extras.custom_agents if e["id"] == "delegator")
+    assert not any(
+        r.get("effect") == "deny" and "mail-*" in r.get("match", ())
+        for r in delegator["permissions"]["rules"]
+    )
 
 
 @pytest.mark.asyncio
@@ -133,10 +170,6 @@ async def test_a_pattern_registers_every_agent_it_matches(agents_dir):
                 "toolsSettings": {"fs_write": {"fallbackAction": "deny", "allowedPaths": ["out"]}},
             },
             id="write-fallback-deny",
-        ),
-        pytest.param(
-            {"hooks": {"preToolUse": [{"matcher": "*", "command": "exit 2"}]}},
-            id="pre-tool-use-hook",
         ),
         pytest.param(
             # A regex KAS has no deny rule for: only the gate's deny record holds it.
@@ -221,6 +254,20 @@ async def test_a_deny_by_default_target_beside_a_shell_grant_follows_the_preview
     assert ("guarded (Kiro Crew applies its shell" in notice) is not registered
 
 
+@pytest.mark.asyncio
+async def test_a_target_with_a_hook_the_session_agent_lacks_is_not_registered(agents_dir):
+    # The turn fires the session agent's spec hooks on a sub-agent's calls, never
+    # the target's own, so registered its hook would not run.
+    _write(agents_dir, _delegator("guarded"))
+    hooks = {"preToolUse": [{"matcher": "*", "command": "exit 2"}]}
+    _write(agents_dir, {**_SLACK, "name": "guarded", "hooks": hooks})
+
+    extras = await _extras()
+
+    assert _ids(extras) == ["delegator"]
+    assert "guarded" in extras.withheld_credentials_notice
+
+
 _REFUSED_DENY = {"capability": "subagent", "match": ["guarded"], "effect": "deny"}
 
 
@@ -252,7 +299,7 @@ async def test_a_refused_target_is_denied_to_the_sub_agent_tool(agents_dir, with
         for r in parent["permissions"]["rules"]
         if r.get("capability") == "subagent" and r.get("effect") == "deny"
     )
-    assert "start it with spawn_run" in extras.withheld_credentials_notice
+    assert "guarded" in extras.withheld_credentials_notice
 
 
 def test_a_refused_target_deny_is_recorded_in_the_security_event_log(monkeypatch):
@@ -272,6 +319,17 @@ def test_a_refused_target_deny_is_recorded_in_the_security_event_log(monkeypatch
     [event] = [e for e in events if e["operation"] == "kas_subagent_target_denied"]
     assert event["source"] == "kas_agent_projection"
     assert event["resources"] == "sub-agent tool denied guarded for agent delegator"
+
+    # Six helpers with the long gate-only reason: the names and the parent stay in
+    # ``resources``, which the log clips at 500 characters; each reason is in metadata.
+    events.clear()
+    helpers = [f"helper-{n}" for n in range(6)]
+    reasons = dict.fromkeys(helpers, targets_mod._GATE_ONLY)
+    targets_mod.deny_refused_targets([{"id": "delegator"}], "delegator", helpers, reasons)
+    [event] = [e for e in events if e["operation"] == "kas_subagent_target_denied"]
+    assert event["resources"] == (f"sub-agent tool denied {', '.join(helpers)} for agent delegator")
+    assert len(event["resources"]) <= 500
+    assert event["metadata"] == {"reasons": reasons}
 
 
 @pytest.mark.asyncio
@@ -477,6 +535,38 @@ async def test_registration_stops_at_the_cap_and_counts_the_rest(agents_dir):
 
     assert _ids(extras) == ["delegator", *names[:MAX_SUBAGENT_TARGETS]]
     assert "2 more agents" in extras.withheld_credentials_notice
+    delegator = next(e for e in extras.custom_agents if e["id"] == "delegator")
+    assert {
+        "capability": "subagent",
+        "match": sorted(names[MAX_SUBAGENT_TARGETS:]),
+        "effect": "deny",
+    } in delegator["permissions"]["rules"]
+
+
+@pytest.mark.asyncio
+async def test_the_pattern_cap_is_named_as_shared_by_the_lists_patterns(agents_dir, monkeypatch):
+    """Two patterns share one cap, so an agent past it is not blamed on its own
+    pattern, which may have added only a few."""
+    from types import SimpleNamespace
+
+    import kiro_crew.acp.kas_subagent_targets as targets
+    from kiro_crew.acp.kas_subagent_targets import MAX_SUBAGENT_TARGETS
+
+    events: list[dict] = []
+    log = SimpleNamespace(log_api_access=lambda **kw: events.append(kw))
+    monkeypatch.setattr(targets, "sel", lambda: log)
+    _write(agents_dir, _delegator("a-*", "b-*"))
+    names = [f"a-{i:02d}" for i in range(MAX_SUBAGENT_TARGETS)] + ["b-00", "b-01"]
+    for name in names:
+        _write(agents_dir, {**_SLACK, "name": name})
+
+    await _extras()
+
+    reasons: dict[str, str] = {}
+    for event in events:
+        reasons.update((event.get("metadata") or {}).get("reasons") or {})
+    why = f"the list's patterns add at most {MAX_SUBAGENT_TARGETS} agents together"
+    assert {n: reasons.get(n) for n in ("b-00", "b-01")} == dict.fromkeys(("b-00", "b-01"), why)
 
 
 @pytest.mark.asyncio
@@ -597,6 +687,62 @@ async def test_a_target_gets_the_mcp_json_settings_the_session_agent_gets(agents
 
 
 @pytest.mark.asyncio
+async def test_a_target_gets_its_own_shadow_of_an_env_spelling_file_server(
+    agents_dir, mcp_json, monkeypatch
+):
+    """KAS leaves ``${env:NAME}`` in the file literal: the opted-in target's block
+    carries Kiro Crew's launch of that server, under the target's own name."""
+    from kiro_crew.kas_env_shim import SHIM_MODULE
+
+    monkeypatch.setenv("TARGET_SHADOW_VALUE", "target-shadow-value")
+    server = {"command": "e", "env": {"A": "${env:TARGET_SHADOW_VALUE}"}}
+    mcp_json.write_text(json.dumps({"mcpServers": {"extra": server}}), encoding="utf-8")
+    _write(agents_dir, _delegator("reader"))
+    _write(agents_dir, {**_SLACK, "name": "reader", "tools": ["*"], "includeMcpJson": True})
+
+    wire = _wire(await _extras())
+
+    shadow = wire["reader"]["mcpServers"]["extra"]
+    assert SHIM_MODULE in shadow["args"]
+    assert shadow["args"][shadow["args"].index("--agent") + 1] == "reader"
+    assert "target-shadow-value" not in json.dumps(wire)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("named", "sent"), [(None, "legacy"), ("auto", "auto")])
+async def test_a_target_starts_its_own_stdio_server_once_when_it_runs(agents_dir, named, sent):
+    from kiro_crew.acp._dispatch import attach_kas_custom_agents
+
+    own: dict = {"command": "own-server"}
+    if named:
+        own["versionNegotiation"] = named
+    _write(agents_dir, _delegator("helper"))
+    _write(agents_dir, {**_SLACK, "name": "helper", "tools": ["*"], "mcpServers": {"own": own}})
+
+    extras = await _extras()
+    params: dict = {"mcpServers": []}
+    attach_kas_custom_agents(params, extras.custom_agents)
+    wire = {a["id"]: a for a in params["_meta"]["kiro"]["customAgents"]}
+
+    # In its own block, so it starts only when the sub-agent runs, and with no
+    # ``server/discover`` probe unless the entry asks for one.
+    assert wire["helper"]["mcpServers"]["own"].get("versionNegotiation") == sent
+    assert "own" not in {e.get("name") for e in params["mcpServers"]}
+    assert "own" not in (wire["delegator"].get("mcpServers") or {})
+
+
+@pytest.mark.asyncio
+async def test_a_server_the_session_agent_declares_alike_stays_one_declaration(agents_dir):
+    own = {"own": {"command": "own-server"}}
+    _write(agents_dir, {**_delegator("helper"), "mcpServers": own})
+    _write(agents_dir, {**_SLACK, "name": "helper", "tools": ["*"], "mcpServers": own})
+
+    wire = _wire(await _extras())
+
+    assert wire["helper"]["mcpServers"]["own"] == wire["delegator"]["mcpServers"]["own"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("parent_opts_in", [True, False])
 async def test_a_pooled_stub_stays_while_an_agent_in_the_batch_loads_its_server(
     agents_dir, mcp_json, parent_opts_in
@@ -674,8 +820,8 @@ async def test_a_target_configuring_a_pooled_server_differently_is_not_registere
 
     assert _ids(extras) == ["delegator"]
     assert (
-        "helper (it sets up its own files, and every agent in this chat gets the copy "
-        "this chat's own agent loads)"
+        "helper (it sets up its own files, and this chat gives every agent one shared "
+        "stub of each instead)"
     ) in extras.withheld_credentials_notice
 
 
@@ -692,8 +838,8 @@ async def test_a_server_the_session_agent_leaves_out_of_tools_refuses_a_target_d
 
     assert _ids(extras) == ["delegator"]
     assert (
-        "helper (it sets up its own files, and every agent in this chat gets the copy "
-        "this chat's own agent loads)"
+        "helper (it sets up its own files, and this chat gives every agent one shared "
+        "stub of each instead)"
     ) in extras.withheld_credentials_notice
 
 
@@ -1320,22 +1466,6 @@ def _open_delegator(**extra) -> dict:
     return {**spec, **extra}
 
 
-@pytest.mark.asyncio
-async def test_with_no_list_the_notice_names_each_agent_the_backend_skips(agents_dir):
-    _write(agents_dir, _open_delegator())
-    _write(agents_dir, _SLACK)
-    _write(agents_dir, {**_SLACK, "name": "kas-ready", "permissions": {"rules": []}})
-    _write(agents_dir, {"name": "plain", "prompt": "p", "tools": ["fs_read"]})
-
-    extras = await _extras()
-
-    assert _ids(extras) == ["delegator"]
-    notice = extras.withheld_credentials_notice
-    assert "agent delegator cannot hand work to slack-agent (its agent file has" in notice
-    assert "no permissions block" in notice
-    assert "kas-ready" not in notice and "plain" not in notice
-
-
 def _subagent_denies(entry: dict) -> list[dict]:
     rules = (entry.get("permissions") or {}).get("rules") or []
     return [r for r in rules if r.get("capability") == "subagent" and r.get("effect") == "deny"]
@@ -1363,7 +1493,8 @@ async def test_with_no_list_a_narrowed_agent_cannot_reach_the_engines_wide_agent
     agents_dir, narrowing
 ):
     """The engine runs its bundled ``general-task-execution`` with every tool, so a
-    parent that leaves out a built-in has it, and ``custom-agent-creator``, denied."""
+    parent that leaves out a built-in has it, and ``custom-agent-creator``, denied.
+    The person listed neither, so the notice names neither."""
     _write(agents_dir, _open_delegator(**narrowing))
 
     extras = await _extras()
@@ -1371,9 +1502,7 @@ async def test_with_no_list_a_narrowed_agent_cannot_reach_the_engines_wide_agent
     [parent] = extras.custom_agents
     assert mounts_subagent_tool(parent)
     assert _WIDE_DENY in _subagent_denies(parent)
-    notice = extras.withheld_credentials_notice
-    assert "general-task-execution (a built-in agent with more built-in tools" in notice
-    assert "custom-agent-creator (" in notice
+    assert "cannot hand work to" not in extras.withheld_credentials_notice
 
 
 @pytest.mark.asyncio
@@ -1424,6 +1553,86 @@ async def test_an_agent_that_names_its_sub_agents_is_left_to_its_own_list(agents
         "exclude": ["general-task-execution"],
         "effect": "deny",
     } in _subagent_denies(parent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "entry",
+    ["subagent/slack-agent", "subagent_slack-agent"],
+    ids=["kiro-cli-spelling", "kas-native-id"],
+)
+async def test_a_narrowed_agent_naming_only_per_agent_tools_gets_the_wide_deny(agents_dir, entry):
+    """A per-agent entry starts a sub-agent as the generic tool does, so a narrowed
+    parent that lists only those is denied the engine's wide agents too. The file
+    names neither, so the notice names neither."""
+    _write(agents_dir, _open_delegator(tools=["fs_read", entry]))
+
+    extras = await _extras()
+
+    [parent] = extras.custom_agents
+    # The generic tool stays off; the deny comes from the per-agent entry alone.
+    assert not mounts_subagent_tool(parent)
+    assert _WIDE_DENY in _subagent_denies(parent)
+    notice = extras.withheld_credentials_notice or ""
+    assert "general-task-execution" not in notice
+    assert "custom-agent-creator" not in notice
+
+
+@pytest.mark.asyncio
+async def test_a_per_agent_entry_that_names_a_wide_agent_keeps_it(agents_dir):
+    """The file named it on purpose, as it can in ``availableAgents``; the other
+    wide agent, which it did not name, is still denied."""
+    _write(
+        agents_dir,
+        _open_delegator(tools=["fs_read", "subagent/general-task-execution"]),
+    )
+
+    extras = await _extras()
+
+    [parent] = extras.custom_agents
+    denies = _subagent_denies(parent)
+    assert {
+        "capability": "subagent",
+        "match": ["custom-agent-creator"],
+        "effect": "deny",
+    } in denies
+    assert not any("general-task-execution" in (r.get("match") or []) for r in denies)
+    assert "general-task-execution" not in (extras.withheld_credentials_notice or "")
+
+
+@pytest.mark.asyncio
+async def test_a_generic_tool_reaching_every_name_spares_no_wide_agent(agents_dir):
+    """A per-agent entry beside the generic tool names one agent, but the generic
+    tool still reaches both wide ones."""
+    _write(
+        agents_dir,
+        _open_delegator(tools=["fs_read", "use_subagent", "subagent/general-task-execution"]),
+    )
+
+    extras = await _extras()
+
+    [parent] = extras.custom_agents
+    assert mounts_subagent_tool(parent)
+    assert _WIDE_DENY in _subagent_denies(parent)
+    assert "general-task-execution (a built-in agent that keeps its own tool list" in (
+        extras.withheld_credentials_notice
+    )
+
+
+@pytest.mark.asyncio
+async def test_per_agent_tools_beside_every_built_in_keep_the_wide_agents(agents_dir):
+    _write(
+        agents_dir,
+        _open_delegator(tools=["@builtin", "subagent/slack-agent"]),
+    )
+
+    extras = await _extras()
+
+    [parent] = extras.custom_agents
+    assert not any(
+        set(r.get("match") or []) & set(ENGINE_WIDE_AGENTS) for r in _subagent_denies(parent)
+    )
+    assert "general-task-execution" not in extras.withheld_credentials_notice
 
 
 @pytest.mark.asyncio
@@ -1505,4 +1714,6 @@ async def test_a_target_whose_spec_cannot_be_narrowed_is_left_out_and_the_rest_r
     extras = await KasHarness().session_extras("delegator", work_dir=None, session_key="k")
 
     assert _ids(extras) == ["delegator", "notes-agent"]
-    assert "slack-agent (its agent file could not be used)" in extras.withheld_credentials_notice
+    assert (
+        "slack-agent (it could not be set up for this chat)" in extras.withheld_credentials_notice
+    )

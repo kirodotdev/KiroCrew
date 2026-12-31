@@ -5,6 +5,7 @@ import { renderWithProviders } from './helpers'
 import WorkspacePicker from '../components/WorkspacePicker'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
+import { pressMouse } from './mousePress'
 
 type BrowseDirsResult = Awaited<ReturnType<typeof api.browseDirs>>
 type PickerProps = ComponentProps<typeof WorkspacePicker>
@@ -730,7 +731,7 @@ describe('WorkspacePicker', () => {
       fireEvent.change(input, { target: { value: '/home/u/typed' } })
       const outside = document.createElement('div')
       document.body.appendChild(outside)
-      fireEvent.mouseDown(outside)
+      pressMouse(outside)
       outside.remove()
       expect(onOpenChange).toHaveBeenCalledWith(false)
 
@@ -876,7 +877,7 @@ describe('WorkspacePicker', () => {
 
       const outside = document.createElement('div')
       document.body.appendChild(outside)
-      fireEvent.mouseDown(outside)
+      pressMouse(outside)
       outside.remove()
       expect(onOpenChange).toHaveBeenCalledWith(false)
       expect(api.browseDirs).toHaveBeenCalledTimes(1)
@@ -1002,7 +1003,8 @@ describe('WorkspacePicker', () => {
       const drop = (await pathInput()).closest('div.fixed') as HTMLElement
       expect(drop.style.top).toBe('128px')
       expect(drop.style.left).toBe('8px')
-      expect(drop.style.maxHeight).toBe('636px')
+      // Capped at the box's own 460px.
+      expect(drop.style.maxHeight).toBe('460px')
     })
 
     it('keeps the right-aligned offset when there is room', async () => {
@@ -1012,12 +1014,25 @@ describe('WorkspacePicker', () => {
       expect(drop.style.left).toBe('580px')
     })
 
-    it('floors the max height at 200px in a short viewport', async () => {
+    // A short viewport is a phone at Zoom Level 200% (about 420px tall).
+    it('stays inside a short viewport below the trigger when that side has more room', async () => {
       Object.defineProperty(window, 'innerHeight', { value: 300, configurable: true })
       anchor.getBoundingClientRect = () => rect(100, 200)
       renderPicker()
       const drop = (await pathInput()).closest('div.fixed') as HTMLElement
-      expect(drop.style.maxHeight).toBe('200px')
+      expect(drop.style.top).toBe('128px')
+      // 300 less the trigger's bottom (124), the 4px gap and an 8px margin.
+      expect(drop.style.maxHeight).toBe('164px')
+    })
+
+    it('opens above a trigger low on a short viewport', async () => {
+      Object.defineProperty(window, 'innerHeight', { value: 300, configurable: true })
+      anchor.getBoundingClientRect = () => rect(250, 200)
+      renderPicker()
+      const drop = (await pathInput()).closest('div.fixed') as HTMLElement
+      expect(drop.style.top).toBe('')
+      expect(drop.style.bottom).toBe('54px')
+      expect(drop.style.maxHeight).toBe('238px')
     })
   })
 
@@ -1171,7 +1186,7 @@ describe('WorkspacePicker', () => {
       await attachOutsideListener()
       const outside = document.createElement('div')
       document.body.appendChild(outside)
-      fireEvent.mouseDown(outside)
+      pressMouse(outside)
       expect(onOpenChange).toHaveBeenCalledWith(false)
       outside.remove()
     })
@@ -1180,7 +1195,7 @@ describe('WorkspacePicker', () => {
       const { onOpenChange } = renderPicker()
       const input = await pathInput()
       await attachOutsideListener()
-      fireEvent.mouseDown(input)
+      pressMouse(input)
       expect(onOpenChange).not.toHaveBeenCalled()
     })
 
@@ -1188,7 +1203,7 @@ describe('WorkspacePicker', () => {
       const { onOpenChange } = renderPicker()
       await pathInput()
       await attachOutsideListener()
-      fireEvent.mouseDown(anchor)
+      pressMouse(anchor)
       expect(onOpenChange).not.toHaveBeenCalled()
     })
 
@@ -1197,7 +1212,7 @@ describe('WorkspacePicker', () => {
       await pathInput()
       await attachOutsideListener()
       unmount()
-      fireEvent.mouseDown(document.body)
+      pressMouse(document.body)
       expect(onOpenChange).not.toHaveBeenCalled()
     })
 
@@ -1206,7 +1221,7 @@ describe('WorkspacePicker', () => {
       await pathInput()
       unmount()
       await act(async () => { await vi.advanceTimersByTimeAsync(1) })
-      fireEvent.mouseDown(document.body)
+      pressMouse(document.body)
       expect(onOpenChange).not.toHaveBeenCalled()
     })
   })

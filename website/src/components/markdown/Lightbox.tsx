@@ -13,13 +13,21 @@ import { i18nT } from '../../i18n/t'
 import { fmtNumber } from '../../i18n/format'
 import { OverlayPortal, useLocalCrewHidden } from '../overlayRoot'
 import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap'
+import { useIsMobile } from '../../hooks/useIsMobile'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { overlayCaptionClearancePx } from '../../lib/electron'
 import { ReactReduxContext } from 'react-redux'
 import { setActiveId } from '../../store/instancesSlice'
 
 /** `filename` is the name Download saves under when the URL does not carry it
  *  (an outbox file whose name has no extension, say); see `lightboxFilename`. */
-type LightboxImage = { src: string; alt: string; filename?: string }
+type LightboxImage = {
+  src: string; alt: string; filename?: string
+  /** The width it had where it was pressed, for a picture that stood whole there (a decision
+   *  card's): on a phone it opens enlarged when the fitted one would be about as small
+   *  (`openEnlarged`). */
+  shownWidth?: number
+}
 type LightboxDetail = { images: LightboxImage[]; index: number }
 
 /** `margin-top` that drops the top-anchored toolbar (and the "copied" pill under
@@ -36,6 +44,9 @@ function captionClearanceStyle(): React.CSSProperties | undefined {
 const LIGHTBOX_ZOOM_MIN = 1
 const LIGHTBOX_ZOOM_MAX = 5
 const LIGHTBOX_ZOOM_STEP = 0.5
+/** A picture that opens less than this many times as wide as it was where it was pressed has not
+ *  been enlarged (`shownWidth`). A proposal. */
+const LIGHTBOX_ENLARGED_MIN = 1.5
 
 /** Swipe-to-dismiss (touch only, fit zoom only) tuning.
  *
@@ -122,7 +133,12 @@ async function downloadLightboxImage(image: LightboxImage): Promise<boolean> {
 
 function lightboxImageOf(el: HTMLImageElement): LightboxImage {
   const filename = el.dataset.lightboxFilename
-  return filename ? { src: el.src, alt: el.alt, filename } : { src: el.src, alt: el.alt }
+  return {
+    src: el.src,
+    alt: el.alt,
+    ...(filename ? { filename } : {}),
+    ...(el.dataset.lightboxEnlarge !== undefined ? { shownWidth: el.offsetWidth } : {}),
+  }
 }
 
 /** Build the lightbox payload for an image click.
@@ -577,6 +593,19 @@ export function Lightbox() {
     window.addEventListener('lightbox', handler)
     return () => window.removeEventListener('lightbox', handler)
   }, [store])
+  // A picture that already stood whole where it was pressed: one that fits a phone's width no
+  // larger than that opens as tall as the screen instead, from its top left corner, but never past
+  // its own pixels. A pinch or the reset button shows it whole. Runs on load, so after the reset below.
+  const mobile = useIsMobile()
+  const openEnlarged = (el: HTMLImageElement, shownWidth?: number) => {
+    const screen = overlayRef.current?.clientHeight ?? 0
+    if (!mobile || !shownWidth || !el.offsetWidth || !el.offsetHeight) return
+    if (el.offsetWidth / shownWidth >= LIGHTBOX_ENLARGED_MIN) return
+    const next = Math.min(LIGHTBOX_ZOOM_MAX, screen / el.offsetHeight, el.naturalWidth / el.offsetWidth)
+    if (next <= LIGHTBOX_ZOOM_MIN) return
+    setZoom(next)
+    setPan(clampPan(Infinity, Infinity, next))
+  }
   const isOpen = state !== null
   // Reset the zoom whenever the lightbox opens/closes or the shown image
   // changes, so each image starts fit-to-screen rather than inheriting the
@@ -615,18 +644,9 @@ export function Lightbox() {
       // without standing down it would close the whole viewer on the Escape the
       // user meant for the menu, and page the image behind the open menu on an
       // arrow. The other shortcuts (zoom, d, c) are not menu keys and still run.
+      // Escape is the stack layer's (below).
       const menuOpen = menuOpenRef.current
-      if (e.key === 'Escape') {
-        if (menuOpen) return
-        e.preventDefault()
-        // Consume the event so it reaches no bubble-phase host handler. A host
-        // that checks `defaultPrevented` (the Modal family) is already spared by
-        // preventDefault, but the artifact panel's Escape handler
-        // (ArtifactPanel/MarkdownPanel) does not — so without this the Escape
-        // that closes this viewer also closes the underlying artifact (#20630).
-        e.stopPropagation()
-        setState(null)
-      } else if (e.key === 'ArrowLeft') {
+      if (e.key === 'ArrowLeft') {
         if (menuOpen) return
         e.preventDefault()
         setState(s => (s && s.index > 0 ? { ...s, index: s.index - 1 } : s))
@@ -661,16 +681,23 @@ export function Lightbox() {
     // CAPTURE phase, matching DiagramLightbox: dialog panels (Modal, the Radix
     // ui/dialog family) stop bubble-phase keydown propagation so the page's
     // global shortcuts don't fire under them, and this viewer opens ABOVE
-    // those dialogs (a README image inside SkillBrowserModal / McpBrowserModal
+    // those dialogs (a README image inside SkillBrowserModal / McpAddServerDialog
     // etc). With focus still inside the dialog panel, a bubble-phase listener
-    // here never sees the key — arrows/zoom go dead while Escape still works.
-    // Capture runs before any panel handler. It also fixes Escape ordering
-    // over a Modal: this handler's preventDefault now lands BEFORE Modal's
-    // bubble-phase window listener, so its defaultPrevented skip keeps the
-    // modal open and Escape closes only the viewer.
+    // here never sees the key — arrows/zoom go dead. Capture runs before any
+    // panel handler.
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [isOpen, crewHidden, zoomIn, zoomOut, setZoom, copyCurrentImage, downloadImage])
+  // Escape closes the viewer as an overlay layer on the Escape stack (issue
+  // #25202): the press is consumed ahead of every document listener, so the
+  // dialog or artifact panel that opened the viewer stays open (#20630) and
+  // closes on the next press. While the actions menu is open the press is
+  // Radix's, to close the menu, so the layer yields it.
+  useEscapeLayer(isOpen, () => {
+    if (menuOpenRef.current) return 'yield'
+    setState(null)
+    return 'take'
+  }, ESCAPE_PRIORITY.overlay)
   if (!state) return null
   const img = state.images[state.index]
   const zoomed = zoom > LIGHTBOX_ZOOM_MIN
@@ -718,6 +745,7 @@ export function Lightbox() {
     <OverlayPortal>
     <Clickable
       ref={overlayRef}
+      data-picture-viewer=""
       onKeyDown={isolateKeys}
       className={`fixed inset-0 z-[9999] bg-black/80 flex items-center justify-center overflow-hidden cursor-pointer touch-none ${swiping ? '' : 'transition-colors duration-200'}`}
       // Inline background wins over the class only while a drag is live, so the
@@ -751,8 +779,9 @@ export function Lightbox() {
           src={img.src}
           alt={img.alt}
           draggable={false}
+          onLoad={e => openEnlarged(e.currentTarget, img.shownWidth)}
           className={`select-none object-contain rounded-lg shadow-2xl ${dragging || pinching ? '' : 'transition-transform duration-150'} ${zoomed ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-default'}`}
-          style={{ maxWidth: '90vw', maxHeight: '90vh', transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, transformOrigin: 'center' }}
+          style={{ maxWidth: '90vw', maxHeight: '90vh', transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, transformOrigin: 'center', ...(img.shownWidth && zoomed ? { borderRadius: 0 } : {}) }} // enlarged, a round corner would cut what the picture opens at
           onDragStart={e => e.preventDefault()}
           onPointerDown={e => {
             if (zoom <= LIGHTBOX_ZOOM_MIN) return // nothing to pan at fit

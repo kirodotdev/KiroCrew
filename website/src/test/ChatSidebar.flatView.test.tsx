@@ -13,10 +13,11 @@
  *  (5) Toggling back restores the folder tree (view-only — no data change).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, fireEvent, within } from '@testing-library/react'
+import { render, fireEvent, within, act, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
+import { OPEN_DELAY_MS } from '../components/InstantTip'
 import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 import { safeSetItem } from '../utils/safeStorage'
@@ -102,7 +103,7 @@ const SLOTS: ChatSlot[] = [
   { key: 'k-mid-root', title: 'Middle unfoldered', messages: 1, running: false, modified: 2000, pinned: true },
 ] as unknown as ChatSlot[]
 
-function renderSidebar(slots: ChatSlot[] = SLOTS, folders: ChatFolder[] = FOLDERS) {
+function renderSidebar(slots: ChatSlot[] = SLOTS, folders: ChatFolder[] = FOLDERS, open: { activeSlot: string | null; unread: string[] } = { activeSlot: null, unread: [] }) {
   mocks.folders = folders
   const store = createTestStore({
     dashboard: {
@@ -118,20 +119,24 @@ function renderSidebar(slots: ChatSlot[] = SLOTS, folders: ChatFolder[] = FOLDER
   qc.setQueryData(['chat-folders'], folders)
   // The session sort is read from the gateway config (dashboard.session_sort).
   if (mocks.config !== undefined) qc.setQueryData(['kirocrewConfig'], mocks.config)
-  return render(
+  const tree = (o: typeof open) => (
     <QueryClientProvider client={qc}>
       <Provider store={store}>
         <ThemeProvider>
           <MemoryRouter>
             <ChatSidebar
-              slots={slots} activeSlot={null} unreadSlots={[]}
+              slots={slots} activeSlot={o.activeSlot} unreadSlots={o.unread}
               history={[]} historyHasMore={false} defaultAgent="" installedAgents={[]}
             />
           </MemoryRouter>
         </ThemeProvider>
       </Provider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
+  const view = render(tree(open))
+  /** Open another chat or change the unread keys, as the chat page does. */
+  const reopen = (o: typeof open) => view.rerender(tree(o))
+  return { ...view, reopen }
 }
 
 // Fixtures here carry fixed old timestamps; keep the stale-session collapse
@@ -170,14 +175,55 @@ describe('chat sidebar — flat view (explode chats out of folders)', () => {
     expect(getByText('Beta')).toBeTruthy()
   })
 
-  it('leaves the pointer on the titled button, not on its animated icon, in every lane', () => {
+  it('leaves the pointer on the named button, not on its animated icon, in every lane', () => {
     const { getByTestId } = renderSidebar()
     const toggle = getByTestId('flat-view-toggle')
     for (let press = 0; press < 2; press++) {
-      expect(toggle.getAttribute('title')).toBeTruthy()
+      expect(toggle.getAttribute('aria-label')).toBeTruthy()
       expect(getByTestId('flat-view-toggle-icon').className).toContain('pointer-events-none')
       fireEvent.click(toggle)
     }
+  })
+
+  it('shows what the next press does as a hint on hover and on keyboard focus, with no native tooltip', () => {
+    // `Date` too: the hint reads the clock for its touch-replay window.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { getByTestId } = renderSidebar()
+    const toggle = getByTestId('flat-view-toggle')
+    const name = toggle.getAttribute('aria-label') ?? ''
+    expect(name).not.toBe('')
+    expect(toggle).not.toHaveAttribute('title')
+
+    fireEvent.pointerEnter(toggle, { pointerType: 'mouse' })
+    fireEvent.mouseEnter(toggle)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    act(() => { vi.advanceTimersByTime(OPEN_DELAY_MS) })
+    expect(screen.getByRole('tooltip')).toHaveTextContent(name)
+    fireEvent.mouseLeave(toggle)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    // A real focus, so the button matches `:focus-visible` as a tab stop does.
+    act(() => { toggle.focus() })
+    expect(screen.getByRole('tooltip')).toHaveTextContent(name)
+    act(() => { toggle.blur() })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('paints no hint on a touch tap, and the tap still switches the lane', () => {
+    // `Date` too: the hint reads the clock for its touch-replay window.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { getByTestId } = renderSidebar()
+    const toggle = getByTestId('flat-view-toggle')
+    fireEvent.pointerEnter(toggle, { pointerType: 'touch' })
+    fireEvent.pointerDown(toggle, { pointerType: 'touch' })
+    fireEvent.pointerUp(toggle, { pointerType: 'touch' })
+    // What a touch browser replays for the tap.
+    fireEvent.mouseEnter(toggle)
+    fireEvent.focus(toggle)
+    fireEvent.click(toggle)
+    act(() => { vi.advanceTimersByTime(OPEN_DELAY_MS) })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(getByTestId('flat-view-lane')).toBeTruthy()
   })
 
   it('toggling on shows one lane with ALL sessions (foldered + unfoldered) in the tree\'s sort order', () => {
@@ -262,6 +308,79 @@ describe('chat sidebar — flat view (explode chats out of folders)', () => {
     const seq = Array.from(lane.querySelectorAll('[data-testid="date-segment-header"], [data-slot-key]'))
       .map(el => el.getAttribute('data-slot-key') ?? `H:${el.textContent}`)
     expect(seq).toEqual(['k-run', 'H:Today', 'k-today'])
+  })
+
+  it('under "Unread, then newest" draws the unread rows first with no header and holds an opened one until another opens', () => {
+    safeSetItem('mc-sidebar-flat-view', '1')
+    mocks.config = { dashboard: { session_sort: 'unread-then-date' } }
+    const iso = pinClock()
+    const slots = [
+      { key: 'k-today', title: 'Fresh one', messages: 1, running: false, folder_id: 'f1', last_ts: iso(0) },
+      { key: 'k-old', title: 'Old reply', messages: 1, running: false, folder_id: 'f2', last_ts: iso(3) },
+      { key: 'k-older', title: 'Older read', messages: 1, running: false, last_ts: iso(5) },
+    ]
+    const view = renderSidebar(slots, FOLDERS, { activeSlot: null, unread: ['k-old'] })
+    const seq = () => Array.from(view.getByTestId('flat-view-lane').querySelectorAll('[data-testid="date-segment-header"], [data-slot-key]'))
+      .map(el => el.getAttribute('data-slot-key') ?? `H:${el.textContent}`)
+    expect(seq()).toEqual(['k-old', 'H:Today', 'k-today', 'H:Last 7 Days', 'k-older'])
+    // Opening it marks it read: it stays where it is while it is the open chat.
+    expect(view.container.querySelector('[data-held-unread]')).toBeNull()
+    view.reopen({ activeSlot: 'k-old', unread: [] })
+    expect(seq()).toEqual(['k-old', 'H:Today', 'k-today', 'H:Last 7 Days', 'k-older'])
+    // The held row says why it has not moved: a hollow ring with a name, on that row only.
+    const held = () => Array.from(view.container.querySelectorAll('[data-held-unread]'))
+    expect(held()).toHaveLength(1)
+    expect(held()[0].closest('[data-slot-key]')?.getAttribute('data-slot-key')).toBe('k-old')
+    expect(held()[0].getAttribute('role')).toBe('img')
+    expect(held()[0].getAttribute('aria-label')).toBe('Stays here until you open another chat')
+    // Opening another chat lets it settle into its date place, and the ring goes.
+    view.reopen({ activeSlot: 'k-today', unread: [] })
+    expect(seq()).toEqual(['H:Today', 'k-today', 'H:Last 7 Days', 'k-old', 'k-older'])
+    expect(held()).toHaveLength(0)
+    // A background chat turning unread moves up.
+    view.reopen({ activeSlot: 'k-today', unread: ['k-older'] })
+    expect(seq()).toEqual(['k-older', 'H:Today', 'k-today', 'H:Last 7 Days', 'k-old'])
+  })
+
+  it('under "Unread, then newest" does not re-sort while the pointer is over the list', () => {
+    safeSetItem('mc-sidebar-flat-view', '1')
+    mocks.config = { dashboard: { session_sort: 'unread-then-date' } }
+    const iso = pinClock()
+    const slots = [
+      { key: 'k-today', title: 'Fresh one', messages: 1, running: false, folder_id: 'f1', last_ts: iso(0) },
+      { key: 'k-older', title: 'Older read', messages: 1, running: false, last_ts: iso(5) },
+    ]
+    const view = renderSidebar(slots, FOLDERS)
+    const order = () => Array.from(view.getByTestId('flat-view-lane').querySelectorAll('[data-slot-key]')).map(el => el.getAttribute('data-slot-key'))
+    const region = view.getByRole('region', { name: 'Sessions' })
+    fireEvent.pointerEnter(region)
+    view.reopen({ activeSlot: null, unread: ['k-older'] })
+    expect(order()).toEqual(['k-today', 'k-older'])
+    fireEvent.pointerLeave(region)
+    expect(order()).toEqual(['k-older', 'k-today'])
+  })
+
+  it('under "Unread, then newest" drops the ring from a row the pointer alone holds after another chat opens', () => {
+    safeSetItem('mc-sidebar-flat-view', '1')
+    mocks.config = { dashboard: { session_sort: 'unread-then-date' } }
+    const iso = pinClock()
+    const slots = [
+      { key: 'k-today', title: 'Fresh one', messages: 1, running: false, folder_id: 'f1', last_ts: iso(0) },
+      { key: 'k-old', title: 'Old reply', messages: 1, running: false, folder_id: 'f2', last_ts: iso(3) },
+    ]
+    const view = renderSidebar(slots, FOLDERS, { activeSlot: null, unread: ['k-old'] })
+    const order = () => Array.from(view.getByTestId('flat-view-lane').querySelectorAll('[data-slot-key]')).map(el => el.getAttribute('data-slot-key'))
+    const ringed = () => Array.from(view.container.querySelectorAll('[data-held-unread]')).map(el => el.closest('[data-slot-key]')?.getAttribute('data-slot-key'))
+    view.reopen({ activeSlot: 'k-old', unread: [] })
+    expect(ringed()).toEqual(['k-old'])
+    const region = view.getByRole('region', { name: 'Sessions' })
+    fireEvent.pointerEnter(region)
+    view.reopen({ activeSlot: 'k-today', unread: [] })
+    // Still first under the pointer, but opening another chat is not what it waits for now.
+    expect(order()).toEqual(['k-old', 'k-today'])
+    expect(ringed()).toEqual([])
+    fireEvent.pointerLeave(region)
+    expect(order()).toEqual(['k-today', 'k-old'])
   })
 
   it('hides date segment headers on non-date sorts', () => {

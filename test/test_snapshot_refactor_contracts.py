@@ -25,11 +25,12 @@ from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 
 from kiro_crew import pinned_fs
 from kiro_crew import snapshot as snap
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 REPO_SRC = Path(__file__).resolve().parents[1] / "src"
 
 #: Every attribute a caller may import or patch through ``kiro_crew.snapshot``; portability,
-#: the dashboard handlers, the AWS Control backup, the CLI and the tests reach these by this
+#: the dashboard handlers, the apps' host exports, the CLI and the tests reach these by this
 #: path. Derived by AST from ``src/kiro_crew/snapshot.py`` at 20ed6a1dc, the facade the
 #: owner modules were split from, and not chosen by hand: every module-level ``def``,
 #: ``class`` and assignment (the ``try``-bound ``_DASHBOARD_PORT`` included) plus every
@@ -323,6 +324,7 @@ def test_the_restore_command_line_is_unchanged() -> None:
         ),
         (("--components",), "components", None, None, None, None, None, "_StoreAction"),
         (("--list-components",), "list_components", 0, True, False, None, None, "_StoreTrueAction"),
+        (("--include-config",), "include_config", 0, True, False, None, None, "_StoreTrueAction"),
         (
             ("--allow-unpinned-staging",),
             "allow_unpinned",
@@ -469,7 +471,8 @@ def test_the_bundle_a_snapshot_writes_is_unchanged(
                 continue
             # A database is re-copied through the backup API, so only its presence is
             # the archive's promise; every other staged file is its live bytes.
-            assert tf.extractfile(m).read() == (home / rel).read_bytes(), rel
+            live = home / (_CRONS_FILE if rel == "crons.json" else rel)
+            assert tf.extractfile(m).read() == live.read_bytes(), rel
         manifest = json.loads(tf.extractfile(f"{root}/MANIFEST.json").read())
 
     assert list(manifest) == _MANIFEST_KEYS

@@ -1,14 +1,14 @@
 /**
  * The switchSlot thunk boundary carries the numeric HTTP status (#6199).
  *
- * The classifier tests in `../apps/issue-radar/agentSessionResumeMissingSlot.test.ts` feed
- * `isMissingSlotError` its payload directly, and the flow tests there fake
- * `unwrap()` — so neither would notice if `switchSlot` itself stopped producing
- * the payload. This file pins the WIRING: the real thunk, dispatched against a
- * real store, must reject with `{ status, message }` (via `rejectWithValue`,
- * which `unwrap()` throws verbatim) whenever the slot-detail fetch failed with
- * a status attached, and must keep the ordinary serialized-error shape when no
- * status exists, so the prose fallback still has something to read.
+ * A classifier test that feeds `isMissingSlotError` its payload directly, or a
+ * flow test that fakes `unwrap()`, would not notice if `switchSlot` itself
+ * stopped producing the payload. This file pins the WIRING: the real thunk,
+ * dispatched against a real store, must reject with `{ status, message }`
+ * (via `rejectWithValue`, which `unwrap()` throws verbatim) whenever the
+ * slot-detail fetch failed with a status attached, and must keep the ordinary
+ * serialized-error shape when no status exists, so the prose fallback still has
+ * something to read.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { configureStore, type Middleware } from '@reduxjs/toolkit'
@@ -820,7 +820,7 @@ describe('switchSlot 404 — an announcing caller surfaces the recovery (#6372)'
 
   it('a plain-string caller stays quiet: no notification, no re-fetch', async () => {
     // Every non-sidebar caller self-handles its 404 (in-page error notices,
-    // auto-improvement's silent resume fallback) — the default must not
+    // an app page's silent resume fallback) — the default must not
     // double-report or contradict a successful recovery.
     detail.mockRejectedValue(apiError(404, 'slot unavailable'))
     const { store, actions } = makeRecordingStore()

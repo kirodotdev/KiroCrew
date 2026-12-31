@@ -19,6 +19,7 @@ the origin, which is what GitHub computes.
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -28,6 +29,8 @@ from pathlib import Path
 import pytest
 import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -125,6 +128,7 @@ class _Origin:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         return out.stdout.strip()
 
@@ -427,7 +431,7 @@ def test_the_gpt_reviewer_is_told_the_two_dot_range(world) -> None:
         f = o.tmp / "codex-prompt.md"
         f.write_text(text + "\n", encoding="utf-8")
         res = subprocess.run(
-            ["bash", "-c", sed.replace("/tmp/codex-prompt.md", str(f))],
+            ["bash", "-c", sed.replace("/tmp/codex-prompt.md", shlex.quote(str(f)))],
             env={**os.environ, "MERGE_BASE": "m" * 40, "BASE_SHA": "b" * 40, "HEAD": "h" * 40},
             check=True,
             capture_output=True,

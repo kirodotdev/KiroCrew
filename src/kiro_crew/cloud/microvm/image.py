@@ -132,8 +132,7 @@ GUEST_ENVIRONMENT: dict[str, str] = {
     # The MicroVM is the isolation boundary, so the guest does not also need a user
     # namespace around the model subprocess.
     "KIROCREW_ALLOW_UNSANDBOXED": "1",
-    # Without it the guest fetches a 639 MB embedding model minutes into its life,
-    # inside the window a pack runs in.
+    # Without it the guest fetches a 639 MB embedding model minutes into its life.
     "KIROCREW_SKIP_MODEL_DOWNLOAD": "1",
 }
 
@@ -260,7 +259,7 @@ class Recipe:
     #: The digest of that base, which is what actually pins the content. The ARN
     #: names the image; the digest is what says which one.
     base_digest: str
-    #: The digest of this crew's signed bundle, as ``packaging.build`` produced it.
+    #: The digest of this crew's signed bundle, as ``kirocrew crew-bundle`` produced it.
     bundle_digest: str
     #: :func:`build_settings_digest` over the settings the build is sent beside
     #: the zip: the guest environment, the memory floor, the architecture, the

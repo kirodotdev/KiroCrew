@@ -17,8 +17,8 @@
  *
  * What the scene table covers:
  *   - shared treatments: rail row + Apps overflow, Badge, StatCard, Slider;
- *   - changed call sites: Display, schedule, comments, Issue Radar suggestion
- *     and crew stat, jump-to-bottom, Restart, memory record, AWS metric caption,
+ *   - changed call sites: Display, schedule, comments, jump-to-bottom,
+ *     Restart, memory record,
  *     Folder settings colour/tag controls, session colours, Tag manager,
  *     Library colour/no-colour controls, and Crew session colour;
  *   - both FeaturedSpotlight image render paths: full and compact collection;
@@ -46,7 +46,6 @@ import { mkdirSync, rmSync } from 'node:fs'
 
 import { serveDist } from './lib/serve-dist.mjs'
 import { json, logPageProblems, stubDashboardApi } from './lib/stub-dashboard-api.mjs'
-import { makeExtra as makeIssueCrewExtra, seedState as issueCrewSeedState } from './lib/issue-radar-crews-fixtures.mjs'
 
 /**
  * Allowed rect drift, in CSS pixels.
@@ -130,24 +129,6 @@ const COMMENT_FIXTURE = {
   updated_at: '2026-09-01T01:00:00Z',
 }
 
-const ISSUE_REPO = {
-  // The gate's kirodotdev/KiroCrew slug exemption cannot see this one, because
-  // owner and repo are separate fields here rather than one joined string.
-  owner: 'kirodotdev', repo: 'KiroCrew', provider: 'github', host: 'github.com', // brand-ok: repo slug, not prose
-}
-const ISSUE = {
-  number: 11099,
-  title: 'Hover geometry should stay still',
-  body: 'Hovering should paint without moving the target.',
-  url: 'https://github.com/kirodotdev/KiroCrew/issues/11099',
-  labels: ['bug'], comments: 1, state: 'open', author: 'reviewer', assignees: [],
-  created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-02T00:00:00Z',
-}
-const ISSUE_LABELS = [
-  { name: 'bug', color: 'd73a4a', description: 'Something is not working' },
-  { name: 'needs-triage', color: 'fbca04', description: 'Needs triage' },
-]
-
 const CHAT_FOLDERS = [
   { id: 'f1', name: 'Evidence', icon: '📷', order: 0, collapsed: false, color: '#6366f1', tags: ['t1'] },
 ]
@@ -205,26 +186,6 @@ const STORE_SECTIONS = [
   ] },
 ]
 
-const AWS_ACCOUNTS = {
-  supported: true,
-  accounts: [{
-    account: '111122223333', name: 'evidence', health: 'ok',
-    profiles: [{ name: 'evidence-readonly', kind: 'sso', region: 'us-west-2', account: '111122223333', default: true, identityOk: true }],
-  }],
-  totals: { accounts: 1, profiles: 1, profilesHealthy: 1 },
-}
-const AWS_DRIVE = {
-  exists: true, bucket: 'hover-evidence', region: 'us-west-2',
-  usage: {
-    bytes: 1024, objects: 1,
-    sections: {
-      drive: { objects: 1, bytes: 1024 },
-      library: { objects: 0, bytes: 0 },
-      backup: { objects: 0, bytes: 0 },
-    },
-  },
-}
-
 const done = async (route, body) => { await json(route, body); return true }
 
 const chatUiApi = async (path, route) => {
@@ -274,25 +235,6 @@ const appStoreApi = async (path, route) => {
   if (path === '/api/apps') return done(route, [])
   return false
 }
-
-const awsApi = async (path, route) => {
-  const root = '/api/apps/aws-control'
-  const app = path.startsWith(root) ? path.slice(root.length) : ''
-  if (app === '/accounts') return done(route, AWS_ACCOUNTS)
-  if (path === '/api/aws/consent') {
-    const service = new URL(route.request().url()).searchParams.get('service') || 's3'
-    return done(route, { service, granted: true, region: 'us-west-2', credentialSource: 'profile evidence-readonly', account: '111122223333', identityResolved: true, revokedOnAccountChange: false, grant: { account: '111122223333', region: 'us-west-2', profile: 'evidence-readonly', granted_at: '2026-09-01T00:00:00Z' } })
-  }
-  if (/^\/drive\/[^/]+$/.test(app)) return done(route, AWS_DRIVE)
-  if (/^\/drive\/[^/]+\/list$/.test(app)) return done(route, { folders: [], files: [] })
-  if (/^\/costs\/[^/]+$/.test(app)) return done(route, { monthToDate: 1.25, currency: 'USD', fetchedAt: '2026-09-01T00:00:00Z', fresh: true, consentMissing: false })
-  if (/^\/shares(\/[^/]+)?$/.test(app)) return done(route, { shares: [] })
-  if (/^\/backup\/[^/]+$/.test(app)) return done(route, { nightly: false, runs: {}, remote: null, jobs: {} })
-  if (app === '/profiles/available') return done(route, { supported: true, profiles: [], max: 20 })
-  return false
-}
-
-const issueCrewApi = makeIssueCrewExtra(json)
 
 const installHoverArt = page => page.route('**/hover-*.svg', route => route.fulfill({
   status: 200,
@@ -346,49 +288,6 @@ const artifactApi = async (path, route) => {
   if (rest === '/events') { await json(route, { events: [] }); return true }
   if (rest === '/comments') { await json(route, { comments: [COMMENT_FIXTURE] }); return true }
   if (rest === '/upstream-status') { await json(route, {}); return true }
-  return false
-}
-
-const issueRadarApi = async (path, route) => {
-  const root = '/api/apps/issue-radar'
-  if (path === `${root}/repos`) {
-    await json(route, { repos: [{ ...ISSUE_REPO, enabled: true, permissions: { push: true, triage: true } }] })
-    return true
-  }
-  if (path === `${root}/me`) { await json(route, { ...ISSUE_REPO, login: 'owner' }); return true }
-  if (path === `${root}/labels`) { await json(route, { ...ISSUE_REPO, from_cache: true, labels: ISSUE_LABELS }); return true }
-  if (path === `${root}/members`) { await json(route, { ...ISSUE_REPO, members: [], source: 'collaborators', from_cache: true }); return true }
-  if (path === `${root}/settings`) {
-    await json(route, { ...ISSUE_REPO, settings: { triage_labels: [], unlabeled_is_untriaged: true, good_first_issue_labels: [], notify_on_new_issue: false, revision: 1 } })
-    return true
-  }
-  if (path === `${root}/issues`) { await json(route, { ...ISSUE_REPO, state: 'open', from_cache: true, issues: [ISSUE] }); return true }
-  if (path === `${root}/pulls`) { await json(route, { ...ISSUE_REPO, state: 'open', from_cache: true, bulk_max: 50, pulls: [] }); return true }
-  if (path === `${root}/pulls/search`) { await json(route, { ...ISSUE_REPO, pulls: [] }); return true }
-  if (path === `${root}/issue`) {
-    await json(route, {
-      ...ISSUE_REPO, number: ISSUE.number, from_cache: true,
-      detail: {
-        ...ISSUE, state_reason: null, author_association: 'MEMBER', closed_at: null,
-        closed_by: null, locked: false,
-        labels: [{ name: 'bug', color: 'd73a4a', description: '' }],
-        milestone: null, reactions: null,
-      },
-      timeline: [],
-    })
-    return true
-  }
-  if (path === `${root}/issue-ai`) {
-    await json(route, {
-      ...ISSUE_REPO, number: ISSUE.number, summary: 'The target should paint without moving.',
-      suggested_labels: [{ name: 'needs-triage', reason: 'The hover affordance needs review.' }],
-      from_cache: true,
-    })
-    return true
-  }
-  if (path === `${root}/deps`) { await json(route, { schema: 1, edges: [], nodes: {} }); return true }
-  if (path === `${root}/crews`) { await json(route, { ...ISSUE_REPO, crews: [], counts: {} }); return true }
-  if (path === `${root}/recent-repos`) { await json(route, { repos: [] }); return true }
   return false
 }
 
@@ -481,20 +380,6 @@ const SCENES = [
     pad: 52,
   },
   {
-    name: '09-issue-suggestion-chip-hovered',
-    url: '/issue-radar',
-    selector: 'button[title*="needs-triage"]',
-    claim: 'an Issue Radar AI suggestion chip paints without lifting',
-    genericAffordance: true,
-    extra: issueRadarApi,
-    localStorageEntries: {
-      'kc:issue-radar:active-repo': JSON.stringify(ISSUE_REPO),
-      'kc:issue-radar:ui-state': JSON.stringify({ mainView: 'issues', stateFilter: 'open', selectedIssue: ISSUE.number }),
-    },
-    settleMs: 2300,
-    pad: 36,
-  },
-  {
     name: '10-jump-to-bottom-hovered',
     url: '/chat?sid=s1',
     selector: 'button[aria-label="Scroll to bottom"]',
@@ -541,29 +426,6 @@ const SCENES = [
     },
     settleMs: 2200,
     pad: 24,
-  },
-  {
-    name: '14-aws-stat-caption-hovered',
-    url: '/aws-control/overview',
-    selector: '[data-testid="overview-stat-accounts-sub"]',
-    hoverSelector: '[data-testid="overview-stat-accounts"]',
-    paintSelector: '[data-testid="overview-stat-accounts"]',
-    claim: 'an AWS metric sub-caption stays still while its owning card paints',
-    genericAffordance: true,
-    extra: awsApi,
-    settleMs: 2200,
-    pad: 34,
-  },
-  {
-    name: '15-issue-crew-stat-hovered',
-    url: '/issue-radar',
-    selector: '[data-testid="stat-open-items"]',
-    claim: 'an Issue Radar crew stat block does not move under the cursor',
-    // A summary block with no onClick: StatCard paints no hover cue for it.
-    extra: issueCrewApi,
-    localStorageEntries: issueCrewSeedState({ crewView: { kind: 'crew', id: 'c_7f3a01' }, crewFilter: 'all' }),
-    settleMs: 2300,
-    pad: 30,
   },
   {
     name: '16-folder-color-swatch-hovered',

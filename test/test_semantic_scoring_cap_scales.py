@@ -12,10 +12,16 @@ from __future__ import annotations
 
 import json
 import struct
+import subprocess
+import sys
 from pathlib import Path
+
+from test_mcp_slim_entry import _child_env
 
 from kiro_crew import subagent
 from kiro_crew import vector_memory as vm
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from kiro_crew.vector_memory import VectorMemoryStore
 
 _DIM = 1024  # shipped embedding width; one blob is _DIM * 4 bytes
@@ -83,12 +89,12 @@ def _scoring_bytes(store: VectorMemoryStore) -> int:
 
 def test_cap_scales_with_available_memory_up_to_the_ceiling(monkeypatch) -> None:
     # A roomy host scales to a fraction of free memory, bounded by the ceiling.
-    monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 8.0)  # 8 GiB free
+    monkeypatch.setattr(subagent, "_gateway_available_memory_gb", lambda: 8.0)  # 8 GiB free
     expected = int(8 * 1024**3 * vm._SEMANTIC_SCORING_AVAIL_FRACTION)
     assert vm._semantic_scoring_max_bytes() == expected
     assert expected > vm._SEMANTIC_SCORING_MAX_BYTES  # above the floor
 
-    monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 256.0)  # huge host
+    monkeypatch.setattr(subagent, "_gateway_available_memory_gb", lambda: 256.0)  # huge host
     ceiling = vm._SEMANTIC_SCORING_CEILING_MULTIPLE * vm._SEMANTIC_SCORING_MAX_BYTES
     assert vm._semantic_scoring_max_bytes() == ceiling
     assert ceiling == 1024 * 1024 * 1024  # 1 GiB at the shipped 64 MiB floor
@@ -96,20 +102,20 @@ def test_cap_scales_with_available_memory_up_to_the_ceiling(monkeypatch) -> None
 
 def test_cap_keeps_the_64_mib_floor_on_a_small_host(monkeypatch) -> None:
     # A host with little free memory never scales below the fixed floor.
-    monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 0.5)  # 512 MiB free
+    monkeypatch.setattr(subagent, "_gateway_available_memory_gb", lambda: 0.5)  # 512 MiB free
     assert vm._semantic_scoring_max_bytes() == vm._SEMANTIC_SCORING_MAX_BYTES
 
 
 def test_cap_fails_safe_to_the_floor_when_memory_is_unreadable(monkeypatch) -> None:
     # Probe returns the -1.0 unreadable sentinel → keep the floor, do not scale.
-    monkeypatch.setattr(subagent, "_available_memory_gb", lambda: -1.0)
+    monkeypatch.setattr(subagent, "_gateway_available_memory_gb", lambda: -1.0)
     assert vm._semantic_scoring_max_bytes() == vm._SEMANTIC_SCORING_MAX_BYTES
 
     # Probe raises → same fail-safe.
     def _boom() -> float:
         raise RuntimeError("no probe")
 
-    monkeypatch.setattr(subagent, "_available_memory_gb", _boom)
+    monkeypatch.setattr(subagent, "_gateway_available_memory_gb", _boom)
     assert vm._semantic_scoring_max_bytes() == vm._SEMANTIC_SCORING_MAX_BYTES
 
 
@@ -129,7 +135,7 @@ def test_large_store_builds_resident_set_on_a_roomy_host(tmp_path: Path, monkeyp
         _scoring_bytes(store) > vm._SEMANTIC_SCORING_MAX_BYTES
     ), "store must exceed the 64 MiB floor"
 
-    monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 64.0)  # ample free memory
+    monkeypatch.setattr(subagent, "_gateway_available_memory_gb", lambda: 64.0)  # ample free memory
     store._semantic_scoring = None
     store._semantic_scoring_refused = None
 
@@ -145,7 +151,7 @@ def test_large_store_refused_on_a_small_host(tmp_path: Path, monkeypatch) -> Non
     _bulk_seed(store, 16000)
     assert _scoring_bytes(store) > vm._SEMANTIC_SCORING_MAX_BYTES
 
-    monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 0.5)  # 512 MiB free
+    monkeypatch.setattr(subagent, "_gateway_available_memory_gb", lambda: 0.5)  # 512 MiB free
     store._semantic_scoring = None
     store._semantic_scoring_refused = None
 
@@ -154,3 +160,24 @@ def test_large_store_refused_on_a_small_host(tmp_path: Path, monkeypatch) -> Non
     # ...but it is NOT retained as resident, and the refused token is set.
     assert store._semantic_scoring is None
     assert store._semantic_scoring_refused is not None
+
+
+def test_the_cap_read_leaves_the_sub_agent_manager_unloaded(tmp_path: Path) -> None:
+    """The first scoring-set build in a fresh process reads free memory without loading the manager."""
+    code = (
+        "import sys\n"
+        "from kiro_crew import vector_memory as vm\n"
+        "assert vm._semantic_scoring_max_bytes() >= vm._SEMANTIC_SCORING_MAX_BYTES\n"
+        "print('kiro_crew.subagent' in sys.modules)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        env=_child_env(tmp_path),
+        cwd=str(tmp_path),
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+        check=False,
+        **UTF8_TEXT,
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    assert done.stdout.strip().splitlines()[-1] == "False"

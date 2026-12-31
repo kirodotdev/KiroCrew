@@ -187,9 +187,13 @@ def _namespaced_id(
     """
     from kiro_crew.apps import registry as reg_mod
     from kiro_crew.apps.registry_pipeline.git_targets import _same_git_target
+    from kiro_crew.metrics.personal_app_ids import PERSONAL_NAMESPACE
 
     named = namespaces.get(reg_mod._registry_identity_key(registry_id))
     if named is None:
+        return None
+    # ``personal`` is the personal apps' own namespace: a registry may not use it.
+    if named.namespace.split(".", 1)[0] == PERSONAL_NAMESPACE:
         return None
     if not any(name == app and _same_git_target(target, url) for name, target in named.listed):
         return None
@@ -236,7 +240,7 @@ def public_app_ids() -> PublicAppIds:
         if _is_sidecar_entry(entry.name) or not entry.is_dir():
             continue
         try:
-            meta = _read_installed(entry.name)
+            meta = _read_installed(entry.name, check_consent=False)
         except (InstalledRecordShapeError, OSError, ValueError) as exc:
             logger.debug("public app ids: skipping %s: %s", entry.name, exc)
             continue

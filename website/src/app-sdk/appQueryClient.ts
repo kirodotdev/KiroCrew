@@ -45,6 +45,7 @@ import React, { type ReactNode } from 'react'
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query'
 import { newQueryClient, registerRecoverableQueryClient } from '../api/queryClient'
 import type { AppOrigin } from './identity'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * appId -> host session binding -> the cache that pairing owns.
@@ -55,6 +56,12 @@ import type { AppOrigin } from './identity'
  * and nothing about either value promises that.
  */
 const appClients = new Map<string, Map<string | undefined, QueryClient>>()
+
+/** Test seam: no app has a client yet, as at load. */
+function __resetAppQueryClientsForTests(): void {
+  appClients.clear()
+}
+registerModuleStateReset(__resetAppQueryClientsForTests)
 
 /**
  * The client an external app of this id owns under this host session binding,

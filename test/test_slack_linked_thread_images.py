@@ -453,3 +453,190 @@ class TestEventPathRecordsFiles:
             if os.path.exists(picture):
                 os.unlink(picture)
         assert seen == [(picture,)]
+
+
+_OWNER = "dashboard:chat-1"
+
+
+def _user_row(log: ConversationLog, key: str) -> str:
+    rows = [r["content"] for r in log.read_messages(key) if r["role"] == "user"]
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+def _assert_row_names_the_stored_copy(log: ConversationLog, picture: str, words: str) -> None:
+    row = _user_row(log, _OWNER)
+    path = log._path(_OWNER)
+    store = attachments_dir(path.parent, path.stem)
+    stored = list(store.iterdir()) if store.is_dir() else []
+    assert len(stored) == 1 and stored[0].read_bytes() == _png()
+    assert picture not in row and image_location_note(picture) not in row
+    assert row.startswith(f"{words}\n![image](") and stored[0].name in row
+
+
+class _FullSubagents:
+    """A subagent manager at capacity: ``spawn <task>`` answers without a turn."""
+
+    running: list = []
+    max_concurrent = 1
+
+    def spawn(self, task, **_kw):
+        return None
+
+
+class _TabReopenedMidTurn:
+    """A dashboard whose ``_OWNER`` tab is closed until :meth:`reopen` (the model answering).
+
+    Answers only what the native route reads off the dashboard on this path.
+    """
+
+    def __init__(self) -> None:
+        self._slots: dict[str, _ChatSlot] = {}
+        self.slot = _ChatSlot(_OWNER.removeprefix("dashboard:"))
+
+    def reopen(self) -> None:
+        self._slots[self.slot.key] = self.slot
+
+    def get_linked_slot(self, _thread_ts: str) -> _ChatSlot | None:
+        return self._slots.get(self.slot.key)
+
+    def push_slots_update(self) -> None:
+        pass
+
+
+class TestClosedTabPlainRoute:
+    """A thread linked to a dashboard chat whose tab is closed has no slot to route to.
+
+    The plain route runs the reply under the chat's key inside the handler task, so
+    the turn reads the temp file; the user row it writes names a stored copy instead.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("owner", "words"),
+        [(_OWNER, "what is this?"), (_OWNER, "spawn describe this"), (None, "what is this?")],
+        ids=["turn", "keyword-command", "slack-born"],
+    )
+    async def test_the_transport_row_names_the_stored_copy(self, log, monkeypatch, owner, words):
+        from slack_transport_dispatch_helpers import (
+            RecordingSlackClient,
+            ScriptedProvider,
+            _CapturingSessions,
+            make_event,
+        )
+
+        from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN
+        from kiro_crew.messaging.link import canonical_key
+        from kiro_crew.slack import transport_dispatch
+
+        monkeypatch.setattr(transport_dispatch, "_get_default_agent", lambda: "kirocrew")
+        monkeypatch.setattr(transport_dispatch, "_hydrate_thread_overrides", AsyncMock())
+        monkeypatch.setattr(transport_dispatch, "_hydrate_conv_header", AsyncMock())
+        monkeypatch.setattr(transport_dispatch, "_hydrate_conv_flags", lambda *a, **k: None)
+        sessions = _CapturingSessions(
+            ScriptedProvider(
+                [
+                    make_event(EVENT_TEXT_CHUNK, text="a red square"),
+                    make_event(EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN),
+                ]
+            )
+        )
+        monkeypatch.setattr(sessions, "get_session_for_thread", lambda _ts: owner)
+        picture = _temp(_png(), ".png")
+        linked_thread_images.set_inbound_files([picture])
+        try:
+            await transport_dispatch.handle_message_transport(
+                slack=RecordingSlackClient(),
+                sessions=sessions,
+                channel="C1",
+                text=_slack_text(words, picture),
+                thread_ts="1700000000.000100",
+                msg_ts="1700000000.000200",
+                user_id="U_OWNER",
+                context_builder=None,
+                conversation_log=log,
+                subagent_manager=_FullSubagents(),
+            )
+        finally:
+            os.unlink(picture)  # what the handler task's cleanup does
+        if owner is None:
+            # A Slack-born conversation keeps its row as written.
+            key = canonical_key("1700000000.000100")
+            assert _user_row(log, key) == _slack_text(words, picture)
+            assert not attachments_dir(log._path(key).parent, log._path(key).stem).exists()
+        else:
+            _assert_row_names_the_stored_copy(log, picture, words)
+
+    @pytest.mark.asyncio
+    async def test_the_native_row_names_the_stored_copy(self, log, monkeypatch):
+        from slack_handler_helpers import FakeSessionManager
+
+        from conftest import MockSlackClient
+        from kiro_crew.slack import handler
+
+        monkeypatch.setattr(handler, "_hydrate_thread_overrides", AsyncMock())
+        monkeypatch.setattr(handler, "_hydrate_conv_header", AsyncMock())
+        sessions = FakeSessionManager()
+        monkeypatch.setattr(sessions, "get_session_for_thread", lambda _ts: _OWNER)
+        picture = _temp(_png(), ".png")
+        linked_thread_images.set_inbound_files([picture])
+        try:
+            await handler.handle_message(
+                MockSlackClient(),
+                sessions,
+                "C1",
+                _slack_text("what is this?", picture),
+                "t1",
+                "msg1",
+                "U1",
+                conversation_log=log,
+            )
+        finally:
+            os.unlink(picture)
+        assert sessions.keys_seen == [_OWNER]
+        _assert_row_names_the_stored_copy(log, picture, "what is this?")
+
+    @pytest.mark.asyncio
+    async def test_a_tab_reopened_mid_turn_is_mirrored_the_stored_row(self, log, monkeypatch):
+        """The slot save keeps a mirrored user row whose body differs from the stored one.
+
+        So the mirror into a tab reopened while the model answered must be the
+        transcript's row, not a second question naming the deleted temp file.
+        """
+        from slack_handler_helpers import FakeProvider, FakeSessionManager
+
+        from conftest import MockSlackClient
+        from kiro_crew.slack import handler
+
+        state = _TabReopenedMidTurn()
+
+        class _ReopensTheTab(FakeProvider):
+            async def stream(self, message, timeout=120.0):
+                state.reopen()
+                async for event in super().stream(message, timeout):
+                    yield event
+
+        monkeypatch.setattr(handler, "_dashboard_state", state)
+        monkeypatch.setattr(handler, "_hydrate_thread_overrides", AsyncMock())
+        monkeypatch.setattr(handler, "_hydrate_conv_header", AsyncMock())
+        sessions = FakeSessionManager(_ReopensTheTab())
+        monkeypatch.setattr(sessions, "get_session_for_thread", lambda _ts: _OWNER)
+        picture = _temp(_png(), ".png")
+        linked_thread_images.set_inbound_files([picture])
+        try:
+            await handler.handle_message(
+                MockSlackClient(),
+                sessions,
+                "C1",
+                _slack_text("what is this?", picture),
+                "t1",
+                "msg1",
+                "U1",
+                conversation_log=log,
+            )
+        finally:
+            os.unlink(picture)
+        assert sessions.keys_seen == [_OWNER]
+        mirrored = [m["content"] for m in state.slot.messages if m["role"] == "user"]
+        assert mirrored == [_user_row(log, _OWNER)]
+        _assert_row_names_the_stored_copy(log, picture, "what is this?")

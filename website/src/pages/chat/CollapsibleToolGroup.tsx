@@ -3,6 +3,7 @@ import { CheckCircle, ChevronRight, Handshake, Ban, Wrench, AlertTriangle } from
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import { purposeFromToolArgs } from '../../utils/toolPurpose'
 import { deriveToolCallTitle } from '../../utils/toolCallTitle'
+import { showInvisible } from '../../utils/invisibleText'
 import { ToolInputText } from '../../components/ToolInputText'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
@@ -130,6 +131,8 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   const [expanded, setExpanded] = useRowDisclosure(disclosureKey, restingExpanded)
   const userToggled = useRef(false)
   const buttonsRef = useRef<HTMLDivElement | null>(null)
+  // The approval on screen now; a press that settles for another one is stale.
+  const shownApprovalId = useRef(permissionMeta?.approval_id)
   const [submitting, setSubmitting] = useState(false)
   const [localResolved, setLocalResolved] = useState<string | null>(null)
   const [failure, setFailure] = useState<{ terminal: boolean; message: string; attempted: string } | null>(null)
@@ -151,6 +154,7 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   // Reset approval state when permission props change (new approval arrives),
   // including a new approval at the same count: a gone one must not hide it.
   useEffect(() => {
+    shownApprovalId.current = permissionMeta?.approval_id
     setLocalResolved(null)
     setSubmitting(false)
     setFailure(null)
@@ -215,6 +219,7 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   // rejection, and this row offers no allow choice: it keeps Reject alone.
   const overrideCard = !isBatch && !!permissionMeta?.deny_override_rule
   const submitDecision = (decision: string) => {
+    const askedFor = permissionMeta?.approval_id
     setFailure(null)
     setSubmitting(true)
     setLocalResolved(decision)
@@ -228,6 +233,9 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
         // Intentional error diagnostic: surfaces a failed approval round-trip.
         // eslint-disable-next-line no-console
         console.error('Approval failed:', err)
+        // Another approval has taken this one's place: the refusal is about the
+        // first, and the reset above already cleared its press.
+        if (shownApprovalId.current !== askedFor) return
         setLocalResolved(null)
         setSubmitting(false)
         const refusal = err instanceof ApiError ? err : null
@@ -262,10 +270,7 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
         aria-label={expanded ? i18nT('pages.chat.collapsibleToolGroup.collapse', { name: labelText }) : i18nT('pages.chat.collapsibleToolGroup.expand', { name: labelText })}
       >
         {headerPending ? (
-          <span className="relative w-2.5 h-2.5 flex-shrink-0" aria-label={i18nT('pages.chat.collapsibleToolGroup.approval_needed')}>
-            <span className="absolute inset-0 rounded-full bg-warn animate-ping opacity-60" />
-            <span className="relative block w-2.5 h-2.5 rounded-full bg-warn" />
-          </span>
+          <span className="w-2.5 h-2.5 rounded-full bg-warn flex-shrink-0" aria-label={i18nT('pages.chat.collapsibleToolGroup.approval_needed')} />
         ) : localResolved ? (
           <span className="w-2.5 h-2.5 rounded-full bg-ok flex-shrink-0" aria-label={i18nT('pages.chat.collapsibleToolGroup.resolved')} />
         ) : isRunning ? (
@@ -302,20 +307,20 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
               <div className="max-h-[15em] overflow-y-auto mb-2">
                 {batchPreviews.map((p, i) => (
                   p
-                    ? <pre key={i} className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[4.5em] overflow-y-auto mb-2 last:mb-0"><ToolInputText text={p} /></pre>
+                    ? <pre key={i} className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[4.5em] overflow-y-auto mb-2 last:mb-0"><ToolInputText text={p} escapeHidden /></pre>
                     : <div key={i} className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 italic text-muted mb-2 last:mb-0">{i18nT('pages.chat.collapsibleToolGroup.batch_preview_none')}</div>
                 ))}
               </div>
             </>
           ) : (
             <>
-              {heading && <div className="text-[12px] leading-5 text-muted mb-1" data-testid="approval-derived-title">{heading}</div>}
+              {heading && <div className="text-[12px] leading-5 text-muted mb-1" data-testid="approval-derived-title">{showInvisible(heading)}</div>}
               {/* The FULL command, for the same reason the batch rows are full: a
                   cut preview can hide a destructive suffix behind a benign prefix
                   at the one point the human vets what will run. The box is
                   height-bounded and scrolls, so a long call cannot push the
                   buttons below the fold. */}
-              <pre className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[15em] overflow-y-auto mb-2"><ToolInputText text={preview} /></pre>
+              <pre className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[15em] overflow-y-auto mb-2"><ToolInputText text={preview} escapeHidden /></pre>
             </>
           )}
         </div>

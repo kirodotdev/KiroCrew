@@ -11,10 +11,12 @@ import type { useImeGuard } from '../hooks/useImeGuard'
 
 const TOOLBAR_CHIP_CLASS = 'inline-flex items-center gap-1.5 h-8 px-2.5 text-[12px] rounded-md box-border'
 
-export function ArtifactTagChips({ tags, addTag, removeTag, stateRead }: {
+export function ArtifactTagChips({ tags, addTag, removeTag, readOnly = false, stateRead }: {
   tags: string[]
   addTag: (raw: string) => void
   removeTag: (tag: string) => void
+  /** Chips only: no remove buttons and no add field (a tag change sends the whole list). */
+  readOnly?: boolean
   /** The page's tag-entry state, so the field survives a re-render of its host. */
   stateRead: {
     addingTag: boolean
@@ -44,7 +46,7 @@ export function ArtifactTagChips({ tags, addTag, removeTag, stateRead }: {
               its label in this chip, so the bare text node would no longer be
               the chip's whole text. */}
           <span>{t}</span>
-          <HoverTip label={i18nT('pages.artifactDetailPage.remove_tag', { name: t })}>
+          {!readOnly && <HoverTip label={i18nT('pages.artifactDetailPage.remove_tag', { name: t })}>
             <button
               type="button"
               // The chip, and this focused button with it, leaves the page
@@ -55,10 +57,10 @@ export function ArtifactTagChips({ tags, addTag, removeTag, stateRead }: {
             >
               <X size={12} />
             </button>
-          </HoverTip>
+          </HoverTip>}
         </span>
       ))}
-      {addingTag ? (
+      {readOnly ? null : addingTag ? (
         <input
           type="text"
           value={newTag}

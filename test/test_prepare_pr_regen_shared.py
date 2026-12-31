@@ -8,7 +8,9 @@ generator.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -17,9 +19,12 @@ from pathlib import Path
 import git_repo_templates
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
+from printed_command_helpers import HOST_SHELLS, run_printed, shell_blocks
 from skill_script_helpers import load_skill_script, skill_text
 
+from kiro_crew import platform_compat
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -52,7 +57,14 @@ def _env() -> dict[str, str]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=_env())
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        env=_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -127,24 +139,95 @@ def test_a_stale_file_is_regenerated_and_exit_is_twenty(repo: Path) -> None:
     assert code == 20
     assert (repo / "gen" / "out.txt").read_text(encoding="utf-8") == "fresh\n"
     assert "  rewrote: gen/out.txt" in lines
-    hint = shlex.split(lines[-1].removeprefix("amend what changed: "))
-    assert hint[0] == "python3"
-    assert hint[2:] == ["--amend", "--", "gen/out.txt"]
+    hint = _amend_hint(lines)
+    if platform_compat.IS_WINDOWS:
+        words = [
+            w.replace("''", "'") for w in re.findall("'((?:[^']|'')*)'", hint["powershell"][0])
+        ]
+    else:
+        words = shlex.split(hint["sh"][0])
+    assert words[0] == sys.executable
+    assert words[2:] == ["--amend", "--", "gen/out.txt"]
     # Run from the repository root, the script must be reachable by the printed path.
-    assert os.path.isabs(hint[1])
-    assert Path(hint[1]).is_file()
-    assert Path(hint[1]) == PREPARE_PR / "scripts" / "push_guard.py"
+    assert os.path.isabs(words[1])
+    assert Path(words[1]).is_file()
+    assert Path(words[1]) == PREPARE_PR / "scripts" / "push_guard.py"
 
 
-def test_the_amend_hint_quotes_a_path_with_spaces(
+def _amend_hint(lines: list[str]) -> dict[str, list[str]]:
+    return shell_blocks(lines[lines.index("amend what changed:") + 1 :])
+
+
+_ARGV_DUMP = """import json, os, sys
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "argv.json"), "w", encoding="utf-8") as out:
+    json.dump(sys.argv[1:], out)
+"""
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "my skill",
+        "O'Brien",
+        pytest.param(
+            'say "hi"',
+            marks=pytest.mark.skipif(platform_compat.IS_WINDOWS, reason='no " in a name'),
+        ),
+        "100% sure",
+        "Hey!",
+        "R^D",
+        "R&D",
+        "Grüße 文档",
+    ],
+)
+def test_the_amend_hint_runs_as_pasted_in_each_shell(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    """Every line the hint prints runs in its own shell and passes the words it shows.
+
+    cmd.exe gets no line for a path holding %, ! or a ", which it would expand or end
+    the quoting on; PowerShell and sh get one for every path."""
+    stand_in = tmp_path / folder / "push_guard.py"
+    stand_in.parent.mkdir()
+    stand_in.write_text(_ARGV_DUMP, encoding="utf-8")
+    monkeypatch.setattr(rs, "PUSH_GUARD", str(stand_in))
+    _touch_generated(repo)
+    _, lines = rs.regen(str(repo), "main", [_entry(["gen/out.txt"], REWRITE)])
+    hint = _amend_hint(lines)
+    expected = [s for s in HOST_SHELLS if not (s == "cmd" and any(c in folder for c in '%!"'))]
+    assert sorted(hint) == sorted(expected), lines
+    for shell, commands in hint.items():
+        (stand_in.parent / "argv.json").unlink(missing_ok=True)
+        assert len(commands) == 1, lines
+        ran = run_printed(shell, commands[0], repo, tmp_path)
+        assert ran.returncode == 0, (shell, commands[0], ran.stderr)
+        argv = json.loads((stand_in.parent / "argv.json").read_text(encoding="utf-8"))
+        assert argv == ["--amend", "--", "gen/out.txt"], (shell, commands[0])
+
+
+def test_the_amend_hint_on_windows_has_a_line_per_shell(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _touch_generated(repo)
-    monkeypatch.setattr(rs, "PUSH_GUARD", "/tmp/my skill/scripts/push_guard.py")
-    _, lines = rs.regen(str(repo), "main", [_entry(["gen/out.txt"], REWRITE)])
-    assert shlex.split(lines[-1].removeprefix("amend what changed: "))[1] == (
-        "/tmp/my skill/scripts/push_guard.py"
+    """PowerShell's line puts the call operator before the quoted interpreter, and
+    cmd.exe's double-quotes every word."""
+    entry = _entry(["gen/out.txt"], REWRITE)  # before sys.executable is replaced below
+    shell_lines = rs._quoting.shell_lines
+    monkeypatch.setattr(
+        rs._quoting, "shell_lines", lambda commands, windows: shell_lines(commands, True)
     )
+    monkeypatch.setattr(rs, "PUSH_GUARD", r"C:\O'Brien\R&D\push_guard.py")
+    monkeypatch.setattr(rs.sys, "executable", r"C:\Py 3\python.exe")
+    _touch_generated(repo)
+    _, lines = rs.regen(str(repo), "main", [entry])
+    assert lines[lines.index("amend what changed:") :] == [
+        "amend what changed:",
+        "In PowerShell:",
+        r"    & 'C:\Py 3\python.exe' 'C:\O''Brien\R&D\push_guard.py' '--amend' '--' 'gen/out.txt'",
+        "In cmd.exe:",
+        r'    "C:\Py 3\python.exe" "C:\O'
+        + "'"
+        + r'Brien\R&D\push_guard.py" "--amend" "--" "gen/out.txt"',
+    ]
 
 
 def test_a_generator_that_changes_nothing_is_exit_zero(repo: Path) -> None:
@@ -257,6 +340,7 @@ def test_taking_the_base_side_of_a_conflicted_output_is_still_stale(tmp_path: Pa
         cwd=root,
         capture_output=True,
         env=_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert stopped.returncode != 0, "the rebase must stop on the generated file"
     _git(root, "checkout", "--ours", "--", "gen/out.txt")
@@ -267,6 +351,7 @@ def test_taking_the_base_side_of_a_conflicted_output_is_still_stale(tmp_path: Pa
         check=True,
         capture_output=True,
         env={**_env(), "GIT_EDITOR": "true"},
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
     changed = subprocess.run(
@@ -277,6 +362,7 @@ def test_taking_the_base_side_of_a_conflicted_output_is_still_stale(tmp_path: Pa
         encoding="utf-8",
         env=_env(),
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.split()
     assert changed == ["src.txt"], "the output now equals the base side"
 
@@ -511,12 +597,12 @@ def test_the_baseline_generators_accept_the_flag_the_table_passes() -> None:
         assert "--update-baseline" in (ROOT / entry["argv"][1]).read_text(encoding="utf-8")
 
 
-def test_the_ui_index_generator_is_the_npm_script_that_writes_both_files() -> None:
+def test_the_ui_index_generator_is_the_npm_script_that_writes_its_three_files() -> None:
     package = (ROOT / "website" / "package.json").read_text(encoding="utf-8")
     assert '"gen:ui": "node scripts/gen-ui-index.mjs"' in package
     entry = next(e for e in rs.REGEN if e["argv"][-1] == "gen:ui")
     assert entry["argv"] == ["npm", "--prefix", "website", "run", "gen:ui"]
-    assert len(entry["files"]) == 2
+    assert len(entry["files"]) == 3
 
 
 def test_no_covered_file_is_also_listed_as_uncovered() -> None:

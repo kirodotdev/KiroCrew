@@ -114,6 +114,7 @@ async def create_channel_folder(state: Any, parent_id: str, name: str, project_d
                 name=candidate[:_MAX_NAME],
                 parent_id=parent_id,
                 project_dir=project_dir,
+                project_dir_resolved=True,  # the worktree this gateway cut
                 refuse_duplicate_name=True,
             )
         except FolderNameExistsError:

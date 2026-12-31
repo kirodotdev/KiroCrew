@@ -94,7 +94,7 @@ test("the freshness bound is the documented 8s", () => {
 
 
 
-test("a quit does not install a stage from the channel the user left, and says why", async () => {
+test("a quit does not install a stage from the channel the user left", async () => {
   const h = laneHarness({ channel: "insider" });
   initAutoUpdate(h.deps);
   h.emit("update-downloaded", { version: "1.1.0-insider.1" });
@@ -105,10 +105,7 @@ test("a quit does not install a stage from the channel the user left, and says w
   await flush();
   assert.strictEqual(h.calls.quitAndInstall.length, 0, "installed the insider stage on quit");
   assert.strictEqual(h.calls.quits, 1, "the quit must still finish");
-  const notice = h.notices.at(-1);
-  assert.strictEqual(notice.title, "Update not installed");
-  assert.match(notice.body, /changed the update channel/);
-  assert.ok(!h.notices.some((n) => /withdrawn or superseded/.test(n.body)), "a channel change is not a withdrawal");
+  assert.deepStrictEqual(h.notices, [], "updates are silent: no OS notification");
 });
 
 test("a Download click on an offer from the channel the user left asks the selected channel instead", async (t) => {

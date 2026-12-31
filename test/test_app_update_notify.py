@@ -11,12 +11,19 @@ coordinator's FIFO executor owns persistence.
 from __future__ import annotations
 
 import json
+import logging
 import threading
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from windows_sim import (
+    atomic_write_retries_as_on_windows,
+    read_sharing_violation,
+    read_text_sharing_violation,
+)
 
 from kiro_crew.apps import update_notify
 from kiro_crew.notifications.bus import SYSTEM_CHANNELS, payload_from_legacy
@@ -50,6 +57,7 @@ def row(
     installed: bool = True,
     update_available: bool = True,
     lifecycle: str = "gateway",
+    enabled: bool = True,
     **extra: Any,
 ) -> dict[str, Any]:
     """A listing row as ``_enrich_with_install_status`` leaves it."""
@@ -60,6 +68,7 @@ def row(
         "installed": installed,
         "updateAvailable": update_available,
         "lifecycle": lifecycle,
+        "enabled": enabled,
         **extra,
     }
 
@@ -249,6 +258,70 @@ class TestPersistBeforePublish:
         assert update_notify.prepare_app_update_notes(["not a row", 7, None]) == []
 
 
+_ANNOUNCED = {"alpha": "1.1.0", "beta": "2.0.0", "gamma": "3.1.0"}
+#: gamma's row is missing from this listing, as while its registry is unreachable.
+_LISTING = [row("alpha"), row("beta", version="2.0.0", installed_version="1.9.0")]
+_GAMMA_BACK = row("gamma", version="3.1.0", installed_version="3.0.0")
+
+
+@contextmanager
+def _ledger_held(times: int):
+    """Another program holds the ledger (Windows): its first *times* reads are refused.
+
+    Both reads fault, bytes and text, so the old text read sees the hold too.
+    """
+    name = update_notify.LEDGER_FILENAME
+    with (
+        atomic_write_retries_as_on_windows(),
+        read_sharing_violation(match=name, times=times),
+        read_text_sharing_violation(match=name, times=times),
+    ):
+        yield
+
+
+class TestAHeldLedger:
+    """A refused read is not an empty ledger: nothing is announced again or forgotten."""
+
+    def test_a_hold_on_the_first_read_is_waited_out(self, ledger):
+        # beta is pending and not announced yet, so only a read that got through
+        # announces it, and only it.
+        _seed(ledger, {"alpha": "1.1.0", "gamma": "3.1.0"})
+        with _ledger_held(times=1):
+            assert announce(_LISTING).apps_notified == ["beta"]
+        assert json.loads(ledger.read_text()) == _ANNOUNCED
+
+    def test_a_hold_past_the_retry_announces_nothing_and_says_so(self, ledger, caplog):
+        caplog.set_level(logging.WARNING, logger=update_notify.__name__)
+        _seed(ledger, _ANNOUNCED)
+        with _ledger_held(times=10_000):
+            assert announce(_LISTING).notes == []
+        assert json.loads(ledger.read_text()) == _ANNOUNCED
+        named = [
+            r
+            for r in caplog.records
+            if r.name == update_notify.__name__ and update_notify.LEDGER_FILENAME in r.getMessage()
+        ]
+        assert len(named) == 1
+
+    def test_after_the_hold_no_app_is_announced_again(self, ledger):
+        _seed(ledger, _ANNOUNCED)
+        with _ledger_held(times=10_000):
+            announce(_LISTING)
+        assert announce(_LISTING).notes == []
+        assert announce([*_LISTING, _GAMMA_BACK]).notes == []
+
+    def test_a_missing_ledger_still_adopts_the_backlog(self, ledger):
+        with atomic_write_retries_as_on_windows():
+            assert announce(_LISTING).notes == []
+        assert json.loads(ledger.read_text()) == {"alpha": "1.1.0", "beta": "2.0.0"}
+
+    @pytest.mark.parametrize("raw", [b"{not json", b"\xff"])
+    def test_a_corrupt_ledger_still_announces(self, ledger, raw):
+        ledger.write_bytes(raw)
+        with atomic_write_retries_as_on_windows():
+            assert announce(_LISTING).apps_notified == ["alpha", "beta"]
+
+
 class TestWhatIsNeverAnnounced:
     @pytest.mark.parametrize(
         "row_kwargs",
@@ -257,8 +330,9 @@ class TestWhatIsNeverAnnounced:
             {"update_available": False},
             {"lifecycle": "app"},
             {"lifecycle": "locked"},
+            {"enabled": False},
         ],
-        ids=["not-installed", "no-update", "self-managed", "locked"],
+        ids=["not-installed", "no-update", "self-managed", "locked", "disabled"],
     )
     def test_a_row_the_store_cannot_update(self, ledger, row_kwargs):
         _seed(ledger, {})
@@ -275,6 +349,54 @@ class TestWhatIsNeverAnnounced:
     def test_a_row_without_a_usable_name(self, ledger, bad):
         _seed(ledger, {})
         assert update_notify.prepare_app_update_notes([row(bad)]) == []
+
+
+class TestADisabledApp:
+    """Only enabled apps ring, the same rule the Discover badge counts by."""
+
+    def test_a_disabled_app_rings_nothing_beside_an_enabled_one(self, ledger):
+        _seed(ledger, {})
+        state = announce([row("off", enabled=False), row("on")])
+        assert state.apps_notified == ["on"]
+
+    def test_a_disabled_app_is_not_recorded(self, ledger):
+        _seed(ledger, {})
+        update_notify.prepare_app_update_notes([row("off", enabled=False)])
+        assert json.loads(ledger.read_text()) == {}
+
+    def test_the_first_run_adopts_no_disabled_app(self, ledger):
+        update_notify.prepare_app_update_notes([row("off", enabled=False), row("on")])
+        assert json.loads(ledger.read_text()) == {"on": "1.1.0"}
+
+    def test_enabling_it_rings_its_pending_version_once(self, ledger):
+        update_notify.prepare_app_update_notes([row(enabled=False)])  # first run
+        state = FakeState()
+        announce([row(enabled=False)], state)
+        assert state.notes == []
+        announce([row()], state)
+        announce([row()], state)
+        assert state.apps_notified == ["demo"]
+
+    def test_the_listing_rows_carry_the_install_records_enabled_state(self, ledger):
+        from kiro_crew.apps.registry_pipeline.catalog import _enrich_with_install_status
+
+        _seed(ledger, {})
+        installed = {
+            name: {"name": name, "version": "1.0.0", "enabled": enabled}
+            for name, enabled in (("off", False), ("on", True))
+        }
+        rows = _enrich_with_install_status(
+            [{"name": "off", "version": "1.1.0"}, {"name": "on", "version": "1.1.0"}], installed
+        )
+        assert announce(rows).apps_notified == ["on"]
+
+    def test_disabling_it_keeps_its_entry_so_re_enabling_stays_quiet(self, ledger):
+        _seed(ledger, {"demo": "1.1.0"})
+        state = FakeState()
+        announce([row(enabled=False)], state)
+        assert json.loads(ledger.read_text()) == {"demo": "1.1.0"}
+        announce([row()], state)
+        assert state.notes == []
 
 
 class TestNoteContent:
@@ -469,6 +591,21 @@ class TestANoteIsMarkedReadOnceTheUpdateIsInstalled:
             == 0
         )
         assert self._unread(state) == ["demo 1.2.0 available"]
+
+    @pytest.mark.asyncio
+    async def test_installing_the_version_leaves_the_automatic_updated_note_unread(self, state):
+        from kiro_crew.apps import auto_update
+
+        self._deliver(state, row("demo", version="1.2.0", installed_version="1.0.0"))
+        candidate = auto_update.Candidate("demo", "1.0.0", "1.2.0")
+        auto_update.deliver(state, auto_update.updated_note(candidate, "1.2.0"))
+        assert self._unread(state) == ["demo 1.2.0 available", "demo updated to 1.2.0"]
+
+        installed = row("demo", version="1.2.0", installed_version="1.2.0", update_available=False)
+        assert await update_notify.resolve_app_update_notes(state, [installed]) == 1
+
+        # The announcement is caught up; the report of the update is the owner's to read.
+        assert self._unread(state) == ["demo updated to 1.2.0"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

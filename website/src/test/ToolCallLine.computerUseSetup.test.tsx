@@ -40,7 +40,7 @@ function renderRow(msg: ChatMessage) {
   const store = createTestStore({
     chat: { messages: [msg], toolLog: [], slotRunning: false, activeSlot: 'slot-1', mcpApps: {} } as unknown as ChatState,
   })
-  renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+  renderWithProviders(<ToolCallLine message={msg} />, { store })
 }
 
 describe('ToolCallLine computer-use setup affordance', () => {

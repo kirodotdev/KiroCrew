@@ -33,6 +33,13 @@ A timer also runs only while the session can prove it would see its call's
 activity, and fails open otherwise: where that activity may be out of sight, the
 call is not judged by its silence and the oracle and the hard cap judge it
 (``session_handle_tool_silence``).
+
+A call's stamps and the instant it is judged at are on ``platform_compat.awake_now()``,
+which a host sleep does not advance: on Windows ``time.monotonic()`` counts one, so a
+call open across a sleep would be cut at wake. The consumer parks and holds subtracted
+from its silence stay on the handle's ``time.monotonic()``, which its other idle clocks
+share, so a sleep inside one is subtracted from a silence that never counted it: that
+can only make the call's timer longer.
 """
 
 from __future__ import annotations
@@ -207,10 +214,11 @@ def call_silence(state: ToolCallState, now: float, parked_total: float) -> float
 
     *parked_total* is the turn's banked consumer park now. A park after the call's
     last activity (a person reading an approval card, an IM send) is not the call's
-    silence, so it is subtracted, as every other idle clock on the handle does.
+    silence, so it is subtracted, as every other idle clock on the handle does. *now*
+    is on the clock of the call's own stamp (``last_activity_ts``), not the oracle's
+    ``dispatch_ts``.
     """
-    since = max(state.last_activity_ts, state.dispatch_ts)
-    return max(0.0, (now - since) - max(0.0, parked_total - state.activity_parked))
+    return max(0.0, (now - state.last_activity_ts) - max(0.0, parked_total - state.activity_parked))
 
 
 def stamp_activity(state: ToolCallState, at: float, parked_total: float) -> bool:
@@ -219,7 +227,7 @@ def stamp_activity(state: ToolCallState, at: float, parked_total: float) -> bool
     Only a later stamp moves it, and the park baseline moves with it, so a park the
     timer has already subtracted is never counted again.
     """
-    if at <= max(state.last_activity_ts, state.dispatch_ts):
+    if at <= state.last_activity_ts:
         return False
     state.last_activity_ts = at
     state.activity_parked = parked_total

@@ -23,6 +23,7 @@ from oauth_url_corpus import OPERATOR_EXTENSION_OAUTH_URLS
 from kiro_crew import security
 from kiro_crew.security import (
     exfil,
+    exfil_oauth,
     is_sensitive_path,
     oauth_url_contains_credential,
     record_discovered_oauth_endpoint,
@@ -1251,7 +1252,11 @@ class TestOperatorOAuthEndpointExtension:
         with caplog.at_level(logging.DEBUG, logger="kiro_crew.security"):
             assert _load_operator_oauth_endpoints() == frozenset()
             assert _load_operator_oauth_endpoints() == frozenset()
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.security.exfil" and r.levelno == logging.WARNING
+        ]
         assert len(warnings) == 1
         assert "oauth_endpoints.json" in warnings[0].getMessage()
         assert "UTF-16" in warnings[0].getMessage()
@@ -1265,7 +1270,9 @@ class TestOperatorOAuthEndpointExtension:
         self._write_extension(ext_home, "[" * 100_000 + "]" * 100_000)
         with caplog.at_level(logging.WARNING, logger="kiro_crew.security"):
             assert _load_operator_oauth_endpoints() == frozenset()
-        assert [r.levelno for r in caplog.records] == [logging.WARNING]
+        assert [r.levelno for r in caplog.records if r.name == "kiro_crew.security.exfil"] == [
+            logging.WARNING
+        ]
 
     def test_corrupt_file_warns_once_and_absent_file_logs_nothing(
         self, ext_home: Path, caplog: pytest.LogCaptureFixture
@@ -1274,11 +1281,15 @@ class TestOperatorOAuthEndpointExtension:
 
         with caplog.at_level(logging.DEBUG, logger="kiro_crew.security"):
             assert _load_operator_oauth_endpoints() == frozenset()
-            assert caplog.records == []
+            assert [r for r in caplog.records if r.name == "kiro_crew.security.exfil"] == []
             self._write_extension(ext_home, "{not json")
             assert _load_operator_oauth_endpoints() == frozenset()
             assert _load_operator_oauth_endpoints() == frozenset()
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.security.exfil" and r.levelno == logging.WARNING
+        ]
         assert len(warnings) == 1
         assert "oauth_endpoints.json" in warnings[0].getMessage()
         assert "{not json" not in warnings[0].getMessage()
@@ -1778,7 +1789,6 @@ class TestOperatorOAuthEndpointExtension:
         self, ext_home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from kiro_crew import security
-        from kiro_crew.security import exfil
 
         logged: list = []
 
@@ -1786,7 +1796,7 @@ class TestOperatorOAuthEndpointExtension:
             def log(self, event: object) -> None:
                 logged.append(event)
 
-        monkeypatch.setattr(exfil, "SecurityEventLog", lambda: _RecorderLog())
+        monkeypatch.setattr(exfil_oauth, "sel", lambda: _RecorderLog())
         security._emit_oauth_extension_used_event(self.HOST, self.PATH)
         security._emit_oauth_extension_used_event(self.HOST, self.PATH)
         assert len(logged) == 1
@@ -1871,7 +1881,7 @@ class TestOperatorOAuthEndpointExtension:
             def log(self, event: object) -> None:
                 logged.append(event)
 
-        monkeypatch.setattr(exfil, "SecurityEventLog", lambda: _RecorderLog())
+        monkeypatch.setattr(exfil_oauth, "sel", lambda: _RecorderLog())
         assert security._text_contains_bare_secret(consumer_key)
         assert security._approved_oauth_authorization_endpoint(self.HOST, self.PATH, "mcp")
         assert logged == []
@@ -1905,13 +1915,11 @@ class TestOperatorOAuthEndpointExtension:
     def test_audit_failure_does_not_break_the_approval(
         self, ext_home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from kiro_crew.security import exfil
-
         class _BrokenLog:
             def log(self, event: object) -> None:
                 raise RuntimeError("SEL unavailable")
 
-        monkeypatch.setattr(exfil, "SecurityEventLog", lambda: _BrokenLog())
+        monkeypatch.setattr(exfil_oauth, "sel", lambda: _BrokenLog())
         self._write_extension(ext_home, [{"host": self.HOST, "path": self.PATH}])
         assert oauth_url_contains_credential(self.CONSENT_URL) is False
 

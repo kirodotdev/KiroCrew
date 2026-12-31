@@ -1,4 +1,6 @@
 import { ArrowUp, ArrowUpLeft, ArrowUpRight, Keyboard, Loader2, Mic, MicOff, PenLine, X } from 'lucide-react'
+import { offlineProps } from '../../utils/offline'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { AnimatePresence } from 'framer-motion'
 import VoiceStatusBar from '../VoiceStatusBar'
 import VoiceDictationPanel from '../VoiceDictationPanel'
@@ -7,6 +9,10 @@ import type { useTouchPushToTalk } from '../../hooks/useTouchPushToTalk'
 import type { ComposerVoiceInputProps } from '../../chat-core/composer/Composer'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
+import { isRelayedPane } from '../../lib/basePath'
+
+/** A relayed pane is an opaque frame that cannot capture audio, so it shows no mic. */
+const MIC_REFUSED = isRelayedPane()
 
 /* The composer's voice controls: the capture status (hold-to-talk cancel
    cue, dictation panel or status bar), the hold target, and the mic. State
@@ -19,11 +25,13 @@ const noopSelectDevice = () => {}
 
 /** Above the editor: the hold gesture's cancel cue while a press is live, then
  *  the dictation panel while recording, else the thin status bar. */
-export function VoiceCaptureStatus({ voiceHoldMode, touchPtt, draftZone = false, sendZone = false, sendSteers = false, showDictation, value, voiceDeviceLabel, voiceDeviceId, onSelectVoiceDevice, voiceDeviceSwitchIsLive, voiceIsStreaming, voiceDownload, voiceRecording, voiceLevel, voiceError, voiceKeptRecording, onClearVoiceError, voiceDrainCancellable, cancelVoiceDrain, onVoiceToggle, micHeldElsewhere, micHeldElsewhereLabel, micHeldElsewhereAction, voiceHeldLanded, voiceMuted = false, onVoiceToggleMute }: {
+export function VoiceCaptureStatus({ voiceHoldMode, touchPtt, draftZone = false, editedDuringCapture = false, sendZone = false, sendSteers = false, showDictation, value, voiceDeviceLabel, voiceDeviceId, onSelectVoiceDevice, voiceDeviceSwitchIsLive, voiceIsStreaming, voiceDownload, voiceRecording, voiceLevel, voiceError, voiceKeptRecording, onClearVoiceError, voiceDrainCancellable, cancelVoiceDrain, voiceTranscriptStarted = false, onVoiceToggle, micHeldElsewhere, micHeldElsewhereLabel, micHeldElsewhereAction, voiceHeldLanded, voiceMuted = false, onVoiceToggleMute }: {
   voiceHoldMode: boolean
   touchPtt: TouchPtt
   /** The hold gesture offers its sideways keep-as-draft zone (`stt.submit_on_release`). */
   draftZone?: boolean
+  /** The user edited during this capture, so finishing it keeps a draft. */
+  editedDuringCapture?: boolean
   /** The hold gesture offers its up-right send zone (`stt.slide_to_send`). */
   sendZone?: boolean
   /** The send zone's send would steer the running turn, so it says "steer". */
@@ -43,6 +51,8 @@ export function VoiceCaptureStatus({ voiceHoldMode, touchPtt, draftZone = false,
   onClearVoiceError: VoiceInput['onClearVoiceError']
   voiceDrainCancellable: boolean
   cancelVoiceDrain?: () => void
+  /** This composer's dictation has produced words, so its drain is transcribing. */
+  voiceTranscriptStarted?: boolean
   onVoiceToggle: VoiceInput['onVoiceToggle']
   micHeldElsewhere: boolean
   micHeldElsewhereLabel: string
@@ -128,7 +138,7 @@ export function VoiceCaptureStatus({ voiceHoldMode, touchPtt, draftZone = false,
            keyboard hint stays suppressed for exactly the drain the finger
            just committed — and stays SHOWN for a keyboard-binding capture,
            where Esc/Enter genuinely work. */
-        <VoiceDictationPanel key="dictation" sampleRef={showDictation} transcript={voiceHoldMode ? value : undefined} deviceLabel={voiceDeviceLabel} deviceId={voiceDeviceId} onSelectDevice={onSelectVoiceDevice || noopSelectDevice} deviceSwitchIsLive={voiceDeviceSwitchIsLive} streaming={voiceIsStreaming} gestureDriven={voiceHoldMode || touchPtt.bar === 'settling'} submitOnRelease={draftZone} download={voiceDownload} muted={voiceMuted} onToggleMute={onVoiceToggleMute} />
+        <VoiceDictationPanel key="dictation" sampleRef={showDictation} transcript={voiceHoldMode ? value : undefined} deviceLabel={voiceDeviceLabel} deviceId={voiceDeviceId} onSelectDevice={onSelectVoiceDevice || noopSelectDevice} deviceSwitchIsLive={voiceDeviceSwitchIsLive} streaming={voiceIsStreaming} gestureDriven={voiceHoldMode || touchPtt.bar === 'settling'} submitOnRelease={draftZone} edited={editedDuringCapture} download={voiceDownload} muted={voiceMuted} onToggleMute={onVoiceToggleMute} />
       ) : (
         <VoiceStatusBar
           key="status"
@@ -144,6 +154,7 @@ export function VoiceCaptureStatus({ voiceHoldMode, touchPtt, draftZone = false,
              the discard for its OWN drain and never for a session another chat holds. */
           draining={voiceDrainCancellable}
           onCancelDrain={cancelVoiceDrain}
+          transcribing={voiceTranscriptStarted}
           /* Visible reasons, not tooltips: why the mic is blocked, or that a
              held dictation just arrived. Only while the mic is offered at all.
              Shown in hold mode too: one message, one shape, and the name
@@ -180,6 +191,7 @@ export function HoldToTalkBar({ manualHeight, setHoldTarget, touchPtt, disabled,
   voiceSettling: boolean
   holdBarLabel: string
 }) {
+  const paneOnline = usePaneOnline()
   return (
     <div className={`flex px-2.5 pt-2 pb-0.5 ${manualHeight !== null ? 'flex-1 min-h-0' : ''}`}>
       <Btn
@@ -208,6 +220,7 @@ export function HoldToTalkBar({ manualHeight, setHoldTarget, touchPtt, disabled,
         }`}
         disabled={disabled || micBlocked || optimizing || voiceSettling}
         aria-label={holdBarLabel}
+        {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.use_voice')))}
       >
         <Mic size={15} className="shrink-0" />
         {holdBarLabel}
@@ -234,6 +247,8 @@ export function MicButton({ voiceHoldMode, voiceRecording, micIsModeSwitch, tran
   /** The push-to-talk key as an `aria-keyshortcuts` value; absent when no key applies. */
   micKeyShortcuts?: string
 }) {
+  const paneOnline = usePaneOnline()
+  if (MIC_REFUSED) return null
   return (
     <button
       type="button"
@@ -279,6 +294,10 @@ export function MicButton({ voiceHoldMode, voiceRecording, micIsModeSwitch, tran
       aria-label={micLabel}
       aria-keyshortcuts={micKeyShortcuts}
       title={micLabel}
+      /* Offline, only STARTING a capture is refused: the mode switch hands the
+         keyboard back and a running capture still stops, neither needing the
+         gateway. The capture start itself is refused in the voice engine. */
+      {...(paneOnline || micIsModeSwitch || voiceRecording ? {} : offlineProps(false, i18nT('utils.offline.use_voice')))}
       {...uiLocation('composer.voice')}
     >
       {!micIsModeSwitch && transcribeInFlight ? <Loader2 size={18} className="animate-spin" /> : !micIsModeSwitch && micHeldElsewhere ? <MicOff size={18} /> : voiceHoldMode ? <><Keyboard size={18} /><span className="leading-none">{i18nT('components.chatInput.type_label')}</span></> : <Mic size={18} />}

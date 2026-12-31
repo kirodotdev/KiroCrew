@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from kiro_crew.cron import _AUTO_PAUSE_THRESHOLD, CronJob, CronSchedule, CronService, _RunClaim
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 class TestRecordFailureSuccess:
@@ -105,7 +106,7 @@ class TestAutoPausePersistence:
 
     def test_auto_pause_persisted_to_disk(self, tmp_path: Path) -> None:
         self._paused_job_service(tmp_path)
-        raw = json.loads((tmp_path / "crons.json").read_text(encoding="utf-8"))
+        raw = json.loads((tmp_path / _CRONS_FILE).read_text(encoding="utf-8"))
         stored = raw["jobs"][0]
         assert stored["auto_paused"] is True
         assert stored["enabled"] is False
@@ -159,7 +160,8 @@ class TestAutoPausePersistence:
         job = svc.add_job(name="old", message="hi", every_secs=60)
         job.last_retry_count = 2
         svc._merge_job_result(job)
-        store_path = tmp_path / "crons.json"
+        store_path = tmp_path / _CRONS_FILE
+        store_path.parent.mkdir(parents=True, exist_ok=True)
         raw = json.loads(store_path.read_text(encoding="utf-8"))
         del raw["jobs"][0]["last_retry_run_ts"]
         store_path.write_text(json.dumps(raw), encoding="utf-8")
@@ -262,7 +264,8 @@ class TestAutoPausePersistence:
         job = svc.add_job(name="old", message="hi", every_secs=60)
         svc._merge_job_result(job)
 
-        store_path = tmp_path / "crons.json"
+        store_path = tmp_path / _CRONS_FILE
+        store_path.parent.mkdir(parents=True, exist_ok=True)
         raw = json.loads(store_path.read_text(encoding="utf-8"))
         del raw["jobs"][0]["last_retry_count"]
         store_path.write_text(json.dumps(raw), encoding="utf-8")

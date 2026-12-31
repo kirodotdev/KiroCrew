@@ -1,3 +1,5 @@
+import { registerModuleStateReset } from './moduleStateReset'
+
 /**
  * One-shot handoff: "the library just created this blank document for you".
  *
@@ -41,3 +43,4 @@ export function consumeJustCreatedBlank(slug: string): string | null {
 export function __resetJustCreatedBlank(): void {
   pending = null
 }
+registerModuleStateReset(__resetJustCreatedBlank)

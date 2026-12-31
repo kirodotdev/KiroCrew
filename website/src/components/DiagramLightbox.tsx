@@ -5,6 +5,7 @@ import { Minus, Plus, Search, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useLocalCrewHidden } from './overlayRoot'
 import { DOUBLE_TAP_MS, DOUBLE_TAP_SLOP, DOUBLE_TAP_ZOOM, usePinchZoom } from '../hooks/usePinchZoom'
 import { Btn, IconButton } from './ui'
@@ -32,8 +33,8 @@ const DRAG_SLOP = 6
  * label. The SVG has to stay live DOM. Why not `Modal`: it is card chrome
  * (max-width, padded body, header bar) that fights the fit-to-viewport goal and
  * carries no focus trap. This component composes the shared dialog primitives
- * instead: `useDialogFocusTrap` (focus in on open, restore on close, Escape,
- * Tab cycling) + portal + `role="dialog"`.
+ * instead: `useDialogFocusTrap` (focus in on open, restore on close, Tab
+ * cycling) + an Escape stack layer + portal + `role="dialog"`.
  *
  * Scaling: mermaid pins its SVG to the source column via an inline
  * `max-width` and gives it a `viewBox`, so clearing the pin and setting
@@ -64,7 +65,7 @@ export default function DiagramLightbox({ svg, onClose }: { svg: string; onClose
   // viewer is open. Its overlay root hides it (zoom and pan survive the trip),
   // and its keys stand down until the Crew is back.
   const crewHidden = useLocalCrewHidden()
-  useDialogFocusTrap(dialogRef, onClose)
+  useDialogFocusTrap(dialogRef, onClose, { handleEscape: false })
 
   // A finished pinch or double-tap is not a click-out. Without this the click
   // synthesised after the last finger lifts reaches the dismiss handler below and
@@ -207,24 +208,20 @@ export default function DiagramLightbox({ svg, onClose }: { svg: string; onClose
     setPan({ x: 0, y: 0 })
   }, [setZoom, setPan])
 
-  // While the viewer is open, claim Escape so an enclosing dismiss handler does
-  // not also close itself on the same keypress. `useDialogFocusTrap` closes the
-  // viewer from its own capture-phase listener (registered before this one, so
-  // it has already run); this listener then CONSUMES the event so it reaches no
-  // other handler. `preventDefault()` alone is not enough: a bubble-phase host
-  // listener that checks `defaultPrevented` (the Modal family) is spared by it,
-  // but the artifact panel's Escape handler (ArtifactPanel/MarkdownPanel) does
-  // not — so without `stopPropagation()` the same Escape that closes this viewer
-  // also closes the underlying artifact (#20630). Stopping propagation in the
-  // capture phase keeps the event off every bubble-phase document/window
-  // listener. Also handle zoom keyboard shortcuts (+, -, 0).
+  // Escape closes the viewer as an overlay layer on the Escape stack (issue
+  // #25202): the press is consumed ahead of every document listener, so the
+  // dialog or artifact panel that opened the viewer stays open (#20630) and
+  // closes on the next press. An Escape the IME owns is left to it.
+  useEscapeLayer(true, e => {
+    if (e.isComposing) return 'yield'
+    onClose()
+    return 'take'
+  }, ESCAPE_PRIORITY.overlay)
+  // The zoom keyboard shortcuts (+, -, 0).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (crewHidden) return
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-      } else if (!fitted || isEditableTarget(e) || e.metaKey || e.ctrlKey || e.altKey) {
+      if (!fitted || isEditableTarget(e) || e.metaKey || e.ctrlKey || e.altKey) {
         return
       } else if (e.key === '+' || e.key === '=') {
         e.preventDefault()
@@ -253,7 +250,7 @@ export default function DiagramLightbox({ svg, onClose }: { svg: string; onClose
       transition={{ duration: 0.15 }}
       // Click-out dismissal: any click that is not on the diagram itself (or on
       // the controls, which handle themselves) closes the viewer. Escape is
-      // handled by useDialogFocusTrap plus the preventDefault claim above.
+      // the stack layer's, above.
       onClick={e => {
         // A pinch, drag or double-tap just finished — that click is gesture residue.
         if (suppressClickRef.current) { suppressClickRef.current = false; return }

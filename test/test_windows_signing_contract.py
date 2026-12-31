@@ -184,6 +184,17 @@ def test_electron_builder_is_wired_to_the_signing_hook() -> None:
     assert SIGN_HOOK.is_file(), f"{sign} is configured but {SIGN_HOOK} does not exist"
 
 
+def test_the_bundles_native_modules_reach_the_hook() -> None:
+    # electron-builder hands the hook only `.exe` files unless `signExts` names
+    # more. Smart App Control refuses to load an unsigned DLL, Python extension
+    # (`.pyd`) or Node addon (`.node`), so the bundled backend exits on its first
+    # native import (`_sqlite3`).
+    config = json.loads(ELECTRON_PACKAGE_JSON.read_text(encoding="utf-8"))
+    sign_exts = config["build"]["win"].get("signExts") or []
+    missing = {".dll", ".pyd", ".node"} - set(sign_exts)
+    assert not missing, f"win.signExts must include {sorted(missing)}; found {sign_exts}"
+
+
 def test_only_one_hash_algorithm_is_signed() -> None:
     # electron-builder's legacy signtool default is ["sha1", "sha256"], and it
     # invokes the sign hook ONCE PER ALGORITHM. The signing profile is

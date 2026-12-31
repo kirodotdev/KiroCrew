@@ -6,7 +6,7 @@ object -- and the gateway appends it to that crewmate's own DM session log as ON
 the latest record per type, so a Dashboard page bound to
 ``custom.latest.<type>.data`` redraws when the record lands, with no model turn.
 
-Modelled on the Issue Radar ledger's path (``crew_store_log.py``): one registered entry
+Modelled on the session ledger's path (``session_ledger.py``): one registered entry
 type, appended gateway-side through :mod:`kiro_crew.crew_log.emit`, provenance stamped
 by the gateway. What the caller may say is the record's TYPE and DATA; who wrote it,
 for whom, and the envelope ``src`` are the gateway's to say and are never read from
@@ -53,6 +53,7 @@ from kiro_crew.crew_log.entry_types import (
 )
 from kiro_crew.crew_log.projection_dashboard import (
     custom_max_age_ok,
+    custom_record_bytes,
     custom_record_depth,
     custom_record_fits,
     custom_type_name_ok,
@@ -125,7 +126,7 @@ def _refuse(
 
 
 async def _resolve_record_writer(
-    request: web.Request,
+    request: web.Request, operation: str = _OPERATION
 ) -> tuple[RecordWriter, None] | tuple[None, web.Response]:
     """Vet the caller and resolve it to the writer it is, or the refusal it earns.
 
@@ -140,15 +141,27 @@ async def _resolve_record_writer(
     operator's ``agent.crew_panel`` switch (a record is a dashboard value, so the switch
     that withdraws the dashboard surface withdraws this door with it), then the
     app-caller denial BEFORE any identity is read, then the cron's own binding.
+
+    *operation* names the door for the audit rows and the wording of the refusals: the
+    record door's own, or the read door's (``agent_panel_read_door``), which admits
+    exactly the same caller.
     """
     sk = request.headers.get("X-Session-Key", "")
+    reads = operation != _OPERATION
     if request.get("internal_auth") is not True:
-        return None, _refuse(request, sk, "internal_secret_required", "forbidden", 403)
+        return None, _refuse(
+            request, sk, "internal_secret_required", "forbidden", 403, operation=operation
+        )
     if not await asyncio.to_thread(members_mod.crew_panel_enabled):
         return None, _refuse(
-            request, sk, "crew_panel_disabled", "the crew dashboard is switched off", 403
+            request,
+            sk,
+            "crew_panel_disabled",
+            "the crew dashboard is switched off",
+            403,
+            operation=operation,
         )
-    denied = await _deny_app_caller(request, _OPERATION)
+    denied = await _deny_app_caller(request, operation)
     if denied is not None:
         return None, denied
     scope = await member_request_scope(request)
@@ -158,9 +171,10 @@ async def _resolve_record_writer(
             request,
             sk,
             "caller_not_cron",
-            "only a script cron bound to a Bot can append a record; this caller is "
-            "not an attested cron job",
+            f"only a script cron bound to a Bot can {'read its dashboard' if reads else 'append a record'}; "
+            "this caller is not an attested cron job",
             403,
+            operation=operation,
         )
     member_id = getattr(scope.execution, "member_id", None) if scope.execution else None
     if not member_id:
@@ -168,9 +182,10 @@ async def _resolve_record_writer(
             request,
             sk,
             "cron_not_member_bound",
-            "this cron job is bound to no Bot, so it has no crew log to append to; "
+            f"this cron job is bound to no Bot, so it has no {'dashboard to read' if reads else 'crew log to append to'}; "
             "bind the job to a Bot (its `member`) and run it again",
             403,
+            operation=operation,
         )
     job_id = session.removeprefix("cron:").split(":")[0]
 
@@ -178,7 +193,12 @@ async def _resolve_record_writer(
         return await asyncio.to_thread(_cron_writer, job_id, str(member_id)), None
     except MemberSlugError:
         return None, _refuse(
-            request, sk, "bad_crew_slug", "this crew's name has no addressable slug", 400
+            request,
+            sk,
+            "bad_crew_slug",
+            "this crew's name has no addressable slug",
+            400,
+            operation=operation,
         )
     except Exception:
         # ``member_config_for_id`` raises the execution context's own "unavailable"
@@ -192,6 +212,7 @@ async def _resolve_record_writer(
             "member_identity_unavailable",
             "the Bot this cron job is bound to could not be resolved",
             409,
+            operation=operation,
         )
 
 
@@ -424,6 +445,16 @@ def _record_size_refusal(record: Mapping[str, Any]) -> tuple[str, str] | None:
     pass a record the fold then drops.
     """
     if not custom_record_fits(record):
+        if custom_record_bytes(record) is None:
+            # Same code, true words: a NaN, an infinity or a lone surrogate fails the
+            # fit test because strict JSON cannot carry it, not because of its size,
+            # and "send fewer or shorter fields" would never make it fit.
+            return (
+                "record_too_large",
+                "data holds a value JSON cannot store (NaN, Infinity or an unpaired "
+                "surrogate), so it can never land; send a number, null or a string in "
+                "its place",
+            )
         return (
             "record_too_large",
             f"data must serialize to at most {CUSTOM_RECORD_BYTES} bytes; send fewer or "
@@ -597,6 +628,10 @@ async def record_through_door(
     # watching the panel surface, and it carries the SLUG only, like the write route's.
     state: DashboardState = request.app["state"]
     state.broadcast_ws("dashboard_value_written", {"slug": resolved.slug})
+    # A refresh tick: the page's summaries over this data are due if it changed.
+    from kiro_crew.dashboard import page_summaries
+
+    page_summaries.schedule(state, resolved.slug, resolved.crew_name, resolved.slot)
     return web.json_response(
         {
             "ok": True,

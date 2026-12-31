@@ -12,6 +12,8 @@ import socket
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from kiro_crew.cron import _AUTO_PAUSE_THRESHOLD, CronJob, CronSchedule
+from kiro_crew.cron_service.execution import apply_run_record
+from kiro_crew.cron_service.fields import apply_job_update
 from kiro_crew.slack.gateway import _result_hash
 
 
@@ -168,6 +170,44 @@ class TestCronDedup:
         gw.slack.post_blocks.assert_not_called()
         assert job.consecutive_dupes == 1
 
+    def test_a_moved_job_posts_the_same_result_to_its_new_channel(self) -> None:
+        gw = _make_gateway()
+        gw.slack.post_blocks = AsyncMock(return_value="ts1")
+        job = _make_job()
+        _run_callback(gw, job, stream_result="all fine")
+        apply_job_update(job, {"name": "renamed", "channel": "C123"}, None)
+        assert job.last_posted_hash != ""
+
+        apply_job_update(job, {"channel": "C456"}, None)
+        gw.slack.post_blocks.reset_mock()
+        _run_callback(gw, job, stream_result="all fine")
+        assert gw.slack.post_blocks.await_args.args[0] == "C456"
+
+        gw.slack.post_blocks.reset_mock()
+        _run_callback(gw, job, stream_result="all fine")
+        gw.slack.post_blocks.assert_not_called()
+
+    def test_a_run_in_flight_while_the_job_moved_leaves_the_new_place_unposted(self) -> None:
+        run = _make_job(
+            last_posted_hash="h",
+            consecutive_dupes=2,
+            last_posted_at=5.0,
+            last_failure_hash="f",
+            last_failure_at=4.0,
+            consecutive_failures=3,
+        )
+        stayed, moved = _make_job(), _make_job(channel="C456")
+        apply_run_record(stayed, run)
+        apply_run_record(moved, run)
+        assert (stayed.last_posted_hash, stayed.last_posted_at) == ("h", 5.0)
+        assert (moved.last_posted_hash, moved.last_posted_at) == ("", 0.0)
+        assert (stayed.last_failure_hash, stayed.last_failure_at) == ("f", 4.0)
+        assert (moved.last_failure_hash, moved.last_failure_at) == ("", 0.0)
+
+        apply_job_update(stayed, {"thread_ts": "1.2"}, None)
+        assert (stayed.last_failure_hash, stayed.last_failure_at) == ("", 0.0)
+        assert stayed.consecutive_failures == moved.consecutive_failures == 3
+
     def test_duplicate_logs_to_dashboard(self) -> None:
         gw = _make_gateway()
         gw.slack.post_blocks = AsyncMock(return_value="ts1")
@@ -241,7 +281,7 @@ class TestCronDedup:
         _run_callback(gw, job, stream_result="error: token expired")
         gw.slack.post_blocks.assert_not_called()
 
-        # Simulate 24h passing
+        # Third run, just past the 24h window.
         job.last_posted_at -= 86401
         gw.slack.post_blocks.reset_mock()
         import time
@@ -258,9 +298,7 @@ class TestCronDedup:
         assert job.last_posted_at >= before
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Failure dedup
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 def _run_callback_raising(gw, job, exc):
@@ -329,11 +367,14 @@ class TestCronFailureDedup:
         _run_callback_raising(gw, job, exc)
         assert gw.slack.post_message.await_count == 1  # no new Slack post
         assert job.consecutive_failures == 2
-        # Dashboard still gets notified (with dup marker)
-        dup_calls = [
-            c for c in gw.dashboard_state.notify.call_args_list if "dup failure" in str(c)
+        # The bell still records it (with dup marker), with no sound for a repeat
+        dup_notes = [
+            c.args[0]
+            for c in gw.dashboard_state.notification_bus.push.call_args_list
+            if "dup failure" in c.args[0].title
         ]
-        assert dup_calls, "Expected a dup failure dashboard notification"
+        assert dup_notes, "Expected a dup failure dashboard notification"
+        assert [(n.no_sound, n.priority) for n in dup_notes] == [(True, None)]
 
     def test_different_failure_re_alerts(self) -> None:
         gw = _make_gateway()
@@ -615,9 +656,7 @@ class TestCronFailurePersistence:
         assert j.consecutive_failures == 0
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Silent flag respected on failure
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 class TestCronFailureRespectsSilent:

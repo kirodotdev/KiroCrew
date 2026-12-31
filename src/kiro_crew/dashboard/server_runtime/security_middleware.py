@@ -22,6 +22,8 @@ if TYPE_CHECKING:
         _VIA_PROXY_SUFFIX,
         AUDIT_CLAIMED_KEY,
         PROBE_PATHS,
+        TRUSTED_FRONT_AUDIT_LABEL,
+        bearer_without_session_cookie,
         bears_session_cookie_for_host,
         bind_request_forwarded,
         check_host,
@@ -29,10 +31,13 @@ if TYPE_CHECKING:
         current_context,
         internal_path_matches,
         is_csrf_exempt,
+        is_pane_relay_bypass,
         is_proxied_request,
+        is_trusted_front_request,
         logger,
         mark_audit_claimed,
         published_relay_caller,
+        redact_capability_in_path,
         safe_context_call,
         sel,
         sel_is_warm,
@@ -89,7 +94,8 @@ def audit_actor(request: web.Request, caller: str) -> str:
     A request the Kiro relay delivered is filed under the relayed person,
     ``relay:<Kiro user ID>``, in place of ``caller``, and still carries the proxy
     suffix: the relay names who, and the suffix says it arrived through a
-    forwarder.
+    forwarder. A request that arrived on the trusted-front port is filed under
+    ``trusted-front``, with the same suffix.
     """
     request_app = request.get("app", "")
     actor = caller
@@ -98,6 +104,9 @@ def audit_actor(request: web.Request, caller: str) -> str:
         # A relay-delivered request names its person: the relay verified them, so
         # the record says who rather than the label the chain was built with.
         actor = relay_caller.audit_label
+    elif is_trusted_front_request(request):
+        # A request on the trusted-front port names the gate that admitted it.
+        actor = TRUSTED_FRONT_AUDIT_LABEL
     if isinstance(request_app, str) and request_app:
         actor = f"{caller}:{request_app}" if request.get("internal_auth") is True else request_app
     return f"{actor}{_VIA_PROXY_SUFFIX}" if is_proxied_request(request) else actor
@@ -142,14 +151,21 @@ async def _audit_denied(caller: str, request: web.Request, error: str) -> None:
     """
     mark_audit_claimed(request)
     actor = audit_actor(request, caller)
+    # The pane-relay path carries a bearer capability; mask it before it reaches
+    # the SEL operation/resources fields, so a pre-handler denial (bad host, a
+    # failed origin check) cannot write the secret to the audit log. A non-relay
+    # path is returned unchanged. This writes to the SEL audit STORE, not a logging
+    # handler, so the log_redaction record factory never sees it -- the mask here is
+    # required, not a duplicate of that floor.
+    audit_path = redact_capability_in_path(request.path)
 
     def _write() -> None:
         sel().log_api_access(
             caller=actor,
             forwarded=is_proxied_request(request),
-            operation=f"{request.method} {request.path}",
+            operation=f"{request.method} {audit_path}",
             outcome="denied",
-            resources=request.path,
+            resources=audit_path,
             error=error,
         )
 
@@ -303,7 +319,9 @@ def _make_host_validation_middleware(caller: str) -> Callable:
     return host_validation_middleware
 
 
-def _make_csrf_middleware(caller: str) -> Callable:
+def _make_csrf_middleware(
+    caller: str, *, tailnet_direct: Any = None, ssm_gate: Any = None
+) -> Callable:
     """Build the cross-site CSRF barrier middleware.
 
     SHARED by BOTH entrypoints (``start_dashboard`` and the ``--slack-only``
@@ -329,17 +347,53 @@ def _make_csrf_middleware(caller: str) -> Callable:
     ``/api/`` call in both chains — so the carve-out writes no SEL event of its
     own, matching ``PROBE_PATHS`` on the Host barrier.
 
+    Crew API bearer exception: a ``/v1/`` request with ``Authorization: Bearer`` and
+    no access or refresh cookie skips the check
+    (``crew_api_auth.bearer_without_session_cookie``). A page on another site cannot
+    send that header, and token auth judges the request by the bearer alone, so an
+    app server on another machine behind an ingress, which sends no ``Origin``, is
+    judged by its token. A request that carries a session cookie keeps the check,
+    and ``/api/`` is unchanged. The exception holds only where token auth's own
+    flow reads that bearer: a request on the direct tailnet listener
+    (*tailnet_direct*, the holder token auth gets) or the SSM listener
+    (*ssm_gate*), or one a relay delivered, is admitted by that path's own
+    identity, so it keeps the check. So does a request that arrived on the
+    trusted-front port, where no bearer is read.
+
     ``caller`` labels the SEL audit line (``dashboard_user`` for the full
     dashboard, ``mcp_tool`` for the headless API server).
     """
+
+    def _judged_by_its_bearer(request: web.Request) -> bool:
+        """A bearer-only Crew API request that token auth's own flow will judge."""
+        if not bearer_without_session_cookie(request):
+            return False
+        for holder in (tailnet_direct, ssm_gate):
+            # A GateRef holds its gate; the direct tailnet gate may be passed bare.
+            gate = getattr(holder, "gate", holder)
+            if gate is not None and gate.owns(request):
+                return False
+        return published_relay_caller(request) is None and not is_trusted_front_request(request)
 
     @web.middleware  # type: ignore[misc]
     async def csrf_middleware(
         request: web.Request,
         handler: object,
     ) -> web.StreamResponse:
-        guarded = request.method not in _CSRF_SAFE_METHODS and not is_csrf_exempt(
-            request.path, request.method
+        guarded = (
+            request.method not in _CSRF_SAFE_METHODS
+            and not is_csrf_exempt(request.path, request.method)
+            # The pane relay is capability-authenticated and opaque-origin: an
+            # opaque pane's writes carry Origin: null, which the CSRF Origin check
+            # refuses. The relay's own capability validation and its Origin check
+            # (null-only, then rewritten to the forward's origin) are the CSRF
+            # control here, the same pattern /app-frame-fetch/ uses. Matched on the
+            # exact raw /instance-pane/ prefix (is_pane_relay_bypass), so an encoded
+            # slash cannot widen it.
+            and not is_pane_relay_bypass(request)
+            # A Crew API request with a bearer and no session cookie: no page on
+            # another site can send it, and token auth reads only its bearer.
+            and not _judged_by_its_bearer(request)
         )
         if guarded and not check_origin(request, require=True, fallback_header="Referer"):
             await _audit_denied(
@@ -545,7 +599,9 @@ def build_host_canonical_redirect(
     sub-resource fetches are untouched. Pass ``canonical_host=""`` (e.g. when not
     local_only) to make the middleware a no-op so reverse-proxy / remote-host
     deployments are never redirected. Relay-delivered requests are never redirected
-    because their Host is the gateway's loopback address, not the browser's origin.
+    because their Host is the gateway's loopback address, not the browser's origin,
+    and neither are requests on the trusted-front port, whose browser is on the
+    front's origin.
 
     *holds_every_family* answers, at REDIRECT time, whether this gateway holds
     every loopback family the destination name can resolve to. It gates the same
@@ -579,12 +635,26 @@ def build_host_canonical_redirect(
     gating — is unit-testable.
     """
 
+    from kiro_crew.dashboard.token_auth_paths import EMBED_OPEN_METHODS
+
+    # The sign-in document follows the host that holds the owner's session cookie.
+    embed_get_paths = frozenset(
+        path
+        for path, methods in EMBED_OPEN_METHODS.items()
+        if "GET" in methods and path != "/embed/sign-in"
+    )
+
     @web.middleware  # type: ignore[misc]
     async def host_canonical_redirect(
         request: web.Request,
         handler: object,
     ) -> web.StreamResponse:
-        if published_relay_caller(request) is not None:
+        if published_relay_caller(request) is not None or is_trusted_front_request(request):
+            return await handler(request)  # type: ignore[operator]
+        # Keep the frame, its files, approval read and confirm window on the
+        # dialled origin. The sign-in window follows the owner's session host:
+        # without its cookie it canonicalizes; with the cookie it stays here.
+        if request.method in {"GET", "HEAD"} and request.path in embed_get_paths:
             return await handler(request)  # type: ignore[operator]
         # The SSM listener shares this chain, and this layer runs before its gate
         # has checked anyone. A redirect keeps the query, and an SSM request's query

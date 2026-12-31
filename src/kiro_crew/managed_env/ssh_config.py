@@ -46,7 +46,11 @@ class SshConfigError(Exception):
 def render_block(python: str) -> str:
     if not python or not os.path.isabs(python) or any(c in python for c in "\n\r\0"):
         raise SshConfigError("python must be an absolute path")
-    proxy = f"{shlex.quote(python.replace('%', '%%'))} -P -m {_MODULE} %n"
+    program = python.replace("%", "%%")
+    # Windows OpenSSH starts the ProxyCommand with CreateProcessW, which reads double quotes
+    # only; a Windows path cannot hold one.
+    program = f'"{program}"' if os.name == "nt" else shlex.quote(program)
+    proxy = f"{program} -P -m {_MODULE} %n"
     lines = [
         BEGIN,
         f"Host {HOST_PATTERN}",

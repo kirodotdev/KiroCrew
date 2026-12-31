@@ -60,7 +60,7 @@ async def test_member_fork_inherits_identity_before_copy_and_keeps_bodies_under_
     parent.memory_mode = memory_mode
     parent_key = effective_session_key(parent)
     captured = execution.read_session_execution(parent_key).with_mode(memory_mode)
-    execution.bind_session_execution(parent_key, captured)
+    await asyncio.to_thread(execution.bind_session_execution, parent_key, captured)
     await chat_persistence.save_slot_off_loop(state, parent)
     parent_bytes = state.conversation_log._path(parent_key).read_bytes()
     appended = []
@@ -143,8 +143,11 @@ async def test_member_fork_carries_only_the_vouch_its_source_holds(fork_source, 
     _cfg, state, parent, _store, _peer_store = fork_source
     parent_key = effective_session_key(parent)
     if source_vouched:
-        execution.bind_session_execution(
-            parent_key, execution.read_session_execution(parent_key), vouch=True
+        await asyncio.to_thread(
+            execution.bind_session_execution,
+            parent_key,
+            execution.read_session_execution(parent_key),
+            vouch=True,
         )
     await chat_persistence.save_slot_off_loop(state, parent)
 

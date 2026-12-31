@@ -128,12 +128,32 @@ class TestParseUsage:
             },
         ]
 
+    def test_keeps_a_bonus_grant_above_a_million_in_every_text_format(self):
+        # The usage API keeps figures up to 1e9; the /usage scrape must too.
+        dash = "Estimated Usage\nBonus Credits:\nBig - 1500000/2000000 used (5 days left)\n"
+        colon = "Estimated Usage\nBonus Credits:\nBig: 1500000/2000000 (expires in 5 days)\n"
+        used = (
+            "Estimated Usage\nBonus credits\n"
+            "Big: 1500000/2000000 credits used, expires in 5 days\n"
+        )
+        want = [{"name": "Big", "used": 1500000.0, "total": 2000000.0, "days_left": 5}]
+        for raw in (dash, colon, used):
+            assert _parse_usage(raw)["bonus_credits"] == want
+
+    def test_still_rejects_the_int32_max_bonus_placeholder(self):
+        raw = (
+            "Estimated Usage\nBonus Credits:\n"
+            "Placeholder - 1/2147483647 used (2 days left)\n"
+            "Credits (1 of 10 covered in plan)\n"
+        )
+        assert _parse_usage(raw)["bonus_credits"] == []
+
     def test_skips_malformed_or_unbounded_bonus_grants(self):
         raw = (
             "Estimated Usage\nBonus Credits:\n"
             f"{'x' * 101} - 1/10 used (2 days left)\n"
             "Negative - -1/10 used (2 days left)\n"
-            "Huge - 1/1000001 used (2 days left)\n"
+            "Huge - 1/1000000001 used (2 days left)\n"
             "Malformed - nope\nCredits (1 of 10 covered in plan)\n"
         )
         assert _parse_usage(raw)["bonus_credits"] == []
@@ -735,6 +755,30 @@ class TestTextScrapeRegressesApiValue:
         )
         assert (
             _text_scrape_regresses_api_value(prev, {"credits_used": 9000.0, **self.CYCLE}, self.ID)
+            is False
+        )
+
+    def test_a_plan_limit_reading_is_kept_for_the_same_account_only(self):
+        # The scrape knows only the monthly numbers, which the window view never shows.
+        windows = [{"name": "5-hour limit", "percent": 80.0}]
+        prev = {"windows": windows, "source": "api", **self.ID}
+        new = {"credits_used": 400.0, "credits_plan": 1000.0, **self.CYCLE}
+        assert _text_scrape_regresses_api_value(prev, new, self.ID) is True
+        other = {**self.ID, "email": "dave@example.com"}
+        assert _text_scrape_regresses_api_value(prev, new, other) is False
+        moved = {**self.ID, "start_url": "https://other.awsapps.com/start"}
+        assert _text_scrape_regresses_api_value(prev, new, moved) is False
+
+    def test_a_builder_id_plan_limit_reading_is_kept(self):
+        # Its whoami names an e-mail and the account type, and no start_url.
+        who = {"email": "carol@example.com", "account_type": "BuilderId"}
+        prev = {"windows": [{"name": "Weekly limit", "percent": 8.0}], "source": "api", **who}
+        new = {"credits_used": 400.0, "credits_plan": 1000.0}
+        assert _text_scrape_regresses_api_value(prev, new, who) is True
+        social = {**who, "account_type": "Google"}
+        assert _text_scrape_regresses_api_value(prev, new, social) is False
+        assert (
+            _text_scrape_regresses_api_value(prev, new, who, prev_user_id="u1", user_id="u2")
             is False
         )
 

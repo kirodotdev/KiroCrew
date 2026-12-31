@@ -22,8 +22,8 @@ paying:
 5. **The declaration is what reaches the reader.** The shipped values are asserted
    end to end, because a declaration nothing renders is not a feature.
 
-It DECLARES. Nothing here asserts that any backend enforces a per-tool MCP deny,
-because two of them cannot and are not asked to.
+It DECLARES. Nothing here asserts that any backend enforces a per-tool MCP deny: where
+the harness cannot, Crew's relay does (``test_mcp_relay_launch.py``).
 """
 
 from __future__ import annotations
@@ -48,6 +48,9 @@ MODULE = Path(mcp_mod.__file__)
 
 #: A backend id no declaration names, standing in for the next harness onboarded.
 STRANGER = "a-harness-nobody-declared"
+
+#: What a broker-only harness (pi) is handed by no route, in card order.
+_BROKER_ONLY_LOSSES = ("auto_approve", "permission_mode", "model_allowlist", "hooks")
 
 
 # ── 1. every selectable harness answers, and a stranger answers nothing ─────
@@ -353,9 +356,14 @@ def test_an_unreadable_rulings_read_is_told_apart_from_a_kind_with_no_rulings() 
     for backend, declared in PROJECTIONS.items():
         if declared.kind is ProjectionKind.MIRROR:
             continue
-        # A broker-only harness is handed no spec, so it rules autoApprove and hooks.
+        # A broker-only harness is handed no spec, so it rules what no route carries.
         expected = (
-            {"auto_approve": "withheld", "hooks": "withheld"}
+            {
+                "auto_approve": "withheld",
+                "permission_mode": "withheld",
+                "model_allowlist": "withheld",
+                "hooks": "withheld",
+            }
             if declared.kind is ProjectionKind.BROKER_ONLY
             else {}
         )
@@ -390,17 +398,12 @@ def test_every_reach_is_classified_as_costly_or_not() -> None:
 
 
 def test_every_reach_is_told_apart_by_both_costs() -> None:
-    """Two questions, not one asked twice, and the difference is the control plane.
+    """Two questions, asked of the vocabulary rather than of a table.
 
-    ``per-call`` costs a whole server -- any server that is not Crew's own -- but Crew
-    refuses the call itself on ``kirocrew-core``, so the session can still report back.
-    ``whole-server`` has no per-call identity to match and takes the control plane with
-    it. The terminal report words the second consequence, so the second answer has to be
-    strictly narrower: collapsing them would put "cannot report back" in front of a
-    reader whose session can.
-
-    Driven from the vocabulary rather than from a table, so a member added to
-    ``PerToolDeny`` is ruled on by ``costs_control_plane`` here.
+    ``whole-server`` has no per-tool channel, so it costs the server and the control
+    plane with it. Every other reach costs the tool alone. The terminal report words the
+    second consequence, so a member added to ``PerToolDeny`` is ruled on by
+    ``costs_control_plane`` here.
     """
     from kiro_crew.agent_sdk.backend_mcp_ability import McpAbility
 
@@ -409,8 +412,7 @@ def test_every_reach_is_told_apart_by_both_costs() -> None:
 
     control_plane = {m.value for m in PerToolDeny if ability(m.value).costs_control_plane}
     costly = {m.value for m in PerToolDeny if ability(m.value).costs_whole_server}
-    assert control_plane == {PerToolDeny.WHOLE_SERVER.value}
-    assert control_plane < costly, (control_plane, costly)
+    assert control_plane == costly == {PerToolDeny.WHOLE_SERVER.value}
     assert not ability("").costs_control_plane
     for backend, declared in PROJECTIONS.items():
         got = mcp_mod.ability_for(backend)
@@ -425,26 +427,27 @@ def test_every_reach_is_told_apart_by_both_costs() -> None:
 def test_the_control_plane_cost_stays_off_the_wire() -> None:
     """Read by the terminal report alone, so the payload does not carry it.
 
-    The panel phrases both costly reaches in thirteen languages and needs the wider
-    flag; a second boolean on the wire would be a field with no reader, and a field
-    with no reader is one that drifts.
+    The panel phrases a costly reach in thirteen languages and needs the wider flag; a
+    second boolean on the wire would be a field with no reader, and a field with no
+    reader is one that drifts.
     """
     for backend in sorted(PROJECTIONS):
         assert "costs_control_plane" not in mcp_mod.ability_payload(backend)
 
 
-def test_the_two_reaches_that_cost_a_whole_server_are_the_shipped_ones() -> None:
+def test_only_the_reach_with_no_channel_costs_a_whole_server() -> None:
     """The classification asserted against the vocabulary's own semantics.
 
-    ``whole-server`` has no per-call identity to match, so the only faithful action is
-    withholding the server entire. ``per-call`` refuses per tool on Crew's OWN servers
-    and withholds any other server whole, which is the same accident for a reader with
-    a third-party server. ``settings-file`` reaches the harness as a rule it reads, so
-    the narrowed server stays mounted and the cost is the tool.
+    ``whole-server`` has no channel at all, so the only faithful action is withholding
+    the server entire. ``settings-file`` reaches the harness as a rule it reads,
+    ``per-call`` is refused by Crew, and ``relay`` hides the tool in front of the server:
+    on each the narrowed server stays mounted and the cost is the tool. No harness here
+    declares the costly one.
     """
     costly = {member for member in PerToolDeny if member.costs_whole_server}
-    assert costly == {PerToolDeny.WHOLE_SERVER, PerToolDeny.PER_CALL}
-    assert not PerToolDeny.SETTINGS_FILE.costs_whole_server
+    assert costly == {PerToolDeny.WHOLE_SERVER}
+    declared = {projection.per_tool_deny for projection in PROJECTIONS.values()} - {None}
+    assert declared == set(PerToolDeny) - costly
 
 
 def test_a_harness_with_no_reach_is_not_called_costly() -> None:
@@ -474,14 +477,12 @@ def test_the_classification_reaches_the_wire_for_every_shipped_harness() -> None
         assert isinstance(payload["costs_whole_server"], bool), backend
 
 
-def test_the_spared_servers_are_the_tuple_the_mirrors_use() -> None:
-    """The tool list learns which servers keep per-tool deny from the wire.
+def test_no_shipped_reach_spares_a_server() -> None:
+    """The page lists spared servers only for a reach that costs others whole.
 
-    The names must be the SAME tuple the codex and opencode mirrors attach the
-    per-call identity to, never a copy, so a server added there reaches the page
-    with no frontend edit. And only a reach that costs others whole while sparing
-    the control plane lists any: on ``settings-file`` nothing is costed whole, and
-    on ``whole-server`` nothing is spared.
+    The names would be the SAME tuple the codex and opencode mirrors attach the per-call
+    identity to, never a copy. Every shipped reach either costs the tool alone, so no
+    server needs sparing, or withholds the control plane too, so none is spared.
     """
     from kiro_crew.acp import session_mcp
     from kiro_crew.agent_sdk.backend_mcp_ability import McpAbility
@@ -490,46 +491,27 @@ def test_the_spared_servers_are_the_tuple_the_mirrors_use() -> None:
     assert codex.CONTROL_PLANE_SERVERS is session_mcp.CONTROL_PLANE_SERVERS
     assert opencode.CONTROL_PLANE_SERVERS is session_mcp.CONTROL_PLANE_SERVERS
 
-    def spared(reach: str) -> tuple:
-        return McpAbility(
-            projection="mirror", per_tool_deny=reach, withheld=(), no_channel=()
-        ).spared_servers
-
-    assert spared(PerToolDeny.PER_CALL.value) == session_mcp.CONTROL_PLANE_SERVERS
-    assert spared(PerToolDeny.WHOLE_SERVER.value) == ()
-    assert spared(PerToolDeny.SETTINGS_FILE.value) == ()
-    assert spared("") == ()
-
-    per_call = [b for b, d in PROJECTIONS.items() if d.per_tool_deny is PerToolDeny.PER_CALL]
-    assert per_call, "no harness declares the per-call reach any more"
-    for backend in sorted(PROJECTIONS):
-        listed = mcp_mod.ability_payload(backend)["spared_servers"]
-        assert isinstance(listed, list), backend
-        want = list(session_mcp.CONTROL_PLANE_SERVERS) if backend in per_call else []
-        assert listed == want, backend
-    assert mcp_mod.ability_payload(STRANGER)["spared_servers"] == []
+    for reach in ("", *(member.value for member in PerToolDeny)):
+        ability = McpAbility(projection="mirror", per_tool_deny=reach, withheld=(), no_channel=())
+        assert ability.spared_servers == (), reach
+    for backend in (*sorted(PROJECTIONS), STRANGER):
+        assert mcp_mod.ability_payload(backend)["spared_servers"] == [], backend
 
 
 # ── 5. the shipped declarations, end to end ─────────────────────────────────
 
 
-def test_the_shipped_whole_server_harnesses_say_so_on_their_card() -> None:
+def test_every_shipped_reach_is_on_its_harness_card() -> None:
     """The row the maintainer's ruling turned into a card line.
 
-    Per-tool ``mcp.deny`` is NOT a hard requirement on every provider. A harness
-    without a per-call deny channel withholds the whole server instead, and what it
-    owes a reader is to DECLARE that before a session runs. This asserts the
-    declaration reaches the card for every harness that carries it -- by set rather
-    than by one id, so a harness that gains or loses the reach is caught.
+    A harness's own per-tool channel is NOT a hard requirement on every provider. What it
+    owes a reader is to DECLARE how a switched-off tool stays off before a session runs.
+    This asserts the declaration reaches the card for every harness that carries one.
     """
-    declared = {
-        backend
-        for backend, projection in PROJECTIONS.items()
-        if projection.per_tool_deny is PerToolDeny.WHOLE_SERVER
-    }
-    assert declared, "no harness declares the whole-server reach any more"
-    for backend in declared:
-        assert mcp_mod.ability_for(backend).per_tool_deny == PerToolDeny.WHOLE_SERVER.value
+    declared = {b: p.per_tool_deny for b, p in PROJECTIONS.items() if p.per_tool_deny is not None}
+    assert set(declared.values()) >= {PerToolDeny.RELAY, PerToolDeny.PER_CALL}
+    for backend, reach in declared.items():
+        assert mcp_mod.ability_for(backend).per_tool_deny == reach.value
 
 
 def test_a_withhold_and_a_no_channel_are_separate_lists() -> None:
@@ -558,15 +540,15 @@ def test_a_kind_with_no_mirror_carries_no_per_concern_ruling() -> None:
     A ``native`` harness reads the spec itself and an ``external`` projection lives
     outside this folder; neither has rulings to read, and inventing a list for them
     would be the card claiming a loss where there is none. A ``broker-only``
-    harness is the one exception, for ``autoApprove`` and ``hooks``: it is handed no
-    spec, so those losses are facts (see the broker-only test below).
+    harness is the one exception, for the fields no route carries to it: it is
+    handed no spec, so those losses are facts (see the broker-only test below).
     """
     for backend, declared in PROJECTIONS.items():
         if declared.kind is ProjectionKind.MIRROR:
             continue
         ability = mcp_mod.ability_for(backend)
         broker_only = declared.kind is ProjectionKind.BROKER_ONLY
-        expected = ("auto_approve", "hooks") if broker_only else ()
+        expected = _BROKER_ONLY_LOSSES if broker_only else ()
         assert ability.withheld == expected, backend
         assert ability.no_channel == (), backend
         assert ability.per_tool_deny == "", backend
@@ -693,16 +675,23 @@ def test_the_reason_prose_never_reaches_the_wire() -> None:
         assert declared.reason[:40] not in blob, backend
 
 
-def test_a_broker_only_harness_lists_spec_auto_approve_and_hooks_as_not_applied() -> None:
-    """pi gets no spec: no auto-approval reaches it and Crew does not fire its hooks.
+def test_a_broker_only_harness_lists_every_spec_field_it_never_receives() -> None:
+    """pi gets no spec, so none of these four reaches it and the card must say so.
 
     pi's gate extension asks Crew for every call and no approval value is projected,
-    so a saved ``autoApprove`` does not take effect there -- the card must say so.
+    so a saved ``autoApprove`` does not take effect; no definition is handed over in
+    any shape, so ``permissions.defaultMode`` and ``availableModels`` do not either
+    (the strands, deepseek and copilot mirrors rule both withheld); and Crew does
+    not fire its hooks. ``kirocrew doctor`` names them by the keys the file spells.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_PI
 
-    assert mcp_mod.ability_for(ACP_BACKEND_PI).withheld == ("auto_approve", "hooks")
-    assert mcp_mod.ability_payload(ACP_BACKEND_PI)["ineffective"] == ["auto_approve", "hooks"]
+    assert mcp_mod.ability_for(ACP_BACKEND_PI).withheld == _BROKER_ONLY_LOSSES
+    assert mcp_mod.ability_payload(ACP_BACKEND_PI)["ineffective"] == list(_BROKER_ONLY_LOSSES)
+    assert (
+        "not sent from your agent file: autoApprove, permissions.defaultMode, "
+        "availableModels, hooks"
+    ) in _doctor_ability_output(ACP_BACKEND_PI)
     for backend, declared in PROJECTIONS.items():
         if declared.kind in (ProjectionKind.NATIVE, ProjectionKind.EXTERNAL):
             assert mcp_mod.ability_payload(backend)["ineffective"] == [], backend

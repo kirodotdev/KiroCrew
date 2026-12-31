@@ -34,8 +34,9 @@ from push_guard_helpers import (
     _run_push_guard,
     _write_message,
 )
-from skill_script_helpers import skill_text
+from skill_script_helpers import load_skill_script, skill_text
 
+from conftest import requires_symlinks
 from kiro_crew import platform_compat
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
 
@@ -53,6 +54,25 @@ def _built_dir(clone_dir: str) -> Path:
 # The identity a guard run commits as (conftest's ``_git_identity``). Fixture
 # commits are another author's (``_fixture_git_env``) unless they name this.
 _GUARD_IDENT = "Test <test@example.com>"
+
+
+def _rebased_copy_of_a_guarded_commit(clone_dir: str) -> str:
+    """Commit on ``fix/x`` through the guard, then rebase a detached copy past a new base.
+
+    Returns the copy's sha with HEAD detached at it: no record names it, and the
+    branch still points at the guarded commit.
+    """
+    _git(clone_dir, "checkout", "-q", "-b", "fix/x")
+    Path(clone_dir, "mine.txt").write_text("mine\n")
+    Path(clone_dir, "README.md").write_text("initial\nmine\n")
+    rc, _, stderr = _run_push_guard(
+        clone_dir, ["--commit", "-m", "fix: mine", "--", "mine.txt", "README.md"]
+    )
+    assert rc == 0, stderr
+    _land_on_main(clone_dir, {"up.txt": "u\n"}, "feat: upstream")
+    _git(clone_dir, "checkout", "-q", "--detach", "fix/x")
+    _git(clone_dir, "rebase", "-q", "refs/remotes/origin/main")
+    return _rev(clone_dir, "HEAD")
 
 
 class TestPushGuardRecord:
@@ -444,6 +464,79 @@ class TestPushGuardRecord:
         rc, _, stderr = _run_push_guard(clone_dir, ["--max-ahead", "2"])
         assert rc == 40 and "p.txt" in stderr and "q.txt" not in stderr, stderr
 
+    @pytest.mark.parametrize(
+        "move",
+        ["checkout-B", "switch-C", "branch-f", "reset-hard", "cherry-pick", "worktree-add-b"],
+    )
+    def test_a_branch_moved_onto_a_rebased_copy_stays_recorded(self, repo_pair, tmp_path, move):
+        """Each way of pointing a name at a rebased copy writes a reflog entry the walk stops at."""
+        clone_dir, _ = repo_pair
+        copy = _rebased_copy_of_a_guarded_commit(clone_dir)
+        if move == "checkout-B":
+            _git(clone_dir, "checkout", "-q", "-B", "fix/x")
+            entry = "branch: Reset to HEAD"
+        elif move == "switch-C":
+            _git(clone_dir, "switch", "-q", "-C", "fix/x")
+            entry = "branch: Reset to HEAD"
+        elif move == "branch-f":
+            _git(clone_dir, "branch", "-f", "fix/x", copy)
+            _git(clone_dir, "checkout", "-q", "fix/x")
+            entry = "branch: Reset to " + copy
+        elif move == "reset-hard":
+            _git(clone_dir, "checkout", "-q", "fix/x")
+            _git(clone_dir, "reset", "-q", "--hard", copy)
+            entry = "reset: moving to " + copy
+        elif move == "cherry-pick":
+            _git(clone_dir, "checkout", "-q", "fix/x")
+            _git(clone_dir, "reset", "-q", "--hard", "refs/remotes/origin/main")
+            _git(clone_dir, "cherry-pick", copy)
+            entry = "cherry-pick: fix: mine"
+        else:
+            _git(clone_dir, "checkout", "-q", "main")
+            carried = str(tmp_path / "carried")
+            _git(clone_dir, "worktree", "add", "-q", "-b", "fix/y", carried, copy)
+            clone_dir = carried
+            entry = "branch: Created from " + copy
+        branch = _git(clone_dir, "symbolic-ref", "HEAD")
+        assert _git(clone_dir, "log", "-g", "-1", "--format=%gs", branch, "--") == entry
+        rc, stdout, stderr = _run_push_guard(clone_dir, ["--require-single-on-base"])
+        assert rc == 0 and "SAFE TO PUSH" in stdout, stderr
+
+    @pytest.mark.parametrize(
+        "edit",
+        [
+            pytest.param({"mine.txt": "other\n"}, id="content"),
+            pytest.param({"mine.txt": "mine \n"}, id="whitespace"),
+            pytest.param("chmod", id="mode"),
+        ],
+    )
+    def test_a_moved_copy_that_changes_anything_else_is_refused(self, repo_pair, edit):
+        """Only the recorded change itself counts: a byte, a space or a mode bit more is read."""
+        clone_dir, _ = repo_pair
+        _rebased_copy_of_a_guarded_commit(clone_dir)
+        if edit == "chmod":
+            _git(clone_dir, "update-index", "--chmod=+x", "mine.txt")
+        else:
+            for name, text in edit.items():
+                Path(clone_dir, name).write_text(text)
+                _git(clone_dir, "add", name)
+        _git(clone_dir, "commit", "-q", "--amend", "--no-edit")
+        _git(clone_dir, "checkout", "-q", "-B", "fix/x")
+        rc, _, stderr = _run_push_guard(clone_dir, ["--require-single-on-base"])
+        assert rc == 40 and "mine.txt" in stderr, stderr
+
+    def test_a_record_of_a_commit_git_cannot_read_vouches_for_nothing(self, repo_pair):
+        """A record whose commit is gone (pruned) holds paths but no change to compare."""
+        clone_dir, _ = repo_pair
+        _git(clone_dir, "checkout", "-q", "-b", "fix/x")
+        Path(clone_dir, "mine.txt").write_text("mine\n")
+        _git(clone_dir, "add", "mine.txt")
+        _git(clone_dir, "commit", "-q", "-m", "fix: by hand")
+        git_dir = _git(clone_dir, "rev-parse", "--absolute-git-dir")
+        _PG.record_built(git_dir, "e" * 40, {b"mine.txt"})
+        rc, _, stderr = _run_push_guard(clone_dir, ["--require-single-on-base"])
+        assert rc == 40 and "mine.txt" in stderr, stderr
+
     def test_an_amend_after_a_rebase_across_an_upstream_rename_is_accepted(self, repo_pair):
         """--amend accounts for a path exactly as the push check does."""
         clone_dir, _ = repo_pair
@@ -485,7 +578,7 @@ class TestPushGuardRecord:
         assert rc == 40 and "it only reads them" in stderr, stderr
         assert "--max-ahead 3 --squash <message-file> -- <path>" in stderr, stderr
 
-    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="needs an unprivileged symlink")
+    @requires_symlinks
     def test_a_listed_path_under_a_parent_now_a_symlink_is_named_back(self, repo_pair):
         """A ``:(top,literal)`` name is read as written, never through the worktree's symlinks."""
         clone_dir, _ = repo_pair
@@ -526,6 +619,22 @@ class TestPushGuardContracts:
         assert not os.path.lexists(env["GIT_GRAFT_FILE"])
         # A non-interactive credential source is wired through GIT_ASKPASS.
         assert "GIT_ASKPASS" not in _PG.NO_PROMPT_ENV and "SSH_ASKPASS" not in _PG.NO_PROMPT_ENV
+
+    @pytest.mark.parametrize(
+        ("wslenv", "expected"),
+        [
+            ("", "GCM_INTERACTIVE"),
+            ("PATH/l:USERPROFILE/p", "PATH/l:USERPROFILE/p:GCM_INTERACTIVE"),
+            ("GCM_INTERACTIVE/u:PROBE", "PROBE:GCM_INTERACTIVE"),
+            ("GCM_INTERACTIVE", "GCM_INTERACTIVE"),
+        ],
+    )
+    def test_a_probe_child_hands_gcm_interactive_to_a_windows_helper(
+        self, monkeypatch, wslenv, expected
+    ):
+        # WSL interop gives a Windows program only the Linux variables WSLENV names.
+        monkeypatch.setenv("WSLENV", wslenv)
+        assert _PG.child_env()["WSLENV"] == expected
 
     @pytest.mark.parametrize(
         ("root", "expected"),
@@ -590,24 +699,19 @@ class TestPushGuardContracts:
             assert re.search(rf"\b{code}\b", row.rsplit("|", 2)[-2]), code
 
     def test_no_line_trips_the_portability_gate(self):
-        """The Cross-Platform Portability step greps added lines for POSIX-only calls; these scripts pass."""
-        workflow = (REPO_ROOT / ".github" / "workflows" / "pr-policy.yml").read_text(
-            encoding="utf-8"
+        """PR Policy scans added lines for POSIX-only calls; every line of these scripts passes."""
+        scan = load_skill_script(
+            "portability_scan_for_push_guard",
+            REPO_ROOT / ".github" / "scripts" / "portability_scan.py",
         )
-        rule = r"\b(os\.(fork|kill|getuid|geteuid|setsid|getpgid|killpg)|signal\.(SIGKILL|SIGHUP|SIGUSR[12]|SIGCHLD))\b"
-        assert rule in workflow, "the gate's rule moved; re-pin it here"
-        # The manual '/' path-assembly rule, as the gate's grep spells it.
-        assert "Manual '/' path assembly" in workflow, "the gate's rule moved; re-pin it here"
-        joins = r"""\.(split|join|rsplit)\(["']/["']\)|\+\s*["']/["']\s*\+"""
+        named = ("POSIX-only process/signal primitive", "Manual '/' path assembly")
+        rules = [rule for message, rule in scan.RULES if message.startswith(named)]
+        assert len(rules) == 2, "the gate's rules moved; name them here again"
         owners = sorted(path.name for path in PUSH_GUARD_DIR.glob("push_guard_*.py"))
         for script in ("push_guard.py", "preflight.py", *owners):
-            code = [
-                line
-                for line in (PUSH_GUARD_DIR / script).read_text(encoding="utf-8").splitlines()
-                if not line.lstrip().startswith("#")
-            ]
-            assert not [line for line in code if re.search(rule, line)], script
-            assert not [line for line in code if re.search(joins, line)], script
+            text = (PUSH_GUARD_DIR / script).read_text(encoding="utf-8")
+            code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+            assert not [line for line in code if any(r.search(line) for r in rules)], script
 
     def test_annotations_are_never_evaluated_so_python_3_9_imports_it(self):
         """``list[str] | None`` raises TypeError at import on 3.9 unless left unevaluated."""

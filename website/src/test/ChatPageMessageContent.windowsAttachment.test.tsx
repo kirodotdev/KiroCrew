@@ -2,8 +2,8 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { renderUserContent } from '../pages/chat/ChatPageMessageContent'
 
-// Only an attachment card draws the paperclip icon; an inline chip has none.
-const cardsIn = (root: HTMLElement) => [...root.querySelectorAll('svg.lucide-paperclip')].map(svg => svg.parentElement as HTMLElement)
+// Only an attachment card carries this marker; an inline chip has none.
+const cardsIn = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('[data-sent-attach-card]')]
 
 // A sent message shows each inline attachment once: as its chip, not also as a card.
 describe('renderUserContent with a mixed-separator Windows path', () => {
@@ -55,5 +55,32 @@ describe('renderUserContent with a mixed-separator Windows path', () => {
     const cards = cardsIn(container)
     expect(cards.length).toBe(1)
     expect(cards[0].textContent).toContain('a.ts')
+  })
+})
+
+// A sent card draws the composer tile's face: a type glyph and a type label (#49109).
+describe('sent attachment card', () => {
+  it('shows the file type the composer tile showed, not a paperclip', () => {
+    const files = ['/home/u/talk.md', '/home/u/slides-v2.pptx']
+    const { container } = render(<>{renderUserContent({ content: 'are these the two', meta: { files }, onFileOpen: () => {} })}</>)
+    const cards = cardsIn(container)
+    expect(cards.map(c => c.textContent)).toEqual(['talk.mdMD', 'slides-v2.pptxPPTX'])
+    expect(container.querySelector('svg.lucide-paperclip')).toBeNull()
+    for (const card of cards) expect(card.querySelector('[data-testid="attach-tile-label"]')).not.toBeNull()
+  })
+
+  it('draws the cards above the text, where the composer tray sits', () => {
+    const { container } = render(<>{renderUserContent({ content: 'are these the two', meta: { files: ['/home/u/talk.md'] }, onFileOpen: () => {} })}</>)
+    const card = cardsIn(container)[0]
+    const text = screen.getByText('are these the two')
+    expect(card.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('keeps the cards above the text in a message with a paste chip', () => {
+    const block = { id: 'p1', seq: 1, lines: 2, content: 'one\ntwo' }
+    const { container } = render(<>{renderUserContent({ content: 'before [ Paste #1 · 2 lines ] after', meta: { files: ['/home/u/talk.md'], pastes: [block] }, onFileOpen: () => {} })}</>)
+    const card = cardsIn(container)[0]
+    const text = screen.getByText('before', { exact: false })
+    expect(card.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })

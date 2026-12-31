@@ -1,7 +1,8 @@
 """``kirocrew security deny-list``: the built-in half follows ``denied_commands.json``.
 
-The gate drops a built-in rule the operator turned off (``disabled_ids`` or
-``disable_all``) unless a floor or a governance pin keeps it on. The command must
+Every built-in rule ships off: the gate enforces one only while the operator
+turned it on (``enabled_ids``, less ``disabled_ids``, none under ``disable_all``)
+or a floor or a governance pin keeps it on. The command must
 list the same rules as enforced, so an operator auditing a host from a terminal
 reads what the gate does.
 """
@@ -18,7 +19,11 @@ from kiro_crew import cli_commands as cc
 from kiro_crew.security import BUILTIN_DENIED_RULES, floor_enforced_builtin_command_ids
 
 _ENFORCED = "🔒 Built-in deny patterns (enforced):"
-_OFF = "🔓 Built-in deny patterns turned off in denied_commands.json (not enforced):"
+_OFF = (
+    "🔓 Built-in deny patterns not turned on in Settings > Security "
+    "(not enforced; every built-in rule ships off):"
+)
+_ALL_ON = [r.id for r in BUILTIN_DENIED_RULES]
 
 
 def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: dict | None) -> None:
@@ -56,23 +61,42 @@ def _gate_builtin_set() -> set[str]:
     return {r.pattern for r in BUILTIN_DENIED_RULES} & effective
 
 
-def test_no_opt_out_file_lists_every_builtin_as_enforced(
+def test_no_file_lists_only_the_floor_rules_as_enforced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _run(tmp_path, monkeypatch, None)
     out = capsys.readouterr().out
     enforced, off = _sections(out)
+    floor = [
+        r.pattern for r in BUILTIN_DENIED_RULES if r.id in floor_enforced_builtin_command_ids()
+    ]
+    assert enforced == floor
+    assert off == [r.pattern for r in BUILTIN_DENIED_RULES if r.pattern not in floor]
+    # Nothing was turned on, so the floor rule says why it is on anyway.
+    for pattern in floor:
+        assert f"  ✗ {pattern}  (always on: floor rule)" in out
+
+
+def test_every_rule_turned_on_is_listed_as_enforced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(tmp_path, monkeypatch, {"enabled_ids": _ALL_ON})
+    out = capsys.readouterr().out
+    enforced, off = _sections(out)
     assert enforced == [r.pattern for r in BUILTIN_DENIED_RULES]
     assert off == [] and _OFF not in out
-    assert "always enforced" not in out
-    # Nothing was opted out, so no rule needs a reason for staying on.
+    # Every rule was turned on, so no rule needs a reason for staying on.
     assert "(always on: floor rule)" not in out
 
 
 def test_disabled_id_is_listed_as_turned_off_not_enforced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _run(tmp_path, monkeypatch, {"disabled_ids": ["credential-exfil-s3-cp"]})
+    _run(
+        tmp_path,
+        monkeypatch,
+        {"enabled_ids": _ALL_ON, "disabled_ids": ["credential-exfil-s3-cp"]},
+    )
     enforced, off = _sections(capsys.readouterr().out)
     pattern = _rule("credential-exfil-s3-cp")
     assert pattern not in enforced
@@ -118,7 +142,7 @@ def test_enforced_regex_rules_match_the_gate(
 
 
 _PROFILE_ONLY = (
-    "🔐 Built-in deny patterns turned off but kept on only for sessions "
+    "🔐 Built-in deny patterns not turned on but kept on only for sessions "
     "bound to a governance profile that pins them:"
 )
 
@@ -163,8 +187,8 @@ def test_ceiling_pin_stays_enforced_with_the_reason(
 def test_lock_note_only_on_a_rule_the_operator_turned_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A pinned rule nobody turned off is on anyway, so it gets no lock note even
-    when another rule is opted out."""
+    """A pinned rule the operator turned on is on anyway, so it gets no lock note
+    even when another rule is turned off."""
     from kiro_crew.security import denied_rules
 
     off_id = "credential-exfil-s3-cp"
@@ -173,9 +197,31 @@ def test_lock_note_only_on_a_rule_the_operator_turned_off(
     monkeypatch.setattr(
         denied_rules, "pinned_builtin_command_ids_for_snapshot", lambda: {pinned_id}
     )
-    _run(tmp_path, monkeypatch, {"disabled_ids": [off_id]})
+    _run(tmp_path, monkeypatch, {"enabled_ids": _ALL_ON, "disabled_ids": [off_id]})
     out = capsys.readouterr().out
     enforced, _ = _sections(out)
     pattern = _rule(pinned_id)
     assert pattern in enforced
     assert f"  ✗ {pattern}\n" in out
+
+
+def test_a_pin_only_rule_the_owner_turned_on_is_listed_as_enforced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With no pin left, a pin-only row the owner turned on is still enforced, so
+    the deny-list names it under the enforced section, as the gate does."""
+    from kiro_crew.security import denied_rules
+    from kiro_crew.security.denied_rules import PIN_ONLY_DENIED_RULES
+
+    row = PIN_ONLY_DENIED_RULES[0]
+    monkeypatch.setattr(denied_rules, "pinned_builtin_command_ids", lambda: set())
+    monkeypatch.setattr(denied_rules, "pinned_builtin_command_ids_for_snapshot", lambda: set())
+    _run(tmp_path, monkeypatch, {"enabled_ids": [row.id]})
+    enforced, off = _sections(capsys.readouterr().out)
+    assert row.pattern in enforced and row.pattern not in off
+    from kiro_crew.hook_runtime.denied_commands import (
+        hooks_config_from_config_dict,
+        resolve_effective_denied_regexes,
+    )
+
+    assert row.pattern in resolve_effective_denied_regexes(hooks_config_from_config_dict({}))

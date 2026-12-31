@@ -101,18 +101,16 @@ def _git(root: Path, *args: str) -> str | None:
     directory the caller happened to be in.
     """
     try:
+        # Bytes, decoded here: text mode turns a CR inside a name into a newline. A
+        # path byte that is not UTF-8 must round-trip back to the filesystem
+        # unchanged; a replacement character would make the head side stat a name
+        # Git never reported.
         return subprocess.run(
             ["git", *args],
             cwd=root,
             capture_output=True,
             check=True,
-            text=True,
-            encoding="utf-8",
-            # A path byte that is not UTF-8 must round-trip back to the
-            # filesystem unchanged; a replacement character would make the
-            # head side stat a name Git never reported.
-            errors="surrogateescape",
-        ).stdout
+        ).stdout.decode("utf-8", "surrogateescape")
     except (subprocess.CalledProcessError, FileNotFoundError, NotADirectoryError):
         return None
 

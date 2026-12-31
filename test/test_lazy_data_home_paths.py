@@ -444,8 +444,6 @@ _CONFIG_DIR_ACCESSORS = [
     ("kiro_crew.dashboard.handlers.hooks", "_HOOK_STORE_PATH", "_hook_store_path"),
     ("kiro_crew.dashboard.handlers.mcp", "_KIROCREW_MCP_JSON", "_kirocrew_mcp_json"),
     ("kiro_crew.slack.sessions_view", "_SESSIONS_DIR", "_sessions_dir"),
-    ("kiro_crew.apps.builtins.auto_research.handlers", "RESEARCH_DIR", "research_dir"),
-    ("kiro_crew.apps.builtins.auto_research.handlers", "DB_PATH", "db_path"),
 ]
 
 

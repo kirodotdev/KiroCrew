@@ -22,6 +22,9 @@ class _Log:
     def read_newest_first(self, session_key, consume, *, chained=False):
         return consume(reversed(self._rows))
 
+    def read_oldest_first(self, session_key, consume, *, chained=False):
+        return consume(iter(self._rows))
+
 
 def _row(role: str, content: str) -> dict:
     return {"role": role, "content": content}

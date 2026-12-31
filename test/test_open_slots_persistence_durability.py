@@ -448,11 +448,14 @@ def _read_unrestored_endpoint(state) -> dict:
     the endpoint is where ``None`` becomes ``reported: false``, and the frontend polls
     every 5s for as long as that is what it reads.
     """
-    from types import SimpleNamespace
-
     from kiro_crew.dashboard.chat_api.slot_detail import api_chat_slots_unrestored
 
-    response = asyncio.run(api_chat_slots_unrestored(SimpleNamespace(app={"state": state})))
+    class _OwnerRequest(dict):
+        """The owner's dashboard call: an empty app claim and the local owner subject."""
+
+    request = _OwnerRequest(app="", user="local-app")
+    request.app = {"state": state}
+    response = asyncio.run(api_chat_slots_unrestored(request))
     return json.loads(response.text)
 
 

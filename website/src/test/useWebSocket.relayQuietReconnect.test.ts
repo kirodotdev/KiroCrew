@@ -325,6 +325,70 @@ describe('useWebSocket quiet reconnect through the relay', () => {
     unmount()
   })
 
+  // `HANDSHAKE_PATIENCE_MS` in hooks/websocket/connection.ts.
+  const HANDSHAKE_PATIENCE_MS = 10_000
+
+  it('the health probe leaves a slow handshake alone and replaces a stuck one', () => {
+    // The probe forces on every 3s tick that answers, so a handshake slower than
+    // a tick (an SSH tunnel) must not be torn down and restarted each time.
+    const { result, unmount } = openFirst()
+    act(() => { WS_INSTANCES[0].simulateClose(1006) })
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(WS_INSTANCES).toHaveLength(2)
+
+    act(() => { result.current.forceReconnect() })
+    act(() => { vi.advanceTimersByTime(0) })
+    expect(WS_INSTANCES).toHaveLength(2)
+    expect(WS_INSTANCES[1].close).not.toHaveBeenCalled()
+
+    act(() => { vi.advanceTimersByTime(HANDSHAKE_PATIENCE_MS) })
+    act(() => { result.current.forceReconnect() })
+    act(() => { vi.advanceTimersByTime(0) })
+    expect(WS_INSTANCES[1].close).toHaveBeenCalled()
+    expect(WS_INSTANCES).toHaveLength(3)
+    unmount()
+  })
+
+  // `HOST_FIRST_FRAME_MS` in hooks/websocket/connection.ts; the probe's tick.
+  const HOST_FIRST_FRAME_MS = 15_000
+  const PROBE_TICK_MS = 3_000
+
+  it('the health probe leaves an open socket waiting for its first frame to its own deadline', () => {
+    // After Remote Control off the relay accepts the upgrade without the host, so
+    // the open socket waits for a frame; one slower than the probe's ticks must
+    // not be torn down by each of them. Its own first-frame deadline still drops it.
+    const { result, unmount } = openFirst()
+    act(() => { WS_INSTANCES[0].simulateClose(4410) })
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(WS_INSTANCES).toHaveLength(2)
+    act(() => { WS_INSTANCES[1].simulateOpen() })
+    expect(testStore.getState().dashboard.connected).toBe(false)
+
+    for (let tick = 0; tick < 4; tick++) {
+      act(() => { vi.advanceTimersByTime(PROBE_TICK_MS) })
+      act(() => { result.current.forceReconnect() })
+      act(() => { vi.advanceTimersByTime(0) })
+    }
+    expect(WS_INSTANCES[1].close).not.toHaveBeenCalled()
+    expect(WS_INSTANCES).toHaveLength(2)
+
+    act(() => { vi.advanceTimersByTime(HOST_FIRST_FRAME_MS - 4 * PROBE_TICK_MS) })
+    expect(WS_INSTANCES[1].close).toHaveBeenCalled()
+    expect(testStore.getState().dashboard.connected).toBe(false)
+    act(() => { vi.advanceTimersByTime(10_000) })  // RECONNECT_MAX_MS, the longest backoff
+    expect(WS_INSTANCES).toHaveLength(3)
+
+    // Once a frame came, the socket is no longer waiting, and a force replaces it.
+    act(() => { WS_INSTANCES[2].simulateOpen() })
+    act(() => { WS_INSTANCES[2].onmessage?.(new MessageEvent('message', { data: JSON.stringify({ type: 'dashboard' }) })) })
+    expect(testStore.getState().dashboard.connected).toBe(true)
+    act(() => { result.current.forceReconnect() })
+    act(() => { vi.advanceTimersByTime(0) })
+    expect(WS_INSTANCES[2].close).toHaveBeenCalled()
+    expect(WS_INSTANCES).toHaveLength(4)
+    unmount()
+  })
+
   it('keeps the reason when the health probe replaces a reconnect that outlived the grace', () => {
     const { result, unmount } = openFirst()
     act(() => { WS_INSTANCES[0].simulateClose(4401) })

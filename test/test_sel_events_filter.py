@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -23,10 +24,12 @@ from sel_helpers import (  # noqa: F401 -- fixtures are requested by name
     log_fixture,
     reset_singleton,
     sel_dir_fixture,
+    small_segments_fixture,
 )
 
 import kiro_crew.cli_commands as cc
 from kiro_crew import cli_parser_admin
+from kiro_crew.sel import SecurityEventLog, _UnavailableSecurityEventLog
 
 _BASE = datetime(2026, 8, 21, tzinfo=timezone.utc)
 
@@ -368,6 +371,157 @@ class TestCli:
         assert warning in captured.err
         assert "Last 1 security event(s)" in captured.out
         assert not target.exists()
+
+
+#: (event_type, resources length): different payload sizes, so bytes and counts disagree.
+_TYPES = [("tool_invocation", 300), ("api_access", 10), ("mcp_call", 120), ("governance", 40)]
+
+#: One summary line: ``  <type>  <count> event(s)  <bytes> bytes``.
+_TYPE_LINE = re.compile(r"^  (\S+) +(\d+) event\(s\) +(\d+) bytes$")
+
+
+def _log_files(log) -> list[Path]:
+    return [log._path, *sorted(log._segment_dir.glob("*.jsonl"))]
+
+
+def _raw_tally(log, since: datetime | None = None, until: datetime | None = None) -> dict:
+    """Count and line bytes per ``event_type`` read straight from the files."""
+    tally: dict[str, list[int]] = {}
+    for path in _log_files(log):
+        for raw in path.read_bytes().splitlines(keepends=True):
+            row = json.loads(raw)
+            stamp = datetime.fromisoformat(row["timestamp"])
+            if (since and stamp < since) or (until and stamp >= until):
+                continue
+            entry = tally.setdefault(str(row["event_type"]), [0, 0])
+            entry[0] += 1
+            entry[1] += len(raw)
+    return {name: tuple(value) for name, value in tally.items()}
+
+
+def _printed(out: str) -> dict:
+    """The per-type lines of a ``--by-type`` run, as ``{type: (count, bytes)}``."""
+    found = (_TYPE_LINE.match(line) for line in out.splitlines())
+    return {m.group(1): (int(m.group(2)), int(m.group(3))) for m in found if m}
+
+
+def _digests(log) -> dict[str, str]:
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in _log_files(log)}
+
+
+@pytest.fixture(name="rotated")
+def rotated_fixture(sel_dir, small_segments, monkeypatch: pytest.MonkeyPatch) -> SecurityEventLog:
+    """A real log whose rows sit in the live file and in two or more closed segments."""
+    monkeypatch.setattr("kiro_crew.sel._SEGMENT_KEEP", 64)  # every segment kept
+    log = SecurityEventLog(base_dir=sel_dir, sync=True)
+    for i in range(80):
+        event_type, size = _TYPES[i % len(_TYPES)]
+        log.log(
+            _make_event(
+                event_id=f"evt{i:03d}",
+                timestamp=(_BASE + timedelta(seconds=i)).isoformat(),
+                event_type=event_type,
+                resources="r" * size,
+            )
+        )
+    assert len(log._segments_oldest_first()) >= 2 and log._path.stat().st_size > 0
+    return log
+
+
+class TestByType:
+    def test_every_type_counts_the_rows_and_bytes_the_files_hold(self, rotated, capsys) -> None:
+        before = _digests(rotated)
+        expected = _raw_tally(rotated)
+        _run_cli(rotated, "--by-type")
+        captured = capsys.readouterr()
+        assert _printed(captured.out) == expected
+        assert {"tool_invocation", "api_access", "mcp_call", "governance"} <= set(expected)
+        rows = sum(count for count, _ in expected.values())
+        stored = sum(size for _, size in expected.values())
+        assert f"Counted rows: {rows} event(s), {stored} bytes" in captured.out
+        listed = [line for line in captured.out.splitlines() if _TYPE_LINE.match(line)]
+        sizes = [int(_TYPE_LINE.match(line).group(3)) for line in listed]
+        assert sizes == sorted(sizes, reverse=True)
+        assert "Oldest counted: " in captured.out and "Newest counted: " in captured.out
+        assert captured.err == ""
+        assert _digests(rotated) == before
+
+    def test_a_window_counts_the_rows_the_listing_shows_for_it(self, rotated, capsys) -> None:
+        since, until = _BASE + timedelta(seconds=20), _BASE + timedelta(seconds=50)
+        _run_cli(rotated, "--by-type", "--since", since.isoformat(), "--until", until.isoformat())
+        out = capsys.readouterr().out
+        listed = _pick(rotated, limit=None, since=since, until=until, scan_limit=10_000).rows
+        assert len(listed) == 30
+        shown: dict[str, tuple[int, int]] = {}
+        for row in listed:
+            count, size = shown.get(row["event_type"], (0, 0))
+            shown[row["event_type"]] = (count + 1, size + len(json.dumps(row)) + len(os.linesep))
+        assert _printed(out) == shown == _raw_tally(rotated, since, until)
+        assert f" in [{since.isoformat()}, {until.isoformat()})" in out
+        assert f"Oldest counted: {since.isoformat()}" in out
+
+    def test_a_field_filter_and_an_empty_window_are_honoured(self, rotated, capsys) -> None:
+        _run_cli(rotated, "--by-type", "--operation", "nothing_like_this")
+        assert capsys.readouterr().out == "No security events matched the filters.\n"
+
+    def test_a_forged_event_type_is_counted_as_text_with_no_control_character(
+        self, log, capsys
+    ) -> None:
+        log.log(_make_event(event_id="a", timestamp=_BASE.isoformat()))
+        forged = [
+            {"event_id": "f1", "timestamp": _BASE.isoformat(), "event_type": 7},
+            {"event_id": "f2", "timestamp": _BASE.isoformat(), "event_type": "x\x1b]52;c;aGk=\x07"},
+        ]
+        with log._path.open("a", encoding="utf-8") as handle:
+            handle.write("".join(json.dumps(row) + "\n" for row in forged))
+        _run_cli(log, "--by-type")
+        out = capsys.readouterr().out
+        assert _printed(out)["7"] == (1, len(json.dumps(forged[0])) + len(os.linesep))
+        assert "tool_invocation" in _printed(out)
+        assert not any(ord(c) < 32 and c != "\n" for c in out)
+
+    @pytest.mark.parametrize(
+        ("argv", "note"),
+        [
+            (["-n", "5"], "warning: -n applies to the event listing"),
+            (["--format", "jsonl"], "warning: --format applies to the event listing"),
+            (["--out", "NAME"], "warning: --out applies to --format jsonl or csv"),
+        ],
+    )
+    def test_a_listing_option_is_noted_and_the_summary_still_prints(
+        self, rotated, tmp_path: Path, capsys, argv: list[str], note: str
+    ) -> None:
+        target = tmp_path / "ignored.jsonl"
+        _run_cli(rotated, "--by-type", *[str(target) if a == "NAME" else a for a in argv])
+        captured = capsys.readouterr()
+        assert captured.err.count("\n") == 1 and captured.err.startswith(note)
+        assert _printed(captured.out) == _raw_tally(rotated)
+        assert not target.exists()
+
+    def test_recent_releases_the_segment_pin_when_it_stops_early(
+        self, rotated, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew import sel_reader
+
+        pins = []
+
+        def spy(path):
+            pin, absent = real(path)
+            pins.append(pin)
+            return pin, absent
+
+        real = sel_reader._open_segment_dir
+        monkeypatch.setattr(sel_reader, "_open_segment_dir", spy)
+        held = len(rotated.recent(limit=100))
+        assert len(rotated.recent(limit=held - 1)) == held - 1  # stops in the oldest segment
+        assert pins and all(pin is None or pin.fd is None for pin in pins)
+
+    def test_an_unavailable_log_refuses_the_walk_as_it_refuses_recent(self) -> None:
+        unavailable = _UnavailableSecurityEventLog(RuntimeError("no trust dir"))
+        with pytest.raises(RuntimeError, match="no trust dir"):
+            unavailable._iter_window_rows()
+        with pytest.raises(RuntimeError, match="no trust dir"):
+            _run_cli(unavailable, "--by-type")
 
 
 _EDGE_INSTANTS = ["0001-01-01T00:00:00+05:00", "9999-12-31T23:59:59-05:00"]

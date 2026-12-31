@@ -25,6 +25,7 @@ vi.mock('../hooks/mic', () => ({
   createLevelMeter: () => () => {},
   setPreferredMicId: () => {},
   activeDeviceId: () => 'dev-1',
+  watchTrackHealth: () => () => {},
 }))
 
 const trackStops: ReturnType<typeof vi.fn>[] = []
@@ -121,11 +122,12 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 async function startRecording() {
   const { useStreamingStt } = await import('../hooks/useStreamingStt')
   const onFinal = vi.fn()
+  const onPartial = vi.fn()
   const onCaptureStop = vi.fn()
-  const hook = renderHook(() => useStreamingStt({ onPartial: vi.fn(), onFinal, onCaptureStop }))
+  const hook = renderHook(() => useStreamingStt({ onPartial, onFinal, onCaptureStop }))
   await act(async () => { hook.result.current.start() })
   await waitFor(() => expect(lastNode()).toBeTruthy())
-  return { hook, onFinal, onCaptureStop }
+  return { hook, onFinal, onPartial, onCaptureStop }
 }
 
 describe('streaming stop before the server is ready', () => {
@@ -293,7 +295,7 @@ describe('streaming stop before the server is ready', () => {
   })
 
   it('keeps the unfinished utterance after an earlier final when the connection drops', async () => {
-    const { hook, onFinal } = await startRecording()
+    const { hook, onFinal, onPartial } = await startRecording()
     const ws = lastSocket()
     await act(async () => {
       ws.becomeReady()
@@ -301,7 +303,20 @@ describe('streaming stop before the server is ready', () => {
       ws.onmessage?.({ data: JSON.stringify({ type: 'partial', text: '请继续' }) })
       ws.close()
     })
-    expect(onFinal).toHaveBeenCalledWith('你好。请继续')
+    expect(onPartial).toHaveBeenNthCalledWith(
+      1,
+      '你好。',
+      { parts: ['你好。'], finals: 1 },
+    )
+    expect(onPartial).toHaveBeenNthCalledWith(
+      2,
+      '你好。请继续',
+      { parts: ['你好。', '请继续'], finals: 1 },
+    )
+    expect(onFinal).toHaveBeenCalledWith(
+      '你好。请继续',
+      { parts: ['你好。', '请继续'], finals: 2 },
+    )
     expect(hook.result.current.recording).toBe(false)
   })
 
@@ -315,7 +330,10 @@ describe('streaming stop before the server is ready', () => {
       ws.onmessage?.({ data: JSON.stringify({ type: 'final', text: '' }) })
       ws.close()
     })
-    expect(onFinal).toHaveBeenCalledWith('请保留真实内容。')
+    expect(onFinal).toHaveBeenCalledWith(
+      '请保留真实内容。',
+      { parts: ['请保留真实内容。', '', ''], finals: 3 },
+    )
   })
 
   it('preserves a short utterance released while the socket is still connecting', async () => {
@@ -377,7 +395,10 @@ describe('final decoding has its own negotiated deadline', () => {
       ws.onmessage?.({ data: JSON.stringify({ type: 'final', text: '完整的最终识别结果' }) })
       ws.close()
     })
-    expect(onFinal).toHaveBeenCalledWith('完整的最终识别结果')
+    expect(onFinal).toHaveBeenCalledWith(
+      '完整的最终识别结果',
+      { parts: ['完整的最终识别结果', ''], finals: 2 },
+    )
     expect(hook.result.current.draining).toBe(false)
     await act(async () => { await vi.advanceTimersByTimeAsync(40000) })
     expect(onError).not.toHaveBeenCalled()
@@ -735,6 +756,19 @@ describe('streaming errors reach the user', () => {
     expect(shown.length).toBeGreaterThan(0)
   })
 
+  it('a registered provider that did not start says its reason and what to sign in to', async () => {
+    const { onError } = await startWithHandlers()
+    const ws = lastSocket()
+    await act(async () => {
+      ws.onmessage?.({
+        data: JSON.stringify({ type: 'error', code: 'stt_provider_unavailable', message: 'Not signed in to Acme.', account: 'Acme account' }),
+      })
+    })
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      'Not signed in to Acme. Sign in with your Acme account to use it.', 'stt_provider_unavailable',
+    )
+  })
+
   it('keeps the error visible when the backend closes right after it', async () => {
     const { onError, onFinal } = await startWithHandlers()
     const ws = lastSocket()
@@ -766,7 +800,10 @@ describe('streaming errors reach the user', () => {
     expect(hook.result.current.draining).toBe(false)
     expect(ws.readyState).toBe(MockSocket.CLOSED)
     expect(onError).toHaveBeenCalledOnce()
-    expect(onFinal).toHaveBeenCalledWith('请保留这些话')
+    expect(onFinal).toHaveBeenCalledWith(
+      '请保留这些话',
+      { parts: ['请保留这些话'], finals: 1 },
+    )
   })
 
   it('reports capture ended once before a fatal frame waits for socket close', async () => {
@@ -791,7 +828,10 @@ describe('streaming errors reach the user', () => {
     expect(onCaptureStop).toHaveBeenCalledOnce()
     expect(onFinal).not.toHaveBeenCalled()
     await act(async () => { ws.finishClose() })
-    expect(onFinal).toHaveBeenCalledWith('keep this')
+    expect(onFinal).toHaveBeenCalledWith(
+      'keep this',
+      { parts: ['keep this'], finals: 1 },
+    )
     expect(onCaptureStop).toHaveBeenCalledOnce()
   })
 
@@ -842,6 +882,24 @@ describe('a dictation that stops on its own is announced', () => {
     expect(kinds).toEqual(['dictation'])
   })
 
+  it('through the caller instead of the sound when the caller announces it', async () => {
+    const { useStreamingStt } = await import('../hooks/useStreamingStt')
+    const onStopped = vi.fn()
+    const onError = vi.fn()
+    const hook = renderHook(() => useStreamingStt({ onPartial: vi.fn(), onFinal: vi.fn(), onError, onStopped }))
+    await act(async () => { hook.result.current.start() })
+    await waitFor(() => expect(lastNode()).toBeTruthy())
+    const ws = lastSocket()
+    await act(async () => {
+      ws.becomeReady()
+      ws.onmessage?.({ data: JSON.stringify({ type: 'error', code: 'stt_model_missing' }) })
+    })
+    expect(kinds).toEqual([])
+    expect(onStopped).toHaveBeenCalledTimes(1)
+    // With the server's code, for a caller that acts on the cause.
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'stt_model_missing')
+  })
+
   it('on a connection that drops while capturing', async () => {
     await startRecording()
     const ws = lastSocket()
@@ -869,6 +927,32 @@ describe('a dictation that stops on its own is announced', () => {
     await act(async () => {
       for (let i = 0; i < 600; i++) node.speak(3200)
     })
+    expect(kinds).toEqual(['dictation'])
+  })
+
+  it('when the gateway asks it to stop, once, with the reason and with all that was said', async () => {
+    const { useStreamingStt } = await import('../hooks/useStreamingStt')
+    const onFinal = vi.fn()
+    const onError = vi.fn()
+    const hook = renderHook(() => useStreamingStt({ onPartial: vi.fn(), onFinal, onError }))
+    await act(async () => { hook.result.current.start() })
+    await waitFor(() => expect(lastNode()).toBeTruthy())
+    const ws = lastSocket()
+    const ask = JSON.stringify({ type: 'stop', code: 'stt_max_duration_exceeded' })
+    await act(async () => {
+      ws.becomeReady()
+      lastNode().speak()
+      ws.onmessage?.({ data: ask })
+      ws.onmessage?.({ data: ask })
+    })
+    expect(hook.result.current).toMatchObject({ recording: false, draining: true })
+    expect(ws.kinds()).toEqual(['audio', 'stop'])
+    await act(async () => {
+      ws.onmessage?.({ data: JSON.stringify({ type: 'final', text: 'all of it' }) })
+      ws.close()
+    })
+    expect(onFinal).toHaveBeenCalledExactlyOnceWith('all of it', expect.anything())
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('length limit'), 'stt_max_duration_exceeded')
     expect(kinds).toEqual(['dictation'])
   })
 

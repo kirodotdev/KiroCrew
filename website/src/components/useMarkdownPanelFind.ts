@@ -39,6 +39,21 @@ const FIND_HL_CURRENT = 'mc-find-current'
 // the artifact hosts paint through the same registry name, and ranges are
 // aggregated per owner so one host's open/close cannot erase another's paint.
 
+/**
+ * Bring a match into view the way a browser's own find bar does: at once.
+ *
+ * A smooth scroll hands the duration to the browser with no cap, so in a long
+ * document every match costs a visible animated travel before it can be read —
+ * and the animation ignores `prefers-reduced-motion`. Stepping through several
+ * matches multiplies that wait, and typing a term restarts it on the first
+ * match each time. `behavior: 'auto'` is the instant jump this find wants.
+ *
+ * `Range` has no `scrollIntoView`, so scroll the match's nearest element.
+ */
+function revealMatch(range: Range | undefined): void {
+  range?.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'auto' })
+}
+
 export function useMarkdownPanelFind({ active, editing, diffMode, isMarkdown, fullscreen, content, previewRef, fullscreenPreviewRef }: {
   active: boolean; editing: boolean; diffMode: boolean; isMarkdown: boolean; fullscreen: boolean; content: string
   previewRef: RefObject<HTMLDivElement>; fullscreenPreviewRef: RefObject<HTMLDivElement>
@@ -109,8 +124,7 @@ export function useMarkdownPanelFind({ active, editing, diffMode, isMarkdown, fu
   const paintFindCurrent = useCallback((idx: number) => {
     const ranges = findRangesRef.current
     paintFind(ranges, idx)
-    // Range has no scrollIntoView; scroll the match's nearest element instead.
-    ranges[idx]?.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    revealMatch(ranges[idx])
   }, [paintFind])
 
   // `keep` is the match to stay on when the document changed under a find that is
@@ -129,7 +143,7 @@ export function useMarkdownPanelFind({ active, editing, diffMode, isMarkdown, fu
     setFindIdx(idx)
     if (!ranges.length) return
     paintFind(ranges, idx)
-    if (keep === undefined) ranges[0].startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    if (keep === undefined) revealMatch(ranges[0])
   }, [clearFindMarks, paintFind, fullscreen, previewRef, fullscreenPreviewRef])
 
   const stepFind = useCallback((dir: number) => {

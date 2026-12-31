@@ -128,6 +128,25 @@ class TestLinkCommand:
         assert sess.batched_writes and all(sess.batched_writes)
         assert sess.batch_depth == 0
 
+    def test_link_and_unlink_write_the_session_map_off_the_loop(self) -> None:
+        # On the loop ``replace_with_retry`` skips its rename retry, so a
+        # short Windows hold on session_map.json fails the batched write and the
+        # change is lost on disk. Both commands write from a worker thread.
+        d, _cli, sess = _dispatcher({7})
+        wrote_on: list[tuple[str, int]] = []
+        original_opt_out = sess.set_mirror_opt_out
+
+        def _recording(key: str, value: bool) -> None:
+            wrote_on.append(("link" if not value else "unlink", threading.get_ident()))
+            original_opt_out(key, value)
+
+        sess.set_mirror_opt_out = _recording  # type: ignore[method-assign]
+        asyncio.run(d._handle_link(("direct", "7"), 7))
+        asyncio.run(d._handle_unlink(("direct", "7"), 7))
+        loop_thread = threading.get_ident()
+        assert [cmd for cmd, _ in wrote_on] == ["link", "unlink"]
+        assert all(ident != loop_thread for _, ident in wrote_on)
+
     def test_unlink_leaves_other_locations_alone(self) -> None:
         # Exact-match sweep: a mirror into a DIFFERENT chat survives, and the
         # reply stays truthful when nothing points at this conversation.

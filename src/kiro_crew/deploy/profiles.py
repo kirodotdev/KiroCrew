@@ -5,8 +5,7 @@ which AWS profiles the user deploys with: name, region, last-verified account,
 and which one is the default. Profile *names* are the only credential-adjacent
 data stored — never keys, never tokens.
 
-Security boundary (mirrors ``kiro_crew.metrics.profile_install``, the
-precedent for explicit named-profile installs):
+Security boundary:
 
 * Reads: profile *names* come from ``aws configure list-profiles`` (CLI output,
   names only). We never open ``~/.aws/config`` or ``~/.aws/credentials``.
@@ -73,7 +72,9 @@ def _legacy_config_path() -> Path:
 
 DEFAULT_REGION = engine.DEFAULT_REGION
 
-_MAX_PROFILES = 50
+#: The most entries the registry keeps; the loader drops any past it, and every writer
+#: stops adding at it.
+MAX_PROFILES = 50
 _NOTE_MAX = 256
 
 # Same shapes handlers.py enforces for the legacy single-profile config — these
@@ -87,8 +88,8 @@ _NOTE_MAX = 256
 _PROFILE_RE = AWS_PROFILE_NAME_RE
 PROFILE_SPEC = FieldSpec(name="profile", type=str, max_len=128, pattern=_PROFILE_RE)
 # What a STORED entry's name may look like: the union of every writer's own
-# charset. The deploy routes write PROFILE_SPEC names; the AWS control app's
-# register route admits ``@`` and ``=`` as well (``aws_consent._PROFILE_RE``,
+# charset. The deploy routes write PROFILE_SPEC names; the registry an app
+# edits (``apps.aws_profiles_sdk``) admits ``@`` and ``=`` as well (``aws_consent._PROFILE_RE``,
 # the legacy continuation set the AWS CLI itself accepts). Both are inert in
 # the remediation command once ``shlex.join`` quotes them. Checking a stored
 # name against the narrower request spec would drop a name a shipped writer
@@ -287,7 +288,7 @@ def _parse_registry(raw: Any) -> dict[str, Any]:
                    verified_at=str(p.get("verified_at", "")),
                    note=str(p.get("note", "")))
         for p in entries if _well_formed_entry(p)
-    ][:_MAX_PROFILES]
+    ][:MAX_PROFILES]
     default = str(raw.get("default", ""))
     if default and not any(p["name"] == default for p in profiles):
         # str(): the stored name may be a bare number (``123456789012``), which
@@ -351,6 +352,23 @@ def load_registry() -> dict[str, Any]:
     return {"version": 2, "profiles": [], "default": ""}
 
 
+def load_registry_strict() -> dict[str, Any]:
+    """The registry as an admission must read it: a present file that cannot be read or
+    parsed raises :class:`RegistryUnreadableError`, instead of answering from the legacy
+    files, which may still list a profile the owner removed. An absent file migrates as
+    :func:`load_registry` does."""
+    path = _registry_path()
+    try:
+        raw = json.loads(read_bytes_with_retry(path).decode("utf-8-sig"))
+    except FileNotFoundError:
+        return load_registry()
+    except (OSError, ValueError, RecursionError) as e:
+        raise RegistryUnreadableError(f"{path} could not be read ({e})") from e
+    if not isinstance(raw, dict) or not isinstance(raw.get("profiles", []), list):
+        raise RegistryUnreadableError(f"{path} is not a profile registry")
+    return _parse_registry(raw)
+
+
 def save_registry(reg: dict[str, Any]) -> dict[str, Any]:
     _data_dir().mkdir(parents=True, exist_ok=True)
     lock_path = _registry_path().with_suffix(".lock")
@@ -368,14 +386,15 @@ def get_entry(reg: dict[str, Any], name: str) -> dict[str, str] | None:
     return None
 
 
-def resolve_profile(requested: str = "") -> tuple[str, str] | None:
+def resolve_profile(requested: str = "", *, strict: bool = False) -> tuple[str, str] | None:
     """Resolve a deploy-time profile choice to ``(name, region)``.
 
     ``requested`` must already be schema-validated by the caller. An empty
     request resolves to the registry default. Unknown names resolve to ``None``
-    (callers 400) — a deploy may only ever run with a *registered* profile.
+    (callers 400) — a deploy may only ever run with a *registered* profile. *strict*
+    reads with :func:`load_registry_strict`, for an admission nobody is watching.
     """
-    reg = load_registry()
+    reg = load_registry_strict() if strict else load_registry()
     name = requested or reg["default"]
     if not name:
         return None
@@ -406,7 +425,7 @@ def discover_aws_profiles() -> list[str] | None:
     is POSIX-only (fail-loud policy), so discovery cannot run there rather than
     running and finding nothing. A caller with something more useful to say about
     the platform than about the failure branches on ``os.name`` itself, which is
-    how the aws-control listing gets to name WSL.
+    how an app's account listing gets to name WSL.
     """
     if os.name == "nt":
         logger.debug("deploy-web: profile discovery unsupported on Windows")
@@ -431,6 +450,40 @@ def aws_cli_is_v1() -> bool:
     """
     rc, out, err = engine.run_aws(["--version"], "")
     return rc == 0 and engine.is_aws_cli_v1((out or "") + (err or ""))
+
+
+def _configure_get(setting: str, name: str) -> str:
+    """One setting of profile *name* as ``aws configure get`` prints it, or ``""``."""
+    rc, out, _err = engine.run_aws(["configure", "get", setting], name, 10)
+    return (out or "").strip() if rc == 0 else ""
+
+
+def configured_region(name: str) -> str:
+    """The region profile *name* itself declares, or ``""``. Blocking.
+
+    The value is checked before it is trusted: the config file is operator-writable text
+    that would otherwise flow into an argv.
+    """
+    value = _configure_get("region", name)
+    return value if _REGION_RE.fullmatch(value) else ""
+
+
+def sign_in_runs_out(name: str) -> bool:
+    """Whether profile *name* signs in with IAM Identity Center or ``aws login``. Blocking.
+
+    Read from which settings the profile has; no value is kept. ``login_session`` is read
+    last, so a profile with a ``credential_process`` answers no whatever else it holds. A
+    name that the identity probe refuses answers no too: nothing asked AWS about it.
+    """
+    from kiro_crew.aws_consent import target_is_well_formed
+
+    if not name or not target_is_well_formed(name, ""):
+        return False
+    if _configure_get("sso_session", name) or _configure_get("sso_start_url", name):
+        return True
+    return not _configure_get("credential_process", name) and bool(
+        _configure_get("login_session", name)
+    )
 
 
 # --- writes (allowlisted `aws configure set` only) ---------------------------
