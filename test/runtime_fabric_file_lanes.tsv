@@ -193,6 +193,7 @@ src/kiro_crew/dashboard/handlers/work_ledger_store_route.py	L8a
 src/kiro_crew/dashboard/handlers/work_ledger_worker.py	L8a
 src/kiro_crew/dashboard/handlers/worker_capabilities.py	L5b-2
 src/kiro_crew/dashboard/handlers/workflows.py	L4
+src/kiro_crew/dashboard/deferred_approvals.py	L9
 src/kiro_crew/dashboard/listen_backlog.py	L9
 src/kiro_crew/dashboard/listener_guard.py	L9
 src/kiro_crew/dashboard/loop_watchdog.py	L7b
@@ -248,6 +249,7 @@ src/kiro_crew/env_spec.py	L5b-1
 src/kiro_crew/eventlog/activity_index.py	L7a
 src/kiro_crew/eventlog/service.py	L7a
 src/kiro_crew/execution_context.py	L5b-2
+src/kiro_crew/executor_timeouts.py	L3
 src/kiro_crew/executors.py	L3
 src/kiro_crew/fabric_engine_capacity.py	L3
 src/kiro_crew/fabric_fields.py	L2

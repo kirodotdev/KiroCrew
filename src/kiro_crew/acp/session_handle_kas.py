@@ -305,7 +305,7 @@ async def _answer_kas_hooks_request(self: AcpSessionHandle, msg: JsonRpcMessage)
                 task = asyncio.create_task(AGENT_BUDGET.await_return(key, future))
                 self._hook_tasks.add(task)  # Stop, close and shutdown cancel it
                 task.add_done_callback(self._hook_tasks.discard)
-                task.add_done_callback(lambda _t: self._release_held_list(msg.id, future))
+                task.add_done_callback(lambda _t: _release_held_list(self, msg.id, future))
                 self._stale_eligible = False  # the engine waits on us, not wedged
                 return
     elif msg.method == kas_wire.METHOD_HOOKS_LIST:
@@ -332,18 +332,18 @@ def _held_kind(handle: AcpSessionHandle, key: str) -> bool:
     return is_busy_key(key) or handle.kas_projected_agent == MATE_WORKER_AGENT  # what it runs now
 
 
-def _release_held_list(self: AcpSessionHandle, request_id: Any, future: Any) -> None:
+def _release_held_list(handle: AcpSessionHandle, request_id: Any, future: Any) -> None:
     """A held ``postToolUse`` list's hold ended, however (room, the bound, a cancel
     even before it started): end it in the budget and answer the list empty."""
     if not runtime_fabric_on():
         return  # only the runtime fabric holds a list
     from kiro_crew.agent_budget import AGENT_BUDGET
 
-    AGENT_BUDGET.drop_return(self._session_key or "", future)
+    AGENT_BUDGET.drop_return(handle._session_key or "", future)
     # Armed as main arms them at a call's last frame, idle from now, not from the list.
-    self.note_keepalive()
-    self._stale_eligible = self._no_tool_in_flight()
-    sent = asyncio.ensure_future(self._runtime.send_response(request_id, {"hooks": []}))
+    handle.note_keepalive()
+    handle._stale_eligible = handle._no_tool_in_flight()
+    sent = asyncio.ensure_future(handle._runtime.send_response(request_id, {"hooks": []}))
     # An engine that is gone needs no answer.
     sent.add_done_callback(lambda done: done.cancelled() or done.exception())
 

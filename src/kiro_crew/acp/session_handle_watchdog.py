@@ -482,6 +482,14 @@ def share_oracle_readings(handle: AcpSessionHandle) -> None:
         handle._oracle = dispatch_loop_oracle(handle)
 
 
+def turn_opens(handle: AcpSessionHandle) -> None:
+    """With the runtime fabric on, what it adds as *handle*'s turn starts."""
+    if runtime_fabric_on():
+        from kiro_crew.acp.fabric_session_handle_reshow import turn_opens_on  # noqa: PLC0415
+
+        turn_opens_on(handle)
+
+
 def _retire_liveness_state(self: AcpSessionHandle) -> None:
     """Release the tracked consult and swap in a fresh, configured oracle.
 

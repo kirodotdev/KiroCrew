@@ -47,7 +47,6 @@ from kiro_crew.dashboard.turn_dispatch import (
     format_approval_timeout_card,
 )
 from kiro_crew.deny_notice import host_reject_kwargs
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input, reads_unfamiliar_share
 from kiro_crew.safety_override import yolo_policy_permits
 from kiro_crew.security.deny_scope import applies_under_yolo
@@ -553,8 +552,7 @@ async def _on_permission_prompt(
     # Before every check below, so each reads what is true now. Await nothing from here
     # until a kept yes is used.
     await deferred_approvals.drop_lapsed_answer(slot, _defer_key)
-    _fabric = runtime_fabric_on()  # an open card would hold the cancel of a Stop before it
-    _desktop_declined = approval_declined(session_key) or (_fabric and slot._stopping)
+    _desktop_declined = approval_declined(session_key) or deferred_approvals.stopping(slot)
     # Imported here: this body runs on the chat runner module's globals.
     from kiro_crew.dashboard import background_tasks as _bg_tasks
     from kiro_crew.deny_notice import DENY_CAUSE_BOT_WAKE_NO_ASKER
@@ -640,7 +638,7 @@ async def _on_permission_prompt(
         if _late_answer.session_yes:
             session_approvals.note_session_yes(fut)
         fut.set_result(_late_answer.outcome)
-    elif _desktop_declined or approval_declined(session_key) or (_fabric and slot._stopping):
+    elif _desktop_declined or approval_declined(session_key) or deferred_approvals.stopping(slot):
         # A desktop agent request whose run is not running or paused is declined as a
         # stop declines it. Asked again here, with no await since the registration,
         # because the person's Stop may have rejected the pending approvals while

@@ -548,14 +548,13 @@ NAMERS = {
     },
     "_park_state": {
         (_H + "fabric_session_handle_dispatch", "DispatchFabric.model_writing"),
-        (_H + "session_handle_class", "AcpSessionHandle.__init__"),
         (_H + "session_handle_updates", "_note_park"),
         (_H + "turn_park", "note_park_state"),
     },
     "_native_child_call_subtask": {
+        (_H + "fabric_session_handle_reshow", "turn_opens_on"),
         (_H + "session_handle_class", "AcpSessionHandle.__init__"),
         (_H + "session_handle_native_children", "kas_asking_subagent"),
-        (_H + "session_handle_turn", "_run_turn"),
         (_H + "session_handle_updates", "_handle_update_frame"),
     },
 }

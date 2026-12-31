@@ -23,8 +23,10 @@ if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import AcpSessionHandle
 
 
-def turn_opens(handle: AcpSessionHandle) -> None:
-    """What the switch adds as *handle*'s turn starts: it is not parked, and the re-show."""
+def turn_opens_on(handle: AcpSessionHandle) -> None:
+    """What the switch adds as *handle*'s turn starts: it is not parked, no child call of the
+    last turn is known, and the re-show."""
+    handle._native_child_call_subtask.clear()
     note_park_state(handle, parkable=False)
     install_reshow(handle)
 

@@ -130,5 +130,5 @@ class DispatchFabric:
 
     def model_writing(self, update_kind: str) -> None:
         """kiro-cli's preview of this session's own call: the model is running."""
-        if self._handle._park_state and update_kind == MODEL_WRITING_UPDATE:
+        if getattr(self._handle, "_park_state", False) and update_kind == MODEL_WRITING_UPDATE:
             note_park_state(self._handle, parkable=False)

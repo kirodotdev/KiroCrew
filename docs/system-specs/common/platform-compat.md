@@ -755,7 +755,9 @@ pool: the backend SDK's `blocking_pool` (App Kit seam level 68,
 [app-kit-platform](../modules/app-kit-platform.md) §40) builds a new one of the class
 below on each call, which the app owns and shuts down. Other stdlib
 pools outside `kiro_crew.executors` are still stdlib `ThreadPoolExecutor`s until each is
-checked for a loop-thread submit.
+checked for a loop-thread submit. What a bounded call into a pool of `kiro_crew.executors`
+raises when its time runs out is defined in `executor_timeouts.py` and imported from
+`kiro_crew.executors`.
 
 All of them are `enqueue_only_pool.EnqueueOnlyThreadPoolExecutor`
 (`configure_default_executor` installs it as the default executor). Its `submit` takes

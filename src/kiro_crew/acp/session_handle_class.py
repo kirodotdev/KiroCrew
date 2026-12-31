@@ -182,7 +182,6 @@ class AcpSessionHandle:
     kas_job_call = _sh_kas.kas_job_call
     _is_kas_hooks_request = _sh_kas._is_kas_hooks_request
     _answer_kas_hooks_request = _sh_kas._answer_kas_hooks_request
-    _release_held_list = _sh_kas._release_held_list
     _answer_kas_hook_execute = _sh_kas._answer_kas_hook_execute
     _cancel_hook_tasks = _sh_kas._cancel_hook_tasks
     _send_hook_error = _sh_kas._send_hook_error
@@ -572,7 +571,6 @@ class AcpSessionHandle:
         # kept, so the oracle keeps reporting the tool actually in flight rather
         # than failing permissive on stall detection.
         self._tool_tracker = InFlightToolTracker(max_calls=MAX_ACTIVE_TOOL_CALLS)
-        self._park_state = False  # last reported to the agent budget (``turn_park``)
         # The current parallel tool batch, for the opt-in batch write guard
         # that ``approve_tool`` consults (``acp.batch_guard``).
         self._batch_window = batch_guard.BatchWindow(gated=True)

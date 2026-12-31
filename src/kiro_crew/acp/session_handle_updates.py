@@ -162,7 +162,7 @@ def _note_park(
         return
     from kiro_crew.acp.turn_park import MODEL_WRITING_UPDATE, note_park_state  # noqa: PLC0415
 
-    if update and (update != MODEL_WRITING_UPDATE or not handle._park_state):
+    if update and (update != MODEL_WRITING_UPDATE or not getattr(handle, "_park_state", False)):
         return
     note_park_state(handle, restart=restart, parkable=parkable)
 
