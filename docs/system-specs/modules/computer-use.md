@@ -2403,7 +2403,8 @@ which `service.click` and `service.drag` enter for every coordinate verb and rou
 it takes the pointer lane when the gesture moves the real pointer, then runs
 `check_point_frame` and the bounds floor (`_confine`, for a backend that does not
 confine points natively) against the session's snapshot and the window as they are
-then, then lets the driver send. A gesture that waited for another session's is
+then, asks whether the call may still act (`served_call.check`: no Stop meanwhile, and a yes
+that is for this reading of the window), then lets the driver send. A gesture that waited for another session's is
 therefore refused when the window moved, closed or outlived its snapshot during the
 wait, and no wait sits between these checks and the driver call. A point `point_click`
 resolved to a control (`ClickRequest.resolved_from`) is checked there too, after the
@@ -2436,7 +2437,21 @@ reads ask the window server or the OS, never an app:
   and the focus released (`_REFUSAL_WINDOW_MOVED`). Both macOS routes are pinned by
   `test_computer_use_app_post_confine_macos.py`.
 - **Windows `global`.** `hwnd_owns_point` at every point, then `SendInput`, in one DPI
-  scope.
+  scope. Each click is a batch of its own (move, press, release), and before each further one
+  `hwnd_owns_point` is asked again: the first of two can close the window over another app's. The
+  app gets 50 ms for a click before that (`types.NEXT_CLICK_SETTLE_SECS`), since a hit test right
+  after a press still finds what was there: a button had its new name after 14 ms at most in 59 of
+  60 measured clicks. Windows tells a double click by the time and the distance between the
+  presses, so one that would come after the user's double-click time (`GetDoubleClickTime`) is not
+  sent. The reply says how many clicks went out. A single click waits for nothing.
+- **Linux `global`.** `x11_windows.owns_point`, no other program's grab of the pointer
+  (`x11_input.require_pointer_free`), the pointer's place read back, then the XTEST events. A grab
+  sends every press to the program that holds it, as a window picker does, and the hit test does not
+  see it. Before each further click the app gets the same 50 ms and both are asked again
+  (`x11_input.xtest_click`). The X server does not say whose grab it is, so a menu that the app
+  itself opened at the first click holds the next one back too, and the reply says so. Windows has no
+  such case: a window there cannot capture a click meant for another process (`SetCapture`). Pinned by
+  `test_computer_use_linux_input_guards.py::test_a_further_click_goes_only_where_the_window_still_is`.
 - **Windows press of a resolved point.** `hwnd_owns_point`, the UI Automation lookup of
   the element, its live `IsEnabled` read, then `point_hit_windows.confirm` runs the hit
   test once more, the last read before the pattern runs. The pattern acts on that
@@ -2493,9 +2508,13 @@ drift check, the disabled refusal and `policy.check_input_target` ask what they 
   what is at the point all the same ("What a press commits").
 - **The press asks again** (`point_hit_macos.confirm`): when the control at the point is no longer
   the very element about to be pressed (`CFEqual`), nothing is sent (`ERR_POINT_NOW_ANOTHER`).
+- **The enclosing control is not pressed in its place** when it takes no press, as
+  [the last rung](#the-click-ladders-last-rung-the-enclosing-control) does for an index. The climb went
+  from the text to its control already, and that one is what the card named.
 
 Pinned by `test_computer_use_point_click.py` and `test_computer_use_point_click_macos.py`. A drag,
-and a scroll by point, still go to the app as events.
+and a scroll by point, still go to the app as events. The card that asks for such a click names the
+control by the same lookup, and its yes is for that control (see "The control a card names").
 
 **`auto` never resolves to `global` or to `sky_click`.** That is an invariant with
 tests, not a preference: an implicit resolution onto the pointer-warping path would
@@ -3440,14 +3459,31 @@ turn-boundary signal kiro-cli does not have:
    item of a list that Chrome opened on a Mac is named by its value, where its words are, and that is compared before the press. A cell of a list is known by what it shows, which an app on Linux gives as its title, so that is its name. Anything else that has its words only as its value has no name for the card: on a Mac, a cell of a table. It is cut to 60 characters and shown in quotes, as another app's text
    (`computerCallTitle` turns quote marks inside it into `'`). The app is named as a reply names it (`Snapshot.heading`),
    also when the control is not known, since a call can name it by a window's title; an app to open and a window to read are named as the call names them. The card says `button or field not named` for
-   a click at a point, a control with no name, a Linux field whose name can be its text (`ElementRec.unread`), as some give that as their name too: its text did not answer, its name was another one when the walk read it again after the text, or it can be edited and its text was not read, as that of a cell without `Text` or without `EditableText` counts, an expired or missing snapshot, a call of a sub-agent with a session of its own (it reads windows under one the card does
+   a click at a point where no control is found, a control with no name, a Linux field whose name can be its text (`ElementRec.unread`), as some give that as their name too: its text did not answer, its name was another one when the walk read it again after the text, or it can be edited and its text was not read, as that of a cell without `Text` or without `EditableText` counts, an expired or missing snapshot, a call of a sub-agent with a session of its own (it reads windows under one the card does
    not know; one that the engine runs in the chat's session reads them there, so its card names the control and its yes is held to that reading as the chat's is) and a harness that does not mark such calls (`browser_host_trust.chats_own_call`:
    Kiro CLI and the Kiro Agent engine do). Cards outside the chat and the panel keep their titles.
+
+   A click at a point numbers no control. So as its card is made, the gateway looks up the control
+   there, by the click's own lookup in this session's last reading of the window
+   (`tools.control_at_point`, which calls `point_click.resolve`), on macOS and on Windows, and the card
+   names it as it names one by its number. That is behind the same switch and target policy as the click. It
+   asks the app for the role, the title, the place and the state of what is there, never for what a
+   field holds, sends the app nothing, and a password field is no control there. It runs on Computer
+   Use's own workers, and the card waits for it at most half a second (`computer_card.LOOK_SECS`).
+   When it finds no one control there it asks once more, 50 ms later (`point_click.LOOK_AGAIN_SECS`). Measured
+   on a Mac with a copy of Chrome 159.0.8154.113 started with `--force-renderer-accessibility`, with another
+   button at the point since the click before: a card that asked once named it in 0 of 9 tries, though the
+   click found it right after each time, and one that asked twice named the right one in 9 of 9. The click
+   does not ask twice, since the card was asked about that point already.
+   Where the click would press no control (a canvas, a plain block of a page, a double click on a Mac,
+   a click whose method is named), where the reading expired and where no answer came in time, the card
+   says `button or field not named`, and the click then does what it did before, unless the window was
+   read again meanwhile. On Linux it always does: a click at a point looks for no control there.
 
    The window can be read again while the card is open, and the number then be another
    control's, also one of the same name in another row. So the yes is for the one reading the call's number
    is of (the window's key and the number of the walk, `card_control.reading_of`), also when that control has no name or the reading
-   expired. A call at a point has no number and is for that window alone: the same name can mean another app's window by then. It is held just
+   expired. The yes to a click at a point is for the one control that was found there (`NamedControl.at`), in that reading, also when that control has no name. One without a title, such as a button that is only an icon, is found by its place and named by what it shows (`PointHit.text`), and only when the app says at the lookup what the last reading has: else the card says that it is not named. When another control, a disabled one or none is at the point as the click comes, nothing is sent, and the refusal shows the window as it is now (`CONTROL_GONE`, `DISABLED_NOW`), so the next click asks with a new card. Another one that is just like it, such as the `Delete` of the next row after a row went away, is told from it by what the system tells elements by (`PointHit.itself`: `RuntimeId` on Windows, and on macOS a number that the driver gives the element, `macos_ffi.element_number`. The driver keeps the last 64 elements that got one and knows them again by `CFEqual`, since the driver seam carries data only. One that fell out counts as another one). The driver compares it once more on the very element it is about to press (`ERR_POINT_NOW_ANOTHER`), since that is looked up again by its number. Only a click whose card named the control is told that: every other click at a point goes on as before. A page can also draw the same button anew again and again, and then each yes for the point would end in a new card. So when the one there has the number, name, kind and place of the one that was asked about, the refusal tells the agent to click it by its `element_index` (`MADE_ANEW`): that card names the same control, and its yes goes by the number and the name, as for every call by number. One that the system gives nothing to tell it by, or not in time, is not named. Under Approve for me its name decides all the same whether the person is asked. Nothing is pressed in its place either: a control that takes no press is refused, where a click without a card goes on to the control around it (`ClickRequest.for_it_alone`). Where none was found, or the app took another window than the one read last, a click is for that window in that reading, and so is a drag. So of two actions allowed for one window, by a number or at a point, the second is refused once the first has acted, wherever that changed the window. A reading that is gone counts as another one. One that only expired does not (`card_control.same_reading`, the one judge, which compares the walk): on Linux, where a point is bound to no reading, a yes that comes after the 90 seconds still lets the click or the drag go out. On macOS and Windows that is refused with its age, as on a click that no card asked about, and the window is shown again. The refusal says that the window was read again only when it was (`READ_AGAIN`), and else that the reading is not kept any more (`READING_GONE`). The reading is compared once the app said what is at the point (`tools._require_reading`), since another call of the chat can read the window meanwhile, and again once a click at a point or a drag has its turn with the pointer (`service._aimed`) and where a driver waits itself (`served_call.check`), since it can do so then too. The window is a part of the reading: the same name can mean another app's window by then. It is held just
    before the engine is told (`hold`, in `dashboard/computer_card.approve`), and the invoke route takes
    it as the call comes, before the call waits for a worker (`release`), by the turn, the tool and the
    arguments as validated, since not every engine sends an MCP server
@@ -3455,7 +3491,7 @@ turn-boundary signal kiro-cli does not have:
    cancel a call that was allowed. The dispatch gets it with the call (`allowed`). When the
    session's reading of that window is a newer one, or gone, or the call finds another window, it is refused once, with the
    window as it is now (`ReadAgain`). So of two calls allowed for one window, the second is
-   refused once the first has acted. A call with no card, or at a point in a window that was never read, is checked as before, with one exception: a press that the rule for Approve for me let through ("What a press commits") takes along what the rule went by (`commit_rule.judged`), and is judged again when its turn comes and the window has a newer reading. With no room to keep that, it asks. When no reading fits the name as the card is made (the sweep dropped it, or the driver knows the app by another name), the yes of a call with a number is for the readings the session has then, and for none taken later. A yes that was not sent holds nothing. A call
+   refused once the first has acted. A call with no card, or at a point in a window that was never read, is checked as before, with one exception: a press that the rule for Approve for me let through ("What a press commits") takes along what the rule went by (`commit_rule.judged`), and is judged again when its turn comes and the window has a newer reading. One function answers for both kinds of yes (`tools._is_for`). With no room to keep that, it asks. When no reading fits the name as the card is made (the sweep dropped it, or the driver knows the app by another name), the yes of a call with a number is for the readings the session has then, and for none taken later. A yes that was not sent holds nothing. A call
    that the engine had sent when its turn was stopped can come after that turn: its yes is then for no reading, so it is refused too. Nothing tells it from another call just like it, so a yes is used up only in its own turn, and while one of an earlier turn is known, such a call runs only with a yes of the turn that runs (`EARLIER`). One that the gateway answers without such a card and for no reading (Trust, a grant) gets a yes for that too, for the window as it is when the call comes (`waits_since_before`): one yes, one run, whichever of the two comes. So only a call that the engine runs without asking the gateway stays refused. The refusal says what stays open: another call, such as a click at a point, or a new chat. What no call came for stays known until the engine that had it is surely gone (`engine_gone`,
    in `AcpProvider.shutdown`, however the session was ended: `reset`, which also restarts an engine that failed, `discard_conversation`, a deleted chat, a changed configuration; an end that was not confirmed, `_kas_shutdown_unconfirmed`, leaves it known, and what a new engine of the same chat was allowed stays too). The engine's report that it cancelled the call is no sign of that: the server runs a call it has taken to its end (`run_mcp_stdio_loop`), so the call can be on its way then. A session keeps at most `MAX_WAITING` (64) of these, and
    1,024 sessions have any; past that the new yes is refused and not sent (`computer_card.NoRoom`), and none that is kept goes. `hold` and `release` meet in the gateway's own memory: a dispatch in
@@ -3550,16 +3586,19 @@ request; its description says it only releases that state early, or ends the Kee
 the screen awake hold at once instead of `display_awake.LEASE_SECS` after the last
 call.
 
-**The shared index sweeps itself.** A lookup drops an expired entry, so a session that
+**The shared index sweeps itself.** A lookup empties an expired entry, so a session that
 stops without `computer_end_turn` and never reads that window again would otherwise
 hold its trees and screenshots for the life of the gateway. The shared index
 (`index.get_shared_index`) starts its own daemon thread, `computer-use-index-sweep`,
 on its first entry; never a dispatch pool worker, and a plain `SnapshotIndex` starts
 none. Every `SWEEP_INTERVAL_SECS = 30` it replaces each expired entry with one that
-keeps only the snapshot's window, age and `walk_budget`, dropping the elements, the
+keeps only the snapshot's window, age, walk and `walk_budget`, dropping the elements, the
 encoded JPEG, the selection and the shown lines, so an action on that window is still
 told `state for 'Finder' is 214s old` and gets the window read again at the expired
-walk's budget. `EXPIRED_KEEP_SECS = 900` past the TTL the sweep drops the entry, and
+walk's budget, and a yes to a card that was for that walk is still known to be for it. A
+lookup of the session (`get`) does the same to the entries it finds expired.
+`EXPIRED_KEEP_SECS = 7200` past the TTL, which is the longest a card can wait
+(`TOOL_APPROVAL_TIMEOUT_MAX`), the sweep drops the entry, and
 the action gets `no state for 'Finder'. Call computer_get_state first.` A live entry is
 untouched, whichever session holds it. The thread ends once the index is empty, the
 next entry starts it again, and `reset_shared_index` closes it. Pinned by
@@ -6948,9 +6987,10 @@ Every asymmetry below follows from that:
     `_ERR_TEXT_NONE`: nothing was typed and no key is held, with the same cause.
   * **Part went out.** Only what went down is released. The chord releases the inserted
     prefix of its key-downs, in reverse, and says the key itself was not pressed. The
-    click releases only when the last record in is a press (an even count, the move
-    being record 0); its text says the button was pressed and released "so the click
-    may have landed", or, with only the move in, that nothing was clicked. The drag
+    click, whose batch is the move, the press and the release, releases only when the press
+    was the last record in; its text says the button was pressed and released "so the click
+    may have landed", also when an earlier click of the call went out whole, or, with only the
+    first move in, that nothing was clicked. The drag
     stops at the first short batch: a press batch cut after its move pressed nothing,
     and a move refused mid-travel releases at the last point the pointer reached ("so
     the left mouse button was released at (x, y), the last point the pointer reached,
@@ -10153,20 +10193,20 @@ chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answ
   down only on what is at the point right then, once the call has the pointer and its window is
   where it was (`commit_rule.may_go_to`, asked in `service._aimed`, the one place for a click,
   single or double, and the start of a drag, by every method, also for a click that presses the
-  control found at its point). On a Mac it is asked again right before each press goes out
-  (`served_call.ServedCall.press`, in `macos_ffi._post_built`), since the driver waits itself and the
+  control found at its point). On a Mac, and on Windows with `global`, it is asked again right before each press goes out
+  (`served_call.ServedCall.press`, in `macos_ffi._post_built` and `windows_ffi.post_mouse_click`), since the driver waits itself and the
   first of two clicks can bring another control there: then the second one is not sent, and the reply
   says that a part of the click went out. Last of all the driver reads again which window has the point, as
   it does before the first press (`served_call.asking_last`): with `global` whether it is still the
-  app's (`point_refusals_macos.not_ours`), with `app_post` whether another window of the app lies
+  app's (`point_refusals_macos.not_ours`, on Windows `apps_windows.hwnd_owns_point`), with `app_post` whether another window of the app lies
   over it (`under_own_window`). Such a point is somewhere else for certain, and gets no press. Both
   questions are only for a call that asked nobody under Approve for me. In the other modes and after an
   Allow the driver checks once, before the first press, and the second one follows it, also when the
-  first opened a menu of the app over the point. One thing holds the second press back in every mode: with
-  `global` a window of another app over the point (`under_another_app`), since the real pointer
-  would press that one. Windows and
-  Linux send the events of a double click with no wait between them. Only what is known to commit is held
-  back there. The live hit test says what is at the point, and it is judged by all that is written in it now:
+  first opened a menu of the app over the point. One thing holds each further press back in every mode and on
+  every system: with `global` a window of another app over the point (`under_another_app`,
+  `hwnd_owns_point`, `x11_windows.owns_point`), since the real pointer
+  would press that one, and on Linux a held pointer (`require_pointer_free`). Only what is known to commit is held
+  back. The live hit test says what is at the point, and it is judged by all that is written in it now:
   title, value and description, also of a button whose picture alone names it. Each is judged in the
   place that it has in the reading, as the reading itself is. So a part that turns from "Preview" to
   "Send" gets no press, and neither does one that turns from "Next" to "Yes" in a dialog called "Delete project",
@@ -13848,7 +13888,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/atspi_text.py` | Which parts of a long AT-SPI text a walk reads, and how they stand together |
 | `computer_use/credential_fields.py` | Takes credentials out of the texts of a tree or an app list, read whole and together, before any is cut |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
-| `computer_use/card_control.py` | The control an approval card names: its name in this session's last reading of the window (`name_for`), and the one reading an allowed call may act on (`hold`, `release`, `engine_gone`). `dashboard/computer_card.py` puts the name on the card and sends the yes |
+| `computer_use/card_control.py` | The control an approval card names: its name in this session's last reading of the window (`name_for`), also of the one found at the point of a click (`name_at`), and the one reading an allowed call may act on (`hold`, `release`, `engine_gone`). `dashboard/computer_card.py` puts the name on the card, with a short wait for `tools.control_at_point`, and sends the yes |
 | `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, the shared index's sweep of expired entries, drift message, and `ReadAgain`, the drift or stale refusal after which the window is read again |
 | `computer_use/item_list_macos.py` | `ItemList`: the rows of the list of notes in Apple Notes that a macOS walk reads, when the others are slow |
 | `computer_use/tree_cut.py` | Which records a tree over `TREE_RESPONSE_BUDGET` shows: `wanted` (their order), `shown_lines` (the rows, and a line for each gap), platform-free |

@@ -279,6 +279,11 @@ NOTE_APPS_SILENT = (
 # a second row deleted). 150ms is what the reference implementation settled on after
 # live tuning, and it is below the threshold where a turn feels slow.
 POST_ACTION_SETTLE_SECS = 0.15
+#: How long an app gets for one click of the real pointer before its point is looked at again for
+#: the next one, on Windows and on Linux. Measured on Windows with a button that a click renames or
+#: replaces, in a Win32 window and in Edge: the hit test had the new name after 3 to 4 ms, at most
+#: 14, in 59 of 60 clicks. In the other one, the first in a new Edge, no new name came within 2 s.
+NEXT_CLICK_SETTLE_SECS = 0.05
 
 # ── Observation channels ──
 # Was the ``computer_use.observations`` scope's item vocabulary; that scope is gone.
@@ -769,6 +774,8 @@ ERR_POINT_NOT_OWNED = (
     "whatever application is there. Use click_method 'app_post' (or 'accessibility' "
     "with an element_index), which deliver to '{app}' directly."
 )
+#: After why the next click of the real pointer was not sent. What went out before it stays.
+ERR_CLICKS_SENT = "{why}. {sent} of {count} clicks had gone out by then."
 ERR_UNKNOWN_MOUSE_BUTTON = "unknown mouse_button '{button}'."
 #: An unknown drag ``path``. Refused rather than defaulted to straight, for the same
 #: reason an unknown mouse button is refused: a substituted shape draws a DIFFERENT
@@ -1580,7 +1587,12 @@ class ClickRequest:
     #: A control is at the point of this coordinate ``auto`` click, but not as the session's last
     #: state has it, so it is sent as an event and the result says to read the window again.
     another_there: bool = False
-    #: Only this control was judged, and nobody was asked, so no other one is pressed in its place.
+    #: That control itself (``point_click.PointHit.itself``), for a yes that is for it alone, and
+    #: its ``PointHit.text``.
+    resolved_to: "int | tuple[int, ...] | None" = None
+    resolved_text: str = ""
+    #: Only this control was judged, or allowed by a person, so no other one is pressed in its
+    #: place.
     for_it_alone: bool = False
 
     @property
