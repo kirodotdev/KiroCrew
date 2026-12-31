@@ -3,9 +3,10 @@
     python -m kiro_crew.computer_use.annotation_proc
 
 It reads one JSON command a line on stdin, shows exactly the items of the last scene, and
-answers each command with :data:`DRAWN_LINE` and how many items are on the screen. The
+answers each command with :data:`DRAWN_LINE`, how many items it made of the scene and whether
+they are in sight. The
 gateway decides everything else (:mod:`.annotation`, :mod:`.desktop_agent.drawing`): what
-may be drawn, where, for how long, and when it goes.
+may be drawn, where, for how long, and when it is hidden.
 
 **The windows.** One per display: borderless, clear, on every Space, and never key or main.
 ``setIgnoresMouseEvents:`` lets every click through to what is below, and the process reads
@@ -20,14 +21,15 @@ so those always lie over a drawing.
 plain string. The gateway asks this process how wide each text is (``measure``) before it
 places it, so a text is as wide as its rectangle says. New items appear stroke by stroke,
 as a hand draws, unless the person asked macOS to reduce motion. An item both scenes have
-is left as it is.
+is left as it is; one that moved, or comes back, is there at once.
 
-**When it stops by itself.** Everything goes at the scene's end, and half a second after the
-last read of the screen that allowed it (:data:`LATE_SECS`): each scene and each keep carries that
-moment, by the clock every process of a Mac shares, and nothing else renews it. So a gateway that
-is stalled, or a command that waited, leaves nothing on the screen. On end of input
-(the gateway ended) and on a line over :data:`MAX_LINE_BYTES` the process closes its windows
-and ends. The gateway kills it as soon as nothing is to be shown.
+**When it stops by itself.** An item can carry its end, by the clock every process of a Mac
+shares, and goes then, also when the gateway is busy. Each scene and each ``keep`` says when the
+screen was read that allowed it. :data:`STALE_SECS` after that nobody knows what stands there now,
+a password field for one, so the windows are out of sight until a newer reading comes. That ends
+nothing. On end of input (the gateway ended, or
+nothing is left to show) and on a line over :data:`MAX_LINE_BYTES` the process closes its
+windows and ends.
 
 An item that is not exactly what the gateway sends (a number that is not finite, an unknown
 colour, too many points) is dropped, and the answered count tells the gateway so.
@@ -49,7 +51,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final, Sequence
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use.drawing_items import COLORS, LIGHT_COLORS, MAX_SECONDS
+from kiro_crew.computer_use.drawing_items import COLORS, LIGHT_COLORS
 from kiro_crew.computer_use.overlay_proc import (
     CGPoint,
     CGRect,
@@ -81,9 +83,8 @@ WINDOW_LEVEL: Final = 2
 #: Also over an app that fills the screen (``fullScreenAuxiliary``).
 COLLECTION_BEHAVIOR: Final = NS_COLLECTION_BEHAVIOR | 256
 
-#: How long what is shown may stand on one read of the screen: by then the gateway's next look is
-#: over, whatever it or this process waited for, or the drawing goes.
-LATE_SECS: Final = 0.5
+#: How old the reading of the screen may be on which something is in sight.
+STALE_SECS: Final = 2.0
 MAX_LINE_BYTES: Final = 1_000_000
 MAX_DISPLAYS: Final = 16
 MAX_ITEMS: Final = 80
@@ -123,12 +124,16 @@ class Item:
     color: str
     width: float
     size: float
+    #: When it goes, by the clock every process of a Mac shares; infinite for no end.
+    until: float = field(default=0.0, compare=False)
+    #: Whether it is drawn as by hand: it was never on the screen.
+    fresh: bool = field(default=False, compare=False)
 
 
 @dataclass
 class _Shown:
     layers: list[Any]
-    display: int
+    item: Item
 
 
 @dataclass
@@ -171,13 +176,17 @@ def _item(raw: Any, displays: int) -> "Item | None":
     if not isinstance(color, str) or color not in COLORS:
         return None
     numbers = [_number(raw.get(key), 200.0) for key in ("width", "size")]
+    # A null says that it has no end; one that is left out is a fault.
+    ends = raw.get("until", "")
+    until = math.inf if ends is None else _number(ends, math.inf)
+    fresh = raw.get("fresh") is True
     strokes = _strokes(raw.get("strokes"))
     lines = _lines(raw.get("lines"))
-    if numbers[0] is None or numbers[1] is None:
+    if numbers[0] is None or numbers[1] is None or until is None:
         return None
     if strokes is None or lines is None or not (strokes or lines):
         return None
-    return Item(name, display, strokes, lines, color, numbers[0], numbers[1])
+    return Item(name, display, strokes, lines, color, numbers[0], numbers[1], until, fresh)
 
 
 def _number(raw: Any, most: float) -> "float | None":
@@ -237,19 +246,19 @@ def _lines(raw: Any) -> "tuple[tuple[str, Rect], ...] | None":
     return tuple(out)
 
 
-def schedule(items: Sequence[Item], seconds: float) -> "list[list[tuple[float, float]]]":
+def schedule(items: Sequence[Item], now: float) -> "list[list[tuple[float, float]]]":
     """For each item, each part's ``(start, length)`` in seconds: its strokes, then its lines,
     so the ghost that signs a text is there before the text.
 
     One after the other, in order, the whole of it within :data:`SCENE_SECS` and within half
-    of the scene's *seconds*, so each item is there for a while.
+    of the shortest time an item has from *now*, so each item is there for a while.
     """
     lengths: list[list[float]] = []
     for item in items:
         parts = [_clamped(_length(s) / STROKE_SPEED) for s in item.strokes]
         lengths.append(parts + [_clamped(rect[2] / TEXT_SPEED) for _text, rect in item.lines])
     total = sum(sum(parts) for parts in lengths)
-    within = min(SCENE_SECS, seconds / 2)
+    within = min([SCENE_SECS, *(max(0.0, item.until - now) / 2 for item in items)])
     squeeze = min(1.0, within / total) if total > 0 else 1.0
     out: list[list[tuple[float, float]]] = []
     at = 0.0
@@ -310,14 +319,21 @@ class DrawingWindows:
         self._app: Any = None
         self._windows: list[_Window] = []
         self._shown: dict[str, _Shown] = {}
-        #: When the scene ends, and until when the last read of the screen allows it.
-        self._until = 0.0
-        self._late = 0.0
+        #: How many items of the last scene were made, also those whose time ran out meanwhile.
+        self.taken = 0
+        #: When the screen was last read, and whether that was too long ago as it was last asked.
+        self._read_at = 0.0
+        self._stale = False
 
     @property
     def count(self) -> int:
-        """How many items are on the screen."""
+        """How many items there are."""
         return len(self._shown)
+
+    @property
+    def in_sight(self) -> bool:
+        """Whether they are to be seen: the reading they are on is new enough."""
+        return not self._stale
 
     def start(self) -> bool:
         """Become an app that has no Dock icon and is never in front. ``False`` on failure."""
@@ -336,23 +352,20 @@ class DrawingWindows:
 
     def apply(self, command: "dict[str, Any]") -> None:
         """Do one command. A fault while drawing takes everything down."""
-        now, kind, late = self._clock(), command.get(OVERLAY_CMD_KEY), command.get("late")
-        if kind in (CMD_SCENE, CMD_KEEP):
-            self.tick()  # what is over by now is not renewed
-            self._late = _number(late, now + LATE_SECS) or 0.0
-        if kind == CMD_SCENE and now >= self._late:
-            self.clear()  # it waited too long to be shown
-        elif kind == CMD_SCENE:
-            pool = self._send(self._send(self._cls("NSAutoreleasePool"), "alloc"), "init")
-            try:
-                seconds = _number(command.get("seconds"), float(MAX_SECONDS)) or 0.0
-                self._until = now + seconds
-                self._draw(*read_scene(command), seconds)
-            except Exception:
-                logger.debug("drawing: a scene failed", exc_info=True)
-                self.clear()
-            finally:
-                self._send(pool, "drain", returns=None)
+        kind, at = command.get(OVERLAY_CMD_KEY), _number(command.get("at"), self._clock()) or 0.0
+        if kind == CMD_KEEP:
+            self._read_at = at
+            self.tick()
+        if kind != CMD_SCENE:
+            return
+        pool = self._send(self._send(self._cls("NSAutoreleasePool"), "alloc"), "init")
+        try:
+            self._draw(*read_scene(command), at)
+        except Exception:
+            logger.debug("drawing: a scene failed", exc_info=True)
+            self.clear()
+        finally:
+            self._send(pool, "drain", returns=None)
 
     def measure(self, command: "dict[str, Any]") -> "list[list[float]]":
         """For each ``[text, size]`` of ``texts``, where each character begins and the text
@@ -383,9 +396,14 @@ class DrawingWindows:
         return out
 
     def tick(self) -> None:
-        """Take everything down at the scene's end, and when no read of the screen allows it."""
-        if self._shown and self._clock() >= min(self._until, self._late):
-            self.clear()
+        """Take each item down at its end, and all out of sight on an old reading."""
+        now = self._clock()
+        was, self._stale = self._stale, now - self._read_at > STALE_SECS
+        over = [name for name, shown in self._shown.items() if now >= shown.item.until]
+        for name in over:
+            self._remove(name)
+        if over or was != self._stale:
+            self._order()
 
     def clear(self) -> None:
         """Take every item down. The windows go first, so nothing shows while they empty."""
@@ -393,6 +411,7 @@ class DrawingWindows:
             self._show(window, False)
         for name in list(self._shown):
             self._remove(name)
+        self.taken = 0
 
     def close(self) -> None:
         """Take everything down and close the windows."""
@@ -410,22 +429,33 @@ class DrawingWindows:
 
     # ── drawing ──
 
-    def _draw(self, displays: tuple[Rect, ...], items: tuple[Item, ...], seconds: float) -> None:
+    def _draw(self, displays: tuple[Rect, ...], items: tuple[Item, ...], at: float) -> None:
         if [w.frame for w in self._windows] != list(displays):
             self.close()
             self._windows = [self._window(rect, displays[0][3]) for rect in displays]
-        wanted = {item.id for item in items}
-        for name in [n for n in self._shown if n not in wanted]:
+        # What moves is made anew, and must not fade on the way.
+        self._send(
+            self._cls("CATransaction"), "setDisableActions:", (ctypes.c_bool, True), returns=None
+        )
+        now = self._clock()
+        wanted = {item.id: item for item in items}
+        for name in [n for n, shown in self._shown.items() if wanted.get(n) != shown.item]:
             self._remove(name)
-        new = [item for item in items if item.id not in self._shown]
-        moving = not self._reduce_motion()
-        for item, times in zip(new, schedule(new, seconds)):
-            window = self._windows[item.display]
+        fresh = [item for item in items if item.fresh and item.id not in self._shown]
+        rows = [] if self._reduce_motion() else schedule(fresh, now)
+        times = {item.id: row for item, row in zip(fresh, rows)}
+        for item in items:
+            if item.id in self._shown:
+                self._shown[item.id].item = item
+                continue
             layers: list[Any] = []
             # Kept before it is filled, so a fault half way still finds its layers.
-            self._shown[item.id] = _Shown(layers, item.display)
-            self._add(item, window, times if moving else [], layers)
-        self.tick()  # to make the layers may have taken all the time there was
+            self._shown[item.id] = _Shown(layers, item)
+            self._add(item, self._windows[item.display], times.get(item.id, []), layers)
+        self.taken = len(self._shown)
+        # Only now: a newer reading brings nothing back that this scene is to take away.
+        self._read_at = at
+        self.tick()
         self._order()
         self._send(self._cls("CATransaction"), "flush", returns=None)
 
@@ -614,8 +644,8 @@ class DrawingWindows:
         return _Window(rect, window, root, scale if good else 1.0)
 
     def _order(self) -> None:
-        """Show each window while it has an item, without coming to the front."""
-        used = {shown.display for shown in self._shown.values()}
+        """Show each window while it has an item to be seen, without coming to the front."""
+        used = set() if self._stale else {shown.item.display for shown in self._shown.values()}
         for index, window in enumerate(self._windows):
             self._show(window, index in used)
 
@@ -718,7 +748,7 @@ def serve(windows: DrawingWindows) -> int:
                 )
                 continue
             windows.apply(command)
-            _say(f"{DRAWN_LINE} {windows.count}")
+            _say(f"{DRAWN_LINE} {windows.taken} {int(windows.in_sight)}")
     finally:
         windows.close()
 

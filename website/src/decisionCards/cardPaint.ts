@@ -20,7 +20,9 @@ export function pageCss(c: PageColours): string {
     `:root{color-scheme:light;--surface:${c.surface};--ink:${c.ink};--muted:${c.muted};--accent:${c.accent};${FONTS}}` +
     '*,*::before,*::after{box-sizing:border-box;animation:none!important;transition:none!important}' +
     'html,body{margin:0;background:transparent;color:var(--ink);font:14px/1.45 var(--font-sans);overflow-wrap:break-word}' +
-    'p{margin:0}'
+    // A drawing with a width of its own shrinks to a narrower card, and a picture keeps its shape.
+    'p{margin:0}body>*,svg,img{max-width:100%}' +
+    ':where(img[width]){height:auto}:where(img){object-fit:contain}'
   )
 }
 

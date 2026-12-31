@@ -61,6 +61,7 @@ __all__ = [
     "is_shared_crew_teammate",
     "is_ssm_guest_request",
     "is_terminal_request",
+    "owner_only_config_key_refusal",
     "may_ask_bot_undo",
     "owner_rule_of",
     "principal_id_of",
@@ -80,6 +81,22 @@ def is_admission_config_key(path: str) -> bool:
     """Whether config key *path* opens a listener or a tunnel, or is an allow-list."""
     rule = owner_rule_for_config_key(path)
     return rule is not None and rule.action == "config.access"
+
+
+def owner_only_config_key_refusal(key: str) -> str | None:
+    """Why config key *key* is the machine owner's to write, or ``None`` when it is not.
+
+    The one answer the config route (``core_config_patch``) and a change card's press
+    (``change_cards_press_rules``) give everyone but the machine owner.
+    """
+    rule = owner_rule_for_config_key(key)
+    if rule is None:
+        return None
+    if key == "instances" or key.startswith("instances."):
+        return "only the Crew owner can manage remote crews"
+    if rule.action == "config.access":
+        return "only the Crew owner can change who may reach this Crew"
+    return "only the Crew owner can change this security setting"
 
 
 def owner_rule_of(request: Any) -> OwnerRule | None:

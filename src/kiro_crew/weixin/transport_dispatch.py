@@ -35,6 +35,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_switch_command import LiveDefaultAgent
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.sections import _normalize_threshold_pair
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
@@ -145,6 +146,8 @@ class WeixinDispatcher:
     construction.
     """
 
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         *,
@@ -156,7 +159,7 @@ class WeixinDispatcher:
         typing_cache: "TypingTicketCache | None" = None,
         agent: str | None = None,
         conv_log: "ConversationLog | None" = None,
-        approval_mode: str = APPROVAL_INTERACTIVE,
+        approval_mode: ApprovalModeSource = APPROVAL_INTERACTIVE,
     ) -> None:
         self.sessions = sessions
         self.ctx_builder = ctx_builder

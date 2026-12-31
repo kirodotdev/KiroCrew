@@ -26,9 +26,9 @@ to press. Three things do that:
 3. **Clear guidance.** Which answer would you give? Say why in a few words they can see: the
    badge gives no reason.
 
-The whole card, buttons too, fits a small phone at one look, about 450px. Say each fact
-once: in the picture, in words or in an `effect`. Cut words, not a fact that could change
-the answer.
+The whole card, buttons too, fits a common phone at one look, about 600px. Over 680px it is
+refused. Say each fact once: in the picture, in words or in an `effect`. Cut words, not a
+fact that could change the answer.
 
 Make a card that could only come from this project: your Dashboard page's look, and the
 question's own world in the picture.
@@ -40,9 +40,8 @@ already: do not send it again.
 
 SVG takes plain shapes, text and gradients, and dashes written on the shape: no clip path,
 mask, filter or `<use>`, and draw hatching as lines, not as a `<pattern>`. Each `effect`
-adds about 60px below the drawing, which the picture you get does not show. Without a
-Dashboard page of your own, colour with the four variables only, so it reads in light and
-dark.
+adds about 60px below the drawing. Without a Dashboard page of your own, colour with the
+four variables only, so it reads in light and dark.
 
 ## When a card
 

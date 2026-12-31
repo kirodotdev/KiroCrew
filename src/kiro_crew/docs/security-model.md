@@ -98,8 +98,8 @@ pre-approves its work-ledger tools. The browser's `js`, `cdp`, `http_get` and
 YOLO ([Browser control](browser-control.md#what-the-agent-can-do-to-a-page)),
 and a governance policy that covers a pre-approved tool takes its pre-approval
 away. To make Kiro Crew's own tools ask, name one of them in
-`hooks.confirm_tools` (for example `@kirocrew-core/send_message`). From the next
-restart every agent Kiro Crew builds, a Bot's own chat included, loses the whole
+`hooks.confirm_tools` (for example `@kirocrew-core/send_message`). Once you save
+it, every agent Kiro Crew builds, a Bot's own chat included, loses the whole
 `@kirocrew-core` pre-approval, and those tools reach the approval prompt like
 any other. That covers `@kirocrew-core` only: the schedule, guide and Bot tools
 need a pattern of their own.
@@ -724,8 +724,8 @@ Putting the layers and their limits together:
   [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)).
   Everywhere, set
   `agent.approval_mode="interactive"` so messaging channels ask before a tool call, or
-  deny it where they cannot ask, instead of auto-approving (restart Kiro Crew for it
-  to take effect), keep dashboard chats on Normal and Slack Code channels on `ask`,
+  deny it where they cannot ask, instead of auto-approving (it applies with no
+  restart), keep dashboard chats on Normal and Slack Code channels on `ask`,
   and set each Bot's
   **Permissions** to Normal, since a Bot with none set opens in Trust; and if
   outbound data is a concern, put the agent behind a network namespace or host

@@ -263,9 +263,11 @@ def _takes_effort(model: str, backend: str) -> bool:
 
 
 def _mode(cfg: Any, backend: str) -> str:
-    """BLOCKING. Approve for me, or what is stricter.
+    """BLOCKING. The start mode the owner chose for the panel, Approve for me with no choice,
+    or what is stricter.
 
-    Normal turned on for all chats, and Reads, are the owner's stricter choices and win. A
+    Normal turned on for all chats, and Reads, are the owner's choices for every chat and win
+    where they are stricter. A
     config that cannot be read may hold one, so the chat is then on Normal, as it is on a
     harness without Approve for me and where a governance profile judges its calls.
     """
@@ -275,15 +277,19 @@ def _mode(cfg: Any, backend: str) -> str:
     from kiro_crew.config.sections_dashboard import ALL_CHATS_NORMAL
     from kiro_crew.dashboard.approve_for_me import profile_binds
 
-    chosen = cfg.dashboard.default_approval_mode
-    if edition_locks.section_unread(cfg, "dashboard") or chosen == ALL_CHATS_NORMAL:
+    if edition_locks.section_unread(cfg, "dashboard", "computer_use"):
         return ""
-    if chosen == "trust_reads":
-        return "trust_reads"
+    panel = cfg.computer_use.desktop_agent.start_mode
+    every_chat = cfg.dashboard.default_approval_mode
+    if panel == "normal" or every_chat == ALL_CHATS_NORMAL:
+        return ""
+    # As every other new chat of the owner's, also under a profile.
+    if every_chat == "trust_reads":
+        return every_chat
     # The chat names no agent, so it runs the default one, which a profile may be bound to.
-    if backend not in ACP_BACKENDS_APPROVE_FOR_ME:
-        return ""
     agent = resolve_agent_bindings(cfg, validate_memory_files=False).kiro_agent
     if profile_binds("dashboard:chat", agent or ""):
         return ""
-    return "approve_for_me"
+    if panel == "approve_for_me" and backend not in ACP_BACKENDS_APPROVE_FOR_ME:
+        return ""
+    return panel

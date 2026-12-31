@@ -147,6 +147,51 @@ async def test_the_builtin_skill_sync_waits_for_the_rebuild(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_failed_builtin_skill_sync_releases_its_waiters(tmp_path, caplog):
+    with _boot(tmp_path) as (orch, rebuild, loader):
+        loader.sync_builtins.side_effect = OSError("copy failed")
+        orch._server_start_over.set()
+        await await_until(
+            asyncio.create_task(orch._init_services()), what="the services beside a held rebuild"
+        )
+        rebuild.release.set()
+
+        result = await await_until(orch._skills_sync_task, what="the failed skill sync")
+
+    assert result == []
+    assert "builtin-skill sync failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_ready_dashboard_state_exposes_the_same_pending_builtin_sync(tmp_path, monkeypatch):
+    import test_dashboard_server_startup_coverage as dashboard_harness
+
+    copied = threading.Event()
+    with _boot(tmp_path / "boot") as (orch, rebuild, loader):
+        loader.sync_builtins.side_effect = lambda: copied.wait(default_timeout()) and []
+        orch._server_start_over.set()
+        await await_until(asyncio.create_task(orch._init_services()), what="the services")
+        rebuild.release.set()
+        await async_wait_until(
+            lambda: loader.sync_builtins.called,
+            describe=lambda: "the built-in skill sync did not start",
+        )
+        try:
+            async with dashboard_harness._dashboard(
+                tmp_path / "dashboard",
+                monkeypatch,
+                builtin_skills_sync_task=orch._skills_sync_task,
+            ) as (_runner, state, _spies):
+                assert state.ready is True
+                assert state.builtin_skills_sync_task is orch._skills_sync_task
+                assert not state.builtin_skills_sync_task.done()
+                copied.set()
+                await await_until(orch._skills_sync_task, what="the released built-in skill sync")
+        finally:
+            copied.set()
+
+
+@pytest.mark.asyncio
 async def test_the_first_session_waits_for_the_builtin_skills_and_ready_does_not(
     tmp_path, monkeypatch
 ):

@@ -56,7 +56,8 @@ NOT_TAKEN = "This chat cannot take a request right now."
 @dataclass(frozen=True)
 class Ask:
     """The panel's newest ask of one chat, kept on the chat (``_ChatSlot._desktop_ask``) until
-    the turn of its own words takes it, once. A newer ask replaces it. In memory only."""
+    the turn of its own words started its run or did not. A newer ask replaces it. In memory only.
+    """
 
     #: The ``DesktopAgent`` that starts the run.
     agent: Any
@@ -66,6 +67,8 @@ class Ask:
     seen: "tuple[int, int]"
     #: When, on the gateway loop's clock. The time a fast run may take counts from here.
     at: float
+    #: When it arrived, by this computer's clock, as a Stop of the app says when it was pressed.
+    made: float = 0.0
     #: The app the person had in front (a ``FrontApp``, and once their turn starts what may be
     #: said of it, a ``PromptFront``). It says what the words are about, and
     #: decides nothing: each call checks its target as it is then.
@@ -75,14 +78,53 @@ class Ask:
 
 
 def _asked(turn: Any) -> "Ask | None":
-    """The ask that *turn*'s words are of, off its chat. Another message, or one that is not
-    the owner's own, leaves it there."""
+    """The ask that *turn*'s words are of: not another message, or one that is not the owner's
+    own."""
     ask = turn.slot._desktop_ask
     owners = turn._directive_owner_origin is True and turn._directive_user_origin is True
-    if ask is None or not owners or ask.send_id != _send_id(turn._current_replay_message):
+    send_id = _send_id(turn._current_replay_message)
+    if not owners or not send_id:
         return None
-    turn.slot._desktop_ask = None
+    if ask is None or ask.send_id != send_id:
+        return None
     return ask
+
+
+def _line(state: Any) -> Any:
+    """The requests that wait at *state*'s desktop agent, or ``None`` before it is bound."""
+    return getattr(getattr(state, "_desktop_agent", None), "line", None)
+
+
+def waits(state: Any, slot: Any, meta: Any) -> bool:
+    """Whether words sent to *slot* with *meta* are a request that waits its turn."""
+    line, send_id = _line(state), _send_id({"meta": meta})
+    return line is not None and bool(send_id) and line.expects(slot, send_id)
+
+
+def sent_again(state: Any, slot: Any, meta: Any) -> "web.Response | None":
+    """The answer to such words that came a second time: the entry they are already, or that they
+    are not taken where the person took that card back. ``None``: they came for the first time.
+    """
+    line = _line(state)
+    held = line.held_as(slot, _send_id({"meta": meta})) if line is not None else None
+    if held is None:
+        return None
+    if not held:
+        return refused(slot)
+    return web.json_response({"ok": True, "queued": True, "queue_id": held})
+
+
+def is_next(slot: Any, meta: Any) -> bool:
+    """Whether words sent to *slot* with *meta* are of the ask that starts now, ahead of what
+    waits."""
+    ask = slot._desktop_ask
+    return ask is not None and ask.send_id == _send_id({"meta": meta})
+
+
+def hold_words(state: Any, slot: Any, meta: Any, queue_id: str) -> None:
+    """Those words are the entry *queue_id* of *slot*'s queue now, and start with their turn."""
+    if (line := _line(state)) is not None:
+        line.hold(slot, _send_id({"meta": meta}), queue_id)
 
 
 def _person_asked(turn: Any) -> bool:
@@ -101,9 +143,14 @@ def _person_asked(turn: Any) -> bool:
         and not turn._turn_provenance_restored
         and not turn._card_origin
         and not turn._outside_text
-        and not turn._queued_entries
+        and _alone(turn._queued_entries)
         and not turn.regenerate_hint
     )
+
+
+def _alone(entries: "tuple[dict[str, Any], ...]") -> bool:
+    """Whether a turn's words did not wait, or waited as the one card they are, unedited."""
+    return not entries or (len(entries) == 1 and not entries[0].get("edit_rev"))
 
 
 def _send_id(row: Any) -> str:
@@ -114,10 +161,14 @@ def _send_id(row: Any) -> str:
 
 def is_request(slot: Any, row: Any) -> bool:
     """Whether *row* is a request of the desktop panel in its chat *slot*: it starts a run now,
-    or goes back to the panel, and never waits in the chat. Guidance for a turn that runs is
-    none: it is a steer as from any composer."""
-    ours = getattr(slot, "_origin", "") == DESKTOP_AGENT_ORIGIN
-    return ours and _send_id(row).startswith(REQUEST_ID_PREFIX)
+    or waits its turn where its ask said so (:func:`waits`), or goes back to the panel. Guidance
+    for a turn that runs is none: it is a steer as from any composer."""
+    return getattr(slot, "_origin", "") == DESKTOP_AGENT_ORIGIN and is_panel_request(row)
+
+
+def is_panel_request(row: Any) -> bool:
+    """Whether *row*'s sender named it as a request of the desktop panel."""
+    return _send_id(row).startswith(REQUEST_ID_PREFIX)
 
 
 def _is_new_request(turn: Any) -> bool:
@@ -131,17 +182,29 @@ def _is_new_request(turn: Any) -> bool:
     return first and is_request(turn.slot, turn._current_replay_message)
 
 
+async def settle(request: web.Request, answer: web.StreamResponse) -> None:
+    """The chat's *answer* to words that were sent with *request*. A request of the panel whose
+    words were refused holds up no other."""
+    if answer.status < 400 or (line := _line(request.app["state"])) is None:
+        return
+    from kiro_crew.dashboard.handlers._shared import read_bounded_json
+
+    body, _unreadable = await read_bounded_json(request, max_bytes=None)  # read once already
+    if (send_id := _send_id(body)).startswith(REQUEST_ID_PREFIX):
+        line.not_taken(send_id)
+
+
 def refused(slot: Any) -> web.Response:
     """The answer to the panel's words where the chat would keep them for later: nothing of
     them is kept. ``why`` names what the person can end, ``""`` for anything else."""
     from kiro_crew import crew_pause
     from kiro_crew.dashboard.chat_utils_injected_rows import signout_held
-    from kiro_crew.dashboard.queue_edit_hold import edit_hold_blocks_user_turn
+    from kiro_crew.dashboard.queue_edit_hold import being_edited
 
     why = ""
     if slot._desktop_stopping:
         why = "stopping"
-    elif edit_hold_blocks_user_turn(slot):
+    elif any(map(being_edited, slot._queue)):
         why = "editor"
     elif crew_pause.holds_slot(slot):
         why = "paused"
@@ -156,17 +219,28 @@ async def begin(turn: Any) -> bool:
     by a newer one or lost with a restart. Raises only on cancellation."""
     ask = _asked(turn)
     if ask is None and not _is_new_request(turn):
+        if getattr(turn.slot, "_origin", "") == DESKTOP_AGENT_ORIGIN:
+            from kiro_crew.dashboard.handlers.computer_use_desktop_agent import bound_agent
+
+            if (agent := bound_agent(turn.state)) is not None:
+                await agent.goes_on(turn.slot)
         return False
-    if ask is not None:
-        # From here on the ask names its app as judged now, for the prompt and a fast run.
-        ask = await ask.agent.judged(ask)
-    run = ask and await ask.agent.begin(turn.slot, ask)
+    try:
+        if ask is not None:
+            # From here on the ask names its app as judged now, for the prompt and a fast run.
+            ask = await ask.agent.judged(ask)
+        run = ask and await ask.agent.begin(turn.slot, ask)
+    finally:
+        if _asked(turn) is not None:
+            turn.slot._desktop_ask = None
     if run is not None:
         turn._desktop_began = (ask, run)
         return False
     from kiro_crew.dashboard import desktop_replies
 
     _reply(turn, await desktop_replies.not_begun(turn), "not-done")
+    if (line := _line(turn.state)) is not None:
+        line.not_begun(_send_id(turn._current_replay_message))
     return True
 
 
@@ -198,7 +272,7 @@ def _reply(turn: Any, words: str, ending: str = "") -> None:
 
 
 async def _run(turn: Any, ask: Ask, began: Any) -> Any:
-    from kiro_crew.computer_use.desktop_agent import addressed, decide, loop, moves
+    from kiro_crew.computer_use.desktop_agent import decide, loop, moves
     from kiro_crew.computer_use.live_source import driving
 
     # Before anything reads the words: a run is for a short request.
@@ -210,7 +284,7 @@ async def _run(turn: Any, ask: Ask, began: Any) -> Any:
     from kiro_crew.decisions import gate
 
     caps = gate.capabilities()
-    if caps is None or not addressed.qualifies(caps):
+    if caps is None or not decide.qualifies(caps):
         return None
     env = _Env(turn, caps.latency_ms)
     try:
@@ -249,10 +323,10 @@ async def warm(session_key: str) -> None:
     """Open the decision model's connection as the panel is summoned, so the first question
     of a run does not wait for a handshake. Sends no text, and only where a run would send
     (``gate.warm``). Never raises but on cancellation."""
-    from kiro_crew.computer_use.desktop_agent import addressed, decide
+    from kiro_crew.computer_use.desktop_agent import decide
     from kiro_crew.decisions import gate
 
-    if addressed.qualifies(gate.capabilities()):
+    if decide.qualifies(gate.capabilities()):
         await gate.warm(decide.POINT, session_key=session_key)
 
 
@@ -444,10 +518,15 @@ __all__ = [
     "DESKTOP_RUN_PREFIX",
     "begin",
     "delivered",
+    "is_next",
     "is_request",
     "refused",
+    "sent_again",
+    "settle",
     "summary",
+    "hold_words",
     "take",
     "tell",
+    "waits",
     "warm",
 ]

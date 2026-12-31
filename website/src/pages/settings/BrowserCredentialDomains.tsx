@@ -63,7 +63,7 @@ export function BrowserCredentialDomains({ domains, provider, disabled, onChange
     <div>
       <SettingsField
         label={i18nT('pages.settings.browserPanel.cred_domains_label')}
-        hint={i18nT('pages.settings.browserPanel.cred_domains_hint', { provider })}
+        hint={i18nT('pages.settings.browserPanel.cred_domains_tip')}
         configKey="browser.credentials.domains"
         controlId={inputId}
       >

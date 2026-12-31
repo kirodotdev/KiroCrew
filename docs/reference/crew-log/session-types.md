@@ -1440,9 +1440,9 @@ the routes still read that cache.
 | `worker_instance_id` | string | optional | The remote crew the bound worker runs on, set by a remote `bind` beside `worker_session_key` (then the peer's slot key). | |
 | `retired_bindings` | array of object | optional | The remote bindings the hub retired, oldest first, set by `retire` and `destroy`. Each holds the pair, its branch, state (retired or destroyed), reason and stamps; `retire` logs the pair as empty when it left the item unbound. | |
 | `fails` | int | optional | The item's failed-verdict count, when it moved. | |
-| `status` | string | optional | The worker's status, set by `report`. | `progress`, `done`, `blocked`, `question`, `reply` (closed) |
-| `reason` | string | optional | Why a `blocked` or `question` report waits on a person, set by `report`. A report without it clears the item's reason. | `approval`, `needs_human` (closed) |
-| `wake_at` | string | optional | When a `progress` report's worker will resume, set by `report`. A report without it clears the item's `wake_at`, and so does a `bind`: the newly bound worker has not reported yet. | |
+| `status` | string | optional | The worker's status, set by `report`. A `bind` clears it: the newly bound worker has not reported yet. A worker-log `report` stamped before that `bind`, or in its millisecond by a worker other than the one it bound, does not set it again, nor `reason` or `wake_at`. | `progress`, `done`, `blocked`, `question`, `reply` (closed) |
+| `reason` | string | optional | Why a `blocked` or `question` report waits on a person, set by `report`. A report without it clears the item's reason, and so does a `bind`. A worker-log `report` stamped before the latest `bind`, or in its millisecond by a worker other than the one it bound, leaves it alone. | `approval`, `needs_human` (closed) |
+| `wake_at` | string | optional | When a `progress` report's worker will resume, set by `report`. A report without it clears the item's `wake_at`, and so does a `bind`: the newly bound worker has not reported yet. A worker-log `report` stamped before the latest `bind`, or in its millisecond by a worker other than the one it bound, leaves it alone. | |
 | `deliverables` | array of object | optional | The item's whole list of reported files and links, newest first (`seq`, `ref`, `at`), set by `report`. A row a remote worker reported also carries its crew (`worker_instance_id`). A report without it keeps the item's list. | |
 | `discussion` | object | optional | Where a discussion the worker hosts stands, set by report: phase, round, minutes, direction, agreed, disputed, checking, recent and thread, checked for shape by the fold. A report without it clears the item's discussion. | |
 | `summary` | string | optional | The worker's summary, set by `report`. | |
@@ -1454,6 +1454,7 @@ the routes still read that cache.
 | `event_ts` | string | optional | The store's stamp on that event. | |
 | `created_at` | string | optional | The item's committed creation stamp, carried by `create`. | |
 | `last_report_at` | string | optional | The item's committed last-report stamp, carried by `report`. | |
+| `last_report_status` | string | optional | On a baseline entry: the status of the item's last report, which a bind keeps. | `progress`, `done`, `blocked`, `question`, `reply` (closed) |
 | `received_at` | string | optional | On a report the hub ingested from a remote peer: the hub's clock when it filed it (`last_report_at` is then the peer's stamp). The quiet-window rules measure from it. A report without it clears the item's `received_at`. | |
 | `closed_at` | string | optional | The item's committed close stamp, carried by `close`. | |
 | `decided_at` | string | optional | The item's committed decide stamp, carried by `decide`. | |
