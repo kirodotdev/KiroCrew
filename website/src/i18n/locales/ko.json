@@ -23197,6 +23197,7 @@
   },
   "desktopAgent": {
     "ask": "{{productName}}에게 질문",
+    "icon_size": "아이콘 크기",
     "open_ask_app": "열기",
     "open_ask_app_failed": "‘{{productName}}에게 질문’을 열 수 없습니다",
     "talk": {

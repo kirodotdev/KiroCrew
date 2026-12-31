@@ -347,12 +347,19 @@ declare global {
     onStopOtherVoice: (cb: () => void) => () => void
     /** The panel takes the microphone; the app tells every other window. */
     claimMic: () => void
-    /** The size of what the panel shows; the app clamps it and resizes the
-     *  panel window: its top-left corner fixed when `pinsPanelOrigin`, else
-     *  its top edge and center. Resolves true once the window has taken it,
+    /** How large the person made the panel's icon by its grip, in CSS pixels, as the app keeps
+     *  it now, and the smallest, the largest and the usual size. Null where this is not the
+     *  panel, absent in an app that predates it: the icon has its usual size there. */
+    iconSize?: () => { size: number; least: number; most: number; usual: number } | null
+    /** The person chose another size for the icon. Absent with `iconSize`. */
+    keepIconSize?: (size: number) => void
+    /** The size of what the panel shows, and how large it draws the icon in it (*icon*), which
+     *  the app centers on the display; the app clamps it and resizes the
+     *  panel window: its top-left corner fixed when `pinsPanelOrigin` while the icon keeps
+     *  its size, else its top edge and center. Resolves true once the window has taken it,
      *  the room it has in CSS pixels when its display holds less, and
      *  false when it was refused. Absent in an app that predates it. */
-    setPanelSize?: (size: { width: number; height: number }) => Promise<boolean | { width: number; height: number }>
+    setPanelSize?: (size: { width: number; height: number; icon?: number }) => Promise<boolean | { width: number; height: number }>
     /** This app keeps the panel window's top-left corner on a new size, so
      *  the page pins its orb there and grows right and down. Absent in an
      *  older app, whose window keeps its top edge and center: the page there

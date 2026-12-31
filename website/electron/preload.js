@@ -467,6 +467,10 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
     // A run nobody at the panel started: this shell shows a hidden panel with the report of it
     // (`show`) and says whether it is there. An older one would drop `show` and still answer yes.
     bringsUpRuns: true,
+    // The size the person gave the panel's icon, and the ones they can choose between: at
+    // once, since the page asks before it draws. Null where this is not the panel.
+    iconSize: () => ipcRenderer.sendSync("desktop-agent:icon-size"),
+    keepIconSize: (size) => ipcRenderer.send("desktop-agent:keep-icon-size", size),
     getConfig: () => ipcRenderer.invoke("desktop-agent:get-config"),
     setConfig: (cfg) => {
       const request = {};
@@ -520,13 +524,13 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
     },
     onStopOtherVoice: (cb) => subscribe("desktop-agent:stop-other-voice", cb),
     claimMic: () => ipcRenderer.send("desktop-agent:claim-mic"),
-    // The panel page's measured size; the main process clamps it and answers
-    // once the window has taken it.
+    // The panel page's measured size, and how large it draws the icon in it; the main
+    // process clamps them and answers once the window has taken the size.
     setPanelSize: (size) => {
       if (!size || typeof size !== "object") return Promise.resolve(false);
-      const { width, height } = size;
+      const { width, height, icon } = size;
       if (!Number.isFinite(width) || !Number.isFinite(height)) return Promise.resolve(false);
-      return ipcRenderer.invoke("desktop-agent:panel-size", { width, height });
+      return ipcRenderer.invoke("desktop-agent:panel-size", Number.isFinite(icon) ? { width, height, icon } : { width, height });
     },
     // The agent's open_in_app: the main window comes up on a session or a
     // dashboard page. Answers whether it showed it, null where this is not the panel.

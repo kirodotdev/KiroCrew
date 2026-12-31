@@ -23787,6 +23787,7 @@
   },
   "desktopAgent": {
     "ask": "{{productName}} uygulamasına sorun",
+    "icon_size": "Simge boyutu",
     "open_ask_app": "Aç",
     "open_ask_app_failed": "“{{productName}} uygulamasına sorun” açılamadı",
     "talk": {

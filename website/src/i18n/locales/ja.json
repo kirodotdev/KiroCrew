@@ -23197,6 +23197,7 @@
   },
   "desktopAgent": {
     "ask": "{{productName}} に質問",
+    "icon_size": "アイコンのサイズ",
     "open_ask_app": "開く",
     "open_ask_app_failed": "「{{productName}} に質問」を開けませんでした",
     "talk": {

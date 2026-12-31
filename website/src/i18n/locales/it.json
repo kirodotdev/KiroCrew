@@ -24277,6 +24277,7 @@
   },
   "desktopAgent": {
     "ask": "Chiedi a {{productName}}",
+    "icon_size": "Dimensione dell’icona",
     "open_ask_app": "Apri",
     "open_ask_app_failed": "Impossibile aprire «Chiedi a {{productName}}»",
     "talk": {
