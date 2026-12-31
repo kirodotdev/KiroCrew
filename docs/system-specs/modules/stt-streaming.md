@@ -552,8 +552,7 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
 The semantic endpointer sends each finished phrase to a background session-LLM
 turn (`run_bg_oneliner`, `sel_source="stt_endpointing"`). That is fine for the
 person's own dictation, which they chose to send, and wrong for a capture that hears
-the room: the desktop agent's hands-free session must keep what it hears on this
-machine until its addressee check has judged it. So a stream opened with
+the room: the desktop agent's hands-free session ends each phrase with no model in the way. So a stream opened with
 `?endpoint=vad` (`stt_stream_endpointer.ENDPOINT_QUERY`, `ENDPOINT_VAD`) gets
 `_VadEndpointer` from `_build_endpointer` before `stt.endpointing` is read, on every
 streaming path (`local`, `apple`, `transcribe`, a registered provider, and the
@@ -564,8 +563,7 @@ adapted streams), and never the semantic `_Endpointer`. It calls no model:
   relay sends the final, then `after_audio_final` sends its frame, before any newer
   transcript. That holds while the decoder is still behind speech heard since:
   that speech followed the silence and is the next utterance's, so holding the
-  frame for it would make the client take both as one, and a leading name on the
-  first would carry the second to the agent with no check of its own. Speech past
+  frame for it would make the client take both as one, and the first would wait for the second. Speech past
   that final's audio already confirmed (`can_submit` false) means the next
   utterance began before the frame went, so the frame says `next_began`: the
   client cannot date that utterance by when the frame arrived. A final the
@@ -608,8 +606,7 @@ adapted streams), and never the semantic `_Endpointer`. It calls no model:
 
 The client never runs AI Cleanup on a duplex capture either
 ([Tidying a finished transcript](#tidying-a-finished-transcript)), so on such a
-stream the speech recognizer is the only thing the words reach before the
-addressee check. Tests: `test_stt_endpointing.py` (the vad tests: two utterances on
+stream the speech recognizer is the only thing the words reach before they are sent. Tests: `test_stt_endpointing.py` (the vad tests: two utterances on
 one stream with `stt.endpointing` on and off and zero judgments, a local final that lands after the next onset still ending its own utterance first with `next_began`, no mark once the decoder has caught up, the decoder hold for a cut final,
 the silence wait, a request spoken across the `local` length ceiling and the builder), `test_stt_vad_endpoint_audio.py` (the hold while
 the audio holds speech or a partial waits for its final, through the helper driver
@@ -1523,8 +1520,8 @@ through -- a setting that is honoured only sometimes is a decoration.
 Polish runs only in the chat composer (`useComposerVoice.polishDictation`):
 comment-box dictation skips it ([Comment-box dictation](#comment-box-dictation)),
 and so does a duplex capture (`startVoice({ duplex: true })`, the desktop agent's
-hands-free session), at both of its sites: its words may be other people talking
-until the addressee check takes them, and the `stt.polish` consent covers the
+hands-free session), at both of its sites: its words go to the agent as each phrase
+ends, with no model in the way, and the `stt.polish` consent covers the
 person's own dictation only. The skip is per capture, so the next ordinary capture
 polishes again.
 

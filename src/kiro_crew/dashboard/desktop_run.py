@@ -198,7 +198,7 @@ def _reply(turn: Any, words: str, ending: str = "") -> None:
 
 
 async def _run(turn: Any, ask: Ask, began: Any) -> Any:
-    from kiro_crew.computer_use.desktop_agent import addressed, decide, loop, moves
+    from kiro_crew.computer_use.desktop_agent import decide, loop, moves
     from kiro_crew.computer_use.live_source import driving
 
     # Before anything reads the words: a run is for a short request.
@@ -210,7 +210,7 @@ async def _run(turn: Any, ask: Ask, began: Any) -> Any:
     from kiro_crew.decisions import gate
 
     caps = gate.capabilities()
-    if caps is None or not addressed.qualifies(caps):
+    if caps is None or not decide.qualifies(caps):
         return None
     env = _Env(turn, caps.latency_ms)
     try:
@@ -249,10 +249,10 @@ async def warm(session_key: str) -> None:
     """Open the decision model's connection as the panel is summoned, so the first question
     of a run does not wait for a handshake. Sends no text, and only where a run would send
     (``gate.warm``). Never raises but on cancellation."""
-    from kiro_crew.computer_use.desktop_agent import addressed, decide
+    from kiro_crew.computer_use.desktop_agent import decide
     from kiro_crew.decisions import gate
 
-    if addressed.qualifies(gate.capabilities()):
+    if decide.qualifies(gate.capabilities()):
         await gate.warm(decide.POINT, session_key=session_key)
 
 

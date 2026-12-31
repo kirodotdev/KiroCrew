@@ -432,6 +432,8 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_AX, "AXValueGetTypeID", _CF_TYPE_ID, []),
     (LIB_AX, "AXValueGetType", c_int32, [c_void_p]),
     (LIB_AX, "AXValueGetValue", c_bool, [c_void_p, c_int32, c_void_p]),
+    # Create-Rule (+1): the box of a range that :func:`ax_set_range` writes.
+    (LIB_AX, "AXValueCreate", c_void_p, [c_int32, c_void_p]),
     # Settability, the only way to tell a read-only text field from an editable
     # one — an ``AXTextField`` the app has disabled for input still reports
     # ``AXEnabled=true`` and still advertises a value.

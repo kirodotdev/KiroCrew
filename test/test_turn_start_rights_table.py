@@ -102,6 +102,9 @@ SITES: dict[str, str] = {
         "owner only: the Crew API takes the owner's token or a grant's, never a teammate's"
     ),
     "dashboard/crew_api_schedule_runs.py::_turn::_run_chat": "no person: a schedule",
+    "dashboard/gateway_wake.py::start_turn::enqueue_or_run_prompt": (
+        "no person: a terminal command's end or a change card's outcome"
+    ),
     "dashboard/handlers/kas_workflows.py::_send_reconnect::enqueue_or_run_prompt": (
         "no person: a workflow's reconnect"
     ),
@@ -128,9 +131,6 @@ SITES: dict[str, str] = {
         "no person: a peer session"
     ),
     "dashboard/session_deliver.py::_run_peer_chat::_run_chat": "no person: a peer session",
-    "dashboard/terminal_run_wake.py::_start::enqueue_or_run_prompt": (
-        "no person: a terminal command's end"
-    ),
     "slack/gateway_runtime/nudge_dashboard_fire.py::_run_dashboard_turn::_run_chat": (
         "no person: a nudge"
     ),

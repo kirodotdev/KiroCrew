@@ -647,7 +647,6 @@ describe('every api method issues one well-formed /api request', () => {
     'projectTree',
     'sessionFiles',
     'sessionFileDiff',
-    'desktopAgentAddressed',
     // A Stop sent once under its own 45 s deadline (it takes no caller signal).
     'runBackgroundJobStop',
   ])

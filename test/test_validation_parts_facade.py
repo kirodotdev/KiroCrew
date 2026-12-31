@@ -97,7 +97,7 @@ _BASE_DEFINED = frozenset("""
     MONITOR_WATCH_SCHEMA McpTextContent NOTHING_TO_DO_SCHEMA
     PANEL_PUBLISH_SCHEMA PANEL_TEMPLATES_SCHEMA PINNED_MEMORY_SCHEMA PROPOSE_HOOK_SCHEMA
     QUALIFIED_MODEL_PATTERN
-    QUEUE_ENTRY_ID_MAX_CHARS MAX_OPEN_IN_APP_TARGET MAX_SCREEN_DRAW_ITEMS MAX_SCREEN_DRAW_SECONDS SCREEN_CLEAR_SCHEMA SCREEN_DRAW_SCHEMA MAX_SESSIONS_FIND_QUERY OPEN_IN_APP_SCHEMA SESSIONS_FIND_SCHEMA SESSIONS_OVERVIEW_SCHEMA
+    QUEUE_ENTRY_ID_MAX_CHARS MAX_OPEN_IN_APP_TARGET MAX_SCREEN_CLEAR_IDS MAX_SCREEN_DRAW_ITEMS SCREEN_CLEAR_SCHEMA SCREEN_DRAW_SCHEMA MAX_SESSIONS_FIND_QUERY OPEN_IN_APP_SCHEMA SESSIONS_FIND_SCHEMA SESSIONS_OVERVIEW_SCHEMA
     READ_SLACK_HISTORY_SCHEMA READ_SLACK_PROFILE_SCHEMA REGISTERED_AGENT_NAME_RE
     REGISTER_HOOK_SCHEMA
     REQUEST_SERVER_SCHEMA RESET_CONVERSATION_SCHEMA RESOURCE_STATUS_SCHEMA ROUTE_CREW_SCHEMA
@@ -170,7 +170,7 @@ _BASE_DEFINED = frozenset("""
     infer_use_case is_registered_agent_name is_valid_followup_branch judge_is_off
     max_section_label
     normalize_lesson_category normalize_theme_consent_sha normalize_unicode sanitize_json_values
-    sanitize_response sanitize_string strip_hidden_unicode validate_api_body
+    sanitize_keeping_edges sanitize_response sanitize_string strip_hidden_unicode validate_api_body
     validate_ask_user_question validate_field validate_jsonrpc_request validate_jsonrpc_response
     validate_judge_spec validate_mcp_tool_arguments validate_string_field validate_tool_args
     """.split())

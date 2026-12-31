@@ -778,7 +778,11 @@ way the hook store does, keeps every other top-level key (webhook resume context
 leaves skill-only hooks alone; the dashboard import
 calls it too and lists the names in `disabled_hooks`. The dashboard import leaves out a
 `hooks.json` that the hook store cannot load and names it in `refused_merges`, so this
-install's file stays. A server in the staged data-home
+install's file stays. Where a Replace would put it over a file that loads whole, one entry that
+the store leaves out, or two with one id, is enough for that (`portability._hooks_left_out`, the
+rule of `persisted_hook_store`), and so is an enabled PreToolUse hook whose matcher or
+command is not text or whose `run_count` is not a number, which blocks every tool call. The import's answer names up to five such entries. A file that it takes is
+written as UTF-8, the one encoding the webhook readers take. A server in the staged data-home
 `mcp.json` that is not already muted and carries any key but `timeout` and `timeoutMs` (an
 entry with no launch of its own is merged over a same-named server another file declares,
 so its `args`, `env`, `autoApprove`, `disabled` or `disabledTools` would change that server) gets `disabled` true from

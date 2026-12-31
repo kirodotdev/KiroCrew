@@ -1100,6 +1100,10 @@ async def read_state(
     kind: str, params: dict[str, Any], evidence: list[dict[str, Any]], *, state: Any, app: Any
 ) -> dict[str, Any]:
     """The gateway's read of what *params* replaces (or, with *evidence*, what it made)."""
+    if kind == catalog.KIND_RESTART_GATEWAY:
+        from kiro_crew.dashboard.pending_restart import snapshot
+
+        return await snapshot(params, state=state, app=app)
     if kind in (catalog.KIND_SCHEDULE_CREATE, catalog.KIND_SCHEDULE_UPDATE):
         job_id = params.get("id") if kind == catalog.KIND_SCHEDULE_UPDATE else None
         if kind == catalog.KIND_SCHEDULE_CREATE:

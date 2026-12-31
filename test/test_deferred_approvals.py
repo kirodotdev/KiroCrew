@@ -56,6 +56,7 @@ from kiro_crew.dashboard import (
     chat_runner,
     chat_tool_data,
     deferred_approvals,
+    gateway_wake,
     session_approvals,
     slot_retention,
     stop_report_hold,
@@ -1280,7 +1281,7 @@ async def test_a_finished_terminal_command_starts_its_turn_past_an_open_card(
     def look(ctx: TurnContext) -> None:
         # As once the turn is over: only the card is left.
         ctx.state.pending_coordinator_approvals = lambda _key: []
-        monkeypatch.setattr(terminal_run_wake, "_free", lambda _slot: True)
+        monkeypatch.setattr(gateway_wake, "free", lambda _slot: True)
         monkeypatch.setattr(chat_handlers, "subagents_hold_user_messages", lambda *_a: False)
         monkeypatch.setattr(chat_runner, "idle_slot_admits_drain", lambda *_a: True)
         idle.append(terminal_run_wake._idle(ctx.state, ctx.slot))

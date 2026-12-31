@@ -13,10 +13,12 @@ and this module never imports it.
 
 from __future__ import annotations
 
+import copy
 import re
 from typing import Any
 
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew.change_card_restart import DECLINED_IN_KEY, PERSON_ASKS_KEY, shown_in
 from kiro_crew.dashboard.signed_json_store import canonical
 
 CARD_TTL_SECONDS = 24 * 60 * 60
@@ -97,10 +99,14 @@ _PRIVATE_KEYS = frozenset(
         "inflight",
         "reported_status",
         "reported_outcome",
+        "heard_in",
         "dismissed",
         "finished_at",
         "context",
         "applied_by",
+        "raised_on_person_turn",
+        PERSON_ASKS_KEY,
+        DECLINED_IN_KEY,
     }
 )
 
@@ -186,6 +192,65 @@ def _param_text_refusal(where: str) -> CardError:
 
 def valid_card_id(card_id: object) -> bool:
     return isinstance(card_id, str) and bool(_CARD_ID_RE.fullmatch(card_id))
+
+
+def unheard(rec: dict[str, Any], slot_key: str) -> bool:
+    """Whether *rec* is an outcome *slot_key*'s agent has not heard yet.
+
+    A restart card is also each other asking chat's (``shown_in``); each of those
+    chats hears its outcome once, in ``heard_in``. A chat that declined its own lines
+    of it hears that Decline (:func:`status_in`).
+    """
+    if slot_key in (rec.get(DECLINED_IN_KEY) or ()):
+        return (rec.get("heard_in") or {}).get(slot_key) != STATUS_CANCELLED
+    if slot_key not in shown_in(rec) or rec["status"] not in REPORTED_STATUSES:
+        return False
+    if slot_key != rec["slot_key"]:
+        return (rec.get("heard_in") or {}).get(slot_key) != rec["status"]
+    # A memory.send card can move partial -> undone -> partial in one press
+    # with a different end each time: the end is part of what was heard.
+    outcome = (rec.get("result") or {}).get("copy_outcome")
+    return not (
+        rec.get("reported_status") == rec["status"]
+        and rec.get("reported_outcome") == (outcome if isinstance(outcome, dict) else None)
+    )
+
+
+def status_in(rec: dict[str, Any], slot_key: str) -> str:
+    """*rec*'s status as *slot_key* sees it: cancelled for a chat that declined its
+    own lines of a joined restart card, which goes on for the other chats."""
+    if slot_key in (rec.get(DECLINED_IN_KEY) or ()):
+        return STATUS_CANCELLED
+    return str(rec["status"])
+
+
+def outcome_of(rec: dict[str, Any], slot_key: str) -> dict[str, Any]:
+    """*rec*'s outcome as *slot_key*'s agent is told it (``CardStore.take_unreported``)."""
+    result = rec.get("result") or {}
+    return {
+        "id": rec["id"],
+        "kind": rec["kind"],
+        "title": (rec.get(DECLINED_IN_KEY) or {}).get(slot_key) or rec["title"],
+        "status": status_in(rec, slot_key),
+        "summary": result.get("summary", ""),
+        "error": (rec.get("error") or {}).get("message", ""),
+        # How a memory.send card's copy ended short (``mark_copy_short``).
+        **(
+            {"copy_outcome": result["copy_outcome"]}
+            if isinstance(result.get("copy_outcome"), dict)
+            else {}
+        ),
+    }
+
+
+def mark_heard(rec: dict[str, Any], slot_key: str) -> None:
+    """Record that *slot_key*'s agent heard *rec*'s outcome as it is now."""
+    if slot_key != rec["slot_key"]:
+        rec["heard_in"] = {**(rec.get("heard_in") or {}), slot_key: status_in(rec, slot_key)}
+        return
+    outcome = (rec.get("result") or {}).get("copy_outcome")
+    rec["reported_status"] = rec["status"]
+    rec["reported_outcome"] = copy.deepcopy(outcome) if isinstance(outcome, dict) else None
 
 
 def derived_fields(kind: str, preview: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:

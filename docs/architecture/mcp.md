@@ -4439,6 +4439,15 @@ the turn to be one the person sent (`_turn_user_sent`, set from
 `_directive_user_origin` the same way): a loop wake, a cron or app injection, a
 `session_send`, a subagent completion and a Bot's hidden first-welcome
 kickoff are refused with 403 `not_user_turn`, while their reads still answer.
+One gateway turn may still raise a card: the turn that continues, after a press, a
+card a person's request raised in the same chat (its row's `injectKind: card_result`
+and `cardIds`, and the card's private `raised_on_person_turn`, or for a restart card a
+chat joined, its private `person_asked_in`; `handlers.guide_turn_origin`), and only for
+the card-raising operations. Every
+card tool answers `not_user_turn`, `unattended_caller`, `subagent_caller` and
+`app_caller` with one sentence (`change_card_asks.NO_PERSON_ASKED`: only a person can
+ask for a change to Kiro Crew; tell the user what you found and let them ask in a
+chat), so the agent tells the person instead of retrying from another turn.
 `guide_start` does not need the person's own turn: its offer is a card that does
 nothing until they press Start, and nothing a guide carries takes effect without
 another press of theirs (`crewmate.create` only opens the New Bot form with the
@@ -4694,7 +4703,13 @@ Selectable Models' hidden models) takes `op` (`add`/`remove`) and one `item`
 instead of `value`, and writes the Settings page's own one-item delta key
 (`model_picker_hidden_models_add`/`_remove`) to `PUT /api/dashboard/config`;
 `find_setting` reports it as `value_type: "string_list"`, its undo is the
-reverse delta, and its risk is `normal`. `schedule.create` takes exactly one of
+reverse delta, and its risk is `normal`. A `setting.change` on a setting the config
+schema marks `restart=True` (`find_setting`'s `restart_required`) is not a card of its
+own: it joins the gateway's one pending restart card, `restart.gateway`, which
+`propose_change` cannot name (403 `use_setting_change`), and its optional
+`after_restart_note` (at most 1,000 characters) is what this chat's turn after the
+restart starts with ([learn-cron-dashboard](../system-specs/modules/learn-cron-dashboard.md),
+"A change that needs a restart is one restart card"). `schedule.create` takes exactly one of
 `cron_expr` (recurring) or `at` (one-time: a local ISO-8601 date-time with no
 offset, read in the card's `timezone`, else the configured zone). For `at` the
 gateway resolves the instant (`change_cards.one_shot_context`; a time already
@@ -4933,7 +4948,9 @@ loop when the slot was popped) or a persisted `closed` flag read off-loop throug
 reopen, an unreadable metadata record -- reads OPEN and keeps its proposal; there
 is no fallback to `get_slot` or `slot_exists`, whose absence a restore-window read
 would misread as closure. Cards reach owners as `card_update` frames, and their outcomes reach the
-proposing slot's next turn as a `[CHANGE CARD RESULTS]` block; a turn that starts
+proposing slot's next turn as a `[CHANGE CARD RESULTS]` block. A person's Apply, failed
+Apply or Undo starts that turn itself once the chat is idle (`dashboard/card_continuation.py`;
+a Bot's own thread gets its `[User action]` note instead, and a Decline starts none); a turn that starts
 while one of the slot's cards is still open gets that block with a line telling it to
 read `get_change_status` before it states the card's status or its model, since a
 press during the turn reaches neither. Each card (and each
@@ -5338,7 +5355,9 @@ answers `tools/list` from):
   create or rotate answer and nowhere else. A send that fails after it left the tool says
   the change may have happened, because the answer that held the token is lost. Refused to a channel agent
   (`channel_dispatch_verbs.py`) and not mounted on an app's turn
-  (`mate_worker_app_turns.py`), as `register_hook` is
+  (`mate_worker_app_turns.py`), as `register_hook` is. The `list` tool also shows the
+  connections that send to the chat, with no token, and names this remove on the rows
+  the session made ([channel-host](../system-specs/modules/channel-host.md))
 - **App-declared tools:** whatever a first-party app declares in its manifest
   `agentTools` block, and the tools of a third-party app's block that the owner
   approved, such as Design Tweak's `design_tweak_update_thread`, Issue
@@ -7542,7 +7561,7 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 
 A desktop agent chat (Ask Kiro Crew) keeps `DESKTOP_CHAT_TOOLS` loaded beside its agent's
 row: the eleven `computer_*` tools and the five session and drawing tools only that chat is
-given, of those its spec mounts (`desktop_chat_tool_ids`, budget 4,900). The handshake adds
+given, of those its spec mounts (`desktop_chat_tool_ids`, budget 5,200). The handshake adds
 them for a process whose founding session is such a chat
 (`identity.is_desktop_chat_key`), with and without the loader in the spec. Nearly every
 request there starts with `computer_get_state`: in 114 recorded requests the load in
@@ -7550,7 +7569,7 @@ front of it cost 1.35 s (median). On KAS the chat founds and joins no shared cha
 (`desktop_agent_chat`, `chat_sharing_ineligible_reason`), so no other chat's list changes.
 Its own sub-agents and workflow steps on that process take the list too. The five are never
 given to them (`desktop_agent_sessions.with_desktop_tools`), so one that mounts
-`kirocrew-computer` carries the eleven, 3,137 schema tokens a request, against a process and
+`kirocrew-computer` carries the eleven, 3,166 schema tokens a request, against a process and
 a start of its own. A loaded tool gives no right: every call is judged by its caller as before.
 
 A row reaches the engine through the `initialize` request of the process the agent's
