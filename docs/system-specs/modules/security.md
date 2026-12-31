@@ -3312,7 +3312,7 @@ Security properties:
   Security) runs in the gateway, outside the agent's sandbox, so the path is
   judged there and not trusted from the sandbox: the gate's `param-paths` tier
   reads `args.path` (one entry or a list, each judged), and the gateway refuses each file again when it is relative, not a
-  regular file, a final link, or over 25 MiB. A folder or glob entry is expanded in
+  regular file, a final link, or over 200 MiB. A folder or glob entry is expanded in
   the gateway; links inside are skipped, never followed, and every file found is
   checked and copied the same way, one protected file refusing the whole call. It copies the file with
   `hooks.safe_copy_file_nolink`, the same descriptor-pinned copy other gateway

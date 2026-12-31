@@ -2579,6 +2579,7 @@
       "approval_title_more": "もっと表示",
       "approval_title_less": "表示を減らす",
       "approval_command_more": "コマンド全体を表示",
+      "approval_blank_lines_other": "空行{{count}}行",
       "approval_position": "{{total}} 件中 {{current}} 件目",
       "approval_input_label": "入力",
       "approval_cramped": "このリクエスト全体を表示する領域が足りません。許可するには、ウィンドウの高さを広げるか、画面キーボードを閉じる必要があります。",
