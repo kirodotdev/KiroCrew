@@ -20327,6 +20327,8 @@
         "delete": "Eliminar…",
         "delete_crew": "Eliminar {{name}}",
         "delete_memory_delete_note": "Al eliminar este crew, se pierden para siempre el crew, su máquina y su memoria local. Solo eliges si también se eliminan los registros de memoria de este crew de tu cuenta de Kiro. Si eliges eliminarlos, la máquina se destruye solo cuando se han borrado todos esos registros.",
+        "delete_memory_then_delete": "Eliminar la memoria y luego eliminar {{name}}",
+        "delete_memory_then_remove": "Eliminar la memoria y luego quitar {{name}}",
         "delete_warning": "Eliminar termina la instancia EC2 y quita su disco, su rol de IAM y su grupo de seguridad, lo que pone fin a sus cargos. Los chats, la memoria, los archivos y la configuración de la crew están en ese disco y no se pueden recuperar.",
         "deleting": "Eliminando…",
         "doesnt_manage": "{{productName}} no administra este crew",

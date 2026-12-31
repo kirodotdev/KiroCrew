@@ -1674,6 +1674,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
                   onDelete={(tag, coords) => deleteMutation.mutate({ tag, coords, id: inst.id })}
                   onRequestDelete={tag => { deleteMemory.reset(); setConfirmDeleteTag(tag) }}
                   onRequestRemove={id => { removeMemory.reset(); setConfirmRemoveId(id) }}
+                  memoryRetry={confirmRemoveId === inst.id ? removeMemory.retries : deleteMemory.retries}
                   removeMemory={
                     confirmRemoveId === inst.id
                       ? <RemoveMemoryChoiceField crewId={inst.id} {...removeMemory.field} />

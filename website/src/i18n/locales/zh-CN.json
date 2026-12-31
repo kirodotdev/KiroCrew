@@ -19395,6 +19395,8 @@
         "delete": "删除…",
         "delete_crew": "删除 {{name}}",
         "delete_memory_delete_note": "删除此 Crew 会永久销毁该 Crew、它的机器和本地记忆。你只能选择是否也从你的 Kiro 账户中删除该 Crew 的记忆记录。如果选择删除这些记录，系统会等到记录全部删除后才销毁机器。",
+        "delete_memory_then_delete": "删除记忆，然后删除 {{name}}",
+        "delete_memory_then_remove": "删除记忆，然后移除 {{name}}",
         "delete_warning": "删除会终止 EC2 实例并移除其磁盘、IAM 角色和安全组，从而停止计费。Crew 的聊天、记忆、文件和设置都在那块磁盘上，无法恢复。",
         "deleting": "正在删除…",
         "doesnt_manage": "{{productName}} 不管理这个 Crew",

@@ -20009,6 +20009,8 @@
         "delete": "Sil…",
         "delete_crew": "Sil: {{name}}",
         "delete_memory_delete_note": "Bu ekibi sildiğinde ekip, makinesi ve yerel belleği kalıcı olarak yok edilir. Yalnızca ekibin bellek kayıtlarının Kiro hesabından da silinip silinmeyeceğini seçersin. Bu kayıtları silmeyi seçersen makine ancak kayıtların silinmesi tamamlandıktan sonra yok edilir.",
+        "delete_memory_then_delete": "Belleği sil, sonra {{name}} adlı ekibi sil",
+        "delete_memory_then_remove": "Belleği sil, sonra {{name}} adlı ekibi kaldır",
         "delete_warning": "Sil, EC2 örneğini sonlandırır ve diskini, IAM rolünü ve güvenlik grubunu kaldırır; böylece ücretlendirmesi sona erer. Ekibin sohbetleri, belleği, dosyaları ve ayarları o disktedir ve kurtarılamaz.",
         "deleting": "Siliniyor…",
         "detail_host": "Ana bilgisayar",

@@ -4,6 +4,7 @@
  * Keeping is the default and sends no erase. Deleting asks the crew, step by
  * step, before the row is removed; a step that stops keeps the row, says which deletions
  * were confirmed, and leaves deleting chosen, so pressing Remove again asks the crew again.
+ * While that failure shows with deleting chosen, the button names both steps in order.
  * Removing without deleting takes the owner's own move to the keep option.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -67,6 +68,8 @@ const KEEP = 'Keep its memory in my Kiro account'
 const DELETE = 'Delete its memory from my Kiro account'
 const NO_ACK = 'No deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
 const ACK = 'Some deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
+const REMOVE = 'Remove dev-box-1'
+const RETRY = 'Delete memory, then remove dev-box-1'
 const DELETE_NOTE = 'Deletion is permanent. Only the copy in your Kiro account is deleted. The crew keeps its memory on its own machine and does not send those memories to the account again.'
 
 beforeEach(() => {
@@ -98,7 +101,11 @@ async function openRemove() {
 }
 
 const confirm = (u: ReturnType<typeof userEvent.setup>) =>
-  u.click(screen.getByRole('button', { name: /Remove dev-box-1/ }))
+  u.click(screen.getByRole('button', { name: REMOVE }))
+
+/** The same button after an erase stopped with deleting still chosen. */
+const retry = (u: ReturnType<typeof userEvent.setup>) =>
+  u.click(screen.getByRole('button', { name: RETRY }))
 
 describe('Remove asks what to do with the crew’s memory in the Kiro account', () => {
   it('keeps the memory by default and sends no erase', async () => {
@@ -179,7 +186,28 @@ describe('Remove asks what to do with the crew’s memory in the Kiro account', 
     // Deleting stays chosen: Remove is still offered, and another click asks the crew again.
     expect(within(group).getByRole('radio', { name: DELETE })).toBeChecked()
     expect(within(group).getByRole('radio', { name: KEEP })).toBeEnabled()
-    expect(screen.getByRole('button', { name: /Remove dev-box-1/ })).toBeEnabled()
+    expect(screen.getByRole('button', { name: RETRY })).toBeEnabled()
+  })
+
+  it('names both steps on the button while a stopped erase shows with deleting chosen', async () => {
+    vi.mocked(api.eraseInstanceMemory).mockResolvedValue(answer('stopped', 0, 0, 'unreachable'))
+    const { u, group } = await openRemove()
+    await u.click(within(group).getByRole('radio', { name: DELETE }))
+    // Deleting chosen and nothing failed yet: the ordinary label.
+    expect(screen.getByRole('button', { name: REMOVE })).toHaveTextContent(REMOVE)
+    expect(screen.queryByRole('button', { name: RETRY })).toBeNull()
+
+    await confirm(u)
+    await screen.findByText(NO_ACK)
+
+    // The accessible name and the text on the button are the same two steps.
+    expect(screen.getByRole('button', { name: RETRY })).toHaveTextContent(RETRY)
+    expect(screen.queryByRole('button', { name: REMOVE })).toBeNull()
+
+    await u.click(within(group).getByRole('radio', { name: KEEP }))
+
+    expect(screen.getByRole('button', { name: REMOVE })).toHaveTextContent(REMOVE)
+    expect(screen.queryByRole('button', { name: RETRY })).toBeNull()
   })
 
   it('asks the crew again when the owner presses Remove after a failure', async () => {
@@ -192,7 +220,7 @@ describe('Remove asks what to do with the crew’s memory in the Kiro account', 
     await screen.findByText(NO_ACK)
     expect(api.removeInstance).not.toHaveBeenCalled()
 
-    await confirm(u)
+    await retry(u)
 
     await waitFor(() => expect(api.removeInstance).toHaveBeenCalledWith('m1'))
     expect(api.eraseInstanceMemory).toHaveBeenCalledTimes(2)
@@ -205,7 +233,7 @@ describe('Remove asks what to do with the crew’s memory in the Kiro account', 
     await confirm(u)
     await screen.findByText(NO_ACK)
 
-    await confirm(u)
+    await retry(u)
 
     await waitFor(() => expect(api.eraseInstanceMemory).toHaveBeenCalledTimes(2))
     await screen.findByText(NO_ACK)

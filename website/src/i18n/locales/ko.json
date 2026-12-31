@@ -19395,6 +19395,8 @@
         "delete": "삭제…",
         "delete_crew": "{{name}} 삭제",
         "delete_memory_delete_note": "이 크루를 삭제하면 크루와 해당 머신, 로컬 메모리가 영구적으로 사라집니다. 여기서는 Kiro 계정에서도 이 크루의 메모리 기록을 삭제할지만 선택합니다. 기록 삭제를 선택하면 해당 기록이 모두 삭제된 후에만 머신이 폐기됩니다.",
+        "delete_memory_then_delete": "메모리 삭제 후 {{name}} 삭제",
+        "delete_memory_then_remove": "메모리 삭제 후 {{name}} 제거",
         "delete_warning": "삭제하면 EC2 인스턴스를 종료하고 디스크, IAM 역할, 보안 그룹을 제거하므로 요금이 더 이상 청구되지 않습니다. 크루의 채팅, 메모리, 파일, 설정은 그 디스크에 있어 복구할 수 없습니다.",
         "deleting": "삭제 중…",
         "doesnt_manage": "{{productName}}은(는) 이 크루를 관리하지 않습니다",

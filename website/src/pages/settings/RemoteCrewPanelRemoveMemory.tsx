@@ -5,8 +5,10 @@
  * through this gateway, to delete its own memory from the account one bounded
  * step at a time (`eraseCrewMemory`), before the row is removed. A step that
  * stops leaves the row where it is: the failure is shown here and the choice
- * stays on deleting, so another Remove click asks the crew again. Removing
- * without deleting is the owner's own move to the keep option.
+ * stays on deleting, so another Remove click asks the crew again. While that
+ * failure shows with deleting chosen, the confirm button names both steps in
+ * order (`retries`). Removing without deleting is the owner's own move to the
+ * keep option.
  *
  * Delete on a crew Kiro Crew launched asks the same thing, and there the order
  * is the whole point: only the crew can delete its account memory, so the erase
@@ -100,6 +102,8 @@ export function useRemoveMemory() {
   const choice: RemoveMemoryChoice = held ? 'keep' : picked
   return {
     field: { choice, onChoice: setChoice, erasing, failure, held },
+    /** An erase stopped and deleting is still chosen: the next confirm click asks the crew again first. */
+    retries: failure !== null && choice === 'delete',
     /** Keeping is the default each time the confirm step opens. */
     reset: () => { setChoice('keep'); setFailure(null) },
     run: async (id: string) => {

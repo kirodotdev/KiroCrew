@@ -19861,6 +19861,8 @@
         "delete": "Löschen…",
         "delete_crew": "{{name}} löschen",
         "delete_memory_delete_note": "Wenn du diese Crew löschst, gehen die Crew, ihr Rechner und ihr lokaler Speicher endgültig verloren. Du entscheidest nur, ob auch die Speichereinträge dieser Crew aus deinem Kiro-Konto gelöscht werden. Wenn du sie löschen lässt, wird der Rechner erst zerstört, nachdem alle Einträge gelöscht wurden.",
+        "delete_memory_then_delete": "Speicher löschen, dann {{name}} löschen",
+        "delete_memory_then_remove": "Speicher löschen, dann {{name}} entfernen",
         "delete_warning": "Löschen beendet die EC2-Instanz und entfernt ihre Festplatte, IAM-Rolle und Sicherheitsgruppe, womit die Kosten enden. Chats, Gedächtnis, Dateien und Einstellungen der Crew liegen auf dieser Festplatte und können nicht wiederhergestellt werden.",
         "deleting": "Wird gelöscht…",
         "doesnt_manage": "{{productName}} verwaltet diese Crew nicht",

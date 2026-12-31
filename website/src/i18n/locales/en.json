@@ -9087,6 +9087,8 @@
         "delete": "Delete…",
         "delete_crew": "Delete {{name}}",
         "delete_memory_delete_note": "Deleting this Crew permanently destroys its machine and local memory. Your choice only affects its memory records in your Kiro account. If you choose Delete, those records must be erased before the machine is destroyed.",
+        "delete_memory_then_delete": "Delete memory, then delete {{name}}",
+        "delete_memory_then_remove": "Delete memory, then remove {{name}}",
         "delete_warning": "Delete terminates the EC2 instance and removes its disk, IAM role and security group, which ends its charges. The crew’s chats, memory, files and settings are on that disk and cannot be recovered.",
         "deleting": "Deleting…",
         "doesnt_manage": "{{productName}} does not manage this crew",
