@@ -5458,7 +5458,11 @@ with `use_request_server`, and `request_server` raises `mcp.server` instead) sho
 everything Apply sends: the full launch line
 (`shlex.join` of command and args, or the url; the row wraps), every env and
 header value (`KEY=value`, `Name: value`), and any other spec field, each passed
-through the credential redactor as a second line of defence. `list_change_kinds`, `find_setting`, `get_member_capabilities`, `diagnose_settings`, `propose_change` and `get_change_status` are exact
+through the credential redactor as a second line of defence. An `mcp.install` card
+sends only the provider and id, so its server lands switched off: the card shows
+`Enabled: false`, and the kind's summary tells the agent to send the user to the MCP
+Servers page after Apply, to review the launch and turn the server on there. A `capability` package is installed switched on and has no such row. A card
+stored without the row is kept and shows it (`rebuild_record`). `list_change_kinds`, `find_setting`, `get_member_capabilities`, `diagnose_settings`, `propose_change` and `get_change_status` are exact
 `allowedTools` grants on every agent (`agent._GUIDE_AUTO_GRANTS`)
 because none of them can change anything: the strict-internal
 `/api/cards/agent/*` routes use the guide's caller checks and only create or read

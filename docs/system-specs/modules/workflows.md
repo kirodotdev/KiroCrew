@@ -1871,7 +1871,21 @@ never spawns `kiro-cli` in tests. Two production adapters:
   step session's `channel_spec_hooks.SessionSpecGate`, which asks the step agent's
   own spec `preToolUse` hooks first on each permission request of a session that
   reports Crew firing them, so their exit 2 refuses the call before the automatic
-  approval. With `hooks.fail_closed_unattended` on (off by default), both also pass
+  approval. Both also fire the other hook events through
+  `workflows.step_hooks.open_step_hooks` (the Hooks page's hooks and the step agent's
+  own spec hooks, as a chat turn does): `AgentSpawn` on a new session and
+  `UserPromptSubmit` with the step's prompt before it is sent, `PostToolUse` on each
+  call's result, `Stop` with the reply once the turn has landed. Each fire runs inside
+  `hook_event_governance.governed_as(agent, app)` for the agent the session runs then
+  and the run's app, so the hook runner's per-hook checks (`capabilities.script_hooks`,
+  its `events`, `hooks` and `commands` lists) ask as on any other fire
+  (`deciding_agents`: the surface, or for a sealed user spec's hook its agent's task
+  profile alone), then the profile bound to that agent, the one bound to that app and
+  the surface profile of the session that launched the run (the worker key names no
+  surface), each where it names the row (`hook_event_governance.governed_asks`); any
+  refusal refuses, so these only narrow; the launching surface is not asked where a
+  sealed user spec's task profile decides alone. A step's folder- and bot-scoped hooks
+  match the launching chat's folder and bot (`hook_scope._scope_lookup`). With `hooks.fail_closed_unattended` on (off by default), both also pass
   `unattended=True` (`unattended_fail_closed.unattended_kwargs`, read on each step),
   so a governance evaluation that raises refuses the step's call, as on a cron turn
   ([governance](governance.md), "Unattended turns at the PreToolUse gate"). Both pass
