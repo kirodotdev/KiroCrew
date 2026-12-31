@@ -118,6 +118,7 @@ def test_a_carriage_return_inside_a_powershell_string_stays_data_on_windows(
         # Accepted over-refusal: PowerShell reads this # as text, but only the parser's mode
         # tells a word from a hashtable key or an expression, so every # opens a comment.
         f'git commit -m fix#12 -m "notes:\r{_PRODUCT} stop before upgrading"',
+        f'echo fix#12 "a\rb"\r{_PRODUCT} stop # "',
     ],
     ids=[
         "subexpression",
@@ -136,6 +137,7 @@ def test_a_carriage_return_inside_a_powershell_string_stays_data_on_windows(
         "hash-after-a-decimal-and-operator",
         "hash-in-a-hashtable-key",
         "mid-word-hash-over-refused",
+        "mid-word-hash-before-a-multiline-argument",
     ],
 )
 def test_a_carriage_return_powershell_runs_past_is_a_statement_end_on_windows(

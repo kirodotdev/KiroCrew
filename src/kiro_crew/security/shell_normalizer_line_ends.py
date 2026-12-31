@@ -24,7 +24,8 @@ def _here_opens(text: str, at: int) -> bool:
 
 def _statement_cuts(text: str) -> "list[int] | None":
     """The offsets of the lone carriage returns PowerShell reads as statement ends in
-    *text*, or ``None`` when a string is left open (PowerShell then runs nothing).
+    *text*, or ``None`` when a string is left open (PowerShell then runs nothing) or a ``#``
+    sits inside a word, where only the parser's mode tells text from a comment.
 
     A frame stack follows PowerShell's lexer as far as quoting goes: single-quoted
     strings (a doubled quote stays inside), double-quoted ones (a doubled quote or a
@@ -39,6 +40,9 @@ def _statement_cuts(text: str) -> "list[int] | None":
     # Each frame: (kind, here, depth). "code" frames opened by ``$(`` carry the depth
     # of their parentheses; the outermost code frame carries -1 and never closes.
     frames: "list[tuple[str, bool, int]]" = [("code", False, -1)]
+    # A ``#`` inside a word is text in a command argument and a comment in an expression,
+    # a mode this reader does not track; seen once, every lone carriage return is cut.
+    ambiguous = False
     i, n = 0, len(text)
 
     def lone_cr(at: int) -> bool:
@@ -68,6 +72,7 @@ def _statement_cuts(text: str) -> "list[int] | None":
             elif c == "`" and nxt != "\r":
                 i += 1
             elif c == "#":
+                ambiguous = ambiguous or (i > 0 and text[i - 1] not in " \t\r\n;|&({")
                 while i + 1 < n and text[i + 1] not in "\r\n":
                     i += 1
             elif c == "<" and nxt == "#":
@@ -104,7 +109,7 @@ def _statement_cuts(text: str) -> "list[int] | None":
                 else:
                     frames.pop()
         i += 1
-    return cuts if len(frames) == 1 else None
+    return cuts if len(frames) == 1 and not ambiguous else None
 
 
 def _powershell_statements(command: str) -> "list[str]":
