@@ -1,4 +1,5 @@
 import { lazyRetry } from '../../components/lazyRetry'
+import { loadBrowserLiveCard, loadComputerUseLiveCard } from '../../components/unpromptedChunkLoads'
 import { i18nT } from '../../i18n/t'
 import type { DrivingRun } from '../../types/drivingRun'
 import { LiveCardRow, liveCardClass } from './liveCardShell'
@@ -14,17 +15,19 @@ import { runAnchor, type TurnLive } from './turnLiveCards'
  * shows its notice in the card's row, with Try Again.
  * No hand-off: the chat's composer below the card can hold an unsent draft.
  */
-export const BrowserLiveCard = lazyRetry(() => import('./BrowserLiveCard'), {
+export const BrowserLiveCard = lazyRetry(loadBrowserLiveCard, {
   layout: 'block',
   title: () => i18nT('pages.chat.turnBlock.browser_card_load_failed'),
   scope: 'browser-live-card',
+  read: true,
   askAgent: false,
 })
 
-export const ComputerUseLiveCard = lazyRetry(() => import('./ComputerUseLiveCard'), {
+export const ComputerUseLiveCard = lazyRetry(loadComputerUseLiveCard, {
   layout: 'block',
   title: () => i18nT('pages.chat.turnBlock.desktop_card_load_failed'),
   scope: 'computer-use-live-card',
+  read: true,
   askAgent: false,
 })
 
