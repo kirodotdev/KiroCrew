@@ -41,6 +41,9 @@ def home(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("AWS_CONFIG_FILE", str(home / ".aws" / "config"))
     # The runner's own ssh-agent socket folder would join the hidden set.
     monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    # A host that can apply the masks, so these tests do not need a working sandbox;
+    # the real-sandbox file runs them on one.
+    monkeypatch.setattr("kiro_crew.sandbox.credential_mask_applies", lambda mode: True)
     return home
 
 

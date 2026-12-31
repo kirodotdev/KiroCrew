@@ -40,6 +40,9 @@ def home(tmp_path, monkeypatch) -> Path:
     (home / "work").mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    # A host that can apply the masks, so these tests do not need a working sandbox;
+    # the real-sandbox file runs them on one.
+    monkeypatch.setattr("kiro_crew.sandbox.credential_mask_applies", lambda mode: True)
     return home
 
 
@@ -93,10 +96,10 @@ class TestTheAgentSocket:
         other, _ = asyncio.run(apply_app_home_masks(_request("other-sess"), False))
         assert other.forward_ssh_auth_sock_override is None
 
-    def test_the_gateway_socket_folder_is_hidden(self, home, served, tmp_path, monkeypatch):
+    def test_the_gateway_socket_folder_is_hidden(self, home, served, short_sock_dir, monkeypatch):
         from kiro_crew.acp.launch_app_masks import resolve_app_home_masks
 
-        folder = tmp_path / "ssh-agent-folder"
+        folder = short_sock_dir / "ssh-agent-folder"
         folder.mkdir()
         sock = socket.socket(socket.AF_UNIX)
         sock.bind(str(folder / "agent.1"))

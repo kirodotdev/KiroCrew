@@ -107,9 +107,9 @@ def home(tmp_path, monkeypatch) -> Path:
 
 
 @pytest.fixture
-def agent_socket(tmp_path, monkeypatch):
+def agent_socket(short_sock_dir, monkeypatch):
     """A listening stand-in ssh-agent socket the gateway's environment names."""
-    folder = tmp_path / "ssh-agent-stand-in"
+    folder = short_sock_dir / "ssh-agent-stand-in"
     folder.mkdir()
     path = folder / "agent.1"
     server = socket.socket(socket.AF_UNIX)
