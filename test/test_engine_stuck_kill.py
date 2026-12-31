@@ -149,15 +149,16 @@ async def _end_a_stuck_engine(engine, lease_table, tmp_path, where, steps):  # n
         await async_wait_until(lambda: not any(_runs(pid) for pid in under))
     finally:
         for pid in filter(_runs, under):
-            os.kill(pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
     assert log.read_text().split() == ["begin"] * shells
 
 
 def _runs(pid: int) -> bool:
-    if not platform_compat.pid_exists(pid):
-        return False
     stat = platform_compat.read_proc_stat(pid)
-    return stat is None or stat.state not in ("Z", "X")
+    if stat is None:  # gone, or unreadable: a process that ends during the read is gone
+        return platform_compat.pid_exists(pid)
+    return stat.state not in ("Z", "X")
 
 
 @posix_only
@@ -232,7 +233,8 @@ async def test_a_windows_tree_is_suspended_whole(engine, tmp_path):  # noqa: F81
         await async_wait_until(lambda: all(process_is_stopped(pid) for pid in members))
     finally:  # the fixture ends the engine alone, and nothing resumes what it ran
         for pid in members - {rt.pid}:
-            os.kill(pid, signal.SIGTERM)
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGTERM)
 
 
 def test_the_retried_turn_is_told_its_commands_were_cut(runtime_fabric_on, monkeypatch):
