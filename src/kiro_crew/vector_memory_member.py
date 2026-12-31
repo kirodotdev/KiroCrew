@@ -113,8 +113,9 @@ def _probe_tables(db: sqlite3.Connection) -> None:
     )
 
 
-#: ``resolved path -> (file stamp, identity)`` for files that passed every check.
-_IDENTITY_CACHE: dict[Path, tuple[tuple, tuple[str, str]]] = {}
+#: ``resolved path -> (file stamp, identity, stamp of the last full check)`` for files
+#: that passed every check. The two stamps differ once a WAL-only lookup moved the first.
+_IDENTITY_CACHE: dict[Path, tuple[tuple, tuple[str, str], tuple]] = {}
 #: Member stores per host are few; past this many the cache starts over.
 _IDENTITY_CACHE_MAX = 1024
 #: Each retained identity string is bounded independently of the entry count.
@@ -173,8 +174,9 @@ def read_member_database_identity(path: Path, *, full: bool = False) -> tuple[st
     commit appends to it), the identity row and the table probes run but not
     ``quick_check``: SQLite checksums each WAL frame and skips one that fails, and
     ``memory.db`` itself is unchanged. ``full=True`` is for a caller that decides
-    about a copy, a backup, a restore or an adoption: it skips that shortcut, so
-    any move of either file runs the full check.
+    about a copy, a backup, a restore or an adoption: it skips that shortcut and
+    reuses only a pass whose full check saw this very stamp, so any move of either
+    file since the last full check runs it again.
     """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
@@ -184,7 +186,7 @@ def read_member_database_identity(path: Path, *, full: bool = False) -> tuple[st
     resolved = Path(path).resolve()
     before = _file_stamp(resolved)
     kept = _IDENTITY_CACHE.get(resolved) if before[0] is not None else None
-    if kept is not None and kept[0] == before:
+    if kept is not None and (kept[2] if full else kept[0]) == before:
         return kept[1]
     db = sqlite3.connect(read_only_uri(resolved), uri=True)
     try:
@@ -192,7 +194,7 @@ def read_member_database_identity(path: Path, *, full: bool = False) -> tuple[st
             identity = _identity_row(db)
             _probe_tables(db)
             if identity == kept[1]:
-                _IDENTITY_CACHE[resolved] = (before, identity)
+                _IDENTITY_CACHE[resolved] = (before, identity, kept[2])
                 return identity
         identity = _member_identity(db)
     finally:
@@ -204,7 +206,7 @@ def read_member_database_identity(path: Path, *, full: bool = False) -> tuple[st
     if before[0] is not None and (after == before or _only_the_wal_grew(before, after)):
         if len(_IDENTITY_CACHE) >= _IDENTITY_CACHE_MAX:
             _IDENTITY_CACHE.clear()
-        _IDENTITY_CACHE[resolved] = (before, identity)
+        _IDENTITY_CACHE[resolved] = (before, identity, before)
     return identity
 
 
