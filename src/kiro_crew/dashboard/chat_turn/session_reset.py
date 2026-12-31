@@ -10,6 +10,7 @@ import asyncio
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.chat_utils import _broadcast_expired_oauth_banners
+from kiro_crew.dashboard.conversation_reset_mark import ConversationResetMark
 from kiro_crew.dashboard.slack_reconnect_wait import (
     TURN_END_NOTICE,
     slack_reply_client,
@@ -572,6 +573,8 @@ async def _consume_pending_reset(
                         _arm_pending_reset_retry(state, slot)
     if allow_discard and slot._pending_discard_conversation_key:
         discard_key = slot._pending_discard_conversation_key
+        # Before the checks below, which must stay the last awaits before the discard.
+        await ConversationResetMark.prepare(state, slot, discard_key)
         if await subagents_attached_async(state, slot, discard_key, "consume_pending_discard"):
             # Left armed on purpose: releasing the shared runtime now would kill
             # children that are still running, queued, or delivering a result.
@@ -628,11 +631,13 @@ async def _consume_pending_reset(
             # the transcript into the fresh conversation returns most of what the
             # reset reclaimed. The flag exists on the manager for the HTTP route,
             # which does let a caller choose.
+            mark = ConversationResetMark(slot, discard_key)
             discarded = await state.sessions.discard_conversation(
                 discard_key,
                 replay=False,
                 skip_if_busy=True,
                 refuse_if=lambda: _a_foreign_turn_owns_the_slot(slot, own_turn=own_turn),
+                on_discarded=mark.stage,
             )
             if not discarded:
                 logger.debug(
@@ -677,6 +682,7 @@ async def _consume_pending_reset(
             # Freshness push for open tabs (verdict-driven — see
             # _broadcast_expired_oauth_banners).
             _broadcast_expired_oauth_banners(state, slot)
+            await mark.persist(state)
         except Exception:
             logger.warning(
                 "Failed to consume pending conversation discard for slot %s",

@@ -110,6 +110,7 @@ async def wrap_child(
     *,
     forward_ssh_auth_sock: bool,
     forward_applied: list[bool],
+    applied_tier: list[str],
     scratch_window: Any,
     session_readonly: Any,
     cwd_options: Mapping[str, Any],
@@ -135,6 +136,7 @@ async def wrap_child(
         argv,
         **wrap_kwargs,
         forward_ssh_auth_sock_out=forward_applied,
+        applied_tier_out=applied_tier,
         _prepare=tools.wrap_argv,
     )
     return wrapped, cleanup, wrap_kwargs

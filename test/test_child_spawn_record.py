@@ -137,6 +137,7 @@ def test_the_record_equals_what_the_spawn_passed(tmp_path: Path, scoped: bool) -
     wrap = dict(seen["wrap"])
     assert wrap.pop("_prepare") is not None
     assert isinstance(wrap.pop("forward_ssh_auth_sock_out"), list)
+    assert isinstance(wrap.pop("applied_tier_out"), list)
     assert dict(record.wrap_kwargs) == wrap
     assert dict(record.env) == seen["env"]
     assert "SLACK_BOT_TOKEN" not in record.env

@@ -691,8 +691,18 @@ describe('DecisionTray', () => {
     expect(await screen.findByText(NOT_SENT)).toBeInTheDocument()
     expect(labels()).toEqual(['Which page?', 'Second card'])
     await waitFor(() => expect(screen.getByTestId('decision-tray-count-n')).toHaveTextContent('2'))
-    const again = await openCard()
-    // Said once, in the card itself: open, it covers the line over the tray.
+    // Beside another open card it names its own, and a press on it leaves that one open.
+    await openCard('Second card')
+    const said = screen.getByTestId('decision-tray-notices')
+    expect(said).toHaveTextContent('Which page?')
+    const close = within(said).getByRole('button')
+    fireEvent.pointerDown(close)
+    expect(screen.getByTestId('decision-card-open')).toHaveTextContent('Second card')
+    // With the focus on its close button, an arrow still goes to the card beside the open one.
+    act(() => close.focus())
+    fireEvent.keyDown(close, { key: 'ArrowLeft' })
+    const again = screen.getByRole('article', { name: 'Which page?' })
+    // Said once, in the card itself.
     expect(within(again).getByText(NOT_SENT)).toBeInTheDocument()
     expect(screen.getAllByText(NOT_SENT)).toHaveLength(1)
     expect(within(again).getByRole('radio', { name: /Use A/ })).toBeChecked()

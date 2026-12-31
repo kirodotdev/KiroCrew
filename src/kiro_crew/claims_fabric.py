@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from kiro_crew import cpu_lane, cron_wake_fabric, start_pause
 from kiro_crew.agent_budget import AGENT_BUDGET, PRIORITY_PERSON, OwnEngine, priority_of
+from kiro_crew.chat_sandbox_floor import ChatBelowSandboxFloor, refuse_below_floor
 from kiro_crew.fabric_engine_capacity import ANYONE, ThrottleKey
 from kiro_crew.messaging.link import canonical_key
 from kiro_crew.runtime_ownership import table
@@ -457,6 +458,11 @@ async def open_task_session(
             opened = await manager._allocation_boundary().open_task_session(
                 parent_session_key, session_key, start_priority=start_priority, **kwargs
             )
+            try:
+                refuse_below_floor(opened[0], session_key)
+            except ChatBelowSandboxFloor:
+                manager.release(session_key)
+                raise
             bind_throttle(session_key, opened[0])
             return opened
     except Exception:

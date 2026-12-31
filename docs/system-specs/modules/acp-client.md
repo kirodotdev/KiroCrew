@@ -48,11 +48,20 @@ error chains and tracebacks still name the path callers import it from.
 | `acp/child_spawn_record.py` | what a child of the engine inherits, kept by `launch` as one record on the host (`_child_spawn_record`): the exact keyword arguments the engine's `wrap_argv` received (minus its out-parameter and `_prepare`), whether it got a cgroup scope and which CPU class, its rlimit profile, its final spawn environment and its working directory. Read in the gateway process only, so a copy of a server the engine would start can be wrapped from these arguments and never from a recomputation; its `repr` names the env keys only |
 | `acp/launch.py` | the launch tail both drivers hand their plan to (`launch`): pod bundle swap, scratch window, sandbox wrap with the host's credential mask, cgroup scope, the child's environment and the suspended spawn; plus what several per-process hosts share before it -- the Node-adapter and self-served binary ladders, the resolution-cache generation fence, the enforced-host preflight and the read-back child plumbing |
 | `acp/launch_readback.py` | what a refused read-back child's stderr says went wrong, drawn from a closed vocabulary (`_readback_detail_with_diagnosis`); `launch.py` imports the names and is their import path |
-| `acp/launch_child_stop.py` | a shared scratch directory refused around a spawn: dropping it before the spawn (`_drop_a_refused_shared_scratch`), stopping a child that mounted it during the spawn (`_stop_child`, `_stop_a_child_that_mounted_a_refused_tree`) and moving a respawn's work directory out of it (`_leave_a_refused_scratch_cwd`); the mount admission the check before the spawn takes (`agent_scratch_trees.admit_mount`) and ends once the check after it passes, or on Windows right before the resume (`admitted_until_resume`), so a refusal written in between stops the child; `launch.py` is a mirror facade over it (`_facade_mirror`), so a patch of these names on `kiro_crew.acp.launch` reaches this module |
+| `acp/launch_child_stop.py` | a shared scratch directory refused around a spawn: dropping it before the spawn (`_drop_a_refused_shared_scratch`), stopping a child that mounted it during the spawn (`_stop_child`, `_stop_a_child_that_mounted_a_refused_tree`) and moving a respawn's work directory out of it (`_leave_a_refused_scratch_cwd`, using `LaunchRequest.identity.session_key` for the chat floor, not the scratch label); the mount admission the check before the spawn takes (`agent_scratch_trees.admit_mount`) and ends once the check after it passes, or on Windows right before the resume (`admitted_until_resume`), so a refusal written in between stops the child; `launch.py` is a mirror facade over it (`_facade_mirror`), so a patch of these names on `kiro_crew.acp.launch` reaches this module |
 | `acp/npm_windows_shim.py` | the file an npm Windows bin shim launches (`_npm_windows_shim_target`); `acp/launch.py` binds it by import, and callers import it from there |
 | `acp/spawn_env_record.py` | the one DEBUG `agent spawn env:` line `launch` writes before the process is created: `launcher_input_names`, the number of names the spawned command starts with (under a sandbox that is the launcher, whose own `scrub_env` adds and drops names before the host starts, so the host's count can differ; every other field is measured at the same point), how many names the gateway's scrub removed, how many `agent.env` and the driver's `extra_env` supplied, `launcher_input_path_entries`, the `PATH` entry count before the screen a descriptor-pinned spawn applies, and `set`/`absent` for a fixed watch list (`SystemRoot`, `WINDIR`, `ComSpec`, `PATHEXT`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `AWS_PROFILE`; without case on Windows, and a proxy name in either case everywhere). Never a value, never another name |
 | `acp/harness/{antigravity,claude,opencode,mimocode,goose,pi,deepseek,copilot,strands}.py` | one `ProcessAdapter` per host the client starts one process per session for (`process_adapter_for`): its binary resolution and caches, argv and labels, credential mask, gate sealing and routing read-back, and its additions to the child's environment. The client keeps the instance for the life of the process (`_process_adapter`, dropped by `_reset_state`), reads what its read-back found through `_harness_read_back` (a `HarnessReadBack`, empty when no adapter is kept), and asks it for the host's own `session/new` / `session/load` entries through `session_mcp_servers` (`_adapter_session_mcp_servers`) |
 | `acp/harness/kas_spec_projection.py` | the spec a KAS session is handed (`resolve_projected_spec`, `mate_worker_projection`), the skill scope that spec gives it (`_skill_scope`) and the broker stubs it withdraws (`withdrawn_worker_stubs`, `muted_stubs`); `acp/harness/kas.py` binds each by import, and callers import them from there |
+
+The read-only `sandbox_level` on client, runtime and provider reads the launch's
+`_applied_sandbox_tier` through `mcp_gateway.runtime_confinement.applied_sandbox_level`.
+The launch records the tier its wrap reports through `applied_tier_out`: the normalized
+tier of a Crew profile (`auto` becomes `standard`), `off` at an explicit off exit,
+or `""` when the wrap reports nothing. `_spawn_sandbox_tier` separately keeps the
+conservative maximum of its pre/post-wrap readings for confinement admission.
+No process, an exited process, harness delegation, nested passthrough, no backend or
+a native Windows credential-mask launch reports `""`; current config never supplies the answer.
 
 The shared launch tail also passes a centrally installed policy ceiling to ACP
 harnesses that boot their own platform context, including KAS managed MCP
@@ -5748,6 +5757,11 @@ with background jobs on read such a turn. Design record:
   native Slack thread goes on in the same reply with the same prompt, its transient failures
   retried within a dashboard turn's bounds, and posts that the turn could not finish when
   these are spent (`slack/failed_wake.py`).
+  In a chat the engine's own death during such a turn is the same case
+  (`failed_job_turns.cut_by_engine_death`, asked by the two arms that would give up,
+  `acp_recovery._on_process_died` and the `error:` stop of `stop_recovery`): the row says
+  "Connection lost, retrying", no bell rings, and the hidden turn starts on the next
+  engine. A chat whose recovery budget is spent still says that its session is stuck.
 - **A job that ends while a failed prompt waits for its retry.** A prompt that failed
   before any output (a throttle, a 5xx) keeps the chat busy through its delay, so the turn
   KAS starts for the job has no reader yet, and KAS cancels that turn at the next
