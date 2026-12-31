@@ -603,6 +603,8 @@ async def _refresh_external_idp(
         data=form,
         headers={"User-Agent": USER_AGENT},
         proxy=resolve_proxy(endpoint),
+        # A 307 or 308 would send the refresh token on to wherever it points.
+        allow_redirects=False,
     ) as resp:
         if resp.status != 200:
             body = await _error_body(resp)

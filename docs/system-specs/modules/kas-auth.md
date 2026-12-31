@@ -1034,12 +1034,47 @@ with the text that names it.
 The browser has `EXTERNAL_IDP_TIMEOUT_SECS` (10 minutes) to come back. Google and GitHub
 keep `LOOPBACK_TIMEOUT_SECS` (5 minutes), after which they show a code instead.
 
-Loopback only: an arbitrary external IdP has no device-code grant, so the choice is
-offered only where a loopback sign-in can land (gateway transport `loopback` and a
-dashboard served from a loopback address), the begin answers 409
-`loopback_unavailable` elsewhere, a browser that cannot reach the listener is told so
-before any page opens (*Transport selection*), and a timeout or failure ends on the problem screen
-instead of restarting on the device flow. kiro-cli and the IDE have the same limit.
+**With a code, where the browser cannot come back** (`auth/login/external_idp_device.py`).
+The choice is always offered, except on an LTS build. When the gateway's transport is not
+`loopback`, or the dashboard is not served from a loopback address, the form requires the
+work e-mail or the Kiro start URL and begins with `POST /api/kas-login/device
+{provider: "external_idp", external_idp_domain | external_idp_start_url, region?}`. On an
+SSH tunnel both look local, so the browser flow begins, its listener is not reached, and
+the same input goes on to a code; without that input the form asks for it. A browser flow
+that did open its page never falls back to a code. `kirocrew kas login --provider
+external_idp --email you@example.com` (or `--start-url`) does the same from a terminal.
+
+```
+POST {control plane}/GetLoginMetadata {domainName | startUrl}    (no token)
+        (the typed Region, else us-east-1, eu-central-1, us-gov-west-1, us-gov-east-1;
+         a 4xx is "not here", the first 200 wins, a 429, a 5xx or an unusable answer ends it)
+-> GET {issuerUrl}/.well-known/openid-configuration              (as above)
+-> POST device_authorization_endpoint (client_id, scopes + offline_access[, audience])
+-> the code and verification_uri_complete, else verification_uri
+-> POST token_endpoint (device_code grant), at the provider's pace
+-> the profile step, the check for profiles that turned codes off, and the save of a
+   Company SSO sign-in with a code
+```
+
+Kiro is sent only the e-mail's domain. A start URL is sent without its scheme, with a lowercase
+host and an uppercase `K-` part. Every address is HTTPS, never an IP literal or a local name,
+and no redirect is followed. The complete address is shown only when it is on the same site
+as the plain one. The pace is the provider's `interval` (5 s when it names none) held to 1 to 60 s,
+plus 5 s after each `slow_down`; a poll that comes earlier, the first one included, asks nobody. The code lives as
+long as the provider says, one hour at most. An outage, a 429 or a 5xx during the wait stays
+`pending`. No answer is logged: an error carries the HTTP status and a known OAuth error name.
+
+| Answer code | When |
+|---|---|
+| `invalid_external_idp` | no e-mail or Kiro start URL, or not one |
+| `organization_not_found` | no Region knows it |
+| `organization_lookup_failed` | a Region failed to answer |
+| `work_account_code_not_offered` | the provider's document names no usable device endpoint |
+| `work_account_code_not_enabled` | the provider refuses the app (`unauthorized_client`, `unsupported_grant_type`, `invalid_client`), at the begin or at a poll |
+| `device_code_sign_in_off` | the organization turned codes off for its Kiro profile |
+| `device_authorization_failed` | any other failure to get a code |
+
+A cloud Crew cannot be launched with a Work account.
 
 ## Refresh
 

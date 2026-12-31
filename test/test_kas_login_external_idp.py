@@ -88,7 +88,7 @@ class _FakeSession:
         self.get_calls.append(url)
         return self._gets.pop(0)
 
-    def post(self, url, *, json=None, data=None, headers=None, proxy=None):  # noqa: A002
+    def post(self, url, *, json=None, data=None, headers=None, proxy=None, **_o):  # noqa: A002
         self.post_calls.append((url, json if json is not None else (data or {}), headers or {}))
         return self._posts.pop(0)
 
