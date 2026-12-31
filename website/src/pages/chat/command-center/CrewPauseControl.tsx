@@ -19,19 +19,20 @@ import { crewWorkersQueryKey } from './CrewWorkerList'
 
 const BTN = 'shrink-0 inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border text-[12px] font-semibold disabled:opacity-50 disabled:cursor-default'
 
-export function CrewPauseRow({ root, paused, running, starting = 0, needsYou, leadRunning = false, leadWait = '' }: {
+export function CrewPauseRow({ root, paused, running, starting = 0, stops = running + starting, needsYou, leadRunning = false, leadWait = '' }: {
   root: string
   paused: CrewPause | undefined
   /** Running workers; the lead's own turn is `leadRunning`. */
   running: number
   /** Workers whose turn waits to start: Pause all stops them too. */
   starting?: number
+  /** Of both, those Pause all stops (`CrewWorker.pause_stops`): what its confirm counts. */
+  stops?: number
   needsYou: number
   leadRunning?: boolean
   /** What the lead's own turn waits for before it starts (`ownStartWait`), or ''. */
   leadWait?: string
 }) {
-  const inFlight = running + starting
   const queryClient = useQueryClient()
   const { confirm, confirmDialog } = useConfirm()
   const [busy, setBusy] = useState(false)
@@ -39,8 +40,8 @@ export function CrewPauseRow({ root, paused, running, starting = 0, needsYou, le
   const act = async (which: 'pause' | 'resume') => {
     if (which === 'pause' && !await confirm({
       title: i18nT('components.crewMode.conductor_mode_pause_confirm_title'),
-      body: inFlight > 0
-        ? i18nT('components.crewMode.conductor_mode_pause_confirm_body', { count: inFlight })
+      body: stops > 0 || !(leadRunning || leadWait)
+        ? i18nT('components.crewMode.conductor_mode_pause_confirm_body', { count: stops })
         : i18nT('components.crewMode.conductor_mode_pause_confirm_lead'),
       confirmLabel: i18nT('components.crewMode.conductor_mode_pause_all'),
       primary: true,
@@ -61,7 +62,7 @@ export function CrewPauseRow({ root, paused, running, starting = 0, needsYou, le
   // Offered while the lead alone works too: only Pause all holds the whole crew
   // (its sends, patrol wakes and new sessions), which the lead's Stop does not.
   // A lead's turn that waits to start counts too: Pause all stops it before it runs.
-  if (!paused && inFlight <= 0 && !leadRunning && !leadWait) return null
+  if (!paused && running + starting <= 0 && !leadRunning && !leadWait) return null
   const counts = running > 0
     ? [i18nT('components.crewMode.conductor_mode_row_count_running', { count: running })]
     : leadRunning ? [i18nT('components.crewMode.conductor_mode_row_lead_working')]
