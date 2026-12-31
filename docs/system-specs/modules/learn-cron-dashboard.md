@@ -3359,7 +3359,11 @@ one dismissable notice per save with the server's message, worded "wasn't saved"
 when the server refused it (a 4xx) and "may or may not have been saved" when
 nothing confirmed the outcome. While the dialog holds typed work the page refuses
 an in-app leave or browser Back, and Escape, a press outside the dialog, its X and
-Cancel ask first (`DiscardJobDraftDialog.tsx`), except while a save is in flight.
+Cancel ask first (`DiscardJobDraftDialog.tsx`), except while a save is in flight. The
+Logs tab asks too, as it takes the form away. Pause, Resume, Run now, Cancel run and an
+answer about a script's secrets leave a form with typed work open; without any they
+close the dialog. The four buttons change in place then, so the repeats of a double
+press and of a held Enter on them are dropped.
 Typed work is a field the person moved, so a job changed elsewhere under an
 untouched form does not count.
 
