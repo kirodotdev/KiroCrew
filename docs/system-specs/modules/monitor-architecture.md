@@ -1075,7 +1075,11 @@ watch; the same pull request and interval with other settings is refused
 (`settings_differ`). A wake's turn is known by the wake's own inbox id: only the turn
 that took it settles it, and a head change or a one-tick edge not yet decided on
 survives a later page. The runtime budget reads awake time, as the loop's does, and
-runs before the first read too. The wake is the `[Monitor wake]` envelope (`format_monitor_wake`) from the
+runs before the first read too. Its anchor is taken at arming (`pr_watch.ARMED`, kept in
+the new row's state, as `restart_runtime_clock` anchors a new loop), so a host suspend
+before the first poll spends none of it; the same arming again keeps the live row's state
+and its clock, and a refused one stores nothing. After a restart the stamp is another
+process's and is ignored: the first read takes the anchor from the wall clock, as before. The wake is the `[Monitor wake]` envelope (`format_monitor_wake`) from the
 event's facts. The wake turn's start and end come from one dashboard turn observer
 (`dashboard/mcp_watch_turns.py`, keyed on the wake's inbox delivery id: a turn that
 took several rows' events is the turn of the one watch whose wake in flight it names)
@@ -1122,7 +1126,9 @@ never a quiet tick, and a delivered short reading keeps the blockers the owner w
 shown. The wake is the loop's own text, `[auto-nudge cycle N]` and the body the loop's composer
 builds (`compose_nudge_body`, passed in by the gateway as `McpSource(compose_wake=...)`,
 since Event imports nothing of the dashboard: the session-ledger snapshot when the chat has
-one and it fits,
+one, it fits and it comes back within `COMPOSE_SECS_MAX` (it is composed under the row's
+lock; a slower one sends the plain message, and while it still runs no wake of that chat
+starts a second),
 then the message), passed through the same two redactors as the message, since it is stored
 in the outbox and the inbox, after the `[monitor finished]` line on the final turn of a merged or
 closed pull request; its header and the runtime budget read one awake-time clock, the loop's

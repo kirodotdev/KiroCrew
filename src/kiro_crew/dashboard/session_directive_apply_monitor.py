@@ -684,6 +684,8 @@ async def _gated_initial(args: dict[str, Any], binding: str) -> tuple[dict, str,
     # The tool capped it by default because its replay could not read the session log;
     # the subject resolved here, so the watch is gated and takes no cap, as the loop's.
     max_cycles = 0 if args.get("max_cycles_default") else int(args.get("max_cycles") or 0)
+    # Armed now, after the session log was read: a suspend during that read spends nothing.
+    now = time.time()
     initial = pr_watch_gated.new_state(
         monitor,
         row_hint=f"gw{int(now * 1000)}",
