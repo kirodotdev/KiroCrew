@@ -42,6 +42,7 @@ the two actions are ``.resolve``, not ``.read``.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -71,7 +72,11 @@ from kiro_crew.dashboard.crew_api_errors import (
     contract_error,
     request_id_for,
 )
-from kiro_crew.dashboard.crew_api_idempotency import ResultUnreadable
+from kiro_crew.dashboard.crew_api_idempotency import (
+    CUT_SHORT_KEY,
+    ResultUnreadable,
+    refused_now,
+)
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_records import (
     SCHEDULE_FIELD,
@@ -82,6 +87,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
 )
 from kiro_crew.dashboard.crew_api_response_stream import encode, opening, rebuilt, writes
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY, Refusal, refusal_for
+from kiro_crew.dashboard.crew_api_stream_pool import stream_ask
 from kiro_crew.dashboard.openai_compat import _redact
 from kiro_crew.sel import sel
 
@@ -227,8 +233,8 @@ async def _find(
     running = store.live.get(response_id)
     conversations: ConversationStore = request.app[CONVERSATIONS_KEY]
 
-    def served() -> _Built | None:
-        found = kept = conversations.kept_turn(store, response_id, caller)
+    def served(kept: dict[str, Any] | None) -> _Built | None:
+        found = kept
         # A running turn is its session's owner's, as its record will be.
         if found is None and running is not None and belongs_to(running, caller.grant):
             found = {**running, "stream": None, "running": True}
@@ -249,9 +255,10 @@ async def _find(
             return None
 
     try:
-        # Off the loop: the disk read, the redaction and the building of an answer of
-        # any size.
-        built = await asyncio.to_thread(served)
+        kept = await stream_ask(request, conversations.kept_turn, store, response_id, caller)
+        # Off the loop, and not under the lock the read takes: the redaction and the
+        # building of an answer of any size.
+        built = await asyncio.to_thread(served, kept)
     except _NotScheduled:
         await _audit(request, operation, response_id, True, "insufficient_scope")
         raise
@@ -399,6 +406,7 @@ async def _replay(
         for first, _end, data in writes([frame for _number, frame in frames]):
             denied = await refusal() if first and refusal is not None else None
             if denied is not None:
+                resp[CUT_SHORT_KEY] = True
                 error = json.loads(denied.text or "")["error"]
                 data = encode(
                     {
@@ -497,8 +505,11 @@ async def replay_turn(
     found only once its request answered: a background turn, whose key's claim ends
     with its ``queued`` answer. It is answered as JSON as it reads now. An app
     credential is answered its own grant's turn only, as its keys are its grant's, and
-    is judged again after the read: one that would not be let in now is answered its
-    refusal, which tells nothing of the turn, and the read has no ``allowed`` row.
+    is judged again after the read, its token's expiry aside: one that would not be let in
+    now is answered its refusal, which tells nothing of the turn, and the read has no
+    ``allowed`` row. Either answer is judged once more as it leaves, by the turn's Bot too:
+    the JSON one by ``crew_api_idempotency``, a stream here, whose every write is judged by
+    the credential.
     """
     operation = OWNER_ONLY_PUBLIC_ROUTES[READ_PATH]
 
@@ -518,7 +529,7 @@ async def replay_turn(
         unreadable = False
     except _Unreadable:
         built, unreadable = None, True
-    denied = await app_credential_refusal_for(request, _STARTS_A_TURN)
+    denied = await app_credential_refusal_for(request, _STARTS_A_TURN, expired_ok=True)
     if denied is not None:
         return denied
     if unreadable:
@@ -527,7 +538,15 @@ async def replay_turn(
     if built is None:
         return None
     if isinstance(built, list):
-        return await _replay(request, built)
+        # The turn's Bot is asked once, as for a JSON answer, and the credential before
+        # each write, as for a read's stream.
+        denied = await refused_now(request, expired_ok=True)
+        if denied is not None:
+            return denied
+        judge = functools.partial(
+            app_credential_refusal_for, request, _STARTS_A_TURN, expired_ok=True
+        )
+        return await _replay(request, built, judge)
     return web.json_response(built)
 
 

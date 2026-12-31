@@ -1,4 +1,5 @@
 import type { Dispatch, SetStateAction } from 'react'
+import { useOutageFailure } from '../../../hooks/useOutageFailure'
 import { X } from 'lucide-react'
 
 import ErrorNotice from '../../../components/ErrorNotice'
@@ -29,6 +30,7 @@ const UnrestoredTabsNotice = lazyRetry(() => import('./UnrestoredTabsNotice'), {
   layout: 'block',
   title: () => i18nT('pages.chatPage.could_not_check_restored_tabs'),
   scope: 'unrestored-tabs-notice',
+  read: true,
 })
 
 /**
@@ -141,7 +143,7 @@ interface ChatPaneNoticesProps {
   /** For the effort-options notice: the slot's ACP capability read failed. */
   activeSlot: string | null
   provider: ReturnType<typeof useProvider>
-  selectionCapabilitiesQ: { isError: boolean; error?: unknown }
+  selectionCapabilitiesQ: { isError: boolean; error?: unknown; errorUpdatedAt?: number; refetch?: () => Promise<unknown> }
   /** For the model-default notice: the Settings default model read failed. */
   chipDefault: { failed: boolean }
   actionError: { title?: string; message: string; preserveOnSwitch?: boolean; report?: ErrorReport } | null
@@ -192,13 +194,14 @@ export default function ChatPaneNotices({
   dispatch,
 }: ChatPaneNoticesProps) {
   const languageGeneration = useLanguageGeneration()
+  const offlineQuiet = useOutageFailure(selectionCapabilitiesQ.isError, selectionCapabilitiesQ.errorUpdatedAt ?? 0, () => selectionCapabilitiesQ.refetch?.())
   // A failed open is about one chat: over any other chat it would name the
   // wrong one, so it shows only while the chat it names is open.
   const failedKey = switchSlotGone?.kind === 'failed' ? switchSlotGone.key : undefined
   const slotNotice = failedKey !== undefined && failedKey !== activeSlot ? null : switchSlotGone
   const copy = paneCopy(languageGeneration, {
     sidMatches,
-    effortUnavailable: !!(activeSlot && provider.capabilities.reasoningEffort && selectionCapabilitiesFailed(selectionCapabilitiesQ)),
+    effortUnavailable: !offlineQuiet && !!(activeSlot && provider.capabilities.reasoningEffort && selectionCapabilitiesFailed(selectionCapabilitiesQ)),
     configFailed: !!(activeSlot && chipDefault.failed),
     switchSlotGone: slotNotice,
     unresumableResume,
@@ -254,12 +257,14 @@ export default function ChatPaneNotices({
       {/* No hand-off: navigating away would discard the unsent composer draft. */}
       <ErrorNotice
         message={copy.effortUnavailable}
+        read
         className="mx-4 mt-2 mb-0 animate-rise"
         testId="effort-capabilities-error"
       />
       {/* No hand-off: navigating away would discard the unsent composer draft. */}
       <ErrorNotice
         message={copy.configFailed}
+        read
         className="mx-4 mt-2 mb-0 animate-rise"
         testId="model-default-error"
       />

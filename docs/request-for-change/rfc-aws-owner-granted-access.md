@@ -435,10 +435,11 @@ from the design above and in §8 and §9.
 - **The text names the route once, after a failed lookup.** `AWS_HANDOUT_LINE`
   in `deny_guidance.py` follows `AWS_HIDDEN_LINE` in the refusal advice, the
   skill and the `[AWS ACCESS]` note; the prompt and the user doc name the tool
-  too. The note is the same for every chat and is not "run `aws` plainly after
-  asking" (step 1 above): a chat that can read the owner's files needs no
-  hand-out, so the note says to run `aws` first and to call the tool when that
-  finds nothing.
+  too. The note is not "run `aws` plainly after asking" (step 1 above): a chat
+  that can read the owner's files needs no hand-out, so the note says to run
+  `aws` first and to call the tool when that finds nothing. A chat whose agent
+  has the tool gets those first steps alone, and the tool's refusal quotes the
+  tier and hidden-files lines.
 - **The sentences about an outside tool are gone** (§3.2): the last sentence of
   the AWS refusal advice, the clause of the secret-file advice, and the skill's
   two sections. `credential_tool_hint` is still sent on the same condition (an

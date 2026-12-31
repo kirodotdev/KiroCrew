@@ -99,7 +99,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_MODEL_AT_LAUNCH,
     ACP_BACKENDS_SESSION_EVICTION,
 )
-from kiro_crew.agent_sdk.capabilities import SessionCapabilities, capabilities_for
+from kiro_crew.agent_sdk.capabilities import SessionCapabilities, SubagentRun, capabilities_for
 from kiro_crew.agent_sdk.tool_search import (  # noqa: F401
     TOOL_SEARCH_DEFAULT_MIN_PCT,
     TOOL_SEARCH_DEFAULT_MIN_TOKENS,
@@ -200,6 +200,7 @@ class AcpProvider(LLMProvider):
         disposable_work_dir: bool = False,
         side_read_only: bool = False,
         include_memory: bool = True,
+        subagent_run: SubagentRun = "",
         clear_effort_overlay: bool = False,
     ) -> None:
         # An unrecognized backend would pass every ``_is_<backend>`` check and
@@ -234,6 +235,11 @@ class AcpProvider(LLMProvider):
             # keeps Claude Code's auto-memory out of it. Inert on kiro-cli.
             "include_memory": include_memory,
         }
+        if subagent_run:
+            # A sub-agent run; the claude client leaves out the built-ins it has no use
+            # for. Inert elsewhere. Only when set, so every other session's client is
+            # built with exactly the kwargs it always had.
+            kwargs["subagent_run"] = subagent_run
         if agent:
             kwargs["agent"] = agent
         self.member_context = member_context
@@ -339,6 +345,9 @@ class AcpProvider(LLMProvider):
         # carried only for a harness that clears effort live (the factory's
         # ``inherited_effort``): such a clear must land where a cold start does.
         self._inherited_effort: str = inherited_effort or ""
+        # The model the session started on and the level the harness chose for it
+        # before Crew wrote one (``""``: none), which a live clear puts back.
+        self._started_effort: tuple[str, str] = ("", "")
         # The process ``apply_turn_effort`` last pushed a turn-kind level to.
         self._turn_effort_client: Any = None
         self._turn_effort_restore: str = ""
@@ -1228,12 +1237,21 @@ class AcpProvider(LLMProvider):
         if isinstance(self._client, AcpSessionProvider):
             return self._client.native_context_documents
         # A direct client's own record: the agent prompt its envelope carried, for
-        # the agent the client runs now, so a switched agent keeps its own block.
+        # the agent the client runs now, so a switched agent keeps its own block, and
+        # what the history of a restored session shows of it.
+        from kiro_crew import session_head
         from kiro_crew.acp.claude_spec_prompt import native_prompt_key
 
         recorded = getattr(self._client, "_harness_native_documents", None) or {}
-        key = native_prompt_key(str(getattr(self._client, "_agent", "") or ""))
-        return {key: recorded[key]} if key in recorded else {}
+        keys = (
+            native_prompt_key(str(getattr(self._client, "_agent", "") or "")),
+            session_head.HISTORY_PROMPT_KEY,
+            session_head.HISTORY_AGENT_KEY,
+        )
+        documents = {key: recorded[key] for key in keys if key in recorded}
+        if getattr(self._client, "_resumed", False) is True:
+            session_head.mark_restored(documents)
+        return documents
 
     @property
     def session_head_held(self) -> bool:
@@ -1527,6 +1545,11 @@ class AcpProvider(LLMProvider):
         await self._client.new_conversation()
 
     @property
+    def prompt_unanswered(self) -> bool:
+        """The client's own record; a session on the shared runtime keeps none."""
+        return getattr(self._client, "prompt_unanswered", False) is True
+
+    @property
     def swaps_conversation_in_place(self) -> bool:
         """Whether a fresh conversation can start on this session's live process now.
 
@@ -1726,6 +1749,7 @@ class AcpProvider(LLMProvider):
     _advertised_effort_levels = _acp_model_effort._advertised_effort_levels
     accepts_effort_level = _acp_model_effort.accepts_effort_level
     effort_left_unapplied = _acp_model_effort.effort_left_unapplied
+    harness_default_effort = _acp_model_effort.harness_default_effort
     supports_effort = _acp_model_effort.supports_effort
     _resolve_effort = _acp_model_effort._resolve_effort
     _set_effort_config_option = _acp_model_effort._set_effort_config_option
@@ -1754,6 +1778,7 @@ class AcpProvider(LLMProvider):
     _note_zero_tool_servers = _acp_runtime_start._note_zero_tool_servers
     # The start and shutdown sequence: ``kiro_crew.providers.acp_lifecycle``.
     start = _acp_lifecycle.start
+    restart = _acp_lifecycle.restart
     shutdown = _acp_lifecycle.shutdown
     set_work_dir_claim_probe = _acp_lifecycle.set_work_dir_claim_probe
     disown_work_dir = _acp_lifecycle.disown_work_dir

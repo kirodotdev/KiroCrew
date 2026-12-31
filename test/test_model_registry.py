@@ -268,7 +268,8 @@ class TestModelRegistry:
         assert mr.supports_image("amazon-ergo") is False
         assert mr.supports_image("claude-opus-4.7") is None
         assert mr.supports_image("nonexistent") is None
-        assert mr.supports_effort("amazon-ergo") is True
+        # False, not undeclared: only the acp index lists the row that says so.
+        assert mr.supports_effort("amazon-ergo") is False
         assert mr.model_window("amazon-ergo") == 1_000_000
         assert mr.window_source("amazon-ergo") == "registry"
         assert mr.has_known_window("amazon-ergo") is True
@@ -447,6 +448,19 @@ class TestModelRegistry:
         assert {"model_name", "display_name", "description"} <= set(rows[0])
         # default first
         assert rows[0]["model_name"] == "opus-4.8-1m"
+
+    def test_no_two_picker_rows_share_a_description(self):
+        # The Claude Code picker prints each row's description under its name,
+        # so a line copied from another row gives the reader nothing to choose
+        # by. An empty description is not a copied line, so it is left out.
+        rows = mr.display_list("claude_code")
+        assert rows
+        keys_by_text: dict[str, list[str]] = {}
+        for row in rows:
+            if row["description"]:
+                keys_by_text.setdefault(row["description"], []).append(row["model_name"])
+        shared = {text: keys for text, keys in keys_by_text.items() if len(keys) > 1}
+        assert not shared, shared
 
 
 class TestAcpProviderIds:

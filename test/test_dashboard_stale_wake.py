@@ -122,6 +122,43 @@ def test_a_field_that_crosses_its_limit_wakes_the_bot_exactly_once(world) -> Non
     assert len(world.turns) == 1
 
 
+def test_a_bot_whose_resume_runs_is_woken_on_a_later_tick(world) -> None:
+    world.stale = [("headline", "2026-11-08T00:00:00+00:00")]
+    with crew_pause.resuming_root(SLOT_KEY):
+        assert _tick(world) == "nothing to wake"
+    assert world.turns == []
+    assert _tick(world) == "asked 1 Bot(s) to update"
+
+
+@pytest.mark.parametrize("starts", ["resume", "monitor-loop"])
+def test_what_starts_during_the_book_save_goes_before_the_wake(
+    world, monkeypatch, tmp_path, starts
+) -> None:
+    """The slot is idle and nothing holds it, but a Resume has not continued the stopped
+    turn yet, or a monitor loop drives the thread."""
+    world.stale = [("headline", "2026-11-08T00:00:00+00:00")]
+    began: set[str] = set()
+    if starts == "resume":
+        monkeypatch.setattr(crew_pause, "_resuming_roots", began)
+    else:
+        monkeypatch.setattr(goal_reminder, "_monitor_loop_drives", lambda key: key in began)
+    save = stale_wake.write_book
+
+    def _save(book: Any) -> bool:
+        if SLUG in book:
+            began.add(SLOT_KEY)
+        return save(book)
+
+    monkeypatch.setattr(stale_wake, "write_book", _save)
+    assert _tick(world) == "nothing to wake"
+    assert began == {SLOT_KEY} and world.turns == [] and world.records == []
+    # The row went back, so a tick once that is over wakes the Bot.
+    assert json.loads((tmp_path / stale_wake.BOOK_NAME).read_text()) == {}
+    began.clear()
+    monkeypatch.setattr(stale_wake, "write_book", save)
+    assert _tick(world) == "asked 1 Bot(s) to update"
+
+
 def test_a_field_written_again_is_re_armed(world) -> None:
     world.stale = [("headline", "2026-11-08T00:00:00+00:00")]
     _tick(world)

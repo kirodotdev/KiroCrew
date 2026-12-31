@@ -104,6 +104,26 @@ export function sentToEntryLabel(
   return data?.entries?.find(e => `edition://${e.id}` === address)?.label ?? null
 }
 
+/**
+ * The decision model *endpoint* belongs to, by the name the picker shows it with, or by the
+ * address itself while the read has not answered or the address was written by hand; and
+ * whether it is a local model the gateway runs. `null` with no model.
+ */
+export function chosenModel(
+  data: DecisionsProviderData | undefined,
+  endpoint: string,
+): { name: string; local: boolean } | null {
+  const address = endpoint.trim()
+  if (address === '' || address === PRESET_NONE) return null
+  const entry = sentToEntryLabel(data, address)
+  if (entry !== null) return { name: entry, local: false }
+  const preset = data?.presets.find(p => p.id === data.active)
+  if (preset) return { name: preset.name, local: true }
+  if (data?.active === PRESET_HOSTED) return { name: i18nT('pages.developer.featurePreviewsTab.decisions_provider_jev'), local: false }
+  if (data?.active === 'sagemaker') return { name: i18nT('pages.developer.featurePreviewsTab.decisions_provider_sagemaker'), local: false }
+  return { name: address, local: false }
+}
+
 /** Whether the refused option is the configured SageMaker endpoint, not the hosted default. */
 export function isRefusedSageMaker(data: { configured_refused?: boolean; configured_endpoint?: string }): boolean {
   return data.configured_refused === true && (data.configured_endpoint ?? '').trim().startsWith('sagemaker://')

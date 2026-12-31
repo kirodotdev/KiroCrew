@@ -12,6 +12,7 @@ import LinkedSurfacesSection from '../../components/LinkedSurfacesSection'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuSeparator, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
 import SearchMenuRow from '../../components/chatHistorySearch/SearchMenuRow'
 import HeaderControl from './HeaderControl'
+import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 
 /**
  * The Bot thread's linked-channel control. A Bot's own chat has no session
@@ -32,7 +33,7 @@ import HeaderControl from './HeaderControl'
  * shortcut: the chip names the first link only; a Bot linked to two channels
  * still gets every row in the menu. Name them all if that becomes common.
  */
-export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, searchFallback = null, leadRow = null }: {
+export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, searchFallback = null }: {
   /** The CONFIRMED slot, or null while there is none: the rows write, so no
    *  chip shows for a slot the thread endpoint has not confirmed. The header
    *  renders this component either way, so the Search fallback keeps one place
@@ -40,17 +41,12 @@ export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, search
   slotKey: string | null | undefined
   inBar: boolean
   /** Opens the chat's history search. While the chip shows, Search is the
-   *  first row of its menu unless a `leadRow` takes that place: the header
-   *  holds the chip and the panel opener, two peers (`max-two-buttons-per-row`),
-   *  and the chip keeps its label. */
+   *  first row of its menu: the header holds the chip and the panel opener,
+   *  two peers (`max-two-buttons-per-row`), and the chip keeps its label. */
   onOpenSearch?: () => void
   /** What the header shows in the chip's place while there is no chip: the
    *  Search button, so Search stays one click away. */
   searchFallback?: ReactNode
-  /** The menu's first row in Search's place, for a header whose fallback is
-   *  not Search (a Bot's Working transcript switch), so it stays reachable
-   *  while the chip shows. */
-  leadRow?: ReactNode
 }) {
   const { t } = useTranslation()
   const link = useAppSelector(s => (slotKey ? slotRowByKey(s.dashboard.slots, slotKey) : undefined))?.links?.[0]
@@ -77,6 +73,7 @@ export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, search
     : t('pages.membersPage.connect_channel')
   const tip = useLabelTip(label)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const menuLayer = useMenuOpensDialog()
   // The tip names the chip; once its menu is open the rows say it, and a tip
   // left up would paint over the first row.
   const [open, setOpen] = useState(false)
@@ -113,6 +110,8 @@ export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, search
         align="end"
         className="min-w-[220px]"
         onCloseAutoFocus={event => {
+          // Search opened a field that takes the focus.
+          if (menuLayer.onCloseAutoFocus(event)) return
           // If the chip left with the menu (an Unlink with nothing left to
           // connect to), Radix would restore focus to a detached trigger and
           // drop it on `document.body`. Hand it to the identity pill instead,
@@ -127,14 +126,9 @@ export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, search
         }}
       >
 
-        {leadRow ? (
+        {onOpenSearch && (
           <>
-            {leadRow}
-            <DropdownMenuSeparator />
-          </>
-        ) : onOpenSearch && (
-          <>
-            <SearchMenuRow onSelect={onOpenSearch} testId="member-header-search" />
+            <SearchMenuRow onSelect={() => menuLayer.openField(onOpenSearch)} testId="member-header-search" />
             <DropdownMenuSeparator />
           </>
         )}

@@ -510,6 +510,19 @@ class TestMalformedMcpUrlIsSkippedNotFatal:
             == "http://127.0.0.1:7778"
         )
 
+    def test_an_ipv6_loopback_url_keeps_its_brackets(self):
+        from kiro_crew.apps.manager import resolve_mcp_backend_url
+
+        servers = {"x": {"url": "http://[::1]:7778/mcp"}}
+        assert resolve_mcp_backend_url(servers) == "http://[::1]:7778"
+
+    @pytest.mark.parametrize("host", ["127.0.0.1", "[::1]"])
+    def test_the_port_the_gateway_listens_on_is_no_backend(self, host, monkeypatch):
+        from kiro_crew.apps.manager import resolve_mcp_backend_url
+
+        monkeypatch.setenv("KIROCREW_BOUND_PORT", "7778")
+        assert resolve_mcp_backend_url({"x": {"url": f"http://{host}:7778/mcp"}}) is None
+
 
 class TestUnopenableRecordFileIsSkippedNotFatal:
     """One app's lock or record file that cannot be opened must not stop startup."""
@@ -563,6 +576,37 @@ class TestUnopenableRecordFileIsSkippedNotFatal:
         assert manager.register_builtin_apps() == 1  # must not raise
 
         assert _read_installed("good-app") is not None
+
+    @pytest.mark.parametrize("damaged", ["[]", "null", '"x"', "7", "true"])
+    def test_non_object_record_skips_only_that_app(self, app_home, monkeypatch, caplog, damaged):
+        """A record that is JSON but not an object: that app is skipped and left alone."""
+        from kiro_crew.apps.manager import (
+            INSTALLED_META_FILENAME,
+            InstalledRecordShapeError,
+            app_dir,
+        )
+
+        manager = self._patch(monkeypatch)
+        record = app_dir("bad-lock-app") / INSTALLED_META_FILENAME
+        record.parent.mkdir(parents=True)
+        record.write_text(damaged, encoding="utf-8")
+
+        with caplog.at_level("ERROR"):
+            try:
+                registered = manager.register_builtin_apps()
+            except InstalledRecordShapeError as exc:
+                pytest.fail(f"one damaged record stopped every registration: {exc}")
+
+        assert registered == 1
+        # The app listed after the damaged one registered on this same call.
+        assert _read_installed("good-app") is not None
+        # Nothing was written for the damaged app: its record is as it was, alone.
+        assert record.read_text(encoding="utf-8") == damaged
+        assert [entry.name for entry in record.parent.iterdir()] == [INSTALLED_META_FILENAME]
+        assert any(
+            "bad-lock-app" in r.getMessage() and INSTALLED_META_FILENAME in r.getMessage()
+            for r in caplog.records
+        )
 
 
 class TestRegisterExternalDoesNotTakeOverBuiltin:

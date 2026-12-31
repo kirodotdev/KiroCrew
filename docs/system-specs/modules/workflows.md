@@ -268,6 +268,15 @@ first turn, `withhold` builds with `CHILD_GROUPS_WITHOUT_MEMORY`. Only a `True` 
 fingerprint. Memory is injected when a session starts, so a named `session=` is scoped
 to it (`<name>#memory`, after any `@<backend>`). The author turn always loads memory.
 
+A step's text goes to the script, and the author turn's to the runner, so both
+sessions read the rules a sub-agent reads (`sections.AGENT_READ_SOURCES`, by the
+`runtime_source="workflow"` that `WorkflowScope.prompt` passes and by the session key).
+There is no reply style, no order to print a diff, no `[OPTIONS: …]` rule, no card,
+guide or monitor-loop route, and the AWS note is one line. One line keeps
+`dashboard.preferred_language`, because a run's result is also shown to the person who
+started it. See
+[context management § 3](../../architecture/context-management.md#3-sub-agent-sessions-spawn_run).
+
 > Open question: the per-call `nudge` dict is part of the frozen signature and
 > reaches `opts`, but neither shipped `agent_fn` reads it, so today it has no
 > effect. Either wire it or document it as reserved.
@@ -600,7 +609,7 @@ are allowed** so a journal stays forward-compatible.
 | `log` | `message` | from `ctx.log()`, from authoring progress, from nudge outcomes, and from a `schema=` step's refused person-only directive (`agent a<N> "<label>": <refusal>`) |
 | `budget_update` | `spent`, `remaining` | **builder exists, nothing emits it** (see the Budget open question) |
 | `approval_requested` | `prompt`, `approval_id` | **builder exists, nothing emits it**; `ctx.approve` delegates straight to its port |
-| `run_finished` | `result`, `duration_s` | terminal. `result` is the script's return value; `duration_s` is host `time.monotonic()` elapsed |
+| `run_finished` | `result`, `duration_s` | terminal. `result` is the script's return value; `duration_s` is host `time.monotonic()` elapsed. For a TaskRunner run the driver passes it to `finish`: the attempt's age from `started_at` on the awake clock, as the watchdog reads it, taken when `finished_at` is stamped (a retry or resume starts again) |
 | `run_failed` | `error`, `where` | terminal. `where` is one of `author`, `validate`, `ceiling`, `exec`, `interrupted`. On a wall-clock `ceiling` the `error` text names the agent call(s) still running and how long the run had been silent (e.g. `run exceeded 3600s; agent a3 "compose" still running, no event for 3540s`), or `no agent call in flight` when the run was stuck in its own code |
 | `run_cancelled` | `reason` | terminal |
 
@@ -826,11 +835,11 @@ None-guard, and `validate` rejects the inline unguarded dereference.
 | Wall clock per run | `runner.DEFAULT_RUN_TIMEOUT_SECS` | 3600s | `run_failed` with `where="ceiling"`; `error` starts with `run exceeded <N>s` and names the still-running agent call(s) and the silence, e.g. `run exceeded <N>s; agent aN "<label>" still running, no event for <M>s` (or `run exceeded <N>s; no agent call in flight, no event for <M>s`); the `RunResult.error` is `"timeout"` and `RunResult.terminal_error` (forwarded to the registry snapshot) holds that enriched text |
 | Wall-clock bounds | `MIN_RUN_TIMEOUT_SECS` / `MAX_RUN_TIMEOUT_SECS` | 60s / 21600s (6h) | a caller value is clamped into the range |
 | Agent calls per run | `context.DEFAULT_MAX_AGENTS_PER_RUN` | 1000 | `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
-| Tool calls per agent step | `agent_exec._MAX_TURNS_PER_STEP` | 200 | `stream_and_collect` stops reading the turn at the next call and `StepStopWatch` fails the step as `max_turn_requests`, so its cut-off text is never the result; prevents an infinite tool loop from prompt injection |
+| Tool calls per agent step | `agent_exec._MAX_TURNS_PER_STEP` | 200 | `stream_and_collect` stops reading the turn at the next call and `StepStopWatch` fails the step as `max_turn_requests`, so its cut-off text is never the result; prevents an infinite tool loop from prompt injection. A step that goes on after Kiro's per-user limit refused it counts on from the calls it made |
 | Token budget | `budget_total` per run | caller-set, `None` = unbounded | above 0: one `log` warning once the estimate passes it, the run keeps going; 0 or less: `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
 | Script size | `validate.MAX_SCRIPT_BYTES` | 262144 | validation error |
 | Schema re-asks | `schema.DEFAULT_SCHEMA_RETRIES` | 2 | result is `None` |
-| Tracked runs in memory | `registry.DEFAULT_MAX_RUNS` | 200 | oldest **terminal** run evicted; a running run is never evicted |
+| Tracked runs in memory | `registry.DEFAULT_MAX_RUNS` | 200 | the **terminal** run that ended longest ago is evicted (runs a restart loaded go first, oldest admitted first); a running run is never evicted |
 | Persisted agent-error text | `runner.MAX_AGENT_ERROR_CHARS` | 500 | truncated after redaction |
 | Persisted run-error text | `runner.MAX_RUN_ERROR_CHARS` | 2000 | the script's or the author's exception, redacted then cut; a repr that raises is stored as `<Type>(<unprintable>)` |
 
@@ -965,7 +974,13 @@ Two distinct serializations:
   startup calls `notify_runs_ended_by_restart` once it publishes the service, so
   the chat that launched the run gets the failure through the normal completion
   notice. The load writes the failed status back, so a later boot never
-  notifies the same run again.
+  notifies the same run again. A restart, an update or a plain stop leaves the
+  run in the same state as a killed gateway: a run whose step the stop cuts stays
+  stored `running` (`RunRegistry.begin_shutdown`, called by every stop path through
+  `interrupted_job_turns.record_stop`, or the stop signal), so the next start tells
+  its chat. Told by the stopping gateway, the chat's turn would die with it. A run
+  that finished, one a person cancelled, one no record was ever written for, and an
+  Incognito or Temporary run, which no store holds, settle at once as before.
   Snapshot `ended_at` is the terminal event's timestamp; if a nonactive run
   has none (a restored interruption or driver exception), it uses the last
   recorded event as the latest known activity. This fallback remains unchanged
@@ -1518,10 +1533,18 @@ saved workflow only when the owner allowed it for apps. The record then holds
 saved Python workflow. `WorkflowService.start_definition(..., apps_only=True)`, the Crew API's start, judges it
 on the same read that supplies the source, so an edit
 between the check and the start cannot run. The grant, its scope and its entitlement are
-judged again just before the start and just after it. An app that lost any of them before
-the start is refused as its next one would be. When it lost them while the run started, the
+judged again before the start, right before the run starts (last in `before_start`, after the
+admission and the key's write) and just after it. An app that lost any of them before
+the run starts is refused as its next start would be: no run starts, the admitted slot is
+given back and the key keeps nothing. When it lost them while the run started, the
 run is cancelled and the start is answered as made, 202 with that run and no error text, so
-its `Idempotency-Key` keeps the answer and starts no second run. The run's execution context names the grant
+its `Idempotency-Key` keeps the answer and starts no second run. A cancel is judged again as
+its answer leaves: it always takes effect, and an app that may no longer read the run gets its
+id and status, without its result and error text. The key and the run's id are on
+disk before the run starts (`before_start` of `start_definition`, `crew_api_idempotency.keep_first`),
+and before a saved task plan is registered or stored,
+so a start cut off before its answer is found by that id on a retry, and never started again; a key
+that cannot be written starts nothing. The run's execution context names the grant
 as its app (`local-grant:<grant>`, read through `apps.app_workflows.run_app`); only that
 grant's app lists, reads and cancels it there. Every app run is `temporary`, regardless
 of the grant's memory setting, so it reads and writes no memory. It is never written
@@ -1650,14 +1673,28 @@ or parent. Completion delivery checks the original run record and ordinary
 recipient permissions.
 
 Host-driven runs carry `driver`, `source_format`, `task_id`, `capabilities`, and
-saved-definition provenance in every compact and full snapshot. `paused` is an
-active, durable workflow status. A restored paused host run, or a host run
+saved-definition provenance in every compact and full snapshot. A host run's
+`name` follows its driver: when the record, the project and the newest written runs file
+disagree, each TaskRunner rebind and terminal publication writes a checkpoint, then
+renames the record to the name that file holds (a later snapshot landing sends it round
+again, at most three times; a cancel waits for the terminal one), and
+`RunRegistry.persist_async(run_id, name=...)` updates the live record only after its snapshot write lands;
+every later snapshot carries that committed name. A spec-stem placeholder and a Projects
+rename both reach the record; the `run_started` event keeps the first name. `paused` is
+an active, durable workflow status. A restored paused host run, or a host run
 demoted to failed after interruption, rebuilds its event stream at the next
 sequence number and reopens the same identity when TaskRunner resumes it. One that
 ends without resuming (a plan cancelled while it waits for approval) rebuilds it the
 same way for its terminal event. Reopening a
 terminal host run first removes its trailing terminal event, so the retried attempt
-still has one terminal event at the end of a contiguous journal. Host drivers keep
+still has one terminal event at the end of a contiguous journal. A plan edit (under the Task Runner's start lock) that makes an ended TaskRunner run planned
+again reopens its terminal record the same way once `runs.json` holds the edit, paused with no
+driver task (`pause(..., reopen_task_id=...)`). The paused record is written before memory
+shows it and is not evicted meanwhile; it takes its turn in the run's checkpoint queue below
+and copies the record once its turn comes, so a rename written ahead of it is kept; a checkpoint
+or a Stop that arrives while it waits or writes acts on the state it writes. A failed
+write keeps it ended, records the checkpoint error and answers the saved
+edit with `workflow_checkpoint_failed` (HTTP 503), to be sent again. Host drivers keep
 their own completion/reporting path by setting `completion_injection=false`.
 Off-loop checkpoints are serialized per run. When parallel host steps queue
 multiple snapshots behind an active write, superseded intermediate snapshots are
@@ -1725,7 +1762,11 @@ entry, and deletes any stale SessionMap entry. A workflow's authoring context
 therefore never pollutes (or is polluted by) chat, consolidation, or another run. It
 uses the tool-less `kirocrew-lite` agent with `ToolApprovalPolicy.REJECT_ALL`: the
 dominant cold-start cost is loading the full MCP toolset and system prompt, and
-authoring is pure text generation, so lite is what makes a fresh session cheap.
+authoring is pure text generation, so lite is what makes a fresh session cheap. Its
+prompt teaches no tool either: `[TOOL NAMES]`, `[Memory tools]`, a Bot's on-demand memory
+note and `[AWS ACCESS]` stay out for an agent in `agent_files.TOOL_LESS_AGENT_NAMES`. The
+headings and omission notices of stored memory keep their wording, which names
+`memory_recall`.
 `REJECT_ALL` is belt-and-suspenders against an alternate ACP backend injecting tools
 without `set_mode`.
 
@@ -1760,7 +1801,18 @@ never spawns `kiro-cli` in tests. Two production adapters:
   approval. With `hooks.fail_closed_unattended` on (off by default), both also pass
   `unattended=True` (`unattended_fail_closed.unattended_kwargs`, read on each step),
   so a governance evaluation that raises refuses the step's call, as on a cron turn
-  ([governance](governance.md), "Unattended turns at the PreToolUse gate"). A turn
+  ([governance](governance.md), "Unattended turns at the PreToolUse gate"). Both pass
+  `request_limit_continue` (`agent_exec.step_limit_continue`): when Kiro's per-user limit
+  refuses a step after text, a tool call or a native sub-agent's dispatch, while the
+  request limit gate is on, the step goes on in its own session, so its work is not done
+  twice ([acp-client.md](acp-client.md#kiro-request-limit-gate)). The parts are joined as one
+  reply with nothing between them, so a JSON value cut in the middle stays whole, and one
+  usage row carries the sum. Each refusal after new output continues the step again; more
+  than `TRANSIENT_RETRIES` in a row with none raise. A timed-out call's notice that was
+  refused unanswered is sent again as it was. The wait counts toward the pool's
+  per-task bound and the run's wall clock. Any other transient error after output, and
+  this one with the gate off, raises at once. The call then fails, or the workflow lane
+  parks it and runs it again from the start in a new session (`admitted_agent_fn`). A turn
   that ends `cancelled` or `error: cancel unacked` (a gateway stop or session reset
   cancelled it; a run cancel or step timeout cancels the task instead) raises
   `WorkflowStepInterrupted` through `StepStopWatch`, in both executors, so its
@@ -2038,7 +2090,8 @@ caller class:
   call to rerun from with any edited source), followed by ` args=<JSON>` when the
   body carries a non-empty `args` object, since the routes hand it to the run and a
   task plan with no `input` takes `args.input`; the suffix is inside the one
-  `TASK_PREVIEW_CHARS` clip, so a long preview cuts it. `model_start_refusal` reads each
+  `TASK_PREVIEW_CHARS` clip, so a long preview cuts it, and the dashboard card then opens the
+  whole text (`spawn_preview.openable_text`, at most `WHOLE_TEXT_CHARS`, which is all a parked start keeps of it). `model_start_refusal` reads each
   CRLF in that text as a line break before it calls the helper, and a lone carriage
   return still hides the text. A step session (`wf:`, `wf-pool:`,
   `wf-unpooled:`, `wf-worker:`) asks under its run's origin session, so the card

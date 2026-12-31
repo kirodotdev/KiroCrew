@@ -81,12 +81,17 @@ def register_external_app(
     resources: str = "app",
     lifecycle: str = "app",
     source_repository: str = "",
+    source_registry: str = "",
+    source_commit: str = "",
+    source_signer: str = "",
     start_disabled: bool = False,
     version_checked: bool = False,
     activation_permitted: bool | None = None,
     agent_tools_consent: list[str] | tuple[str, ...] = (),
     tools: Any = None,
     hosts_consent: list[str] | tuple[str, ...] = (),
+    owner_actions_consent: list[str] | tuple[str, ...] = (),
+    crew_api_consent: list[str] | tuple[str, ...] = (),
 ) -> AppResult:
     """Register a self-managed app with Kiro Crew's app system.
 
@@ -117,6 +122,11 @@ def register_external_app(
         source_repository: Server-resolved repository coordinate for a registry
             install/update. An empty value on an existing repository-owned record
             is a metadata refresh, not permission to erase its provenance.
+        source_registry: The external registry id *source_repository* was listed in,
+            empty for the bundled catalog. Written, with the next two, in the record
+            write that names the version; ignored without *source_repository*.
+        source_commit: The commit installed from it.
+        source_signer: The signer admission verified for it.
         start_disabled: Create a new record disabled until an explicit enable.
             Existing records retain their enabled state, subject to consent.
         agent_tools_consent: Entries the owner's install card disclosed. Only a
@@ -124,9 +134,18 @@ def register_external_app(
         hosts_consent: The ``hosts`` entries that card listed
             (``hosts_grant.card_hosts_consent``). A fresh registration approves
             ``permissions.hosts`` only when they are exactly what its manifest declares.
+        owner_actions_consent: The ``ownerActions`` entries that card listed
+            (``owner_actions_manifest.card_consent``). A fresh registration approves
+            only those its manifest declares.
+        crew_api_consent: The ``crewApi`` entries that card listed
+            (``crew_api_grant.card_consent``). A fresh registration approves an entry
+            for the app's own Bots only where it is listed; the rest waits on the app's
+            page. The app's own chats' entries are approved as declared.
 
     Returns:
-        AppResult indicating success or failure.
+        AppResult indicating success or failure. Its ``record_written`` says whether the
+        record on disk is the one this call wrote, also for a failure after that write,
+        so no caller has to read the record back to tell.
     """
     if not _check_path_safety(name):
         return AppResult(ok=False, error=f"unsafe app name: {name!r}")
@@ -313,9 +332,13 @@ def register_external_app(
     # register the app DISABLED so the user sees it on the detail page and
     # enables it deliberately.
     requested_permissions = Permissions.from_dict(
-        manifest_data["permissions"]
-        if isinstance(manifest_data, dict) and isinstance(manifest_data.get("permissions"), dict)
-        else {}
+        (
+            manifest_data["permissions"]
+            if isinstance(manifest_data, dict)
+            and isinstance(manifest_data.get("permissions"), dict)
+            else {}
+        ),
+        name,
     )
     requested_session_approval = requested_permissions.sessionApproval
     prior_manifest = get_app_manifest(name) if existing else None
@@ -336,7 +359,29 @@ def register_external_app(
         return AppResult(
             ok=False, name=name, error=f"could not read the approved permissions of {name!r}: {exc}"
         )
+    if admission_manifest is not None:
+        # The same wide-entry rule an install applies, to entries this registration adds:
+        # a re-registration keeps what the sealed approval record already holds (never
+        # the app-writable app.json), and one still awaiting its first manifest has none.
+        # It reuses the store reads above, so no extra blocking read is added.
+        from kiro_crew.apps.manifest import api_entry_errors  # noqa: PLC0415
+
+        sealed = prior_grants if prior_grants_text != _AWAITING_MANIFEST_TEXT else {}
+        if existing and sealed is None:
+            # A record that never stored a set approves what its manifest declares.
+            sealed = {"api": list(prior_manifest.permissions.api) if prior_manifest else []}
+        recorded_api = set((sealed or {}).get("api") or [])
+        added_api = [e for e in admission_manifest.permissions.api if e not in recorded_api]
+        if api_errors := api_entry_errors(name, added_api):
+            return AppResult(
+                ok=False, name=name, error=f"invalid manifest: {'; '.join(api_errors)}"
+            )
     prior_owner_disabled = protected_app_state.owner_disabled(name)
+    if tools is None:
+        # Deferred: ``app_agent_tools`` reads the manager facade, which imports this module.
+        from kiro_crew.apps.app_agent_tools import tool_approval  # noqa: PLC0415
+
+        tools = tool_approval(name, manifest_data, repository=trust_repository)
     approved_grants: dict[str, list[str]] | None
     if not manifest_data:
         if existing:
@@ -356,7 +401,9 @@ def register_external_app(
         # The first manifest of a registration that declared nothing, sent by this
         # owner route: approved as declared, as a first registration with it would be.
         # The sealed store, not the agent-writable app.json, says none came before.
-        approved_grants = _consented_grant_entries(new_permissions)
+        approved_grants = _consented_grant_entries(
+            new_permissions, {"crewApi": list(crew_api_consent)}
+        )
     elif existing:
         approved_grants = _approved_grants_after_manifest_change(
             existing_approved=prior_grants,
@@ -364,9 +411,11 @@ def register_external_app(
             new_permissions=new_permissions,
         )
     else:
-        approved_grants = _consented_grant_entries(new_permissions)
+        approved_grants = _consented_grant_entries(
+            new_permissions, {"crewApi": list(crew_api_consent)}
+        )
         approved_grants["agentTools"] = _card_approved_agent_tools(
-            name, new_permissions, agent_tools_consent
+            name, new_permissions, agent_tools_consent, tools=tools
         )
         # Function-local, so this facade owner gains no module name (``_facade_mirror``).
         from kiro_crew.apps.hosts_grant import GRANT_FAMILY as HOSTS  # noqa: PLC0415
@@ -375,14 +424,23 @@ def register_external_app(
         approved_grants[HOSTS] = approved_on_install(
             _declared_grant_entries(new_permissions), hosts_consent
         )
-    if tools is None:
-        # Deferred: ``app_agent_tools`` reads the manager facade, which imports this module.
-        from kiro_crew.apps.app_agent_tools import tool_approval  # noqa: PLC0415
+        from kiro_crew.apps import owner_actions_manifest as owner_actions  # noqa: PLC0415
 
-        tools = tool_approval(name, manifest_data, repository=trust_repository)
-    widened_grants = bool(manifest_data) and any(
-        _widening_entries(name, approved_grants, new_permissions, tools=tools).values()
+        approved_grants[owner_actions.GRANT_FAMILY] = owner_actions.approved_kinds_on_install(
+            _declared_grant_entries(new_permissions), owner_actions_consent
+        )
+    grant_widening = (
+        _widening_entries(name, approved_grants, new_permissions, tools=tools)
+        if manifest_data
+        else {}
     )
+    widened_grants = any(grant_widening.values())
+
+    record_written = False
+
+    def _record_landed() -> None:
+        nonlocal record_written
+        record_written = True
 
     if existing:
         # Build replacement metadata without mutating the persisted snapshot;
@@ -410,9 +468,9 @@ def register_external_app(
             if source:
                 meta.source = source
             meta.sourceUrl = requested_repository
-            meta.sourceRegistry = ""
-            meta.sourceCommit = ""
-            meta.sourceSigner = ""
+            meta.sourceRegistry = source_registry if requested_repository else ""
+            meta.sourceCommit = source_commit if requested_repository else ""
+            meta.sourceSigner = source_signer if requested_repository else ""
             meta.origin = origin
 
         manifest_path = dest / APP_MANIFEST_FILENAME
@@ -430,6 +488,7 @@ def register_external_app(
 
         # The writes below can roll back, so the App's Crew API grant is changed only
         # once they have all landed.
+        failure: AppResult | None = None
         with crew_api_grant.held_until_commit(name):
             try:
                 if manifest_data:
@@ -439,47 +498,60 @@ def register_external_app(
                 if manifest_data and (widened_session_approval or widened_grants):
                     # Disable (or hold back) first when adding a grant so the new
                     # manifest is never live beside metadata that authorizes it.
-                    _write_installed(name, meta)
+                    _write_installed(name, meta, on_written=_record_landed)
                     atomic_write(manifest_path, manifest_text)
                 else:
                     # Remove the grant durably before clearing pending consent.
                     if manifest_data:
                         atomic_write(manifest_path, manifest_text)
-                    _write_installed(name, meta)
-            except (OSError, ValueError) as exc:
+                    _write_installed(name, meta, on_written=_record_landed)
+            except Exception as exc:  # noqa: BLE001 - rolled back, then reported
                 rollback_errors: list[str] = []
-                try:
-                    # The set first, exactly as it was before this registration.
-                    if manifest_data:
-                        _restore_approved_grants(name, prior_grants_text)
-                    # A widening write that turned the app off recorded a disable; the
-                    # rollback puts the record back, so it puts that mark back too.
-                    protected_app_state.set_owner_disabled(name, prior_owner_disabled)
-                    if prior_meta_text is not None:
-                        atomic_write(meta_path, prior_meta_text)
-                    else:
-                        _write_installed(name, existing)
-                except OSError as rollback_exc:
-                    rollback_errors.append(f"metadata rollback failed: {rollback_exc}")
-                try:
-                    if manifest_data:
-                        if prior_manifest_text is None:
-                            manifest_path.unlink(missing_ok=True)
+                # The record first: while the new one stands, the approvals it was
+                # written with stay too, so a permission it gave up never comes back.
+                if record_written:
+                    try:
+                        if prior_meta_text is not None:
+                            atomic_write(meta_path, prior_meta_text)
                         else:
-                            atomic_write(manifest_path, prior_manifest_text)
-                except OSError as rollback_exc:
-                    rollback_errors.append(f"manifest rollback failed: {rollback_exc}")
+                            _write_installed(name, existing)
+                        record_written = False
+                    except (OSError, ValueError) as rollback_exc:
+                        rollback_errors.append(f"metadata rollback failed: {rollback_exc}")
+                if not record_written:
+                    try:
+                        # The set exactly as it was before this registration.
+                        if manifest_data:
+                            _restore_approved_grants(name, prior_grants_text)
+                        # A widening write that turned the app off recorded a disable; the
+                        # record is back, so that mark goes back too.
+                        protected_app_state.set_owner_disabled(name, prior_owner_disabled)
+                    except (OSError, ValueError) as rollback_exc:
+                        rollback_errors.append(f"metadata rollback failed: {rollback_exc}")
+                    try:
+                        if manifest_data:
+                            if prior_manifest_text is None:
+                                manifest_path.unlink(missing_ok=True)
+                            else:
+                                atomic_write(manifest_path, prior_manifest_text)
+                    except OSError as rollback_exc:
+                        rollback_errors.append(f"manifest rollback failed: {rollback_exc}")
                 detail = f"failed to persist external registration: {exc}"
                 if rollback_errors:
                     detail += f" ({'; '.join(rollback_errors)})"
-                return AppResult(ok=False, name=name, error=detail)
+                failure = AppResult(
+                    ok=False, name=name, error=detail, record_written=record_written
+                )
             finally:
                 # A refresh asked for by the first write may read the record before the
                 # manifest (or its rollback) lands; ask once more now both are final.
                 from kiro_crew.apps.hidden_sessions import request_hiding_refresh
 
                 request_hiding_refresh()
-        crew_api_grant.after_record_write(name, meta.enabled)
+        if failure is None or record_written:
+            crew_api_grant.after_record_write(name, meta.enabled)
+        if failure is not None:
+            return failure
     else:
         # The approvals as they stand and whether a record is there, read before anything
         # changes: a write below that fails puts back the approvals and undoes only the
@@ -552,11 +624,20 @@ def register_external_app(
             installedAt=_now_iso(),
             source=source,
             sourceUrl=requested_repository,
+            sourceRegistry=source_registry if requested_repository else "",
+            sourceCommit=source_commit if requested_repository else "",
+            sourceSigner=source_signer if requested_repository else "",
             origin=origin,
             resources=resources,
             lifecycle=lifecycle,
             approvedGrantsStored=approved_grants is not None,
         )
+
+        def _remove_record() -> None:
+            nonlocal record_written
+            meta_path.unlink(missing_ok=True)
+            record_written = False
+
         try:
             # The data folder and the new secret first: a failure there changes nothing
             # else, and the manifest, written last and atomically, is never left replaced
@@ -588,22 +669,28 @@ def register_external_app(
                 # Nothing declared yet: the first manifest this route sends is approved
                 # as declared; one written into the app's folder approves nothing.
                 _write_awaiting_manifest(name)
-            _write_installed(name, meta)
+            _write_installed(name, meta, on_written=_record_landed)
             # Persist manifest if provided (so dashboard can show full info).
             if manifest_data:
                 atomic_write(
                     dest / APP_MANIFEST_FILENAME, json.dumps(manifest_data, indent=2) + "\n"
                 )
-        except (OSError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 - undone, then reported
             detail = f"failed to persist external registration: {exc}"
-            # Each undone on its own, so one that fails does not keep the others: the
-            # approvals, the disable mark the record's write may set before it writes, and
-            # the record, which no earlier one stood for (refused above).
+            undo_errors: list[str] = []
+            # The record first, which no earlier one stood for (refused above). While it
+            # stands, what it was written with stays too, so an approval that outlived an
+            # earlier install never comes back beside it.
+            try:
+                _remove_record()
+            except OSError as undo_exc:
+                undo_errors.append(str(undo_exc))
+            # Then each on its own, so one that fails does not keep the others: the
+            # approvals and the disable mark the record's write may set before it writes.
             undos = [
                 lambda: protected_app_state.restore_owner_held(name, prior_held_text),
                 lambda: _restore_approved_grants(name, prior_set_text),
                 lambda: protected_app_state.set_owner_disabled(name, prior_owner_disabled),
-                lambda: meta_path.unlink(missing_ok=True),
                 # The secret this call wrote first goes back to the one it replaced.
                 lambda: (
                     protected_app_state.secret_path(name).unlink(missing_ok=True)
@@ -611,8 +698,7 @@ def register_external_app(
                     else protected_app_state.write_secret(name, prior_secret)
                 ),
             ]
-            undo_errors: list[str] = []
-            for undo in undos:
+            for undo in [] if record_written else undos:
                 try:
                     undo()
                 except (OSError, ValueError) as undo_exc:
@@ -622,110 +708,127 @@ def register_external_app(
             from kiro_crew.apps.hidden_sessions import request_hiding_refresh
 
             request_hiding_refresh()
-            return AppResult(ok=False, name=name, error=detail)
+            if record_written:
+                from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
 
-    # Ensure data directory exists
-    app_data_dir(name)
+                crew_api_grant.after_record_write(name, meta.enabled)
+            return AppResult(ok=False, name=name, error=detail, record_written=record_written)
 
-    # Generate app secret only for new registrations — preserve existing secrets
-    from kiro_crew.dashboard.token_auth import generate_app_secret, write_app_secret
+    def _finish() -> AppResult:
+        nonlocal activation_permitted
+        # The record can be written before the manifest, and it kept what the manifest
+        # then on disk declared.
+        keep_declarations(name)
+        # Ensure data directory exists
+        app_data_dir(name)
 
-    # The stored record alone: a registration from before the gateway kept it gets a new
-    # secret IN ITS RESPONSE, the only channel a self-managed app has, rather than one
-    # replaced behind its back.
-    try:
-        has_secret = protected_app_state.read_secret(name) is not None
-    except (OSError, UnicodeDecodeError, ValueError):
-        has_secret = False
-    is_new_secret = not (existing and has_secret)
-    if is_new_secret:
-        if existing is None:
-            # Stored inside the fresh registration's rollback block above. Now that it
-            # committed, a copy an older release left in the app's folder goes, as
-            # ``write_app_secret`` removes it: best effort, the stored secret stands.
-            import contextlib  # noqa: PLC0415 - this facade owner gains no module name
+        # Generate app secret only for new registrations — preserve existing secrets
+        from kiro_crew.dashboard.token_auth import generate_app_secret, write_app_secret
 
-            from kiro_crew.dashboard.token_auth import _legacy_secret_path  # noqa: PLC0415
-
-            secret = fresh_secret
-            with contextlib.suppress(OSError):
-                _legacy_secret_path(name).unlink()
-        else:
-            secret = generate_app_secret()
-            write_app_secret(name, secret)
-        # A first registration is an owner-authenticated install+enable (the route
-        # requires an owner dashboard request), so it records the owner-enable marker
-        # the token exchange reads (``validate_app_secret``). A re-registration records
-        # it, governance permitting, only for a record a release that kept the secret in
-        # the app's folder left: no stored secret, and a grant set sealed by the upgrade's
-        # one-time import (``_import_app_tree_grants``). ``enabled`` is off while an owner
-        # disable stands (``_read_installed``). Spec: dashboard-token-auth, "Who can mint one".
-        carried_over = existing is not None and prior_grants_text is not None
-        if meta.enabled and carried_over and activation_permitted is None:
-            activation_permitted = _app_activation_denied(name) is None
-        if meta.enabled and (not existing or (carried_over and activation_permitted)):
-            if not grant_host_exec(name):
-                # The record is written; enabling it (the "already enabled" path)
-                # retries the marker.
-                return AppResult(
-                    ok=False,
-                    name=name,
-                    error=(
-                        f"registered {name}, but could not record that the owner "
-                        "enabled it; free up space or fix the data folder's "
-                        "permissions, then enable the app in the App Store"
-                    ),
-                )
-    else:
-        # Every caller is owner-authenticated, and the folder holds no copy, so the
-        # response is how a self-managed app gets its secret back, e.g. after a
-        # registry install registered it first.
+        # The stored record alone: a registration from before the gateway kept it gets a new
+        # secret IN ITS RESPONSE, the only channel a self-managed app has, rather than one
+        # replaced behind its back.
         try:
-            secret = protected_app_state.read_secret(name) or ""
+            has_secret = protected_app_state.read_secret(name) is not None
         except (OSError, UnicodeDecodeError, ValueError):
-            secret = ""
+            has_secret = False
+        is_new_secret = not (existing and has_secret)
+        if is_new_secret:
+            if existing is None:
+                # Stored inside the fresh registration's rollback block above. Now that it
+                # committed, a copy an older release left in the app's folder goes, as
+                # ``write_app_secret`` removes it: best effort, the stored secret stands.
+                import contextlib  # noqa: PLC0415 - this facade owner gains no module name
 
-    action = "updated" if existing else "registered"
-    logger.info(
-        "External app %s %s: v%s (origin=%s, resources=%s, lifecycle=%s)",
-        name,
-        action,
-        version,
-        origin,
-        resources,
-        lifecycle,
-    )
-    if session_control_widening is not None:
-        sel().log_api_access(
-            caller="app_register",
-            operation="session_approval_widened",
-            outcome="disabled",
-            resources=f"name={name!r}",
-            error=f"registration added {session_control_widening.keys}; re-enable to consent",
+                from kiro_crew.dashboard.token_auth import _legacy_secret_path  # noqa: PLC0415
+
+                secret = fresh_secret
+                with contextlib.suppress(OSError):
+                    _legacy_secret_path(name).unlink()
+            else:
+                secret = generate_app_secret()
+                write_app_secret(name, secret)
+            # A first registration is an owner-authenticated install+enable (the route
+            # requires an owner dashboard request), so it records the owner-enable marker
+            # the token exchange reads (``validate_app_secret``). A re-registration records
+            # it, governance permitting, only for a record a release that kept the secret in
+            # the app's folder left: no stored secret, and a grant set sealed by the upgrade's
+            # one-time import (``_import_app_tree_grants``). ``enabled`` is off while an owner
+            # disable stands (``_read_installed``). Spec: dashboard-token-auth, "Who can mint one".
+            carried_over = existing is not None and prior_grants_text is not None
+            if meta.enabled and carried_over and activation_permitted is None:
+                activation_permitted = _app_activation_denied(name) is None
+            if meta.enabled and (not existing or (carried_over and activation_permitted)):
+                if not grant_host_exec(name):
+                    # The record is written; enabling it (the "already enabled" path)
+                    # retries the marker.
+                    return AppResult(
+                        ok=False,
+                        name=name,
+                        error=(
+                            f"registered {name}, but could not record that the owner "
+                            "enabled it; free up space or fix the data folder's "
+                            "permissions, then enable the app in the App Store"
+                        ),
+                    )
+        else:
+            # Every caller is owner-authenticated, and the folder holds no copy, so the
+            # response is how a self-managed app gets its secret back, e.g. after a
+            # registry install registered it first.
+            try:
+                secret = protected_app_state.read_secret(name) or ""
+            except (OSError, UnicodeDecodeError, ValueError):
+                secret = ""
+
+        action = "updated" if existing else "registered"
+        logger.info(
+            "External app %s %s: v%s (origin=%s, resources=%s, lifecycle=%s)",
+            name,
+            action,
+            version,
+            origin,
+            resources,
+            lifecycle,
         )
-        return AppResult(
+        if session_control_widening is not None:
+            sel().log_api_access(
+                caller="app_register",
+                operation="session_approval_widened",
+                outcome="disabled",
+                resources=f"name={name!r}",
+                error=f"registration added {session_control_widening.keys}; re-enable to consent",
+            )
+            return AppResult(
+                ok=True,
+                name=name,
+                message=(
+                    f"{action} {name} v{version}; disabled because this manifest newly "
+                    f"requests {session_control_widening.words} -- review it on the app page "
+                    "and enable it"
+                ),
+                secret=secret,
+                notice="session_approval_reconsent",
+            )
+        # Deferred, as above: a first registration does not reach that import.
+        from kiro_crew.apps.crew_api_grant import asked_by_manifest  # noqa: PLC0415
+
+        if asked_by_manifest(grant_widening):
+            sel().log_api_access(
+                caller="app_register",
+                operation="grants_widened",
+                outcome="staged",
+                resources=f"name={name!r}",
+                error="registration added permissions.api/events entries; approve to grant them",
+            )
+        result = AppResult(
             ok=True,
             name=name,
-            message=(
-                f"{action} {name} v{version}; disabled because this manifest newly "
-                f"requests {session_control_widening.words} -- review it on the app page "
-                "and enable it"
-            ),
+            message=f"{action} {name} v{version}",
             secret=secret,
-            notice="session_approval_reconsent",
         )
-    if widened_grants:
-        sel().log_api_access(
-            caller="app_register",
-            operation="grants_widened",
-            outcome="staged",
-            resources=f"name={name!r}",
-            error="registration added permissions.api/events entries; approve to grant them",
-        )
-    result = AppResult(
-        ok=True,
-        name=name,
-        message=f"{action} {name} v{version}",
-        secret=secret,
-    )
-    return result
+        return result
+
+    # Function-local, so this facade owner gains no module name.
+    from kiro_crew.apps.recorded_outcome import finish_recorded, keep_declarations  # noqa: PLC0415
+
+    return finish_recorded(name, version, _finish)

@@ -139,6 +139,18 @@ describe('chatLaunch disclosure', () => {
     expect(renderModal(BASE).queryByTestId('trust-chat-launch')).toBeNull()
   })
 
+  it('names the own key on the trust prompt and the detail page, only when it is declared', () => {
+    const own = { ...LAUNCH, keyPrefix: 'notes-', ownKey: true }
+    const line = 'components.appstore.trustAppModal.chat_launch_scope_own_key notes | notes- | components.appstore.trustAppModal.chat_launch_memory_persistent'
+    const dialog = renderModal({ ...BASE, ...trustGrants({ chatLaunch: own }) })
+    expect(within(dialog.getByTestId('trust-chat-launch')).getByText(line)).toBeTruthy()
+    render(<ChatLaunchBox declared={own} />)
+    expect(within(screen.getByTestId('chat-launch')).getByText(line)).toBeTruthy()
+    for (const bad of [false, null, 1, 'true']) {
+      expect(knownChatLaunch({ ...LAUNCH, ownKey: bad }), String(bad)).toBeUndefined()
+    }
+  })
+
   it('reads a malformed declaration as none, as the gateway grants nothing for it', () => {
     for (const bad of [
       true, 'x', [], {}, { keyPrefix: 'a-' }, { keyPrefix: 'a-', agents: [] }, { keyPrefix: 'a-', agents: [1] },

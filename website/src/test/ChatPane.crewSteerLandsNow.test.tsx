@@ -62,8 +62,8 @@ const FIXED_TIME = new Date('2026-10-14T07:00:00Z')
 let settleSend: (response: Response) => void
 const response = (body: object, status = 200) => ({ ok: status < 400, status, json: async () => body }) as Response
 
-function renderCrewmate(opts: { running?: boolean; delegated?: boolean; ordinary?: boolean; stopping?: boolean; messages?: ChatMessage[]; width?: number } = {}) {
-  const { running = true, delegated = false, ordinary = false, stopping = false, messages = [], width = 1024 } = opts
+function renderCrewmate(opts: { running?: boolean; delegated?: boolean; ordinary?: boolean; stopping?: boolean; messages?: ChatMessage[]; width?: number; paused?: boolean } = {}) {
+  const { running = true, delegated = false, ordinary = false, stopping = false, messages = [], width = 1024, paused = false } = opts
   vi.stubGlobal('innerWidth', width)
   vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
     matches: query.includes('max-width') && width < 768,
@@ -87,7 +87,7 @@ function renderCrewmate(opts: { running?: boolean; delegated?: boolean; ordinary
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const view = render(
     <Provider store={store}><QueryClientProvider client={qc}><ThemeProvider><MemoryRouter>
-      <ChatPane slotKey={SLOT} crewmate={ordinary ? undefined : { name: 'Radar' }} composerInput={ordinary ? undefined : CrewComposer} />
+      <ChatPane slotKey={SLOT} crewmate={ordinary ? undefined : { name: 'Radar', paused }} composerInput={ordinary ? undefined : CrewComposer} />
     </MemoryRouter></ThemeProvider></QueryClientProvider></Provider>,
   )
   return { ...view, store }
@@ -467,6 +467,17 @@ describe('mate chat order and typing while a send waits', () => {
     })
     await screen.findByText('here')
     expect(screen.queryByTestId('crewmate-live-activity')).toBeNull()
+  })
+
+  it('draws no typing bubble and no Stop for a send a paused Bot holds until Resume', async () => {
+    renderCrewmate({ running: false, paused: true })
+    await ready()
+    await send('are you there')
+    expect(screen.queryByTestId('crewmate-live-activity')).toBeNull()
+    await settle({ ok: true, queued: true, queue_id: 'q-held' })
+    expect(screen.getByText('are you there')).toBeInTheDocument()
+    expect(screen.queryByTestId('crewmate-live-activity')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Stop generation' })).toBeNull()
   })
 
   it('keeps typing through the end of the earlier turn while the send is queued, and stops when its own turn ends silently', async () => {

@@ -116,7 +116,8 @@ class StepStopWatch:
     def observe(
         self, on_event: Callable[[Any], Awaitable[None]]
     ) -> Callable[[Any], Awaitable[None]]:
-        """*on_event*, counting tool calls per prompt as ``stream_and_collect`` does."""
+        """*on_event*, counting tool calls as ``stream_and_collect`` does: a prompt that
+        continues a refused one sends no completion before it, so it counts on."""
 
         async def _observe(event: Any) -> None:
             if event.kind == EVENT_TOOL_CALL:
@@ -419,6 +420,7 @@ async def vet_step_spawn(
     # ``slack/gateway.py`` imports ``workflows/service.py`` (which imports this
     # module); that chain is acyclic only while ``slack/__init__`` stays lazy.
     from kiro_crew.subagent import _vet_spawn_governance, validate_cwd
+    from kiro_crew.subagent_backend_guards import allowed_cwd_roots
 
     for name in (agent,) if agent else unnamed_step_agents(sessions, can_claim_pool=can_claim_pool):
         denial = _vet_spawn_governance(session_key, name, app=app)
@@ -433,7 +435,7 @@ async def vet_step_spawn(
         from kiro_crew.config.loader import KiroCrewConfig
 
         try:
-            allowed_roots = KiroCrewConfig.load().agent.subagent_cwd_allowed_roots
+            allowed_roots = allowed_cwd_roots(KiroCrewConfig.load())
         except Exception:
             # Fail closed, as the admission gate does: an unreadable config must
             # not re-enable an override an operator disabled with an empty list.
@@ -573,6 +575,18 @@ def step_gate_app_kwargs(app: str) -> dict[str, Any]:
     return {"app": app} if app else {}
 
 
+def step_limit_continue() -> str:
+    """The ``request_limit_continue`` prompt both executors hand ``stream_and_collect``.
+
+    Kiro's per-user limit can refuse any model call of a step. The step then goes on in
+    its own session from what it has done, as a chat and a cron run do.
+    """
+    # Function-local for the reason given in ``vet_step_spawn``.
+    from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
+
+    return _TRANSIENT_CONTINUE_MSG
+
+
 def step_gate_agent(sessions: Any, key: str, requested: Optional[str]) -> str:
     """The agent the gate judges a step's tool calls as, so a profile bound to it applies.
 
@@ -708,6 +722,7 @@ def build_agent_fn(
                     on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
                     spec_hooks=SessionSpecGate(provider, key),
                     agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
+                    request_limit_continue=step_limit_continue(),
                     **step_gate_app_kwargs(app),
                     **(await unattended_kwargs()),
                 )

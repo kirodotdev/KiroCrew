@@ -255,3 +255,28 @@ def test_only_kas_is_handed_skills_outside_skill_search(tmp_path, monkeypatch):
     assert names("kas", "reviewer", tools=[]) == set()
     for label in ("acp", "claude_code", "", None):
         assert names(label, WORKER) == set()
+
+
+def test_a_skill_another_installed_agent_owns_is_installed_not_reached(bot, tmp_path, monkeypatch):
+    """The stock worker's whole catalog leaves out an installed agent's own skill, and
+    the answer still names it as installed, with the agent to map it on."""
+    from kiro_crew.platform.defaults import DefaultMcpToolingProvider
+
+    owned = tmp_path / "packages" / "Pkg" / "skills"
+    _skill(owned, "pkg-only")
+    monkeypatch.setattr(DefaultMcpToolingProvider, "extra_skills", lambda self: [owned])
+    monkeypatch.setattr(
+        DefaultMcpToolingProvider, "agent_owned_skill_roots", lambda self: [owned.parent]
+    )
+    monkeypatch.setattr("kiro_crew.agent_discovery.child_skill_globs", lambda *_a, **_kw: None)
+    spec = {"name": "kirocrew-worker", "tools": [], "mcpServers": {}}
+    answer = route_mod._skill_answer(
+        SkillsLoader(install_builtins=False),
+        route_mod._Worker("kirocrew-worker", "", None, ACP_BACKEND_CLAUDE, spec),
+        "pkg-only",
+    )
+    assert answer == {
+        "gateway_only_skills": ["pkg-only"],
+        "skill_added_by": "agent",
+        "skill_agent": "kirocrew",
+    }

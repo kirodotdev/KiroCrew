@@ -63,7 +63,6 @@
   "proxied_pin_observed",
   "refresh_cookie_name",
   "refuse_unattributable_caller",
-  "register_app_window_paths",
   "request_is_unix_socket",
   "request_origin",
   "required_peer_key_unverified",

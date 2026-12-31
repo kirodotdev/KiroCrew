@@ -545,7 +545,7 @@ class TestApiSpawnLost:
             {
                 "batch_id": "w1",
                 "batch_total": "abc",
-                "reason": "r" * 400,
+                "reason": "word " * 80,
                 "parent_session": "dashboard:chat-1",
             },
         )
@@ -554,6 +554,12 @@ class TestApiSpawnLost:
         args = mgr.record_lost_submission.call_args.args
         assert args[0] == "w1" and args[1] == 0
         assert len(args[2]) == 300
+
+    def test_a_reason_that_is_one_run_with_no_space_keeps_only_the_mark(self) -> None:
+        mgr = _mgr()
+        req = _Req(_state(subagents=mgr), {"batch_id": "w1", "reason": "r" * 400})
+        _run(mod.api_spawn_lost, req)
+        assert mgr.record_lost_submission.call_args.args[2] == "\u2026"
 
     @pytest.mark.parametrize("raw", ["1e999", "-1e999"])
     def test_infinite_batch_total_reconciles_as_zero(self, raw: str) -> None:

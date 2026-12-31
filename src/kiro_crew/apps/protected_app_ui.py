@@ -14,9 +14,9 @@ self-managed app copies them from the app's folder. The UI route serves scripts 
 that copy; every other UI file (styles, images, fonts, data) is still read from the
 app's own tree, as before.
 
-A gateway that ran an older build has no copies yet. Right after the gateway's
-listener binds, every installed app gets its copy taken from its tree as it stands,
-once (:func:`capture_existing`). After that an app the gateway never installed has no
+A gateway that ran an older build has no copies yet. Before the gateway's listener
+accepts, every installed app gets its copy taken from its tree as it stands, once
+(:func:`capture_existing`). After that an app the gateway never installed has no
 copy, and its scripts are not served.
 """
 
@@ -28,7 +28,8 @@ import os
 import secrets
 import shutil
 import stat
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from kiro_crew import member_records
@@ -38,7 +39,7 @@ from kiro_crew.bounded_read import bounded_read
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.pinned_fs import fd_real_path
 from kiro_crew.platform_compat import is_link_or_junction
-from kiro_crew.platform_lock_compat import acquire_lock, open_create_or_existing, release_lock
+from kiro_crew.platform_lock_compat import file_lock, open_create_or_existing
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,11 @@ CAPTURED_MARKER = ".captured-from-app-trees"
 #: Written once the pass that wrote :data:`CAPTURED_MARKER` has finished.
 _CAPTURE_DONE = ".captured-done"
 _CAPTURE_LOCK = ".capturing"
+#: How long the pass of a gateway's start waits for locks that others hold, all together.
+#: Only an install, an update, an uninstall and an owner's registration hold an app's
+#: record lock for longer than a few small files take to write, and each of them settles
+#: the app's copy itself.
+START_LOCK_WAIT_SECS = 5.0
 _TMP_PREFIX = ".tmp-"
 _OLD_PREFIX = ".old-"
 #: Written by an uninstall; cleared when a new copy is recorded.
@@ -357,18 +363,35 @@ def _recover_set_aside(app_name: str) -> None:
 
 
 @contextlib.contextmanager
-def _capture_lock() -> Iterator[None]:
+def _capture_lock(timeout: float | None) -> Iterator[None]:
     path = _kind_dir() / _CAPTURE_LOCK
     mkdirs_owner_only(path.parent)
     fd = open_create_or_existing(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
-        acquire_lock(fd, exclusive=True)
-        try:
+        with file_lock(fd, exclusive=True, timeout=timeout):
             yield
-        finally:
-            release_lock(fd)
     finally:
         os.close(fd)
+
+
+class _LockWait:
+    """What one pass may still wait for locks that others hold, over all of them together."""
+
+    def __init__(self, limit: float | None) -> None:
+        self.left = limit
+
+    def take(
+        self,
+        held: contextlib.ExitStack,
+        lock: Callable[[float | None], contextlib.AbstractContextManager[None]],
+    ) -> None:
+        """Enter *lock*, which gets the time that is left, for as long as *held* is open."""
+        asked = time.monotonic()
+        try:
+            held.enter_context(lock(self.left))
+        finally:
+            if self.left is not None:
+                self.left = max(0.0, self.left - (time.monotonic() - asked))
 
 
 def _eligible_names(apps_root: Path) -> list[str]:
@@ -387,17 +410,22 @@ def _eligible_names(apps_root: Path) -> list[str]:
     return names
 
 
-def capture_existing(apps_root: Path) -> None:
+def capture_existing(apps_root: Path, *, lock_wait: float | None = None) -> None:
     """Give every app an older build installed its copy, in one pass. Blocking.
 
-    The gateway runs it once right after its listener binds, after the sweep of
-    interrupted updates, and a script read that comes first runs it itself. Each app
+    The gateway runs it once before the whole application answers, so before a session of this
+    start can write an app's tree, and a script read finds it done or runs it itself. Each app
     is copied under its record lock, the lock an install or update holds, and one
     that already has a copy is left as it is. The marker is written after the pass
     whatever happened, so nothing is ever taken from an app tree later: an app whose
     copy failed has its scripts not found until the owner updates, reinstalls or
     registers it. shortcut: an app tree changed before this pass is copied as it
     stands, since no earlier copy exists to compare it with.
+
+    *lock_wait* is how long the whole pass waits for locks that are held, for a caller the
+    gateway's start waits for (:data:`START_LOCK_WAIT_SECS`); without it each lock is
+    waited for as every other caller waits. ``OSError`` when another pass still runs then;
+    an app still locked then is left out like one whose copy failed.
     """
     # The facade, not the owner: only the manager family imports its owners.
     from kiro_crew.apps.manager import app_record_lock
@@ -410,7 +438,9 @@ def capture_existing(apps_root: Path) -> None:
     # answering 404 for an app whose copy is still being made.
     if done.is_file():
         return
-    with _capture_lock():
+    waiting = _LockWait(lock_wait)
+    with contextlib.ExitStack() as running:
+        waiting.take(running, _capture_lock)
         if marker.is_file():
             # A pass that started and then stopped (a hard kill) never rereads a tree.
             atomic_write(done, "1\n")
@@ -422,7 +452,8 @@ def capture_existing(apps_root: Path) -> None:
         atomic_write(marker, "1\n")
         for name in _eligible_names(apps_root):
             try:
-                with app_record_lock(name):
+                with contextlib.ExitStack() as held:
+                    waiting.take(held, lambda left: app_record_lock(name, timeout=left))
                     if _withdrawn_mark(name).exists():
                         continue
                     _recover_set_aside(name)

@@ -29,12 +29,10 @@ const VIEWPORT = { width: 1280, height: 800 }
 // states. Keep them instead of replacing useful product frames with empty-state
 // screenshots. They are copied byte-for-byte; no mock artwork is substituted.
 const SEEDED_CAPTURES = {
-  'auto-improvement': fileURLToPath(new URL('../../temp-screenshots/auto-improvement/01-dashboard.png', import.meta.url)),
   'command-bar': fileURLToPath(new URL('../../temp-screenshots/command-bar/2-command-bar-root.png', import.meta.url)),
 }
 
 const APPS = [
-  ['auto-improvement', 'auto_improvement', 'auto-improvement', '/auto-improvement'],
   ['command-bar', 'command_bar', 'command-bar', '/chat'],
   ['workflows', 'workflows', 'workflows', '/workflows'],
 ]
@@ -71,8 +69,6 @@ const installed = APPS.map(([name]) => {
 
 /** Stable examples for components whose empty response has a richer envelope. */
 const FIXTURES = {
-  '/api/apps/auto-improvement/config': { configured: false, target_url: '', branch: '' },
-  '/api/apps/auto-improvement/status': { status: 'idle', findings: [], history: [] },
   '/api/apps/workflows/runs': { runs: [] },
   '/api/workflows': { workflows: [] },
   '/api/projects': { projects: [] },

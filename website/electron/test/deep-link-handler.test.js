@@ -134,6 +134,7 @@ describe("createDeepLinkHandler", () => {
       ["kirocrew://apps/detail/keeb-crew", "apps"],
       ["kirocrew://remote-crew/add?host=devbox&user=pat&port=5480&name=Lab", "settings"],
       ["kirocrew://members?member=Code%20Reviewer", "members"],
+      ["kirocrew://connect/demo?n=NONCEVALUE123456", "connect"],
     ];
     for (const [url, kind] of links) {
       const logs = [];
@@ -148,9 +149,17 @@ describe("createDeepLinkHandler", () => {
     const logs = [];
     const h = createDeepLinkHandler({ deliver: fakeDeliver().fn, log: (m) => logs.push(m) });
     h.handleUrl("kirocrew://chat?sid=held");
-    assert.deepEqual(logs, ['deep link: dashboard not ready, holding route "/chat?sid=held"']);
+    assert.deepEqual(logs, ["deep link: dashboard not ready, holding route kind=chat"]);
     h.navigateReady();
     assert.deepEqual(logs.slice(1), ["deep link: applied route kind=chat"]);
+  });
+
+  it("a held link's log line carries no value the link carried", () => {
+    const logs = [];
+    const h = createDeepLinkHandler({ deliver: fakeDeliver().fn, log: (m) => logs.push(m) });
+    h.handleUrl("kirocrew://connect/demo?n=NONCEVALUE123456");
+    assert.deepEqual(logs, ["deep link: dashboard not ready, holding route kind=connect"]);
+    assert.ok(!logs.join("\n").includes("NONCEVALUE123456"));
   });
 
   it("a link no window took writes no applied line", () => {
@@ -486,13 +495,73 @@ describe("installNavigateReady", () => {
   });
 });
 
+describe("installNavigateReady for a page that is ahead of its gateway", () => {
+  /** A page whose gateway serves it once `settle(true)`, and is given up with `settle(false)`. */
+  function early() {
+    let settle;
+    let waiting = new Promise((resolve) => {
+      settle = async (served) => { waiting = undefined; resolve(served); await new Promise(setImmediate); };
+    });
+    const app = new EventEmitter();
+    const ipcMain = new EventEmitter();
+    const dashboard = new EventEmitter();
+    const { fn, calls } = fakeDeliver();
+    const handler = createDeepLinkHandler({ deliver: fn });
+    installNavigateReady({
+      app, ipcMain, handler, isDashboardContents: (c) => c === dashboard, whenGatewayServes: () => waiting,
+    });
+    app.emit("web-contents-created", {}, dashboard);
+    handler.handleUrl("kirocrew://members");
+    return {
+      handler,
+      calls,
+      settle,
+      ack: () => ipcMain.emit("navigate-ready", { sender: dashboard }),
+      navigates: () => dashboard.emit("did-start-navigation", {}, "http://localhost:5476/", false, true),
+    };
+  }
+
+  it("gives it a held link once its gateway serves", async () => {
+    const page = early();
+    page.ack();
+    await new Promise(setImmediate);
+    assert.deepEqual(page.calls, []);
+    await page.settle(true);
+    assert.deepEqual(page.calls, ["/members"]);
+  });
+
+  it("keeps the link for the next page when this one is given up", async () => {
+    const page = early();
+    page.ack();
+    await page.settle(false);
+    assert.deepEqual([page.calls, page.handler.pending()], [[], "/members"]);
+    page.navigates();
+    page.ack();
+    await new Promise(setImmediate);
+    assert.deepEqual(page.calls, ["/members"]);
+  });
+
+  it("does not count the ack of a document that was replaced while it waited", async () => {
+    const page = early();
+    page.ack();
+    page.navigates();
+    await page.settle(true);
+    assert.deepEqual(page.calls, []);
+    page.ack();
+    await new Promise(setImmediate);
+    assert.deepEqual(page.calls, ["/members"]);
+  });
+});
+
 describe("installDeepLinks", () => {
   function fakeApp({ registerResult = true, throws = false } = {}) {
     const app = new EventEmitter();
     app.registeredSchemes = [];
-    app.setAsDefaultProtocolClient = (scheme) => {
+    app.registerCalls = [];
+    app.setAsDefaultProtocolClient = (...args) => {
       if (throws) throw new Error("boom");
-      app.registeredSchemes.push(scheme);
+      app.registeredSchemes.push(args[0]);
+      app.registerCalls.push(args);
       return registerResult;
     };
     return app;
@@ -565,6 +634,41 @@ describe("installDeepLinks", () => {
     assert.equal(late.askLaunch(), false, "installed after ready, no link is a launch link");
   });
 
+  it("on Windows registers the binary with -- before the link, so link text after it is no switch", () => {
+    const app = fakeApp();
+    const handler = createDeepLinkHandler({ deliver: () => true });
+    const execPath = "C:\\Program Files\\KiroCrew\\KiroCrew.exe";
+    const { registered } = installDeepLinks({ app, handler, platform: "win32", defaultApp: false, execPath });
+    assert.equal(registered, true);
+    assert.deepEqual(app.registerCalls, [["kirocrew", execPath, ["--"]]]);
+  });
+
+  it("macOS and Linux keep the one-argument registration call", () => {
+    for (const platform of ["darwin", "linux"]) {
+      const app = fakeApp();
+      const handler = createDeepLinkHandler({ deliver: () => true });
+      installDeepLinks({ app, handler, platform, defaultApp: false, execPath: "/opt/KiroCrew/kirocrew" });
+      assert.deepEqual(app.registerCalls, [["kirocrew"]], platform);
+    }
+  });
+
+  it("a Windows dev run still registers nothing", () => {
+    const app = fakeApp();
+    const handler = createDeepLinkHandler({ deliver: () => true });
+    installDeepLinks({ app, handler, platform: "win32", defaultApp: true, execPath: "C:\\electron.exe" });
+    assert.deepEqual(app.registerCalls, []);
+  });
+
+  it("a link after the -- still opens: the launch and second-instance argv read the last kirocrew: entry", () => {
+    const { fn, calls } = fakeDeliver();
+    const h = createDeepLinkHandler({ deliver: fn });
+    h.navigateReady();
+    const exe = "C:\\Program Files\\KiroCrew\\KiroCrew.exe";
+    assert.equal(h.handleArgv([exe, "--", "kirocrew://chat?sid=abc"]), true);
+    assert.equal(h.handleArgv([exe, "--", "kirocrew://chat?sid=old", "kirocrew://chat?sid=cos-quick-chat"]), true);
+    assert.deepEqual(calls, ["/chat?sid=abc", "/chat?sid=cos-quick-chat"]);
+  });
+
   it("a dev run (process.defaultApp) skips registration, logs one line, and still routes open-url", () => {
     // Without a path argument Electron registers process.execPath, which in a
     // dev run is the bare electron binary.
@@ -597,6 +701,14 @@ describe("main.js wiring", () => {
     );
   });
 
+  it("holds an early page's ack and its desktop calls until its gateway serves it", () => {
+    const order = ["installNavigateReady({\n", "whenGatewayServes: () => earlyPage?.whenSettled(),", "createIpcRegistrar({\n"]
+      .map((needle) => main.indexOf(needle));
+    order.push(main.indexOf("whenGatewayServes: () => earlyPage?.whenSettled(),", order[2]));
+    assert.ok(order[0] > -1);
+    assert.deepEqual([...order].sort((a, b) => a - b), order);
+  });
+
   it("reads the launching argv once, right after installing the handler and the ack wiring", () => {
     const install = main.indexOf("installDeepLinks({ app, handler: deepLinks");
     const ack = main.indexOf("installNavigateReady({", install);
@@ -609,7 +721,7 @@ describe("main.js wiring", () => {
     assert.equal(main.split("deepLinks.handleArgv(process.argv)").length - 1, 1, "read exactly once");
   });
 
-  it("delivers through the Crew Companion's origin check, with no predicate of its own", () => {
+  it("delivers through the app windows' origin check, with no predicate of its own", () => {
     const start = main.indexOf("function deliverDeepLink(");
     const end = main.indexOf("\n}\n", start);
     assert.ok(start >= 0 && end > start, "deliverDeepLink is defined");

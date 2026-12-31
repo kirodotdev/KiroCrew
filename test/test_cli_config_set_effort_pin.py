@@ -1,12 +1,13 @@
-"""`config set` refuses an effort level or a role name the loader does not read.
+"""`config set` refuses an effort level, a role name or a model pin the loader does not read.
 
 A Bot pin (`agents.<name>.reasoning_effort`, `agents.<name>.worker_reasoning_effort`), a
 role effort (`agent.role_efforts.<role>`) and the Slack code channel default
 (`slack.code_channel_defaults.reasoning_effort`) declare no enum. The loader keeps a level
 there when it is one of `EFFORT_LEVELS` (after trimming a string) and reads anything else as
 unset. The two role maps (`agent.role_models`, `agent.role_efforts`) are read role by role
-from a list each, so a pin under another name is not read. The command refuses both, by
-dotted key or inside an object, and a name that holds a dot is still one name.
+from a list each, so a pin under another name is not read. A model pin that is not text
+(`agent.role_models.<role>`, `agents.<name>.model`) is read as unset. The command refuses
+all three, by dotted key or inside an object, and a name that holds a dot is still one name.
 """
 
 from __future__ import annotations
@@ -43,6 +44,8 @@ ROLE_NAMES = (*ROLES["role_efforts"], "subagent-light", "Subagent", "nosuchrole"
 #: The refusals two older checks of the same walk give, for a Bot whose name holds a dot.
 MODE = "approval_mode must be one of " + ", ".join(MEMBER_APPROVAL_MODES)
 PICKER = settings_value_error("agent.model", "auto:jev")
+BOT_MODEL = "agents.default.model"
+NOT_TEXT = "must be a model id (text), or null for unset"
 
 
 def _exit_code(home: Path, key: str, value: str, *, local: bool = False) -> int:
@@ -67,7 +70,10 @@ def _home(tmp_path: Path, **document: object) -> Path:
     home = tmp_path / ".kirocrew"
     home.mkdir()
     document.setdefault("agents", {"default": {"kiro_agent": "kirocrew"}})
-    document.setdefault("agent", {"role_efforts": {"background": "low"}})
+    document.setdefault(
+        "agent",
+        {"role_efforts": {"background": "low"}, "role_models": {"subagent": "model-x-1.5"}},
+    )
     (home / "config.json").write_text(json.dumps(document), encoding="utf-8")
     return home
 
@@ -147,6 +153,11 @@ REFUSALS = [
     ("agent", '{"role_models": {"a.b": "model-x-1.5"}}', f"{MODELS}.a.b", UNREAD["role_models"]),
     ("agents", _BOT % '"approval_mode": "bogus"', "agents.a.b.approval_mode", MODE),
     ("agents", _BOT % '"model": "auto:jev"', "agents.a.b.model", PICKER),
+    (f"{MODELS}.subagent", "5", f"{MODELS}.subagent", NOT_TEXT),
+    (MODELS, '{"subagent": 5, "background": "model-x-1.5"}', f"{MODELS}.subagent", NOT_TEXT),
+    (BOT_MODEL, "true", BOT_MODEL, NOT_TEXT),
+    (BOT_MODEL, '{"id": "model-x-1.5"}', BOT_MODEL, NOT_TEXT),
+    ("agents", _BOT % '"model": [1]', "agents.a.b.model", NOT_TEXT),
 ]
 
 
@@ -179,6 +190,20 @@ def test_command_saves_a_value_only_when_the_loader_keeps_it_or_it_is_unset(
     unset = value is None or (isinstance(value, str) and not value.strip())
 
     assert saves == (bool(_loader_keeps(shape, value)) or unset)
+
+
+@pytest.mark.parametrize("value", VALUES, ids=repr)
+def test_command_saves_a_model_pin_only_when_it_is_text_or_unset(value: object) -> None:
+    role = {"role_models": {"subagent": value}}
+    bots = {"helper": {"kiro_agent": "kirocrew", "model": value}}
+    saves = value is None or isinstance(value, str)
+
+    assert (settings_value_error("agent", role) is None) == saves
+    assert (settings_value_error("agents", bots) is None) == saves
+    if not saves:
+        cfg = _build({"agent": role, "agents": bots})
+        assert cfg.agent.role_models == {}
+        assert cfg.agents["helper"].model == ""
 
 
 @pytest.mark.parametrize("role_map", sorted(ROLES))

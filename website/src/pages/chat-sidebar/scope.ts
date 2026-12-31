@@ -45,6 +45,7 @@ import type { AgentInfo, HistoryItem, Slot } from './types'
 import type { MemorySourceRow } from '../../lib/agentMemorySource'
 import type { UseQueryResult, useQueryClient } from '@tanstack/react-query'
 import type { useNavigate } from 'react-router-dom'
+import type { ErrorReport } from '../../utils/errorReport'
 
 export interface ChatSidebarProps {
   slots: Slot[]
@@ -178,6 +179,8 @@ export interface SidebarScope {
 
   // Its own state and what it derives
   seedError: string
+  /** The report behind `seedError`, only while `message` is still the line showing. */
+  seedErrorReport: { message: string; report: ErrorReport | undefined } | null
   setSeedError: SetState<string>
   toggleSaveFailed: boolean
   setToggleSaveFailed: SetState<boolean>
@@ -203,6 +206,8 @@ export interface SidebarScope {
   /** `slotFilter` holds a query: the browsing filters are paused and the dock draws
    *  their chips so (the one trim; see `ChatSidebar`). */
   slotSearchActive: boolean
+  /** The list may still be missing chats (`selectSlotListLoading`). */
+  slotListLoading: boolean
   setSlotFilter: SetState<string>
   /** "Search in this folder": the folder the session search keeps to (./searchScope). */
   searchScope: SearchScope
@@ -283,9 +288,13 @@ export interface SidebarScope {
 
   // The confirming callbacks (the native dialogs stay in ChatSidebar.tsx)
   clearClosedSessionsWithConfirm: () => Promise<void>
+  /** Clearing them all is the Crew owner's, and this tab is not. */
+  clearSessionsHeld: boolean
   deleteColumnWithConfirm: (columnId: string) => void
   deleteFolderWithConfirm: (folder: ChatFolder) => void
   deleteHistorySessionWithConfirm: (key: string) => void
+  /** Whether this tab may delete that past session: the owner any, a teammate their own. */
+  mayDeleteHistorySession: (session: HistoryItem) => boolean
 
   // From `useAppDispatch`
   dispatch: ReturnType<typeof useAppDispatch>
@@ -304,6 +313,7 @@ export interface SidebarScope {
   historySearchFailed: ReturnType<typeof useSessionSources>['historySearchFailed']
   historySearchScan: ReturnType<typeof useSessionSources>['historySearchScan']
   historySearchSemantic: ReturnType<typeof useSessionSources>['historySearchSemantic']
+  historyOlder: ReturnType<typeof useSessionSources>['historyOlder']
   instanceSessions: ReturnType<typeof useSessionSources>['instanceSessions']
   remoteSessionsError: ReturnType<typeof useSessionSources>['remoteSessionsError']
   selectInstance: ReturnType<typeof useSessionSources>['selectInstance']
@@ -363,6 +373,8 @@ export interface SidebarScope {
   /** The key of a tab here that reads an Older Sessions hit's transcript and that the
    *  chat page can show, or null when there is none. */
   openHitSlot: (hitKey: string) => string | null
+  /** The slot key the closed session on its way will have (`RowStatus.openingSlot`). */
+  openingSlot: string | null
 
   // From `useConnected`
   connected: ReturnType<typeof useConnected>
@@ -596,6 +608,7 @@ export interface SidebarScope {
   createChatMutation: ReturnType<typeof useSessionCreate>['createChatMutation']
   createRemoteChatMutation: ReturnType<typeof useSessionCreate>['createRemoteChatMutation']
   createEphemeralChatMutation: ReturnType<typeof useSessionCreate>['createEphemeralChatMutation']
+  createFavoriteChatMutation: ReturnType<typeof useSessionCreate>['createFavoriteChatMutation']
   createAppSessionMutation: ReturnType<typeof useSessionCreate>['createAppSessionMutation']
 
   // From `useNavigate`

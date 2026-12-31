@@ -841,3 +841,33 @@ def test_unreadable_env_file_is_preserved_not_replaced(tmp_path: Path) -> None:
     # The credential must still reach the gateway via its environment.
     captured = (tmp_path / "captured-env").read_text(encoding="utf-8")
     assert "SLACK_BOT_TOKEN=new-value" in captured
+
+
+def test_a_launch_credential_stays_marked_after_a_recreate(tmp_path: Path) -> None:
+    """The names a launch wrote are kept beside ``.env``, once each, across starts."""
+    from kiro_crew.testing.synthetic_credentials import synth
+
+    home_dir = tmp_path / ".kiro" / "crew"
+    for env in ({"KIRO_API_KEY": synth(40)}, {"KIRO_API_KEY": synth(40)}, {}):
+        result = _run_entrypoint(tmp_path, probe_backend_available=False, extra_env=env)
+        assert result.returncode == 0, result.stderr
+    assert (home_dir / ".env-launch-keys").read_text(encoding="utf-8") == "KIRO_API_KEY\n"
+    assert "KIRO_API_KEY=" in (home_dir / ".env").read_text(encoding="utf-8")
+
+
+def test_a_launch_credential_is_not_stored_when_it_cannot_be_named(tmp_path: Path) -> None:
+    """A line written with no name kept would read as the owner's own after a recreate."""
+    from kiro_crew.testing.synthetic_credentials import synth
+
+    home_dir = tmp_path / ".kiro" / "crew"
+    (home_dir / ".env-launch-keys").mkdir(parents=True)  # the append fails
+    value = synth(40)
+
+    result = _run_entrypoint(
+        tmp_path, probe_backend_available=False, extra_env={"KIRO_API_KEY": value}
+    )
+
+    assert result.returncode != 0
+    env_file = home_dir / ".env"
+    assert not env_file.exists() or "KIRO_API_KEY" not in env_file.read_text(encoding="utf-8")
+    assert not (tmp_path / "captured-env").exists(), "nothing may start with the credential"

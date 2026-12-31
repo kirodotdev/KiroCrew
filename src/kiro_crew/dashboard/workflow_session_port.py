@@ -357,6 +357,9 @@ class WorkflowSessionPort:
         self._refuse_raise(verb, caller_session_key, run_id, target, mode, launching)
         fenced = await self._scope_fence(verb, caller_session_key, run_id, target)
         await sc.prewarm_enabled_check()
+        from kiro_crew.dashboard.mode_scope import until_kept_is_read
+
+        await until_kept_is_read(self._state)
         # From here to the ``apply_approval_mode`` call nothing suspends, so the
         # target, its creator and the launcher's ceiling are judged together.
         try:

@@ -263,7 +263,7 @@ def _overlay_stt_provider() -> object:
         if local_path.exists() and not local_path.is_file():
             return _ABSENT
         raw = json.loads(read_endorsed_config_text(local_path))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         # ValueError covers malformed JSON and invalid UTF-8 alike.
         return _ABSENT
     stt = raw.get("stt") if isinstance(raw, dict) else None
@@ -988,7 +988,7 @@ def _read_ack_document_status() -> tuple[object, bool]:
         os.close(fd)
     try:
         return json.loads(raw.decode("utf-8")), True
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         # Covers both failure modes without restating them: UnicodeDecodeError and
         # json.JSONDecodeError are both ValueError subclasses.
         logger.debug("Ignoring malformed superseded-default acknowledgments: %s", e)
@@ -1804,7 +1804,7 @@ def render_doctor_section(issues: list[str]) -> None:
     except FileNotFoundError:
         print("  drift:       ✅ no config file yet (current defaults apply)")
         return
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         print(f"  drift:       ⚠️  could not read {path}: {e}")
         issues.append("stored defaults unreadable")
         return

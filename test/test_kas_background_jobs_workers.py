@@ -80,7 +80,7 @@ def _start(key: str, agent: str) -> bool:
         ("dashboard:chat-1", "kirocrew-worker", jobs.CHAT_WORKER),
         ("dashboard:chat-1", _CONDUCTOR, jobs.CHAT_CONDUCTOR),
         ("dashboard:member-ada", "kirocrew", jobs.CHAT_BOT),
-        ("dashboard:chat-1", "kirocrew-mate-worker", jobs.CHAT_BOT),
+        ("dashboard:chat-1", "kirocrew-mate-worker", jobs.CHAT_WORKER),
         ("slack:C1:1.2", "kirocrew", jobs.CHAT_CHANNEL),
         ("discord:9", "kirocrew-worker", jobs.CHAT_CHANNEL),
         ("cron:nightly", "kirocrew", jobs.CHAT_CRON),
@@ -90,8 +90,11 @@ def _start(key: str, agent: str) -> bool:
     ],
 )
 def test_each_kind_of_chat_is_named_and_only_plain_worker_and_conductor_get_jobs(
-    conductors, key, agent, kind
+    conductors, monkeypatch, key, agent, kind
 ):
+    # A Bot's worker, its Bot in Trust.
+    monkeypatch.setattr(bt, "_bot_worker_without_trust", lambda key, agent: False)
+    monkeypatch.setattr(bt, "worker_chat_left_trust", lambda key, agent: False)
     assert jobs.chat_kind(key, agent) == kind
     gets = kind in {jobs.CHAT_PLAIN, jobs.CHAT_WORKER, jobs.CHAT_CONDUCTOR}
     assert jobs.chat_gets_jobs(key, agent) is gets
@@ -115,7 +118,7 @@ def test_a_worker_another_crew_dispatched_here_gets_no_jobs(conductors, setting,
     mailbox.open_mailbox(request, "chat-r")
     key = "dashboard:chat-r"
     # Whatever agent the other crew picked for it, a worker's or a conductor's.
-    for agent in ("kirocrew-worker", _CONDUCTOR):
+    for agent in ("kirocrew-worker", "kirocrew-mate-worker", _CONDUCTOR):
         assert jobs.session_gets_jobs(key, agent, _CAPS) is False
         assert bt.chat_gets_jobs(key, agent) is False
         assert bt.jobs_need_cold_start(key, agent) is False
@@ -291,7 +294,9 @@ def test_ten_workers_reach_the_gateway_wake_cap_before_their_own(monkeypatch, co
     assert all(jobs.chat_gets_jobs(f"dashboard:{k}", "kirocrew-worker") for k in keys)
     state = _State(keys)
     notices: list[tuple[str, str]] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, k, text: notices.append((k, text)))
+    monkeypatch.setattr(
+        dash_bt, "_notice", lambda _s, k, text, _meta=None: notices.append((k, text))
+    )
     per_chat = dash_bt.GATEWAY_WAKE_CAP // len(keys)
     assert per_chat < dash_bt.WAKE_CAP
     allowed = [dash_bt.wake_allowed(state, k) for _ in range(per_chat) for k in keys]
@@ -329,19 +334,19 @@ def test_a_gateway_pause_past_a_thread_overshoot_ends_once_the_window_is_under_t
     assert dash_bt.wake_allowed(state, "chat-x") is True
 
 
-def test_ten_workers_reach_the_running_job_cap(monkeypatch, conductors):
+def test_sixty_jobs_run_with_none_stopped(monkeypatch, conductors):
     stopped: list[str] = []
     monkeypatch.setattr(
         dash_bt, "crew_stop", lambda _s, sid, task, reason, _n: stopped.append(sid) or True
     )
     monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
     bt.STORE.add_global_listener(dash_bt._on_any_change(_State([])))
-    for n in range(bt.MAX_RUNNING_JOBS + 1):
-        sid = f"sid-w{n % 10}-{n}"
+    for n in range(60):
+        sid = f"sid-w{n % 10}"
         bt.STORE.bind(sid, f"dashboard:chat-w{n % 10}", None)
         bt.STORE.upsert(sid, bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
-    assert stopped == [f"sid-w{bt.MAX_RUNNING_JOBS % 10}-{bt.MAX_RUNNING_JOBS}"]
-    assert jobs.chat_gets_jobs("dashboard:chat-w0", "kirocrew-worker") is True
+    assert stopped == []
+    assert sum(len(bt.STORE.running(f"sid-w{n}")) for n in range(10)) == 60
 
 
 # ── case 8: a gateway restart while a worker's job runs ──
@@ -350,7 +355,9 @@ def test_ten_workers_reach_the_running_job_cap(monkeypatch, conductors):
 def test_a_restart_ends_a_workers_job_says_so_and_lets_the_item_go_stale(tmp_path, monkeypatch):
     state, slot = _worker(tmp_path)
     notices: list[tuple[str, str]] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, k, text: notices.append((k, text)))
+    monkeypatch.setattr(
+        dash_bt, "_notice", lambda _s, k, text, _meta=None: notices.append((k, text))
+    )
     monkeypatch.setattr(bt, "provider_session", lambda p: (p, bt.BACKEND_KAS))
     dash_bt.watch(state, slot, "sid-w")
     bt.STORE.upsert("sid-w", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
@@ -430,8 +437,11 @@ def _today(agent: str, key: str) -> str:
     )
 
 
-def _with_job_texts(text: str) -> str:
-    return text.replace(sections.RUNTIME_PROCESS_RULE, sections.JOBS_RUNTIME_PROCESS_RULE).replace(
+def _with_job_texts(text: str, agent: str) -> str:
+    rule = sections.JOBS_RUNTIME_PROCESS_RULE
+    if agent == _CONDUCTOR:
+        rule = sections.JOBS_CONDUCTOR_PROCESS_RULE
+    return text.replace(sections.RUNTIME_PROCESS_RULE, rule).replace(
         sections.WAIT_UNTIL_PID_SENTENCE, sections.JOBS_WAIT_SENTENCE
     )
 
@@ -451,7 +461,8 @@ def test_a_worker_and_a_conductor_with_jobs_are_told_how_a_job_meets_their_repor
     after = _render(agent, "dashboard:chat-r")
     assert after.count(rule) == 1
     # Only the job texts and the rule move.
-    assert after.replace(f"\n\n{rule}", "", 1) == _with_job_texts(_today(agent, "dashboard:chat-r"))
+    today = _today(agent, "dashboard:chat-r")
+    assert after.replace(f"\n\n{rule}", "", 1) == _with_job_texts(today, agent)
     other = (set([sections.JOBS_WORKER_RULE, sections.JOBS_CONDUCTOR_RULE]) - {rule}).pop()
     assert other not in after
 
@@ -472,6 +483,27 @@ def test_a_conductor_with_no_prompt_of_its_own_still_gets_the_rule(conductors, s
         ),
     )
     assert sections.JOBS_CONDUCTOR_RULE in rendered
+
+
+def test_a_conductor_is_not_sent_to_a_call_its_spec_does_not_approve(conductors, setting):
+    """Its spec approves ``schedule`` in advance and not its shell, so a pause that is a job
+    would put an approval card in a patrol nobody watches."""
+    from kiro_crew.agent_parts import spec_grants
+
+    for grants in (
+        spec_grants._CONDUCTOR_CORE_GRANTS,
+        spec_grants._PIPELINE_CONDUCTOR_CORE_GRANTS,
+    ):
+        assert {f"@kirocrew-core/{v}" for v in ("schedule", "list", "cancel")} <= set(grants)
+    rule = sections.JOBS_CONDUCTOR_PROCESS_RULE
+    assert "your own `schedule`: for a check at a time the user set, a pause of any" in rule
+    assert "sleep 180" not in rule and "A pause is a job" not in rule
+    setting(True)
+    assert _start("dashboard:chat-e", _CONDUCTOR) is True
+    assert rule in _render(_CONDUCTOR, "dashboard:chat-e")
+    # A worker's spec approves the whole server.
+    assert _start("dashboard:chat-w", "kirocrew-worker") is True
+    assert sections.JOBS_RUNTIME_PROCESS_RULE in _render("kirocrew-worker", "dashboard:chat-w")
 
 
 def test_a_plain_chat_with_jobs_gets_no_role_rule(setting):

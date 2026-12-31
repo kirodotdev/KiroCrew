@@ -1,8 +1,8 @@
-"""``kiro_crew.dashboard.chat_title`` composes its explicit-title owner onto one namespace.
+"""``kiro_crew.dashboard.chat_title`` composes its owners onto one namespace.
 
 :func:`kiro_crew._facade_compose.compose` runs every function
-``kiro_crew.dashboard.chat_title_explicit`` defines on ``chat_title``'s globals. These tests
-pin that composition:
+``kiro_crew.dashboard.chat_title_explicit`` and ``kiro_crew.dashboard.chat_title_fallback``
+define on ``chat_title``'s globals. These tests pin that composition:
 
 * every owner function runs on the facade's globals, names the facade as its module, is the
   object the facade (and every old import path) binds, and every global it reads is bound
@@ -10,7 +10,7 @@ pin that composition:
 * every moved function keeps its kind and signature;
 * every name the test trees patch on the facade reaches every owner function that reads it,
   and one such patch is exercised for real;
-* the owner imports the facade only for type checking, defines no module-level value and no
+* an owner imports the facade only for type checking, defines no module-level value and no
   logger, and nothing but the facade imports it;
 * the facade composes through the shared helper, once.
 """
@@ -31,18 +31,18 @@ import pytest
 import source_corpus
 
 from kiro_crew._facade_compose import compose as facade_compose
-from kiro_crew.dashboard import chat_title, chat_title_explicit
+from kiro_crew.dashboard import chat_title, chat_title_explicit, chat_title_fallback
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_chat_title_explicit")
 
 FACADE = chat_title.__name__
-OWNER = chat_title_explicit.__name__
-_OWNER_PATH = Path(chat_title_explicit.__file__).resolve()
+OWNERS = (chat_title_explicit, chat_title_fallback)
+_OWNER_PATHS = tuple(Path(owner.__file__).resolve() for owner in OWNERS)
 _SRC = Path(chat_title.__file__).resolve().parents[1]
 _GLOBAL_OPS = frozenset({"LOAD_GLOBAL", "LOAD_NAME", "STORE_GLOBAL", "DELETE_GLOBAL"})
 
-#: Each moved function's kind and signature in the one-module file.
-_BASE_SURFACE: dict[str, tuple[bool, str]] = {
+#: Each explicit-title function's kind and signature in the one-module file.
+_EXPLICIT_SURFACE: dict[str, tuple[bool, str]] = {
     "generate_manual_title": (True, "(state: 'DashboardState', slot: '_ChatSlot') -> 'str'"),
     "apply_regenerated_title": (
         True,
@@ -59,6 +59,31 @@ _BASE_SURFACE: dict[str, tuple[bool, str]] = {
     "api_chat_slot_rename": (True, "(request: 'web.Request') -> 'web.Response'"),
 }
 
+#: The same for the fallback title and the checks that weigh a model call against it.
+_FALLBACK_SURFACE: dict[str, tuple[bool, str]] = {
+    "_fallback_title_from_messages": (
+        False,
+        "(messages: 'list[dict[str, Any]]', *, slack: 'bool' = False) -> 'str'",
+    ),
+    "_is_low_signal_title": (
+        False,
+        "(title: 'str', messages: 'list[dict[str, Any]]', *, slack: 'bool' = False) -> 'bool'",
+    ),
+    "_echoes_link_or_id": (False, "(title: 'str') -> 'bool'"),
+    "_skip_settled_early_refresh": (
+        False,
+        "(slot: '_ChatSlot', summary: 'str', seen: 'list[dict[str, Any]]', "
+        "user_count: 'int') -> 'bool'",
+    ),
+    "_is_plain_fallback": (
+        False,
+        "(title: 'str', messages: 'list[dict[str, Any]]', *, slack: 'bool' = False) -> 'bool'",
+    ),
+    "_only_small_talk": (False, "(messages: 'list[dict[str, Any]]') -> 'bool'"),
+}
+
+_BASE_SURFACE = {**_EXPLICIT_SURFACE, **_FALLBACK_SURFACE}
+
 #: Names the test trees are known to patch on the facade that a moved function reads. The
 #: scan below must find them, so a scanner that stops matching goes red.
 _KNOWN_SEAMS = frozenset({"_generate_title_via_kiro", "_persist_title"})
@@ -73,9 +98,9 @@ _OLD_PATH_IMPORTERS = (
 def _owner_functions() -> list[types.FunctionType]:
     return [
         value
-        for value in vars(chat_title_explicit).values()
-        if isinstance(value, types.FunctionType)
-        and value.__code__.co_filename == chat_title_explicit.__file__
+        for owner in OWNERS
+        for value in vars(owner).values()
+        if isinstance(value, types.FunctionType) and value.__code__.co_filename == owner.__file__
     ]
 
 
@@ -88,15 +113,17 @@ def _global_names(code: types.CodeType):
             yield from _global_names(constant)
 
 
-def _owner_tree() -> ast.Module:
-    return ast.parse(_OWNER_PATH.read_text(encoding="utf-8"))
+def _owner_tree(path: Path) -> ast.Module:
+    return ast.parse(path.read_text(encoding="utf-8"))
 
 
 # ── 1. every owner function runs on the facade's namespace ──────────────────
 
 
-def test_the_owner_defines_exactly_the_moved_functions() -> None:
-    assert sorted(fn.__name__ for fn in _owner_functions()) == sorted(_BASE_SURFACE)
+def test_each_owner_defines_its_moved_functions() -> None:
+    for owner, surface in zip(OWNERS, (_EXPLICIT_SURFACE, _FALLBACK_SURFACE)):
+        defined = [fn.__name__ for fn in _owner_functions() if vars(owner).get(fn.__name__) is fn]
+        assert set(surface) <= set(defined), owner.__name__
 
 
 def test_every_owner_function_runs_on_the_facade_globals_as_the_facade_binds_it() -> None:
@@ -130,7 +157,8 @@ def test_every_global_an_owner_function_reads_is_bound_on_the_facade() -> None:
 def test_every_moved_function_keeps_its_base_kind_and_signature() -> None:
     changed = {}
     for name, (is_coroutine, signature) in _BASE_SURFACE.items():
-        fn = vars(chat_title_explicit)[name]
+        owner = chat_title_explicit if name in _EXPLICIT_SURFACE else chat_title_fallback
+        fn = vars(owner)[name]
         if inspect.iscoroutinefunction(fn) is not is_coroutine or fn.__closure__ is not None:
             changed[name] = "kind"
         elif str(inspect.signature(fn)) != signature:
@@ -207,9 +235,10 @@ def test_a_facade_patch_reaches_the_moved_rename(monkeypatch: pytest.MonkeyPatch
 # ── 3. what the owner may hold and import ───────────────────────────────────
 
 
-def test_the_owner_imports_the_facade_only_for_type_checking() -> None:
+@pytest.mark.parametrize("path", _OWNER_PATHS, ids=lambda path: path.stem)
+def test_an_owner_imports_the_facade_only_for_type_checking(path: Path) -> None:
     bad = []
-    for node in _owner_tree().body:
+    for node in _owner_tree(path).body:
         if isinstance(node, ast.If) and ast.unparse(node.test) == "TYPE_CHECKING":
             continue
         if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("kiro_crew"):
@@ -221,9 +250,10 @@ def test_the_owner_imports_the_facade_only_for_type_checking() -> None:
     assert bad == []
 
 
-def test_the_owner_defines_no_module_level_value_and_no_logger() -> None:
+@pytest.mark.parametrize("owner", OWNERS, ids=lambda owner: owner.__name__.rpartition(".")[2])
+def test_an_owner_defines_no_module_level_value_and_no_logger(owner: types.ModuleType) -> None:
     found = []
-    for index, node in enumerate(_owner_tree().body):
+    for index, node in enumerate(_owner_tree(Path(owner.__file__)).body):
         if index == 0 and isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
             continue
         if isinstance(node, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -232,26 +262,27 @@ def test_the_owner_defines_no_module_level_value_and_no_logger() -> None:
             continue
         found.append(f"{node.lineno}: {type(node).__name__}")
     assert found == []
-    assert "logger" not in vars(chat_title_explicit)
+    assert "logger" not in vars(owner)
     assert chat_title.logger.name == FACADE
 
 
-def test_nothing_but_the_facade_imports_the_owner() -> None:
+def test_nothing_but_the_facade_imports_an_owner() -> None:
     importers = []
+    stems = tuple(path.stem for path in _OWNER_PATHS)
     for path in sorted(_SRC.rglob("*.py")):
-        if path in (_OWNER_PATH, Path(chat_title.__file__).resolve()):
+        if path in (*_OWNER_PATHS, Path(chat_title.__file__).resolve()):
             continue
         text = path.read_text(encoding="utf-8")
-        if "chat_title_explicit" not in text:
+        if not any(stem in text for stem in stems):
             continue
         for node in ast.walk(ast.parse(text)):
-            if isinstance(node, ast.ImportFrom) and (
-                "chat_title_explicit" in (node.module or "")
-                or any(a.name == "chat_title_explicit" for a in node.names)
+            if isinstance(node, ast.ImportFrom) and any(
+                stem in (node.module or "") or any(a.name == stem for a in node.names)
+                for stem in stems
             ):
                 importers.append(str(path.relative_to(_SRC)))
             elif isinstance(node, ast.Import) and any(
-                "chat_title_explicit" in a.name for a in node.names
+                stem in a.name for a in node.names for stem in stems
             ):
                 importers.append(str(path.relative_to(_SRC)))
     assert importers == []

@@ -128,7 +128,7 @@ A stored non-empty value keeps winning over `agent.acp_backend` (tier 2), with t
 | "Set by agent.member_acp_backend in config.json" | tier 2; with the one-line fix "remove it to follow this setting" |
 | "KAS, the LTS harness" | LTS build, when D6 decides it |
 
-Per-crewmate pins are not listed there; the line says "crewmates with their own harness keep it" and links the crewmates page. The value comes from one new read-only field, `crewmate_harness: {backend, source}`, on the config response the Agent Harness panel already loads. The resolver of 5.1 returns `source` beside the value, so the panel never re-derives it.
+Settings → Agent Harness lists each Bot with its own harness, and a pick there writes the same pin as the Bot's own page, so the "Same as above" line is gone: a Bot with no pin reads "Use default (<harness>)". A stored `agent.member_acp_backend` is said in that list. The value comes from one new read-only field, `crewmate_harness: {backend, source}`, on the config response the Agent Harness panel already loads. The resolver of 5.1 returns `source` beside the value, so the panel never re-derives it.
 
 It is deprecated: the field's schema description says so and names the pin and Settings → Agent Harness as the replacements, and `kirocrew doctor` adds the same tier-2 line as an advisory row. `member_acp_backend_declared()` (`config/loader_document.py`) already answers "stored", so no new disk read is needed.
 

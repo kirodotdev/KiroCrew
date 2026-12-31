@@ -45,6 +45,7 @@ from typing import Any, Callable, Optional, Sequence
 import aiohttp
 from cryptography.exceptions import InvalidTag
 
+from kiro_crew.cron_script import _HEADER_NAME_CHARS
 from kiro_crew.link_unfurl import UnfurlRejected, VettedUrl, pinned_connector, vet_unfurl_url
 from kiro_crew.secrets import SecretVault
 from kiro_crew.secrets_mediation.policy import (
@@ -230,7 +231,10 @@ def _filter_caller_headers(
     for k, v in (headers or {}).items():
         if not isinstance(k, str) or not isinstance(v, str):
             continue
-        if k.lower() in forbidden:
+        # A name that is not an RFC 9110 token ("host ", " host", "a: b") is sent as
+        # written and a lenient peer can trim it into a forbidden name, so it is
+        # dropped like a forbidden one.
+        if not k or not set(k) <= _HEADER_NAME_CHARS or k.lower() in forbidden:
             continue
         if any(ord(c) < 0x20 or c in "\r\n" for c in k + v):
             continue

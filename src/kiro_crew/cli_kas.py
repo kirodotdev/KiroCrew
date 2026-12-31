@@ -197,6 +197,7 @@ HOST_UNSUPPORTED_EXIT = 3
 
 def _install_now(args: argparse.Namespace) -> int:
     """Install the engine *args* name."""
+    from kiro_crew.asset_downloader import redact_url
     from kiro_crew.config.loader import KiroCrewConfig
 
     on_progress = _progress_printer()
@@ -262,7 +263,9 @@ def _install_now(args: argparse.Namespace) -> int:
             if present is not None:
                 return _report_installed(present, already=True)
             base = args.url or KiroCrewConfig.load().agent.kas_bundle_url
-            print(f"Fetching manifest for KAS {version} from {base} ...")
+            # Scheme and host only: a private mirror can carry a token in its
+            # userinfo, path or query, as the error paths already assume.
+            print(f"Fetching manifest for KAS {version} from {redact_url(base)} ...")
             manifest, manifest_url = kas_bundle.fetch_manifest(
                 base,
                 version=version,
@@ -322,6 +325,7 @@ def _report_installed(installed: kas_bundle.InstalledKasBundle, *, already: bool
 
 
 def _status(_args: argparse.Namespace) -> int:
+    from kiro_crew.asset_downloader import redact_url
     from kiro_crew.config.loader import KiroCrewConfig
 
     cfg = KiroCrewConfig.load().agent
@@ -334,7 +338,7 @@ def _status(_args: argparse.Namespace) -> int:
     pin = host_pin_version()
     pin_note = "" if runs == pin else f"  ({KAS_VERSION_OVERRIDE_ENV} override)"
     print(f"pinned:        KAS {pin}; runs {runs}{pin_note}")
-    print(f"manifest base: {cfg.kas_bundle_url}")
+    print(f"manifest base: {redact_url(cfg.kas_bundle_url)}")
     print(f"engines root:  {root}")
     others = [v for v in kas_bundle.installed_versions(root=root) if v != runs]
     if others:

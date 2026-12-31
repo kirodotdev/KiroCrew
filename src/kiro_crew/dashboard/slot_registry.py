@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew import chat_names
+from kiro_crew.dashboard import owed_tabs
 
 logger = logging.getLogger(__name__)
 
@@ -1323,9 +1324,13 @@ class SlotRegistry:
         fewer than that many real slots. Subtract the overlap so each slot counts
         once: published slots, plus any construction reservation not yet in
         ``_slots`` (a reservation taken before registration, if one ever exists).
+
+        The chats the startup restore still brings back count too
+        (``owed_tabs.coming_count``), so a limit gives one answer from the first
+        moment of a start to the last.
         """
         under = getattr(owner, "_slots_under_construction", None) or set()
-        return len(owner._slots) + len(under - owner._slots.keys())
+        return len(owner._slots) + len(under - owner._slots.keys()) + owed_tabs.coming_count(owner)
 
     @staticmethod
     def creator_slot_count(owner: Any, creator_key: str) -> int:
@@ -1519,9 +1524,9 @@ class SlotRegistry:
         slot_index_from_key: Callable[[str], int | None],
         logger_provider: Callable[[], logging.Logger],
     ) -> None:
-        """Advance the mint counter past every parseable current slot key."""
+        """Advance the mint counter past every current slot key and every tab still owed."""
         max_index = owner._slot_counter
-        for name in owner._slots:
+        for name in (*owner._slots, *getattr(owner, "restoring_open_slot_keys", ())):
             index = slot_index_from_key(name)
             if index is not None and index > max_index:
                 max_index = index

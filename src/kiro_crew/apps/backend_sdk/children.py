@@ -189,6 +189,10 @@ class _LineCutter:
         self._parts: list[str] = []
         self._size = 0
         self._cut = False
+        # A CR at the end of what has been read is held outside the count: a line feed
+        # next makes it half of a CRLF break and it is dropped, anything else counts
+        # it as ordinary text. So the lines never depend on where the reads split.
+        self._held_cr = False
 
     def feed(self, text: str) -> list[ChildLine]:
         lines: list[ChildLine] = []
@@ -200,9 +204,19 @@ class _LineCutter:
         return lines
 
     def flush(self) -> list[ChildLine]:
-        return [self._take()] if self._parts or self._cut else []
+        # No line feed came, so the held CR is text: it counts, and is then dropped.
+        if self._held_cr and self._size >= self._limit:
+            self._cut = True
+        return [self._take()] if self._parts or self._cut or self._held_cr else []
 
     def _keep(self, piece: str) -> None:
+        if not piece:
+            return
+        if self._held_cr:
+            piece = "\r" + piece
+        self._held_cr = piece.endswith("\r")
+        if self._held_cr:
+            piece = piece[:-1]
         room = self._limit - self._size
         if len(piece) > room:
             piece, self._cut = piece[:room], True
@@ -212,10 +226,10 @@ class _LineCutter:
 
     def _take(self) -> ChildLine:
         text = "".join(self._parts)
-        if text.endswith("\r"):
+        if self._cut and text.endswith("\r"):
             text = text[:-1]
         line = ChildLine(self._stream, text, self._cut)
-        self._parts, self._size, self._cut = [], 0, False
+        self._parts, self._size, self._cut, self._held_cr = [], 0, False, False
         return line
 
 

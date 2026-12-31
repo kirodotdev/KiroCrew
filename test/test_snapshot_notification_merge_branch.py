@@ -61,11 +61,7 @@ class TestNotificationMergeWriteSideContract:
     # ── encoding ──────────────────────────────────────────────────────────
 
     def test_an_invalid_utf8_source_record_never_reaches_the_live_file(self, tmp_path, capsys):
-        """The whole point: the live file must stay loadable.
-
-        Its loader returns no rows at all on one bad byte, and the next rewrite
-        persists that empty view, so one bad record costs every record.
-        """
+        """The whole point: the live file takes no row its loader would skip."""
         src, dst = self._files(tmp_path, self.GOOD + self.BAD_UTF8, self.LIVE)
         with pytest.raises(UndecodableRecord):
             snapshot_mod._merge_notifications(src, dst)

@@ -23,9 +23,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp import batch_guard, workflow_steer
+from kiro_crew.acp import batch_guard, kas_steer_move, workflow_steer
 from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeDead
 from kiro_crew.acp.types import (
     ACP_BACKENDS_STEER_RETRACT,
@@ -128,8 +129,12 @@ async def steer(self: AcpSessionHandle, message: str, *, origin: str = STEER_ORI
             trace_steps.steered(trace_steps.STEER_INTERRUPT, source=self)
         return sent
     wrapped = wrap_user_message(text)
+    at_write: dict[str, Any] = {}
+    if origin == STEER_ORIGIN_USER and kas_steer_move.moves_commands(self):
+        # Automation's steer can wait for the running command; a person's should not.
+        at_write["before_write"] = partial(kas_steer_move.person_steered, self, wrapped)
     await self._runtime.send_request(
-        "_session/steer", steer_params(self._session_id, wrapped, origin)
+        "_session/steer", steer_params(self._session_id, wrapped, origin), **at_write
     )
     batch_guard.note_prompt(getattr(self, "_batch_window", None), text)
     # Stamped HERE, at the innermost write, because this is the one point

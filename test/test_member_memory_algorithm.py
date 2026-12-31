@@ -16,6 +16,7 @@ from named_cases_helpers import named_cases
 
 from kiro_crew import memory_edit, memory_stores, memory_v2
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.consolidation_fact_age import SAID_RULE
 from kiro_crew.history_consolidation import HistoryConsolidator
 from kiro_crew.vector_memory import VectorMemoryStore, open_member_database
 from kiro_crew.vector_memory_constants import _MAX_EPISODIC_RETIRED_PER_WRITE
@@ -189,7 +190,8 @@ async def test_v2_consolidation_instructions_do_not_change_v1_prompt(stores):
         await writer._consolidate("session", include_history=False)
         prompts.append(writer._call_llm.call_args.args[0])
     assert "To DELETE a stale/invalidated key" in prompts[0]
-    assert '"delete": false}. Rules:' in prompts[0]
+    assert f"{SAID_RULE}Rules:" in prompts[0]
+    assert '"said"' not in prompts[1]
     assert "record_revision" not in prompts[0]
     assert "correction_quote" not in prompts[0]
     assert "require owner review" not in prompts[0]

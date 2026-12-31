@@ -807,6 +807,84 @@ def test_the_scan_stops_at_its_entry_cap(
     assert reason == ab.ERR_ATSPI_SEARCH_CUT
 
 
+def test_other_users_processes_do_not_use_up_the_scan_cap(
+    deadline: float, clock: ManualClock, me: int, proc: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owners = {"700": me}
+    monkeypatch.setattr(ab, "_owner", lambda path: owners.get(os.path.basename(path), me + 1))
+    monkeypatch.setattr(ls, "MAX_PROC_SCAN", 1)
+    for pid in (600, 601, 602, 700, 701):
+        process(proc, pid)
+
+    def ranked(clock: Callable[[], float], deadline: float) -> tuple[list[int], bool]:
+        walk = ab._Walk()
+        pids = ab._ranked_pids(proc_root=proc, uid=me, deadline=deadline, clock=clock, walk=walk)
+        return pids, walk.cut
+
+    assert ranked(clock.monotonic, deadline) == ([700], False)
+    # The deadline covers their entries too.
+    ticks = iter(range(10))
+    del owners["700"]
+    assert ranked(lambda: next(ticks), 3) == ([], True)
+    assert next(ticks) == 4
+    # One more process of this user is past the cap.
+    owners.update({"700": me, "701": me})
+    pids, cut = ranked(clock.monotonic, deadline)
+    assert len(pids) == 1 and cut
+
+
+def test_a_ranked_process_is_still_tried_after_a_walk_that_ran_out_of_time(
+    deadline: float, clock: ManualClock, me: int, proc: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The user's process is listed first; each of the others then costs 30% of the time.
+    process(proc, 700, environ(DBUS_SESSION_BUS_ADDRESS=HIDDEN))
+    for pid in (800, 801, 802, 803):
+        process(proc, pid)
+    step = (deadline - clock.monotonic()) * 0.3
+    real_scandir = os.scandir
+
+    class Listed:
+        """The entries in a fixed order, as an iterator that is also a context manager."""
+
+        def __init__(self, entries: list[Any]) -> None:
+            self._left = iter(entries)
+
+        def __iter__(self) -> "Listed":
+            return self
+
+        def __next__(self) -> Any:
+            return next(self._left)
+
+        def __enter__(self) -> "Listed":
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    def scandir(path: Any = ".") -> Any:
+        if path != proc:
+            return real_scandir(path)
+        with real_scandir(path) as entries:
+            return Listed(sorted(entries, key=lambda entry: entry.name))
+
+    def owner(path: str) -> int:
+        if os.path.basename(path) == "700":
+            return me
+        clock.advance(step)
+        return me + 1
+
+    monkeypatch.setattr(ab.os, "scandir", scandir)
+    monkeypatch.setattr(ab, "_owner", owner)
+    connect = Connector()
+    with pytest.raises(ab.AtspiUnavailable) as raised:
+        find({}, clock, connect, proc, deadline, uid=me)
+    assert connect.asked == [runtime_bus(me), HIDDEN]
+    assert str(raised.value) == ab.ERR_ATSPI_SEARCH_CUT
+
+
 def test_an_activatable_session_bus_keeps_its_reason_when_the_scan_did_not_finish(
     deadline: float, clock: ManualClock, me: int, proc: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

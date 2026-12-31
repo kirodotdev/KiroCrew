@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { renderHook } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
 import { createElement, type ReactNode } from 'react'
 import { useChatPins } from '../hooks/useChatPins'
 import { PinnedMessagesPanel } from '../pages/chat/PinnedMessagesPanel'
@@ -92,7 +92,7 @@ describe('useChatPins', () => {
   it('fetches pins on mount when slotKey is provided', async () => {
     const { result } = renderHook(() => useChatPins('slot-abc'), { wrapper: createWrapper() })
     await waitFor(() => expect(result.current.pins).toHaveLength(1))
-    expect(pinsApi.list).toHaveBeenCalledWith('slot-abc')
+    expect(pinsApi.list).toHaveBeenCalledWith('slot-abc', expect.any(AbortSignal))
     expect(result.current.pins[0].id).toBe('pin-1')
   })
 
@@ -254,6 +254,19 @@ describe('useChatPins', () => {
 
     await waitFor(() => expect(result.current.pins).toHaveLength(0))
     expect(pinsApi.remove).toHaveBeenCalledWith('pin-1')
+  })
+
+  it('a top-level page offline holds an unpin for reconnect, as React Query does by default', async () => {
+    const { result } = renderHook(() => useChatPins('slot-abc'), { wrapper: createWrapper() })
+    await waitFor(() => expect(result.current.pins).toHaveLength(1))
+    onlineManager.setOnline(false)
+    try {
+      act(() => { void result.current.unpinById('pin-1').catch(() => {}) })
+      await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+      expect(pinsApi.remove).not.toHaveBeenCalled()
+    } finally {
+      onlineManager.setOnline(true)
+    }
   })
 
   it('delayed pin completion invalidates only the originating slot', async () => {

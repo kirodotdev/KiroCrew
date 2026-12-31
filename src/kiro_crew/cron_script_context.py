@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.cron_script_mcp import KeptMcpServers, McpToolError
 from kiro_crew.cron_session_rows import muted_apps_from_config, session_state_rows
 from kiro_crew.json_line import parse_json_object_line
-from kiro_crew.loopback_http import loopback_urlopen
+from kiro_crew.loopback_http import loopback_url_host, loopback_urlopen
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.sandbox import refuse_unaudited_on_dead_fs
 from kiro_crew.security import REDACTED_CREDENTIAL_TAG, redact, refuses, scan_exfiltration_urls
@@ -44,6 +45,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.cron_script")
 
+#: How long a call is asked again while the gateway still brings back the chats it needs.
+_CHATS_WAIT_SECS = 60.0
+_CHATS_POLL_SECS = 1.0
+
 #: Said after a session call's ``member_scope_denied`` refusal, whose own text names no
 #: call a script has: what a cron bound to a Bot uses instead of the session calls.
 _BOT_CRON_SESSION_HINT = (
@@ -56,7 +61,8 @@ _BOT_CRON_SESSION_HINT = (
 def _delivered_text(message: object) -> str:
     """The text a ``Done`` or ``Report`` raised with *message* carries.
 
-    A falsy value (``None``, ``0``, ``[]``, ``""``) gives ``""``, which sends nothing;
+    A falsy value (``None``, ``0``, ``[]``, ``""``) gives ``""``, which sends nothing
+    of the script's (the gateway itself says when a ``Done`` ended a repeating job);
     any other value that is not a string gives ``str()`` of it (``Done(42)`` gives
     ``"42"``), because the gateway only sends text.
     """
@@ -101,6 +107,28 @@ Skip = SkipError
 Done = DoneError
 
 Report = ReportError
+
+
+def empty_dashboard_read() -> dict[str, Any]:
+    """What ``dashboard_read()`` answers for a Bot with no page in force.
+
+    The ONE empty shape, used by the read door and by ``cron preview``'s stub, so a
+    script indexing ``["read"]["fields"]`` or ``["read"]["missing"]`` never meets a
+    missing key.
+    """
+    return {
+        "page_html": "",
+        "page_version": 0,
+        "fields": {},
+        "read": {
+            "fields": {},
+            "agentic": [],
+            "written_at": {},
+            "missing": [],
+            "stale_after": {},
+            "locale": "",
+        },
+    }
 
 
 @dataclass
@@ -198,7 +226,7 @@ class ScriptContext:
         """
         result = self._exchange(
             urllib.request.Request(
-                f"http://127.0.0.1:{self._port}/api/chat/folders",
+                f"http://{loopback_url_host(self._port)}:{self._port}/api/chat/folders",
                 headers=self._headers(),
                 method="GET",
             )
@@ -222,7 +250,7 @@ class ScriptContext:
         """
         result = self._exchange(
             urllib.request.Request(
-                f"http://127.0.0.1:{self._port}/api/chat/slots",
+                f"http://{loopback_url_host(self._port)}:{self._port}/api/chat/slots",
                 headers=self._headers(),
                 method="GET",
             )
@@ -366,7 +394,7 @@ class ScriptContext:
         """
         result = self._exchange(
             urllib.request.Request(
-                f"http://127.0.0.1:{self._port}/api/chat/slots/{urllib.parse.quote(slot, safe='')}",
+                f"http://{loopback_url_host(self._port)}:{self._port}/api/chat/slots/{urllib.parse.quote(slot, safe='')}",
                 headers=self._headers(),
                 method="DELETE",
             )
@@ -415,7 +443,53 @@ class ScriptContext:
             safe["max_age_s"] = max_age_s
         result = self._post("/api/agent-panel/dashboard/record", safe)
         if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"crew_log_append() failed: {self._reason(result)}")
+            code = result.get("code") if isinstance(result, dict) else None
+            if isinstance(result, dict) and code is None and "status_code" not in result:
+                # No answer at all (the gateway's loopback refused or reset): the
+                # recording side is down, not the script's record.
+                code = "gateway_unreachable"
+            # The door's code rides in the message, so the run's settlement can tell a
+            # refusal of the recording side (``page_refresh.unrecorded_reason``) from
+            # the script's own failure.
+            tag = f" ({code})" if isinstance(code, str) and code.isidentifier() else ""
+            raise RuntimeError(f"crew_log_append() failed{tag}: {self._reason(result)}")
+        return result
+
+    def dashboard_read(self) -> dict:
+        """Read the bound crewmate's applied Dashboard page and values (``GET .../dashboard/read``).
+
+        Returns ``{"page_html", "page_version", "fields": {name: type}, "read": {"fields",
+        "agentic", "written_at", "missing", "stale_after", "locale"}}``: the page the
+        crewmate's tab shows and the values it shows in it, redacted the way the tab
+        redacts them, read once with no model turn. A field the gateway could not resolve
+        is named in ``read["missing"]`` and absent from ``read["fields"]``, never a
+        default. A crewmate with no applied page answers an empty ``page_html``.
+
+        The crewmate is the one this job is bound to, read from the job's own attested
+        identity; a job bound to no crewmate is refused ``cron_not_member_bound``. The
+        read waits up to 30 seconds for a cold value. Raises RuntimeError carrying the
+        gateway's reason if it refuses or cannot be reached; a gateway too old to have the
+        door answers one line saying so.
+        """
+        # A literal path, not a ``_get(path)`` twin of ``_post``: the call-site auth guard
+        # (``test_mcp_call_site_auth_coverage``) only vouches for a path it can read.
+        req = urllib.request.Request(
+            f"http://{loopback_url_host(self._port)}:{self._port}/api/agent-panel/dashboard/read",
+            headers=self._headers(),
+            method="GET",
+        )
+        result = self._exchange(req)
+        if not isinstance(result, dict) or "error" in result:
+            code = result.get("code") if isinstance(result, dict) else None
+            if isinstance(result, dict) and result.get("status_code") == 404 and code is None:
+                raise RuntimeError(
+                    "dashboard_read() failed (gateway_too_old): this gateway has no "
+                    "dashboard read door; update Kiro Crew"
+                )
+            if isinstance(result, dict) and code is None and "status_code" not in result:
+                code = "gateway_unreachable"
+            tag = f" ({code})" if isinstance(code, str) and code.isidentifier() else ""
+            raise RuntimeError(f"dashboard_read() failed{tag}: {self._reason(result)}")
         return result
 
     @staticmethod
@@ -489,7 +563,7 @@ class ScriptContext:
     def _post(self, path: str, body: dict) -> dict:
         """POST *body* to *path* as this cron, decoded; ``{"error": ...}`` on failure."""
         req = urllib.request.Request(
-            f"http://127.0.0.1:{self._port}{path}",
+            f"http://{loopback_url_host(self._port)}:{self._port}{path}",
             data=json.dumps(body).encode(),
             headers=self._headers(),
             method="POST",
@@ -511,8 +585,23 @@ class ScriptContext:
             headers["X-Session-Token"] = self._session_token
         return headers
 
+    @classmethod
+    def _exchange(cls, req: urllib.request.Request) -> Any:
+        """:meth:`_send`, again while the answer is ``session_loading``.
+
+        A run a person starts right after the gateway can need chats that are not back yet.
+        The answer says that they are there and that nothing was done.
+        """
+        until = time.monotonic() + _CHATS_WAIT_SECS
+        while True:
+            answer = cls._send(req)
+            loading = isinstance(answer, dict) and answer.get("code") == "session_loading"
+            if not loading or time.monotonic() >= until:
+                return answer
+            time.sleep(_CHATS_POLL_SECS)
+
     @staticmethod
-    def _exchange(req: urllib.request.Request) -> Any:
+    def _send(req: urllib.request.Request) -> Any:
         """Send one built loopback request; decoded JSON, or ``{"error": ...}``.
 
         An HTTP refusal keeps the gateway's own reason, redacted, because

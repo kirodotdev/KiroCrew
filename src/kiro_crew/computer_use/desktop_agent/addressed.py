@@ -7,9 +7,11 @@ answer right after a spoken question, the self-echo guard). Only an utterance th
 reaches :func:`judge`, which asks the decision model one Choice over ``act``,
 ``reply`` and ``none``.
 
-It fails closed. No ``desktop_text`` consent, a provider that does not declare
-realtime speed, a missed wait, no answer, or an answer under its threshold all read
-as :data:`ANSWER_NONE`. The utterance is never logged here, and the decisions log
+It takes nothing by itself. An answer under its threshold reads as
+:data:`ANSWER_NONE`. With no ``desktop_text`` consent, a provider that does not declare
+realtime speed, a missed wait or an error, no model judged the utterance, which is
+:data:`ANSWER_UNJUDGED`: the panel takes that one only as the first sentence after the
+person started listening or after a reply, and holds it otherwise. The utterance is never logged here, and the decisions log
 keeps the option keys only.
 """
 
@@ -19,6 +21,7 @@ import asyncio
 import logging
 from typing import Any
 
+from kiro_crew.decision_thresholds import REALTIME_LATENCY_MS
 from kiro_crew.decisions.types import Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -33,10 +36,8 @@ ANSWER_REPLY = "reply"
 ANSWER_NONE = "none"
 ANSWERS: tuple[str, ...] = (ANSWER_ACT, ANSWER_REPLY, ANSWER_NONE)
 
-#: The longest the check waits for its answer, in milliseconds, and so the most a
-#: provider's declared typical answer time (``latency_ms``) may be for the check to
-#: ask it at all.
-REALTIME_LATENCY_MS = 500
+#: No decision model judged the utterance. Never one of the model's own answers.
+ANSWER_UNJUDGED = "unjudged"
 
 #: The least probability a taken answer must carry. Act is set well above reply
 #: because a wrong act moves the person's apps, while a missed one costs a repeat
@@ -45,7 +46,7 @@ ADDRESSED_ACT_P_MIN = 0.85
 ADDRESSED_REPLY_P_MIN = 0.7
 
 #: The least probability each taken answer needs. ``none`` needs nothing: it is
-#: also what every refusal reads as.
+#: also what an answer that cannot be used reads as.
 _P_MIN = {ANSWER_ACT: ADDRESSED_ACT_P_MIN, ANSWER_REPLY: ADDRESSED_REPLY_P_MIN}
 
 
@@ -99,7 +100,7 @@ def qualifies(caps: Any) -> bool:
 
 
 def answer_from(answers: Any) -> str:
-    """The answer the panel acts on: the model's pick when it clears its bar, else none."""
+    """What the panel acts on: the model's pick when it clears its bar, else none."""
     if not isinstance(answers, dict):
         return ANSWER_NONE
     answer = answers.get(QUESTION_ID)
@@ -112,6 +113,14 @@ def answer_from(answers: Any) -> str:
     return value if p >= _P_MIN[value] else ANSWER_NONE
 
 
+async def _unjudged(utterance: str) -> str:
+    """No model answered. A text the gate would refuse to send is none: only a press sends it."""
+    from kiro_crew.decisions import gate
+
+    refused = await asyncio.to_thread(gate.scrub_reason, utterance, [])
+    return ANSWER_UNJUDGED if refused is None else ANSWER_NONE
+
+
 async def judge(
     utterance: str,
     *,
@@ -121,14 +130,14 @@ async def judge(
     session_key: str = "",
     text_limit: int,
 ) -> str:
-    """``act``, ``reply`` or ``none`` for *utterance*. Never raises but on cancellation."""
+    """``act``, ``reply``, ``none`` or ``unjudged``. Never raises but on cancellation."""
     if not utterance.strip():
         return ANSWER_NONE
     try:
         from kiro_crew.decisions import gate
 
         if not qualifies(gate.capabilities()):
-            return ANSWER_NONE
+            return await _unjudged(utterance)
         answers = await gate.decide(
             POINT,
             request_state(
@@ -145,10 +154,10 @@ async def judge(
             # the request. The route bounds the body so this fits the scan.
             unclipped="\n".join((utterance, last_line, front_app)),
         )
-        return answer_from(answers)
+        return await _unjudged(utterance) if answers is None else answer_from(answers)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         # The type only: the utterance may be other people's talk.
         logger.debug("voice.addressed failed (%s)", type(exc).__name__)
-        return ANSWER_NONE
+        return await _unjudged(utterance)

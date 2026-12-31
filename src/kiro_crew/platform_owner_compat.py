@@ -622,6 +622,22 @@ def restrict_to_owner(path: str | os.PathLike) -> None:
 
     if IS_POSIX:
         os.chmod(path, 0o600)
+        # On FAT/exFAT, some WSL drvfs and network mounts the mode comes from the
+        # mount options and chmod succeeds without taking effect. Warn, never
+        # raise: callers that must refuse check the mode themselves, and the rest
+        # (several with no handler) keep working as before.
+        try:
+            leftover = os.stat(path).st_mode & (stat.S_IRWXG | stat.S_IRWXO)
+        except OSError:
+            return
+        if leftover:
+            # The path is not logged: a path can itself be a secret (see the
+            # directory warning below); logging records the calling module and line.
+            logger.warning(
+                "SECURITY: chmod 0600 did not take effect on a secret-bearing file "
+                "(mode still allows group/other access); the filesystem may not "
+                "support POSIX permissions"
+            )
         return
     # Misuse guard: this helper is FILE-shaped. Its grants carry no (OI)(CI),
     # so handing it a directory tightens the directory itself and leaves every

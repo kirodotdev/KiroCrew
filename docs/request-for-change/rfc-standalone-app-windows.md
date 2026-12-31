@@ -57,7 +57,7 @@ The work has three parts:
    Links that leave the app go to a main dashboard window through `forwardToMain`
    (`website/src/utils/appPopout.ts`), or to a new tab when none is open.
 2. **Apps can declare desktop windows.** Since #32654, an app's `desktop` block
-   declares up to four windows (`overlay`, `panel` or `background`) and global
+   declares up to five windows (`overlay`, `panel` or `background`) and global
    keyboard shortcuts. The desktop app's window host
    (`website/electron/app-window-host.js`) creates each window with fixed web
    preferences, loads `/popout/desktop/<app>/<id>` with the dashboard's credential

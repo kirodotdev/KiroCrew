@@ -33,6 +33,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
+from kiro_crew.agent_sdk.tool_input import stated_reason
 from kiro_crew.dashboard import answering_mode, session_approvals
 from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_KEY_SHOWN_AS,
@@ -126,7 +127,7 @@ def spawned_child_chat_yolo(root_session_key: str | None, info: Any, *, state: A
         return False
 
 
-def _offered_key(tier: str, reason: str) -> str | None:
+def offered_key(tier: str, reason: str) -> str | None:
     """The unlocked deny rule's key a card may offer, else ``None``. Blocking."""
     key = unlocked_deny_key(tier, reason)
     if key is None or not deny_override_enabled():
@@ -171,7 +172,7 @@ async def spawned_child_override(
     state, slot = answering_mode.owners_chat(root_session_key, state)
     if slot is None:
         return frozenset()
-    key = await asyncio.to_thread(_offered_key, tier, reason)
+    key = await asyncio.to_thread(offered_key, tier, reason)
     if key is None:
         return frozenset()
     stop = await asyncio.to_thread(deny_scope.rule_stop, key)
@@ -236,7 +237,13 @@ async def spawned_child_session_waivers(
     return waivers
 
 
-def yolo_would_pass(state: Any, record: Any, stop_of: Callable[..., str] | None = None) -> bool:
+def yolo_would_pass(
+    state: Any,
+    record: Any,
+    stop_of: Callable[..., str] | None = None,
+    *,
+    enabled: bool | None = None,
+) -> bool:
     """Whether a live YOLO would have drawn no card for the coordinator override *record*.
 
     The card's chat is one a person created and drives from the dashboard, no
@@ -245,7 +252,8 @@ def yolo_would_pass(state: Any, record: Any, stop_of: Callable[..., str] | None 
     read off the loop by the caller; ``deny_override.override_card_stop``), else as
     recorded on the card (:data:`DENY_OVERRIDE_STOP_KEY`,
     YOLO when the record has none). These are the conditions of the spawned child's
-    YOLO pass (``deny_override.spawned_child_deny_pass``). Blocking: it reads config.
+    YOLO pass (``deny_override.spawned_child_deny_pass``). Blocking: it reads config,
+    unless *enabled* carries ``deny_override_enabled()`` as the caller read it off the loop.
     """
     record = record or {}
     get_slot = getattr(state, "get_slot", None)
@@ -269,19 +277,25 @@ def yolo_would_pass(state: Any, record: Any, stop_of: Callable[..., str] | None 
         stop = str(record.get(DENY_OVERRIDE_STOP_KEY) or deny_scope.STOP_YOLO)
     if deny_scope.applies_in(stop, deny_scope.STOP_YOLO):
         return False
-    return deny_override_enabled()
+    return deny_override_enabled() if enabled is None else enabled
 
 
 def sweep_yolo_override_cards(
-    state: Any, audit: Any, *, session: str = "", stop_of: Callable[..., str] | None = None
+    state: Any,
+    audit: Any,
+    *,
+    session: str = "",
+    stop_of: Callable[..., str] | None = None,
+    enabled: bool | None = None,
 ) -> None:
     """Allow once every waiting sub-agent override card a live YOLO would not have drawn.
 
     Run when YOLO is turned on: for the whole gateway (*session* empty), or for
     one chat's own YOLO, where only the cards of the chat whose session is
     *session* are answered. *audit* is called with each card id answered. *stop_of*
-    is each rule's stop as saved now (:func:`yolo_would_pass`). The run judges each
-    call again (``resolve_state_override``).
+    is each rule's stop as saved now and *enabled* the override switch, both read off the
+    loop by a caller on it (:func:`yolo_would_pass`). The run judges each call again
+    (``resolve_state_override``).
     """
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
     from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ONCE
@@ -300,9 +314,9 @@ def sweep_yolo_override_cards(
             slot = get_slot(str(record.get("slot") or "")) if callable(get_slot) else None
             if slot is None or effective_session_key(slot) != session:
                 continue
-        if yolo_would_pass(state, record, stop_of) and ApprovalCoordinator.resolve_state_override(
-            state, aid, DENY_OVERRIDE_ONCE, by="yolo"
-        ):
+        if yolo_would_pass(
+            state, record, stop_of, enabled=enabled
+        ) and ApprovalCoordinator.resolve_state_override(state, aid, DENY_OVERRIDE_ONCE, by="yolo"):
             audit(aid)
 
 
@@ -330,16 +344,17 @@ async def _ask_owner(
         "kiro_crew.dashboard.chat_runner"
     )._deny_override_card_meta
 
+    event = ask.shown
     card: dict[str, str] = {}
     _deny_override_card_meta(
         card,
         DenyOverrideOffer(key=key, reason=reason or "blocked", detail=deny_key_description(key)),
         await soft_confirm.card_mark(
-            ask.event, session_approvals.cloud_services(slot) if mode else frozenset()
+            event, session_approvals.cloud_services(slot) if mode else frozenset()
         ),
     )
     # Every display field is redacted where the coordinator records the card.
-    command = extract_bash_command(getattr(ask.event, "tool_input", "") or "") or ""
+    command = extract_bash_command(getattr(event, "tool_input", "") or "") or ""
     if command:
         card["deny_override_command"] = command
     if mode and deny_scope.held_for_a_person(key):
@@ -370,9 +385,9 @@ async def _ask_owner(
             approved = await state.request_approval(
                 approval_id,
                 "subagent",
-                getattr(ask.event, "title", "") or "",
-                tool_input=getattr(ask.event, "tool_input", "") or "",
-                tool_purpose=getattr(ask.event, "tool_purpose", "") or "",
+                getattr(event, "title", "") or "",
+                tool_input=getattr(event, "tool_input", "") or "",
+                tool_purpose=stated_reason(event),
                 slot=slot.key,
                 # Told an expiry's cause; a stop's cancellation reaches the run.
                 on_host_decision=expired.append,

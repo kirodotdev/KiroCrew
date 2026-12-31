@@ -533,7 +533,7 @@ A failing write ROLLS ITSELF BACK. Bytes reach the file before the fsync runs, s
 
 That truncation is not a second exception to the never-rewrite rule. The bytes removed are the caller's own failed append, so the file is restored to a state a reader could already have seen rather than edited; it is the torn-tail rule applied at the moment the tear happens instead of at the next open. It is safe against a concurrent writer because the append lock is held across the write and its rollback, so no other handle's entries can lie inside the range.
 
-Readers get the matching guarantee: an append still inside its fsync is never yielded. A read bounds the newest segment at its durable end, its size measured under the append lock (`CrewLog._durable_end`), so a line another handle is still writing, or may still roll back, lies past where the read stops; `open` re-reads the tail under the same lock (`_settle_tail`). `test_crew_log_core_damage.py::test_an_open_does_not_see_an_append_whose_fsync_has_not_returned` pins it.
+Readers get the matching guarantee: an append still inside its fsync is never yielded. A read lists the segments and measures the newest segment's durable end under one append lock (`CrewLog._durable_segments`), so a line another handle is still writing, or may still roll back, lies past where the read stops; `open` re-reads the tail under the same lock (`_settle_tail`). `test_crew_log_core_damage.py::test_an_open_does_not_see_an_append_whose_fsync_has_not_returned` pins it.
 
 If the rollback ALSO fails -- likely, since whatever broke the write is often still broken -- the file may hold bytes no entry claims, and `IndeterminateAppend` reports exactly that. The residue is an unterminated or unparseable tail, which is the shape the next `open` truncates, so the recovery already exists; the distinct type is so a caller can tell "nothing happened" from "something may have".
 
@@ -622,9 +622,22 @@ fold and a citation take, and a fold that silently stopped at a segment boundary
 rather than incomplete. `get` and `page` span them too: reading the newest alone made a point read of a rotated
 entry answer `None`, which a caller cannot tell from "no such entry", and made paging stop at the
 boundary while reporting no cursor -- claiming the whole history had been seen when one segment had.
-**No writer rotates yet** -- a writer appends to the newest segment, which is `log.jsonl` in every
-crew log today. What creates the second segment, and on what trigger, is a later change that needs no
-format change to land.
+**A session writer rolls at a turn boundary.** Under the append lock each write follows the newest
+nonempty segment. At 8 MiB (`SEGMENT_ROLL_BYTES`), the writer starts a segment only if the first
+entry is `turn/started` and no child is outstanding. A segment may exceed the
+threshold by several turns while a child is running.
+It checks the full segment's header and first seq as a reader does and refuses the append if they fail,
+then renames `log.<first_seq>.jsonl` into place with the same header and the whole append. A missing
+final newline or occupied target keeps the append in the current segment. Crew and member logs do not roll.
+
+If directory sync fails, the writer unlinks the new segment and syncs the directory again. If
+rollback fails too, the writer remembers the segment digest. Append and repair remove leftover
+bytes only if they still match and sync the removal before reusing the sequence number.
+Rollover drops no committed segment.
+
+An interrupted turn and a closed unit's `session/closed` are in the newest nonempty segment, so
+repair and the sweep read only that segment. Retention, `closed_for_good`, and the late-write fence read a bounded
+tail; if later entries push the close outside that window, the sweep keeps the unit.
 
 ### Retention: whole units
 
@@ -720,12 +733,7 @@ after a teardown by design -- say nothing about the state and are skipped.
 Seven things are skipped regardless of age, and each is a refusal rather than an oversight:
 
 - **An OPEN unit** -- one whose newest lifecycle entry is a `session/opened`, or which has no
-  lifecycle entry in the window at all. The deciding entry is looked for in a bounded read of the
-  newest segment's end, and only entries written after it can push it out; once a unit is closed the
-  emitter writes nothing but a handful of in-flight closers unless the session is revived, which
-  appends its own `session/opened`. So a lifecycle entry outside the window means a live session --
-  exactly the unit that must be kept -- and the bound fails closed instead of scanning every crew log on
-  every pass.
+  lifecycle entry in the window at all.
 - **A torn tail.** Unterminated trailing bytes are what `open(repair=True)` truncates, and the sweep
   cannot tell a dead writer's crash artifact from an append that has not reached its fsync -- the
   bytes are identical. Deleting the unit would destroy the history the repair exists to recover.
@@ -983,7 +991,41 @@ Five things read from those units are not carried, and are lost once the units a
   the worker's slot, so the board's fold does not apply it, and once that worker's older units are
   collected a rebuild no longer finds those reports and writes the items without them. Reports made
   since are in the board's own units and are carried with the board. No read path joins a worker's
-  units; only this rebuild does.
+  units; only this rebuild does. The rebuild holds one strict listing, then records the units of
+  the conductor and worker slots its fold reads (by name and inode); discovery may open units in
+  other slots, but those lazy records are dropped before the retention check. That record is the
+  one read of each selected unit's folder the rebuild makes under the board's locks: every later
+  ask (the open, the walk, and the check of every selected unit once more before the rebuild
+  writes, `store.refuse_lost_listed_units`) stats each recorded path (`lstat`, so a segment that
+  is a link is compared as the link it was listed as) instead of listing the folder again, the
+  residue test reads the recorded segments, and the fold's existence checks, opens, walks, log
+  identity and savepoint checks, the raw-record digest a unit with no cut counter is checked by,
+  the savepoints a cold fold writes part way through, header and
+  opening reads of a selected unit take its segments from the record
+  (`store_units.recorded_segment_paths`). A savepoint write's check that its unit still has a
+  segment stats the recorded segments, so a unit removed since the record reads as gone. A mark read from the record is not kept in the unit
+  mark cache, whose stamps are of the live folder. A recorded path that will not stat at
+  that last check stops the rebuild as unable to read the crew log, since nothing shows the unit
+  unchanged. A
+  segment that appears after the record is neither recorded nor read, so the fold sees the unit as
+  it stood when it was recorded. The retention check misses nothing by it: retention takes only a
+  unit closed for good, which no writer rolls, and it removes every segment it listed, recorded
+  ones included. A selected unit that has lost anything recorded is retention removing it, or a
+  unit removed and made again, and the rebuild answers "rebuild
+  again" (`ListedUnitUnreadable`, `crew_log_incomplete`); a layout that stays the same keeps its
+  own error, and a unit folder with no segment holding content is residue that holds no record and
+  neither counts as unprovable nor stops the rebuild. A unit the strict listing could not prove
+  that proves by the time it refuses was published while the listing read it, and one gone by then,
+  or whose segments (by name and inode) changed while it was checked, was being removed while it
+  read; all read as "rebuild again" too, and the rebuild's pre-check
+  counts a unit as unreadable only when it is still there, holds content, fails to prove on a
+  second read and kept the same segments through both reads. Other holders record a unit when a read
+  first reaches it, so entering a held listing costs no read per unit. shortcut: a removal paused
+  between two of its unlinks for the whole rebuild leaves survivors the listing recorded, and the
+  fold reads them as the unit, and a removal that took a unit's header segment before the
+  pre-check or the strict listing reached it and then paused through their reads is refused as an
+  unreadable unit for that rebuild; close both if retention ever takes a lock the rebuild can
+  see.
 - **How many units past the limit a board's reads left out.** The project report and the work tree
   read a board's newest `projection_workstreams.WORKSTREAMS_UNIT_LIMIT` units and say how many older
   ones they left out. A carry is read over those same units, so it holds what the reads showed, but

@@ -66,7 +66,7 @@ import logging
 from functools import partial
 from typing import Any
 
-from kiro_crew.apps import hook_load_backoff
+from kiro_crew.apps import boot_start, hook_load_backoff
 from kiro_crew.apps.bridges import (
     deregister_app_crons_reporting_failures,
     pending_reload_cron_rollback,
@@ -297,6 +297,14 @@ async def _enable_app(name: str, app_info: dict[str, Any]) -> None:
     )
 
 
+def _policy_refusal(name: str) -> str:
+    """Why the governance ``apps`` scope or the admission policy keeps *name* from
+    starting, or ``""``: what a start of its backend asks. Blocking."""
+    from kiro_crew.apps.backend_runtime.restart import boot_refusal
+
+    return boot_refusal(name)
+
+
 async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> None:
     """Reconcile ONE app under its lifecycle lock, re-reading state inside it.
 
@@ -311,6 +319,10 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
     observe the withdrawn state.
     """
     async with app_lifecycle_lock(name):
+        # The gateway still owes the app its start (``apps.boot_start``), which reads it
+        # as it is when its turn comes and loads it once. Nothing of it runs until then.
+        if boot_start.is_starting(name, backend=False) and loaded_hook_signature(name) is None:
+            return
         # Authoritative re-read under the lock. get_app touches disk, so off-loop.
         current = await asyncio.to_thread(get_app, name)
         loaded = loaded_hook_signature(name)
@@ -377,10 +389,12 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
         # Past teardown, every remaining branch (re)starts app code. Once the
         # shutdown sweep has begun, a watchdog-stranded task reaching here would
         # re-register hooks AFTER on_gateway_shutdown tore them down (surviving an
-        # in-process restart). Teardown above stays allowed (the final drain needs
-        # it); enable does not. Checked UNDER the lock so it observes a concurrent
-        # stop that took the lock first.
-        if _stopping:
+        # in-process restart). An in-place restart gives no stop signal, so the apps'
+        # own start is asked too (``boot_start.stopping``).
+        # Teardown above stays allowed (the final drain needs it); enable does not.
+        # Checked UNDER the lock so it observes a concurrent stop that took the lock
+        # first.
+        if _stopping or boot_start.stopping():
             return
 
         # --- load / reload branch: enabled hook app whose signature changed ---
@@ -389,27 +403,24 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
             hook_load_backoff.forget(name)
             return
         sig = await compute_hook_signature(current)
+        # A DENIED app was recorded SIGNATURE-ONLY (anti-churn) with no manifest; a real
+        # loaded app retains one. The record itself stays what teardown reads: a denied
+        # enable can drop the manifest while an older module still runs.
+        never_loaded = loaded is None or loaded_hook_manifest(name) is None
         if sig == loaded:
-            # Same signature as recorded. Normally nothing to do -- but a DENIED
-            # app was recorded SIGNATURE-ONLY (anti-churn) with no manifest, and
-            # granting it execution trust does NOT change the hook signature. So a
-            # plain ``sig == loaded`` short-circuit would strand a now-admitted app
-            # forever. Distinguish the two: a real loaded app retains a manifest; a
-            # denied record does not. For a manifest-less (denied) record, re-check
-            # admission under the lock -- if it is now admitted, fall through and
-            # load it; if still denied, stay quiet (no per-tick churn).
-            if loaded_hook_manifest(name) is not None:
+            # Same signature as recorded. Normally nothing to do -- but granting a denied
+            # app execution trust does NOT change the hook signature, so a plain
+            # short-circuit would strand a now-admitted app forever. Re-check admission
+            # under the lock -- if it is now admitted, fall through and load it; if still
+            # denied, stay quiet (no per-tick churn).
+            if not never_loaded:
                 return
             if await asyncio.to_thread(hook_enable_denied, name):
                 return
-            # Now admitted with unchanged hooks -> load them (fall through).
-            logger.info("hook reconcile: loading now-admitted app %s", name)
-            await _enable_app(name, current)
-            return
         # An app whose hooks failed to load under these same files waits out its
         # backoff instead of re-running its on_startup on every tick. A changed
         # signature makes the load due at once (``load_due`` starts it afresh).
-        if loaded is None and not hook_load_backoff.load_due(name, sig):
+        if never_loaded and not hook_load_backoff.load_due(name, sig):
             return
         # Re-check admission UNDER the lock before running any app code: an app
         # mid-trust-withdrawal (or already denied) must never be revived here.
@@ -430,8 +441,20 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
                 return
             await _enable_app(name, current)
             return
+        if never_loaded and (refused := await asyncio.to_thread(_policy_refusal, name)):
+            # Only a load is refused, so an app that runs is left as it is. The retry
+            # sees a policy that admits the app by then, like the retry of a failed load.
+            failures, delay = hook_load_backoff.record_failed_load(name, sig)
+            logger.log(
+                logging.WARNING if failures == 1 else logging.DEBUG,
+                "hook reconcile: hooks for %s are not loaded: %s; next look in %.0fs",
+                name,
+                refused,
+                delay,
+            )
+            return
         reloaded = False
-        if loaded is not None:
+        if loaded is not None and sig != loaded:
             # Reinstall of new code under a still-enabled app: evict the stale
             # module + old startup task BEFORE reimporting, or the new on_startup
             # is refused as a duplicate and the stale module (old .app_secret)
@@ -447,6 +470,9 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
             logger.debug("hook reconcile: retrying the failed hook load of %s", name)
         else:
             logger.info("hook reconcile: loading hooks for newly-enabled %s", name)
+        if never_loaded:
+            # A refused app's record would hide a load that fails from the backoff below.
+            clear_loaded_hook_signature(name)
         try:
             await _enable_app(name, current)
         except Exception as exc:
@@ -627,8 +653,8 @@ async def _reconcile_loop() -> None:
     while True:
         try:
             # Publish the apps' frame origins for the dashboard CSP: first at once,
-            # off the boot path (this loop is a task started after the boot pass,
-            # and the CSP admits no app origin until then), then every tick, so a
+            # off the event loop and awaited by nothing on the boot path (the CSP
+            # admits no app origin until then), then every tick, so a
             # CLI enable/disable or a trust grant edited in config.json lands too.
             await asyncio.to_thread(refresh_frame_sources)
             await asyncio.sleep(POLL_INTERVAL_SECS)
@@ -675,13 +701,13 @@ def init_hook_reconciler(
 ) -> None:
     """Start the singleton hook reconciler (idempotent). Called at gateway startup.
 
-    MUST be called AFTER ``on_gateway_startup`` has loaded the boot-time hooks:
-    that pass records each loaded app's signature in the shared registry, so the
-    reconciler's first tick sees no drift and does no redundant work — no seeding
-    step of its own is needed. Synchronous and does NO IO: it only captures the
-    gateway service handles and schedules the loop, so it adds nothing to the
-    critical path before the dashboard socket binds (the first ``list_apps`` walk
-    happens on the loop's own first tick, off the event loop).
+    Call it once the apps' own start is armed (``apps.boot_start.arm``), which loads each
+    app's hooks later: a tick leaves an app that is still owed its start alone, and finds
+    any other loaded and its signature recorded, so no seeding step is needed. Synchronous
+    and does NO IO:
+    it only captures the gateway service handles and schedules the loop, so it adds
+    nothing to the critical path before the dashboard socket accepts (the first
+    ``list_apps`` walk happens on the loop's own first tick, off the event loop).
     """
     global _reconcile_task, _cron_service, _broadcast_fn, _spawn_impl
     if _reconcile_task is not None and not _reconcile_task.done():

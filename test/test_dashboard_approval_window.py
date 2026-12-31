@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import inspect
 import logging
 import sys
@@ -56,7 +57,7 @@ from kiro_crew.constants import (
     STEER_NOTICE_BOUND_SECS,
     TOOL_APPROVAL_TIMEOUT,
 )
-from kiro_crew.dashboard import chat_utils
+from kiro_crew.dashboard import chat_handlers, chat_utils
 from kiro_crew.dashboard import turn_dispatch as td
 from kiro_crew.dashboard.state import REFUSAL_RECOVERY_PREFIX
 from kiro_crew.hook_runtime.script_hooks import ScriptHookResult
@@ -683,6 +684,16 @@ class TestTheRunnersApprovalWindow:
         assert note["slot"] == slot.key
         assert note["body"].startswith("fs_write in ")
         assert f"waited {window // 60} minutes for approval and was declined" in note["body"]
+        assert "waits_on_person" not in note  # read and dropped before the note is stored
+
+    @pytest.mark.asyncio
+    async def test_with_smart_notification_on_an_expired_prompts_note_is_listed(
+        self, monkeypatch
+    ) -> None:
+        # The request left the bell with its card, so this note is what says so there.
+        monkeypatch.setattr("kiro_crew.notifications.inbox.enabled", lambda: True)
+        [note] = _expiry_notes(await run_turn(_prompt_turn()))
+        assert note["inbox"] == "waiting"
 
     @pytest.mark.asyncio
     async def test_an_answered_prompt_leaves_no_bell_note(self) -> None:
@@ -729,8 +740,8 @@ class TestTheRunnersApprovalWindow:
                 (),
                 {"req-1": REJECTED},
                 False,
-                "(cancelled — command 'touch' is not on the read-only allowlist)",
-                "command 'touch' is not on the read-only allowlist",
+                "(rejected)",
+                "interactive",
             ),
         ],
         ids=["expired", "no-budget", "undeliverable", "person-rejected"],
@@ -745,7 +756,8 @@ class TestTheRunnersApprovalWindow:
         audited: str,
     ) -> None:
         # A host decline is the host's: its row and its audit name the host's cause,
-        # not the read-only allowlist, which only says why a card was shown at all.
+        # not the read-only allowlist, which only says why a card was shown at all. A
+        # person's no is theirs: the row and the audit name no rule either.
         shell = AcpEvent(
             kind=EVENT_PERMISSION_REQUEST,
             request_id="req-1",
@@ -1099,3 +1111,26 @@ class TestAnswerReleasesTheApprovalHold:
             and call.kwargs.get("why") == "a new turn started in the session"
         ]
         assert releases == [("chat-1", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_on_a_waiting_command_is_named_as_the_stop() -> None:
+    """Not as the read-only allowlist: a Bot read that as a rule against its command."""
+    shell = AcpEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        request_id="req-1",
+        title="Running: touch out.txt",
+        tool_kind="execute",
+        is_shell=True,
+        tool_input='{"command": "touch out.txt"}',
+    )
+
+    def press_later(ctx: TurnContext) -> None:
+        stop = functools.partial(chat_handlers._reject_pending_approvals, ctx.slot)
+        asyncio.get_running_loop().call_later(1, stop)
+
+    record = await run_turn(TurnScript(events=[Do(press_later), shell, _AFTER, _DONE]))
+    refused = [row["content"] for row in record.rows("tool") if "Refused" in row["content"]]
+    assert refused == ["Refused: Running: touch out.txt (stopped before an answer)"]
+    [audit] = record.audits(request_id="req-1", outcome="rejected")
+    assert audit["metadata"] == {"reason": "stopped"}

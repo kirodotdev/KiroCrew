@@ -80,7 +80,9 @@ harness never becomes selectable on an unreadable policy) while still leaving th
 floor selectable, which is only true BECAUSE of the floor: without it, closed and
 bricked would be the same state. A floor kept without the scope's permit is
 audited as allowed under its own rule (:data:`FLOOR_KEPT_RULE`), never with the
-refusing decision's fields.
+refusing decision's fields. An error that stops the whole recompute does the same
+when a policy or profile constrains this scope (only the floor stays), and changes
+nothing when none does.
 """
 
 from __future__ import annotations
@@ -89,6 +91,7 @@ import logging
 
 from kiro_crew.acp_backends import (
     ACP_BACKEND_KIRO,
+    ACP_BACKENDS_KNOWN,
     POLICY_ID_BY_BACKEND,
     apply_selectable_denials,
     floor_is_deniable,
@@ -126,6 +129,11 @@ FLOOR_KEPT_NO_DENY_REASON = (
     "denies 'kas' or 'kiro' by name"
 )
 FLOOR_KEPT_ERROR_REASON = "KAS kept as the governance floor: the policy could not be evaluated"
+#: Audit ``reason`` of a backend removed because the recompute itself failed under a
+#: policy that constrains this scope (:func:`_floor_only`).
+RECOMPUTE_ERROR_REASON = (
+    "removed: the agent_backend recompute failed under a policy that constrains it"
+)
 
 
 def _audit_floor_kept(floor: str, reason: str) -> None:
@@ -327,7 +335,64 @@ def narrow_selectable_backends() -> list[str]:
             )
         return removed
     except Exception:
-        logger.warning("narrow_selectable_backends failed; registry unchanged", exc_info=True)
+        if not _scope_governed():
+            logger.warning("narrow_selectable_backends failed; registry unchanged", exc_info=True)
+            return []
+        logger.warning(
+            "narrow_selectable_backends failed under an agent_backend policy; "
+            "only the floor stays selectable",
+            exc_info=True,
+        )
+        return _floor_only()
+
+
+def _scope_governed() -> bool:
+    """Whether the policy ceiling or a loaded profile constrains this scope at all.
+
+    For the error path of :func:`narrow_selectable_backends`: an install with neither
+    keeps every harness on an error, as before. One that cannot be read counts as
+    governed, as ``governance.mcp_scope_governed_now`` does.
+    """
+    try:
+        from kiro_crew.platform.context import current_context
+        from kiro_crew.platform.governance import _ruleset_has_an_opinion
+        from kiro_crew.platform.governance_parts.evaluator import policy_level_control
+        from kiro_crew.platform.governance_profiles import any_configured_profile_constrains
+
+        ceiling = getattr(current_context(), "governance", None)
+        if _ruleset_has_an_opinion(policy_level_control(ceiling, SCOPE)):
+            return True
+        return any_configured_profile_constrains(SCOPE)
+    except Exception:  # noqa: BLE001 -- cannot tell -> governed
+        logger.warning("cannot resolve the governance ceiling or profiles for agent_backend")
+        return True
+
+
+def _floor_only() -> list[str]:
+    """Leave only the floor selectable, as a policy evaluation error does per backend.
+
+    Denies every known id but the floor, so it needs no registry read (the read
+    that may have failed). A floor the policy explicitly denies stays denied
+    (:func:`_floor_explicitly_denied`), so its spawn still refuses. Each removal is
+    audited under :data:`RECOMPUTE_ERROR_REASON`. Never raises.
+    """
+    try:
+        floor = governance_floor_backend()
+        denied = set(ACP_BACKENDS_KNOWN) - {floor}
+        if floor_is_deniable() and _floor_explicitly_denied(floor):
+            denied.add(floor)
+        removed = sorted(apply_selectable_denials(denied))
+        for backend in removed:
+            _audit(backend, None, False, rule="recompute-error", reason=RECOMPUTE_ERROR_REASON)
+        if removed:
+            logger.warning(
+                "agent_backend: removed %s after the recompute failed; selectable now: %s",
+                ", ".join(repr(_policy_id(b)) for b in removed),
+                ", ".join(repr(b) for b in sorted(selectable_backends())),
+            )
+        return removed
+    except Exception:
+        logger.warning("agent_backend: could not narrow to the floor", exc_info=True)
         return []
 
 

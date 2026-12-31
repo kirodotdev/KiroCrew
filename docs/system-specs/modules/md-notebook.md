@@ -151,9 +151,9 @@ again.
 
 ## Sandbox
 
-The app's manifest declares `"credentialMasks": ["state/"]`, so the sandbox bind-masks
-`apps/md-notebook/data/state` as a directory in every tier, creates it before every Linux
-spawn when absent, and refuses a spawn when a link or a file sits at it; an agent's spawned
+The app's manifest declares `"credentialMasks": ["state/"]`, so Kiro Crew's own sandbox
+(the Linux namespace and macOS Seatbelt backends) masks `apps/md-notebook/data/state` as a directory at every tier, creates it before every Linux namespace
+spawn when absent, and refuses a spawn when a link or a file sits at it; there, an agent's spawned
 subprocesses cannot read the GitHub token or repoint a vault. The backend itself is a
 sandboxed spawn and that directory's only reader, so exactly that one spawn gets it back:
 `apps/backend.py` passes `app_declared_mask_targets()` as `extra_visible_dirs`, read from

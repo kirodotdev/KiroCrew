@@ -270,6 +270,22 @@ describe('useWebSocket chat_done native toast', () => {
     // Per-slot, so two sessions finishing while away produce two toasts rather
     // than one overwriting the other.
     expect(CONSTRUCTED[0].options?.tag).toBe('kirocrew-chat-done:slot-a')
+    expect(CONSTRUCTED[0].options).not.toHaveProperty('data')
+  })
+
+  it('opens what the note it replaces opens: a Bot\'s choice note takes the same tag', () => {
+    saveChatCompleteNotify(true)
+    const ws = mountOpened()
+    seedSlot('slot-bot', 'Release Bot')
+    const url = '/members?member=release'
+    act(() => { ws.simulateMessage({ type: 'notification', data: {
+      kind: 'agent', title: 'Release Bot', body: 'Ship it?', ts: '1', url, tag: 'kirocrew-chat-done:slot-bot',
+    } }) })
+    CONSTRUCTED.length = 0
+
+    act(() => { ws.simulateMessage({ type: 'chat_done', data: { slot: 'slot-bot' } }) })
+
+    expect(CONSTRUCTED.map(c => [c.options?.tag, c.options?.data])).toEqual([['kirocrew-chat-done:slot-bot', { url }]])
   })
 
   it('does not toast for an intermediate turn even when desktop alerts are enabled', () => {

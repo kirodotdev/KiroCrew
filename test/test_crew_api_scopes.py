@@ -330,19 +330,27 @@ def test_the_routes_that_serve_an_app_credential() -> None:
     for key in crew_api_auth.APP_SERVED_ROUTES:
         assert ROUTES[key].api_tier == PUBLIC
         assert set(ROUTES[key].entitlements) <= {*INSTALLED_ONLY_SCOPES.values(), *local}
-    # The Public routes no app is served yet: a change of a chat, a chat's items and its
-    # running turn, for the machine owner, and the bot messaging paths an app has no
-    # method on.
+    # The Public routes no app is served yet: a change of a chat, a chat's items, its
+    # running turn, its close and its reopen, and the inbound webhooks, for the machine owner,
+    # and the bot messaging paths an app has no method on.
+    from kiro_crew.dashboard.crew_api_bot_messaging import OPERATIONS
+    from kiro_crew.dashboard.crew_api_bot_messaging_routes import APP_ROUTES
+
     assert crew_api_auth.app_owner_only_routes() == {
         "/v1/crew/chats/{chat_id}",
         "/v1/crew/chats/{chat_id}/items",
         "/v1/crew/chats/{chat_id}/messages",
+        "/v1/crew/chats/{chat_id}/cancel",
+        "/v1/crew/chats/{chat_id}/queue",
+        "/v1/crew/chats/{chat_id}/queue/{message_id}",
+        "/v1/crew/chats/{chat_id}/queue/{message_id}/run",
         "/v1/crew/chats/{chat_id}/stream",
-        "/v1/crew/bot-messaging/conversations/{conversation_id}/read",
-        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
-        "/v1/crew/bot-messaging/status",
-        "/v1/crew/bot-messaging/bots/{bot}/home",
-    }
+        "/v1/crew/chats/{chat_id}/close",
+        "/v1/crew/chats/{chat_id}/reopen",
+        "/v1/crew/inbound-webhooks",
+        "/v1/crew/inbound-webhooks/{webhook_id}",
+        "/v1/crew/inbound-webhooks/{webhook_id}/rotate",
+    } | ({path for _method, path in OPERATIONS} - {path for _method, path in APP_ROUTES})
 
 
 @pytest.mark.asyncio

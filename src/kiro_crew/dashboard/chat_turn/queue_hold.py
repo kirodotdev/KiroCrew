@@ -105,8 +105,9 @@ def turn_end_starts(state: DashboardState, slot: _ChatSlot) -> frozenset[str]:
     # Imported here: this module's functions run on the composing module's globals.
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import responsive_chat
+    from kiro_crew.dashboard.chat_utils_injected_rows import WEBHOOK_UNREAD_KEY
 
-    if not slot._queue or crew_pause.holds_slot(slot):
+    if not slot._queue or crew_pause.holds_queue(slot):
         return frozenset()
     hold = _user_hold(state, slot, priority_id=responsive_chat.first_priority_id(slot))
     if hold.users:
@@ -116,6 +117,7 @@ def turn_end_starts(state: DashboardState, slot: _ChatSlot) -> frozenset[str]:
         starts = [
             i
             for i in slot._queue
-            if not i.get(RESTORED_QUEUE_KEY) or i.get(RESTORED_SEND_CHOSEN_KEY)
+            if (not i.get(RESTORED_QUEUE_KEY) or i.get(RESTORED_SEND_CHOSEN_KEY))
+            and not i.get(WEBHOOK_UNREAD_KEY)
         ]
     return frozenset(str(i["id"]) for i in starts if isinstance(i, dict) and i.get("id"))

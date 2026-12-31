@@ -256,6 +256,27 @@ def _own_rows(cfg: Any, app_name: str) -> list[tuple[str, Any]]:
     ]
 
 
+def own_bot_labels(app_name: str) -> list[str] | None:
+    """The app's own Bots as the owner knows them, in roster order, or None when the roster
+    cannot be read. Blocking.
+
+    Not judged by the grant: the owner reads it on the app's page while deciding what the
+    grant allows. The rows are the ones each call reads (:func:`_own_rows`), so a Bot the
+    app makes later is the app's own from its first turn.
+    """
+    try:
+        if app_name in _core_sources():
+            # It reaches no Bot (:func:`grant_refusal`).
+            return []
+        cfg = _load_roster()
+    except Exception:  # noqa: BLE001 - what cannot be read is said, never shown as none
+        logger.warning("an app's own Bots could not be read for its page")
+        return None
+    return [
+        m.display_name or m.name for m in (_as_member(*row) for row in _own_rows(cfg, app_name))
+    ]
+
+
 def _as_member(name: str, agent: Any) -> AppMember:
     """*agent* as the app reads it: free text masked as the roster and ``/v1/crew/bots`` mask it."""
     from kiro_crew.dashboard.handlers.agents import _roster_mask
@@ -443,8 +464,8 @@ def _turn_lock(key: str) -> LoopBoundLock:
     return lock
 
 
-def _turn_plan(app_name: str, member_id: str) -> tuple[str, str, Any, str]:
-    """``(name, turn key, worker execution, work dir)`` of a turn for the app's own Bot.
+def _turn_plan(app_name: str, member_id: str) -> tuple[str, str, Any, str, tuple[str, str]]:
+    """``(name, turn key, worker execution, work dir, (model, effort))`` of an app's Bot turn.
 
     The grant and the ownership are read first (:func:`_owned_record`). The Bot's work
     runs on its worker, the record shape its scheduled turn takes
@@ -458,11 +479,14 @@ def _turn_plan(app_name: str, member_id: str) -> tuple[str, str, Any, str]:
     reaches; a Bot with no private store has no such key and runs nothing. The work dir
     is the Bot's own workspace folder, resolved as its scheduled turn's is
     (``usable_workspace_dir_from_entry``, the base workspace folder for one that is
-    sensitive or a broad root). Blocking.
+    sensitive or a broad root). The model and effort are the pair a hand-off to the Bot's
+    worker starts on (``worker_start_pair``: a pin that worker's harness refuses is dropped
+    before anything opens), an empty half left to the default. Blocking.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS
     from kiro_crew.config.loader_locations import usable_workspace_dir_from_entry
     from kiro_crew.dashboard.handlers.members import _member_thread_slot
+    from kiro_crew.dashboard.session_control_parts.session_create_pins import worker_start_pair
     from kiro_crew.execution_context import resolve_member_execution
     from kiro_crew.mate_worker import (
         MATE_WORKER_AGENT,
@@ -502,7 +526,7 @@ def _turn_plan(app_name: str, member_id: str) -> tuple[str, str, Any, str]:
         or execution.template_id != MATE_WORKER_AGENT
     ):
         raise AppMemberRefused(MEMBER_UNAVAILABLE)
-    return name, key, execution, cwd
+    return name, key, execution, cwd, worker_start_pair(record, cfg, name, backend)
 
 
 def _bind_turn_session(key: str, execution: Any) -> str:
@@ -810,12 +834,18 @@ class AppMembersSDK:
         spawn ceiling, ``asyncio.TimeoutError`` past *timeout_secs*, ``TurnRefused`` for
         admission.
         """
+        from kiro_crew.dashboard import remote_credential_stops
+
         operation = "app_member_turn"
+        # Taken as the run is asked for, before it waits behind the Bot's other turns.
+        remote_mark = remote_credential_stops.count()
         try:
             member_id = _check_member_id(member_id)
             if not isinstance(text, str):
                 raise AppMemberRefused(INVALID_TEXT)
-            name, key, execution, cwd = await asyncio.to_thread(_turn_plan, self._app, member_id)
+            name, key, execution, cwd, (model, effort) = await asyncio.to_thread(
+                _turn_plan, self._app, member_id
+            )
         except AppMemberRefused as exc:
             raise self._refuse(operation, exc.code, f"member={member_id!r}") from None
         response_id = "resp_" + uuid.uuid4().hex
@@ -852,10 +882,13 @@ class AppMembersSDK:
                     bot=name,
                     agent=execution.template_id,
                     cwd=cwd,
+                    model=model,
+                    reasoning_effort=effort,
                     before_open=bind,
                     verify_open=verify,
                     timeout_secs=timeout_secs,
                     cancel_ack_secs=cancel_ack_secs,
+                    remote_mark=remote_mark,
                 )
             finally:
                 from kiro_crew.members import forget_crewmate_worker_session

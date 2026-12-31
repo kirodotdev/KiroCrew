@@ -151,6 +151,11 @@ while :meth:`LoopStallWatchdog.default_executor_live` answers ``True``: a
 no-op probe that has waited :data:`EXECUTOR_STALL_SECS` withholds the beat,
 and the stages above take it from there.
 
+**An app that starts is not a wedge.**  An app's ``on_startup`` runs on the loop, and one
+that blocks it, on a server that does not answer yet, say, would end the gateway at every
+start.  So the exit comes :data:`APP_START_GRACE_SECS` later while an app's hooks are being
+loaded at a gateway start (:meth:`LoopStallWatchdog.while_an_app_starts`).
+
 The class is deliberately split so the decision logic (:meth:`check`) is a
 pure, synchronous step that can be driven from tests with injected clocks
 and a dump callback, and the alarm arm/cancel calls are injectable too — so
@@ -160,6 +165,7 @@ tests verify the wiring without ever arming a real process-ending timer.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import faulthandler
 import logging
 import os
@@ -168,7 +174,7 @@ import sys
 import threading
 import time
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 from kiro_crew.dashboard.crash_dump_store import (
     FAULTHANDLER_MAX_FRAMES,
@@ -184,6 +190,7 @@ from kiro_crew.dashboard.watchdog_reasons import (
     WHY_STOPPING,
     WHY_WEDGE,
 )
+from kiro_crew.diag.thread_cpu import loop_thread_cpu_line
 from kiro_crew.diag.threads import _parse_stat, _read_text, _task_dir
 from kiro_crew.platform_compat import (
     MEMORY_PRESSURE_WARN,
@@ -523,6 +530,11 @@ def disarm_inherited_alarm() -> bool:
     return arm_process_alarm(0.0)
 
 
+#: How much later the exit comes while an app's hooks are loaded at a gateway start. Under
+#: the five minutes the desktop app's liveness probe waits for the deadline in the header.
+APP_START_GRACE_SECS: float = 240.0
+
+
 class LoopStallWatchdog:
     """Detects a wedged asyncio loop and captures the frozen stacks.
 
@@ -587,7 +599,9 @@ class LoopStallWatchdog:
             production stalls to date froze the loop inside websocket frame
             parsing; this records *which* socket without needing a repro.
             The watchdog appends where the loop thread is
-            (:func:`kiro_crew.dashboard.stall_enrichment.describe_loop_thread`).
+            (:func:`kiro_crew.dashboard.stall_enrichment.describe_loop_thread`)
+            and, on Windows, logs its CPU over 100 ms next
+            (:func:`kiro_crew.diag.thread_cpu.loop_thread_cpu_line`).
         enrich: Enrichment collector ``silence_secs -> lines``, injectable for
             tests.  Defaults to
             :func:`kiro_crew.dashboard.stall_enrichment.collect_stall_enrichment`.
@@ -641,6 +655,9 @@ class LoopStallWatchdog:
         reasons: Callable[[dict[str, typing.Any]], object] | None = None,
     ) -> None:
         self._stall_after = stall_after
+        # The budget as configured, and the one in force (:meth:`while_an_app_starts`).
+        self._budget = exit_after
+        self._apps_starting = 0
         self._exit_after = exit_after
         self._poll_interval = poll_interval
         self._now = now
@@ -806,6 +823,22 @@ class LoopStallWatchdog:
             else:
                 self._rearm_alarm(self._exit_after + self._backstop_slack)
 
+    @contextlib.contextmanager
+    def while_an_app_starts(self) -> Iterator[None]:
+        """Move the exit :data:`APP_START_GRACE_SECS` later for the body. Loop thread only."""
+        self._count_app_start(1)
+        try:
+            yield
+        finally:
+            self._count_app_start(-1)
+
+    def _count_app_start(self, change: int) -> None:
+        self._apps_starting += change
+        if self._budget is not None:
+            self._exit_after = self._budget + (APP_START_GRACE_SECS if self._apps_starting else 0)
+            # The alarm, and the daemon thread's own exit, are measured from a beat.
+            self.beat()
+
     def default_executor_live(self, loop: asyncio.AbstractEventLoop) -> bool:
         """Probe *loop*'s default executor; ``False`` once a probe has waited too long.
 
@@ -962,9 +995,9 @@ class LoopStallWatchdog:
         the silence measured here is monotonic, and the alarm pauses during a
         suspend, so a suspend never counts as a stall on either layer.
 
-        The enrichment lines go to the logger only.  The one thing the
-        watchdog writes into ``dump_file`` is the loop thread's stack
-        (:meth:`_write_loop_stack`), and it truncates that away again when the
+        The other enrichment lines go to the logger only.  The one thing the
+        watchdog writes into ``dump_file`` is the loop thread's stack and CPU
+        sample (:meth:`_write_loop_stack`), and it truncates that away again when the
         loop recovers: the file is the boot-time crash sentinel
         (``crash_dump_store._is_header_only`` counts lines), so a recovered
         stall must leave it header-only.  The journal WARNING survives both
@@ -990,12 +1023,26 @@ class LoopStallWatchdog:
                 self._log.exception("loop watchdog stall enrichment failed")
                 lines = ["=== STALL ENRICHMENT FAILED (collector raised) ==="]
             lines = [*lines, *describe_loop_thread(self._loop_thread_id)]
+            # Both captures come before the CPU sample: the alarm stays armed while it sleeps.
             self._log.warning(
                 "event loop silent %.1fs — stall enrichment captured:\n%s",
                 silence,
                 "\n".join(lines),
             )
             self._write_loop_stack(silence)
+            cpu_lines = loop_thread_cpu_line(self._loop_native_thread_id)
+            if cpu_lines and self._beat_generation != generation:
+                # The sample spans a beat, so it holds CPU spent after the stall.
+                cpu_lines = ["(loop thread cpu unavailable: the loop beat during the capture)"]
+            if self._dump_file is not None and self._loop_stack_offset is not None:
+                # Part of the block, so a recovery truncates it away too.
+                with contextlib.suppress(OSError):
+                    os.write(
+                        self._dump_file.fileno(),
+                        "".join(f"# {line}\n" for line in cpu_lines).encode("utf-8", "replace"),
+                    )
+            for line in cpu_lines:
+                self._log.warning("event loop silent %.1fs — %s", silence, line)
         if silence >= self._stall_after:
             if not self._dumped:
                 self._dumped = True

@@ -16,8 +16,9 @@ in ``VOCABULARY_PATHS``, which is what lets its ``ACP_BACKEND*`` names be define
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
+from typing import Any
 
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_ANTIGRAVITY,
@@ -161,9 +162,23 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``injected``; the model's next request carried the tool result and then the steered
 # text, and the turn ended ``end_turn``.
 #
-# pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.10.0, driven through
-# Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. pi-acp
-# has no steer verb, and a second ``session/prompt`` lands in its turn queue as a new
+# That hold is the fallback. claude-agent-acp also advertises
+# ``agentCapabilities._meta.claudeCode.promptQueueing`` (every release from 0.24.0),
+# and then ``AcpClient`` sends a claude steer as a second ``session/prompt`` instead
+# (``acp.claude_queued_steer``), with no hold: the adapter pushes it onto the
+# running query with no priority, Claude Code reads that as ``next`` and drains it
+# at its next step, beside the next tool result, without backgrounding the running
+# tool, so no steer waits behind a call that never gets a terminal update. The
+# adapter answers the running prompt ``end_turn`` when
+# Claude Code takes the steer in, and the steer's prompt owns the rest of the work,
+# so the turn goes on until that answer. claude stays out of
+# ``ACP_BACKENDS_STEER_CONCURRENT_PROMPT``: the verb is chosen per session, by the
+# advertisement, and the steer keeps this set's capability rows.
+#
+# pi is a member on a LIVE capture against pi-acp 0.0.36 over pi 1.11.0, driven through
+# Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. Crew
+# sends pi-acp no steer request (0.0.36 advertises ``_session/steering``, which Crew
+# does not send pi), and a second ``session/prompt`` lands in its turn queue as a new
 # turn after the running one, so no request reaches the turn; the steer bypasses the
 # adapter. ``AcpClient`` writes it as a file sealed for Crew's gate extension inside
 # pi (``acp.harness.pi_steer``: owner-only directory the sandbox mounts read-only,
@@ -297,22 +312,22 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # lane's pin): without it a session held at 50k tokens over three turns never
 # compacted.
 #
-# goose is a member on a LIVE capture, measured on goose 1.63.0. Driven over four turns,
-# its ``usage_update.used`` climbed 1172 -> 1248 -> 1324 -> 1400. A ``/compact`` prompt then
-# answered ``Compaction complete`` inside the turn, read ``used: 70``, and returned
+# goose is a member on a LIVE capture, measured on goose 1.64.0. Driven over four turns,
+# its ``usage_update.used`` climbed 1181 -> 1267 -> 1353 -> 1438. A ``/compact`` prompt then
+# answered ``Compaction complete`` inside the turn, read ``used: 64``, and returned
 # ``stopReason: end_turn`` with no status frame after it. The next ORDINARY turn read
-# 1275, below the pre-compact peak. The drive is committed as evidence:
+# 1280, below the pre-compact peak. The drive is committed as evidence:
 # ``test/fixtures/acp_frames/goose/compact-live.jsonl``. Its source agreed before the
 # drive did: ``Agent::reply`` routes ``/compact`` through ``execute_command`` to
 # ``handle_compact_command``, and ``command_starts_turn("/compact")`` is false.
 #
-# pi is a member on a LIVE drive against pi-acp 0.0.35 over pi 1.10.0, taken with
+# pi is a member on a LIVE drive against pi-acp 0.0.36 over pi 1.11.0, taken with
 # ``scripts/capture_acp_compaction.py`` and a locally served model named in pi's own
 # ``models.json``. Over four ordinary turns its ``usage_update.used`` climbed
-# 13405 -> 25423 -> 37441 -> 49460. A ``/compact`` prompt then answered pi's own
+# 13437 -> 25481 -> 37526 -> 49570. A ``/compact`` prompt then answered pi's own
 # ``Compaction completed`` chunk and returned ``stopReason: end_turn`` with no
 # ``usage_update`` and no status frame after it, and the next ORDINARY turn -- which
-# added another ~12k-token prompt -- read 13467, below the pre-compact peak. The
+# added another ~12k-token prompt -- read 13518, below the pre-compact peak. The
 # drive is committed as evidence: ``test/fixtures/acp_frames/pi/compact-live.jsonl``.
 # The source agrees: pi-acp intercepts ``/compact`` in ``prompt()``, awaits
 # ``session.proc.compact(...)`` and returns ``{ stopReason: "end_turn" }``.
@@ -519,8 +534,9 @@ ACP_BACKENDS_SENT_IMAGE_RECORD = frozenset(
 #
 # One reader is the send-once binding in ``build_message``
 # (``context_assembly.turn_message``, through ``LLMProvider.reports_compaction``):
-# in the set the reply-format rules block and the ``[RUNTIME]`` and ``[PROJECT]``
-# lines are bound as the provider's delivery envelopes, so the engine is sent
+# in the set the reply-format rules block and the rest of
+# ``essential_delivery.SEND_ONCE_SLOTS`` (the ``[RUNTIME]`` and ``[PROJECT]`` lines, say)
+# are bound as the provider's delivery envelopes, so the engine is sent
 # each once per conversation and again after a compaction; outside it, and on a
 # harness that is not known, they are sent on every message, so a compaction the
 # harness ran on its own can never leave a conversation without them
@@ -776,12 +792,16 @@ ACP_BACKENDS_NATIVE_CHILD_CANCEL = frozenset({ACP_BACKEND_CLAUDE})
 # ``tool-calls/renderer.js`` ``toolCall`` 134, ``refinement`` 160,
 # ``partialRefinement`` 178). Both are standard ACP frames; the shapes are pinned by
 # ``test/fixtures/acp_frames/claude/builtins-bash-edit-webfetch-live.jsonl`` and
-# ``read-image.jsonl``. kiro-cli stays out: its first ``tool_call`` already names
-# the call, and the ``tool_call_update`` that ends a failed call titles it with the
-# bare tool name (``write``, ``use_aws``, ``knowledge`` in the
+# ``read-image.jsonl``. pi is a member from pi-acp 0.0.36: its ``tool_call`` names a
+# ``bash`` call ``bash``, and the ``pending`` ``tool_call_update`` after it carries the
+# command as the ``title`` (``test/fixtures/acp_frames/pi/permission-request-live.jsonl``,
+# ``steering-live.jsonl``, ``zero-tools-refused-live.jsonl``); no pi capture has an
+# update whose title is worse than the call's first one. kiro-cli stays out: its first
+# ``tool_call`` already names the call, and the ``tool_call_update`` that ends a failed
+# call titles it with the bare tool name (``write``, ``use_aws``, ``knowledge`` in the
 # ``acp_frames/kiro/`` captures), which would replace the better title on the card.
 # So does every harness no capture shows refining a generic first title.
-ACP_BACKENDS_TOOL_TITLE_REFINEMENT = frozenset({ACP_BACKEND_CLAUDE})
+ACP_BACKENDS_TOOL_TITLE_REFINEMENT = frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_PI})
 
 # Backends whose ``tool_call`` can be the call's whole report, so a ``tool_call`` that
 # already carries a terminal status is read as the call's result too, by ``AcpClient``
@@ -842,6 +862,18 @@ ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS = frozenset({ACP_BACKEND_CLAUDE})
 ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS = frozenset({ACP_BACKEND_KAS})
 #: The ``_meta.kiro.type`` of such a row; the only type forwarded.
 ADVERTISED_PROMPT_TYPE = "prompt"
+
+
+def advertises_prompt(commands: Iterable[Mapping[str, Any]], name: str) -> bool:
+    """Whether *commands*, the rows a session advertised, list the prompt *name*: a row
+    of :data:`ADVERTISED_PROMPT_TYPE` under that name or under the name as written.
+    """
+    return any(
+        row.get("type") == ADVERTISED_PROMPT_TYPE
+        and name in (row.get("name"), row.get("original_name"))
+        for row in commands
+    )
+
 
 # Backends where the dashboard answers ``/clear`` itself, by dropping the
 # conversation the way ``reset_conversation`` does, instead of sending it on.
@@ -1062,7 +1094,8 @@ ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 # (``acp.failure_text_hold``). A claude chat on the shared runtime (the ACP
 # runtime sharing preview, off for claude by default) reads membership only to keep
 # that text from marking a steer read, and still shows it as a reply.
-# codex is not a member: its failure text ends the turn on ``end_turn``
+# codex is not a member: its failure text ends the turn on ``end_turn``, or from
+# codex-acp 2.16.1 on a bare ``Codex turn failed.`` read the same way
 # (``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``), and it runs on the shared
 # runtime, not on ``AcpClient``.
 # kiro-cli, kas, opencode, goose, deepseek, pi, copilot, strands, mimocode and
@@ -1092,6 +1125,12 @@ ACP_BACKENDS_REPORT_USAGE = frozenset(
         ACP_BACKEND_ANTIGRAVITY,
     }
 )
+
+# The members of ACP_BACKENDS_REPORT_USAGE whose turns are billed in CREDITS: kiro-cli
+# (acp_frames/kiro/compaction-live.jsonl) and KAS (acp_frames/kas/turn-usage-live.jsonl).
+# A turn's credit cap runs on these alone: on any other backend the credits stay 0, so the
+# cap would never be reached.
+ACP_BACKENDS_BILL_CREDITS = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 
 # Backends whose AcpClient reads stdout between turns, so a turn the agent starts
 # on its own (a background task finished) is seen when it happens rather than by

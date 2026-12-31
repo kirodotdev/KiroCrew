@@ -13,7 +13,7 @@
  * a reconnect catch-up replay — by simply not dispatching the live event.
  */
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
-import { isSilencedNote } from '../store/notificationsSlice'
+import { isSilencedNote, noteShown, smartNotificationOn } from '../store/notificationsSlice'
 import type { Notification } from '../types'
 
 /** localStorage key holding the banner opt-out. Absent means ON: the banner is
@@ -92,7 +92,8 @@ export interface BannerGateContext {
   /** The thread a non-chat surface (the Members page) registered as on screen
    *  (`lib/viewedThread`); registration already implies a focused window. */
   viewedThread?: string | null
-  /** A relay Crew tab fills the page, so no local view is on screen. */
+  /** A remote Crew, SSH or relay, fills the page (`localCovered`), so no
+   *  local view is on screen. */
   relayCovered?: boolean
 }
 
@@ -142,8 +143,10 @@ export function targetsCurrentView(n: Notification, ctx: Pick<BannerGateContext,
 export function shouldBannerNote(n: Notification, ctx: BannerGateContext): boolean {
   if (!ctx.enabled) return false
   if (isSilencedNote(n)) return false
+  // Smart notification: a note the dashboard does not list announces nothing.
+  if (!noteShown(n, smartNotificationOn())) return false
   if (ctx.popoverOpen) return false
-  // The feed shows the note, unless a relay Crew tab covers the page.
+  // The feed shows the note, unless a remote Crew covers the page.
   if (!ctx.relayCovered && (ctx.pathname === '/notifications' || ctx.pathname.startsWith('/notifications/'))) return false
   if (targetsCurrentView(n, ctx)) return false
   return true

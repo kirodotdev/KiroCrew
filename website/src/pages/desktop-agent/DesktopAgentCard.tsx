@@ -14,6 +14,7 @@ import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import { openScreenRecordingWatch, sawScreenRecordingTurnOn, watchScreenRecording } from '../settings/computerUseSetup'
 import { DesktopAgentShortcutRow } from './DesktopAgentShortcutRow'
 import { useAskAppOpen } from './DesktopAgentAskAppOpen'
+import DuplexVoiceRow from './DuplexVoiceRow'
 import PermissionsCard from './PermissionsCard'
 import { i18nT } from '../../i18n/t'
 
@@ -204,6 +205,7 @@ export default function DesktopAgentCard(props: DesktopAgentCardProps) {
           />
           {/* No hand-off: the limit fields under More on this page hold drafts that commit on blur. */}
           <ErrorNotice variant="inline" message={speak.isError ? i18nT('desktopAgent.card.save_failed') : null} testId="desktop-agent-speak-error" className="pb-1" />
+          <DuplexVoiceRow />
         </div>
       </SettingsCard>
     </SettingsSection>

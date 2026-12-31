@@ -45,8 +45,8 @@ session is :meth:`Owner.session_env` (nothing is discovered), a tool call starts
 desktop (:func:`dispatch_refusal`), a launch on it goes through :meth:`Owner.spawn_app`
 and its status never says "no desktop" (:func:`status_answer`). While the key is off on a
 gateway with no desktop session the native driver can use, a tool call under that driver
-gets the offer to start one (:func:`offer_refusal`, :class:`Offer`); the open-source
-driver is offered nothing.
+gets the offer to start one (:func:`offer_refusal`, :class:`Offer`); any other backend
+is offered nothing.
 """
 
 from __future__ import annotations
@@ -1556,8 +1556,8 @@ def offer_refusal(state: "dict | None", backend: Any) -> "str | None":
 
     Only under the native Linux driver (*backend*), only while the keystone *state*
     (read here when ``None``) leaves the private desktop off, and only while
-    :meth:`Owner.offer` is open. A call under the open-source driver keeps that
-    driver's own answer. Never raises.
+    :meth:`Owner.offer` is open. A call under any other backend keeps that backend's
+    own answer. Never raises.
     """
     if backend_mod.platform_id_for_current_os() != PLATFORM_LINUX:
         return None

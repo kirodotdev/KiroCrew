@@ -274,11 +274,49 @@ class TestChannel:
         )
         _land(state, _bind(), _row("assistant", content))
         [payload] = pushed
-        # Decided from the reply row as stored, marker and all.
-        assert payload.body == content
+        # Decided from the reply row as stored, though the body leaves the marker out.
+        assert payload.body == content.partition("\n[OPTIONS")[0]
         assert getattr(payload, "dnd_exempt", None) is exempt
         [note] = _member_notes(state)
         assert "dnd_exempt" not in note
+
+    @pytest.mark.parametrize(
+        ("content", "body"),
+        [
+            ("Tea or coffee? [OPTIONS: Tea | Coffee]", "Tea or coffee?"),
+            ("[STEERING steer-1a2b3c: taking this into account]\nDone.", "Done."),
+            ("<thinking>\nhm\n</thinking>\nDone.", "Done."),
+            ("[OPTIONS: Tea | Coffee]", "[OPTIONS: Tea | Coffee]"),
+            ("Tea or coffee?\n[Option: Tea | Coffee]", "Tea or coffee?"),
+            (
+                "Write it as\n```\n[Option: A | B]\n```\nReady?\n[OPTIONS: Yes | No]",
+                "Write it as\n```\n[Option: A | B]\n```\nReady?",
+            ),
+            (
+                "[OPTIONS: Tea | Coffee]\n<!-- option-action:note=Later -->",
+                "[OPTIONS: Tea | Coffee]",
+            ),
+        ],
+        ids=[
+            "choices",
+            "steering-ack",
+            "thinking",
+            "only-choices",
+            "one-pick",
+            "example",
+            "note-chip",
+        ],
+    )
+    def test_the_body_is_what_the_thread_shows_as_text(self, monkeypatch, tmp_path, content, body):
+        state = _make_state(monkeypatch, tmp_path)
+        _land(state, _bind(), _row("assistant", content))
+        [note] = _member_notes(state)
+        assert note["body"] == body
+
+    def test_a_reply_of_hidden_thinking_alone_makes_no_note(self, monkeypatch, tmp_path):
+        state = _make_state(monkeypatch, tmp_path)
+        _land(state, _bind(), _row("assistant", "<thinking>\nhm\n</thinking>"))
+        assert _member_notes(state) == []
 
     @pytest.mark.asyncio
     async def test_settings_lists_the_channel_as_mutable(self, monkeypatch, tmp_path):

@@ -13,10 +13,10 @@ import {
 import { useAppSelector } from '../../store'
 import { Badge } from '../../components/ui'
 import { SettingsSection, SettingsCard } from '../../components/settings'
-import { api, type DeniedCommandsData, type SandboxPosture, type SecurityPostureData } from '../../api/client'
+import { api, type DeniedCommandsData, type SandboxPosture } from '../../api/client'
 import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { LINUX_SANDBOX_GUIDE_URL, OS_SANDBOX_DOC_URL } from '../../utils/docsLink'
-import { PostureDisclosureRow, POSTURE_LINK_CLS, CODE_BASE as POSTURE_CODE_BASE } from './PostureDisclosure'
+import { PostureDisclosureRow, POSTURE_LINK_CLS, securityPostureQuery, CODE_BASE as POSTURE_CODE_BASE } from './PostureDisclosure'
 import { MobileConnectMethodsReadError } from './MobileConnectMethodsReadError'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -192,16 +192,12 @@ export function PostureSection() {
   const { data: dc, isError: dcError } = useQuery<DeniedCommandsData>({ queryKey: ['denied-commands'], queryFn: api.deniedCommands })
   // The posture registry supersedes the old flat `securityStats` counts — it
   // carries the same numbers PLUS the items behind them, so the panel reads one
-  // endpoint instead of two. Long staleTime: the controls are code-derived and
-  // only change on upgrade (the one runtime-variable count, denied_commands,
-  // comes from the `denied-commands` query above and is invalidated on mutation).
+  // endpoint instead of two. The counts are code-derived, except denied_commands,
+  // which comes from the `denied-commands` query above.
   // Its `sandbox` field follows config.json, so the config refresh frame and the
-  // reconnect re-read both invalidate this key (`hooks/websocket/serverState.ts`).
-  const { data: posture, isLoading: postureLoading, isError: postureError } = useQuery<SecurityPostureData>({
-    queryKey: ['security-posture'],
-    queryFn: api.securityPosture,
-    staleTime: 300_000,
-  })
+  // reconnect re-read both invalidate this key (`hooks/websocket/serverState.ts`);
+  // its audit control follows the live log, which `securityPostureQuery` re-reads.
+  const { data: posture, isLoading: postureLoading, isError: postureError } = useQuery(securityPostureQuery)
   const controls = posture?.controls ?? []
   // Enabled BUILT-INS only. `dc.effective_count` is builtins + user_added, which
   // is the right number for "rules enforced overall" but wrong for the posture

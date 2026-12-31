@@ -14,6 +14,16 @@ export const FOCUSABLE =
   'textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
 
 /**
+ * What Tab can land on inside *container*, in DOM order. Two kinds match
+ * FOCUSABLE and are never reached by Tab: a roving-tabindex group's unchecked
+ * options (`tabIndex = -1`, RadioChipGroup), and a control its `<fieldset>`
+ * turned off, which has no `disabled` attribute and ignores `focus()`.
+ */
+const tabStops = (container: HTMLElement | null): HTMLElement[] =>
+  Array.from(container?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])
+    .filter((el) => el.tabIndex >= 0 && !el.matches(':disabled'))
+
+/**
  * Mount order of every trap whose Tab handling is armed. Only the newest
  * MOUNTED one moves focus on Tab.
  *
@@ -119,8 +129,7 @@ export function useDialogFocusTrap(
     const restoreTo = restoreFocus ? target : null
     const focusIn = () => {
       if (deferFocus && containerRef.current?.contains(document.activeElement)) return
-      const first = Array.from(containerRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])
-        .find((el) => el.tabIndex >= 0)
+      const first = tabStops(containerRef.current)[0]
       ;(first ?? containerRef.current)?.focus({ preventScroll: true })
     }
     const frame = deferFocus ? requestAnimationFrame(focusIn) : (focusIn(), 0)
@@ -176,12 +185,9 @@ export function useDialogFocusTrap(
       if (e.key !== 'Tab' || !container) return
       // A newer trap owns Tab (see `armedTabTraps`).
       if (newestArmedTrap() !== order) return
-      // Only real Tab stops count: a roving-tabindex group (RadioChipGroup)
-      // leaves its unchecked options as `tabIndex = -1` buttons, which match
-      // FOCUSABLE but are never reached by Tab, so one of them as `lastEl`
-      // would stop the trap from ever wrapping.
-      const items = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE))
-        .filter((el) => el.offsetParent !== null && el.tabIndex >= 0)
+      // Only real Tab stops count: any other element as `lastEl` would stop the
+      // trap from ever wrapping, and as `firstEl` would swallow the Tab.
+      const items = tabStops(container).filter((el) => el.offsetParent !== null)
       if (!items.length) return
       const firstEl = items[0]
       const lastEl = items[items.length - 1]

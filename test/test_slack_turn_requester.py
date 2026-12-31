@@ -123,6 +123,7 @@ async def test_any_text_steered_into_the_turn_drops_the_name() -> None:
         (True, False, "native_child_call", ""),
         (True, False, "queued_context", ""),
         (True, False, "subagent_notice", ""),
+        (True, False, "refused_request", FRIEND),
         (True, False, "replayed_queued_message", ""),
         (True, False, "replayed_cancelled_message", ""),
         (True, False, "responsive_recovery", ""),
@@ -136,6 +137,7 @@ async def test_any_text_steered_into_the_turn_drops_the_name() -> None:
         "a-native-childs-call",
         "context-someone-else-queued",
         "a-sub-agents-notice",
+        "kiro-crews-own-line-on-a-refused-request",
         "cold-start-replay-carries-a-queued-message",
         "cold-start-replay-carries-a-cancelled-queued-message",
         "an-interrupted-request-kept-for-recovery",
@@ -184,6 +186,11 @@ async def test_the_linked_card_carries_the_turns_requester(
     elif child == "subagent_notice":
         # A sub-agent the owner started reports back into the shared user's turn.
         slot._pending_subagent_failures.append("A sub-agent result is waiting on disk.")
+    elif child == "refused_request":
+        # An earlier turn's request failed; the line on it is nobody else's words.
+        from kiro_crew.dashboard import refused_request
+
+        refused_request.tell(slot, "set_project", refused_request.JOB_RUNS)
     elif child == "responsive_recovery":
         # The owner's interrupted request, kept for the next turn on this session.
         from kiro_crew.dashboard.chat_utils import effective_session_key

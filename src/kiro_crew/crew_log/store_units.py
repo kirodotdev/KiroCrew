@@ -19,6 +19,7 @@ rests on a second look at the store or on a read that failed.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import threading
@@ -31,7 +32,11 @@ from typing import Any
 
 from kiro_crew.crew_log.errors import CODE_BAD_HEADER, CrewLogError
 from kiro_crew.crew_log.schema import KIND_SESSION, require_kind
-from kiro_crew.crew_log.store_paths import _checked_crew_log_root, _segment_first_seq, crew_log_dir
+from kiro_crew.crew_log.store_paths import (
+    _checked_crew_log_root,
+    _segment_first_seq,
+    crew_log_dir,
+)
 from kiro_crew.crew_log.store_segment_reads import (
     _has_content,
     _parses_to_object,
@@ -44,13 +49,17 @@ from kiro_crew.session_ledger import _store_name, is_link
 class _HeldListing:
     """One decision's strict listing, and the headers and openings read under it."""
 
-    __slots__ = ("by_slot", "listed", "headers", "openings")
+    __slots__ = ("by_slot", "listed", "headers", "openings", "segments", "recorded")
 
     def __init__(self, by_slot: "dict[str, tuple[str, ...]]") -> None:
         self.by_slot = by_slot
         self.listed = frozenset(unit for units in by_slot.values() for unit in units)
         self.headers: "dict[str, dict[str, Any]]" = {}
         self.openings: "dict[str, tuple[bool, dict[str, Any] | None]]" = {}
+        #: Each listed unit's segments when a read under this listing first reached it.
+        self.segments: "dict[str, frozenset[tuple[Path, int]]]" = {}
+        #: Units explicitly recorded for a decision that reads their whole slots.
+        self.recorded: "set[str]" = set()
 
 
 #: The strict listing the running decision holds (:func:`held_listing`), or None outside
@@ -59,7 +68,7 @@ _HELD_LISTING: "ContextVar[_HeldListing | None]" = ContextVar("crew_log_held_lis
 
 
 @contextmanager
-def held_listing() -> "Iterator[dict[str, tuple[str, ...]]]":
+def held_listing(*, record_units: "Collection[str]" = ()) -> "Iterator[dict[str, tuple[str, ...]]]":
     """Hold ONE strict slot listing for a decision, and yield it.
 
     Inside, :func:`session_units_by_slot` (strict or not) answers with this listing and
@@ -79,6 +88,16 @@ def held_listing() -> "Iterator[dict[str, tuple[str, ...]]]":
     holder only decides whether a write, a carry or a chat's delete goes ahead; nothing it
     lists is removed on its word (retention, ``retention_joins``, and the delete's removal,
     ``slot_teardown``, each read a listing of their own).
+
+    With *record_units*, the named slots' units are recorded as the listing is taken, so
+    retention that starts before a read reaches one still counts as the unit leaving
+    (:func:`_listed_unit_lost`). :func:`record_held_listing_slots` can replace that scope
+    after discovery adds slots. A unit verified to hold no segment content is left out of
+    this holder's private map, so cached empty residue cannot enter ordering or opening;
+    a unit observed with content stays recorded. The cost is one directory read per unit
+    in the named slots, and the only one this listing makes of that unit's folder: every
+    later check stats what it recorded. Other holders record a unit only when a read
+    first reaches it.
     """
     token = _HELD_LISTING.set(None)
     try:
@@ -86,10 +105,45 @@ def held_listing() -> "Iterator[dict[str, tuple[str, ...]]]":
             by_slot = session_units_by_slot(strict=True, omit_disproved=True)
         except FileNotFoundError:
             by_slot = {}
-        _HELD_LISTING.set(_HeldListing(by_slot))
-        yield by_slot
+        held = _HeldListing(by_slot)
+        _HELD_LISTING.set(held)
+        if record_units:
+            record_held_listing_slots(record_units)
+        yield held.by_slot
     finally:
         _HELD_LISTING.reset(token)
+
+
+def record_held_listing_slots(slots: "Collection[str]") -> None:
+    """Record only *slots*' units under the current held listing.
+
+    Replaces the recording scope, including units reached lazily while discovering the
+    slots. Units already recorded in a prior scope are not scanned again. Empty residue,
+    judged from the recorded segments, is removed from the held slot map before a fold
+    can order or open it.
+    """
+    held = _HELD_LISTING.get()
+    if held is None:
+        raise RuntimeError("record_held_listing_slots requires a held listing")
+    selected = {unit_id for slot in slots for unit_id in held.by_slot.get(slot, ())}
+    held.segments = {
+        unit_id: segments for unit_id, segments in held.segments.items() if unit_id in selected
+    }
+    held.recorded.intersection_update(selected)
+    empty: set[str] = set()
+    for unit_id in selected - held.recorded:
+        _listed_unit_lost(KIND_SESSION, unit_id)
+        if _recorded_no_segment(unit_id) and not _listed_unit_lost(KIND_SESSION, unit_id):
+            empty.add(unit_id)
+            held.segments.pop(unit_id, None)
+        held.recorded.add(unit_id)
+    if empty:
+        held.by_slot = {
+            slot: tuple(unit for unit in units if unit not in empty)
+            for slot, units in held.by_slot.items()
+        }
+        held.by_slot = {slot: units for slot, units in held.by_slot.items() if units}
+        held.listed = frozenset(unit for units in held.by_slot.values() for unit in units)
 
 
 #: True while a write destination is being chosen (:func:`destination_reads`).
@@ -130,14 +184,165 @@ def _held_for(kind: str, unit_id: str) -> "_HeldListing | None":
     return held
 
 
-def _unread_listed(unit_id: str, what: str) -> CrewLogError:
-    """The refusal for a listed unit whose *what* will not read again under a held listing."""
-    return CrewLogError(
+class ListedUnitUnreadable(CrewLogError):
+    """A unit a held listing names is leaving or has left: the store changed under the decision.
+
+    Its own type so a holder can tell the store moving under it (retry on a fresh
+    listing) from a store it cannot read at all (permission, I/O), which stays a plain
+    ``CrewLogError`` or ``OSError``.
+    """
+
+
+def _unread_listed(
+    unit_id: str, what: str, cause: "BaseException | None" = None
+) -> "CrewLogError | OSError":
+    """The refusal for a listed unit whose *what* will not read again under a held listing.
+
+    ``ListedUnitUnreadable`` when the read met the unit changing: a file or the unit
+    itself missing (retention unlinks segments in place, then the directory), or the
+    unit failing its own proof (a link, no segment, a header naming another unit). A read
+    that met any other operating-system error (permission, I/O) or the store's own
+    refusal keeps it. A read that reported only "cannot prove" asks the unit once, so
+    an unreadable unit is told apart from a vanishing one.
+    """
+    failure = cause
+    if failure is None:
+        try:
+            os.listdir(_checked_crew_log_root(KIND_SESSION) / _store_name(unit_id))
+        except (CrewLogError, OSError) as probe:
+            failure = probe
+    if isinstance(failure, CrewLogError) or (
+        # No errno marks the reads' own refusals; ENOENT and ENOTDIR a unit leaving.
+        isinstance(failure, OSError)
+        and failure.errno not in (None, errno.ENOENT, errno.ENOTDIR)
+    ):
+        return failure
+    return ListedUnitUnreadable(
         f"session crew log {unit_id!r}: its {what} will not read again, so the listing "
         "this decision holds cannot be relied on",
         code=CODE_BAD_HEADER,
         field="id",
     )
+
+
+def _listed_unit_lost(kind: str, unit_id: str, *, unreadable_raises: bool = False) -> bool:
+    """Whether retention has taken part of listed unit *unit_id* since a read reached it.
+
+    Under a held listing that names the unit, the first call (which can be made as the
+    listing is taken, :func:`held_listing`) records the unit's directory and segments,
+    each by name and inode, from the one read of its folder this listing makes. Every
+    later call answers whether anything recorded has gone since, from a ``stat`` of each
+    recorded path, so the number of folder reads stays one per unit however often the
+    decision asks. An inode as well as a name, so a unit removed and made again under the
+    listing counts as lost. Retention removes a whole unit, segment by segment in
+    directory order and then the directory, so any loss is the unit leaving and the
+    decision should list again. A segment that appears after the record (a writer
+    rolling) is not a loss and is not recorded: retention takes only a unit closed for
+    good, which no writer rolls, and it takes every segment it listed, recorded ones
+    included. A layout that stays as it was keeps its own error, so a rebuild is never
+    told to retry a store that will read the same way next time. With *unreadable_raises*,
+    a recorded path that will not stat now (a permission, an I/O error) raises that error
+    instead of reading as unchanged, for a check after which nothing reads the unit
+    again. False outside such a listing.
+    """
+    held = _held_for(kind, unit_id)
+    if held is None:
+        return False
+    directory = crew_log_dir(kind, unit_id)
+    seen = held.segments.get(unit_id)
+    if seen is None:
+        now: "set[tuple[Path, int]]" = set()
+        try:
+            now.add((directory, os.stat(directory).st_ino))
+            # The unit's one folder read under this listing, with the inodes it carries.
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if _segment_first_seq(Path(entry.name)) is not None:
+                        now.add((directory / entry.name, entry.inode()))
+        except FileNotFoundError:
+            pass  # gone, or part of it went as it was read: nothing more to lose
+        except OSError:
+            # Not readable now (a permission, an I/O error): that is never a loss, and the
+            # read reports it itself rather than being told to rebuild again.
+            return False
+        held.segments[unit_id] = frozenset(now)
+        return not directory.is_dir()
+    # shortcut: a unit removed and made again under one listing can reuse the freed
+    # inodes and read as unchanged; unit ids are fresh per ACP session, so a gateway does
+    # not make one again. Add the change time to the key if ids are ever reused.
+    # ``lstat``, as the folder read records each entry: a segment that is a link is
+    # compared as the link it was listed as, not as the file it points at.
+    for path, inode in seen:
+        try:
+            if os.lstat(path).st_ino != inode:
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        except OSError:
+            if unreadable_raises:
+                raise
+            return False  # not readable now: never a loss, as above
+    return not directory.is_dir()
+
+
+def _recorded_no_segment(unit_id: str) -> bool:
+    """Whether held-listing unit *unit_id* is a real folder whose recorded segments hold
+    no content: :func:`_holds_no_segment` over the one folder read
+    :func:`_listed_unit_lost` recorded, so asking costs no second read of the folder.
+    False when nothing was recorded (the folder would not read)."""
+    held = _HELD_LISTING.get()
+    recorded = held.segments.get(unit_id) if held is not None else None
+    if recorded is None:
+        return False
+    directory = crew_log_dir(KIND_SESSION, unit_id)
+    try:
+        if is_link(directory) or not directory.is_dir():
+            return False
+        return not any(_has_content(path) for path, _inode in recorded if path != directory)
+    except OSError:
+        return False
+
+
+def recorded_segment_paths(kind: str, unit_id: str) -> "list[Path] | None":
+    """The segments the held listing recorded for *unit_id*, oldest first, or None.
+
+    Only for a unit recorded for a read of its whole slot (:func:`record_held_listing_slots`):
+    that decision's reads of the unit's segment names, header and opening take them from
+    the one folder read the record made, so it lists each such folder once. A segment a
+    writer rolls after the record is not among them, so those reads see the unit as it
+    stood when it was recorded; a recorded segment that has gone since fails its read,
+    and the unit reads as lost (:func:`_listed_unit_lost`). Only the board rebuild
+    records units, and it only reads them, so no append is aimed by a record. None
+    outside such a listing, for a unit it did not record, and for one whose folder would
+    not read.
+    """
+    held = _held_for(kind, unit_id)
+    if held is None or unit_id not in held.recorded:
+        return None
+    recorded = held.segments.get(unit_id)
+    if recorded is None:
+        return None
+    found = sorted(
+        (first, path)
+        for path, _inode in recorded
+        if (first := _segment_first_seq(path)) is not None
+    )
+    return [path for _first, path in found]
+
+
+def refuse_lost_listed_units() -> None:
+    """Raise ``ListedUnitUnreadable`` when any unit recorded under the held listing lost a file.
+
+    The last check of a decision that read the whole store: a unit whose files go after a
+    read finished with it is caught here, before the decision acts on what it read. It
+    stats each recorded path and lists no unit's folder. A recorded path that will not
+    stat raises its ``OSError``: the unit cannot be shown unchanged, and no later read
+    reports it.
+    """
+    held = _HELD_LISTING.get()
+    for unit_id in sorted(held.segments) if held is not None else ():
+        if _listed_unit_lost(KIND_SESSION, unit_id, unreadable_raises=True):
+            raise _unread_listed(unit_id, "log")
 
 
 def _unit_header_object(kind: str, unit_id: str) -> "dict[str, Any] | None":
@@ -169,6 +374,9 @@ def _unit_header_object(kind: str, unit_id: str) -> "dict[str, Any] | None":
     if parsed is None:
         parsed = _read_unit_header(kind, unit_id)
         if parsed is None:
+            # The header read keeps no cause; the opening's read of the same segment
+            # raises the one it meets, so a fault no retry clears keeps its own type.
+            _read_opening(kind, unit_id, strict=True)
             raise _unread_listed(unit_id, "header")
         held.headers[unit_id] = parsed
     return parsed
@@ -183,10 +391,13 @@ def _read_unit_header(kind: str, unit_id: str) -> "dict[str, Any] | None":
         directory = crew_log_dir(kind, unit_id)
     except (CrewLogError, OSError):
         return None
-    return _proved_header(directory)
+    listed = recorded_segment_paths(kind, unit_id)
+    return _proved_header(directory) if listed is None else _proved_header(directory, listed=listed)
 
 
-def _proved_header(directory: Path) -> "dict[str, Any] | None":
+def _proved_header(
+    directory: Path, *, listed: "list[Path] | None" = None
+) -> "dict[str, Any] | None":
     """*directory*'s header, but only when the header's own id folds back to it.
 
     The half of :func:`unit_header_slot` that a caller which reached a store by
@@ -197,14 +408,16 @@ def _proved_header(directory: Path) -> "dict[str, Any] | None":
     make this store answer for a different unit.
 
     ``None`` is "cannot prove", never "no such field", so a caller that needs a
-    value refuses rather than guessing. Read-only: it takes no lease.
+    value refuses rather than guessing. Read-only: it takes no lease. *listed* is the
+    directory's segments as a held listing recorded them (:func:`recorded_segment_paths`),
+    read instead of listing the directory again.
     """
     try:
         if is_link(directory):
             return None
         segments = [
             (first, child)
-            for child in directory.iterdir()
+            for child in (directory.iterdir() if listed is None else listed)
             if (first := _segment_first_seq(child)) is not None
         ]
     except OSError:
@@ -252,7 +465,71 @@ def unprovable_session_units() -> int:
         names = sorted(child.name for child in root.iterdir() if child.name != CHECKPOINT_DIR)
     except (CrewLogError, OSError):
         return 0
-    return sum(1 for name in names if _proved_header(root / name) is None)
+    return sum(1 for name in names if _unprovable_unit(root / name))
+
+
+def _unit_directory_absent(directory: Path) -> bool:
+    """Whether *directory* can be proved absent without hiding a stat failure."""
+    try:
+        os.lstat(directory)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _unit_segments(directory: Path) -> "frozenset[tuple[str, int]] | None":
+    """*directory*'s segments by name and inode, or ``None`` when it will not list."""
+    try:
+        with os.scandir(directory) as entries:
+            return frozenset(
+                (entry.name, entry.inode())
+                for entry in entries
+                if _segment_first_seq(Path(entry.name)) is not None
+            )
+    except OSError:
+        return None
+
+
+def _unprovable_unit(directory: Path) -> bool:
+    """Whether *directory* is a unit whose header does not prove and that holds content.
+
+    ``create`` makes the folder and publishes the header as a second step, and retention
+    removes the folder last, so a unit met as either runs can look headerless for a
+    moment. A folder that is gone, holds no content, proves when asked again, or whose
+    segments changed while it was asked (retention removes them one at a time, header
+    segment first) is the store changing, not a unit no fold will see, and does not count.
+    """
+    if _proved_header(directory) is not None:
+        return False
+    before = _unit_segments(directory)
+    return (
+        not _holds_no_segment(directory)
+        and _proved_header(directory) is None
+        and not _holds_no_segment(directory)
+        and not _unit_directory_absent(directory)
+        and _unit_segments(directory) == before
+    )
+
+
+def _holds_no_segment(directory: Path) -> bool:
+    """Whether *directory* is a real folder holding no segment with content.
+
+    What a removal leaves when it stops after the segments (its ``rmdir`` failed, or a
+    lock was opened again after it): residue that holds no record, so no fold can miss
+    anything by leaving it out. A folder that will not list, or a link, is not known
+    to hold nothing, so it answers False.
+    """
+    try:
+        if is_link(directory) or not directory.is_dir():
+            return False
+        return not any(
+            _segment_first_seq(child) is not None and _has_content(child)
+            for child in directory.iterdir()
+        )
+    except OSError:
+        return False
 
 
 #: The cached slot map, the root identity it was built from, and the children that
@@ -662,7 +939,7 @@ def _unproven_holding_content(
         try:
             if not stat.S_ISDIR(os.lstat(directory).st_mode):
                 continue
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
         except OSError:
             return name
@@ -714,10 +991,31 @@ def _header_disproved(directory: Path) -> bool:
 def _refuse_unprovable_unit(
     root: Path, unproven: "tuple[str, ...]", *, omit_disproved: bool = False
 ) -> None:
-    """Raise when a strict listing cannot account for a child that holds entries."""
+    """Raise when a strict listing cannot account for a child that holds entries.
+
+    A child whose header proves by now was a unit ``create`` published while the scan
+    read it, and a child gone by now, or whose segments changed while it was checked, was
+    a unit retention is removing: either way the store changed under the decision and a
+    fresh listing reads it (:class:`ListedUnitUnreadable`).
+    A child still there and still unproven stays a plain refusal.
+    """
     blocked = _unproven_holding_content(root, unproven, omit_disproved=omit_disproved)
     if blocked is None:
         return
+    directory = root / blocked
+    before = _unit_segments(directory)
+    if (
+        _proved_header(directory) is not None
+        or _holds_no_segment(directory)
+        or _unit_directory_absent(directory)
+        or _unit_segments(directory) != before
+    ):
+        raise ListedUnitUnreadable(
+            f"session crew log {blocked!r} changed while the listing read it, so "
+            "the listing this decision holds cannot be relied on",
+            code=CODE_BAD_HEADER,
+            field="id",
+        )
     raise CrewLogError(
         f"session crew log {blocked!r} holds entries its header cannot prove, "
         "so the listing is incomplete",
@@ -996,7 +1294,7 @@ def _opening_data(kind: str, unit_id: str) -> "tuple[bool, dict[str, Any] | None
 
     Under a held listing (:func:`held_listing`) a session unit that listing names is read
     once and its answer kept, and a read that fails (an ``OSError``, a refused path, a
-    header that does not prove) raises ``CrewLogError``; a proved header with no line 2
+    header that does not prove) raises as :func:`_unread_listed` decides; a proved header with no line 2
     yet stays ``(False, None)``.
     """
     require_kind(kind)
@@ -1019,9 +1317,10 @@ def _read_opening(kind: str, unit_id: str, *, strict: bool) -> "tuple[bool, dict
         directory = crew_log_dir(kind, unit_id)
         if is_link(directory):
             raise OSError(f"{directory} is a link")
+        listed = recorded_segment_paths(kind, unit_id)
         segments = [
             (first, child)
-            for child in directory.iterdir()
+            for child in (directory.iterdir() if listed is None else listed)
             if (first := _segment_first_seq(child)) is not None
         ]
         if not segments:
@@ -1031,9 +1330,9 @@ def _read_opening(kind: str, unit_id: str, *, strict: bool) -> "tuple[bool, dict
         own_id = header.get("id") if header is not None else None
         if not isinstance(own_id, str) or not own_id or _store_name(own_id) != directory.name:
             raise OSError(f"{directory}'s header does not prove it")
-    except (CrewLogError, OSError):
+    except (CrewLogError, OSError) as exc:
         if strict:
-            raise _unread_listed(unit_id, "opening") from None
+            raise _unread_listed(unit_id, "opening", exc) from None
         return False, None
     if entry is None:
         return False, None

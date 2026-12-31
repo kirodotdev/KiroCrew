@@ -23,6 +23,7 @@ from kiro_crew.mcp_gateway.backend import BackendSandboxRefused
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.daemon.launch import (
     OwnerPortUnproven,
+    _RunsPerChat,
     _target_spec,
     _TargetUnknown,
     resolvable_target_stems,
@@ -485,7 +486,7 @@ async def _refuse_ensure_backend(
             {"type": "rejected", "reason": f"internal error: {exc}"},
         )
         return
-    if isinstance(exc, _TargetUnknown):
+    if isinstance(exc, _TargetUnknown) and not isinstance(exc, _RunsPerChat):
         # THIS DAEMON has no target it will run for the server: its
         # env has no mapping (map drift), the launch is not an
         # approved one, or the shared sandbox refused it. A stub

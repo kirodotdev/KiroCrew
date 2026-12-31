@@ -50,7 +50,7 @@ class TaskRunnerConfig:
         default=DEFAULT_MAX_PARALLEL_STEPS,
         metadata=_meta(
             "Max Parallel Steps",
-            "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized from available memory and agent.subagent_cost_gb, between 3 and agent.subagent_auto_max (3 when memory cannot be read). A positive value only *lowers* concurrency — it is capped at the auto maximum and can never exceed the host-safe limit.",
+            "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized from available memory and agent.subagent_cost_gb, between 3 and agent.subagent_auto_max (3 when memory cannot be read). A positive value only *lowers* concurrency — it is capped at the auto maximum and can never exceed the host-safe limit. A run that works in a git worktree of its own runs its steps one at a time.",
         ),
     )
     workspace_dir: str = field(
@@ -202,21 +202,23 @@ class CronHistoryConfig:
     )
     cron_trace_cap_kb: int = field(
         default=50,
-        metadata=_meta("Trace Cap KB", "Max kilobytes for run trace field."),
+        metadata=_meta("Trace Cap KB", "Max kilobytes for run trace field. 0 = no limit."),
     )
     cron_max_records_per_job: int = field(
         default=100,
-        metadata=_meta("Max Records Per Job", "Max history records kept per job file."),
+        metadata=_meta(
+            "Max Records Per Job", "Max history records kept per job file. 0 = no limit."
+        ),
     )
     cron_max_index_records: int = field(
         default=2000,
-        metadata=_meta("Max Index Records", "Max records in the global index."),
+        metadata=_meta("Max Index Records", "Max records in the global index. 0 = no limit."),
     )
 
     def __post_init__(self) -> None:
         # A negative cap is unreadable: ``trace[:-1024]`` drops the END of the trace and
-        # a negative summary cap does the same. Read it as the field default; 0 keeps its
-        # current meaning (``_trim_file`` skips trimming at 0).
+        # a negative summary cap does the same. Read it as the field default; 0 on the
+        # trace and record caps means no limit (``_fit`` and ``_trim_file`` skip at 0).
         for name in (
             "cron_summary_cap",
             "cron_trace_cap_kb",
@@ -380,6 +382,7 @@ class WatchdogConfig:
             "host without procfs, or a backend connection that is momentarily "
             "down. Its cost is wedge-recovery latency on a runtime that is "
             "already dead, never lost work.",
+            exclusive_min=0,
         ),
     )
     tool_stall_suspect_secs: float = field(
@@ -401,6 +404,7 @@ class WatchdogConfig:
             "warning, while one that merely exceeds agent.chat_turn_timeout_secs is "
             "warned about but left as set, because the same handle also serves "
             "callers that pass a larger prompt timeout (review and cron turns).",
+            exclusive_min=0,
         ),
     )
     tool_stall_hard_cap_secs: float = field(
@@ -418,6 +422,7 @@ class WatchdogConfig:
             "this cap is consulted and is bounded only by the turn's own ceiling. "
             "Default 2h, clamped against the transport's per-prompt timeout like "
             "the suspect window.",
+            exclusive_min=0,
         ),
     )
     model_silent_probe_secs: float = field(
@@ -429,6 +434,7 @@ class WatchdogConfig:
             "e.g. long xhigh thinks). Probing a live think cancels and regenerates "
             "it, so this window is deliberately generous: 30 min clears the long "
             "end of an extended-effort think.",
+            exclusive_min=0,
         ),
     )
     remote_flat_probe_secs: float = field(

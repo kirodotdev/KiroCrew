@@ -255,7 +255,23 @@ def run_takes_mode(info: Any, root: str | None) -> bool:
         return False
     if root is None or not root.startswith("dashboard:"):
         return root is not None
-    return getattr(info, "_deny_follows_chat_mode", False) is True
+    return run_follows(info)
+
+
+def run_follows(info: Any) -> bool:
+    """Whether the sub-agent run *info* follows its chat's mode now: its flag
+    (``SubagentInfo._deny_follows_chat_mode``), while every teammate whose words started
+    or direct it is admitted (:func:`run_senders_admitted`). Every reader of the flag asks
+    this, so a revoke reaches each at its next read."""
+    return getattr(info, "_deny_follows_chat_mode", False) is True and run_senders_admitted(info)
+
+
+def run_senders_admitted(info: Any) -> bool:
+    """Whether every teammate whose words started the sub-agent run *info* is still
+    admitted (``SubagentInfo._spawn_senders``): True when there are none. Never raises."""
+    from kiro_crew.shared_crew.turn_sender import rights_hold
+
+    return rights_hold(getattr(info, "_spawn_senders", ()))
 
 
 def of_run(state: Any, info: Any, root: str | None, *, auto: bool = False) -> Answer:
@@ -264,7 +280,7 @@ def of_run(state: Any, info: Any, root: str | None, *, auto: bool = False) -> An
     try:
         if root is None or not run_takes_mode(info, root):
             return NOTHING
-        started = getattr(info, "_deny_follows_chat_mode", False) is True
+        started = run_follows(info)
         return of_session(state, root, auto=auto, started=started)
     except Exception:
         logger.debug("Could not read a sub-agent run's mode", exc_info=True)
@@ -278,6 +294,8 @@ __all__ = [
     "YOLO",
     "Answer",
     "chat_mode",
+    "run_follows",
+    "run_senders_admitted",
     "followed_session",
     "of_run",
     "of_session",

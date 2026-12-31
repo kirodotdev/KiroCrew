@@ -21,6 +21,7 @@ import { i18nT } from '../../../i18n/t'
 import { useLanguageGeneration } from '../../../i18n/useLanguageGeneration'
 import { useFocusMode, useFocusModeOffered } from '../../../hooks/useFocusMode'
 import { useIsMobile } from '../../../hooks/useIsMobile'
+import { useNoticeHidden } from '../../../hooks/useOutageStand'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
 import type { ChatMessage } from '../../../types'
 import SubagentProgressBar from '../SubagentProgressBar'
@@ -303,7 +304,9 @@ function MergedDock({ slot, list, readFailed, retry, showSubagents, showTasks, p
   // (docs/decisions/2026-12-21-a-bots-chat-draws-the-background-tasks-bar.md).
   const paused = panelLinks && showTasks && !putAway && !!list?.wake_paused_until
   // The side panel says it itself while it shows Background tasks.
-  const failedNotice = showTasks && !putAway && readFailed
+  const readFailure = showTasks && !putAway && readFailed ? i18nT('pages.chat.backgroundTasks.list_failed') : null
+  const readHidden = useNoticeHidden(readFailure, true)
+  const failedNotice = readFailure !== null && !readHidden
   const [stopNoticeShown, setStopNoticeShown] = useState(false)
   const ours = (tasks.length > 0 && (!putAway || stopNoticeShown)) || paused || failedNotice
   const [chipShown, setChipShown] = useState(false)
@@ -322,7 +325,8 @@ function MergedDock({ slot, list, readFailed, retry, showSubagents, showTasks, p
                   Tasks still shown are the last read's. */}
               <ErrorNotice
                 impact={list ? 'partial' : undefined}
-                message={i18nT('pages.chat.backgroundTasks.list_failed')}
+                message={readFailure}
+                read
                 askAgent={panelLinks}
                 actions={<Btn className={smallBtn} onClick={retry} data-testid="background-tasks-dock-retry">{i18nT('pages.chat.backgroundTasks.retry')}</Btn>}
                 testId="background-tasks-dock-error"

@@ -20,7 +20,13 @@ from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.drivers.acp import resolve_ssh_auth_sock
 from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.mcp_gateway.agent_socket import agent_socket_refusal
-from kiro_crew.sandbox import scrub_env
+from kiro_crew.sandbox import (
+    cgroup_scope_argv,
+    create_subprocess_limited,
+    scrub_env,
+    wrap_argv,
+    wrap_argv_async,
+)
 
 logger = logging.getLogger(_FACADE)
 
@@ -300,6 +306,59 @@ def isolated_git_home():
         platform_compat.rmtree_force(xdg)
 
 
+#: What a failed ``npm install`` under :func:`isolated_user_config` adds to its log line.
+NPMRC_NOT_READ_HINT = (
+    ". This install does not read ~/.npmrc: for a private registry, see "
+    '"Private package registries" in the Apps guide'
+)
+
+
+@contextlib.contextmanager
+def isolated_user_config(app_root: str):
+    """Yield env keys that keep a spawn off user-level config and caches a shell can write.
+
+    For a spawn that may write its own app folder *app_root* (``npm install``, a
+    lifecycle script, pip provisioning): a sandboxed shell can write ``~/.npmrc``, the
+    user ``pip.conf``, ``~/.gitconfig``, a user-site ``.pth``, the npm and pip caches
+    and the system temp folder, and that spawn would run what they hold. The real
+    ``HOME`` stays, so what a postinstall saves there (a puppeteer browser) is still
+    there for the backend. Only the config moves, by env: npm's user config, pip's
+    config file and git's global config are empty files, and Python skips the user
+    site; the npm and pip caches are fresh empty folders. All sit in one dot-folder
+    INSIDE *app_root* (removed after the block): this spawn may write there, while
+    every other sandboxed spawn sees the app folder read-only (``sandbox_app_seal``).
+    An existing ``PIP_CONFIG_FILE`` skips only the user ``pip.conf``: pip still reads
+    ``/etc/pip.conf`` and its other global and site files, and npm its global npmrc.
+
+    Native Windows yields no keys: the app seal is a POSIX sandbox layer, so there
+    is no app-folder exemption to protect, and the operator's npm user config (a
+    private registry) keeps working there.
+    """
+    if platform_compat.IS_WINDOWS:
+        yield {}
+        return
+    base = mkdtemp(prefix=".kirocrew-spawn-", dir=app_root)
+    try:
+        fresh = {"PYTHONNOUSERSITE": "1"}
+        for key, leaf in (("npm_config_cache", "npm-cache"), ("PIP_CACHE_DIR", "pip-cache")):
+            fresh[key] = os.path.join(base, leaf)
+            os.mkdir(fresh[key], 0o700)
+        for keys, leaf in (
+            (("NPM_CONFIG_USERCONFIG", "npm_config_userconfig"), "npmrc"),
+            (("PIP_CONFIG_FILE",), "pip.conf"),
+            (("GIT_CONFIG_GLOBAL",), "gitconfig"),
+        ):
+            path = os.path.join(base, leaf)
+            with open(path, "x", encoding="utf-8"):
+                pass
+            fresh.update(dict.fromkeys(keys, path))
+        yield fresh
+    finally:
+        # shortcut: a gateway killed mid-spawn leaves this dot-folder behind in the app
+        # folder; it is empty of secrets and the next update replaces the tree.
+        platform_compat.rmtree_force(base)
+
+
 @contextlib.contextmanager
 def transfer_home(owner_designated: bool):
     """The HOME/XDG overlay for a network TRANSFER, by credential posture.
@@ -372,6 +431,92 @@ def minimal_env(**extra: str) -> dict[str, str]:
     """
     env = {k: v for k, v in os.environ.items() if _is_safe_env_key(k)}
     env.update(extra)
+    return env
+
+
+def _gateway_site_dirs() -> list[str]:
+    """Existing install-scheme directories available with ``-s`` and no path env."""
+    import site
+    import sysconfig
+
+    paths = sysconfig.get_paths()
+    candidates = [paths.get("purelib"), paths.get("platlib")]
+    if sys.prefix != sys.base_prefix:
+        include_system_site = False
+        config_path = os.path.join(sys.prefix, "pyvenv.cfg")
+        with contextlib.suppress(OSError, UnicodeError):
+            with open(config_path, encoding="utf-8") as config:
+                for line in config:
+                    key, separator, value = line.partition("=")
+                    if separator and key.strip().casefold() == "include-system-site-packages":
+                        include_system_site = value.strip().casefold() == "true"
+                        break
+        if include_system_site:
+            base_paths = sysconfig.get_paths(
+                vars={"base": sys.base_prefix, "platbase": sys.base_exec_prefix}
+            )
+            candidates.extend([base_paths.get("purelib"), base_paths.get("platlib")])
+            for system_site in site.getsitepackages([sys.base_prefix, sys.base_exec_prefix]):
+                is_prefix = False
+                for prefix in (sys.base_prefix, sys.base_exec_prefix):
+                    with contextlib.suppress(OSError):
+                        if os.path.samefile(system_site, prefix):
+                            is_prefix = True
+                            break
+                if not is_prefix:
+                    candidates.append(system_site)
+    found: list[str] = []
+    for raw in candidates:
+        if not raw or not os.path.isdir(raw):
+            continue
+        duplicate = False
+        for existing in found:
+            with contextlib.suppress(OSError):
+                if os.path.samefile(raw, existing):
+                    duplicate = True
+                    break
+        if not duplicate:
+            found.append(raw)
+    return found
+
+
+def without_gateway_site_pythonpath(env: dict[str, str], cwd: str) -> dict[str, str]:
+    """Remove redundant interpreter site directories from *env*'s ``PYTHONPATH``.
+
+    An app backend can start a Python program of its own (an MCP server in its
+    own virtualenv, for example). Such a child inherits the backend's
+    ``PYTHONPATH``, and an entry naming the gateway interpreter's site-packages
+    can make it import the gateway's packages ahead of its own. Only install-
+    scheme directories that the backend interpreter receives without
+    ``PYTHONPATH`` and with its user site disabled are removed. Source-checkout
+    roots and user-site directories remain available when they are the backend's
+    only route to the SDK. Relative and empty entries are interpreted against
+    the backend's *cwd*. Unmatched entries are kept byte-for-byte and in order.
+    """
+    raw = env.get("PYTHONPATH")
+    if not raw:
+        # Python ignores an empty PYTHONPATH, so it names no directory to remove.
+        return env
+    site_dirs = _gateway_site_dirs()
+    kept: list[str] = []
+    for part in raw.split(os.pathsep):
+        candidate = part or os.curdir
+        if not os.path.isabs(candidate):
+            candidate = os.path.join(cwd, candidate)
+        matches_gateway = False
+        for site_dir in site_dirs:
+            with contextlib.suppress(OSError):
+                if os.path.samefile(candidate, site_dir):
+                    matches_gateway = True
+                    break
+        if not matches_gateway:
+            kept.append(part)
+    if not kept:
+        env.pop("PYTHONPATH", None)
+    elif kept == [""]:
+        env["PYTHONPATH"] = os.curdir
+    else:
+        env["PYTHONPATH"] = os.pathsep.join(kept)
     return env
 
 
@@ -464,6 +609,69 @@ def anonymous_git_env(**extra: str) -> dict[str, str]:
     env["LC_ALL"] = _GIT_CLONE_LOCALE
     env.update(extra)
     return _with_windows_longpaths(env)
+
+
+async def _system_tls_backend(git_bin: str) -> str:
+    """*git_bin*'s own system ``http.sslBackend``, or ``""`` when it names none.
+
+    The git comes from ``PATH``, so it runs in the strict sandbox with
+    :func:`anonymous_git_env`. ``--system`` names the file, so git reads it although
+    that environment masks it; a named file's includes count only with ``--includes``.
+    Every failure reads as no answer.
+    """
+    try:
+        argv, _cleanup = await wrap_argv_async(
+            [git_bin, "config", "--system", "--includes", "--get", "http.sslBackend"],
+            mode="strict",
+            _prepare=wrap_argv,
+        )
+        proc = await create_subprocess_limited(
+            *cgroup_scope_argv(argv),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=anonymous_git_env(),
+            start_new_session=platform_compat.IS_POSIX,
+            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+        )
+    except (OSError, RuntimeError):
+        return ""
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+    except asyncio.TimeoutError:
+        await platform_compat.kill_and_reap(proc)
+        return ""
+    except asyncio.CancelledError:
+        await platform_compat.kill_and_reap(proc)
+        raise
+    return out.decode(errors="replace").strip() if proc.returncode == 0 else ""
+
+
+async def _index_tls_config(git_bin: str, git_url: str) -> list[tuple[str, str]]:
+    """The TLS config an index or ``gh`` sign-in transfer of *git_url* by *git_bin* gets.
+
+    Git for Windows keeps ``http.sslBackend=schannel`` in the system gitconfig the
+    transfer masks. Without it schannel checks certificate revocation strictly, and
+    behind a TLS-inspecting CA whose revocation status cannot be checked the fetch
+    fails with ``CRYPT_E_NO_REVOCATION_CHECK``. It is put back only for a git whose
+    own system config says ``schannel``: a git built with OpenSSL alone refuses the
+    value. The key picks a TLS library and names no program or credential.
+
+    With that backend set, git stops handing schannel a CA bundle, so an operator's
+    ``GIT_SSL_CAINFO`` also needs ``http.schannelUseSSLCAInfo`` to stay the trust root.
+    Schannel does not read a CA directory, so with ``GIT_SSL_CAPATH`` nothing is put back.
+    ``SSL_CERT_FILE`` and ``SSL_CERT_DIR`` do not count: the curl of Git for Windows has
+    a CA file of its own and does not read them with OpenSSL either.
+    """
+    if not (platform_compat.IS_WINDOWS and git_bin and _uses_http_proxy(git_url)):
+        return []
+    if os.environ.get("GIT_SSL_CAPATH"):
+        return []
+    if await _system_tls_backend(git_bin) != "schannel":
+        return []
+    pairs = [("http.sslBackend", "schannel")]
+    if os.environ.get("GIT_SSL_CAINFO"):
+        pairs.append(("http.schannelUseSSLCAInfo", "true"))
+    return pairs
 
 
 def _with_windows_longpaths(env: dict[str, str]) -> dict[str, str]:

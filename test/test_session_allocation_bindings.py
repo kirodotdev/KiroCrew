@@ -162,6 +162,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "starting_agent": ("function", False, "f1d40e624ae4", "facade"),
     "touch": ("function", False, "1eda252b53bd", "facade"),
     "try_acquire": ("function", True, "1eda252b53bd", "facade"),
+    "turn_awaited": ("function", False, "1eda252b53bd", "facade"),
     "unmark_continuable": ("function", False, "958babeb61c8", "facade"),
     "wait_for_ending_fence": ("function", True, "aad032b61643", "facade"),
 }

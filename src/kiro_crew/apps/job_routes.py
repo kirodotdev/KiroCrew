@@ -30,6 +30,7 @@ from typing import Any, Awaitable, Callable, TypeVar
 
 from aiohttp import web
 
+from kiro_crew.apps.boot_start import is_starting, start_or_refuse
 from kiro_crew.apps.job_sdk import JobError, JobRun, JobSDK, UnknownJobKind, get_sdk
 from kiro_crew.apps.manager import get_app_manifest, is_app_enabled
 from kiro_crew.sel import sel
@@ -222,24 +223,39 @@ def _guarded(
                 {"error": "app name missing from path", "code": "app_name_required"},
                 status=400,
             )
-        # Reads installed.json and the manifest from disk -- off the loop.
-        enabled, permitted = await asyncio.to_thread(_enabled_and_permitted, app_name)
-        if not enabled:
-            _audit(app_name, "access", request.path, "denied", error="app_disabled")
-            return web.json_response(
-                {"error": "app is disabled", "code": "app_disabled"}, status=403
-            )
-        if not permitted:
-            _audit(app_name, "access", request.path, "denied", error="jobs_not_granted")
-            return web.json_response(
-                {"error": "app has no job runtime", "code": "jobs_not_enabled"},
-                status=404,
-            )
-        if not is_owner_dashboard_request(request):
-            _audit(app_name, "access", request.path, "denied", error="non-owner")
-            return _owner_denial_response(
-                request, "dashboard owner required", "dashboard_owner_required"
-            )
+
+        async def _refusal() -> web.StreamResponse | None:
+            # Reads installed.json and the manifest from disk -- off the loop.
+            enabled, permitted = await asyncio.to_thread(_enabled_and_permitted, app_name)
+            if not enabled:
+                _audit(app_name, "access", request.path, "denied", error="app_disabled")
+                return web.json_response(
+                    {"error": "app is disabled", "code": "app_disabled"}, status=403
+                )
+            if not permitted:
+                _audit(app_name, "access", request.path, "denied", error="jobs_not_granted")
+                return web.json_response(
+                    {"error": "app has no job runtime", "code": "jobs_not_enabled"},
+                    status=404,
+                )
+            if not is_owner_dashboard_request(request):
+                _audit(app_name, "access", request.path, "denied", error="non-owner")
+                return _owner_denial_response(
+                    request, "dashboard owner required", "dashboard_owner_required"
+                )
+            return None
+
+        # The SDK is published when the app loads, so an app that has not started is
+        # started and waited for rather than read as one with no job runtime. After the
+        # checks, so a refused request starts nothing, and they are asked again after the
+        # wait, because the enablement and the grant can change meanwhile.
+        refused = await _refusal()
+        if refused is None and is_starting(app_name, backend=False):
+            refused = await start_or_refuse(app_name, backend=False)
+            if refused is None:
+                refused = await _refusal()
+        if refused is not None:
+            return refused
         sdk = get_sdk(app_name)
         if sdk is None:
             # Granted but nothing published: the app declared the permission and

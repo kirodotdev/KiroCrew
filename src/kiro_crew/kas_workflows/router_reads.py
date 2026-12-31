@@ -127,6 +127,16 @@ def run_row(self: KasWorkflowRouter, workflow_id: str) -> dict[str, Any] | None:
     return self._row(workflow_id)
 
 
+def holds_run(self: KasWorkflowRouter, workflow_id: str) -> bool:
+    """Whether this router knows run *workflow_id* at all: a row, a live driver (also one
+    whose row the mirror refused), or a parent session. One it does not know it refuses."""
+    return (
+        self._row(workflow_id) is not None
+        or self._run_runtime.get(workflow_id) is not None
+        or self.mirror.parent_of(workflow_id) is not None
+    )
+
+
 def rows(self: KasWorkflowRouter) -> list[dict[str, Any]]:
     out = []
     held = _held_asks(self)

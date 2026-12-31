@@ -602,7 +602,8 @@ async def _free_permits() -> int:
 
 
 @pytest.mark.asyncio
-async def test_a_client_that_stops_reading_releases_its_permit(ui_root: Path) -> None:
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+async def test_a_client_that_stops_reading_releases_its_permit(ui_root: Path, method: str) -> None:
     """The head-of-line fix. The write loop is bounded by wall clock, so a
     client that stops accepting bytes cannot hold a `_UI_STREAM_SEMAPHORE`
     permit (and its descriptor) for as long as it stays connected. This route
@@ -649,19 +650,28 @@ async def test_a_client_that_stops_reading_releases_its_permit(ui_root: Path) ->
         mp.setattr(web.StreamResponse, "write", _never_drains)
         mp.setattr(web.StreamResponse, "write_eof", _never_finishes)
         async with TestClient(TestServer(watched)) as client:
-            resp = await client.get(
-                f"/apps/{APP}/ui/stalled.js", headers={"Accept-Encoding": "identity"}
+            resp = await client.request(
+                method, f"/apps/{APP}/ui/stalled.js", headers={"Accept-Encoding": "identity"}
             )
             assert resp.status == 200
             try:
-                await await_until(torn_down, what="the stalled connection being torn down")
+                await await_until(
+                    torn_down,
+                    what="the stalled connection being torn down",
+                    timeout=5,  # flake-ok: 20x the 0.25 s deadline; a later teardown frees it too
+                )
             finally:
                 for watcher in watchers:
                     watcher.cancel()
-            # Headers are sent before the loop, so the abandoned write shows up
-            # as a body that cannot satisfy the announced Content-Length.
-            with pytest.raises(ClientPayloadError):
-                await resp.read()
+            # A HEAD has no body to cut short, but its `write_eof` waits on the
+            # peer too, so the deadline must cover it. Checked while the client
+            # still holds the connection: its close would also end the handler.
+            assert await _free_permits() == 8
+            if method == "GET":
+                # Headers are sent before the loop, so the abandoned write shows
+                # up as a body that cannot satisfy the announced Content-Length.
+                with pytest.raises(ClientPayloadError):
+                    await resp.read()
 
     assert await _free_permits() == 8
     async with TestClient(TestServer(_make_app())) as client:
@@ -1035,3 +1045,36 @@ async def test_a_forward_slash_asset_still_serves_beside_the_screen(ui_root: Pat
     status, body = await _get(f"/apps/{APP}/ui/chunks/lazy.mjs")
     assert status == 200
     assert body == b"chunk-bytes"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gzip", [False, True])
+async def test_head_sends_headers_without_a_body(ui_root: Path, gzip: bool) -> None:
+    """HEAD answers with the GET headers and no body bytes, plain or gzip.
+
+    aiohttp drops a HEAD body only for ``web.Response``; this route streams, so
+    any body it writes reaches the socket and a keep-alive client reads it as
+    the start of its next response. Two requests on one raw connection show it.
+    """
+    payload = _bundle()
+    (ui_root / "entry.mjs").write_bytes(payload)
+    encoding = "Accept-Encoding: gzip\r\n" if gzip else "Accept-Encoding: identity\r\n"
+    target = f"/apps/{APP}/ui/chunks/lazy.mjs"
+    requests = (
+        f"HEAD /apps/{APP}/ui/entry.mjs HTTP/1.1\r\nHost: t\r\n{encoding}\r\n"
+        f"GET {target} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"
+    ).encode()
+    async with TestClient(TestServer(_make_app())) as client:
+        reader, writer = await asyncio.open_connection(client.host, client.port)
+        try:
+            writer.write(requests)
+            await writer.drain()
+            raw = await finished(reader.read(-1), "the HEAD then GET exchange")
+        finally:
+            writer.close()
+    head_headers, sep, rest = raw.partition(b"\r\n\r\n")
+    assert sep, raw
+    assert head_headers.startswith(b"HTTP/1.1 200 ")
+    assert (b"Content-Encoding: gzip" in head_headers) is gzip
+    assert rest.startswith(b"HTTP/1.1 200 "), rest[:16]
+    assert rest.endswith(b"chunk-bytes")

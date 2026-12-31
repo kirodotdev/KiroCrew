@@ -713,7 +713,7 @@ describe('ArtifactsPage', () => {
 
       await user.click(screen.getByText('relative-plan.md'))
       const dialog = await screen.findByRole('dialog')
-      expect(within(dialog).getByText(/can't be opened safely from here/)).toBeInTheDocument()
+      expect(within(dialog).getByText(/Open it from the session that created it/)).toBeInTheDocument()
       // The refusal is client-side and absolute: nothing was requested.
       expect(fetchSpy).not.toHaveBeenCalled()
       // Not retryable — retrying cannot make the path safe.
@@ -747,7 +747,7 @@ describe('ArtifactsPage', () => {
 
       await user.click(screen.getByText('plan.md'))
       const dialog = await screen.findByRole('dialog')
-      expect(within(dialog).getByText(/can't be opened safely from here/)).toBeInTheDocument()
+      expect(within(dialog).getByText(/Open it from the session that created it/)).toBeInTheDocument()
       expect(fetchSpy).not.toHaveBeenCalled()
     })
 

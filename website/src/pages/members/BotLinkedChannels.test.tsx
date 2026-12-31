@@ -140,7 +140,7 @@ describe('BotLinkedChannels', () => {
     expect(channelTargets.mock.calls.length).toBeLessThan(5)
   })
 
-  it('with a link, the chip keeps its label and Search is the first row of its menu', () => {
+  it('with a link, the chip keeps its label and Search is the first row of its menu', async () => {
     const onOpenSearch = vi.fn()
     renderWithProviders(
       <BotLinkedChannels slotKey={BOT_SLOT} inBar={false} onOpenSearch={onOpenSearch} searchFallback={<span data-testid="search-fallback" />} />,
@@ -156,21 +156,7 @@ describe('BotLinkedChannels', () => {
     expect(first).toHaveTextContent('Ctrl+F')
     expect(first.nextElementSibling).toBe(screen.getByTestId('menu-separator'))
     fireEvent.click(first)
-    expect(onOpenSearch).toHaveBeenCalledTimes(1)
-  })
-
-  it('with a link, a lead row (a Bot\'s Working transcript) is the menu\'s first row in Search\'s place', () => {
-    const onLead = vi.fn()
-    renderWithProviders(
-      <BotLinkedChannels slotKey={BOT_SLOT} inBar={false} searchFallback={<span data-testid="search-fallback" />} leadRow={<button type="button" onClick={onLead}>Working transcript</button>} />,
-      { store: storeWith([slackLink()]) },
-    )
-    const first = screen.getByRole('menu').firstElementChild as HTMLElement
-    expect(first).toHaveTextContent('Working transcript')
-    expect(first.nextElementSibling).toBe(screen.getByTestId('menu-separator'))
-    expect(screen.queryByTestId('member-header-search')).toBeNull()
-    fireEvent.click(first)
-    expect(onLead).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(onOpenSearch).toHaveBeenCalledTimes(1))
   })
 
   it('with no chip, the header gets the Search button in its place', () => {

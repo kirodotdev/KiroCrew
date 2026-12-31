@@ -29,6 +29,7 @@ beforeEach(() => {
   // starts from the bridge's own answers.
   bridge.getMicStatus.mockReset()
   bridge.reportState.mockReset()
+  fx.stopVoice.mockReset()
 })
 
 afterEach(() => {
@@ -191,6 +192,15 @@ describe('desktop agent panel: the hands-free session', () => {
     }
   })
 
+  it('speech kept while only the icon shows is heard there, with what a press would send', async () => {
+    vi.spyOn(api, 'desktopAgentAddressed').mockResolvedValue('none')
+    fx.attends = false
+    await openSession()
+    say('did you see the game')
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-note-said')).toHaveTextContent('did you see the game'))
+    expect(screen.queryByTestId('desktop-agent-take-heard')).toBeNull()
+  })
+
   it('speech judged not meant for it sends nothing; Send with its words quoted, beside Stop listening within the time, takes it', async () => {
     const addressed = vi.spyOn(api, 'desktopAgentAddressed').mockResolvedValue('none')
     await openSession()
@@ -272,7 +282,7 @@ describe('desktop agent panel: the hands-free session', () => {
     })
     await viewIs('mark')
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') })) })
-    await screen.findByTestId('desktop-agent-caption')
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent('Click in Notes'))
     say('did you see the game')
     await screen.findByTestId('desktop-agent-take-heard')
     pressOn(screen.getByTestId(target))
@@ -282,7 +292,7 @@ describe('desktop agent panel: the hands-free session', () => {
     expect(within(screen.getByTestId('desktop-agent-kept-row')).getByTestId('desktop-agent-take-heard')).toBeInTheDocument()
   })
 
-  it('while words are kept on the run\'s face, the working ghost bobs on in the orb, and Stop stays first', async () => {
+  it('while words are kept on the run\'s face, the ghost works on in the orb, and Stop stays first', async () => {
     vi.spyOn(api, 'desktopAgentAddressed').mockResolvedValue('none')
     const view = await openSession()
     act(() => {
@@ -290,11 +300,11 @@ describe('desktop agent panel: the hands-free session', () => {
       view.store.dispatch(startServerTurn({ slot: SLOT, epoch: 0 }))
     })
     await viewIs('mark')
-    expect(screen.getByTestId('desktop-agent-ghost-bob')).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-ghost-body').dataset.desktopAgentLife).toBe('work')
     say('did you see the game')
     await screen.findByTestId('desktop-agent-take-heard')
     expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'working')
-    expect(screen.getByTestId('desktop-agent-ghost-bob')).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-ghost-body').dataset.desktopAgentLife).toBe('work')
     expect(screen.getAllByRole('button').map(b => b.dataset.testid)).toEqual(['desktop-agent-stop', 'desktop-agent-stop-listening', 'desktop-agent-take-heard'])
   })
 
@@ -330,13 +340,32 @@ describe('desktop agent panel: the hands-free session', () => {
       fx.setRecording?.(false)
     })
     const face = await screen.findByTestId('desktop-agent-voice-failed')
-    expect(within(face).getAllByRole('button').map(b => b.textContent)).toEqual([i18nT('components.voiceDisabledModal.open_settings'), i18nT('components.chatInput.type_label')])
+    expect(within(face).getAllByRole('button').map(b => b.textContent)).toEqual([i18nT('components.voiceDisabledModal.open_settings'), i18nT('components.chatInput.type_label'), ''])
     // The line names the way out, not another try, which would fail the same way.
     expect(screen.getByTestId('desktop-agent-voice-error')).toHaveTextContent(i18nT('components.voiceDisabledModal.model_not_downloaded_open_settings'))
     expect(fx.startVoice).toHaveBeenCalledTimes(1)
     fireEvent.click(within(face).getByTestId('desktop-agent-voice-download'))
     expect(fx.forwardToMain).toHaveBeenCalledExactlyOnceWith({ path: expect.stringContaining('voice') })
     expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
+    expect(fx.startVoice).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['its provider has no sign-in', 'stt_provider_unavailable', 'Not signed in to Acme. Sign in with your Acme account to use it.', '/settings/voice'],
+    ['the own model file is unusable', 'stt_custom_model_unusable', 'Your own speech model file could not be used.', '/settings/voice'],
+    ['Live conversation lacks a step', 'duplex_not_ready', 'Live conversation isn’t set up.', '/settings/computer-use'],
+  ])('the voice failed because %s: the words sent are the line, and Open settings stands in Retry\'s place', async (_why, code, reason, path) => {
+    await openSession()
+    act(() => {
+      fx.voiceError = reason
+      fx.voiceErrorCode = code
+      fx.setRecording?.(false)
+    })
+    const face = await screen.findByTestId('desktop-agent-voice-failed')
+    expect(within(face).getAllByRole('button').map(b => b.textContent)).toEqual([i18nT('components.voiceDisabledModal.open_settings'), i18nT('components.chatInput.type_label'), ''])
+    expect(screen.getByTestId('desktop-agent-voice-error')).toHaveTextContent(reason)
+    fireEvent.click(within(face).getByTestId('desktop-agent-voice-download'))
+    expect(fx.forwardToMain).toHaveBeenCalledExactlyOnceWith({ path })
     expect(fx.startVoice).toHaveBeenCalledTimes(1)
   })
 
@@ -350,7 +379,7 @@ describe('desktop agent panel: the hands-free session', () => {
     const retry = within(face).getByTestId('desktop-agent-voice-retry')
     expect(retry).toHaveAccessibleName(i18nT('pages.settings.computerUsePanel.retry'))
     // Retry, then Type instead: the reason's "try again" has its control first.
-    expect(within(face).getAllByRole('button').map(b => b.dataset.testid)).toEqual(['desktop-agent-voice-retry', 'desktop-agent-type-instead'])
+    expect(within(face).getAllByRole('button').map(b => b.dataset.testid)).toEqual(['desktop-agent-voice-retry', 'desktop-agent-type-instead', 'desktop-agent-hide'])
     expect(fx.startVoice).toHaveBeenCalledTimes(1)
     retry.focus()
     fireEvent.click(retry)
@@ -479,7 +508,7 @@ describe('desktop agent panel: the hands-free session', () => {
     act(() => { view.store.dispatch(setVoicePlaying(true)) })
     const again = within(row).getByTestId('desktop-agent-stop-listening')
     expect(again).toHaveAttribute('data-desktop-agent-slot', 'stop-reading')
-    expect(within(row).getAllByRole('button').map(b => b.dataset.testid)).toEqual(['desktop-agent-stop-listening'])
+    expect(within(row).getAllByRole('button').map(b => b.dataset.testid)).toEqual(['desktop-agent-stop-listening', 'desktop-agent-hide'])
     fx.stopSpeaking.mockClear()
     bridge.reportState.mockClear()
     fireEvent.click(again)
@@ -650,11 +679,11 @@ describe('desktop agent panel: the hands-free session', () => {
     if (wait === 'ask') {
       vi.spyOn(api, 'askDesktopAgent').mockImplementation(() => new Promise(resolve => {
         calls.push('ask')
-        answer = () => resolve({ ok: true, slot: SLOT, session_key: 'session-1' })
+        answer = () => resolve({ ok: true, slot: SLOT, session_key: 'session-1', stops: 0 })
       }))
     }
     say('Kiro, open Calculator')
-    if (wait === 'shell') await waitFor(() => expect(bridge.reportState).toHaveBeenCalledWith(expect.objectContaining({ live: true, listening: true })))
+    if (wait === 'shell') await waitFor(() => expect(bridge.reportState).toHaveBeenCalledWith(expect.objectContaining({ live: true, listening: true, tray: 'mic' })))
     if (wait === 'ask') await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledTimes(1))
     if (wait === 'summon') await waitFor(() => expect(fx.sendTurn).not.toHaveBeenCalled())
     return { view, answer: () => answer() }
@@ -676,13 +705,13 @@ describe('desktop agent panel: the hands-free session', () => {
     expect(fx.sendTurn).not.toHaveBeenCalled()
   })
 
-  it.each(sessionEnds)('%s while an utterance\'s ask is out sends nothing, releases the hold ask set going, and puts the words back', async (_end, end) => {
+  it.each(sessionEnds)('%s while an utterance\'s ask is out sends nothing, has no run to stop, and puts the words back', async (_end, end) => {
     const { answer } = await requestWaitingOn('ask')
     await end()
     await act(async () => { answer() })
-    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
-    expect(fx.sendTurn).not.toHaveBeenCalled()
     await waitFor(() => expect(field().value).toBe('open Calculator'))
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+    expect(fx.sendTurn).not.toHaveBeenCalled()
   })
 
   it('a Stop and then a screen lock while an utterance\'s ask is out send one stop, not two', async () => {
@@ -701,7 +730,7 @@ describe('desktop agent panel: the hands-free session', () => {
     say('Kiro, open Calculator')
     await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledTimes(1))
     await act(async () => { fireEvent.click(screen.getByTestId('desktop-agent-stop')) })
-    await act(async () => { answerAsk({ ok: true, slot: SLOT, session_key: 'session-1' }) })
+    await act(async () => { answerAsk({ ok: true, slot: SLOT, session_key: 'session-1', stops: 0 }) })
     expect(fx.sendTurn).not.toHaveBeenCalled()
     expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(field().value).toBe('open Calculator'))
@@ -854,7 +883,7 @@ describe('desktop agent panel: the hands-free session', () => {
     expect(fx.cancelVoice).not.toHaveBeenCalled()
   })
 
-  it('a finished run\'s mark fading with a reply read aloud and no session leaves the reply playing', async () => {
+  it('the panel hidden by the person\'s menu with a reply read aloud and no session leaves the reply playing', async () => {
     const view = mount(state('running'))
     await viewIs('mark')
     await waitFor(() => expect(bridge.onPanelHidden).toHaveBeenCalled())
@@ -867,10 +896,8 @@ describe('desktop agent panel: the hands-free session', () => {
         view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
       })
       fx.stopSpeaking.mockClear()
-      act(() => { vi.advanceTimersByTime(8_000) })
-      act(() => { vi.advanceTimersByTime(300) })
-      expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
-      // The shell's own hide event follows the panel's hide.
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(bridge.hidePanel).not.toHaveBeenCalled()
       act(() => panelHidden())
     } finally {
       vi.useRealTimers()
@@ -956,62 +983,176 @@ describe('desktop agent panel: the hands-free session', () => {
     expect(sentMessages()[0]).toMatchObject({ message: 'Kiro, open Calculator' })
   })
 
-  it('a run that ends while it is open gives way to the listening pill and keeps the panel up', async () => {
-    const view = await openSession()
-    act(() => {
-      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running'))
+  describe('the shortcut ends it after a run the person stopped, and the transcript is not over', () => {
+    const says = () => screen.getByTestId('desktop-agent-status').textContent
+    const ring = () => screen.queryByTestId('desktop-agent-ring')?.dataset.ring
+    const stopped = () => ({ ...state('stopped'), run: { state: 'stopped' as const, reason: 'person' as const, target_app: '' } })
+    /** Listen, hear *words* and press the shortcut: the capture is over, and what it sends waits. */
+    async function sentWith(words: string) {
+      const view = await openSession()
+      act(() => {
+        view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, stopped())
+        if (words) fx.host?.setInput(words)
+      })
+      fx.stopVoice.mockImplementation((intent?: string) => { if (intent === 'send') fx.sendWaits = true })
+      act(() => shortcut())
+      await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ live: true, listening: false })))
+      return view
+    }
+    /** The transcript is over, with nothing to send. */
+    async function settles() {
+      fx.sendWaits = false
+      act(() => { fx.setRecording?.(true) })
+      act(() => { fx.setRecording?.(false) })
+      await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ live: false })))
+    }
+
+    it('words it heard read as on their way until they are sent', async () => {
+      await sentWith('open Calculator')
+      expect(says()).toBe('Sending…')
+      expect(ring()).toBe('sending')
+      expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'working')
+      expect(field().value).toBe('open Calculator')
+      // It says so in plain sight, where Send and the switch stand, and once to a screen reader.
+      expect(screen.getByTestId('desktop-agent-sending')).toHaveTextContent('Sending…')
+      expect(screen.getByTestId('desktop-agent-sending')).toHaveAttribute('aria-hidden', 'true')
+      expect(screen.queryByTestId('desktop-agent-send')).toBeNull()
+      expect(screen.queryByTestId('desktop-agent-mode')).toBeNull()
+      // The end of the words is still to come: Enter does not send the part.
+      enter()
+      expect(api.askDesktopAgent).not.toHaveBeenCalled()
+      let answer: (value: { ok: true; slot: string; session_key: string; stops: number }) => void = () => {}
+      vi.spyOn(api, 'askDesktopAgent').mockImplementation(() => new Promise(resolve => { answer = resolve }))
+      fx.sendWaits = false
+      act(() => { fx.host?.onAutoSubmit() })
+      await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledTimes(1))
+      // The State still tells of the run before.
+      expect(says()).toBe('Sending…')
+      expect(ring()).toBe('sending')
+      await act(async () => { answer({ ok: true, slot: SLOT, session_key: 'session-1', stops: 0 }) })
+      await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+      expect(sentMessages()[0]).toMatchObject({ message: 'open Calculator' })
     })
-    await waitFor(() => expect(panel()).toHaveAttribute('data-view', 'mark'))
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
+
+    it('the icon shows them as going, not as a draft', async () => {
+      fx.attends = false
+      await sentWith('open Calculator')
+      expect(ring()).toBe('sending')
+      expect(says()).toBe('Sending…')
+      // The microphone's mark may still be on its way out.
+      expect(screen.queryAllByTestId('desktop-agent-icon-mark').map(mark => mark.dataset.mark)).not.toContain('draft')
+    })
+
+    it('words that are not sent after all stay in the field, and it reads Stopped', async () => {
+      await sentWith('open Calculator')
+      await settles()
+      expect(says()).toBe('Stopped')
+      expect(ring()).not.toBe('sending')
+      expect(field().value).toBe('open Calculator')
+      expect(screen.getByTestId('desktop-agent-send')).toBeInTheDocument()
+      expect(screen.queryByTestId('desktop-agent-sending')).toBeNull()
+    })
+
+    it('with nothing said it reads Stopped at once', async () => {
+      await sentWith('')
+      expect(says()).toBe('Stopped')
+    })
+
+    it('Stop listening sends nothing and reads Stopped', async () => {
+      const view = await openSession()
+      act(() => {
+        view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, stopped())
+        fx.host?.setInput('open Calculator')
+      })
+      fireEvent.click(screen.getByTestId('desktop-agent-stop-listening'))
+      await waitFor(() => expect(says()).toBe('Stopped'))
+      expect(ring()).not.toBe('sending')
+      expect(fx.sendTurn).not.toHaveBeenCalled()
+    })
+
+    it('the face of a run that ended meanwhile shows the words, not its ending', async () => {
+      const view = await openSession()
+      act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
+      await viewIs('mark')
       act(() => {
         view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+        view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('Notes is open.') }))
+        view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, stopped())
+      })
+      await waitFor(() => expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent('Stopped'))
+      act(() => { fx.host?.setInput('open Calculator') })
+      fx.stopVoice.mockImplementation((intent?: string) => { if (intent === 'send') fx.sendWaits = true })
+      act(() => shortcut())
+      await waitFor(() => expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent('open Calculator'))
+      expect(ring()).toBe('sending')
+      expect(says()).toBe('Sending…')
+      expect(screen.getByTestId('desktop-agent-sending')).toBeVisible()
+      // A screen reader hears those words too, not the reply of the run before.
+      expect(screen.getByTestId('desktop-agent-step-said').textContent).toBe('open Calculator')
+      await settles()
+      expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent('Stopped')
+      expect(screen.getByTestId('desktop-agent-step-said')).toHaveTextContent('Notes is open.')
+    })
+
+    it('the opened run that was stopped says Sending once to a screen reader', async () => {
+      const view = await openSession()
+      act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
+      await viewIs('mark')
+      act(() => {
+        view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+        view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, stopped())
+      })
+      await openIsland()
+      act(() => { fx.host?.setInput('open Calculator') })
+      fx.stopVoice.mockImplementation((intent?: string) => { if (intent === 'send') fx.sendWaits = true })
+      act(() => shortcut())
+      await waitFor(() => expect(says()).toBe('Sending…'))
+      expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Sending…')
+      expect(screen.getByTestId('desktop-agent-now')).toHaveAttribute('aria-hidden', 'true')
+    })
+
+    it('a run that answered keeps its reply in view, and the ring says that the words go', async () => {
+      const view = await openSession()
+      act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
+      await viewIs('mark')
+      act(() => {
         view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
         view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
       })
-      act(() => { vi.advanceTimersByTime(8_000) })
-      act(() => { vi.advanceTimersByTime(300) })
-      expect(bridge.hidePanel).not.toHaveBeenCalled()
-      expect(panel()).toHaveAttribute('data-view', 'pill')
-      expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'listening')
-    } finally {
-      vi.useRealTimers()
-    }
+      await waitFor(() => expect(screen.getByTestId('desktop-agent-caption')).toHaveTextContent('It is 4.'))
+      act(() => { fx.host?.setInput('open Calculator') })
+      fx.stopVoice.mockImplementation((intent?: string) => { if (intent === 'send') fx.sendWaits = true })
+      act(() => shortcut())
+      await waitFor(() => expect(says()).toBe('Sending…'))
+      expect(ring()).toBe('sending')
+      expect(screen.getByTestId('desktop-agent-sending')).toBeVisible()
+      expect(screen.getByTestId('desktop-agent-caption')).toHaveTextContent('It is 4.')
+      expect(screen.getByTestId('desktop-agent-step-said')).toHaveTextContent('Done · It is 4.')
+      await openIsland()
+      expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Done')
+      expect(screen.getByTestId('desktop-agent-now')).not.toHaveAttribute('aria-hidden')
+    })
   })
 
-  it('a run that ends while it is open never fades the panel out: what it ended with stays in full until the listening pill takes its place', async () => {
+  it('a run that ends while it is open leaves the microphone on the icon, and how it ended once the listening is over', async () => {
+    fx.attends = false
     const view = await openSession()
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
+    await viewIs('orb')
+    const mark = () => screen.queryByTestId('desktop-agent-icon-mark')?.dataset.mark
+    expect(mark()).toBe('mic')
     act(() => {
-      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running'))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
     })
-    await waitFor(() => expect(panel()).toHaveAttribute('data-view', 'mark'))
-    // The opacity of each element that holds the surface, up to the panel's frame.
-    const surface = screen.getByTestId('desktop-agent-surface')
-    const held = () => {
-      const opacities: string[] = []
-      for (let node = surface.parentElement; node && node !== screen.getByTestId('desktop-agent-frame'); node = node.parentElement) opacities.push(node.style.opacity)
-      return opacities.filter(opacity => opacity !== '' && opacity !== '1')
-    }
-    const frame = () => act(async () => { await new Promise(resolve => { requestAnimationFrame(resolve) }) })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      act(() => {
-        view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
-        view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
-        view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
-      })
-      act(() => { vi.advanceTimersByTime(8_000) })
-      expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-fading', 'true')
-      await frame()
-      await frame()
-      expect(held()).toEqual([])
-      act(() => { vi.advanceTimersByTime(300) })
-      expect(panel()).toHaveAttribute('data-view', 'pill')
-      await frame()
-      expect(held()).toEqual([])
-    } finally {
-      vi.useRealTimers()
-    }
+    await waitFor(() => expect(panel()).toHaveAttribute('data-live', 'false'))
+    expect(mark()).toBe('mic')
+    expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'listening')
+    expect(bridge.hidePanel).not.toHaveBeenCalled()
+    escape()
+    escape()
+    await waitFor(() => expect(mark()).toBe('done'))
   })
 
   it('Computer Use turned off closes it', async () => {
@@ -1160,17 +1301,14 @@ describe('desktop agent panel: the hands-free session', () => {
           view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
           view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
         })
-        act(() => { vi.advanceTimersByTime(8_000) })
-        act(() => { vi.advanceTimersByTime(300) })
       } finally {
         vi.useRealTimers()
       }
-      expect(panel()).toHaveAttribute('data-view', 'pill')
       fx.startFails = fails
       act(() => { fx.setRecording?.(false) })
       await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ live: false, listening: false })))
       if (fails === 'error') {
-        expect(await screen.findByTestId('desktop-agent-voice-error')).toHaveTextContent(i18nT('hooks.mic.could_not_start_the_microphone'))
+        expect(await screen.findByTestId('desktop-agent-ending-error')).toHaveTextContent(i18nT('hooks.mic.could_not_start_the_microphone'))
         expect(screen.queryByText(i18nT('desktopAgent.panel.listening_ended'))).not.toBeInTheDocument()
       } else {
         expect(await screen.findByText(i18nT('desktopAgent.panel.listening_ended'))).toBeInTheDocument()

@@ -17,6 +17,7 @@ from aiohttp import web
 from aiohttp.multipart import BodyPartReader
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.config import bots_missing
 from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.dashboard import part_stream
 from kiro_crew.dashboard.folder_portability import live_folder_merge
@@ -629,16 +630,20 @@ async def api_portability_import(request: web.Request) -> web.Response:
         # The running gateway's notification-settings store, so restored mutes apply at
         # once instead of being written back over by its in-memory copy.
         channel_settings = getattr(request.app.get("state"), "notification_channel_settings", None)
-        summary = await asyncio.to_thread(
-            apply_import_zip,
-            zip_path,
-            mode,
-            channel_settings=channel_settings,
-            folder_merge=live_folder_merge(request.app.get("state"), asyncio.get_running_loop()),
-            memory_only=memory_only or manifest_is_memory_only(manifest),
-            agent_templates=picked_templates,
-            include_settings=include_settings,
-        )
+        # The owner picked other settings, so Bots that go with the old ones are no loss.
+        with bots_missing.owner_replaces() if include_settings else contextlib.nullcontext():
+            summary = await asyncio.to_thread(
+                apply_import_zip,
+                zip_path,
+                mode,
+                channel_settings=channel_settings,
+                folder_merge=live_folder_merge(
+                    request.app.get("state"), asyncio.get_running_loop()
+                ),
+                memory_only=memory_only or manifest_is_memory_only(manifest),
+                agent_templates=picked_templates,
+                include_settings=include_settings,
+            )
 
         # `staging` is recorded here, not only returned. Nothing renders it, and
         # whether an import was pinned, mixed or unpinned is a security property of the
@@ -691,6 +696,19 @@ async def api_portability_import(request: web.Request) -> web.Response:
             error=str(e),
         )
         return web.json_response({"ok": False, "code": code, "error": str(e)}, status=409)
+    except pinned_fs.PinnedPathRefusal as e:
+        # A file in the data home could not be replaced safely; the sentence says which one and
+        # what to do, as `kirocrew restore` prints it.
+        logger.warning("Import refused: %s", e)
+        _sel().log_api_access(
+            caller=caller,
+            operation="portability.import",
+            outcome="denied",
+            error=str(e),
+        )
+        return web.json_response(
+            {"ok": False, "code": "import_path_refused", "error": str(e)}, status=409
+        )
     except Exception as e:
         logger.exception("Import failed")
         _sel().log_api_access(

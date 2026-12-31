@@ -467,6 +467,13 @@ async def _post_message(request: web.Request) -> web.Response:
         # As the app, never the owner: no announcement, so no owner lead.
         return await _post_as_app(app, channel, {"text": text})
     chat = _chat()
+    if request.get(_HOME_KEY):
+        from kiro_crew.channel_host import bot_messaging
+        from kiro_crew.channel_host.bot_grant import takes_home_name
+
+        # Its Bot could only answer through the outside server that took the name.
+        if takes_home_name(dict(chat.bots).get(bot_messaging.home_bot(channel), "")):
+            raise _Refused(400, "invalid_request", bot_messaging.HOME_NAME_TAKEN)
     person = _person(request)
     args: dict[str, Any] = {"person": person, "conversation": channel, "text": text}
     # Announced first: the event can reach a Bot before this call returns. The

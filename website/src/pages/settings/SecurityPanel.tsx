@@ -18,6 +18,7 @@
  * - `SecurityPanelGovernance.tsx`: Governance policy
  * Callers import from this file; an owner never imports it.
  */
+import OwnerOnly from '../../components/OwnerOnly'
 import React, { Suspense, lazy, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -42,6 +43,7 @@ import { SafetySwitchesSection } from './SecurityPanelSafetySwitches'
 import { BrowserSecuritySection } from './SecurityPanelBrowser'
 import { FEATURES, LayersSection } from './SecurityPanelLayers'
 import { GovernancePolicyViewer } from './SecurityPanelGovernance'
+import { BotsMissingCards, type BotsRestored } from './SecurityPanelBotsMissing'
 import { ConfigPendingCards } from './SecurityPanelConfigPending'
 import { ApprovalModesSection } from './SecurityPanelApprovalModes'
 export { trustFailureMessage, registryTrustFailureMessage } from './SecurityPanelTrust'
@@ -192,6 +194,8 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
   // Lifted for the same reason as denyDraft: the rules section unmounts on rail
   // navigation, which would discard a half-typed note.
   const [denyNoteDraft, setDenyNoteDraft] = useState('')
+  // Lifted too: a phone moves the banner when a section opens.
+  const [botsRestored, setBotsRestored] = useState<BotsRestored | null>(null)
 
   // Rail summaries. Both reads are shared cache entries with the sections that
   // own them, so the rail adds no extra request.
@@ -285,9 +289,9 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
       listLabel={i18nT('pages.settings.securityPanel.security_sections')}
       backLabel={i18nT('settings.tabs.security.label')}
       basePath={basePath}
-      // Settings files edited outside the dashboard: pinned above every section,
-      // so the bell note's link lands on it whichever section is open.
-      banner={<ConfigPendingCards />}
+      // Missing Bots, and settings files edited outside the dashboard: pinned above
+      // every section, so a bell note's link lands on them whichever section is open.
+      banner={<><BotsMissingCards restored={botsRestored} onRestored={setBotsRestored} /><ConfigPendingCards /></>}
     >
       {active => {
         const key = active as SecuritySectionKey | null
@@ -308,7 +312,9 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
               </SettingsSection>
             )}
             {key === 'soft_confirm' && <SoftConfirmSection />}
-            {key === 'rules' && <DeniedCommandsSection draft={denyDraft} onDraftChange={setDenyDraft} noteDraft={denyNoteDraft} onNoteDraftChange={setDenyNoteDraft} />}
+            {key === 'rules' && (
+              <DeniedCommandsSection draft={denyDraft} onDraftChange={setDenyDraft} noteDraft={denyNoteDraft} onNoteDraftChange={setDenyNoteDraft} />
+            )}
             {key === 'tailnet' && (
               <SettingsSection title={i18nT('pages.settings.securityPanel.tailnet_section')}>
                 <TailnetOriginCard />
@@ -316,7 +322,7 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
             )}
             {key === 'apps' && (
               <SettingsSection title={i18nT('pages.settings.securityPanel.third_party_apps_section')} hint={i18nT('pages.settings.securityPanel.trustedApps.description')}>
-                <ThirdPartyAppsCard />
+                <OwnerOnly action="security_policy.write" askAgent><ThirdPartyAppsCard /></OwnerOnly>
               </SettingsSection>
             )}
             {key === 'registries' && (
@@ -325,13 +331,13 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
               </SettingsSection>
             )}
             {key === 'redaction' && <RedactionSection />}
-            {key === 'bodyFields' && <BodyFieldsSection />}
+            {key === 'bodyFields' && <OwnerOnly action="security_policy.write"><BodyFieldsSection /></OwnerOnly>}
             {key === 'safety' && <SafetySwitchesSection />}
             {key === 'browser' && <BrowserSecuritySection />}
             {key === 'ssh_agent' && (
               <SettingsSection title={i18nT('pages.settings.securityPanel.ssh_agent_section')}>
                 <Suspense fallback={<div className="h-24" aria-hidden />}>
-                  <SshAgentConsentCard />
+                  <OwnerOnly action="owner_credentials.consent" askAgent><SshAgentConsentCard /></OwnerOnly>
                 </Suspense>
               </SettingsSection>
             )}
