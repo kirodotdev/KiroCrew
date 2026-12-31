@@ -18149,6 +18149,8 @@
         "loops_on_schedule_effect": "Desligar muda só os novos.",
         "wake_policy_at_claim": "Verificar de novo mensagens agendadas em espera",
         "wake_policy_at_claim_effect": "Ativado, a que não é mais permitida nunca é executada.",
+        "missed_minute_at_start": "Enviar uma mensagem repetida perdida enquanto o {{productName}} estava parado",
+        "missed_minute_at_start_effect": "Ativado, uma prevista nos 10 minutos antes de o {{productName}} iniciar chega uma vez, atrasada. Desativado, é ignorada.",
         "failed_to_confirm": "Não foi possível confirmar que “{{name}}” foi salvo.",
         "lts_unavailable": "Não está nesta edição: esta edição não o executa.",
         "lts_saved_on": "Não está nesta edição: esta edição não o executa. Ainda está salvo como ligado; Desligar apaga esse valor salvo.",

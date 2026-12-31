@@ -18149,6 +18149,8 @@
         "loops_on_schedule_effect": "La désactivation ne change que les nouvelles.",
         "wake_policy_at_claim": "Revérifier les messages programmés en attente",
         "wake_policy_at_claim_effect": "Activé, celui qui n’est plus autorisé ne s’exécute jamais.",
+        "missed_minute_at_start": "Envoyer un message répété manqué pendant que {{productName}} était arrêté",
+        "missed_minute_at_start_effect": "Activé, un message prévu dans les 10 minutes avant le démarrage de {{productName}} arrive une fois, en retard. Désactivé, il est ignoré.",
         "failed_to_confirm": "Impossible de confirmer que « {{name}} » a été enregistré.",
         "lts_unavailable": "Pas dans cette édition : cette édition ne l’exécute pas.",
         "lts_saved_on": "Pas dans cette édition : cette édition ne l’exécute pas. Il reste enregistré comme activé ; Désactiver efface cette valeur enregistrée.",
