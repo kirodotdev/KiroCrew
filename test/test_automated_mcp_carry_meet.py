@@ -414,7 +414,7 @@ def test_an_unpooled_step_carries_only_what_it_names(home, monkeypatch, opts, ca
     async def nothing(*_a, **_k):
         return None
 
-    async def step(provider, prompt, **_k):
+    async def step(provider, prompt, hooks=None, **_k):
         return "done"
 
     monkeypatch.setattr(agent_pool, "vet_step_spawn", vet)
