@@ -416,6 +416,7 @@ async def _binding_rebuild_allowed(turn) -> bool:
 async def _on_process_died(turn: _ChatTurn, exc) -> None:
     """The session's process died under the turn."""
     from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.dashboard.failed_job_turns import cut_by_engine_death
 
     _prompt_depth = turn._prompt_depth
     slot = turn.slot
@@ -541,6 +542,16 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
                 meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SHARED_RUNTIME_RESTARTING),
             )
             turn.died_notice = "chat_stopped_agent_restarting"
+    elif cut_by_engine_death(turn):
+        slot.append(
+            "error",
+            gn.GATEWAY_CONNECTION_LOST_RETRYING_TEXT,
+            "msg msg-err",
+            meta={
+                "kind": TRANSIENT_RETRY_KIND,
+                **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONNECTION_LOST_RETRYING),
+            },
+        )
     else:
         slot.append(
             "error",

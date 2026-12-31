@@ -735,7 +735,10 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             return _app_unscoped()
         slot_name = chat_names.ClearedName(f"oai-{completion_id}")
         freshly_created = True
-        slot = state.get_or_create_slot(slot_name)
+        # A person's new chat runs in its Bot's workspace. A caller that is not signed in
+        # as one (the internal secret, whatever holds it) keeps the default one.
+        place = "default" if request.get("internal_auth") is True else None
+        slot = state.get_or_create_slot(slot_name, workspace=place)
         # One request's slot, popped when it returns: nobody views its card.
         slot._dashboard_card_exempt = True
 

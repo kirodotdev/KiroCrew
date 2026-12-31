@@ -515,6 +515,7 @@ def test_summary_memo_is_not_stored_for_a_meta_of_empty_strings(state: Dashboard
         ({"role": "error", "ts": "3", "meta": {"kind": "transient_retry"}}, ("1", "3", False)),
         ({"role": "assistant", "ts": "3", "meta": {"kind": "compaction"}}, ("1", "3", False)),
         *(({"role": role, "ts": "3"}, ("1", "3", False)) for role in ("inject", "system", "tool")),
+        ({"role": "notice", "ts": "3", "meta": {"kind": "conversation_reset"}}, ("1", "2", False)),
         ({"role": "user", "content": "next", "ts": "3"}, ("1", "2", False)),
         ({"role": "assistant", "ts": "3", "meta": RECYCLE_NOTICE}, ("1", "2", False)),
     ],

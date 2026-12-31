@@ -1,23 +1,22 @@
 /**
  * Which face the desktop agent panel shows (`useIslandView`): the icon while
- * nobody attends to it, whatever its state; else the pill, the mark for a live
- * run, the island the mark opens, a card that opens the island and closes it
- * once answered, an error that opens it, and how a run ended with whether it is
- * unread. What the person opened closes, and what they read is over, as their
- * attention ends. Plus the pure rulings the mark reads (`desktopAgentIsland.ts`).
+ * nobody attends to it, with its one line while a run is live; else the field, or
+ * the run or a card, and how a run ended with whether it is unread. What they read
+ * is over as their attention ends. Plus the pure rulings the icon and the pill read
+ * (`desktopAgentIsland.ts`).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import { useLayoutEffect } from 'react'
 import type { DesktopAgentStep } from './desktopAgentSteps'
 import { islandEnding, STOPPED_MS, useIslandView, type IslandViewInputs } from './useIslandView'
-import { ghostMood, GHOST_POSE, markMood, markWordKey } from './desktopAgentIsland'
+import { endingWordKey, ghostMood, GHOST_POSE, markMood } from './desktopAgentIsland'
 
 const step = (id: string, extra: Partial<DesktopAgentStep> = {}): DesktopAgentStep =>
   ({ id, tool: 'computer_click', app: 'Notes', key: '', done: true, failed: false, ...extra })
 
 const idle = (): IslandViewInputs => ({
-  live: false, chat: 'desktop-1', steps: [], reply: '', replyLast: true, request: '', reason: '', failure: '', alert: '', inView: true, cardUp: false, cardFace: false, summons: 0, attended: true, held: true, empty: true,
+  live: false, chat: 'desktop-1', steps: [], reply: '', replyLast: true, request: '', reason: '', failure: '', inView: true, cardUp: false, cardFace: false, summons: 0, attended: true, goesOn: false, waiting: false,
 })
 
 function render(initial: Partial<IslandViewInputs> = {}) {
@@ -41,18 +40,15 @@ beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers() })
 
 describe('useIslandView: a second request in the same chat', () => {
-  it('shows no step of the run before while its words are on their way, and its own once they come', () => {
+  it('knows that the feed is still the run before\'s until its own request is in', () => {
     const { set, now } = render()
     set({ live: true, request: 'open Notes', steps: [step('a')] })
     expect(now().stale).toBe(false)
     set({ live: false })
-    // The send: live again, and the feed is still the first run's.
     set({ live: true })
     expect(now().stale).toBe(true)
-    expect(now().caption).toBe('')
     set({ request: 'open Mail', steps: [] })
     expect(now().stale).toBe(false)
-    expect(now().caption).toBe('')
   })
 })
 
@@ -112,7 +108,6 @@ describe('useIslandView: runs in a row in one chat', () => {
     unread: () => {},
     read: v => { v.set({ attended: true }); v.set({ attended: false }) },
     'read as it came': v => { v.set({ attended: true }) },
-    expanded: v => { v.set({ attended: true }); act(() => { v.now().expand() }) },
   }
   /** Run *n*: sent, on its way with the feed still the run's before, then its own steps, then its end. */
   function runs(v: View, n: number, kind: Kind) {
@@ -146,107 +141,52 @@ describe('useIslandView: runs in a row in one chat', () => {
 })
 
 describe('useIslandView: the faces', () => {
-  it('is the pill while nothing runs, and the mark once a run is live', () => {
+  it('attended, it is the field while nothing runs and the run once one is live', () => {
     const { set, now } = render()
     expect(now().view).toBe('pill')
     set({ live: true })
-    expect(now().view).toBe('mark')
-    expect(now().expanded).toBe(false)
-  })
-
-  it('the mark opens into the island, and closes back to the mark', () => {
-    const { set, now } = render()
-    set({ live: true })
-    act(() => now().expand())
     expect(now().view).toBe('island')
-    expect(now().expanded).toBe(true)
-    act(() => now().collapse())
-    expect(now().view).toBe('mark')
-  })
-
-  it('a card the run waits on opens the island by itself and closes it once answered', () => {
-    const { set, now } = render()
-    set({ live: true })
-    set({ cardUp: true })
-    expect(now().view).toBe('island')
-    // Closing does nothing while the card waits.
-    act(() => now().collapse())
-    expect(now().view).toBe('island')
-    set({ cardUp: false })
-    expect(now().view).toBe('mark')
-  })
-
-  it('a card left when nothing runs still shows, in the island', () => {
-    const { set, now } = render()
-    set({ cardUp: true })
-    expect(now().view).toBe('island')
-    set({ cardUp: false })
-    expect(now().view).toBe('pill')
-  })
-
-  it('an error during a run opens the island once; the person may close it', () => {
-    const { set, now } = render()
-    set({ live: true })
-    set({ alert: 'Could not send that.' })
-    expect(now().view).toBe('island')
-    act(() => now().collapse())
-    expect(now().view).toBe('mark')
-    // An error while nothing runs stays on the pill.
-    set({ live: false, alert: '' })
-    set({ alert: 'Still working on the last request' })
-    expect(now().view).not.toBe('mark')
   })
 
   it('a capture\'s error at a run\'s end shows and leaves a run that answered done; the run\'s own failure leaves it not done', () => {
     const answered = { live: false, steps: [step('a')], reply: 'It is 4.', reason: 'done' }
     const capture = render()
     capture.set({ live: true })
-    capture.set({ ...answered, alert: 'Listening stopped' })
+    capture.set({ ...answered })
     expect(capture.now().ending).toBe('done')
     const own = render()
     own.set({ live: true })
-    own.set({ ...answered, failure: 'Could not send that.', alert: 'Could not send that.' })
+    own.set({ ...answered, failure: 'Could not send that.' })
     expect(own.now().ending).toBe('not-done')
   })
 
   it('an error at a run\'s end is never its caption: the reply, or else the failed step\'s words', () => {
     const capture = render()
     capture.set({ live: true })
-    capture.set({ live: false, steps: [step('a')], reply: '', reason: 'done', alert: 'Listening stopped' })
+    capture.set({ live: false, steps: [step('a')], reply: '', reason: 'done' })
     expect(capture.now().ending).toBe('done')
     expect(capture.now().caption).toBe('')
     const own = render()
     own.set({ live: true })
-    own.set({ live: false, steps: [step('a')], reason: 'done', failure: 'Could not send that.', alert: 'Could not send that.' })
+    own.set({ live: false, steps: [step('a')], reason: 'done', failure: 'Could not send that.' })
     expect(own.now().ending).toBe('not-done')
     expect(own.now().caption).toBe('')
   })
 
-  it('a new run starts at the mark, closed, whatever the last one left open', () => {
-    const { set, now } = render()
-    set({ live: true })
-    act(() => now().expand())
-    set({ live: false, steps: [step('a')], reply: 'Done.' })
-    expect(now().view).toBe('island')
-    set({ live: true, steps: [], reply: '' })
-    expect(now().view).toBe('mark')
-    expect(now().ending).toBeNull()
-  })
-
-  it('a summons shows the pill, whatever the mark was showing, once the ending was seen', () => {
+  it('a summons shows the field once the ending was seen', () => {
     const { set, now } = render()
     set({ live: true, steps: [step('a')] })
     set({ live: false, reply: 'It is 4.' })
-    expect(now().view).toBe('mark')
+    expect(now().view).toBe('island')
     set({ summons: 1 })
     expect(now().view).toBe('pill')
     expect(now().caption).toBe('')
   })
 
   it.each([
-    ['in the render the send ends', [{ live: false, alert: 'Still working on the last request' }]],
+    ['in the render the send ends', [{ live: false }]],
     ['after a request row came and went', [{ request: 'r2', steps: [], reply: '' }, { request: 'r1', steps: [step('a')], reply: 'It is 4.' }, { live: false }]],
-  ] as const)('a span that ends on the feed it started on is no run\'s ending, %s: the pill, not the earlier run\'s mark', (_when, ends) => {
+  ] as const)('a span that ends on the feed it started on is no run\'s ending, %s: the field, not the earlier run', (_when, ends) => {
     const { set, now } = render({ request: 'r1', steps: [step('a')], reply: 'It is 4.', reason: 'done' })
     set({ summons: 1 })
     expect(now().view).toBe('pill')
@@ -256,24 +196,24 @@ describe('useIslandView: the faces', () => {
     expect(now().ending).toBeNull()
   })
 
-  it('a new request that comes to the same reply ends on its mark', () => {
+  it('a new request that comes to the same reply ends as a run of its own', () => {
     const { set, now } = render({ request: 'r1', reply: 'It is 4.', reason: 'done' })
     set({ live: true })
     set({ request: 'r2', reply: '' })
     set({ reply: 'It is 4.' })
     set({ live: false })
-    expect(now().view).toBe('mark')
+    expect(now().view).toBe('island')
     expect(now().ending).toBe('done')
   })
 
-  it('a panel that opens on a live run ends on that run\'s mark', () => {
+  it('a panel that opens on a live run ends on that run', () => {
     const { set, now } = render({ live: true, steps: [step('a')], reply: 'Done.', reason: 'done' })
     set({ live: false })
-    expect(now().view).toBe('mark')
+    expect(now().view).toBe('island')
     expect(now().ending).toBe('done')
   })
 
-  it('a run that ends goes from its mark straight to its ending: no render in between shows the pill', () => {
+  it('a run that ends goes straight to its ending: no render in between shows the field', () => {
     const seen: string[] = []
     let props = { ...idle(), live: true, steps: [step('a')] }
     const hook = renderHook((p: IslandViewInputs) => {
@@ -285,11 +225,11 @@ describe('useIslandView: the faces', () => {
     props = { ...props, live: false, reply: 'Done.' }
     hook.rerender(props)
     expect(seen.length).toBeGreaterThan(0)
-    expect(seen.filter(view => view !== 'mark')).toEqual([])
+    expect(seen.filter(view => view !== 'island')).toEqual([])
     expect(hook.result.current.ending).toBe('done')
   })
 
-  it('a run that ends with nothing to show goes back to the pill', () => {
+  it('a run that ends with nothing to show goes back to the field', () => {
     const { set, now } = render()
     set({ live: true })
     set({ live: false })
@@ -299,7 +239,7 @@ describe('useIslandView: the faces', () => {
 })
 
 describe('useIslandView: what an ending says', () => {
-  it('says nothing while the run is live: the newest step is the row\'s own', () => {
+  it('says nothing while the run is live', () => {
     const { set, now } = render()
     set({ live: true, steps: [step('a')] })
     expect(now().caption).toBe('')
@@ -312,24 +252,23 @@ describe('useIslandView: what an ending says', () => {
     act(() => { vi.advanceTimersByTime(24 * 3_600_000) })
     expect([now().view, now().ending, now().unread, now().caption]).toEqual(['orb', 'done', 'done', 'It is 4.'])
     set({ attended: true })
-    expect([now().view, now().unread, now().caption]).toEqual(['mark', null, 'It is 4.'])
+    expect([now().view, now().unread, now().caption]).toEqual(['island', null, 'It is 4.'])
     act(() => { vi.advanceTimersByTime(3_600_000) })
-    expect(now().view).toBe('mark')
+    expect(now().view).toBe('island')
     set({ attended: false })
     expect([now().view, now().ending, now().caption]).toEqual(['orb', null, ''])
   })
 
-  it('a run that ends while the person has it open stays open until they leave it', () => {
+  it('a run that ends while the person looks at it stays until they leave it', () => {
     const { set, now } = render()
     set({ live: true, request: 'r1', steps: [step('a')] })
-    act(() => { now().expand() })
     set({ live: false, reply: 'Done.', reason: 'done' })
     act(() => { vi.advanceTimersByTime(3_600_000) })
     expect([now().view, now().unread]).toEqual(['island', null])
     set({ attended: false })
     expect([now().view, now().ending]).toEqual(['orb', null])
-    set({ attended: true, held: false })
-    expect(now().view).toBe('orb')
+    set({ attended: true })
+    expect(now().view).toBe('pill')
   })
 
   it('a run whose last step failed says that step, not words from before it; words after it say why', () => {
@@ -342,10 +281,9 @@ describe('useIslandView: what an ending says', () => {
     }
   })
 
-  it('an opened run that ends while nobody can see the panel stays unread, and the next summons opens it', () => {
+  it('a run that ends while nobody can see the panel stays unread, and the next summons opens it', () => {
     const { set, now } = render()
     set({ live: true, request: 'r1', steps: [step('a')] })
-    act(() => { now().expand() })
     set({ inView: false })
     set({ live: false, reply: 'Done.', reason: 'done' })
     expect(now().unread).toBe('done')
@@ -355,7 +293,7 @@ describe('useIslandView: what an ending says', () => {
     expect([now().view, now().unread]).toEqual(['island', null])
   })
 
-  it('an opened run that waits for the window\'s room reads no ending: left again it is unread still, and shown it is read', () => {
+  it('a run that waits for the window\'s room reads no ending: left again it is unread still, and shown it is read', () => {
     const r = render({ attended: false })
     r.set({ live: true, steps: [step('a')] })
     r.set({ live: false, reply: 'It is 4.', reason: 'done' })
@@ -363,16 +301,10 @@ describe('useIslandView: what an ending says', () => {
     r.set({ summons: 1, attended: true })
     expect([r.now().view, r.now().unread]).toEqual(['island', 'done'])
     r.set({ attended: false })
-    // The icon keeps its mark, and a hover the reply.
+    // The icon keeps its mark, and the next look the reply.
     expect([r.now().view, r.now().unread, r.now().ending]).toEqual(['orb', 'done', 'done'])
-    r.set({ attended: true, held: false })
-    expect([r.now().view, r.now().caption]).toEqual(['mark', 'It is 4.'])
-    r.set({ attended: false })
-    act(() => r.now().expand())
-    r.set({ attended: false })
-    expect([r.now().unread, r.now().ending]).toEqual(['done', 'done'])
-    r.set({ summons: 2, attended: true, held: true })
-    expect([r.now().view, r.now().unread]).toEqual(['island', 'done'])
+    r.set({ attended: true })
+    expect([r.now().view, r.now().unread, r.now().caption]).toEqual(['island', 'done', 'It is 4.'])
     r.waits.room = false
     r.set({})
     expect(r.now().unread).toBeNull()
@@ -397,7 +329,7 @@ describe('useIslandView: what an ending says', () => {
     r.set({ live: true, steps: [step('a')] })
     r.set({ inView: false })
     r.set({ live: false, reply: 'It is 4.', reason: 'done' })
-    expect([r.now().view, r.now().unread]).toEqual(['mark', 'done'])
+    expect([r.now().view, r.now().unread]).toEqual(['island', 'done'])
   })
 
   it('a summons that shows a card over an unread ending leaves it unread until the run shows', () => {
@@ -417,12 +349,12 @@ describe('useIslandView: what an ending says', () => {
     expect(now().caption).toBe('I added milk to your note.')
   })
 
-  it('a stop the person made says so on the icon for a moment, and rests; on the face it stays while they look', () => {
+  it('a stop the person made says so on the icon for a moment, and rests; on the pill it stays while they look', () => {
     const { set, now } = render()
     set({ live: true, steps: [step('a')] })
     set({ live: false, reason: 'person' })
     act(() => { vi.advanceTimersByTime(STOPPED_MS * 2) })
-    expect([now().view, now().ending]).toEqual(['mark', 'stopped'])
+    expect([now().view, now().ending]).toEqual(['island', 'stopped'])
     set({ attended: false })
     expect(now().ending).toBeNull()
     const away = render({ attended: false })
@@ -433,16 +365,15 @@ describe('useIslandView: what an ending says', () => {
     expect(away.now().ending).toBeNull()
   })
 
-  it('an ending that is not done keeps what it says until the person opens it', () => {
+  it('an ending that is not done keeps what it says until the person looks', () => {
     const { set, now } = render({ attended: false })
     set({ live: true, steps: [step('a', { failed: true })] })
     set({ live: false })
     act(() => { vi.advanceTimersByTime(3_600_000) })
     expect([now().ending, now().caption]).toEqual(['not-done', 'Click in Notes'])
     set({ attended: true })
-    expect(now().view).toBe('mark')
-    act(() => now().expand())
-    expect(now().view).toBe('island')
+    expect([now().view, now().unread, now().caption]).toEqual(['island', null, 'Click in Notes'])
+    set({ attended: false })
     expect(now().ending).toBeNull()
   })
 })
@@ -478,14 +409,11 @@ describe('the island\'s rulings', () => {
     }
   })
 
-  it('the mark\'s word: what a live run does, or how it ended', () => {
-    expect(markWordKey('working', true, null)).toBe('desktopAgent.panel.status_working')
-    expect(markWordKey('paused', true, null)).toBe('desktopAgent.panel.status_paused')
-    expect(markWordKey('stopped', true, null)).toBe('desktopAgent.panel.status_stopping')
-    expect(markWordKey('done', false, 'done')).toBe('desktopAgent.panel.status_done')
-    expect(markWordKey('stopped', false, 'stopped')).toBe('desktopAgent.panel.status_stopped')
-    expect(markWordKey('done', false, 'not-done')).toBe('desktopAgent.panel.step_not_done')
-    expect(markWordKey('done', false, 'needs-you')).toBe('pages.chatSidebar.needsMeCard.needs_you')
+  it('an ending\'s word', () => {
+    expect(endingWordKey('done')).toBe('desktopAgent.panel.status_done')
+    expect(endingWordKey('stopped')).toBe('desktopAgent.panel.status_stopped')
+    expect(endingWordKey('not-done')).toBe('desktopAgent.panel.step_not_done')
+    expect(endingWordKey('needs-you')).toBe('pages.chatSidebar.needsMeCard.needs_you')
   })
 
   it('the mark\'s pose: how the run ended, whatever the status line says', () => {
@@ -514,46 +442,23 @@ describe('the island\'s rulings', () => {
 })
 
 describe('useIslandView: the icon', () => {
-  const STATES: [string, Partial<IslandViewInputs>, string][] = [
-    ['nothing at all', {}, 'pill'],
-    ['a draft, a notice or a microphone that is on', { empty: false }, 'pill'],
-    ['a live run', { live: true }, 'mark'],
-    ['a card', { live: true, cardUp: true, cardFace: true }, 'island'],
-    ['an error during a run', { live: true, alert: 'Could not send that.' }, 'island'],
+  const STATES: [string, Partial<IslandViewInputs>, string, string][] = [
+    ['nothing at all', {}, 'orb', 'pill'],
+    ['a live run', { live: true }, 'mark', 'island'],
+    ['a card in a run', { live: true, cardUp: true, cardFace: true }, 'mark', 'island'],
+    ['a card left with no run', { cardUp: true, cardFace: true }, 'mark', 'island'],
+    ['a notice left with no run', { cardUp: true }, 'orb', 'island'],
   ]
-  it.each(STATES)('with %s it is all the panel shows until the person attends, and again after', (_what, input, face) => {
+  it.each(STATES)('with %s it is all the panel shows until the person attends, and again after', (_what, input, away, face) => {
     const { set, now } = render({ attended: false })
     set(input)
     act(() => { vi.advanceTimersByTime(3_600_000) })
-    expect(now().view).toBe('orb')
-    set({ attended: true })
-    expect(now().view).toBe(face)
-    set({ attended: false })
-    expect(now().view).toBe('orb')
-    set({ attended: true })
-    expect(now().view).toBe(face)
-  })
-
-  it('a hover with nothing to read opens no field: that takes a press or a summons', () => {
-    const { set, now } = render({ attended: false })
-    set({ attended: true, held: false })
-    expect(now().view).toBe('orb')
-    set({ held: true })
-    expect(now().view).toBe('pill')
-  })
-
-  it('a draft shows on a hover', () => {
-    expect(render({ held: false, empty: false }).now().view).toBe('pill')
-  })
-
-  it('a run the person opened is closed once they left it', () => {
-    const { set, now } = render()
-    set({ live: true })
-    act(() => now().expand())
-    expect(now().view).toBe('island')
-    set({ attended: false })
-    set({ attended: true })
-    expect(now().view).toBe('mark')
+    for (let looks = 0; looks < 2; looks += 1) {
+      expect(now().view).toBe(away)
+      set({ attended: true })
+      expect(now().view).toBe(face)
+      set({ attended: false })
+    }
   })
 })
 
@@ -603,7 +508,7 @@ describe('useIslandView: an unread ending', () => {
     set({ live: false, reply: 'It is 4.', reason: 'done' })
     expect([now().view, now().unread]).toEqual(['island', 'done'])
     set({ cardUp: false, cardFace: false })
-    expect([now().view, now().unread]).toEqual(['mark', null])
+    expect([now().view, now().unread]).toEqual(['island', null])
   })
 
   it('a question\'s notice alone shows on the run, with its ending: it is read', () => {

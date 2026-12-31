@@ -215,18 +215,29 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
             logger.debug("workflow run-ceiling config unavailable; using default", exc_info=True)
 
         async def _wf_nudge_authorizer(
-            *, slot_key: str, message: str, idle_secs: int, max_cycles: int
+            *,
+            slot_key: str,
+            message: str,
+            idle_secs: int,
+            max_cycles: int,
+            follows: bool = False,
+            lends: Any = None,
         ) -> str | None:
-            """Keep workflow nudges on the shared authorization/audit chokepoint."""
-            _loop, error, _status = await authorize_and_add_nudge(
-                svc=_autonudge_get(),
-                state=state,
-                slot_key=slot_key,
-                message=message,
-                idle_secs=idle_secs,
-                max_cycles=max_cycles,
-                source="workflow",
-            )
+            """Keep workflow nudges on the shared authorization/audit chokepoint. *follows*
+            is whether the turn that started the run followed the chat's mode; *lends* says
+            whether it still does, asked again while the loop's grant is signed."""
+            from kiro_crew.autonudge import arming
+
+            with arming(follows=follows is True, lends=lends):
+                _loop, error, _status = await authorize_and_add_nudge(
+                    svc=_autonudge_get(),
+                    state=state,
+                    slot_key=slot_key,
+                    message=message,
+                    idle_secs=idle_secs,
+                    max_cycles=max_cycles,
+                    source="workflow",
+                )
             if error is not None:
                 logger.info("workflow ctx.nudge not armed for %s: %s", slot_key, error)
             return error

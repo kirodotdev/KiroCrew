@@ -1157,20 +1157,17 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
                 print(f"✅ {key} removed — the current default now applies")
         if not removed:
             print("Nothing removed — the stored values changed since they were listed.")
-        # The schema's restart=True mark is the one statement of which fields a
-        # running gateway cannot adopt, so the restart hint names exactly those keys
+        # The schema's restart=True and part marks are the one statement of what a
+        # running gateway restarts for a field, so the notice names exactly those keys
         # -- and only where the effective value moved: an overlay-shadowed key runs
         # the same value after the edit as before it.
-        # Imported here: the schema builds the full registry at import time, which
-        # the listing and --keep paths never need.
-        from kiro_crew.config.schema import requires_restart
+        from kiro_crew.cli_config_restart_hint import names_a_restart, restart_notice
 
-        restart_bound = [key for key in removed if key not in overridden and requires_restart(key)]
-        if restart_bound:
-            print(
-                "\nRestart the gateway for a running instance to pick up: "
-                + ", ".join(restart_bound)
-            )
+        moved = [key for key in removed if key not in overridden and names_a_restart(key)]
+        if moved:
+            print()
+        for line in restart_notice(moved, command=False):
+            print(line)
         return
 
     if keeping:
@@ -1376,20 +1373,19 @@ def _print_restart_hint(
     moves: list[tuple[str, object, object]],
     base: bool = False,
 ) -> None:
-    """Say that a running gateway keeps the old value of the ``restart=True`` keys a set moved.
+    """Say what a running gateway restarts for the keys a set moved.
 
     *moves* holds one ``(key, before, after)`` per key the write replaced: one for a
-    keyed ``config set``, one per top-level key for a ``--file`` document. The config
-    watcher reloads such a key but no applier adopts it, so each leaf the
+    keyed ``config set``, one per top-level key for a ``--file`` document. A
+    ``restart=True`` key waits for a gateway restart and a key that restarts one part
+    alone restarts that part (``cli_config_restart_hint``), so each leaf the
     write set or dropped whose value moved and that the overlay does not shadow (a
     shadowed one never loads) is checked on its own, as ``config defaults --adopt``
     does per key. A leaf dropped from the overlay counts too: the base value it
     uncovers may differ. *base* marks a ``config.json`` write, whose leaves the
     overlay may shadow; each leaf, set or dropped, is checked against it on its own.
     """
-    # Imported here: the schema builds the full registry at import time, which
-    # the other config actions never need.
-    from kiro_crew.config.schema import requires_restart
+    from kiro_crew.cli_config_restart_hint import names_a_restart, restart_notice
 
     keys: list[str] = []
     for key, before, after in moves:
@@ -1405,14 +1401,10 @@ def _print_restart_hint(
             if _leaf_at(before, leaf[depth:]) == _leaf_at(after, leaf[depth:]):
                 continue
             dotted = _addressable_key(leaf)
-            if requires_restart(dotted) and dotted not in keys:
+            if names_a_restart(dotted) and dotted not in keys:
                 keys.append(dotted)
-    if keys:
-        print(
-            "Restart the gateway for a running instance to pick up: "
-            + ", ".join(keys)
-            + " (kirocrew restart)"
-        )
+    for line in restart_notice(keys):
+        print(line)
 
 
 def _loaded_at(key: str, overlay_value: object) -> object:

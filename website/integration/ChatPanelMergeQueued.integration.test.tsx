@@ -20,7 +20,7 @@ describe('ChatPanel – Merge Queued Messages', () => {
         return HttpResponse.json({ ok: true })
       }),
       http.get('/api/chat/config', () => HttpResponse.json({
-        historyExpanded: false, notifLimit: 50, collapseAllSteps: true,
+        notifLimit: 50, collapseAllSteps: true,
       })),
     )
   })

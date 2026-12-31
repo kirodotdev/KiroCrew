@@ -46,11 +46,20 @@ error chains and tracebacks still name the path callers import it from.
 | `acp/runtime_process_tree.py` | descendant enumeration, child identity capture, the escaped-child sweep and RSS-tree measurement |
 | `acp/runtime_start.py` | cold-start admission, `SessionStartGate` / `StartPermit`, `StartCollector` and the session-start timeouts |
 | `acp/launch.py` | the launch tail both drivers hand their plan to (`launch`): pod bundle swap, scratch window, sandbox wrap with the host's credential mask, cgroup scope, the child's environment and the suspended spawn; plus what several per-process hosts share before it -- the Node-adapter and self-served binary ladders, the resolution-cache generation fence, the enforced-host preflight and the read-back child plumbing |
-| `acp/launch_child_stop.py` | a shared scratch directory refused around a spawn: dropping it before the spawn (`_drop_a_refused_shared_scratch`), stopping a child that mounted it during the spawn (`_stop_child`, `_stop_a_child_that_mounted_a_refused_tree`) and moving a respawn's work directory out of it (`_leave_a_refused_scratch_cwd`); the mount admission the check before the spawn takes (`agent_scratch_trees.admit_mount`) and ends once the check after it passes, or on Windows right before the resume (`admitted_until_resume`), so a refusal written in between stops the child; `launch.py` is a mirror facade over it (`_facade_mirror`), so a patch of these names on `kiro_crew.acp.launch` reaches this module |
+| `acp/launch_child_stop.py` | a shared scratch directory refused around a spawn: dropping it before the spawn (`_drop_a_refused_shared_scratch`), stopping a child that mounted it during the spawn (`_stop_child`, `_stop_a_child_that_mounted_a_refused_tree`) and moving a respawn's work directory out of it (`_leave_a_refused_scratch_cwd`, using `LaunchRequest.identity.session_key` for the chat floor, not the scratch label); the mount admission the check before the spawn takes (`agent_scratch_trees.admit_mount`) and ends once the check after it passes, or on Windows right before the resume (`admitted_until_resume`), so a refusal written in between stops the child; `launch.py` is a mirror facade over it (`_facade_mirror`), so a patch of these names on `kiro_crew.acp.launch` reaches this module |
 | `acp/npm_windows_shim.py` | the file an npm Windows bin shim launches (`_npm_windows_shim_target`); `acp/launch.py` binds it by import, and callers import it from there |
 | `acp/spawn_env_record.py` | the one DEBUG `agent spawn env:` line `launch` writes before the process is created: `launcher_input_names`, the number of names the spawned command starts with (under a sandbox that is the launcher, whose own `scrub_env` adds and drops names before the host starts, so the host's count can differ; every other field is measured at the same point), how many names the gateway's scrub removed, how many `agent.env` and the driver's `extra_env` supplied, `launcher_input_path_entries`, the `PATH` entry count before the screen a descriptor-pinned spawn applies, and `set`/`absent` for a fixed watch list (`SystemRoot`, `WINDIR`, `ComSpec`, `PATHEXT`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `AWS_PROFILE`; without case on Windows, and a proxy name in either case everywhere). Never a value, never another name |
 | `acp/harness/{antigravity,claude,opencode,mimocode,goose,pi,deepseek,copilot,strands}.py` | one `ProcessAdapter` per host the client starts one process per session for (`process_adapter_for`): its binary resolution and caches, argv and labels, credential mask, gate sealing and routing read-back, and its additions to the child's environment. The client keeps the instance for the life of the process (`_process_adapter`, dropped by `_reset_state`), reads what its read-back found through `_harness_read_back` (a `HarnessReadBack`, empty when no adapter is kept), and asks it for the host's own `session/new` / `session/load` entries through `session_mcp_servers` (`_adapter_session_mcp_servers`) |
 | `acp/harness/kas_spec_projection.py` | the spec a KAS session is handed (`resolve_projected_spec`, `mate_worker_projection`), the skill scope that spec gives it (`_skill_scope`) and the broker stubs it withdraws (`withdrawn_worker_stubs`, `muted_stubs`); `acp/harness/kas.py` binds each by import, and callers import them from there |
+
+The read-only `sandbox_level` on client, runtime and provider reads the launch's
+`_applied_sandbox_tier` through `mcp_gateway.runtime_confinement.applied_sandbox_level`.
+The launch records the tier its wrap reports through `applied_tier_out`: the normalized
+tier of a Crew profile (`auto` becomes `standard`), `off` at an explicit off exit,
+or `""` when the wrap reports nothing. `_spawn_sandbox_tier` separately keeps the
+conservative maximum of its pre/post-wrap readings for confinement admission.
+No process, an exited process, harness delegation, nested passthrough, no backend or
+a native Windows credential-mask launch reports `""`; current config never supplies the answer.
 
 The shared launch tail also passes a centrally installed policy ceiling to ACP
 harnesses that boot their own platform context, including KAS managed MCP
@@ -1663,7 +1672,12 @@ when every one of these holds: the request is under a shell call of the
 session itself (not a KAS sub-session's) whose own request this handle answered
 with a yes in this turn; `workspaceRoot` is the session's folder; and the folder
 the engine names and the call's own `cwd`, each resolved the engine's way, are
-the same folder inside it (a `cwd` with `~`, `$` or `%` is not resolved). The
+the same folder inside it (a `cwd` with `~`, `$` or `%` is not resolved). Paths
+are compared as `realpath` spells them, case included, so two spellings that
+differ only in case keep the card; the listing names the folder in that same
+spelling (`raw_tool_params`, which hooks and the gate read), and its shown
+`tool_input` goes through `redact_text` like any input the permission builder
+renders, with `tool_input_redacted` set when that changed it. The
 listing keeps every field the engine wrote (options, the consent rule, so
 `kas_managed_ask`, provenance), drops `is_shell` and keeps its classification
 settled (the engine names `list_directory`, and the folder is the call's cached
@@ -1671,7 +1685,9 @@ settled (the engine names `list_directory`, and the folder is the call's cached
 consumer keeps per call (the PostToolUse input, a sub-agent's in-flight tool and
 card row, the dashboard's tool row) keeps the command's (the dashboard draws the
 listing as a done row of its own id, `<call id>#folder`, and sends it no live
-frame, so the live view keeps the command as the running call), and no path
+frame, so the live view keeps the command as the running call; a `Refused:` row
+for the listing keeps the command's own id, `_tool_meta(..., refusal=True)`, so
+the refusal marks the command's row), and no path
 grant binds to it (`AcpEvent.path_scope_trusted` is false), so its card saves
 none and no saved one answers it. It is also the
 event the security floor in `approve_tool` judges. Every consumer then
@@ -1683,7 +1699,8 @@ a Stop that lands during the check answers the request as any late one. Every
 other folder round reaches the consumer as before: a folder outside the
 session's folder, a protected one, a link out, or a request under a call this
 turn did not approve. Pinned by `test_kas_folder_round.py`,
-`test_kas_folder_round_dashboard.py` and `test_kas_folder_round_surfaces.py`.
+`test_kas_folder_round_dashboard.py`, `test_kas_folder_round_surfaces.py` and
+`test_kas_folder_round_spelling.py`.
 
 **Crew-answered built-ins on KAS.** `kas_agents.to_client_custom_agent` records the
 shell/filesystem built-ins the spec grants (which the KAS policy keeps at `ask`), `code` aside, under
@@ -3008,7 +3025,8 @@ that way) is not it: it declares what its author gave it, servers included.
 three requests, none of which starts a server of the session's own agent:
 `session/load` with
 `kas_start_agent.parking_load` (the session's own agent without `mcpServers` and
-with `includeMcpJson: false`, an empty session-level array), `session/set_mode`
+with `includeMcpJson: false` and no `tools`, since KAS itself starts an `mcp.json`
+server that `tools` names; an empty session-level array), `session/set_mode`
 to the start agent, which makes it the stored mode, and the release verb. That
 `set_mode` is the one the runtime sends outside
 `runtime_mode_activation._activate_mode_bracketed`: the start agent is Kiro
@@ -3073,7 +3091,8 @@ kiro-cli uses the model from their own agent config file.
 the `availableModels` its own `session/new` answered as `available_models()`.
 That answer is captured once, and a lookup racing a token refresh can return the
 free tier. Two paths heal it through the runtime's `probe_advertised_models`,
-which opens a throwaway minimal session (no MCP servers, no mode) on the same
+which opens a throwaway minimal session (no MCP servers; on KAS in the start
+agent, since `vibe` starts every `mcp.json` server) on the same
 process and ends it before returning (or, when its `session/new` outlives the
 probe's budget or its caller is cancelled, once the late answer lands):
 `refresh_available_models` before an
@@ -4683,18 +4702,56 @@ anything was sent, unless a Stop was pressed or the process serves another sessi
 Where all of the engine's first calls hang, the start does not wait them out
 (`acp/kas_hung_start.py`). The answer to Crew's one `getState`, sent right after
 `initialize`, waits for the call that names the signed-in user; it timed out in each of the
-3 slow starts seen on that Mac. With no answer after `HUNG_AFTER_SECS` (7s) while the first
-session is still starting, `unless_hung` marks the engine dead, the start's own cleanup
-ends the process, and `AcpProvider._start_kiro_runtime` runs the start once more, a resume
-as a resume. A process whose end is not confirmed gets no second one beside it here: the
-claim's second start above takes over. That
-second try, and the claim's own second start, wait as long as before (`agent_sdk/start_patience.py`), so
-a slow line still starts: at most those 7s and one process start later. The number sits
-between two times. The answer needs nine round trips and more, so on a slow line that works
+slow starts seen on that Mac. With no answer `HUNG_AFTER_SECS` (7s) after Crew asked (it reads the
+account's key first, which has the longer limit below), while the first session is still starting, `unless_hung` marks the engine dead and
+`AcpProvider._start_kiro_runtime` runs the start once more, a resume as a resume. A resume
+whose load failed first goes on as the new session with replay that it had become. Every try
+has a limit: a second try without one waited 22s in one new chat and over two minutes in
+another. A provider makes two tries; the chat's claim makes the third with
+`agent_sdk/start_tries.one_try`, so a turn itself gives up at most three engines, about a minute (two
+where a failed load went on as a new session, since the claim's start would load again), and
+then its error row says that Kiro gave no answer. The last try of a question, a cron run and a
+sub-agent waits `LAST_HUNG_AFTER_SECS` (40s). It is the provider's second one, unless the claim
+starts once more (`one_try(False)`), and the claim's own. A start ahead of the message has the
+40s on its second try too, but only while no claim waits for it (`claim_waits`), looked at once a
+second: a question that comes gets the 7s back, so it does not wait that try out. A claim that
+starts a session of its own beside it is none (`start_tries.StartEnd` counts those that wait).
+When the start ahead fails or is refused, the question has what is left of its three engines
+(`engines_spent`): the last try, or two more where that start gave up a single engine. A start ahead of the message whose last engine got no answer does not
+count toward the failures that stop a slot's background starts ([config.md](config.md)). A claim's second try whose
+load failed has the 40s from then on: it goes on as the replay, after which the claim makes no
+start. The answer needs nine round trips and more, so on a slow line that works
 it comes late: measured 1.5s where a round trip takes 0.16s, 3.4 to 5.2s at 0.26s, 4.3s at
-0.36s and 6.1s at 0.56s. And the engine itself gives the call up after 10s. The gateway log
-names the reason at info. A process shared with other chats, a remote session, a start still in
-the start queue and a new session after a failed load are left alone. A `GetProfile` that hangs by itself keeps the wait described above.
+0.36s and 6.1s at 0.56s. The 7s are above those. A slower line still starts, on the last try: the
+engine ends a call to Kiro after 10s, but only that call, and its start goes on. The view is an
+error then, since the engine has no name for the user. With 1000ms of delay added to a line it
+came after 10.0s and the session after 15 to 21s; with no line at all the start can hang there.
+So an error after more than 7s does not stop the clock of a start under way
+(`AccountRead.refused`); one that leaves the start queue after it has its time again from there. A
+view, which comes only once the user has a name, stops the clock however late. So does the engine's answer to
+the session's request, or its first `_kiro/mcp/status`, which it sends after its account call and,
+where the answer waits for a server, before that (`session_answered`): connecting the servers and
+setting the agent have limits of their own.
+The gateway log names the reason at info. A process shared with other chats, a remote session and a start still in
+the start queue are left alone. A `GetProfile` that hangs by itself keeps the wait described above.
+
+The next engine does not wait for the exit of the one given up (`end_given_up`), here and
+after a failed governance read. A hung engine sits out its SIGTERM, which cost 5s. Its kill runs beside the next
+start with the whole ladder of `AcpRuntime.kill`, but `GIVEN_UP_EXIT_SECS` (1s) before the
+SIGKILL, since it ran no command and mounted no server. The process stays on the PID record until
+it is gone, a kill that is not confirmed is kept as the provider's unconfirmed close, and
+the gateway's `close_all` waits for the ends under way beside the sessions'
+own shutdown and in its time, and `kirocrew chat` before each prompt, which blocks its loop. Two starts do wait: a resume, before
+its `session/load`, for the engine that was to load the same conversation (with its end not
+confirmed, this provider does not load, and in a chat the claim's start takes over); and a Bot chat with
+app tools, whose record of app servers names one start at a time, for the whole kill as before.
+
+A claim that starts a session for longer than `slot_preparing.SLOW_START_SECS` (7s, above a
+healthy start) raises `session_starting` on the slot's row while the claim is past its spawn door
+(`past_spawn_door`), so not while it waits for another turn, an ending or the allocator's start
+permit. The chat's status line, a grid
+pane's and the Ask Kiro Crew panel's then read "Starting session" in place of "Thinking" or
+"Working", until the session is there or the start failed.
 
 If the host names a required
 server before then (a re-read turned MCP back on), the ordinary wait continues
@@ -5432,6 +5489,11 @@ with background jobs on read such a turn. Design record:
   native Slack thread goes on in the same reply with the same prompt, its transient failures
   retried within a dashboard turn's bounds, and posts that the turn could not finish when
   these are spent (`slack/failed_wake.py`).
+  In a chat the engine's own death during such a turn is the same case
+  (`failed_job_turns.cut_by_engine_death`, asked by the two arms that would give up,
+  `acp_recovery._on_process_died` and the `error:` stop of `stop_recovery`): the row says
+  "Connection lost, retrying", no bell rings, and the hidden turn starts on the next
+  engine. A chat whose recovery budget is spent still says that its session is stuck.
 - **A job that ends while a failed prompt waits for its retry.** A prompt that failed
   before any output (a throttle, a 5xx) keeps the chat busy through its delay, so the turn
   KAS starts for the job has no reader yet, and KAS cancels that turn at the next
@@ -6755,7 +6817,7 @@ Subprocess lifecycle:
 - Spawned with process-tree isolation for clean teardown, dispatched per-platform in the launch tail (`acp.launch.launch`): **POSIX** sets `start_new_session=True` (group leader via `setsid`) so cleanup can `killpg`; **Windows** sets `creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP` (no `setsid`/process groups; an inherited Ctrl-C can't reach the gateway). Both flags are passed explicitly (never via `**dict` unpack, which breaks mypy's Popen overload resolution). Teardown in `_kill_process()` is dispatched per-platform too. **Windows** returns through the owned-handle drain described above and never reaches the signal ladder: `terminate_windows_asyncio_tree` tears the tree down from handles pinned at spawn, so a `taskkill /T` walk that a reaped root leaves empty is not what the teardown depends on. **POSIX** awaits `platform_compat.kill_process_tree_async(pid, SIGTERM)` then `SIGKILL` — `os.killpg(os.getpgid(pid), …)` inline and non-blocking. Neither reaches a job the agent's shell left in the root's session outside its group, so `shutdown()`, every other stop of a live client (a failed start or fresh conversation, the claude stop before a first prompt, the mode, session-config, pi-gate and MiMo Code governed-MCP tripwires, the tool-stall and stdin-stall kills, and the retire of a steer loop that ignored its cancel; all through `_kill_process_ending_leftovers`) and `AcpRuntime.kill` read the session's members outside the root's live tree before the ladder and end them through `platform_compat.terminate_pids_pinned` once the root is gone (`runtime_tree_kill.kill_ending_session_leftovers`; Linux only). The Windows `taskkill /T /F` shim in `kill_process_tree_async` remains for callers that hold only a pid, offloaded to `kiro_crew.executors.subprocess_executor` so the event loop is never blocked for the `taskkill.exe` spawn. The escaped-child sweep (`_kill_escaped_children`, which raw-`os.kill`s descendants that reparented out of the killed group) is **POSIX-only** — a no-op on Windows, where the owned-handle drain has already confirmed each retained member's exit before `_kill_process` returns (the drain, not a `taskkill /T` walk, is what the Windows teardown depends on; that shim is only for callers holding a bare pid) and `signal.SIGKILL`/`os.kill(pid,0)` are unavailable/unsafe. The `/proc`+`pgrep`+`ps` child-enumeration helpers (`_direct_children`, `_get_start_time`, `_read_basename`) short-circuit on Windows (return `[]`/`None`) since they only feed that POSIX sweep. `_resolve_ssh_auth_sock()` (called in the spawn prelude) is also a no-op on Windows — its non-darwin branch calls `os.getuid()`, absent on win32, and Windows OpenSSH uses a named pipe with no `SSH_AUTH_SOCK` to repair.
 - **A kiro-cli shutdown lets the child exit on the stdin close before it kills**: `_kill_process` closes the pipes first, and EOF on stdin is how an ACP client ends a session. For a client that drives kiro-cli (`_is_kiro`), `AcpClient.shutdown()` and the tool-stall kill pass `exit_grace=_EOF_EXIT_GRACE_SECS` (2 s), so the child has that long to exit on its own. kiro-cli uses it to remove the lock it wrote for the session (`~/.kiro/sessions/cli/<id>.lock`), which a SIGKILL sent at once leaves behind for every closed session; on kiro-cli 3.2.1 the lock is gone 0.21 to 0.37 s after EOF. A child still running at the deadline gets the group `SIGKILL`. A child that exited is not a pid the client may signal, so what it left is finished by `process_identity._finish_gone_leader`: the group id read while the leader lived (`isolated_group_of`) is signalled only while a recorded child still in the group vouches for it, and `_kill_escaped_children` then kills each recorded child in another group. A group that may not be signalled, because only unrecorded members keep it alive or its id was never verified, first gets up to one second to end by itself (`_group_emptied`): the children of a leader that just exited are often exiting too, and a group that ends is a finished teardown. One that stays is logged and reported, and is not signalled. A cancel during the wait finishes the same way without waiting (the kill for a running child, the leftovers for one that exited), with the children recorded before the wait, since one whose parent exited meanwhile is in no later walk; then it propagates. Every other caller passes no grace and kills at once: every other backend, whose sessions a gateway stop closes in batches inside one time budget; a failed start (the child is dead, wedged or refused); a child that stopped reading stdin; a steer loop that ignored its cancel; and the mode, session-config, pi-gate and claude tripwires, where the child must not run a moment longer. Windows never waits, because its drain returns before the pipes are closed. The knowledge pool stops its workers together (`llm_pool._stop_workers`), so a pool's stop costs one wait and not one per worker. `test/test_acp_client_shutdown_eof_grace.py` pins the lock, the bounded kill, the leftovers, the three cancel cases and the backend scope, the first six with real processes.
 - **The exit error credits Crew only for a signal it recorded sending**: when a read reaches end of stream and the child has exited, `AcpClient._read_message` raises `ACP process exited (code=N)` as an `AcpProcessDied`, the type the shared runtime raises for the same death. For a signal death (`N < 0`) `_exit_origin` appends the signal's name and an origin. The origin is `killed by Crew (<reason>)` only when the signal is the one `_kill_process` last sent, which it records in `_kill_sent` (SIGTERM with `stop requested`, SIGKILL with `forced stop` or `SIGTERM timed out`); `_spawn` clears the record for every new child, so one child's kill is never credited to the next. Every other signal reads `not sent by this client`, because a crash the child raises on itself (SIGSEGV, SIGABRT), a signal from another Crew path (for example the `session_pid` orphan sweep) and a kill from outside look the same to the client. `test/test_acp_exit_signal_origin.py` pins each case.
-- **The stderr tail on an exit error is published only when neither spelling carries a secret**: the `ACP process exited` detail and the runtime death summary's `stderr_tail` both go through `acp/stderr_tail.py` `safe_stderr_tail`. The ring holds one entry per line, so a secret a harness wrapped across two lines comes back with the join separator inside it and a token rule that reads one contiguous run misses it. The helper redacts the joined tail AND the same lines joined with no separator; if either is rewritten, the whole tail becomes `stderr withheld: redacted content`. Both spellings are checked on the whole tail first; only a tail that passes is then cut to its last `STDERR_TAIL_MAX_CHARS` (2000) characters, so a secret straddling the cut is still caught. The cut exists because the ring bounds lines, not their length. `test/test_acp_stderr_tail_redaction.py` pins it.
+- **The stderr tail on an exit error is published only when neither spelling carries a secret**: the `ACP process exited` detail and the runtime death summary's `stderr_tail` both go through `acp/stderr_tail.py` `safe_stderr_tail`. The ring holds one entry per line, so a secret a harness wrapped across two lines comes back with the join separator inside it and a token rule that reads one contiguous run misses it. The helper redacts the joined tail AND the same lines joined with no separator, the second judged twice, from the lines as written and from each line stripped (so an indented continuation line rejoins); if either spelling is rewritten, the whole tail becomes `stderr withheld: redacted content`. Both spellings are checked on the whole tail first; only a tail that passes is then cut to its last `STDERR_TAIL_MAX_CHARS` (2000) characters, so a secret straddling the cut is still caught. The cut exists because the ring bounds lines, not their length. `test/test_acp_stderr_tail_redaction.py` pins it.
 - **Child enumeration on Linux**: one reader, `_read_task_children`, serves `_direct_children` and `_own_children`. `_direct_children` reads each task's file through the facade's `os` (`os.listdir`, then `_read_whole_file`: `os.open`, `os.read` to end of file, `os.close`) on plain string paths, never a file object or `Path` joins, because every system call releases the GIL and waits to take it back, and on a busy GIL the walk pays for its own Python work too: a sub-agent runtime's walk reads about 400 such files, and with one GIL-bound thread beside it a 47-process walk took a median 1.64 s through `Path.read_text` and 0.98 s this way. `_direct_children` answers from `/proc/<pid>/task/<tid>/children`, empty included, and never spawns for it: a leaf process is `[]`, a pid with no `/proc` entry has exited and is `[]`, and a task whose file vanished mid-scan is skipped while the task directory is listed once more; the children either pass read are kept, each pid once, so an empty second pass cannot drop a child the first pass saw. `pgrep -P` stays the fallback only for a kernel without those files, which `_children_interface()` decides once from the real `/proc/self/task/<tid>/children` and caches in `_CHILDREN_INTERFACE`. `pgrep` scans every `/proc` entry (275 to 428 ms a call at about 3,000 processes), so a per-leaf fallback pushes a small tree walked twice past `TREE_REFRESH_TIMEOUT` (3 s). proc(5) calls the files exact only for stopped children; `guarded_tree_pass`'s two walks, and the next pass, absorb that race. macOS always uses `pgrep`, the one in the system directories (`platform_compat.trusted_system_bin`); with none there `_direct_children` answers `[]` rather than run a `pgrep` from `PATH`. `walk_observes_descendants()` is the one statement of whether this walk can see a descendant at all (POSIX yes, Windows no, where the owned-handle drain and `taskkill /T` walk the tree themselves): `_direct_children` answers `[]` from it, and a caller that would wait for the walk or schedule another asks it first. A wait for the walk is taken in one place, `wait_for_descendants(delay)`: it sleeps and answers yes where the walk can see, and answers no at once where it cannot, so the caller skips the walk it was waiting for. Its three callers are `AcpClient._spawn` (before its early scan), `AcpClient._snapshot_process_tree` (its one retry after an empty walk) and `AcpRuntime._rescan_descendants_later` (the runtime's deferred retry); no function that walks the tree calls `sleep` itself (`test_no_function_sleeps_beside_the_tree_walk_itself`). The two delays are defined beside it and are different waits, not two copies of one: `EARLY_WALK_SETTLE_DELAY` (0.3 s) comes BEFORE the first look at a process created a moment ago, which has answered nothing yet, and every start that can observe pays it, so it is the shorter; `EMPTY_WALK_RETRY_DELAY` (0.5 s) comes AFTER a look that saw no descendant, and is the one value behind both the client's retry and `AcpRuntime._DESCENDANT_RESCAN_DELAY`.
 - **Off-loop PID inspection**: the PID-recycling/ownership helpers that shell out on macOS — `_get_start_time` / `_read_basename` (`ps`), `_get_child_pids` → `_direct_children` (`pgrep`), the `_capture_child_records` batch wrapper, and the `_kill_escaped_children` sweep — MUST run via `run_in_executor(subprocess_executor(), ...)`, never directly on the event loop. The PID-file tracking writes — `_track_pid`, `_track_session_pid`, `_track_child_pids` in `AcpClient._spawn()`, and `_track_child_pids` plus the `_untrack_child_pids` prune in `AcpRuntime._snapshot_descendants()` / `_prune_dead_descendants()` (the latter reached through `asyncio.to_thread`) — carry the same obligation: each takes an exclusive file lock and does a read-modify-append under it, and `ensure_ready()` awaits `_spawn()` from the loop on every cold start, so an on-loop tracker serializes concurrent spawns behind one file lock with the waiter holding the loop. The subprocess spawn (fork/exec) can block, and on a wedged child the loop would freeze (the macOS wedge class). `subprocess_executor` is a *dedicated* bounded pool (distinct from the `maintenance_executor` orphan sweep) so a wedged scan/close cannot starve the recovery sweep. The `ps` and `pgrep` calls each carry a 2s timeout so no offloaded scan occupies a pool worker indefinitely.
 - **Pre-teardown tree refresh**: `_snapshot_process_tree()` records the descendants once, after session initialise, and a turn that runs a command which forks its own children adds processes it never saw. A leaderless process group may only be signalled while a RECORDED member vouches for it (`process_identity._group_member_vouches`), so each teardown path that takes a kill handle -- the subagent run's own `_teardown_run_session`, the subagent reaper's `_force_reap`, and the cron reap's `_end_run_processes` -- first awaits `process_identity.refresh_live_process_tree()`, which calls `refresh_process_tree()` on the client of the session live under the key: an `AcpClient` (non-kiro backends) walks its own leader, and a kiro-backend `AcpSessionProvider` -- whose `_child_pids` the handle reads from its `AcpRuntime` -- hands it to `AcpRuntime.refresh_process_tree()`, the same guarded `_snapshot_descendants()` pass spawn, create and resume run. The `AcpClient` refresh walks only a leader verified as this client's (no return code yet, and the pid reads back the recorded start id before the walk and again before the records are kept), only ever adds records, keeps a new child only when a second walk still finds it under the leader and its start id still reads back as the one captured (a pid reused between the walk and the capture is dropped), persists them through `_replace_child_pids` with that captured id and adds them to the in-memory record only once that write succeeds (a failed write leaves the child unrecorded, so the next refresh retries it), and is bounded by `TREE_REFRESH_TIMEOUT` (3 s); a timeout or error is logged and the teardown goes on with the earlier record. In the subagent run's own teardown the refresh runs before the lease is released, so the key is not claimable while the walk runs; a cancel during the walk still releases the lease and is recorded as an undecided kill, like one during the reset. The bound stops the teardown waiting; it cannot stop a walk already running on `subprocess_executor()`, the same residual the kill's own fresh scan carries. Torn-down sessions are not walked: their handles were captured at the pop. A member started after the last refresh is still never recorded and still cannot vouch. A leader that exits before teardown gets no walk at teardown, so the same guarded walk also runs at the END of every prompt turn, while the leader is still alive: both turn paths (`AcpSessionProvider.stream` / `stream_command` and `AcpProvider.stream` / `stream_command`) call `process_identity.record_live_children_after_turn()` in their `finally`, which runs the turn's own client's `refresh_process_tree()` through the one bounded wrapper `_bounded_tree_refresh` the teardown refresh shares. The kiro-backend `AcpSessionProvider` holds an `AcpRuntime` on `_runtime`, and for such a source the call starts the same runtime pass as a task instead (`AcpRuntime._record_tree_in_background`), so the turn's end does not wait for it (on macOS it starts a `pgrep` per process, 68 to 105 ms per warm turn with 64 servers); the runtime's refresh and kill wait for that task (`wait_tree_recorded`) before they walk or signal. So a child a turn forked is recorded while the leader is verified alive, and is on the handle a later teardown takes even if the leader exits on its own first. The wrapper swallows a timeout or error but PROPAGATES a cancellation, so the teardown caller's own `except CancelledError` handling (lease release, undecided-kill record) is unchanged; the shared turn path releases its tenancy before the record so that release is never on the walk's cancel path. The same turn-end call also retains the leader's verified group id (`process_identity._retain_verified_group`): `isolated_group_of` read while the leader is alive, stored on the client with the `(pid, start_id)` it was read for. A leader reaped before teardown no longer answers `getpgid`, so `process_handle_of` falls back to that retained id for the same `(pid, start_id)` only (`_retained_group_of`; a respawned or recycled leader gets nothing from it); the group is still signalled only while a recorded member verified by start id vouches for it.
@@ -7028,7 +7090,7 @@ re-exports every name.
 Every `AcpRuntime.spawn()` enters one gateway-wide, event-loop-affine admission
 coordinator before subprocess preparation and holds the permit through
 `initialize`. It orders spawns by start priority; see § Session-start gate. The cap is
-`agent.runtime_spawn_concurrency` (`restart=True`): `"auto"` by default, which
+`agent.runtime_spawn_concurrency` (applies with no restart): `"auto"` by default, which
 `cold_start_sizing` resolves to half the effective `session_start_concurrency`
 width, at least 2 and at most 8, so 8 once that width reaches 16; an integer is
 clamped to 1..32. `SessionManager.__init__` publishes it for the process
@@ -7036,9 +7098,12 @@ clamped to 1..32. `SessionManager.__init__` publishes it for the process
 only, so `auto` is the floor until that reading exists; the gateway's post-bind
 sizing task reads the host in a worker thread and then republishes it
 (`SessionManager.widen_cold_start_queues`), and again whenever a later re-read
-raises the `auto` width (`start_gate_widening`). Every admission lookup grows the loop's
-admission to the published width (an int compare, never a shrink), so a spawn that
-ran before the manager published does not pin the loop at the floor. `spawn()`
+raises the `auto` width (`start_gate_widening`). A saved change of any of the three
+start widths republishes it too (`SessionManager._on_config_change`). Every admission
+lookup resizes the loop's admission to the published width (an int compare;
+`PrioritySemaphore.resize`, so a narrower width admits no new spawn until fewer than it
+hold a permit and cancels none), so a spawn that ran before the manager published does
+not pin the loop at the floor. `spawn()`
 takes no await before admission, so concurrent spawns queue in arrival order. A process that built no manager (an embedder's, a
 test's) keeps `_COLD_START_MAX_CONCURRENT` (2). This is
 the common backstop for interactive, authoring, background, shared, and unpooled
@@ -7101,22 +7166,29 @@ gate** bounds the other expensive start: `session/new` on an already-running
 runtime, which blocks while the backend initializes the session's MCP servers.
 `AcpRuntime.create_session` acquires the current loop's `SessionStartGate`
 (`agent.session_start_concurrency`, default `auto`, FIFO within a start priority,
-sized per loop from config; `restart=True`; `auto` resolves in
+sized per loop from config and following a saved change on its next lookup; `auto` resolves in
 `kiro_crew/session_start_sizing.py` to `clamp(min(cpus // 4, available_GB // 3), 2, 16)`,
 with cpus the affinity count capped by a cgroup v2 `cpu.max` quota and memory from the
 `resource_status` probe; the gateway resolves it in a worker thread at boot and logs the
 value in force with its inputs, and `kirocrew doctor` prints what `auto` picks for the
-host at the time it runs; an explicit integer wins and is fixed for the loop's life.
-An `auto` gate widens and never narrows: while memory, not the cores, sets the width,
+host at the time it runs; an explicit integer wins.
+A lookup that finds the setting changed resizes the gate in place
+(`_follow_live_setting`, `SessionStartGate.resize`, `PrioritySemaphore.resize`): a
+narrower gate admits no new start until fewer than its width hold a permit, and no
+start is cancelled; a change to `auto` is sized from the cached host reading. A host
+reading only widens an `auto` gate: while memory, not the cores, sets the width,
 the boot task re-reads available memory every 60 s (`start_gate_widening`), the cached
 reading's memory figure only rises (`refresh_host_capacity`), and each gate lookup
 grows the gate to the width that reading gives (`_widen_auto_gate`,
 `SessionStartGate.widen_to`), held permits and queued starts kept. What widens is
-decided by the settings in force when the gate and the session manager were built
-(`SessionStartGate.auto`, `SessionManager._cold_start_agent`), so an edit of one of
-the three `restart=True` settings changes no width before the restart; the
-subagent startup bound, which tracks the gate width, follows it) BEFORE `session/new` goes on
-the wire and releases it as soon as the answer arrives. The gate never narrows: the adaptive
+decided by the settings the gate and the session manager's queues were last sized from
+(`SessionStartGate.auto`, `SessionManager._cold_start_agent`), which a saved change of
+one of the three start widths moves. The 60 s re-read runs only for a gateway that
+booted on `auto`; one that booted on an integer and is switched to `auto` keeps the
+reading cached by then. The subagent startup bound, which tracks the gate width,
+follows the setting through `SubagentManager.apply_limits`) BEFORE `session/new` goes on
+the wire and releases it as soon as the answer arrives. Nothing but a saved setting
+narrows the gate: the adaptive
 loop is the gatewayd spawn gate plus the execution-cap controller, and two
 loops adapting one resource both ways oscillate. It is one gate for every harness
 (kiro-cli, KAS, a later Claude host), because every backend's session start
@@ -7936,9 +8008,15 @@ grace before it prunes the descendants. Without the wait the prune retains the
 agent as a survivor and a sub-agent reset's survivor check force-kills it with
 the reason `graceful reset hung`. The root's number cannot be reissued while its
 group has a member, so the probe reads this runtime's group. The wait sends no
-signal, and a member still there when the grace ends is left to the survivor
-tracking. Pinned by
-`test_acp_runtime_kill.py::test_kill_waits_for_the_group_a_root_that_dies_at_once_leaves`.
+signal. A member still there when the grace ends gets its `SIGKILL` by this
+spawn's instance token, and the kill then waits up to `_KILL_REAP_TIMEOUT` until it
+is reaped: read at once it would still count as a survivor, and a resume would not
+load beside it. One that is still there then is a survivor, also when no scan had listed it as
+the engine's child, and gets its line in the PID record. So is one whose signal the kernel
+refused after the root was gone: the group is read once more for it. Pinned by
+`test_acp_runtime_kill.py::test_kill_waits_for_the_group_a_root_that_dies_at_once_leaves`,
+`test_kill_waits_until_a_member_it_ended_is_reaped` and
+`test_a_member_whose_signal_was_refused_is_no_confirmed_end`.
 
 **What no signal reached still reads EOF.** Once its signal ladder has run,
 whatever that reached, the POSIX kill releases the gateway's write end of the

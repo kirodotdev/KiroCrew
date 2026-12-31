@@ -179,6 +179,13 @@ describe('SlackPanel connection status', () => {
     expect(screen.queryByText(/Click Reconnect to connect/)).not.toBeInTheDocument()
   })
 
+  it('says on the row who can read what Show thinking posts', async () => {
+    seed({ connected: true })
+    await hydrated()
+    const row = screen.getByRole('switch', { name: 'Show thinking' }).closest('[data-setting-label]') as HTMLElement
+    expect(row).toHaveTextContent('Everyone in the thread can read it.')
+  })
+
   it('reads Needs setup when no credentials are configured yet', async () => {
     seed({ configured: false })
     await hydrated()
@@ -234,7 +241,7 @@ describe('SlackPanel manifest card', () => {
     await hydrated()
 
     expect(screen.getByRole('link', { name: 'Create Slack app' })).toHaveAttribute('href', MANIFEST.create_url)
-    expect(screen.getByText(/named KiroCrew-tester/)).toBeInTheDocument()  // brand-ok: product emits KiroCrew-<alias> (slack-manifest.yaml)
+    expect(screen.getByText(/Create the Slack app from the manifest below/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Copy manifest YAML' }))
     expect(writeText).toHaveBeenCalledWith(MANIFEST.manifest)
@@ -244,10 +251,10 @@ describe('SlackPanel manifest card', () => {
     expect(screen.getByRole('button', { name: 'Copy manifest YAML' })).toBeInTheDocument()
   })
 
-  it('says a private channel needs the two commented lines, unless code channels bring them', async () => {
+  it('says what the bot reads in a private channel, unless code channels let it read all', async () => {
     seed({ connected: true, bot_token_set: true })
     await hydrated()
-    expect(screen.getByTestId('slack-private-channel-note')).toHaveTextContent('groups:history')
+    expect(screen.getByTestId('slack-private-channel-note')).toHaveTextContent('only messages that mention it')
     cleanup()
     seed({ connected: true, bot_token_set: true, code_channels: true })
     await hydrated()
@@ -277,7 +284,7 @@ describe('SlackPanel manifest card', () => {
 
     const copy = screen.getByRole('button', { name: 'Copy manifest YAML' })
     expect(copy).toBeDisabled()
-    expect(screen.getByText(/named KiroCrew-you/)).toBeInTheDocument()  // brand-ok: product emits KiroCrew-<alias> (slack-manifest.yaml)
+    expect(screen.getByText(/Create the Slack app from the manifest below/)).toBeInTheDocument()
 
     fireEvent.click(copy)
     expect(writeText).not.toHaveBeenCalled()
@@ -1398,7 +1405,7 @@ describe('SlackPanel setup wizard', () => {
     expect(wizard()).not.toBeInTheDocument()
     expect(screen.getByTestId('slack-wizard-open')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Create Slack app' })).toHaveAttribute('href', MANIFEST.create_url)
-    expect(screen.getByText(/named KiroCrew-tester/)).toBeInTheDocument()  // brand-ok: product emits KiroCrew-<alias> (slack-manifest.yaml)
+    expect(screen.getByText(/Create the Slack app from the manifest below/)).toBeInTheDocument()
   })
 
   it('offers no Setup wizard button to a read-only remote session', async () => {

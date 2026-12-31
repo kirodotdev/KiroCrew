@@ -25,7 +25,7 @@ interface LaunchedDraft {
 const SERVER_STATE = new Set<string>([
   'turn', 'turn_gen', 'running', 'stopping', 'stop_state', 'stop_declined',
   'pending_approval', 'pending_approval_info', 'waiting_for_input', 'needs_input',
-  'interrupted', 'wake_starting', 'compacting', 'preparing', 'preparing_text',
+  'interrupted', 'wake_starting', 'session_starting', 'compacting', 'preparing', 'preparing_text',
   'preparing_lang', 'wait_state', 'has_options', 'options', 'options_ts',
   'prompt_preview', 'admission_queued', 'last_ts', 'last_turn_ts', 'last_message',
   'last_activity_ts', 'last_agent_ts', 'effective_agent', 'served_model',

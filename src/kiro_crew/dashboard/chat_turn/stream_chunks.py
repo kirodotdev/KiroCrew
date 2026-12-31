@@ -172,6 +172,7 @@ async def _on_text_chunk(
             turn._steer_break_owed = None
             if _old.strip() and not open_construct_at_end(_old):
                 _notice_segment_cut(turn)
+            turn._answer_before_notice = False
     if not echo_checked and not event.control_notice and not turn.has_assistant_text:
         # A segment that opens like the backend's alternation placeholder
         # (``alternation_echo``) is held off the wire and the window until it

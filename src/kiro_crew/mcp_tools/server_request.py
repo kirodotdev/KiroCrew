@@ -70,7 +70,7 @@ def request_server(name: str, args: dict[str, Any]) -> str:
         return f"Error: {result['error']}" + (f" ({code})" if code else "")
     card = {
         k: result[k]
-        for k in ("id", "status", "title", "risk", "scope", "delivered_clients")
+        for k in ("id", "status", "title", "risk", "scope", "delivered_clients", "shown_in_channel")
         if k in result
     }
     return json.dumps({"card": card}, ensure_ascii=False)
@@ -93,14 +93,22 @@ def propose_hook(name: str, args: dict[str, Any]) -> str:
         code = result.get("code")
         return f"Error: {result['error']}" + (f" ({code})" if code else "") + "\nNo card was shown."
     card = {k: result[k] for k in ("id", "status", "title", "risk") if k in result}
-    return json.dumps(
-        {
-            "card": card,
-            "next": "The card is in this chat. The user picks where the hook runs and "
-            "presses Create; refer to the card once and end your turn.",
-        },
-        ensure_ascii=False,
-    )
+    if result.get("shown_in_channel"):
+        from kiro_crew.card_channel_words import card_place
+
+        # Posted where the owner's own channel message asked: applied there as it
+        # stands, since only the dashboard's card changes where the hook runs.
+        next_text = (
+            f"The card is {card_place(result)}. The user applies it here as it stands, "
+            "or picks where the hook runs in the dashboard first; refer to the card once "
+            "and end your turn."
+        )
+    else:
+        next_text = (
+            "The card is in this chat. The user picks where the hook runs and presses "
+            "Create; refer to the card once and end your turn."
+        )
+    return json.dumps({"card": card, "next": next_text}, ensure_ascii=False)
 
 
 HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {

@@ -309,6 +309,39 @@ all of them.
 If nothing is left, leave the slot empty. An empty `description` is better than
 a filler sentence.
 
+#### Settings pages: a name and a control
+
+A Settings page is stricter than the rest of the app. A person comes to change
+one thing, so the page shows names, controls and states, and the guide explains.
+
+- **Count what is visible before the reader opens or points at anything**, on
+  the page and in each group, before and after a change. Text from an info icon
+  goes to the guide, not onto the row, so no group gets longer. The one exception
+  is a consequence (the fourth point) that was not visible before.
+- **A row is a name and a control.** A good name needs no description. When a
+  row seems to need one, first try a better name ("Show words while I speak", not
+  "Streaming" and a line).
+- **A description is one line of about 10 words**, only where the name cannot
+  say it, in the person's words. No internals and no list of exceptions.
+- **What costs money, sends data out, deletes something or lowers protection is
+  that line.** It stays visible at the control where the person decides, never in
+  a tip, and only while it is true: a line about one provider shows while that
+  provider is picked.
+- **A choice of modes that changes protection** (an approval mode, which browser
+  the agent uses) shows one short line per option inside the open menu
+  (`optionSublines`), not on the page.
+- **An info icon is only for a choice that costs something when it is wrong**, in
+  one sentence. It is not where a cut paragraph goes: the guide is.
+- **One "Learn more" (`SettingsLearnMore`) at the foot of the page** opens the
+  guide in `src/kiro_crew/docs/`. What leaves the page is in the guide first.
+- **A state is one or two words** ("On", "Ready", "Needs sign-in"). An error says
+  what to do next.
+- **Options few people can judge sit in one closed group** ("More", "Advanced").
+  So do readings that only answer "why is it slow".
+
+Where question 2 above says to move an explanation to `hint`, a Settings page
+moves it to the guide unless the fourth or fifth point applies.
+
 #### How to write UI text
 
 For anyone who writes text that users see on a screen: buttons, settings, tips, empty pages, notifications, confirmations and errors. AI agents follow it too.
@@ -432,9 +465,11 @@ The layout follows the same rule:
   ("Last checked 5 min ago") only on a surface whose result it describes.
 
 `src/i18n/uiCopyLength.test.ts` fails when an English catalog value is longer
-than 40 words and is not in `src/i18n/uiCopyLength.baseline.json`. The baseline
-lists the values that were already longer, and it only shrinks. Delete a key
-from the baseline when its value is gone or is 40 words or fewer. Never add a
+than 40 words, or longer than 20 on a Settings page (`pages.settings.*` and
+`desktopAgent.card.*`), and is not in `src/i18n/uiCopyLength.baseline.json`,
+which has one list per cap. The lists hold the values that were already longer,
+and they only shrink. Delete a key from a list when its value is gone or is
+within that cap. Never add a
 key. When an edit renames a baselined key, bring that value under the cap. Move
 optional background to a doc, and keep what must stay visible on the screen.
 Text that goes to an agent instead of a reader is exempt: a schedule preset's
