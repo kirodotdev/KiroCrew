@@ -304,6 +304,7 @@ class DiscordDispatcher:
 
     # transport_dispatch_spawn_approval.py
     deliver_spawn_approval = _spawn_approval.deliver_spawn_approval
+    deliver_owner_question = _spawn_approval.deliver_owner_question
     _spawn_prompt_channel_permitted = _spawn_approval._spawn_prompt_channel_permitted
     _spawn_prompt_destination_permitted = _spawn_approval._spawn_prompt_destination_permitted
     _spawn_approval_actionable = _spawn_approval._spawn_approval_actionable
@@ -410,7 +411,7 @@ class DiscordDispatcher:
             agent=self._resolve_agent,
             record=lambda record: self._record_turn(record, images),
             notice=lambda where, key, provider: self._maybe_notice(
-                where[0], where[1], key, provider
+                where[0], where[1], key, provider, gen=where[2]
             ),
             surface=self._surface_own_session,
             restricted=self._session_restricted,
@@ -921,6 +922,7 @@ class DiscordDispatcher:
             session_key = monitor_session_key
         else:
             session_key = resumed_key or self._session_key(user_id, thread_id)
+        gen = self._conv.current_gen(scope_id)
         if origin_tag and session_provenance_tag(session_key) != origin_tag:
             # REVALIDATE against the FINAL key: ``maybe_rotate`` above can bump
             # the native generation between the pre-busy gate and here, and the
@@ -1043,55 +1045,62 @@ class DiscordDispatcher:
 
         _pick_before = self._model_pref.get(scope_id)
         try:
-            outcome = await self._channel_turns(attachment_images).answer(
-                Asker(
-                    session_key,
-                    chan_id,
-                    # Durable inbound spool, for a USER message only: a wake is
-                    # generated work whose own loop re-fires after a restart.
-                    route=inbound_route,
-                    start_priority=person_priority(msg.person_origin),
-                    # The token ``!stop`` names this sender by, built as it builds it.
-                    owner=_entry_owner(
-                        _QueuedOrigin(
-                            user_id=str(user_id),
-                            channel_id=str(channel_id),
-                            thread_id=str(thread_id or ""),
-                        )
+            from kiro_crew.messaging.link import driving
+
+            # A resumed session runs under its own key; this conversation drives it.
+            native = self._session_key(user_id, thread_id) if resumed_key is not None else ""
+            with driving(session_key, native):
+                outcome = await self._channel_turns(attachment_images).answer(
+                    Asker(
+                        session_key,
+                        chan_id,
+                        # Durable inbound spool, for a USER message only: a wake is
+                        # generated work whose own loop re-fires after a restart.
+                        route=inbound_route,
+                        start_priority=person_priority(msg.person_origin),
+                        # The token ``!stop`` names this sender by, built as it builds it.
+                        owner=_entry_owner(
+                            _QueuedOrigin(
+                                user_id=str(user_id),
+                                channel_id=str(channel_id),
+                                thread_id=str(thread_id or ""),
+                            )
+                        ),
+                        audit_caller=f"discord:{user_id}",
+                        reply_to=(channel_id, scope_id, gen),
+                        resumed=resumed_key is not None,
+                        # Record the conversation's REAL send target, the one ``!link``
+                        # and ``!unlink`` also name, so unattended output about the
+                        # session can reach the user and a turn later taken from the
+                        # dashboard is mirrored back here. A resumed session's own
+                        # surface owns its output, and ``!link`` refuses there too, so
+                        # the automatic path must not do what the explicit one declines.
+                        origin=(
+                            None
+                            if resumed_key is not None
+                            else self._origin_mirror_link(channel_id)
+                        ),
+                        # ``model`` applies only when this turn COLD-STARTS the session:
+                        # the fast path returns a reused session before it consults the
+                        # argument, which is exactly what ``!model``'s reply promises.
+                        model=_pick_before or None,
+                        # A resumed session runs its own persisted agent.
+                        agent=None if resumed_key is not None else self._resolve_agent(scope_id),
                     ),
-                    audit_caller=f"discord:{user_id}",
-                    reply_to=(channel_id, scope_id),
-                    resumed=resumed_key is not None,
-                    # Record the conversation's REAL send target, the one ``!link``
-                    # and ``!unlink`` also name, so unattended output about the
-                    # session can reach the user and a turn later taken from the
-                    # dashboard is mirrored back here. A resumed session's own
-                    # surface owns its output, and ``!link`` refuses there too, so
-                    # the automatic path must not do what the explicit one declines.
-                    origin=(
-                        None if resumed_key is not None else self._origin_mirror_link(channel_id)
+                    text,
+                    _renderer,
+                    decider=decider,
+                    prepare=_prepare,
+                    monitor=(
+                        MonitorWake(monitor_completion, _wake_still_current)
+                        if monitor_completion is not None
+                        else None
                     ),
-                    # ``model`` applies only when this turn COLD-STARTS the session:
-                    # the fast path returns a reused session before it consults the
-                    # argument, which is exactly what ``!model``'s reply promises.
-                    model=_pick_before or None,
-                    # A resumed session runs its own persisted agent.
-                    agent=None if resumed_key is not None else self._resolve_agent(scope_id),
-                ),
-                text,
-                _renderer,
-                decider=decider,
-                prepare=_prepare,
-                monitor=(
-                    MonitorWake(monitor_completion, _wake_still_current)
-                    if monitor_completion is not None
-                    else None
-                ),
-                skill_trigger_text=skill_trigger_text,
-                # Only an option press carries a tag; its label goes as written.
-                quick_prompts=not origin_tag,
-                honor_auto_approve=sender_is_owner,
-            )
+                    skill_trigger_text=skill_trigger_text,
+                    # Only an option press carries a tag; its label goes as written.
+                    quick_prompts=not origin_tag,
+                    honor_auto_approve=sender_is_owner,
+                )
             if resumed_key is None and outcome.stop_reason is not None:
                 # The pick is what `!model` shows and a cold start re-applies, so
                 # it follows a promotion from a prompt this call ran (a BUSY or
@@ -1628,19 +1637,26 @@ class DiscordDispatcher:
         await surface_dispatcher_session(self)
 
     async def _maybe_notice(
-        self, channel_id: str, scope_id: str, session_key: str, provider: Any
+        self, channel_id: str, scope_id: str, session_key: str, provider: Any, *, gen: int
     ) -> None:
         """Soft-threshold context warning as a SEPARATE message (not persisted).
 
         The hard-compaction backstop is the backend autocompactor
         (``session.autocompact_pct``).
+
+        *gen* is the conversation's generation when the turn began. Once ``!new``
+        has moved it on, the warning and its once-per-conversation flag belong to
+        the fresh conversation, so the old turn neither sends one nor touches it.
         """
+        current = self._conv.current_gen(scope_id) == gen
         pct = self.sessions.check_context_usage(session_key, provider)
         soft_pct = self._soft_threshold()
         if recycle_backend(provider):
             # Crew restarts this backend's session at the threshold; warn once
             # before it, offering a fresh start instead of a compaction.
-            if recycle_warning_should_send(self.sessions, self._conv, scope_id, session_key, pct):
+            if current and recycle_warning_should_send(
+                self.sessions, self._conv, scope_id, session_key, pct
+            ):
                 assert self.client is not None
                 await self.client.send_message(channel_id, context_recycle_warning("`!new`"))
             return
@@ -1649,7 +1665,7 @@ class DiscordDispatcher:
             # backend refuses — it compacts on its own as context fills, so
             # there is nothing for the user to act on.
             return
-        if pct >= soft_pct and not self._conv.is_awaiting(scope_id):
+        if pct >= soft_pct and current and not self._conv.is_awaiting(scope_id):
             self._conv.set_awaiting(scope_id)
             assert self.client is not None
             await self.client.send_message(

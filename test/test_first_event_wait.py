@@ -13,9 +13,13 @@ notice wait is 0 s, so a timer that was not disarmed fires at the turn's very ne
 suspension; the tests read the armed timer handles or wait on the notice row itself.
 """
 
+import asyncio
+from types import SimpleNamespace
+
 import pytest
 from test_dashboard_chat import TestRunChatTransientRetry as _Suite
 
+from kiro_crew import platform_compat
 from kiro_crew.acp.raw_sdk_tasks import RetryNotice
 from kiro_crew.acp.types import EVENT_HARNESS_NOTICE, TurnUsage
 from kiro_crew.dashboard import chat_runner
@@ -257,6 +261,38 @@ async def test_a_stream_that_ends_before_any_event_leaves_no_notice_behind(
 def _think(text: str = "planning the reply, step by step. " * 8) -> LLMEvent:
     # Long enough that the stream redactor releases part of it at once.
     return LLMEvent(kind=EVENT_THINKING_CHUNK, text=text)
+
+
+@pytest.mark.asyncio
+async def test_a_host_sleep_does_not_bring_the_notice_forward(monkeypatch):
+    """The loop's timer runs on ``time.monotonic()``, which counts a host sleep on
+    Windows; the notice's wait is awake time. An hour's sleep a second into the wait
+    fires the timer at wake with a second of the wait gone, and the notice waits out
+    the rest."""
+    loop = asyncio.get_running_loop()
+    clock = SimpleNamespace(now=1024.0, slept=0.0)
+    monkeypatch.setattr(loop, "time", lambda: clock.now)
+    monkeypatch.setattr(platform_compat, "awake_now", lambda: clock.now - clock.slept)
+    # An open reply segment holds the notice on the turn, where the test reads it.
+    turn = SimpleNamespace(
+        _first_event_wait=None,
+        _held_harness_notices=[],
+        has_assistant_text=True,
+        slot=SimpleNamespace(key="s1", messages=[]),
+    )
+    chat_runner._arm_first_event_notice(turn)
+
+    clock.now += 1.0 + 3600.0
+    clock.slept += 3600.0
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert turn._held_harness_notices == [], "the notice landed at wake"
+
+    clock.now += chat_runner.FIRST_EVENT_NOTICE_S - 1.0
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert len(turn._held_harness_notices) == 1
+    assert turn._first_event_wait is None
 
 
 @pytest.mark.asyncio

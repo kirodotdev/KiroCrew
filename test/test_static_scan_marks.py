@@ -251,7 +251,7 @@ def test_only_the_windows_full_suite_run_deselects_the_mark() -> None:
     windows = _job(text, "backend-test-windows")
     expressions = re.findall(r'-m "([^"]*)"', windows)
     full = [e for e in expressions if "static_scan" in e]
-    assert full == ["not ipv6_required and not real_venv and not static_scan"], expressions
+    assert full == ["not real_venv and not static_scan"], expressions
     # The full-suite run is the one with pins: the reduced and leaf runs name targets.
     line = next(
         m

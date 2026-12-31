@@ -8,6 +8,9 @@ export interface DialogConfirmOptions {
   title: string
   body: ReactNode
   confirmLabel: string
+  /** Every earlier caller confirms a destructive act, so danger styling is the
+   *  default. Pass `false` for a weighty but non-destructive confirm (a grant). */
+  danger?: boolean
 }
 
 interface Pending {
@@ -65,7 +68,7 @@ export function useDialogConfirm(): {
           <DialogFooter>
             <Btn onClick={() => settle(false)}>{i18nT('components.confirmDialog.cancel')}</Btn>
             {/* What a guide's destructive step waits for: this press, never a cancel. */}
-            <Btn danger onClick={() => settle(true)} {...guideConfirm()}>{pending.opts.confirmLabel}</Btn>
+            <Btn danger={pending.opts.danger !== false} onClick={() => settle(true)} {...guideConfirm()}>{pending.opts.confirmLabel}</Btn>
           </DialogFooter>
         </DialogContent>
       )}

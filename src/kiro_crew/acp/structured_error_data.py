@@ -44,16 +44,44 @@ from collections.abc import Mapping
 
 #: KAS's ``data.errorType`` for a request that failed on the network path:
 #: ``ClientNetworkError`` (KAS's name for ECONNREFUSED, ETIMEDOUT, ECONNABORTED or a
-#: timeout) and ``NetworkUnreachableError`` (ENOTFOUND, EAI_AGAIN, ENETUNREACH or
-#: EHOSTUNREACH). The ``message`` beside it names no such code, so the classifiers read
-#: the type name, which :func:`provider_data_text` keeps in the ``repr``.
-_RE_KAS_NETWORK_ERROR = re.compile(r"\b(?:ClientNetworkError|NetworkUnreachableError)\b")
+#: timeout), ``NetworkUnreachableError`` (ENOTFOUND, EAI_AGAIN, ENETUNREACH or
+#: EHOSTUNREACH) and ``ServerConnectionResetError`` (ECONNRESET or EPIPE). The
+#: ``message`` beside it names no such code, so the classifiers read the type name,
+#: which :func:`provider_data_text` keeps in the ``repr``.
+_RE_KAS_NETWORK_ERROR = re.compile(
+    r"\b(?:ClientNetworkError|NetworkUnreachableError|ServerConnectionResetError)\b"
+)
 
 #: The ``data`` of the error reply the runtime hands a session in place of a chat
 #: prompt reply it dropped as oversize. ``transport_errors`` shows that error's
 #: ``message`` as one plain sentence (the byte counts stay in the reader's log),
 #: still through its credential redaction, since a backend can send it too.
 OVERSIZE_REPLY_DATA = "kirocrew:oversize-reply-dropped"
+
+
+#: What the person reads for :func:`is_unexplained_internal_error`.
+UNEXPLAINED_INTERNAL_ERROR_TEXT = (
+    "The agent stopped this turn with an internal error and gave no reason. A firewall "
+    "or a lost network connection can cause this. Send your message again to go on."
+)
+
+
+def is_unexplained_internal_error(error: object) -> bool:
+    """True for ``{"message": "Internal error", "data": {}}``: a frame that says nothing.
+
+    KAS answers so for a failure it has no name for, among them the EACCES that Windows
+    gives a connection its firewall blocks. The cause is unknown, so it is not retried.
+    """
+    if not isinstance(error, dict):
+        return False
+    message = error.get("message")
+    data = error.get("data")
+    return (
+        isinstance(data, Mapping)
+        and not data
+        and isinstance(message, str)
+        and message.strip().lower() == "internal error"
+    )
 
 
 def structured_data_prose(error: object) -> str:
@@ -107,6 +135,26 @@ def _error_kind_from_frame(error: object) -> str:
         kind = data_field.get("errorKind")
         return kind if isinstance(kind, str) else ""
     return ""
+
+
+#: The message of a credential the model provider refused, with the provider's own text.
+CREDENTIALS_REFUSED_TEXT = (
+    "The model provider refused the agent's credentials. Refresh them, then send "
+    "your message again. Details: {detail}"
+)
+
+
+def frame_names_authentication_failure(error: object) -> bool:
+    """True when a raw ACP frame names a rejected credential by its structured kind.
+
+    claude-agent-acp 0.117.1 fails a prompt whose provider refused the
+    credentials (an expired AWS token, among others) with ``{"code": -32603,
+    "data": {"errorKind": "authentication_failed"}}``; earlier releases sent the same
+    answer as ``-32000 Authentication required``. Its prose names the remedy's
+    "proxy token" beside the provider's 403, so only the kind tells it from a proxy's
+    own refusal.
+    """
+    return _error_kind_from_frame(error) == "authentication_failed"
 
 
 def frame_is_unknown_session(error: object) -> bool:

@@ -202,6 +202,11 @@ export function setProductName(name: string): void {
   if (trimmed) productName = trimmed
 }
 
+/** The product name `{{productName}}` renders: the edition's, else the stock one. */
+export function getProductName(): string {
+  return productName
+}
+
 /* Interpolation values are displayed literally: i18next never parses them.
  *
  * A value is often text the dashboard did not write (a tool-step title, a

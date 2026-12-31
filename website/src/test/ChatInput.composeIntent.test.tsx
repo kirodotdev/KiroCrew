@@ -4,7 +4,7 @@ import ChatInput from '../components/ChatInput'
 import { renderWithProviders } from './helpers'
 
 const { emitComposeIntent } = vi.hoisted(() => ({ emitComposeIntent: vi.fn() }))
-vi.mock('../lib/composeIntent', () => ({ emitComposeIntent, bindComposeIntentSender: vi.fn() }))
+vi.mock('../lib/composeIntent', async original => ({ ...await original<typeof import('../lib/composeIntent')>(), emitComposeIntent, bindComposeIntentSender: vi.fn() }))
 
 const defaultProps = { value: '', onChange: vi.fn(), onSend: vi.fn() }
 
@@ -22,6 +22,27 @@ describe('ChatInput compose intent', () => {
     expect(emitComposeIntent).toHaveBeenCalledTimes(1)
     fireEvent.keyDown(input, { key: 'a' })
     expect(emitComposeIntent).toHaveBeenCalledTimes(2)
+  })
+
+  it('only a key that makes text says that a message is being typed', () => {
+    renderWithProviders(<ChatInput {...defaultProps} />)
+    const input = screen.getByRole('textbox')
+    const typing = (key: string, held: KeyboardEventInit = {}) => {
+      emitComposeIntent.mockClear()
+      fireEvent.keyDown(input, { key, ...held })
+      return emitComposeIntent.mock.calls[0][1]
+    }
+    expect(typing('a')).toBe(true)
+    // An input method reports its keys as `Process` until the text is composed.
+    expect(typing('Process')).toBe(true)
+    expect(typing('Unidentified')).toBe(true)
+    expect(typing('A', { shiftKey: true })).toBe(true)
+    expect(typing('Shift')).toBe(false)
+    expect(typing('ArrowUp')).toBe(false)
+    // A shortcut is no message: a copy, the command palette, the second chat.
+    expect(typing('c', { ctrlKey: true })).toBe(false)
+    expect(typing('k', { metaKey: true })).toBe(false)
+    expect(typing('2', { altKey: true })).toBe(false)
   })
 
   it('the rich-text editor reports focus and keystrokes', async () => {

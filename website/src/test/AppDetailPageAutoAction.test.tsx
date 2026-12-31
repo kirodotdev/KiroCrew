@@ -77,8 +77,9 @@ describe('AppDetailPage — auto-action deep links', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     system.mockResolvedValue({ hostname: '' })
-    installFromRegistryStream.mockResolvedValue({ ok: true })
     // mockReset, not only clearAllMocks: a test's queued one-shot answer must not reach the next test.
+    installFromRegistryStream.mockReset().mockResolvedValue({ ok: true })
+    trustApp.mockReset()
     getApp.mockReset().mockRejectedValue(Object.assign(new Error('not installed'), { status: 404 }))
     listRegistry.mockResolvedValue({ apps: [REGISTRY_APP], serverPlatform: { os: 'darwin', arch: 'arm64' } })
   })
@@ -132,6 +133,61 @@ describe('AppDetailPage — auto-action deep links', () => {
     })
     renderDetail({ state: { autoAction: 'update' } })
     await waitFor(() => expect(installFromRegistryStream).toHaveBeenCalled())
+  })
+
+  describe('an update that adds permissions', () => {
+    const asks = { ok: false, code: 'app_update_adds_permissions', version: '1.1.0', added: { permissions: { cron: true } }, consent: 'abc' }
+    const install = (over: object = {}) => getApp.mockResolvedValue({
+      name: 'secretary', displayName: 'Secretary', version: '1.0.0', enabled: true,
+      origin: 'registry', resources: 'gateway', lifecycle: 'gateway', installedAt: '2026-07-01T00:00:00Z',
+      manifest: { displayName: 'Secretary', description: 'Slack inbox manager.', author: 'zezhexu' }, ...over,
+    })
+    const consents = () => installFromRegistryStream.mock.calls.map(call => call[5])
+
+    it('lists them, and updates only after the yes', async () => {
+      install()
+      installFromRegistryStream.mockResolvedValueOnce(asks).mockResolvedValue({ ok: true })
+      renderDetail({ state: { autoAction: 'update' } })
+      const dialog = await screen.findByRole('dialog')
+      expect(dialog).toHaveTextContent('Secretary 1.1.0')
+      expect(dialog).toHaveTextContent(i18nT('pages.appDetailPage.cron_yes'))
+      expect(consents()).toEqual([undefined])
+      fireEvent.click(within(dialog).getByRole('button', { name: i18nT('components.appstore.updateAsk.confirm') }))
+      await waitFor(() => expect(consents()).toEqual([undefined, 'abc']))
+    })
+
+    it('updates nothing after a no', async () => {
+      install()
+      installFromRegistryStream.mockResolvedValue(asks)
+      renderDetail({ state: { autoAction: 'update' } })
+      const dialog = await screen.findByRole('dialog')
+      fireEvent.click(within(dialog).getByRole('button', { name: i18nT('components.confirmDialog.cancel') }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(consents()).toEqual([undefined])
+    })
+
+    it('asks for trust and for them in one window', async () => {
+      install()
+      trustApp.mockResolvedValue({ ok: true })
+      installFromRegistryStream.mockResolvedValueOnce({ ...asks, code: 'app_execution_denied' }).mockResolvedValue({ ok: true })
+      renderDetail({ state: { autoAction: 'update' } })
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByTestId('added-permissions')).toHaveTextContent(i18nT('pages.appDetailPage.cron_yes'))
+      fireEvent.click(within(dialog).getByRole('button', { name: i18nT('components.appstore.trustAppModal.confirm_update') }))
+      await waitFor(() => expect(consents()).toEqual([undefined, 'abc']))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    })
+
+    it('asks before a local folder is synced', async () => {
+      install({ origin: 'local', source: '/srv/secretary' })
+      updateApp.mockReset()
+        .mockRejectedValueOnce(Object.assign(new Error('asks for more'), { status: 409, body: JSON.stringify(asks) }))
+        .mockResolvedValue({ ok: true })
+      renderDetail({ state: { autoAction: 'update' } })
+      const dialog = await screen.findByRole('dialog')
+      fireEvent.click(within(dialog).getByRole('button', { name: i18nT('components.appstore.updateAsk.confirm') }))
+      await waitFor(() => expect(updateApp.mock.calls).toEqual([['secretary'], ['secretary', undefined, undefined, 'abc']]))
+    })
   })
 
   it('shows the cron entry a registry update could not schedule, not a clean update', async () => {

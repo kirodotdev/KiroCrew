@@ -161,6 +161,7 @@ def test_healthy_path_still_accepts(tmp_path: Path) -> None:
         '  info) echo \'{"status":"Accepted"}\' ;;\n'
         "esac\n",
     )
+    del env["NOTARIZE_BUDGET_SECS"]  # not the subject here: the script's own default holds
     proc, _ = _run(tmp_path, env)
     assert proc.returncode == 0, proc.stderr
     assert "notarization Accepted: sub-1" in proc.stdout
@@ -189,6 +190,7 @@ def test_a_file_notarytool_refuses_is_not_retried(tmp_path: Path) -> None:
         "echo 'Error: app.zip must be a zip archive (.zip)' >&2\n"
         "exit 64\n",
     )
+    del env["NOTARIZE_BUDGET_SECS"]  # not the subject here: the script's own default holds
     proc, _ = _run(tmp_path, env)
     assert proc.returncode == 64, proc.stderr
     assert "refused" in proc.stdout

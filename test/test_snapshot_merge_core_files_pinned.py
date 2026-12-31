@@ -39,7 +39,9 @@ def _dirs(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 
 def _crons(*names: str) -> str:
-    return json.dumps({"jobs": [{"name": n, "id": n} for n in names]})
+    schedule = {"kind": "cron", "cron_expr": "0 9 * * *"}
+    jobs = [{"name": n, "id": n, "message": "", "schedule": schedule} for n in names]
+    return json.dumps({"jobs": jobs})
 
 
 # ── Sites 1-3: memory.db, memory_index.db and crons.json install-if-absent ──

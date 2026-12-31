@@ -10,6 +10,7 @@ const {
   snapshotIncumbentForRespawn,
   recoverIncumbentWithBackoff,
   INCUMBENT_RETRY_STATUS,
+  LOCK_HOLDER_START_GRACE_MS,
 } = require("../../gateway-recovery");
 const { INIT_PPID } = require("../../gateway-stop");
 const { canonicalWindowsPath } = require("../../windows-port");
@@ -55,6 +56,9 @@ function quotedExecutable(command) {
  * slot it changes is the ownership it records for a gateway it adopts.
  *
  * @param {object} deps
+ * @param {() => Promise<boolean>} deps.requestGatewayShutdown  asks the gateway
+ *        on the port to stop through its authenticated /api/shutdown, and
+ *        resolves whether it accepted.
  * @param {() => boolean} deps.getRunLocalGateway  whether this launch starts a
  *        local gateway at all, read at each decision.
  * @param {(ownership: string) => void} deps.setGatewayOwnership  records how
@@ -95,8 +99,11 @@ function createHolderDecision({
   unverifiedIncumbent,
   waitForIncumbentExit,
   sameHomeGatewayPid,
+  // This home's live gateway.lock holder whatever the port says (home-lock.js).
+  drainingLockHolderPid = null,
   runGatewayStop,
   runPortStop,
+  requestGatewayShutdown,
   probeLockHolderPid,
   fetchHealthInfo,
   fetchGatewayReadiness,
@@ -297,6 +304,7 @@ function createHolderDecision({
     if ((await prove()) !== judgedPid) {
       if (await portNowFree()) {
         glog(`orphaned gateway: :${PORT} emptied while the dialog was open, starting the bundled backend`);
+        if ((await waitForHomeLockHolder()) === "serving") return resolveGatewayConflict(rebindDepth + 1);
         return "spawn";
       }
       glog(`orphaned gateway: :${PORT} changed holder while the dialog was open, re-validating instead of stopping`);
@@ -585,18 +593,73 @@ function createHolderDecision({
     }
     if (choice === "Use it") return "adopt";
     sendStatus("Stopping the previous gateway…");
-    try {
-      await windowsStopPid(proven.pid, (command) => String(command || "").trim() === proven.command);
-    } catch (error) {
-      glog(`windows gateway: stopping pid ${proven.pid} failed: ${error && error.message}`);
-      return { foreignHolder: holders };
+    // Ask it to shut down first, as `kirocrew stop` does, so it saves its state
+    // and ends what it runs itself. Only a gateway that refuses, or is still
+    // running after the wait, gets the tree kill.
+    const stoppedItself = await requestGatewayShutdown()
+      && await waitForPortFree()
+      && (await waitForIncumbentExit([proven.pid], "windows gateway")) === "exited";
+    if (!stoppedItself) {
+      glog(`windows gateway: pid ${proven.pid} did not stop on request — ending its process tree`);
+      try {
+        await windowsStopPid(proven.pid, (command) => String(command || "").trim() === proven.command);
+      } catch (error) {
+        glog(`windows gateway: stopping pid ${proven.pid} failed: ${error && error.message}`);
+        // It may have finished its own shutdown as the kill began.
+        if ((await waitForIncumbentExit([proven.pid], "windows gateway")) !== "exited") {
+          return { foreignHolder: holders };
+        }
+      }
+      if (!(await waitForPortFree())) {
+        glog(`windows gateway: :${PORT} still held after stopping pid ${proven.pid}`);
+        return { foreignHolder: holders };
+      }
+      await waitForIncumbentExit([proven.pid], "windows gateway");
     }
-    if (!(await waitForPortFree())) {
-      glog(`windows gateway: :${PORT} still held after stopping pid ${proven.pid}`);
-      return { foreignHolder: holders };
-    }
-    await waitForIncumbentExit([proven.pid], "windows gateway");
     glog(`windows gateway: :${PORT} released by pid ${proven.pid} — starting the bundled backend`);
+    return "spawn";
+  }
+
+  /**
+   * With the port free, a gateway for this data folder can still hold its
+   * gateway.lock: one shutting down releases its listener first and the lock
+   * only when the process exits, and one starting takes the lock before it
+   * binds. A spawn into that lock exits at once and nothing starts it again,
+   * which is where a relaunch lands when the quit before it did not wait for
+   * its gateway (the overnight update's restart). So wait, bounded, for the
+   * holder to exit or to start serving, as reconnect.js does for the same
+   * holder. Resolves "serving" when it answers and is not shutting down, else
+   * "spawn" (no holder, it exited, the wait ran out, or the check failed: the
+   * spawn then goes ahead as before). With no holder this is one stat and one
+   * small file read.
+   */
+  async function waitForHomeLockHolder() {
+    if (!drainingLockHolderPid) return "spawn";
+    let pid = 0;
+    try { pid = await drainingLockHolderPid(); }
+    catch (error) {
+      glog(`lock holder: check failed (${error && error.message}) — spawning as before`);
+      return "spawn";
+    }
+    if (!pid) return "spawn";
+    glog(`lock holder: pid ${pid} holds this data folder's gateway.lock with :${PORT} free — waiting up to ${LOCK_HOLDER_START_GRACE_MS}ms for it to exit or start serving`);
+    sendStatus("Waiting for the existing gateway…");
+    const outcome = await waitForIncumbentExit([pid], "lock holder", {
+      // A holder that answers while it shuts down is still draining: keep
+      // waiting for it to exit instead of adopting it.
+      isServing: async () => {
+        try { await checkBackend(); }
+        catch { return false; }
+        return (await fetchGatewayReadiness()) !== "shutting-down";
+      },
+      timeoutMs: LOCK_HOLDER_START_GRACE_MS,
+      pollMs: 1000,
+    });
+    if (outcome === "serving") {
+      glog(`lock holder: pid ${pid} started serving on :${PORT} — adopting it instead of spawning`);
+      return "serving";
+    }
+    if (outcome === "exited") glog(`lock holder: pid ${pid} exited — starting the bundled backend`);
     return "spawn";
   }
 
@@ -607,13 +670,27 @@ function createHolderDecision({
    * health check past the grace window. That one is offered a stop-and-restart.
    * `holders` receives what the owner probe found when no holder is Kiro
    * Crew's (an unread command is null), so a spawn that then fails can name it.
+   * `refused` says every loopback address refused the health probe, so no
+   * gateway can be waited for or adopted there. The slow listener lookup is then
+   * skipped and `holders` stays empty, unless a live process holds this home's
+   * gateway.lock: that one is decided from the full reading, as ever.
    *
    * @returns {Promise<"spawn"|"healthy"|"abort"|{stopFailed:number[]}>}
    */
-  async function resolveUnresponsiveHolder({ holders = null } = {}) {
+  async function resolveUnresponsiveHolder({ holders = null, refused = false } = {}) {
     if (!getRunLocalGateway() || getRemoteHostConfig(store, PORT)?.host) return "spawn";
-    if ((await probeGatewayPortBinding(PORT)) !== "bound") return "spawn";
+    if (refused && !(drainingLockHolderPid && await drainingLockHolderPid())) return "spawn";
+    const binding = await probeGatewayPortBinding(PORT);
+    if (binding === "free") {
+      return (await waitForHomeLockHolder()) === "serving" ? "healthy" : "spawn";
+    }
+    if (binding !== "bound") return "spawn";
     const localOwner = await probeGatewayPortOwner(PORT, { holders });
+    // The listener closed between the two probes: the port is free now, so
+    // this home's lock can still be held, the same as a free first reading.
+    if (localOwner === "none") {
+      return (await waitForHomeLockHolder()) === "serving" ? "healthy" : "spawn";
+    }
     if (localOwner !== "kirocrew" && localOwner !== "service") return "spawn";
     const provenPid = await sameHomeGatewayPid();
     if (!provenPid) return "spawn";
@@ -643,7 +720,7 @@ function createHolderDecision({
     if ((await sameHomeGatewayPid()) !== provenPid) {
       if (await portNowFree()) {
         glog(`stuck gateway: :${PORT} emptied while the dialog was open — starting the bundled backend`);
-        return "spawn";
+        return (await waitForHomeLockHolder()) === "serving" ? "healthy" : "spawn";
       }
       glog(`stuck gateway: :${PORT} changed holder while the dialog was open — re-validating instead of stopping`);
       return "healthy";
@@ -655,7 +732,7 @@ function createHolderDecision({
       // a failed stop only if the proven pid is still there.
       if (await portNowFree()) {
         glog(`stuck gateway: :${PORT} emptied before the stop — starting the bundled backend`);
-        return "spawn";
+        return (await waitForHomeLockHolder()) === "serving" ? "healthy" : "spawn";
       }
       const holders = await snapshotGatewayPortPids(PORT);
       if (holders?.length && !holders.includes(provenPid)) {

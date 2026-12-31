@@ -398,7 +398,7 @@ export function SettingsInput({ label, description, hint, value, onChange, onBlu
           rows={3}
           aria-label={ariaLabel ?? label}
           {...errorProps}
-          className="w-full rounded border border-border bg-bg px-2 py-1 text-sm text-text focus-visible:border-accent focus:outline-hidden resize-y flex-none"
+          className="w-full rounded border border-border bg-bg px-2 py-1 text-sm text-text focus-visible:border-accent focus:outline-hidden resize-y flex-none disabled:bg-bg-hover disabled:text-muted disabled:border-dashed disabled:cursor-not-allowed"
         />
       ) : (
         <Input
@@ -439,6 +439,11 @@ interface SettingsSectionProps {
    * matches the header exactly.
    */
   badge?: React.ReactNode
+  /** A control at the header's right end that acts on the whole section, such
+   *  as a button that opens what the heading names. It overhangs the header's
+   *  margins instead of growing it, so the section below stays put when it
+   *  comes and goes. */
+  action?: React.ReactNode
   /**
    * An info tip beside the heading, for a section's introduction: what the
    * section is, said once for a reader who wants it. The same split as a row's
@@ -512,7 +517,7 @@ export function useSettingsDeepLinkTarget(): string | null {
   return React.useSyncExternalStore(subscribeDeepLinkTarget, readDeepLinkTarget, readDeepLinkOnServer)
 }
 
-export function SettingsSection({ title, badge, hint, description, collapsible, children }: SettingsSectionProps) {
+export function SettingsSection({ title, badge, action, hint, description, collapsible, children }: SettingsSectionProps) {
   const [open, setOpen] = React.useState(false)
   const bodyId = React.useId()
   const bodyRef = React.useRef<HTMLDivElement>(null)
@@ -609,6 +614,7 @@ export function SettingsSection({ title, badge, hint, description, collapsible, 
         )}
         {hint && <InfoTip text={hint} placement="top" />}
         {badge}
+        {action && <div className="-my-1 ml-auto flex shrink-0 items-center gap-2">{action}</div>}
       </div>
       {description && <div className={`-mt-1 mb-2 px-4 text-[12px] text-muted ${SETTINGS_CONTENT_MAX_W}`}>{description}</div>}
       {/* Unmounted rather than hidden when closed. A collapsed group exists to
@@ -738,10 +744,13 @@ interface SettingsStepperProps {
   disabled?: boolean
   /**
    * Disables the − button alone, for a value at the floor of its range: a
-   * button that looks clickable and does nothing reads as broken. The + button
-   * and the readout follow `disabled` only.
+   * button that looks clickable and does nothing reads as broken. The readout
+   * follows `disabled` only; the + button also follows `incrementDisabled`.
    */
   decrementDisabled?: boolean
+  /** Disables only the + button, e.g. at the top of a ladder whose limit the
+   *  typed value's `max` does not reach. */
+  incrementDisabled?: boolean
   /**
    * The values the readout must fit, so its width, and the + button beside it,
    * stay put as the value changes: a localized "Default" and the largest
@@ -839,7 +848,7 @@ function StepperValueInput({ label, value, onSet, emptyValue, placeholder, min, 
   )
 }
 
-export function SettingsStepper({ label, description, hint, value, onIncrement, onDecrement, onReset, onSet, emptyValue, placeholder, min, max, suffix = '', disabled, decrementDisabled = false, reserveWidthFor, configKey }: SettingsStepperProps) {
+export function SettingsStepper({ label, description, hint, value, onIncrement, onDecrement, onReset, onSet, emptyValue, placeholder, min, max, suffix = '', disabled, decrementDisabled = false, incrementDisabled = false, reserveWidthFor, configKey }: SettingsStepperProps) {
   return (
     <SettingsField label={label} description={description} hint={hint} configKey={configKey} layout="inline-auto">
       <div className="flex items-center gap-2">
@@ -869,7 +878,7 @@ export function SettingsStepper({ label, description, hint, value, onIncrement, 
         )}
         <button
           type="button"
-          disabled={disabled}
+          disabled={disabled || incrementDisabled}
           className="w-8 h-8 rounded-md border border-border bg-bg-elevated text-text text-sm font-bold cursor-pointer hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center"
           onClick={onIncrement}
           aria-label={i18nT('components.settings.increase')}

@@ -177,7 +177,7 @@ async def test_a_window_s_worker_is_started_as_that_window_s_owner(
         "install_state",
         lambda _home: SimpleNamespace(python=Path("/venv/bin/python")),
     )
-    monkeypatch.setattr(sup, "_daemon_env", lambda _url: {"BH_OWNER": "kirocrew"})
+    monkeypatch.setattr(sup, "_daemon_env", lambda: {"BH_OWNER": "kirocrew"})
     monkeypatch.setattr(sup, "_spawn_venv_python", _spawn)
     handle = SimpleNamespace(relay=SimpleNamespace(url="http://127.0.0.1:1/s"))
     for owner in ("kc-a", ""):

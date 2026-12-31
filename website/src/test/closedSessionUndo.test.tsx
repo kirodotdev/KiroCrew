@@ -107,6 +107,38 @@ describe('Undo after closing a session', () => {
     expect(screen.getByTestId('agent-switch-notice-undo-chord').textContent).toMatch(/T$/)
   })
 
+  it('says how many running background tasks the close stopped, and keeps Undo', async () => {
+    vi.mocked(api.deleteChatSlot).mockResolvedValue({ ok: true, background_jobs_running: 2 } as never)
+    const { store, close } = setup()
+    close('chat-a')
+    await waitFor(() => expect(screen.getByTestId('agent-switch-notice').textContent)
+      .toContain('Session closed. 2 running background tasks stopped.'))
+    expect(store.getState().chat.agentSwitchNotice?.undoClose?.key).toBe('chat-a')
+    expect(undoButton()).toBeTruthy()
+  })
+
+  it('leaves a newer notice alone when the count arrives late', async () => {
+    const closeA = deferred<unknown>()
+    vi.mocked(api.deleteChatSlot).mockReturnValueOnce(closeA.promise as never).mockResolvedValue({ ok: true } as never)
+    const { store, close } = setup()
+    close('chat-a')
+    close('chat-b')
+    await act(async () => { closeA.resolve({ ok: true, background_jobs_running: 1 }) })
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+    expect(store.getState().chat.agentSwitchNotice).toMatchObject({ message: 'Session closed.', undoClose: { key: 'chat-b' } })
+  })
+
+  it('does not bring back a notice the user dismissed before the count arrived', async () => {
+    const closing = deferred<unknown>()
+    vi.mocked(api.deleteChatSlot).mockReturnValueOnce(closing.promise as never)
+    const { store, close } = setup()
+    close('chat-a')
+    act(() => { store.dispatch(setAgentSwitchNotice(null)) })
+    await act(async () => { closing.resolve({ ok: true, background_jobs_running: 1 }) })
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+    expect(store.getState().chat.agentSwitchNotice).toBeNull()
+  })
+
   it('hides the chord while keyboard shortcuts are off', () => {
     localStorage.setItem(SHORTCUTS_ENABLED_KEY, '0')
     vi.mocked(api.deleteChatSlot).mockResolvedValue({ ok: true } as never)

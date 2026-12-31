@@ -1109,6 +1109,22 @@ describe('chat sidebar — conductor lane', () => {
     expect(hint.textContent).toBe('')
   })
 
+  it('nests a tab under the parent the owner named, and never says that parent opened it', () => {
+    localStorage.setItem('mc-sidebar-lane', 'conductor')
+    const { getByTestId } = renderSidebar([
+      { key: 'k-lead', title: 'Lead', messages: 1, running: false, modified: 3000 },
+      { key: 'k-nested', title: 'Nested', messages: 1, running: false, modified: 2500, parent: { slot: 'k-lead', key: 'k-lead', via: 'nest' } },
+      { key: 'k-gone-nest', title: 'Parent closed', messages: 1, running: false, modified: 2000, parent: { slot: 'k-gone', key: null, via: 'nest', title: 'Old work' } },
+      { key: 'k-up', title: 'Placed under lead', messages: 1, running: false, modified: 1000, parent: { slot: 'k-mid', key: 'k-lead', ancestor: true, via: 'nest' } },
+    ] as never)
+    const lane = getByTestId('conductor-view-lane')
+    const nested = lane.querySelector('[data-slot-key="k-nested"]')!.closest('[data-conductor-depth]')
+    expect(nested?.getAttribute('data-conductor-depth')).toBe('1')
+    expect(within(lane).queryByTestId('conductor-orphan-k-gone-nest')).toBeNull()
+    expect(within(lane).queryByTestId('conductor-orphan-k-up')).toBeNull()
+    expect(within(lane).queryByTestId('conductor-cites-parent-k-gone-nest')).toBeNull()
+  })
+
   it('names a closed creator by its last-known title on the orphan glyph', () => {
     localStorage.setItem('mc-sidebar-lane', 'conductor')
     const { getByTestId } = renderSidebar([
@@ -1678,6 +1694,17 @@ describe('chat sidebar — conductor lane', () => {
     // while the lane is flattened, and one tooltip for both facts would be a lie.
     expect(marker.getAttribute('title') ?? '').not.toMatch(/closed/i)
     expect(queryByTestId('conductor-orphan-k-kid')).toBeNull()
+  })
+
+  it('does not mark a flattened match whose parent the owner only named', () => {
+    localStorage.setItem('mc-sidebar-lane', 'conductor')
+    const { getByTestId, queryByTestId, getByPlaceholderText } = renderSidebar([
+      { key: 'k-root', title: 'Pipeline work', messages: 1, running: false, modified: 3000 },
+      { key: 'k-kid', title: 'Pipeline helper', messages: 1, running: false, modified: 2000, parent: { slot: 'k-root', key: 'k-root', via: 'nest' } },
+    ] as never)
+    fireEvent.change(getByPlaceholderText(/search/i), { target: { value: 'Pipeline' } })
+    expect(laneRows(getByTestId('conductor-view-lane'))).toContain('k-kid')
+    expect(queryByTestId('conductor-cites-parent-k-kid')).toBeNull()
   })
 
   describe('a creator this page does not list (a crew member\u2019s own thread)', () => {

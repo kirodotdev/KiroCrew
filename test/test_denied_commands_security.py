@@ -742,6 +742,12 @@ class TestSelfProtectionFlagInterposition:
             "python3.12 -X dev -m kiro_crew",
             "py -3.12 -m kiro_crew",
             "python -mkiro_crew",
+            # The windowed Windows twins (pythonw, pyw) take the same -m command
+            # line, so the floor must read them as Python interpreters too.
+            "pythonw -m kiro_crew",
+            "pythonw.exe -m kiro_crew",
+            "pythonw3.12 -m kiro_crew",
+            "pyw -3.12 -m kiro_crew",
         )
         for launcher in launchers:
             for rule_id, words in self._SUBCOMMANDS.items():
@@ -757,6 +763,8 @@ class TestSelfProtectionFlagInterposition:
         # entirely) stay allowed -- the launcher spelling is not the trigger.
         for allowed in (
             "py -3.12 -m kiro_crew status",
+            "pyw -3.12 -m kiro_crew status",
+            "pythonw -m pytest test/test_restart.py",
             "python3.12 -X dev -m kiro_crew doctor",
             "python3 -B -m pytest test/test_restart.py",
         ):
@@ -1329,7 +1337,7 @@ class TestS3TransferDirection:
         real = security.s3_direction._s3_download_only
         monkeypatch.setattr(
             "kiro_crew.security.s3_direction._s3_download_only",
-            lambda view, raw="": calls.append(view) or real(view, raw),
+            lambda view, raw="", **kw: calls.append(view) or real(view, raw, **kw),
         )
         cmd = "aws s3 cp --recursive --exclude '" + ";aws s3 cp x s3://b" * 50 + "' s3://p/k ./d"
         assert is_denied(cmd) is None

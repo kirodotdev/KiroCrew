@@ -41,6 +41,7 @@ import pytest
 from platform_compat_coverage_helpers import (
     _LINUX_ONLY,
     _POSIX_ONLY,
+    _code_units,
     _const,
     _fake_windows,
     _FakeMsvcrt,
@@ -1117,6 +1118,13 @@ class TestWindowsImageNameMatching:
 # Command line / owner / liveness
 
 
+def _no_native_read(monkeypatch) -> None:
+    """Pin the Windows native read off, so a test reaches the WMI read on every host."""
+    from kiro_crew import windows_command_line
+
+    monkeypatch.setattr(windows_command_line, "read_command_line", lambda _pid: None)
+
+
 class TestProcessCommandLine:
     def test_macos_uses_ps(self, monkeypatch):
         monkeypatch.setattr(pc.sys, "platform", "darwin")
@@ -1129,26 +1137,57 @@ class TestProcessCommandLine:
         monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: None)
         assert pc.process_command_line(5) == ""
 
+    def test_windows_reads_natively_where_wmi_answers_empty(self, monkeypatch):
+        """A standard user's SSH logon gets ``""`` from WMI for its own gateway."""
+        from kiro_crew import windows_command_line
+
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(pc.sys, "platform", "win32")
+        monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: r"C:\ps.exe")
+        monkeypatch.setattr(pc.subprocess, "check_output", lambda *_a, **_k: "")
+        monkeypatch.setattr(
+            windows_command_line,
+            "read_command_line",
+            lambda pid: "C:\\py\\python.exe -m kiro_crew gateway " if pid == 4936 else None,
+        )
+        assert pc.process_command_line(4936) == "C:\\py\\python.exe -m kiro_crew gateway"
+
+    def test_windows_falls_back_to_wmi_when_the_native_read_fails(self, monkeypatch):
+        from kiro_crew import windows_command_line
+
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(pc.sys, "platform", "win32")
+        monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: r"C:\ps.exe")
+        monkeypatch.setattr(
+            pc.subprocess, "check_output", lambda *_a, **_k: _code_units("python.exe -m kiro_crew")
+        )
+        for native in (None, "", "  "):
+            monkeypatch.setattr(windows_command_line, "read_command_line", lambda _pid, v=native: v)
+            assert pc.process_command_line(4936) == "python.exe -m kiro_crew"
+
     def test_windows_queries_wmi_through_powershell(self, monkeypatch):
+        command_line = "C:\\Users\\Zo\u00eb\\python.exe -m kiro_crew \u5f35 \U0001f600"
         seen: dict[str, Any] = {}
+        _no_native_read(monkeypatch)
 
         def _check_output(argv: Any, **kwargs: Any) -> str:
             seen["argv"] = argv
             seen["kwargs"] = kwargs
-            return "python.exe -m kiro_crew gateway\n"
+            return _code_units(command_line)
 
         monkeypatch.setattr(pc, "IS_WINDOWS", True)
         monkeypatch.setattr(pc.sys, "platform", "win32")
         monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: r"C:\ps.exe")
         monkeypatch.setattr(pc.subprocess, "check_output", _check_output)
 
-        assert pc.process_command_line(7) == "python.exe -m kiro_crew gateway"
+        assert pc.process_command_line(7) == command_line
         assert "-NoProfile" in seen["argv"]
         assert "ProcessId=7" in " ".join(seen["argv"])
         # A console-less parent must not flash a window per poll.
         assert seen["kwargs"]["creationflags"] == pc._SUBPROCESS_NO_WINDOW
 
     def test_windows_without_powershell_is_empty(self, monkeypatch):
+        _no_native_read(monkeypatch)
         monkeypatch.setattr(pc, "IS_WINDOWS", True)
         monkeypatch.setattr(pc.sys, "platform", "win32")
         monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: None)
@@ -1177,6 +1216,7 @@ class TestWindowsCommandLineUnreadLog:
         _floor_monkeypatch.setattr(pc, "IS_WINDOWS", True)
         _floor_monkeypatch.setattr(pc.sys, "platform", "win32")
         _floor_monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: r"C:\ps.exe")
+        _no_native_read(_floor_monkeypatch)
 
     @staticmethod
     def _unread(caplog) -> list[logging.LogRecord]:
@@ -1233,7 +1273,7 @@ class TestWindowsCommandLineUnreadLog:
     def test_a_successful_read_logs_nothing(self, monkeypatch, caplog):
         caplog.set_level(logging.DEBUG, logger="kiro_crew.platform_compat")
         monkeypatch.setattr(
-            pc.subprocess, "check_output", lambda *_a, **_k: "python.exe -m kiro_crew\n"
+            pc.subprocess, "check_output", lambda *_a, **_k: _code_units("python.exe -m kiro_crew")
         )
         assert pc.process_command_line(4120) == "python.exe -m kiro_crew"
         assert self._unread(caplog) == []

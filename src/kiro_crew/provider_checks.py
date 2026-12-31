@@ -38,6 +38,13 @@ def coerce_action(action: object) -> Optional[ProviderAction]:
     return ProviderAction(kind=PROVIDER_ACTION_LOGIN, label=label)
 
 
+def let_go(task: "asyncio.Future[Any]") -> None:
+    """Cancel *task* without waiting for it. What it still raises is taken and dropped: the
+    loop would log it with its text, which may be what a person said."""
+    task.add_done_callback(lambda late: late.cancelled() or late.exception())
+    task.cancel()
+
+
 async def bounded(
     make: "Callable[[], Any]", timeout: float, *, what: str = "the provider's call"
 ) -> Any:
@@ -52,10 +59,10 @@ async def bounded(
     try:
         done, _ = await asyncio.wait({task}, timeout=timeout)
     except BaseException:
-        task.cancel()
+        let_go(task)
         raise
     if not done:
-        task.cancel()
+        let_go(task)
         raise asyncio.TimeoutError
     if task.cancelled():
         # The provider cancelled itself; the caller was not cancelled, so this is

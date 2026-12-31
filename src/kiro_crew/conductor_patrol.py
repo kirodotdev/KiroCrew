@@ -6,9 +6,9 @@ nothing enforced that: a conductor that forgot left its workers reporting to a
 ledger nobody read. Two pieces close the gap:
 
 * :func:`ensure_patrol` -- called by the bind route after a bind commits, and by
-  the ``session_create`` route after a create commits. When
-  the conductor's slot has no ACTIVE loop, it arms a ``watch="work-ledger"``
-  patrol through the same chokepoint an agent's own ``monitor_start`` uses
+  the ``session_create``, ``session_revive`` and ``session_send`` routes after they
+  open a session. When the conductor's slot has no ACTIVE loop, it arms a
+  ``watch="work-ledger"`` patrol through the same chokepoint an agent's own ``monitor_start`` uses
   (``autonudge_authz.authorize_and_add_nudge``). A loop the system stopped
   counts as none and is replaced; an active loop is never displaced or
   stacked; a loop a person stopped is kept and the arm is refused with
@@ -76,7 +76,9 @@ PATROL_MESSAGE = (
     "an item whose status is done. For done items call the accept_eval tool with no "
     "arguments: it reads each done item's bar from your ledger and returns the "
     "worker's report beside each verdict. Settle a pass with "
-    "one write, work_ledger_record action=close state=accepted verdict=pass; "
+    "one write, work_ledger_record action=close state=accepted verdict=pass, "
+    "except that a check item and the item it checks pass only once the check "
+    "file's first line reads verdict: pass; "
     "record any other answer with "
     "work_ledger_record action=verdict. A done whose report says it "
     "finished a step and whose own acceptance is a later step is not a failed "
@@ -107,6 +109,34 @@ PATROL_MESSAGE = (
 SHIPPED_PATROL_MESSAGES: frozenset[str] = frozenset(
     {
         PATROL_MESSAGE,
+        "Conductor patrol (armed by the gateway when you dispatched work and had no "
+        "active loop). Run work_ledger_read with compact=true, unless this wake names "
+        "an item whose status is done. For done items call the accept_eval tool with no "
+        "arguments: it reads each done item's bar from your ledger and returns the "
+        "worker's report beside each verdict. Settle a pass with "
+        "one write, work_ledger_record action=close state=accepted verdict=pass; "
+        "record any other answer with "
+        "work_ledger_record action=verdict. A done whose report says it "
+        "finished a step and whose own acceptance is a later step is not a failed "
+        "attempt: do not count it in fails or reject it; send it the next step with "
+        "session_send with steer: true. "
+        "When you close an item, check that the plan still holds, read the whole "
+        "board with work_ledger_read, and open the plan's next independent line in "
+        "this turn; when the board shows the plan is wrong, rewrite the plan first. "
+        "Answer question and blocked "
+        "items with session_send with steer: true. An item whose reason is approval "
+        "waits on a person, and so does one whose reason is needs_human unless your "
+        "own rules let you decide it. Do not answer such an item yourself: load and "
+        "call work_ask_record for it, then put the question to the user in your "
+        "reply, not with ask_question, which would block this turn. Ignore "
+        "progress. This loop has no cycle cap; its one "
+        "bound is the runaway backstop: 7 days with no ledger activity. When you close "
+        "the last item, send the "
+        "user one final report (what landed, what is left, links) in that turn: once "
+        "every item is closed and your turn is over, the gateway ends this loop, so "
+        "open the next item in that same turn to keep it. If the user says stop "
+        "while items are open, send that report, then, in a later step, call "
+        "autonudge_stop.",
         "Conductor patrol (armed by the gateway when you dispatched work and had no "
         "active loop). Run work_ledger_read with compact=true, unless this wake names "
         "an item whose status is done. For done items call the accept_eval tool with no "
@@ -602,3 +632,43 @@ async def ensure_patrol(
         return REFUSED, _refusal_reason(state, slot, status)
     logger.info("conductor patrol armed on %s", slot)
     return ARMED, REASON_REPLACED if rearm else REASON_NO_LOOP
+
+
+async def patrol_after_dispatch(
+    request: Any,
+    state: Any,
+    caller_session_key: str,
+    result: dict[str, Any],
+    *,
+    source: str,
+    reopened: bool = False,
+) -> dict[str, Any]:
+    """A committed session-control dispatch's *result*, with its caller left patrolled.
+
+    Adds the ``patrol`` fields :func:`reply_line` reads. *source* names the calling
+    route in the audit. *reopened* is a dispatch that opened a closed session again.
+    Closing a conductor ends its loop and closes its workers, so one that reopens a
+    worker is patrolled again; a caller with no work ledger only opens a chat, so it
+    gets *result* as it is. Never raises, as :func:`ensure_patrol` does not.
+    """
+    from kiro_crew import session_ledger
+    from kiro_crew.dashboard.handlers.work_ledger import holds_ledger
+
+    caller = session_ledger.ledger_key(caller_session_key)
+    ledger = await holds_ledger(caller)
+    if reopened and not ledger:
+        return result
+    # Attested only while the caller holds a ledger: without one nothing is armed.
+    attested = await attested_caller_slot(request, state) if ledger else ""
+    patrol, reason = await ensure_patrol(
+        state,
+        caller,
+        has_ledger=ledger,
+        source=source,
+        attested_caller=attested,
+    )
+    result = {**result, "patrol": patrol, "patrol_reason": reason}
+    note = patrol_note(state, caller, reason, has_ledger=ledger)
+    if note:
+        result["patrol_note"] = note
+    return result

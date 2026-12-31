@@ -49,11 +49,13 @@ already-running app record -- restart it.
 | `kirocrew grants` | Answer an app's grant request and manage its grants, from a terminal (the machine owner only) |
 | `kirocrew grants requests` | List the grant requests that wait for an answer (`--json` for JSON) |
 | `kirocrew grants show REQUEST_ID` | Show one grant request: who asks, and for what |
-| `kirocrew grants approve REQUEST_ID` | Approve one request; asks you to type the code the app shows, in an interactive terminal. Flags: `--scope SCOPE` (repeatable; with none, every scope the app asked for except `bots:chat`), `--bot BOT` (repeatable; default none), `--entitlement NAME` (repeatable; default none), `--memory read\|read_write\|none` (default `read`), `--no-chat-titles`. An agent's shell is refused this command and its `--help`, so tell the user the exact command to run in their own terminal |
+| `kirocrew grants approve REQUEST_ID` | Approve one request; asks you to type the code the app shows, in an interactive terminal. Flags: `--scope SCOPE` (repeatable; with none, every scope the app asked for except `bots:chat`), `--bot BOT` (repeatable; default none), `--entitlement NAME` (repeatable; default none), `--memory read\|read_write\|none` (default `read`), `--no-chat-titles`, `--memory-global` (let the app search Global memory; needs `--entitlement memory.global` and the scope `memory:read`). An agent's shell is refused this command and its `--help`, so tell the user the exact command to run in their own terminal |
 | `kirocrew grants deny REQUEST_ID` | Deny one request (`--yes` skips the confirmation prompt) |
 | `kirocrew grants list` | List the grants apps hold, active and paused (`--status active\|paused`, `--json` for JSON) |
 | `kirocrew grants pause GRANT_ID` | Pause one grant: its credential is refused until it is resumed. It needs an interactive terminal and does not run from an agent session, so tell the user the exact command to run in their own terminal |
 | `kirocrew grants resume GRANT_ID` | Resume one paused grant; shows it and asks first (`--yes` skips the question). An agent's shell is refused this command and its `--help`, so tell the user the exact command to run in their own terminal |
+| `kirocrew grants create-remote NAME --scope SCOPE` | Make a credential for the owner's own program on another machine, used through the entry port; shows what it may do, asks for the name again and prints the secret once. `--scope` (repeatable): `responses:write`, `approvals:answer`, `bots:manage`, `owner:read`. `--days N`: 1 to 90, default 30. An agent's shell is refused this command and its `--help`, so tell the user the exact command to run in their own terminal |
+| `kirocrew grants renew-remote GRANT_ID` | Give a credential made with `create-remote` a new secret and a new end, expired ones included; the old secret stops working, and the id, name and scopes stay. `--days N`: 1 to 90, default 30. It asks and is refused to an agent's shell as `create-remote` is |
 | `kirocrew grants revoke GRANT_ID` | Revoke one grant for good; shows it and asks first (`--yes` skips the question). It needs an interactive terminal and does not run from an agent session, so tell the user the exact command to run in their own terminal |
 | `kirocrew eval` | Run smoke test evaluation (~30s) |
 | `kirocrew eval memory_recall_basic` | Run specific scenario by name |
@@ -64,10 +66,11 @@ already-running app record -- restart it.
 | `kirocrew bench retrieval` | Measure retrieval recall/nDCG against a corpus (deterministic) |
 | `kirocrew bench kb-retrieval` | Measure Knowledge Library recall/MRR/nDCG against a golden set (deterministic) |
 | `kirocrew bench lesson-recall` | Measure lesson ranking recall/MRR/nDCG against a golden set (deterministic) |
+| `kirocrew bench lesson-budget` | Measure what the session-start lesson budget leaves out (deterministic) |
 | `kirocrew bench session-recall` | Measure session search recall/MRR against a golden set (deterministic) |
 | `kirocrew bench compare A B` | Diff two saved JSON reports; refuses to attribute a delta when the runs disagree on corpus |
 | `kirocrew acceptance-check --json CHECK REF` | Answer a goal acceptance check that an installed edition provides; prints the report as one JSON object (`CHECK` names the edition's check, `REF` the item it is about) |
-| `kirocrew usage models` | Sub-agent runs per model: how they ended, credits per clean run, median time; `--by-effort` splits each model's row by reasoning effort |
+| `kirocrew usage models` | Sub-agent runs per model: how they ended, credits per clean run, median time; `--by-effort` splits each model's row by reasoning effort, `--by-kind` by the kind of work the spawn named, `--by-tier` by the difficulty tier a routed start was put in, with a `Limit` column for the error runs the backend stopped at the model's output limit or its per-turn request cap (a run Kiro Crew cut at its own turn limit is not counted for that: its cancelled prompt leaves a usage row only when billed, and the run ends as its newest stored row says) |
 
 ## Governance Policy
 

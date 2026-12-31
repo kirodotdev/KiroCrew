@@ -1346,3 +1346,16 @@ class TestInstructionsThatAskForATool:
         )
         assert await self._title(call, sessions) == ""
         assert sessions.rejected == ["web-search-1"]
+
+
+@pytest.mark.parametrize(
+    "cluster", ["\U0001f1fa\U0001f1f8", "e\u0301", "\U0001f468\u200d\U0001f469\u200d\U0001f467"]
+)
+def test_validate_title_reply_never_cuts_through_a_grapheme_cluster(cluster):
+    stem = "a" * (chat_title.TITLE_MAX_CHARS - 1)
+    title = _validate_title_reply(stem + cluster + "b")
+    assert title in (stem, stem + cluster)
+
+
+def test_validate_title_reply_returns_no_title_when_the_first_cluster_is_too_long():
+    assert _validate_title_reply("e" + "\u0301" * 100) == ""

@@ -18,7 +18,7 @@ import { MemoryRouter, useNavigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { store } from '../store'
-import ReleasesPanel from '../pages/settings/ReleasesPanel'
+import ReleasesPanel, { laterFixLine } from '../pages/settings/ReleasesPanel'
 import { api } from '../api/client'
 
 const NOTES = 'First public release.\n\n### Chat from wherever\n\n- One agent, ten ways in\n'
@@ -393,5 +393,57 @@ describe('ReleasesPanel', () => {
     mountFailing()
     await waitFor(() => expect(screen.getByText(/Could not load the release notes/)).toBeInTheDocument())
     expect(screen.queryByText(/No release notes are available/)).toBeNull()
+  })
+
+  it('names the line a patch fixes when it is dated after the newer release', async () => {
+    // 0.15.0's date is its candidate cut; 0.14.3 shipped later on the 0.14 line.
+    mount({
+      current_version: '0.15.0',
+      stale: false,
+      releases: [
+        { version: '0.15.0', date: '2026-11-30', body: 'Notes.', is_current: true, in_progress: false },
+        { version: '0.14.3', date: '2026-12-06', body: 'Fix.', is_current: false, in_progress: false },
+        { version: '0.14.2', date: '2026-11-29', body: 'Fix.', is_current: false, in_progress: false },
+        { version: '0.14.0', date: '2026-11-24', body: 'Notes.', is_current: false, in_progress: false },
+      ],
+    })
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    expect(rows()[0]).toHaveTextContent('2026-12-06 · fix for 0.14 · 0.15.0 is newer')
+    // In date order: the bare date, as before.
+    expect(rows()[1]).toHaveTextContent(/2026-11-29$/)
+    expect(rows()[2]).toHaveTextContent(/2026-11-24$/)
+  })
+})
+
+describe('laterFixLine', () => {
+  const rel = (version: string, date: string) => ({ version, date, body: '', is_current: false, in_progress: false })
+
+  it('is empty for a minor release, an undated row and a row in date order', () => {
+    const list = [rel('0.15.0', '2026-11-30'), rel('0.14.0', '2026-12-01'), rel('0.14.3', ''), rel('0.13.1', '2026-11-21')]
+    expect(laterFixLine(list, list[1])).toBeNull()
+    expect(laterFixLine(list, list[2])).toBeNull()
+    expect(laterFixLine(list, list[3])).toBeNull()
+    expect(laterFixLine(list, list[0])).toBeNull()
+  })
+
+  it('ignores an undated release above the row', () => {
+    const list = [rel('0.16.0', ''), rel('0.15.1', '2026-12-08')]
+    expect(laterFixLine(list, list[1])).toBeNull()
+  })
+
+  it('ignores an earlier-dated patch of the same line above the row', () => {
+    const list = [rel('0.14.3', '2026-12-04'), rel('0.14.2', '2026-12-06')]
+    expect(laterFixLine(list, list[1])).toBeNull()
+  })
+
+  it('names the nearest earlier-dated release of another line', () => {
+    const list = [rel('0.16.0', '2026-12-05'), rel('0.15.0', '2026-11-30'), rel('0.14.3', '2026-12-06')]
+    expect(laterFixLine(list, list[2])).toEqual({ line: '0.14', newer: '0.15.0' })
+  })
+
+  it('finds a copied row by version, and is empty for a row not in the list', () => {
+    const list = [rel('0.15.0', '2026-11-30'), rel('0.14.3', '2026-12-06')]
+    expect(laterFixLine(list, { ...list[1] })).toEqual({ line: '0.14', newer: '0.15.0' })
+    expect(laterFixLine(list, rel('0.13.2', '2026-12-09'))).toBeNull()
   })
 })

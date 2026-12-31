@@ -79,6 +79,7 @@ def single_completion_meta(
     *,
     agent_id: str,
     outcome: str,
+    partial: bool = False,
     agent_name: str = "",
     task: str = "",
     note: str = "",
@@ -91,6 +92,7 @@ def single_completion_meta(
     output_tokens: int | None = None,
     cached_read_tokens: int | None = None,
     cached_write_tokens: int | None = None,
+    start_rejected: bool = False,
 ) -> dict:
     """Structured facts for a per-agent completion card.
 
@@ -119,6 +121,12 @@ def single_completion_meta(
     rule. The four token counts are the run's sums over its turns, each added
     only above zero (``emit_tokens``). A credit-billed harness that reports no
     tokens (kiro-cli) therefore adds none of the five keys.
+
+    ``partial`` marks an ``ok`` run that ended without a final reply
+    (``SubagentEnding.PARTIAL``); the key is added only when it is true.
+
+    ``start_rejected`` marks a ``stopped`` run whose start card a person rejected,
+    so the card says that and not that it stopped; added only when it is true.
     """
     meta: dict = {
         "kind": "single",
@@ -130,6 +138,10 @@ def single_completion_meta(
         "requestedModel": requested_model,
         "resolvedModel": resolved_model,
     }
+    if partial:
+        meta["partial"] = True
+    if start_rejected:
+        meta["startRejected"] = True
     credit_value = emit_credits(credits)
     if credit_value is not None:
         meta["credits"] = credit_value
@@ -159,12 +171,19 @@ def wave_final_meta(
     failed: int,
     stopped: int,
     total: int,
+    partial: int = 0,
+    start_rejected: int = 0,
     credits: float | None = None,
 ) -> dict:
     """Structured facts for the FINAL chunk of a wave digest — the only chunk
     that carries terminal tallies. ``delivered``/``running`` are implied
     (``delivered == total``, ``running == 0``) and left for the frontend to fill,
     exactly as the regex path does.
+
+    ``partial`` counts the completed members that ended without a final reply;
+    they are not in ``ok``. The key is added only when it is above zero.
+    ``start_rejected`` counts the members whose start a person rejected, under the
+    same rule; they stay in ``stopped``.
 
     Per-member model provenance is surfaced inline in the digest
     text (``ok_lines``/``fail_lines``), which both the parent LLM and the human
@@ -186,6 +205,10 @@ def wave_final_meta(
         "stopped": stopped,
         "total": total,
     }
+    if partial:
+        meta["partial"] = partial
+    if start_rejected:
+        meta["startRejected"] = start_rejected
     credit_value = emit_credits(credits)
     if credit_value is not None:
         meta["credits"] = credit_value

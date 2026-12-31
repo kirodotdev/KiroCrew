@@ -28,6 +28,10 @@ from kiro_crew import cli
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
+#: One worker for the file, so the module-scoped fresh-interpreter child starts once per
+#: run rather than once per xdist worker.
+pytestmark = pytest.mark.xdist_group(name="cli_lazy_command_modules_child")
+
 #: Each command function ``kiro_crew.cli`` serves -> the module that defines it.
 _COMMANDS = {
     "_run_chat": "kiro_crew.cli_chat",

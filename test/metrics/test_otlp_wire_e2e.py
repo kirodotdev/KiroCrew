@@ -13,7 +13,7 @@ leaves the process. These tests close it by driving that live path and reading
 what an exporter actually received.
 
 Two tiers, because the OTLP exporter is an optional extra
-(``pip install "kirocrew[otlp]"``) that a default dev environment does not have
+(``pip install -e ".[otlp]"``) that a default dev environment does not have
 (CI's backend test lanes install it):
 
 * **Tier 1 — serialization (always runs).** The live build's own JSONL exporter
@@ -42,6 +42,7 @@ from unittest.mock import patch
 
 import pytest
 from loopback_servers import LoopbackHTTPServer
+from metric_shard_helpers import shard_lines, shard_paths
 
 from kiro_crew.metrics import inventory_gauges as ig
 from kiro_crew.metrics import process_gauges as pg
@@ -171,13 +172,13 @@ def _drive_live_build(tmp_path, monkeypatch, readings=None):
         pm.reset_for_testing()
         ig.reset_for_testing()
 
-    shards = sorted(tmp_path.glob("metrics-*.jsonl"))
+    shards = shard_paths(tmp_path)
     assert shards, "the live build wrote no metric shard"
 
     resources: list[dict] = []
     metrics: dict[str, dict] = {}
     for shard in shards:
-        for line in shard.read_text(encoding="utf-8").splitlines():
+        for line in shard_lines(shard):
             if not line.strip():
                 continue
             payload = json.loads(line)
@@ -450,7 +451,7 @@ def _otlp_available():
 
 requires_otlp = pytest.mark.skipif(
     not _otlp_available(),
-    reason='OTLP wire tier needs the optional extra: pip install "kirocrew[otlp]"',
+    reason='OTLP wire tier needs the optional extra: pip install -e ".[otlp]"',
 )
 
 

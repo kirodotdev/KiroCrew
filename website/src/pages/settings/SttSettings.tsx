@@ -229,6 +229,7 @@ interface SttStatus {
 
 const DOWNLOAD_STEP_RUNNING = 'downloading'
 const DOWNLOAD_STEP_FAILED = 'failed'
+const DOWNLOAD_STEP_READY = 'ready'
 
 /**
  * Decoder stages, which are the backend's `stage` values verbatim.
@@ -889,8 +890,13 @@ export default function SttSettings({ cardIndex }: {
     refetchInterval: q =>
       q.state.data?.download?.step === DOWNLOAD_STEP_RUNNING
       || q.state.data?.ffmpeg?.download?.stage === FFMPEG_STAGE_RUNNING
+      // The file landed while this answer was made, after its look at the disk: ask once more.
+      || (q.state.data?.download?.step === DOWNLOAD_STEP_READY
+        && q.state.data.models?.some(m => m.name === q.state.data?.download.model && !m.present))
         ? DOWNLOAD_POLL_MS
         : false,
+    // The chat's mic can fetch the model while this panel is closed, and no push says so.
+    refetchOnMount: 'always',
   })
 
   // The served config seeds the editable rows ONCE, in the render that first has
@@ -963,6 +969,8 @@ export default function SttSettings({ cardIndex }: {
         // The vocabularies on offer belong to the old account or region too.
         qc.invalidateQueries({ queryKey: ['sttVocabularies'] })
       }
+      // Turning voice on is the "Download now" click too, for the model whose size this page shows.
+      if (patch.enabled && data.available && modelMissing && data.model === stt?.model) prepareMut.mutate(data.model)
     },
     onError: (e: Error, patch) => {
       const message = e.message || i18nT('pages.settings.sttSettings.failed_to_save_stt_config')
@@ -1106,8 +1114,14 @@ export default function SttSettings({ cardIndex }: {
   // carries the machine-readable reason. The config's plain boolean is the
   // fallback for the window before the first status response lands.
   const available = status ? status.available : stt.available
-  const unavailableText = status ? unavailableMessage(status.code, status.detail) : ''
   const usesCatalogModel = CATALOG_MODEL_PROVIDERS.includes(provider)
+  // `available` says that the recogniser is installed. A catalog model is a download of its
+  // own, so "ready" waits for its file too, and nothing is claimed before the status answers.
+  const catalogModel = usesCatalogModel && stt.model !== CUSTOM_MODEL
+  const modelMissing = catalogModel && !!status && !selectedModel?.present
+  const ready = available && !modelMissing
+  const unavailableText = !status || (available && (ready || downloading)) ? ''
+    : unavailableMessage(available ? 'stt_model_missing' : status.code, status.detail)
 
   // What the native build actually links, and whether the configured request for it
   // took effect. Read from the status endpoint rather than inferred from the config:
@@ -1238,9 +1252,11 @@ export default function SttSettings({ cardIndex }: {
             {/* A configured custom file the gateway cannot use is not "ready",
                 even though the recogniser itself is: the notice under the model
                 rows says why, and a green badge beside it would contradict it. */}
-            {customUnusable
+            {catalogModel && !status
+              ? null
+              : customUnusable
               ? <Badge variant="warn">{i18nT('pages.settings.sttSettings.status_custom_model_unusable')}</Badge>
-              : available
+              : ready
               ? <Badge variant="ok">{i18nT('pages.settings.sttSettings.ready')}</Badge>
               : status?.code === 'stt_provider_off'
                 // Nothing is missing when the provider is Off: "not installed" would
@@ -1280,14 +1296,14 @@ export default function SttSettings({ cardIndex }: {
             goes through ErrorNotice with the hand-off (off while an AWS draft is
             unsaved, as for the other notices here). A missing prerequisite or a
             disabled state is status text. */}
-        {!available && unavailableText && !providerNotice && (
+        {unavailableText && !providerNotice && (
           INSTALLED_BUT_REFUSED_CODES.has(status?.code ?? '')
             ? <ErrorNotice variant="inline" className="-mt-1 mb-1" actionPlacement="below-on-phone" message={unavailableText} askAgent={awsDraftsSaved} testId="stt-unavailable-error" />
             : <p className="text-[12px] text-muted -mt-1 mb-1">{unavailableText}</p>
         )}
         {/* The probe itself failed: the badge above is then showing the config's
-            plain boolean, not a verdict, and the model catalog is absent. Status
-            row, nothing editable → hand-off on. */}
+            plain boolean, not a verdict (nothing for a catalog model), and the
+            model catalog is absent. Status row, nothing editable → hand-off on. */}
         {statusQ.isError && (
           <ErrorNotice
             variant="inline"
@@ -1539,7 +1555,7 @@ export default function SttSettings({ cardIndex }: {
           </>
         )}
 
-        {provider !== PROVIDER_CODEX && <SettingsSelect configKey="stt.language_code" label={i18nT('pages.settings.sttSettings.language')} hint={i18nT('pages.settings.sttSettings.bcp_47_language_code_for_speech_recognition')} value={stt.language_code || defaultLanguage} options={languageOptions} optionLabels={languageOptions.map(code => code === 'auto' ? i18nT('pages.settings.sttSettings.language_auto') : languageOptionLabel(code))} onChange={v => set({ language_code: v })} disabled={saving} />}
+        {provider !== PROVIDER_CODEX && <SettingsSelect configKey="stt.language_code" label={i18nT('pages.settings.sttSettings.language')} hint={i18nT('pages.settings.sttSettings.bcp_47_language_code_for_speech_recognition')} value={stt.language_code || defaultLanguage} options={languageOptions} optionLabels={languageOptions.map(code => code === 'auto' ? i18nT(provider === PROVIDER_LOCAL ? 'pages.settings.sttSettings.language_auto' : 'pages.settings.sttSettings.language_auto_provider') : languageOptionLabel(code))} onChange={v => set({ language_code: v })} disabled={saving} />}
         {/* Still editable: voice messages and dictation with streaming off keep
             using it, so the line says where it applies rather than greying it out. */}
         {mixedLanguagesOn && (

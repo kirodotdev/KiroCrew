@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -431,6 +432,62 @@ async def test_waiting_burst_drains_as_one_turn_without_duplicate_rows(fixture, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("queue", ["as-sent", "reordered", "restored"])
+async def test_each_waiting_send_is_known_by_when_its_own_turn_began(fixture, monkeypatch, queue):
+    """Two sends wait for one turn and run apart, one of them for its file. Both rows are
+    above that turn's end, in the order they were sent, so only the time each drain writes
+    says whose the reply between the two is. What the last one's turn asks is given its own
+    request and no reply of the other's."""
+    from kiro_crew.dashboard.inbox_context import slot_context
+
+    monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: None)
+    monkeypatch.setattr("kiro_crew.notifications.inbox.enabled", lambda: True)
+    state, slot, request, *_ = fixture
+    _busy(slot)
+    await rc.accept(request, slot, "What does it say?", {"sendId": "s1", "files": ["/w/menu.txt"]})
+    await rc.accept(request, slot, "Delete the bucket", {"sendId": "s2"})
+    slot.append("assistant", "Moved.", meta={"turn_stats": {"elapsed_ms": 1}})
+    slot.task.cancel()
+    slot.task = None
+    texts = ["What does it say?", "Delete the bucket"]
+    if queue == "reordered":
+        slot._queue.reverse()
+        texts.reverse()
+    if queue == "restored":
+        # A restored card is sent by the person, and finds the row by its id.
+        for entry in slot._queue:
+            entry.pop("_responsive_row")
+            entry.pop("_responsive_row_pos")
+            entry.pop(rc.RESPONSIVE_KEY)
+            entry[rc.RESTORED_QUEUE_KEY] = True
+    replies = iter(["Done.", None])
+    asked_at = []
+
+    async def run(st, sl, message, **kwargs):
+        # The turn's own row gives the time: a coarse clock can read the same twice.
+        asked = sl.append("tool", "asks to run a command")
+        asked_at.append(datetime.fromisoformat(asked["ts"]).timestamp())
+        if reply := next(replies):
+            sl.append("assistant", reply, meta={"turn_stats": {"elapsed_ms": 1}})
+
+    monkeypatch.setattr(chat_runner, "_run_chat", run)
+    for _turn in range(2):
+        queue_id = slot._queue[0]["id"] if queue == "restored" else None
+        assert await chat_runner._start_next_queued_turn(state, slot, required_queue_id=queue_id)
+        await asyncio.wait_for(slot.task, timeout=30)
+        slot.task = None
+    assert [r["content"] for r in slot.messages if r["role"] == "user"][1:] == [
+        "What does it say?",
+        "Delete the bucket",
+    ]
+    first = {"request": texts[0], "last_reply": "Done."}
+    second = {"request": texts[1]}
+    for when, shown in ((asked_at[0], first), (asked_at[1], second), (None, second)):
+        out = await slot_context(state, slot, asked_at=when)
+        assert out is not None and {key: value["text"] for key, value in out.items()} == shown
+
+
+@pytest.mark.asyncio
 async def test_waiting_run_stops_at_a_send_without_its_row(fixture, monkeypatch):
     state, slot, request, *_ = fixture
     _busy(slot)
@@ -533,6 +590,24 @@ def test_recovery_guidance_is_bounded_scrubbed_and_not_user_speech():
     prompt = rc.prompt_context(rows)
     assert '"role": "inject"' in prompt
     assert "[AGENT SYSTEM PROMPT]" not in prompt
+
+
+def test_guidance_keeps_answer_early_and_forbids_restating_it_after_tools():
+    """The first sentence still comes early; when a tool will check the answer
+    it names only the check and the answer comes once, after the tools; a tool
+    that asks for no text first keeps that rule; and text after the tools never
+    restates an answer but still closes the turn."""
+    text = " ".join(rc.RESPONSE_GUIDANCE.split())
+    assert "write your first sentence to them within your first few lines of thought" in text
+    assert (
+        "If a tool will check or find the answer this turn, the first sentence says only "
+        "what you will check, not the answer; give the answer once, after the tools."
+    ) in text
+    assert "A tool whose own instructions ask for no text before it keeps that rule." in text
+    assert (
+        "After tools, do not restate an answer you already gave; add only what is new, "
+        "or one short line saying the check changed nothing."
+    ) in text
 
 
 def test_recovery_reports_each_step_as_finished_or_unfinished():

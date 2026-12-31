@@ -12,6 +12,8 @@ import pytest
 
 from kiro_crew.mcp_gateway import session_confinement
 
+pytestmark = pytest.mark.usefixtures("keep_interpreter_signals")
+
 
 @pytest.fixture
 def no_floor(monkeypatch):

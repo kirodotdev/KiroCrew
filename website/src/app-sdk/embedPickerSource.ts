@@ -13,8 +13,7 @@
  * - `$` skills: the listing is resolved against the chat's session key, which
  *   the scoped client does not let an app choose.
  */
-import { useContext, useMemo } from 'react'
-import { AppSdkContext, apiPathAllowed, type AppApi } from './scopedApi'
+import { apiPathAllowed, type AppApi } from './scopedApi'
 import { withDeadline } from '../lib/withDeadline'
 import { SLASH_COMMANDS_TIMEOUT_MS } from '../api/client/chatSlotSettings'
 import { FILE_SEARCH_TIMEOUT_MS } from '../api/client/files'
@@ -25,9 +24,7 @@ export const EMBED_SLASH_COMMANDS_PATH = '/api/slash-commands'
 /** The name search behind the `@` menu. A host opts in by declaring it. */
 export const EMBED_FILE_SEARCH_PATH = '/api/file-search'
 
-const NO_PATHS: readonly string[] = []
-
-/** Build the source for these declared paths. Exported for tests. */
+/** Build the source for these declared paths (`useAppKitTransport`). */
 export function embedPickerSource(api: AppApi, appName: string, allowedPaths: readonly string[]): ComposerPickerSource {
   // Scoped by app, so an embed never reads the dashboard's cached lists (or
   // another app's) under the same key.
@@ -46,13 +43,4 @@ export function embedPickerSource(api: AppApi, appName: string, allowedPaths: re
     }
   }
   return source
-}
-
-/** The embed's picker source, rebuilt only when the grant or the client changes. */
-export function useEmbedPickerSource(api: AppApi, appName: string): ComposerPickerSource {
-  // Read off the context directly (not through useAppInfo, which throws
-  // without a provider) so a surface with no provider fails CLOSED: no
-  // declared paths, no pickers.
-  const allowedPaths = useContext(AppSdkContext)?.info.permissions.api ?? NO_PATHS
-  return useMemo(() => embedPickerSource(api, appName, allowedPaths), [api, appName, allowedPaths])
 }

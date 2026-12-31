@@ -400,7 +400,10 @@ def route(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(hub_mod.LiveHub, "start_stream", _start)
 
     async def _op(op: str, args: dict[str, Any]) -> dict[str, Any]:
-        req = make_mocked_request("POST", "/api/browser/op", app=web.Application())
+        # The browser tool sends its body key as the X-Session-Key header too.
+        req = make_mocked_request(
+            "POST", "/api/browser/op", app=web.Application(), headers={"X-Session-Key": "k"}
+        )
         req["internal_auth"] = True
         req._read_bytes = json.dumps({"op": op, "session_key": "k", "args": args}).encode()
         return json.loads((await browser_ops.api_browser_op(req)).body)

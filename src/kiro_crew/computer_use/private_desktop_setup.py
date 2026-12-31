@@ -11,14 +11,14 @@ bounded and never raising:
   Check again sees programs installed a moment ago; while the key is on it never looks
   for a desktop, only at the owner's state and the host check.
 * :func:`outcome` is the document's state when the private desktop decides it, or
-  ``None`` when the native driver's own desktop check does (the desktop runs and its
+  ``None`` when the built-in driver's own desktop check does (the desktop runs and its
   session is supported).
-* :func:`start` turns the key on with one keystone save of ``{driver: native,
-  virtual_desktop: true}``, keeping every other key, and asks the owner for a start.
-  Before the key is on it reads the offer again and refuses unless the offer is open
-  and the host allows a start, so the key is never on where it cannot run.
-* :func:`stop` turns the key off and leaves ``driver`` alone. The owner's save listener
-  then stops the desktop, and every app on it closes.
+* :func:`start` turns the key on with one keystone save of ``{virtual_desktop: true}``,
+  keeping every other key, and asks the owner for a start. Before the key is on it
+  reads the offer again and refuses unless the offer is open and the host allows a
+  start, so the key is never on where it cannot run.
+* :func:`stop` turns the key off. The owner's save listener then stops the desktop,
+  and every app on it closes.
 
 Neither action waits for the desktop: both only save the keystone and post to the
 owner, so both run under the config lock with no deadline of their own.
@@ -37,13 +37,7 @@ from kiro_crew.computer_use import backend as backend_mod
 from kiro_crew.computer_use import private_desktop as pd
 from kiro_crew.computer_use import private_desktop_host as host
 from kiro_crew.computer_use import private_desktop_spawn as spawn
-from kiro_crew.computer_use.types import (
-    DRIVER_NATIVE,
-    DRIVER_UPSTREAM,
-    PLATFORM_LINUX,
-    STATE_KEY_DRIVER,
-    STATE_KEY_VIRTUAL_DESKTOP,
-)
+from kiro_crew.computer_use.types import PLATFORM_LINUX, STATE_KEY_VIRTUAL_DESKTOP
 
 logger = logging.getLogger(__name__)
 
@@ -78,15 +72,16 @@ SIZE = f"{spawn.SCREEN_WIDTH}x{spawn.SCREEN_HEIGHT}"
 #: Programs the block names at most.
 MAX_MISSING = 6
 
-#: The restart a refusal that can clear waits on, as the block names it: the chat
-#: sessions, for one that started while the sandbox was off, or the gateway, for a
-#: folder removed while it ran. Settings offers that restart beside the reason.
-RESTART_SESSIONS = "sessions"
+#: The restart the block names for a refusal that clears only once the gateway restarts:
+#: an agent process that started while the sandbox was off and still runs, or a folder
+#: removed while the gateway ran. Settings offers that restart beside the reason. A
+#: restart of the chat sessions does not clear the first: the gateway's shared background
+#: runtime (chat suggestions, titles) is one of the processes it counts, and only the
+#: gateway's own restart ends it.
 RESTART_GATEWAY = "gateway"
-_RESTART_FOR = {
-    host.REFUSED_UNCONFINED_SESSION: RESTART_SESSIONS,
-    host.REFUSED_FOLDER_CHANGED: RESTART_GATEWAY,
-}
+_CLEARED_BY_GATEWAY_RESTART = frozenset(
+    {host.REFUSED_UNCONFINED_SESSION, host.REFUSED_FOLDER_CHANGED}
+)
 
 TEXT_START = "Start the private desktop."
 TEXT_START_AGAIN = "Start the private desktop again once the cause is fixed."
@@ -149,19 +144,6 @@ def _linux() -> bool:
     return backend_mod.platform_id_for_current_os() == PLATFORM_LINUX
 
 
-def offer_withheld(keystone: dict) -> bool:
-    """Whether the key is off under the open-source driver, where nothing is offered.
-
-    That driver finds and drives sessions itself, so its setup and its calls stay its
-    own; the private desktop is offered only under the native driver.
-    """
-    from kiro_crew.computer_use import enable_state
-
-    if enable_state.virtual_desktop(keystone):
-        return False
-    return enable_state.driver_choice(keystone) == DRIVER_UPSTREAM
-
-
 def host_check(owner: Any, on: bool, *, fresh: bool) -> "tuple[host.Availability, bool] | None":
     """What the host allows, and whether Start is offered; ``None`` beside a desktop session.
 
@@ -179,7 +161,7 @@ def host_check(owner: Any, on: bool, *, fresh: bool) -> "tuple[host.Availability
 
 def view(keystone: dict) -> "View | None":
     """The ``private_desktop`` block for the setup document, or ``None`` where none applies."""
-    if not _linux() or offer_withheld(keystone):
+    if not _linux():
         return None
     try:
         from kiro_crew.computer_use import enable_state
@@ -197,6 +179,13 @@ def view(keystone: dict) -> "View | None":
         logger.debug("private desktop block could not be read", exc_info=True)
         return None
     running = on and snapshot.state == pd.STATE_RUNNING
+    # The reason and the restart name one verdict. A host check that refuses now gives
+    # both, so the line beside Restart Kiro Crew is the refusal that restart clears; only
+    # while it does not refuse does the owner's last stop reason show.
+    if found.refusal:
+        reason = found.reason
+    else:
+        reason = (snapshot.reason if on else "") or found.reason
     block = {
         "offered": offered,
         "state": snapshot.state if on else pd.STATE_OFF,
@@ -205,8 +194,8 @@ def view(keystone: dict) -> "View | None":
         "missing": list(found.missing[:MAX_MISSING]),
         "install_hint": found.install_hint,
         "apps": snapshot.apps if running else 0,
-        "reason": (snapshot.reason if on else "") or found.reason,
-        "restart": _RESTART_FOR.get(found.refusal, ""),
+        "reason": reason,
+        "restart": RESTART_GATEWAY if found.refusal in _CLEARED_BY_GATEWAY_RESTART else "",
     }
     return View(on, found.refusal, block)
 
@@ -244,15 +233,13 @@ def check_identity() -> tuple[tuple[str, str], ...]:
     return pd.check_identity(platform_compat.effective_uid())
 
 
-def outcome(
-    found: View, *, native: bool, session_supported: bool, checked: bool = False
-) -> "Outcome | None":
+def outcome(found: View, *, session_supported: bool, checked: bool = False) -> "Outcome | None":
     """The document's state for *found*, or ``None`` when the desktop check decides it.
 
-    *native* is whether the native driver is the one in use, *session_supported* what
-    the session check said of the private desktop, and *checked* whether a desktop check
-    on it passed on this version, which holds across starts. Each problem says one next
-    step: a reason that names its own is the whole answer.
+    *session_supported* is what the session check said of the private desktop, and
+    *checked* whether a desktop check on it passed on this version, which holds across
+    starts. Each problem says one next step: a reason that names its own is the whole
+    answer.
     """
     state = found.block["state"]
     reason = found.block["reason"]
@@ -261,9 +248,6 @@ def outcome(
     if not found.on:
         if found.refusal:
             return _refused(found)
-        return Outcome(_NOT_CONFIGURED, TEXT_START, current="verify")
-    if not native:
-        # Start sets the native driver again; nothing else drives the private desktop.
         return Outcome(_NOT_CONFIGURED, TEXT_START, current="verify")
     if state == pd.STATE_RUNNING:
         if session_supported:
@@ -285,7 +269,11 @@ def outcome(
             detail=TEXT_LATCHED_STOPS,
         )
     if state == pd.STATE_STUCK:
-        return Outcome(_ERROR, reason, failed="verify", problem=PROBLEM_STUCK, detail=reason)
+        # Its own text, as latched has: its view offers the restart that text names,
+        # while the block's reason is a refusal's whenever the host check refuses.
+        return Outcome(
+            _ERROR, pd.TEXT_STUCK, failed="verify", problem=PROBLEM_STUCK, detail=pd.TEXT_STUCK
+        )
     if found.refusal:
         return _refused(found)
     if state in (pd.STATE_FAILED, pd.STATE_UNAVAILABLE):
@@ -328,14 +316,12 @@ def start(keystone_for_update: Callable[[], dict]) -> str:
         return ERR_NO_OWNER
     state = keystone_for_update()
     if not enable_state.virtual_desktop(state):
-        # The native driver's offer: Start sets that driver.
         offer = owner.offer(fresh=True)
         if not offer.no_desktop:
             return ERR_DESKTOP_FOUND
         if not offer.availability.ok:
             found = offer.availability
             return shown_reason(found.refusal, found.reason or pd.TEXT_NOT_RUNNING)
-    state[STATE_KEY_DRIVER] = DRIVER_NATIVE
     state[STATE_KEY_VIRTUAL_DESKTOP] = True
     enable_state.save_state(state)
     owner.request_start(pd.TRIGGER_OWNER)
@@ -365,12 +351,10 @@ __all__ = [
     "Outcome",
     "PROBLEM_CODES",
     "RESTART_GATEWAY",
-    "RESTART_SESSIONS",
     "View",
     "check_problem",
     "ensure_for_check",
     "host_check",
-    "offer_withheld",
     "outcome",
     "start",
     "stop",

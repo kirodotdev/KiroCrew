@@ -12,7 +12,6 @@ correction; the page store is the registry seam the other route tests use. No ga
 
 from __future__ import annotations
 
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +19,7 @@ from agent_panel_routes_helpers import (  # noqa: F401 -- fixtures register on i
     SLUG,
     _client,
     _crew_log_on,
+    install_registry_stand_in,
     vetted_fixture,
 )
 from test_dashboard_name_refusal_repeat_note import FIRST, RENAMED, _Book
@@ -62,10 +62,7 @@ def _unadopted(monkeypatch, *, has_page: bool) -> None:
         STATE_STALE="stale",
         STATE_EMPTY="empty",
     )
-    monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
-    import kiro_crew.dashboard_templates as templates_pkg
-
-    monkeypatch.setattr(templates_pkg, "instance", store, raising=False)
+    install_registry_stand_in(monkeypatch, store)
 
 
 @pytest.mark.asyncio

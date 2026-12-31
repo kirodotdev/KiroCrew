@@ -101,6 +101,7 @@ function createLaunchPreflight({
         platform: processObj.platform,
         env: processObj.env,
         readSysctl: (file) => fs.readFileSync(file, "utf8"),
+        readLabel: () => fs.readFileSync("/proc/self/attr/current", "utf8"),
         cliBin: bin,
       });
       if (need) {

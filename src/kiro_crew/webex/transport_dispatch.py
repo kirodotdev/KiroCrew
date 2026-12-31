@@ -557,6 +557,7 @@ class WebexDispatcher:
         if resolved_key is None:
             return  # folded into the running turn
         session_key = resolved_key
+        gen = self._conv.current_gen(route)
         conversation_id = f"webex:{route}"
         # Per-conversation key for the approval + choice registries, so a
         # collapsed unified session key cannot let one user answer another's
@@ -691,7 +692,7 @@ class WebexDispatcher:
                     persist=lambda user_text, reply, is_new: self._persist_turn(
                         session_key, user_text, reply, is_new, agent, images
                     ),
-                    notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider),
+                    notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider, gen=gen),
                     model=_pick_before or None,
                     audit_caller=f"webex:{email}",
                     after_persist=_surface_new_session,
@@ -1411,21 +1412,30 @@ class WebexDispatcher:
             title = title or "Webex"
             self.conv_log.set_title(session_key, title)
 
-    async def _maybe_notice(self, inbound: "WebexInbound", session_key: str, provider: Any) -> None:
+    async def _maybe_notice(
+        self, inbound: "WebexInbound", session_key: str, provider: Any, *, gen: int
+    ) -> None:
         """Context-length handling, surfaced as a separate message post-turn.
 
         Soft threshold nudges the user to /compact or /new; hard threshold
         forces a compaction so the window never overflows. Notices go out as
         their own messages (Webex supports proactive send) and are kept out of
         the persisted turn so they're never replayed as assistant speech.
+
+        *gen* is the chat's generation when the turn began. Once ``/new`` has moved
+        the chat on, the notices and the chat's once-per-conversation flag belong
+        to the fresh conversation, so the old turn neither speaks nor touches it.
         """
         route = _route_of(inbound)
+        current = self._conv.current_gen(route) == gen
         pct = self.sessions.check_context_usage(session_key, provider)
         soft_pct, hard_pct = self._thresholds()
         if recycle_backend(provider):
             # Crew restarts this backend's session at the threshold; warn once
             # before it, offering a fresh start instead of a compaction.
-            if recycle_warning_should_send(self.sessions, self._conv, route, session_key, pct):
+            if current and recycle_warning_should_send(
+                self.sessions, self._conv, route, session_key, pct
+            ):
                 await self._reply(inbound, context_recycle_warning("`/new`"))
             return
         if pct >= soft_pct:
@@ -1437,18 +1447,21 @@ class WebexDispatcher:
                 logger.debug("Webex: context notice skipped — %s compacts itself", unsupported)
                 return
         if pct >= hard_pct:
-            self._conv.clear_awaiting(route)
+            if current:
+                self._conv.clear_awaiting(route)
             ok, detail = await self._compact_provider(session_key, provider)
-            await self._reply(
-                inbound,
-                (
-                    "🗜️ Context was near its limit, so it was compacted automatically."
-                    if ok
-                    else f"⚠️ Context is near its limit and automatic compaction {detail}. "
-                    "Reply `/new` to start fresh."
-                ),
-            )
-        elif pct >= soft_pct and not self._conv.is_awaiting(route):
+            # ``/new`` may have moved the chat on while the compaction ran.
+            if self._conv.current_gen(route) == gen:
+                await self._reply(
+                    inbound,
+                    (
+                        "🗜️ Context was near its limit, so it was compacted automatically."
+                        if ok
+                        else f"⚠️ Context is near its limit and automatic compaction {detail}. "
+                        "Reply `/new` to start fresh."
+                    ),
+                )
+        elif pct >= soft_pct and current and not self._conv.is_awaiting(route):
             self._conv.set_awaiting(route)
             await self._reply(
                 inbound,

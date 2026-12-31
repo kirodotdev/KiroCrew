@@ -3,7 +3,9 @@
      never edit them on their own, only when a human explicitly asks. Every
      section from "What changed" down is rewritten to match the current diff.
      Omit a section only when it is genuinely not applicable, and say so
-     (e.g. "N/A — ..."). Every claim here must be supported by the diff. -->
+     (e.g. "N/A — ..."). Every claim here must be supported by the diff:
+     before saving, read each one ("unchanged", "removes nothing", "every
+     path") and each comment the diff edits against the diff. -->
 
 ## Problem / Motivation
 
@@ -49,7 +51,10 @@
        Principles lane BLOCKs until a maintainer records the decision with
        `/ai-review override first-principles <head-sha> owner-decision: <decision>, <link to the maintainer's decision comment>`.
        Any other non-large change (see CONTRIBUTING.md) that makes an RFC or design doc stale updates that
-       doc in this same PR; no separate RFC PR is needed. -->
+       doc in this same PR; no separate RFC PR is needed.
+     - An RFC PR: set the front matter `status:` and its README index row to
+       what is true at merge -- `accepted` with a link to the maintainer's
+       sign-off, or `draft` with a line here saying it lands as a draft. -->
 
 ## Backwards compatibility
 
@@ -104,6 +109,11 @@
      docs/system-specs/common/testing-conventions.md § Real-machine verification.
      Never paste a credential here. A diff that runs nothing (docs, comments)
      writes: N/A -- <what in the diff runs nothing>
+     After names the head being merged. A later push that changes what runs
+     re-runs After with the same machine and command, and moves its sha; a
+     push of tests or docs only may keep it. Outside a flaky-test fix, a
+     pytest or vitest run is the Tests proof: this run drives the changed
+     path on a real gateway, dashboard, CLI or device.
 
        Machine: <EC2 type or your computer>, <OS + version>, <arch>, <vCPU / memory>
        Before (main <sha12>): `<command>` -> <failing output; a flaky test: the forced condition red, and the repeats>
@@ -173,7 +183,11 @@
        UI (25 MB max; it becomes a permanent user-attachments/files URL).
        Link that comment's permalink from any spec that cites it.
      - Put the two or three most telling shots inline; fold full-page context
-       into a <details> block. -->
+       into a <details> block.
+     - Caption each frame block with the head it shows, `head <sha12>`. When a
+       later push recaptures, this head's frames go first and older ones fold
+       into <details>. Capture before you open the PR: a "to follow" or TBD
+       line here is not evidence. -->
 
 ## Related Issues
 

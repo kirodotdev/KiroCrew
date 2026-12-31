@@ -1,4 +1,4 @@
-"""Dev Fleet make-live cutover: service values, launchd, rollback, locking and cancel.
+"""Kiro Crew's make-live cutover: service values, launchd, rollback, locking and cancel.
 
 Covers systemd value escaping, the launchd cutover, pointer rollback on a failed
 restart, the single-flight cutover lock, pointer-based live resolution and the
@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,11 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import gateway_cutover_facade as cutover_mod
 import pytest
-from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _POSIX_ONLY
-from dev_fleet_cutover_helpers import _cutover_targets_the_fleet  # noqa: F401 - fixture
+from dev_fleet_cutover_helpers import _cutover_targets_the_stubbed_worktree  # noqa: F401 - fixture
 from dev_fleet_cutover_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_cutover_helpers import (
     _mk_make_live_wt,
@@ -29,8 +26,14 @@ from dev_fleet_cutover_helpers import (
     simulate_live_platform,
 )
 
-from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
+from kiro_crew import platform_compat
+from kiro_crew.gateway_cutover import host_tools
 from kiro_crew.testing.wait import await_until
+
+_POSIX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX-only make-live semantics",
+)
 
 
 # --- make-live: systemd value escaping / unsafe_path ---
@@ -50,6 +53,25 @@ def test_sd_value_rejects_control_char_paths():
     for bad in ["/a\nb", "/a\x00b", "/a\tb", "/a\x1fb", "/a\x7fb", "/a\rb"]:
         with pytest.raises(cutover_mod._UnsafeUnitValue):
             cutover_mod._sd_value(bad)
+
+
+@_POSIX_ONLY
+def test_dropin_working_directory_is_written_unquoted():
+    """systemd reads ``WorkingDirectory=`` to the end of the line and never
+    unquotes it, so a path with a space is written bare, as ``service install``
+    writes it; ``%`` still doubles."""
+    wt = Path("/srv/my wt/100%")
+    content = cutover_mod._dropin_content(wt, wt / ".venv" / "bin" / "kirocrew")
+    assert "WorkingDirectory=/srv/my wt/100%%" in content.splitlines()
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("bad", ["/srv/wt ", "/srv/ wt/ ", "/srv/wt\\", "/srv/w\nt"])
+def test_dropin_refuses_a_working_directory_systemd_cannot_read_bare(bad):
+    """systemd strips a line's outer spaces and joins a trailing backslash to the
+    next line, so such a path cannot be written bare and is refused."""
+    with pytest.raises(cutover_mod._UnsafeUnitValue):
+        cutover_mod._dropin_content(Path(bad), Path("/srv/wt/.venv/bin/kirocrew"))
 
 
 @_POSIX_ONLY
@@ -132,7 +154,7 @@ async def test_make_live_escapes_special_char_worktree(monkeypatch, tmp_path):
     async def fake_run_cmd(cmd, **kw):
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     # dry-run plan names the pointer path and correct exec.
     res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is True
@@ -167,7 +189,7 @@ async def test_make_live_unsafe_path_returns_code(monkeypatch, tmp_path):
         calls.append(cmd)
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is False and res["code"] == "unsafe_path"
     assert calls == []
@@ -179,7 +201,7 @@ async def test_restart_gateway_darwin_requests_graceful_stop(monkeypatch):
     """macOS restart (the cutover's last step) asks launchd for a bounded SIGTERM-first stop.
 
     Pinned as a DOMAIN-TARGETED ``kill TERM``, not launchctl's legacy label-only
-    ``stop``: Dev Fleet spawns every command inside ``sandbox-exec``, and launchd
+    ``stop``: the cutover spawns every command inside ``sandbox-exec``, and launchd
     refuses the legacy stop routine for a sandboxed caller ("Not privileged to
     stop service.") whatever the seatbelt profile allows. A regression to the
     legacy form makes Restart fail on every Mac, so the shape is asserted here.
@@ -199,15 +221,15 @@ async def test_restart_gateway_darwin_requests_graceful_stop(monkeypatch):
     async def fake_run_cmd(cmd, **kw):
         calls.append(cmd)
         if cmd[:2] == ["launchctl", "print"]:
-            return (0, "  state = running\n  pid = 4242\n", "")
+            return (0, f"  state = running\n  pid = {os.getpid()}\n", "")
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     svc = cutover_mod._gateway_backend()
     assert await svc.active()
     # The PID stands in for systemd's monotonic start stamp: it changes on every
     # respawn, which is the edge the frontend handshake waits for.
-    assert await cutover_mod._gateway_start_id() == "4242"
+    assert await cutover_mod._gateway_start_id() == str(os.getpid())
     ok, err = await svc.restart_detached()
     assert ok, err
     # Addressed via the backend's own domain helper rather than a second copy of
@@ -237,7 +259,7 @@ async def test_restart_gateway_darwin_refuses_stale_loaded_contract(monkeypatch)
         calls.append(cmd)
         return (0, "pid = 4242\n", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     ok, err = await cutover_mod._gateway_backend().restart_detached()
     assert ok is False
     assert "loaded launchd restart contract is outdated" in err
@@ -259,7 +281,7 @@ async def test_restart_gateway_darwin_not_active(monkeypatch):
         calls.append(cmd)
         return (1, "", "no such service")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     # The cutover restarts only an active service; this one is not, and nothing ran.
     assert await cutover_mod._gateway_backend().active() is False
     assert not any(c[:2] == ["launchctl", "kickstart"] for c in calls)
@@ -292,7 +314,7 @@ async def test_make_live_darwin_writes_pointer_and_stops_agent(monkeypatch, tmp_
             return (0, "  pid = 99\n", "")
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is True and res.get("cutover") is True
     # Pointer file written with the resolved checkout.
@@ -327,7 +349,7 @@ async def test_make_live_darwin_rolls_back_pointer_on_restart_failure(monkeypatc
             return (1, "", "restart refused")
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is False and res["code"] == "restart_failed"
     assert res["rolled_back"] is True
@@ -352,7 +374,7 @@ async def test_make_live_darwin_dry_run_plan(monkeypatch, tmp_path):
         calls.append(cmd)
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is True and res["dry_run"] is True
     plan = res["plan"]
@@ -389,7 +411,7 @@ async def test_make_live_refuses_when_prior_pointer_is_unreadable(monkeypatch, t
         calls.append(cmd)
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is False and res["code"] == "write_failed"
     # No restart issued.
@@ -413,7 +435,7 @@ async def test_make_live_rolls_back_pointer_on_restart_failure(monkeypatch, tmp_
             return (1, "", "run boom")
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is False and res["code"] == "restart_failed"
     assert res["rolled_back"] is True
@@ -442,7 +464,7 @@ async def test_make_live_rolls_back_pointer_preserves_prior(monkeypatch, tmp_pat
             return (1, "", "run boom")
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is False and res["code"] == "restart_failed"
     assert res["rolled_back"] is True
@@ -487,7 +509,7 @@ async def test_make_live_concurrent_second_call_busy(monkeypatch, tmp_path):
             await release.wait()
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
 
     first = asyncio.ensure_future(cutover_mod.make_live(str(wt), dry_run=False))
     await await_until(entered, what="make_live entered lock")
@@ -523,7 +545,7 @@ async def test_make_live_lock_released_after_failure_and_reusable(monkeypatch, t
             return (1, "", "run boom")
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", restart_fails)
+    monkeypatch.setattr(host_tools, "run_tool", restart_fails)
     fail = await cutover_mod.make_live(str(wt), dry_run=False)
     assert fail["ok"] is False and fail["code"] == "restart_failed"
     assert cutover_mod._MAKE_LIVE_LOCK.locked() is False
@@ -533,7 +555,7 @@ async def test_make_live_lock_released_after_failure_and_reusable(monkeypatch, t
     async def all_ok(cmd, **kw):
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", all_ok)
+    monkeypatch.setattr(host_tools, "run_tool", all_ok)
     ok = await cutover_mod.make_live(str(wt), dry_run=False)
     assert ok["ok"] is True and ok.get("cutover") is True
     assert cutover_mod._MAKE_LIVE_LOCK.locked() is False
@@ -575,7 +597,7 @@ async def test_live_worktree_path_prefers_pointer_over_service(monkeypatch, tmp_
     async def should_not_be_called(cmd, **kw):
         raise AssertionError(f"systemctl should not be called: {cmd}")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", should_not_be_called)
+    monkeypatch.setattr(host_tools, "run_tool", should_not_be_called)
     # The gateway is executing the pointer target: the cutover has taken effect.
     monkeypatch.setattr(cutover_mod, "_running_checkout", lambda: target_wt.resolve())
     got = await cutover_mod._live_worktree_path()
@@ -785,7 +807,7 @@ async def test_cutover_unwind_runs_off_the_event_loop(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 @_POSIX_ONLY
 async def test_drivable_host_with_a_stage_pending_refuses(monkeypatch, tmp_path):
-    """On a host Dev Fleet CAN drive, this request must do NOTHING destructive.
+    """On a host the cutover CAN drive, this request must do NOTHING destructive.
 
     Two wrong answers to avoid. The pointer-only cancel is unsafe here: a drivable
     host also stages a service DEFINITION, so re-pinning just the pointer leaves
@@ -1115,9 +1137,123 @@ async def test_loaded_and_active_user_unit_is_drivable(monkeypatch):
     backend = MagicMock()
     backend.status = AsyncMock(return_value="ok")
     backend.active = AsyncMock(return_value=True)
+    backend.main_pid = AsyncMock(return_value=os.getpid())
     monkeypatch.setattr(cutover_mod, "_gateway_backend", lambda: backend)
 
     assert await cutover_mod._live_user_unit_status() == "ok"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status",
+    [
+        "agent_not_indirected",
+        "agent_restart_contract_outdated",
+        "live_program_missing",
+        "no_user_unit",  # its file was removed while it runs
+    ],
+)
+async def test_a_running_service_is_asked_whose_it_is_whatever_its_status(monkeypatch, status):
+    """Its manual restart would bounce the gateway it runs, so only that one gets the
+    remedy. A stopped service runs no gateway and keeps its remedy."""
+    backend = MagicMock(status=AsyncMock(return_value=status))
+    monkeypatch.setattr(cutover_mod, "_gateway_backend", lambda: backend)
+    monkeypatch.setattr(platform_compat, "process_executable_path", lambda _pid: "/bin/sh")
+    seen = []
+    for active, pid in ((True, os.getpid() + 1), (True, os.getpid()), (False, None)):
+        backend.active = AsyncMock(return_value=active)
+        backend.main_pid = AsyncMock(return_value=pid)
+        seen.append(await cutover_mod._live_user_unit_status())
+    assert seen == ["not_live_gateway", status, status]
+
+
+@pytest.mark.asyncio
+async def test_the_service_runs_only_the_gateway_that_is_its_main_process(monkeypatch):
+    """The parent does not count: one wrapper can start the live gateway and this one."""
+    monkeypatch.setattr(platform_compat, "process_executable_path", lambda _pid: "/bin/sh")
+    seen = []
+    for main in (os.getpid(), os.getppid(), None):
+        svc = MagicMock(main_pid=AsyncMock(return_value=main))
+        seen.append(await cutover_mod._service_runs_this_process(svc))
+    assert seen == [True, False, False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ancestors", "runs_it"),
+    [
+        (["/opt/toolbox-exec"], True),
+        (["/opt/wrapper"], False),  # it can start two gateways
+        (["/opt/python3", "/opt/toolbox-exec"], False),  # started by the live one
+    ],
+)
+async def test_the_toolbox_launcher_counts_only_for_the_gateway_it_runs(
+    monkeypatch, ancestors, runs_it
+):
+    """*ancestors* are this process's, nearest first; the last is the main process."""
+    # Counted up from this pid, so none of them can be this process.
+    programs = dict(enumerate(ancestors, os.getpid() + 1))
+    monkeypatch.setattr(os, "getppid", lambda: os.getpid() + 1)
+    monkeypatch.setattr(platform_compat, "get_ppid", lambda pid: pid + 1)
+    monkeypatch.setattr(platform_compat, "process_executable_path", programs.get)
+    svc = MagicMock(main_pid=AsyncMock(return_value=max(programs)))
+    assert await cutover_mod._service_runs_this_process(svc) is runs_it
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+async def test_make_live_on_a_second_gateway_leaves_the_live_service_alone(
+    monkeypatch, tmp_path, platform, dry_run
+):
+    """A gateway started beside the live one with its own data home (Dev Mode)
+    resolves the live unit or agent, which runs another process: the cutover is
+    refused, no pointer or service definition is written and nothing restarts."""
+    wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
+    ptr_dir = tmp_path / "ptr"
+    real_status = cutover_mod._live_user_unit_status
+    _stub_make_live(monkeypatch, wt, platform=platform, pointer_dir=ptr_dir)
+    monkeypatch.setattr(cutover_mod, "_live_user_unit_status", real_status)
+    launcher = tmp_path / "live-gateway"
+    launcher.write_text("#!/bin/sh\n")
+    plist = tmp_path / "agent.plist"
+    plist.write_text(f"<string>{launcher}</string>")
+    launchd = cutover_mod.gateway_service.LaunchdBackend
+    monkeypatch.setattr(launchd, "plist_path", staticmethod(lambda: plist))
+    monkeypatch.setattr(launchd, "live_program", staticmethod(lambda: launcher))
+    other = 2**22 + 1  # above Linux's largest pid, so never this process
+    calls: list = []
+
+    async def fake_run_cmd(cmd, **kw):
+        calls.append(cmd)
+        return (0, f"  pid = {other}\n" if cmd[0] == "launchctl" else f"MainPID={other}\n", "")
+
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
+    res = await cutover_mod.make_live(str(wt), dry_run=dry_run)
+
+    assert (res["ok"], res["code"]) == (False, "not_live_gateway"), res
+    assert "second gateway" in res["error"]
+    assert not (ptr_dir / "live_target.json").exists()
+    assert not cutover_mod._dropin_path().exists()
+    assert launcher.read_text() == "#!/bin/sh\n"
+    reads = {"cat", "is-active", "show", "print"}
+    assert calls and all(reads.intersection(cmd) for cmd in calls), calls
+    assert cutover_mod._MAKE_LIVE_COMMITTED is False
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_second_gateway_can_still_cancel_its_own_stage(monkeypatch, tmp_path):
+    """The cancel writes only this gateway's pointer, so the refusal does not cover it."""
+    running, _other, ptr = _stage_a_cutover(monkeypatch, tmp_path)
+    status = AsyncMock(return_value="not_live_gateway")
+    monkeypatch.setattr(cutover_mod, "_live_user_unit_status", status)
+
+    res = await cutover_mod.make_live(str(running))
+
+    assert (res["ok"], res.get("cancelled")) == (True, True), res
+    assert json.loads(ptr.read_text())["checkout"] == str(running)
 
 
 def test_running_checkout_resolves_this_checkout():
@@ -1142,7 +1278,7 @@ async def test_make_live_staged_only_allows_subsequent_cutover(monkeypatch, tmp_
     async def fake_run_cmd(cmd, **kw):
         return (0, "", "")
 
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     res1 = await cutover_mod.make_live(str(wt1), dry_run=False)
     assert res1["ok"] is True and res1["staged_only"] is True
     assert cutover_mod._MAKE_LIVE_COMMITTED is False

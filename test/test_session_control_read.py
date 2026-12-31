@@ -2,7 +2,9 @@
 
 Covers the cursor contract (positions count the durable prefix; an unservable
 ``since`` gets a 409 ``cursor_unavailable``), the ``limit`` tail read, redaction
-before truncation at ``MAX_READ_CONTENT_CHARS``, and a reply that fits the tool cut.
+before truncation at ``MAX_READ_CONTENT_CHARS``, a reply that fits the tool cut, and a
+watched reply that reaches the wake judge with its key replaced and its other words kept
+with the redaction setting off inside a chat turn's seam.
 """
 
 from __future__ import annotations
@@ -20,8 +22,19 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
     _peer_target,
     _slot,
 )
+from test_decisions_redaction_seam import (
+    ADDRESS,
+    ASSIGNMENT,
+    BEARER,
+    IN_ADDRESS,
+    PASSWORD,
+    TOKEN,
+    chat_turn_with_redaction_off,
+)
+from test_gateway_nudge_wiring import _loop, _orchestrator, _wire
 
 from kiro_crew.dashboard import session_control as sc
+from kiro_crew.decisions.points import nudge_wake
 from kiro_crew.mcp_dashboard_session_runs import _run_session_read_message
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_response, sanitize_string
@@ -90,6 +103,54 @@ def test_a_credential_at_the_truncation_boundary_is_still_redacted(tmp_path):
         surviving_fragment not in row["content"]
     ), "a truncated credential prefix escaped redaction"
     assert row["truncated"] is True
+
+
+#: A watched reply holding a value the reader replaces, and the words around it.
+_WATCHED_HEAD = "DONE: the deploy finished, signed in with"
+_WATCHED_TAIL = "and every check is green"
+_WATCHED_VALUES = pytest.mark.parametrize(
+    "value",
+    [BEARER, ASSIGNMENT, ADDRESS],
+    ids=["bearer-jwt", "password-assignment", "key-in-an-address"],
+)
+
+
+@_WATCHED_VALUES
+@pytest.mark.asyncio
+async def test_a_watching_loop_sends_the_reply_with_the_key_replaced_with_redaction_off(
+    tmp_path, value
+):
+    """The wake judge's read of a watched session replaces keys whatever the setting says.
+
+    A tick armed at a chat turn's end runs in that turn's context, inside its ``chat``
+    seam, where the reader's credential pass stands down with the redaction setting off.
+    The decision model is not the owner, so the loop's own read runs that pass in full:
+    the reply reaches the judge with the value replaced and its other words kept, rather
+    than holding the raw value the judge's screen then drops, which fires the tick.
+    """
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _peer_target(state, "chat-2", caller)
+    target.append("assistant", f"{_WATCHED_HEAD} {value} {_WATCHED_TAIL}", "msg msg-a")
+    orch = _orchestrator()
+    orch.dashboard_state = state
+    wired = await _wire(orch)
+
+    with chat_turn_with_redaction_off():
+        evidence, dropped, _cursors = await wired.service_kwargs["collect_judge_evidence"](
+            _loop(_key(caller)), ["chat-2"]
+        )
+        bounds: dict = {}
+        sent = nudge_wake.build_state("keep checking", evidence=evidence, trace=bounds)
+
+    assert dropped == 0, "the watched session was not read"
+    scrubbed = (bounds["scrubbed"], bounds["scrubbed_fresh"])
+    assert scrubbed == (0, 0), "the reply was dropped instead of sent with the value replaced"
+    [item] = sent["since_last_tick"]
+    assert not [raw for raw in (TOKEN, PASSWORD, IN_ADDRESS) if raw in item["text"]]
+    assert item["text"].startswith(_WATCHED_HEAD)
+    assert item["text"].endswith(_WATCHED_TAIL)
+    assert "REDACTED" in item["text"], "replaced, as the consent copy says, not cut out"
 
 
 def test_the_cursor_stops_before_the_streaming_tail(tmp_path):

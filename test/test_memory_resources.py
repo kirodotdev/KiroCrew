@@ -107,6 +107,22 @@ async def test_late_named_store_construction_cannot_republish_after_eviction(env
         await asyncio.gather(task, return_exceptions=True)
 
 
+@pytest.mark.asyncio
+async def test_a_named_store_binds_the_ollama_backend_with_no_model_file(env, monkeypatch):
+    """An Ollama server makes the vectors, so a store opened with no model file embeds at once."""
+    monkeypatch.setattr("kiro_crew.embeddings.model_file_present", lambda: False)
+    monkeypatch.setattr("kiro_crew.embeddings.ollama_backend_selected", lambda memory=None: True)
+    monkeypatch.setattr(context, "_vector_stores", {})
+    monkeypatch.setattr(context, "_memory_stores", {})
+    monkeypatch.setattr(context, "_lesson_stores", {})
+    try:
+        store = await context._build_store_vectors("member-alice")
+        assert store is not None
+        assert store.embed_fn is not None
+    finally:
+        await asyncio.to_thread(context.release_cached_memory_store, "member-alice")
+
+
 def test_unreferenced_member_store_is_retained_but_not_a_routine_backup_target(env):
     config = KiroCrewConfig.load()
     del config.agents["alice"]

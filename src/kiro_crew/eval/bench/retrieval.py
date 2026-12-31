@@ -279,7 +279,7 @@ def retrieve_for_instance(
 
     A query whose gold set is empty after :meth:`BenchInstance.resolve_gold` has no
     ground truth in this haystack — 4 LoCoMo items ship an empty evidence list and
-    7 of its evidence refs dangle. Counting those as misses would measure the
+    5 of its evidence refs dangle. Counting those as misses would measure the
     dataset's bookkeeping, so they are excluded here and their count is surfaced by
     :func:`aggregate`.
     """
@@ -321,6 +321,8 @@ class RetrievalAggregate:
     # and a ranking change can swap membership while preserving the count.
     session_population: dict[int, str] = field(default_factory=dict)
     turn_population: dict[int, str] = field(default_factory=dict)
+    #: category -> that category's session metrics plus ``measurable@<k>``, the
+    #: count of its queries each cut-off was measurable on.
     by_category: dict[str, dict[str, float]] = field(default_factory=dict)
     unanswerable_queries: int = 0
 
@@ -452,7 +454,15 @@ def aggregate(
     # Per-category session metrics only: the turn-level block doubles the output
     # size for a signal that is dominated by the session-level one at this
     # granularity, and the full turn block is still available in aggregate.turn.
-    agg.by_category = {
-        cat: _metric_block(rs, k_values, "session")[0] for cat, rs in sorted(buckets.items())
-    }
+    # Each category keeps its own denominators (`measurable@k`), as the session
+    # block does: a cut-off counts only queries whose window exposed k sessions, so
+    # a category mean can stand on a few of its queries, and without the count it
+    # reads like a mean over all of them.
+    agg.by_category = {}
+    for cat, rs in sorted(buckets.items()):
+        block, measurable, _population = _metric_block(rs, k_values, "session")
+        agg.by_category[cat] = {
+            **block,
+            **{f"measurable@{k}": n for k, n in measurable.items()},
+        }
     return agg

@@ -46,8 +46,9 @@ from kiro_crew import kept_grants, quiescence, restart_pending
 from kiro_crew.apps import core_route_grants
 from kiro_crew.dashboard.handlers import core
 from kiro_crew.dashboard.handlers import gateway_cutover as routes
-from kiro_crew.dashboard.handlers import restart_gate, updates_apply
+from kiro_crew.dashboard.handlers import restart_gate, updates, updates_apply
 from kiro_crew.gateway_cutover import cutover, leases, target
+from kiro_crew.platform import governance
 from kiro_crew.slack import events
 from kiro_crew.testing.wait import await_until, finished
 
@@ -369,7 +370,7 @@ async def test_the_restarts_own_claim_refuses_during_a_removal_and_lets_go() -> 
 @pytest.fixture
 def slack_owner(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(events, "is_owner", lambda user: user == "U_OWNER")
-    monkeypatch.setenv("INVOCATION_ID", "unit-test")
+    monkeypatch.setenv("KIROCREW_SERVICE_MANAGED", "1")
 
 
 @pytest.mark.asyncio
@@ -440,3 +441,106 @@ def test_a_hold_taken_on_a_loop_that_closed_holds_nothing() -> None:
 
 async def _held() -> bool:
     return restart_pending.held()
+
+
+@pytest.mark.asyncio
+async def test_a_restore_waiting_on_a_restart_refuses_every_in_place_restart(
+    monkeypatch,
+) -> None:
+    """Every in-place restart execs this process's own image, which a restore left on a
+    worktree's interpreter, so the shared preflight refuses it with a code and says how
+    to finish; a re-pinned pointer lifts the refusal."""
+    monkeypatch.setattr(cutover, "_RESTORE_RESTART_PENDING", True)
+    launcher, exe, refusal = await updates_apply._resolve_restart_target(lambda: "/py")
+    assert (launcher, exe) == (None, None)
+    assert refusal is not None and refusal[0] == "restore_pending"
+    assert "installed build" in refusal[1]
+    monkeypatch.setattr(cutover, "_RESTORE_RESTART_PENDING", False)
+    monkeypatch.setattr(updates_apply, "resolve_restart_launcher", lambda: None)
+    monkeypatch.setattr(updates_apply.platform_compat, "execv_target_available", lambda _exe: True)
+    assert (await updates_apply._resolve_restart_target(lambda: "/py"))[2] is None
+
+
+@pytest.mark.asyncio
+async def test_a_policy_file_that_cannot_be_read_refuses_the_restart(monkeypatch, tmp_path) -> None:
+    """With the words of that start. A policy from another place is not judged."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.delenv(governance._POLICY_ENV, raising=False)
+    monkeypatch.setattr(governance, "last_composed_ceiling", lambda: None)
+    monkeypatch.setattr(updates_apply, "resolve_restart_launcher", lambda: "/launcher")
+    (tmp_path / "security_policy.json").write_text('{"version": 1,', encoding="utf-8")
+
+    refusal = (await updates_apply._resolve_restart_target())[2]
+    assert refusal is not None and refusal[0] == "restart_policy_unusable"
+    assert "is unreadable: it is not valid JSON (line 1, column 15)" in refusal[1]
+    assert await updates_apply.restart_can_run() is True
+
+    # A key that only the new version knows is for that version to judge.
+    later = '{"version": 1, "boot": {}, "a_later_key": 1}'
+    (tmp_path / "security_policy.json").write_text(later, encoding="utf-8")
+    assert (await updates_apply._resolve_restart_target())[2] is None
+
+    (tmp_path / "security_policy.json").write_text("[1]", encoding="utf-8")
+    assert (await updates_apply._resolve_restart_target())[2] is not None
+    elsewhere = SimpleNamespace(tier=governance.TIER_ENV)
+    monkeypatch.setattr(governance, "last_composed_ceiling", lambda: elsewhere)
+    assert (await updates_apply._resolve_restart_target())[2] is None
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_policy_refuses_a_restart_another_process_makes(
+    audit, slack_owner, monkeypatch, tmp_path
+) -> None:
+    """The service manager's (Slack) and the desktop app's (``GET /api/restart``)."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.delenv(governance._POLICY_ENV, raising=False)
+    monkeypatch.setattr(governance, "last_composed_ceiling", lambda: None)
+    # Neither execs this image, so a restore that waits for a manual restart does not count.
+    monkeypatch.setattr(cutover, "_RESTORE_RESTART_PENDING", True)
+    assert (await updates_apply._resolve_restart_target(policy_only=True))[2] is None
+    (tmp_path / "security_policy.json").write_text('{"version": 1,', encoding="utf-8")
+
+    respond = AsyncMock()
+    await finished(events._handle_restart(MagicMock(), "U_OWNER", "", respond), "Slack's restart")
+    respond.assert_awaited_once()
+    assert "is unreadable: it is not valid JSON" in respond.await_args.args[0]
+    assert [(r["outcome"], r["resources"]) for r in audit.rows] == [
+        ("denied", "user=U_OWNER,reason=restart_policy_unusable")
+    ]
+    assert not restart_pending.held()
+
+    monkeypatch.setattr(updates, "require_owner_dashboard_request", AsyncMock(return_value=None))
+    answer = await updates_apply.api_gateway_restart_census(MagicMock())
+    body = json.loads(answer.body)
+    assert (answer.status, body["code"]) == (409, "restart_policy_unusable")
+    assert "is unreadable: it is not valid JSON" in body["error"]
+
+    # The lookup itself fails: a folder on the way to the file cannot be searched.
+    def denied() -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(governance, "_read_home_policy", denied)
+    answer = await updates_apply.api_gateway_restart_census(MagicMock())
+    body = json.loads(answer.body)
+    assert (answer.status, body["code"]) == (409, "restart_policy_unusable")
+    assert "security_policy.json is unreadable: [Errno 13] Permission denied" in body["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_restore_finished_while_the_restart_awaits_its_target_refuses_it(
+    audit, restart_calls, monkeypatch
+) -> None:
+    """The flag is read again after the restart's last await, so a restore that set it
+    meanwhile, with the cutover lock already released, is seen before the 200."""
+
+    async def resolve(*_a: Any, **_k: Any) -> tuple[None, str, None]:
+        monkeypatch.setattr(cutover, "_RESTORE_RESTART_PENDING", True)
+        return None, "/py", None
+
+    monkeypatch.setattr(updates_apply, "_resolve_restart_target", resolve)
+    state = _state()
+    async with _gateway(state) as client:
+        status, body = await _restart(client)
+    assert (status, body["code"]) == (409, "restore_pending")
+    assert state._gateway_restart_task is None
+    restart_calls.run.assert_not_awaited()

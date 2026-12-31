@@ -25,8 +25,16 @@ Where the real protections live now, none of which is in this file:
 * **credential redaction** on the way out is the repo-wide control every other
   egress path already runs.
 
-Nothing here touches ctypes, the filesystem, or a platform framework, so this
-module imports and tests identically on macOS, Linux, Windows and in CI.
+One observation channel is withheld here: the ``screenshot`` channel, from a desktop
+agent session while the owner's screenshot switch (the keystone
+``desktop_agent_screenshots`` leaf) is off. :func:`permitted_observation_channels`
+answers it, and every capture path (the tool replies, the live view, the frame relay)
+asks that one function, so a desktop session's pixels are never captured;
+:func:`apply_observation_ceiling` drops any image that reaches it anyway.
+
+Nothing here touches ctypes or a platform framework, and the one file it reads is the
+keystone, for a desktop agent session only, so this module imports and tests
+identically on macOS, Linux, Windows and in CI.
 """
 
 from __future__ import annotations
@@ -39,6 +47,9 @@ from kiro_crew.computer_use.types import (
     ALL_OBSERVATION_CHANNELS,
     AUDIT_POINTER_ITEM,
     AUDIT_TOOL_PREFIX,
+    OBS_SCREENSHOT,
+    OBS_SUPPRESSED_DESKTOP_NOTE,
+    OBS_SUPPRESSED_NOTE,
     REFUSAL_POINTER_NOT_ENABLED,
 )
 from kiro_crew.platform.governance import (
@@ -62,11 +73,13 @@ ELEMENT_VALUE_KEY = "value"
 ELEMENT_TITLE_KEY = "title"
 APP_WINDOW_TITLE_KEY = "window_title"
 
-# The SEL ``resources`` item a keyboard focus take is recorded with, and its two
-# values: the driver moved the user's keyboard focus, or it may have.
+# The SEL ``resources`` item a keyboard focus take is recorded with, and its values: the
+# driver moved the user's keyboard focus, or it may have, or it borrowed the target's own
+# window for the keys, which leaves the user's focus where it is.
 AUDIT_FOCUS_ITEM = "focus={take} cause={cause} outcome={outcome}"
 AUDIT_FOCUS_TAKEN = "taken"
 AUDIT_FOCUS_POSSIBLE = "possible"
+AUDIT_FOCUS_BORROWED = "borrowed"
 
 
 def require_computer_use(
@@ -185,7 +198,41 @@ def audit_focus_take(
     """
     if taken is False:
         return
-    take = AUDIT_FOCUS_TAKEN if taken is True else AUDIT_FOCUS_POSSIBLE
+    _audit_focus(
+        action,
+        AUDIT_FOCUS_ITEM.format(
+            take=AUDIT_FOCUS_TAKEN if taken is True else AUDIT_FOCUS_POSSIBLE,
+            cause=cause,
+            outcome=focus_guard.OUTCOME_LEFT,
+        ),
+        session_key=session_key,
+        agent=agent,
+        app_label=app_label,
+    )
+
+
+def audit_focus_borrow(
+    action: str, *, session_key: str, agent: str = "", app_label: str = ""
+) -> None:
+    """SEL-audit a keyboard call that borrowed its target's window. Best-effort; never raises.
+
+    In the trail of :func:`audit_focus_take`, written before the first key is sent. It
+    names the verb and the app, never what was typed.
+    """
+    _audit_focus(
+        action,
+        AUDIT_FOCUS_ITEM.format(
+            take=AUDIT_FOCUS_BORROWED,
+            cause=focus_guard.CAUSE_ACTION,
+            outcome=focus_guard.OUTCOME_IN_CALL,
+        ),
+        session_key=session_key,
+        agent=agent,
+        app_label=app_label,
+    )
+
+
+def _audit_focus(action: str, item: str, *, session_key: str, agent: str, app_label: str) -> None:
     try:
         from kiro_crew.sel import sel
 
@@ -196,13 +243,10 @@ def audit_focus_take(
             tool_name=f"{AUDIT_TOOL_PREFIX}{action}",
             tool_kind="computer_use_focus",
             outcome="ok",
-            resources=(
-                AUDIT_FOCUS_ITEM.format(take=take, cause=cause, outcome=focus_guard.OUTCOME_LEFT)
-                + (f" app={app_label}" if app_label else "")
-            ),
+            resources=item + (f" app={app_label}" if app_label else ""),
         )
     except Exception:
-        logger.debug("focus-take audit failed", exc_info=True)
+        logger.debug("focus audit failed", exc_info=True)
 
 
 def is_mutating_action(action: str) -> bool:
@@ -217,25 +261,60 @@ def is_mutating_action(action: str) -> bool:
 def permitted_observation_channels(
     *, session_key: str = "", agent: str = "", app: str = ""
 ) -> frozenset[str]:
-    """Every observation channel. No channel is withheld any more.
+    """Every observation channel, less ``screenshot`` for a desktop agent caller.
 
-    Kept as a function (rather than inlining the constant at the call sites) so the
-    screenshot relay and the renderers keep one shared answer, and so an edition
-    that wants to narrow observations again has a single place to do it.
+    A desktop agent caller (:func:`kiro_crew.computer_use.desktop_agent.desktop_caller`,
+    with whether the call running on this thread came with an attested key) gets no
+    screenshot unless the keystone ``desktop_agent_screenshots`` leaf is a literal
+    ``true``; every other caller gets every channel. A check that cannot be made
+    withholds the screenshot.
+
+    Kept as the one function the screenshot relay, the live view and the renderers ask,
+    so they keep one shared answer.
     """
+    if _desktop_screenshots_withheld(session_key):
+        return frozenset(ALL_OBSERVATION_CHANNELS) - {OBS_SCREENSHOT}
     return frozenset(ALL_OBSERVATION_CHANNELS)
+
+
+def withheld_screenshot_note(*, session_key: str = "") -> str:
+    """The note a ``computer_get_state`` carries when its screenshot was withheld."""
+    if _desktop_screenshots_withheld(session_key):
+        return OBS_SUPPRESSED_DESKTOP_NOTE
+    return OBS_SUPPRESSED_NOTE
+
+
+def _desktop_screenshots_withheld(session_key: str) -> bool:
+    try:
+        from kiro_crew.computer_use import desktop_agent
+
+        return desktop_agent.screenshots_withheld(
+            session_key, attested=desktop_agent.call_attested(session_key)
+        )
+    except Exception:
+        logger.debug("desktop agent screenshot check failed", exc_info=True)
+        return True
 
 
 def apply_observation_ceiling(
     payload: Mapping[str, Any], *, session_key: str = "", agent: str = "", app: str = ""
 ) -> dict[str, Any]:
-    """Pass *payload* through unchanged.
+    """*payload*, with any screenshot dropped when the ``screenshot`` channel is withheld.
 
-    There is no observation scope to narrow the payload: the renderers' own
-    secure-field suppression and the package-wide credential redaction are what
-    protect the output.
+    The capture paths already ask :func:`permitted_observation_channels` before they
+    capture, so a withheld screenshot is normally never taken; this drops one that
+    reached a reply anyway. Nothing else is narrowed: the renderers' own secure-field
+    suppression and the package-wide credential redaction are what protect the rest.
     """
-    return dict(payload)
+    shaped = dict(payload)
+    if shaped.get(PAYLOAD_SCREENSHOT) and OBS_SCREENSHOT not in permitted_observation_channels(
+        session_key=session_key, agent=agent, app=app
+    ):
+        shaped[PAYLOAD_SCREENSHOT] = ""
+        for key in PAYLOAD_SCREENSHOT_META:
+            if key in shaped:
+                shaped[key] = 0
+    return shaped
 
 
 def app_is_disclosable(
@@ -297,4 +376,5 @@ __all__ = [
     "permitted_observation_channels",
     "require_computer_use",
     "require_pointer_move",
+    "withheld_screenshot_note",
 ]

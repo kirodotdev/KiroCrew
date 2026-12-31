@@ -8,6 +8,8 @@ appends, and FIFO compaction bound.
 from __future__ import annotations
 
 import json
+import statistics
+import time
 import types
 from pathlib import Path
 
@@ -15,6 +17,7 @@ import pytest
 
 import kiro_crew.subagent as subagent
 import kiro_crew.subagent_cost as sc
+from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.sections import AgentConfig
 
 
@@ -100,9 +103,7 @@ def _heavy_agent_window(heavy: int) -> list[dict]:
 @pytest.mark.parametrize(
     ("heavy", "heavy_peak", "mem_term"), [(5, 4.0, 64), (6, 22.0, 55), (7, 22.0, 55)]
 )
-def test_auto_cap_prices_slots_at_a_typical_run(
-    cost_log, monkeypatch, heavy, heavy_peak, mem_term
-):
+def test_auto_cap_prices_slots_at_a_typical_run(cost_log, monkeypatch, heavy, heavy_peak, mem_term):
     # 171.8 GB available, 20% buffer, pool of 2, ~2 GB a slot, the heavy agent's
     # p90 reserved once: floor((171.8 * 0.8 - 2 * 2 - heavy_peak) / 2). Pricing
     # every slot at that p90 instead would swing the term between 32 and 4.
@@ -253,10 +254,9 @@ def test_compaction_noop_when_within_bound(cost_log):
 
 
 def test_compaction_per_agent_independent(cost_log):
-    recs = (
-        [{"agent": "a", "mem_gb": 0.3, "cpu_cores": 0.1, "ts": i} for i in range(20)]
-        + [{"agent": "b", "mem_gb": 0.3, "cpu_cores": 0.1, "ts": 100 + i} for i in range(20)]
-    )
+    recs = [{"agent": "a", "mem_gb": 0.3, "cpu_cores": 0.1, "ts": i} for i in range(20)] + [
+        {"agent": "b", "mem_gb": 0.3, "cpu_cores": 0.1, "ts": 100 + i} for i in range(20)
+    ]
     _seed(cost_log, recs)
     sc.compact_cost_log(window=5)
     lines = [json.loads(line) for line in cost_log.read_text(encoding="utf-8").strip().splitlines()]
@@ -362,7 +362,9 @@ class TestOverCapRecordDoesNotLoseData:
         cost_log.write_bytes(
             b'{"agent":"a","mem_gb":1.0,"cpu_cores":1.0,"note":"\xff"}\n'
             + b"".join(
-                (json.dumps({"agent": "a", "mem_gb": 1.0, "cpu_cores": 1.0, "ts": i}) + "\n").encode()
+                (
+                    json.dumps({"agent": "a", "mem_gb": 1.0, "cpu_cores": 1.0, "ts": i}) + "\n"
+                ).encode()
                 for i in range(60)
             )
         )
@@ -447,7 +449,10 @@ def test_settled_reader_drops_a_bucket_once_its_newest_reading_is_past_the_horiz
         # Old readings plus stamps that cannot show recency: no number, not
         # finite, a bool, or later than now.
         + [{"agent": "pinned", "settled_gb": 1.9, "ts": old}] * 3
-        + [{"agent": "pinned", "settled_gb": 1.9}, {"agent": "pinned", "settled_gb": 1.9, "ts": "x"}]
+        + [
+            {"agent": "pinned", "settled_gb": 1.9},
+            {"agent": "pinned", "settled_gb": 1.9, "ts": "x"},
+        ]
         + [{"agent": "pinned", "settled_gb": 1.9, "ts": True}]
         + [{"agent": "pinned", "settled_gb": 1.9, "ts": float("nan")}]
         + [{"agent": "pinned", "settled_gb": 1.9, "ts": float("inf")}]
@@ -474,3 +479,37 @@ def test_settled_lookup_reads_one_bucket_and_normalizes_the_default():
     assert sc.learned_settled_for(costs, "other") is None
     assert sc.learned_settled_for({}, "heavy") is None
     assert sc.learned_settled_for(None, "heavy") is None
+
+
+@pytest.mark.parametrize(
+    "values",
+    [[0.3], [3, 1, 2], [1, 4], [2, 2], [0.1, 0.4, 0.2, 0.3], [1, 0.5], [7, 1, 3, 9, 5, 2]],
+)
+def test_median_is_statistics_median(values: list[float]) -> None:
+    """``_median`` gives ``statistics.median``'s value and type, without importing it."""
+    got, want = sc._median(iter(values)), statistics.median(values)
+    assert got == want and type(got) is type(want)
+
+
+def test_extreme_finite_settled_cost_falls_back_to_legacy_cap(cost_log, monkeypatch):
+    # Stamped now so the samples are inside the settled-sample age window.
+    _seed(cost_log, [{"agent": "a", "settled_gb": 1e308, "ts": time.time()}] * 3)
+    monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 64.0)
+    cfg = KiroCrewConfig()
+    cfg.agent.spawn_min_memory_gb = 0
+    cfg.session.pool_size = 1
+
+    assert subagent.resolve_max_subagents(cfg) == 3
+
+
+@pytest.mark.parametrize("key", ["mem_gb", "settled_gb"])
+@pytest.mark.parametrize("bad", ["Infinity", "1e999", "1" + "0" * 400])
+def test_a_non_finite_reading_in_the_log_is_not_a_cost(cost_log, monkeypatch, key, bad):
+    # The log is agent-writable and json.loads reads Infinity: one such reading
+    # made the memory-sized cap floor a NaN.
+    _seed(cost_log, [{"agent": "a", key: 1.0, "ts": 1}] * 3)
+    with cost_log.open("a", encoding="utf-8") as fh:
+        fh.write('{"agent": "a", "%s": %s, "ts": 1}\n' % (key, bad))
+    assert sc.read_cap_costs(key) == (1.0, 1.0)
+    monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 64.0)
+    assert subagent.compute_memory_sized_parallel_cap(_floor_off_cfg(), settled=True) == 32

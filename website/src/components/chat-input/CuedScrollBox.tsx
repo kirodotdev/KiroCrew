@@ -3,6 +3,7 @@ import { useCallback, useLayoutEffect, useState, type ComponentPropsWithoutRef, 
 import { useScrollEdgesY, type ScrollEdgesY } from '../../hooks/useScrollEdges'
 import { DropdownMenuContent, DropdownMenuItem } from '../ui/dropdown-menu'
 import { MORE_BELOW_MASK } from '../ModelEffortDropdown'
+import { showInvisible } from '../../utils/invisibleText'
 
 /* A bounded, scrollable box that says when it is clipping. It holds text a
    person consents to (an exact command, a call's arguments), and a box whose
@@ -85,7 +86,7 @@ export function CuedMenuContent({ children, ...props }: Omit<ComponentPropsWitho
   useLayoutEffect(() => { remeasure() })
   const contentRef = useCallback((node: HTMLDivElement | null) => { attachContent(node) }, [attachContent])
   return (
-    <DropdownMenuContent ref={setEl} {...props} {...edgeAttrs(edges)} className="min-w-[240px] max-w-[min(420px,calc(100vw-2rem))] data-[more-below]:[mask-image:linear-gradient(to_bottom,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] data-[more-below]:[-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] data-[more-above]:[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px)] data-[more-above]:[-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px)] [&[data-more-above][data-more-below]]:[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] [&[data-more-above][data-more-below]]:[-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))]">
+    <DropdownMenuContent ref={setEl} {...props} {...edgeAttrs(edges)} className="min-w-[min(240px,calc(100vw-16px))] max-w-[min(420px,calc(100vw-2rem))] data-[more-below]:[mask-image:linear-gradient(to_bottom,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] data-[more-below]:[-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] data-[more-above]:[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px)] data-[more-above]:[-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px)] [&[data-more-above][data-more-below]]:[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] [&[data-more-above][data-more-below]]:[-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))]">
       <div ref={contentRef}>{children}</div>
     </DropdownMenuContent>
   )
@@ -106,14 +107,17 @@ export { COMMAND_WRAP }
  *  long payloads turn out to wrap badly. */
 const TOKEN_BOX_LIMIT = 20_000
 
-/** *text* exactly as given, each run between whitespace in its own inline box.
+/** *text* as given, each run between whitespace in its own inline box, with
+ *  hidden characters drawn as their code (`showInvisible`): this is where an
+ *  approval's command and input are read.
  *  `COMMAND_WRAP` alone still breaks after a hyphen ("-" / "maxdepth"), and a
  *  flag cut from its dash misreads; a box keeps a token on one line unless the
  *  token alone is wider than the line, where it wraps inside its box. The
  *  whitespace stays text, so spacing, selection and copy are the string's own. */
 export function CommandText({ text }: { text: string }) {
-  if (text.length > TOKEN_BOX_LIMIT) return <>{text}</>
-  return <>{text.split(/(\s+)/).map((part, i) => (part === '' || /^\s/.test(part) ? part : <span key={i} data-token="" className="inline-block max-w-full">{part}</span>))}</>
+  const shown = showInvisible(text)
+  if (shown.length > TOKEN_BOX_LIMIT) return <>{shown}</>
+  return <>{shown.split(/(\s+)/).map((part, i) => (part === '' || /^\s/.test(part) ? part : <span key={i} data-token="" className="inline-block max-w-full">{part}</span>))}</>
 }
 
 export function PendingCallItem({ label, call, testId }: { label: string; call: PendingCall; testId: string }) {
@@ -134,7 +138,7 @@ export function PendingCallItem({ label, call, testId }: { label: string; call: 
         {tool && (tool.kind || tool.name) && (
           <span className="flex items-center gap-1.5 flex-wrap min-w-0">
             {tool.kind && <span className={`min-w-0 max-w-full text-[11px] text-text ${COMMAND_WRAP}`}>{tool.kind}</span>}
-            {tool.name && <span data-testid={`${testId}-tool`} className={`min-w-0 bg-bg-elevated px-1.5 py-0.5 rounded font-mono ${COMMAND_WRAP} border border-border`}>{tool.name}</span>}
+            {tool.name && <span data-testid={`${testId}-tool`} className={`min-w-0 bg-bg-elevated px-1.5 py-0.5 rounded font-mono ${COMMAND_WRAP} border border-border`}>{showInvisible(tool.name)}</span>}
           </span>
         )}
         {/* The command and the rest of the input in two blocks, as on the

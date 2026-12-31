@@ -668,6 +668,18 @@ class TestLaunchResolutionTrust:
             launch.resolve_target("cmd")
         assert "command interpreter" in str(caught.value)
 
+    @pytest.mark.parametrize("exe", ["git-bash.exe", "git-cmd.exe", "mintty.exe"])
+    def test_a_git_for_windows_shell_host_is_refused(self, monkeypatch, tmp_path, exe):
+        # Git for Windows installs these under Program Files, so they pass the
+        # protected-root rule like cmd.exe does, and each opens an interactive shell.
+        root = tmp_path / "Program Files"
+        real = self._binary(root, exe)
+        self._protected(monkeypatch, root)
+        launch = self._catalog(monkeypatch, [self._entry(exe, real)])
+        with pytest.raises(ComputerUseError) as caught:
+            launch.resolve_target(exe[: -len(".exe")])
+        assert "command interpreter" in str(caught.value)
+
     def test_a_shell_QUERY_is_refused_even_when_it_resolves_elsewhere(self, monkeypatch):
         """THE defect a live run found, and the reason there are two shell checks.
 

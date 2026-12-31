@@ -34,7 +34,7 @@ describe('one-shot job in the edit form', () => {
 
   it('leaves the schedule and timezone out of the body', () => {
     const setError = vi.fn()
-    const body = buildBody(parseJobDefaults(oneShot), 'UTC', setError, true)
+    const body = buildBody({ ...parseJobDefaults(oneShot), name: 'renamed' }, 'UTC', setError, { ...parseJobDefaults(oneShot), tz: 'UTC' })
     expect(setError).not.toHaveBeenCalled()
     expect(body).not.toBeNull()
     expect(body).not.toHaveProperty('cron')
@@ -48,6 +48,7 @@ describe('one-shot job in the edit form', () => {
     renderWithProviders(<JobForm layout="vertical" agents={[]} onSaved={onSaved} job={oneShot} />)
     expect(await screen.findByTestId('jobform-one-shot-schedule')).toHaveTextContent('at 09:00 AM PST, Nov 2')
     expect(screen.queryByPlaceholderText('0 9 * * 1-5')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Time limit in minutes'), { target: { value: '45' } })
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
     const sent = vi.mocked(api.updateCron).mock.calls[0][1] as Record<string, unknown>

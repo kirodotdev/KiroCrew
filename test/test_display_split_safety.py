@@ -24,6 +24,7 @@ from kiro_crew.messaging.display_safety import (
     safe_split_offset,
     severs_a_credential,
 )
+from kiro_crew.messaging.graphemes import joins_previous
 from kiro_crew.messaging.renderer import _default_redactor
 from kiro_crew.telegram.renderer import _strip_hr
 
@@ -220,6 +221,23 @@ class TestSafeSplitOffset:
 
     def test_a_non_positive_limit_yields_nothing(self) -> None:
         assert safe_split_offset("anything", 0, _default_redactor) == 0
+
+    @pytest.mark.parametrize(
+        "unit", ["\U0001f1fa\U0001f1f8", "e\u0301", "\U0001f468\u200d\U0001f469"]
+    )
+    def test_the_offset_never_lands_inside_a_grapheme_cluster(self, unit: str) -> None:
+        text = "a" + unit * 20
+        for limit in range(2, len(text) - 1):
+            offset = safe_split_offset(text, limit, _default_redactor)
+            assert offset == 0 or not joins_previous(text, offset)
+
+    def test_a_run_of_equal_clusters_still_gets_a_cut(self) -> None:
+        # Every cluster is 4 code points, so no power-of-two step back from the limit
+        # lands on an edge; the sample must be moved back to one.
+        text = "x" + "\U0001f469\U0001f3fd\u200d\U0001f4bb" * 1280
+        offset = safe_split_offset(text, 5120, _default_redactor)
+        assert 0 < offset <= 5120
+        assert not joins_previous(text, offset)
 
     def test_the_offset_moves_back_off_a_severed_key(self) -> None:
         head, tail = f"[{_KEY[:4]}](https://ex.test/a,b)", _KEY[4:]

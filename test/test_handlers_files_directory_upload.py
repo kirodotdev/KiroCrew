@@ -18,6 +18,7 @@ is refused rather than followed on every platform.
 from __future__ import annotations
 
 import errno
+import json
 import os
 import shutil
 import stat
@@ -1223,4 +1224,23 @@ async def test_a_multipart_type_with_no_boundary_is_a_400(tmp_path: Path, mock_s
         )
         assert resp.status == 400, await resp.text()
         assert (await resp.json())["code"] == "not_multipart"
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_part_header_the_reader_cannot_parse_is_a_400(tmp_path: Path, mock_sel) -> None:
+    """aiohttp parses a part's headers in ``reader.next()``; a NUL in one is the client's."""
+    body = (
+        b'--xyz\r\nContent-Disposition: form-data; name="file"; filename="a\x00b.txt"\r\n'
+        b"\r\nhello\r\n--xyz--\r\n"
+    )
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.post(
+            f"/api/directory-upload?dir={quote(str(tmp_path))}",
+            data=body,
+            headers={"Content-Type": "multipart/form-data; boundary=xyz"},
+        )
+        text = await resp.text()
+    assert resp.status == 400, text
+    assert json.loads(text)["code"] == "invalid_multipart"
     assert list(tmp_path.iterdir()) == []

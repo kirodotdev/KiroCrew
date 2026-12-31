@@ -134,12 +134,12 @@ describe("describeSingletonLock failure handling", () => {
 });
 
 describe("describeLostLock", () => {
-  it("on Windows names the running instance, with no crash or SingletonLock wording", () => {
+  it("on Windows names both causes of a refused lock and claims no forward", () => {
     assert.equal(
       describeLostLock({ userDataDir: "C:\\Users\\me\\AppData\\Roaming\\kirocrew-desktop", platform: "win32" }),
-      "single-instance lock held by another process; exiting. This launch was forwarded to the Kiro Crew process "
-        + "already running with userData C:\\Users\\me\\AppData\\Roaming\\kirocrew-desktop, which may still be "
-        + "starting or installing an update.",
+      "single-instance lock not acquired; exiting. Either a Kiro Crew process already running with userData "
+        + "C:\\Users\\me\\AppData\\Roaming\\kirocrew-desktop holds it (it may still be starting or installing an "
+        + "update), or Chromium could not create C:\\Users\\me\\AppData\\Roaming\\kirocrew-desktop\\lockfile.",
     );
   });
 

@@ -9,6 +9,7 @@ user's turn.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -397,7 +398,7 @@ def test_the_owner_never_reads_as_a_trusted_sender():
 
 
 async def _native_call(
-    monkeypatch, sender: str, sessions: Sessions, **marks
+    monkeypatch, sender: str, sessions: Sessions, *, yolo: bool = False, **marks
 ) -> tuple[MagicMock, AsyncMock]:
     """One permission request of *sender*'s native turn on ``KEY``."""
     import test_slack_ladder_held_bot_limit as ladder
@@ -415,7 +416,7 @@ async def _native_call(
     turn.user_id = sender
     turn.sessions = sessions
     assert turn.session_key == KEY
-    monkeypatch.setattr(handler, "is_yolo_mode", lambda: False)
+    monkeypatch.setattr(handler, "is_yolo_mode", lambda: yolo)
     monkeypatch.setattr(handler, "_should_auto_approve_spawn", lambda cb, ev: False)
     await handler._answer_permission_request(turn, client, _call(**marks))
     return client, prompt
@@ -437,6 +438,44 @@ async def test_native_ladder_runs_only_the_grantees_own_turn(monkeypatch, sender
     else:
         client.approve_tool.assert_not_awaited()
         prompt.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_native_ladder_answers_a_grantees_plan_approval_as_their_other_calls(monkeypatch):
+    """A shared user's own thread Trust is a Trust: it answers a Kiro Agent workflow
+    plan approval of their turn as it answers the turn's other calls
+    (``person_ask.held_past_trust``)."""
+    # Given: a shared user holding a grant of their own on the thread
+    sessions = Sessions()
+    _grant(sessions)
+    client, prompt = await _native_call(monkeypatch, FRIEND, sessions)
+    client.approve_tool.assert_awaited_once_with("r1")
+    # When: KAS asks that user's turn to approve a workflow plan
+    client, prompt = await _native_call(
+        monkeypatch, FRIEND, sessions, harness_tool_id="update_workflow", kas_builtin_ids=True
+    )
+    # Then: it goes ahead, and nobody is asked
+    client.approve_tool.assert_awaited_once_with("r1")
+    prompt.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_grant_of_their_own_confirms_no_aws_account_on_the_native_ladder(monkeypatch):
+    """A shared user's own thread Trust hands out none of the owner's AWS credentials: the
+    first use of an account and role still asks. It answers a call nothing holds."""
+    from kiro_crew.aws_vend import hold
+
+    sessions = Sessions()
+    _grant(sessions)
+    monkeypatch.setattr(hold, "first_use", AsyncMock(return_value=hold.TERM))
+    client, prompt = await _native_call(monkeypatch, FRIEND, sessions)
+    client.approve_tool.assert_not_awaited()
+    prompt.assert_awaited_once()
+
+    monkeypatch.setattr(hold, "first_use", AsyncMock(return_value=""))
+    client, prompt = await _native_call(monkeypatch, FRIEND, sessions)
+    client.approve_tool.assert_awaited_once_with("r1")
+    prompt.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -487,6 +526,14 @@ def _transport_predicate(monkeypatch, sender: str, sessions: Sessions):
     The predicate takes the permission event and asks the two rungs the driver asks,
     in its order: ``auto_approve_session``, then ``auto_approve_sender``.
     """
+    rungs, key = _transport_rungs(monkeypatch, sender, sessions)
+    session, sender_rung = rungs["auto_approve_session"], rungs["auto_approve_sender"]
+    return (lambda event=None: session() or sender_rung(event or _call())), key
+
+
+def _transport_rungs(monkeypatch, sender: str, sessions: Sessions):
+    """The keyword arguments *sender*'s transport turn builds its driver with, and its
+    session key."""
     from slack_transport_dispatch_helpers import (
         _MSG_TS,
         RecordingSlackClient,
@@ -506,13 +553,7 @@ def _transport_predicate(monkeypatch, sender: str, sessions: Sessions):
 
     class _Recorder:
         def __init__(self, *_a, **kw) -> None:
-            session, sender_rung = kw["auto_approve_session"], kw["auto_approve_sender"]
-            captured.append(
-                (
-                    lambda event=None: session() or sender_rung(event or _call()),
-                    kw["audit_session_key"],
-                )
-            )
+            captured.append((kw, kw["audit_session_key"]))
 
         async def run(self, message: str) -> str:
             return "ok"
@@ -555,6 +596,50 @@ def test_transport_driver_runs_only_the_grantees_own_turn(monkeypatch, sender, r
     session_trust.drop_trusted_senders(key)
     session_trust.add_trusted_session(key)
     assert predicate() is (sender == OWNER)
+
+
+@pytest.mark.parametrize("source", ["gateway", "channel"])
+def test_transport_driver_reads_every_yolo_slack_honours_as_the_sessions_grant(monkeypatch, source):
+    """Slack's own YOLO and the channel's answer through one rung, read per request, so the
+    driver names YOLO as what confirmed an AWS account (``person_holds.auto_reason``)."""
+    from kiro_crew.messaging import person_holds
+    from kiro_crew.slack import transport_dispatch
+
+    live = {"gateway": False, "channel": False}
+    monkeypatch.setattr(transport_dispatch, "is_yolo_mode", lambda: live["gateway"])
+    monkeypatch.setattr(transport_dispatch.channel_yolo, "live", lambda _c: live["channel"])
+    rungs, _key = _transport_rungs(monkeypatch, OWNER, Sessions())
+    driver = SimpleNamespace(**rungs)
+    assert rungs["auto_approve_session"]() is False
+    assert person_holds.yolo_answers(driver) is False
+    live[source] = True
+    assert rungs["auto_approve_session"]() is True
+    assert person_holds.yolo_answers(driver) is True
+
+
+@pytest.mark.parametrize("path", ["transport", "native"])
+@pytest.mark.parametrize("sender", [OWNER, FRIEND], ids=["the owner", "a shared user"])
+def test_yolo_confirms_an_aws_account_on_the_owners_slack_turn_alone(monkeypatch, sender, path):
+    """Both Slack paths apply one rule (``person_holds.left_to_person``): under a live YOLO
+    a shared user's first use of an AWS account and role still asks a person, and their
+    ordinary call does not."""
+    from kiro_crew.aws_vend import hold
+    from kiro_crew.messaging import person_holds
+    from kiro_crew.slack import transport_dispatch
+
+    runs = {}
+    if path == "transport":
+        monkeypatch.setattr(transport_dispatch, "is_yolo_mode", lambda: True)
+        rungs, _key = _transport_rungs(monkeypatch, sender, Sessions())
+        driver = SimpleNamespace(**rungs)
+        for term, held in (("aws", [hold.HELD_PHRASE]), ("ordinary", [])):
+            runs[term] = bool(person_holds.auto_reason(driver, _call(), held))
+    else:
+        for term, answer in (("aws", hold.TERM), ("ordinary", "")):
+            monkeypatch.setattr(hold, "first_use", AsyncMock(return_value=answer))
+            client, _prompt = asyncio.run(_native_call(monkeypatch, sender, Sessions(), yolo=True))
+            runs[term] = client.approve_tool.await_count == 1
+    assert runs == {"aws": sender == OWNER, "ordinary": True}
 
 
 @pytest.mark.parametrize("marks", _NOT_THE_TURNS_OWN, ids=_NOT_OWN_IDS)
@@ -645,8 +730,8 @@ async def test_the_native_turn_ends_the_grant_when_the_harness_switches_agent(mo
     from kiro_crew.slack.handler_runtime import turn as turn_module
 
     source = inspect.getsource(turn_module)
-    loop = source.index("async for event in continue_timed_out_calls(")
-    body = source[loop : loop + 700]
+    loop = source.index("async for event in retry_refused_model(")
+    body = source[loop : loop + 1100]
     # Every event of the turn passes the hook before the kind dispatch below it.
     assert body.index("end_grants_on_turn_event(session_key, event)") < body.index(
         "if event.kind == EVENT_TEXT_CHUNK"
@@ -750,6 +835,58 @@ async def test_the_turn_driver_asks_the_sender_rung_with_the_event_and_audits_it
     assert provider.rejected == ["r2"]
     reasons = [c.kwargs.get("resources", "") for c in audit.log_api_access.call_args_list]
     assert any("request_id=r1" in r and "reason=sender_trust" in r for r in reasons)
+
+
+def test_transport_driver_answers_a_grantees_plan_approval_as_their_other_calls(monkeypatch):
+    """The Slack driver's shared-user rung answers a Kiro Agent workflow plan approval
+    as the native ladder does (``person_ask.held_past_trust``)."""
+    from kiro_crew import mate_held_rules
+    from kiro_crew.messaging import driver as driver_module
+    from kiro_crew.messaging.driver import TurnDriver
+    from kiro_crew.messaging.transport import TransportCapabilities
+    from kiro_crew.providers.base import EVENT_COMPLETE
+
+    own = _call()
+    plan = _call(harness_tool_id="update_workflow", kas_builtin_ids=True)
+    plan.request_id = "r2"
+
+    class _Provider:
+        def __init__(self) -> None:
+            self.approved: list = []
+            self.rejected: list = []
+
+        async def stream(self, message):
+            for event in (own, plan, LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")):
+                yield event
+
+        async def approve_tool(self, request_id, *, always=False):
+            self.approved.append(request_id)
+            return True
+
+        async def reject_tool(self, request_id):
+            self.rejected.append(request_id)
+
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: [])
+    monkeypatch.setattr(driver_module, "sel", lambda: MagicMock())
+    # Given: a shared user's transport turn, holding a grant of their own on the thread
+    sessions = Sessions()
+    rungs, key = _transport_rungs(monkeypatch, FRIEND, sessions)
+    assert rungs["approval_mode"] == "interactive"
+    _grant(sessions, key=key)
+    provider = _Provider()
+    # When: the turn's own call and then a workflow plan approval arrive
+    driver = TurnDriver(
+        provider,
+        _QuietRenderer(TransportCapabilities()),
+        approval_mode=rungs["approval_mode"],
+        auto_approve_session=rungs["auto_approve_session"],
+        auto_approve_sender=rungs["auto_approve_sender"],
+        audit_session_key=key,
+    )
+    asyncio.run(driver.run("hi"))
+    # Then: both go ahead, and nothing is refused
+    assert provider.approved == ["r1", "r2"]
+    assert provider.rejected == []
 
 
 # ── The conversation changes and the session stays: the grant holds, as the owner's does ──

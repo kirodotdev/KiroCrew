@@ -197,7 +197,7 @@ def test_a_moved_user_server_is_still_left_to_the_first_turn_when_a_person_waits
     ("bundle", "relay", "reads"),
     [
         ("0.66.111", "", True),
-        ("", "0.66.117", True),
+        ("", "0.66.117", False),  # a relay reading is no engine Crew runs
         ("3.0.0", "", True),
         ("0.66.110", "", False),
         ("", "0.66.102", False),

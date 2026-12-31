@@ -28,6 +28,12 @@ The modules, lowest layer first:
     The single-flight cutover and its restart, the committed latch, staged cancel,
     undo, and the live and staged pointer state.
 
+``installer_launcher``
+    The record of the installer's launchd launcher a first cutover keeps.
+``restore_installed``
+    The way back: clears the pointer and the staged service definition and restarts
+    into the installed build, under the cutover's own guards.
+
 The service managers a cutover drives (systemd on Linux, launchd on macOS, and a
 detached ``kirocrew restart`` for a gateway no manager owns) are
 :mod:`kiro_crew.service.gateway_backends`, beside the installer that writes their units.

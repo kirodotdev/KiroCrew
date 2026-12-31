@@ -223,6 +223,27 @@ describe('RemoteCrewPanel refused plugin row', () => {
     expect(REMOTE_CREW_PREFLIGHT_GUIDE_URL).toMatch(/docs\/guides\/remote-crew-on-ec2\.md#set-up-pre-flight-credential-helper-not-found-or-plugin-refused$/)
   })
 
+  it('names every refused file and folder under the sentence, one per line, and hands them to the agent', async () => {
+    const owned = 'executable parent is owned by another user (uid 1501)'
+    const p = refused({
+      session_manager_plugin_command: CHOWN,
+      session_manager_plugin_refused_reason: owned,
+      session_manager_plugin_refused_code: 'other_owner',
+      session_manager_plugin_refused_owner_uid: 1501,
+      session_manager_plugin_refused_components: [
+        { path: '/usr/local/bin', reason: owned },
+        { path: '/usr/local/sessionmanagerplugin', reason: owned },
+      ],
+    })
+    const { notice } = await openSetup(p)
+    const lines = `/usr/local/bin: ${owned}\n/usr/local/sessionmanagerplugin: ${owned}`
+    const raw = within(notice).getByText(lines.replaceAll('\n', ' '))
+    expect(raw.textContent).toBe(lines)
+    expect(raw.className).toMatch(/\bfont-mono\b/)
+    expect(raw.className).toMatch(/\bwhitespace-pre-wrap\b/)
+    expect(pluginRefusalReport(p, pluginRefusalCopy(p)!).detail).toBe(lines)
+  })
+
   it('offers no guide link when it shows the ownership command', async () => {
     const { row } = await openSetup(refused({
       session_manager_plugin_command: CHOWN,
@@ -406,6 +427,20 @@ describe('RemoteCrewPanel refused AWS CLI', () => {
       message: copy.failure,
       detail: 'executable is owned by another user (uid 502)',
     })
+  })
+
+  it('lists every refused file and folder of the CLI as the check’s words', () => {
+    const owned = 'executable parent is owned by another user (uid 502)'
+    const p = cliRefused({
+      aws_cli_refused_components: [
+        { path: CLI, reason: 'executable is owned by another user (uid 502)' },
+        { path: '/opt/homebrew', reason: owned },
+      ],
+    })
+    const copy = awsCliRefusalCopy(p)!
+    const lines = `${CLI}: executable is owned by another user (uid 502)\n/opt/homebrew: ${owned}`
+    expect(copy.failureDetail).toBe(lines)
+    expect(awsCliRefusalReport(p, copy).detail).toBe(lines)
   })
 
   it('has nothing to say once credentials resolve or when no CLI was refused', () => {

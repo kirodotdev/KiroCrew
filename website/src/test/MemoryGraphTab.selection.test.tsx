@@ -343,7 +343,7 @@ describe('the box selection: one clear, one writer', () => {
     const closes = tabSource.split('\n').filter(line => /setOpened\((null|o =>)/.test(line)).map(line => line.trim())
     expect(closes).toEqual([
       'setOpened(o => (o && !editingRef.current && drops(o) ? null : o))',
-      'useEscapeLayer(opened !== null, () => setOpened(null))',
+      "useEscapeLayer(opened !== null, e => { if (escapeOwnedElsewhere(e, fullRef.current)) return 'yield'; setOpened(null) })",
       'onClose={() => { editingRef.current = false; setOpened(null) }} onEditing={open => { editingRef.current = open }}',
     ])
   })

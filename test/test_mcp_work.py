@@ -216,6 +216,7 @@ def test_the_worker_report_tool_advertises_no_conductor_field():
         "reason",
         "wake_at",
         "discussion",
+        "deliverables",
     }
     assert definition["inputSchema"]["required"] == ["status", "summary"]
 

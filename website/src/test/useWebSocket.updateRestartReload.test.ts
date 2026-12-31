@@ -20,8 +20,9 @@
  *      tab whose latch was lost), because they never saw the progress events.
  *
  * These tests pin both, plus the guardrails: no reload on an unchanged or
- * empty bundle id, no reload on a reconnect without a fresh latch, and the
- * latch being one-shot.
+ * empty bundle id, no reload on a reconnect without a fresh latch, the latch
+ * being one-shot, and the latch belonging to the page load that armed it
+ * (sessionStorage outlives a reload, and a duplicated tab copies it).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
@@ -51,6 +52,19 @@ vi.mock('../api/client', () => ({
 }))
 
 const WS_INSTANCES: MockWebSocket[] = []
+
+/** The latch as a page load arms it; `page` defaults to this one. */
+const latch = (at: number, page: string = String(performance.timeOrigin)) => `${at} ${page}`
+const NOW = Date.parse('2026-01-01T00:00:00Z')
+
+/** A new document over the same sessionStorage: a reload, or a tab duplicated
+ *  from this one. It has its own time origin. */
+function newPageLoad() {
+  Object.defineProperty(performance, 'timeOrigin', { configurable: true, value: performance.timeOrigin + 60_000 })
+}
+
+// Back to the realm's own getter on Performance.prototype.
+afterEach(() => { delete (performance as unknown as Record<string, unknown>).timeOrigin })
 
 class MockWebSocket {
   static CONNECTING = 0
@@ -90,18 +104,32 @@ describe('consumeUpdateRestartLatch', () => {
   })
 
   it('consumes a fresh latch exactly once', () => {
-    sessionStorage.setItem(UPDATE_RESTART_LATCH_KEY, String(Date.now()))
-    expect(consumeUpdateRestartLatch()).toBe(true)
+    sessionStorage.setItem(UPDATE_RESTART_LATCH_KEY, latch(NOW))
+    expect(consumeUpdateRestartLatch(NOW)).toBe(true)
     // One-shot: the reload it licenses must not repeat on the next reconnect.
-    expect(consumeUpdateRestartLatch()).toBe(false)
+    expect(consumeUpdateRestartLatch(NOW)).toBe(false)
     expect(sessionStorage.getItem(UPDATE_RESTART_LATCH_KEY)).toBeNull()
   })
 
   it('rejects and clears a stale latch', () => {
-    const stale = Date.now() - UPDATE_RESTART_LATCH_TTL_MS - 1
-    sessionStorage.setItem(UPDATE_RESTART_LATCH_KEY, String(stale))
-    expect(consumeUpdateRestartLatch()).toBe(false)
+    sessionStorage.setItem(UPDATE_RESTART_LATCH_KEY, latch(NOW - UPDATE_RESTART_LATCH_TTL_MS + 1))
+    expect(consumeUpdateRestartLatch(NOW)).toBe(true)
+    sessionStorage.setItem(UPDATE_RESTART_LATCH_KEY, latch(NOW - UPDATE_RESTART_LATCH_TTL_MS - 1))
+    expect(consumeUpdateRestartLatch(NOW)).toBe(false)
     // Cleared even when rejected, so an abandoned update cannot linger.
+    expect(sessionStorage.getItem(UPDATE_RESTART_LATCH_KEY)).toBeNull()
+  })
+
+  it('rejects and clears a latch another page load armed', () => {
+    // Armed before a reload or in the tab this one was duplicated from.
+    sessionStorage.setItem(UPDATE_RESTART_LATCH_KEY, latch(NOW))
+    newPageLoad()
+    expect(consumeUpdateRestartLatch(NOW)).toBe(false)
+    expect(sessionStorage.getItem(UPDATE_RESTART_LATCH_KEY)).toBeNull()
+    // An older bundle arms it with no page: only a later load reads it with
+    // this code.
+    sessionStorage.setItem(UPDATE_RESTART_LATCH_KEY, String(NOW))
+    expect(consumeUpdateRestartLatch(NOW)).toBe(false)
     expect(sessionStorage.getItem(UPDATE_RESTART_LATCH_KEY)).toBeNull()
   })
 
@@ -159,6 +187,62 @@ describe('useWebSocket update-restart reload', () => {
     // an armed latch would reload over the next unrelated blip.
     act(() => { ws.simulateMessage({ type: 'update_progress', data: { step: 'error', detail: 'bad exe' } }) })
     expect(sessionStorage.getItem(UPDATE_RESTART_LATCH_KEY)).toBeNull()
+  })
+
+  it.each(['failed', 'error', 'done'])('does not reload on the reconnect after a %s push disarms the latch', (step) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    const { ws } = mount()
+    act(() => { ws.simulateMessage({ type: 'update_progress', data: { step: 'restarting', detail: '' } }) })
+    act(() => { ws.simulateMessage({ type: 'update_progress', data: { step, detail: 'bad exe' } }) })
+    act(() => { ws.simulateClose() })
+    act(() => { vi.advanceTimersByTime(1500) })
+    act(() => { WS_INSTANCES[1].simulateOpen() })
+    expect(reloadSpy).not.toHaveBeenCalled()
+  })
+
+  it('a page reloaded during the restart does not reload on a later, unrelated reconnect', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    const page1 = mount()
+    act(() => { page1.ws.simulateMessage({ type: 'update_progress', data: { step: 'restarting', detail: '' } }) })
+    // The person reloads on the reconnecting view: page 1 and its module state
+    // are gone, its sessionStorage is kept.
+    act(() => { page1.ws.simulateClose() })
+    page1.unmount()
+    clearGatewayRestart()
+    newPageLoad()
+    WS_INSTANCES.length = 0
+    testStore = createTestStore({})
+    // Page 2 boots on the restarted gateway, then its socket drops and comes back.
+    const page2 = mount()
+    act(() => { page2.ws.simulateClose() })
+    act(() => { vi.advanceTimersByTime(1500) })
+    act(() => { WS_INSTANCES[1].simulateOpen() })
+    expect(reloadSpy).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem(UPDATE_RESTART_LATCH_KEY)).toBeNull()
+  })
+
+  it('a page reloaded before the old gateway goes down still reloads onto the new bundle', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    const page1 = mount()
+    act(() => { page1.ws.simulateMessage({ type: 'update_progress', data: { step: 'restarting', detail: '' } }) })
+    // The person reloads while the old gateway still serves: page 2 connects
+    // to it and reads the bundle it serves.
+    page1.unmount()
+    clearGatewayRestart()
+    newPageLoad()
+    WS_INSTANCES.length = 0
+    testStore = createTestStore({})
+    const page2 = mount()
+    act(() => { page2.ws.simulateMessage({ type: 'dashboard', data: { version: '1.0.0', bundle_id: 'old' } }) })
+    // The old gateway execs; the socket comes back on the new one.
+    act(() => { page2.ws.simulateClose() })
+    act(() => { vi.advanceTimersByTime(1500) })
+    act(() => { WS_INSTANCES[1].simulateOpen() })
+    act(() => { WS_INSTANCES[1].simulateMessage({ type: 'dashboard', data: { version: '1.0.0', bundle_id: 'new' } }) })
+    expect(reloadSpy).toHaveBeenCalled()
   })
 
   it('reloads once on reconnect after a latched restart', () => {

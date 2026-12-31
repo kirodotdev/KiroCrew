@@ -24,6 +24,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
+from kiro_crew import usage_rows
 from kiro_crew.dashboard.handlers import telemetry as h
 from kiro_crew.dashboard.handlers import usage as usage_mod
 
@@ -186,7 +187,7 @@ def rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     def _write(entries: list[dict]) -> None:
         for r in entries:
-            day = usage_mod._parse_row_day(r["ts"])
+            day = usage_mod._parse_row_day(r["ts"], None)
             with (shard_dir / f"{day}.jsonl").open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(r) + "\n")
 
@@ -236,7 +237,7 @@ def test_slot_turn_usage_honours_both_ends(rows) -> None:
 def test_token_shards_after_a_fixed_end_are_not_opened(rows) -> None:
     rows([_row(0.1), _row(5)])
     picked = usage_mod._shards_in_window(2, _FROZEN - 4 * _DAY)
-    assert [p.stem for p in picked] == [usage_mod._parse_row_day(_row(5)["ts"])]
+    assert [p.stem for p in picked] == [usage_mod._parse_row_day(_row(5)["ts"], None)]
 
 
 @pytest.mark.skipif(
@@ -251,12 +252,14 @@ def test_token_shard_window_start_across_a_dst_change(
     ends half an hour after midnight EDT two days later starts at 23:30 EST on
     the Saturday, so Saturday's shard holds in-range turns. Subtracting the days
     from the aware END keeps its -04:00 offset and lands at 00:30 on the Sunday,
-    which would skip Saturday's shard.
+    which would skip Saturday's shard. The lister also opens the margin days a shard
+    named in another zone can sit off by, so the first shard it returns is that many
+    days before the window's first day.
     """
     shard_dir = tmp_path / "usage" / "tokens"
     shard_dir.mkdir(parents=True)
-    for day in ("2026-03-06", "2026-03-07", "2026-03-08"):
-        (shard_dir / f"{day}.jsonl").write_text("", encoding="utf-8")
+    for day in range(1, 15):
+        (shard_dir / f"2026-03-{day:02d}.jsonl").write_text("", encoding="utf-8")
     monkeypatch.setattr(usage_mod, "_TOKEN_USAGE_DIR", shard_dir)
     try:
         with monkeypatch.context() as mp:
@@ -266,7 +269,11 @@ def test_token_shard_window_start_across_a_dst_change(
             picked = sorted(p.stem for p in usage_mod._shards_in_window(2, until))
     finally:
         time.tzset()
-    assert picked == ["2026-03-07", "2026-03-08"]
+    margin = timedelta(days=usage_rows._SHARD_DAY_MARGIN)
+    first_day = datetime.strptime(picked[0], "%Y-%m-%d").date() + margin
+    last_day = datetime.strptime(picked[-1], "%Y-%m-%d").date() - margin
+    assert (first_day.isoformat(), last_day.isoformat()) == ("2026-03-07", "2026-03-10")
+    assert len(picked) == (last_day - first_day + 2 * margin).days + 1
 
 
 # --- the OTEL shard reader ---------------------------------------------------

@@ -12,7 +12,7 @@ import { ArrowDownUp, History, Search, SlidersHorizontal, X } from 'lucide-react
 import { api } from '../../../api/client'
 import { Btn, Card, EmptyState, IconButton, Input, PanelSectionHeader, Skeleton } from '../../../components/ui'
 import { PanelLeftLight } from '../../../components/icons/panels'
-import ErrorNotice from '../../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../../components/ErrorNotice'
 import Modal from '../../../components/Modal'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import { compareText, fmtDate, fmtDateTimeNumeric, fmtNumber } from '../../../i18n/format'
@@ -194,12 +194,13 @@ export default function MemoryAudit({ store, botName }: { store: string; botName
     </div>}
   </div>
 
+  const eventsNotice = errorText(events.error)
   const list = <div className="space-y-3">
-    <ErrorNotice title={t('memoryAudit.read_failed')} message={errorText(events.error)} askAgent />
+    <ErrorNotice title={t('memoryAudit.read_failed')} message={eventsNotice} askAgent />
     {/* The log can stand without its counts: say they failed and offer to read them again. */}
     {!events.error && <ErrorNotice impact="partial" title={t('memoryPage.counts_failed')} message={errorText(counts.error)} askAgent
       actions={queryReadFailed(counts) ? <button type="button" aria-disabled={counts.isFetching || undefined} onClick={() => { if (!counts.isFetching) void counts.refetch() }}>{t('memoryV2.retry_read')}</button> : undefined} />}
-    {queryReadFailed(events) && <Btn className="min-h-11 w-fit aria-disabled:cursor-default aria-disabled:opacity-30" aria-disabled={events.isFetching || undefined} onClick={() => { if (!events.isFetching) void events.refetch() }}>{t('memoryV2.retry_read')}</Btn>}
+    {queryReadFailed(events) && <HiddenWhileWaiting message={eventsNotice}><Btn className="min-h-11 w-fit aria-disabled:cursor-default aria-disabled:opacity-30" aria-disabled={events.isFetching || undefined} onClick={() => { if (!events.isFetching) void events.refetch() }}>{t('memoryV2.retry_read')}</Btn></HiddenWhileWaiting>}
     {searching && !events.error && <ul role="status" aria-label={t('pages.overview.memoryTab.loading')} className="m-0 list-none divide-y divide-border rounded-2xl border border-border bg-card p-0">{[0, 1, 2].map(index => <li key={index} className="space-y-2 px-4 py-4"><Skeleton className="h-3.5 w-4/5 motion-reduce:animate-none" /><Skeleton className="h-4 w-1/2 motion-reduce:animate-none" /></li>)}</ul>}
     {!searching && !events.error && !rows.length && <Card className="mb-0 py-6">
       <EmptyState icon={<History className="lucide-inline" />} title={t(narrowed ? 'memoryAudit.no_matches' : 'memoryAudit.empty')} />

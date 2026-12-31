@@ -24,6 +24,13 @@ describe('formatCadence', () => {
     expect(out).not.toContain('0 8 * * *')
   })
 
+  it('renders Sunday cron day 0 like day 7', () => {
+    const sunday0 = formatCadence({ name: 'x', message: 'y', schedMode: 'cron', cronExpr: '0 8 * * 0' })
+    const sunday7 = formatCadence({ name: 'x', message: 'y', schedMode: 'cron', cronExpr: '0 8 * * 7' })
+    expect(sunday0).toBe(sunday7)
+    expect(sunday0).toMatch(/^Weekly · Sunday /)
+  })
+
   it('distinguishes a weekday-range cron from a daily one', () => {
     const weekdays = formatCadence({ name: 'x', message: 'y', schedMode: 'cron', cronExpr: '0 17 * * 1-5' })
     const daily = formatCadence({ name: 'x', message: 'y', schedMode: 'cron', cronExpr: '0 17 * * *' })
@@ -66,6 +73,12 @@ describe('formatCadence interval unit words (#32066)', () => {
 
   it('keeps a readable unit in English', () => {
     expect(formatCadence(sixHours)).toBe('Every 6\u00A0hr')
+  })
+
+  it('spaces the number from the unit in Simplified Chinese (#52750)', async () => {
+    await i18next.changeLanguage('zh-CN')
+    expect(formatCadence(sixHours)).toBe('每 6\u00A0小时')
+    expect(formatCadence({ ...sixHours, intVal: 30, intUnit: 'minutes' })).toBe('每 30\u00A0分钟')
   })
 })
 

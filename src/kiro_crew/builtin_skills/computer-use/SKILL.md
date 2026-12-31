@@ -34,25 +34,22 @@ Internalise these before your first call:
   the user it will stay behind theirs: an app `computer_launch_app` opens can come
   forward as it starts, and an app can bring itself forward while it handles an
   action. On Windows, `computer_set_value` sends no keys, but WPF, XAML and
-  Chromium windows may still come forward. On the open-source driver background is
-  the only delivery: when the desktop cannot do it, the refusal says what to do.
+  Chromium windows may still come forward.
 - **Relay what a result says about the user's pointer and focus.** On every driver,
   when an action moved the user's real pointer or took their keyboard focus, the
   result says so, a refusal included. Nothing moves either back, so tell the user.
   On macOS and on the built-in Windows driver a result also says when the app came
   to the front during the call or as it started: tell the user, since their next
-  keystrokes go to it. On Linux and on the open-source driver no result says so:
-  when the next state shows it, tell the user.
+  keystrokes go to it. On Linux no result says so: when the next state shows it,
+  tell the user.
 
 ### Which driver runs
 
-Kiro Crew drives the desktop with one of two drivers, chosen in `computer_use.json`:
-its built-in driver (the default everywhere), or the open-source driver it
-downloads and checks when the owner chose it on Linux or Windows.
-The tools, element indexes and refusals are the same with either. What
+Kiro Crew drives the desktop with its own built-in driver on macOS, Windows and
+Linux. The tools, element indexes and refusals are the same on each. What
 differs:
 
-- **Windows, or the open-source driver**: read `references/drivers.md` before acting.
+- **Windows**: read `references/drivers.md` before acting.
 - **Linux**: read `references/linux.md` before acting.
 
 ## The loop
@@ -63,11 +60,12 @@ differs:
 computer_list_apps()
 ```
 
-Returns the on-screen applications with their bundle ids (on Windows, image names),
-pids and window titles. Skip this if the user named an app you can pass straight
-through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle id
-(`"com.apple.finder"`) on macOS, and an app name (`"Notepad"`) or an image name
-(`"notepad.exe"`) on Windows, matched case-insensitively.
+Returns the open apps with bundle ids (on Windows, image names), pids and window
+titles. One marked hidden or minimized (macOS) works like any other: do not ask the
+user to open it. `app="TextEdit#4312"` there is one window of several. Skip this if the
+user named an app you can pass straight through: `app` accepts a display name
+(`"Finder"`, `"Preview"`) or a bundle id (`"com.apple.finder"`) on macOS, and an app name
+(`"Notepad"`) or an image name (`"notepad.exe"`) on Windows, in any case.
 
 **If the app you need is not running, open it:**
 
@@ -75,17 +73,14 @@ through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle i
 computer_launch_app(app="Paint")
 ```
 
-Give the app's NAME as the OS knows it — the name in the Start menu or the
-Applications folder. **A filesystem path, a command line and a document are all
-refused**, because this opens an application and nothing else: launch the app, then
-open the file from inside it with the tools below.
+Give the app's NAME, as in the Start menu or the Applications folder. **A filesystem
+path, a command line and a document are all refused**. On macOS open a document or web
+page with the shell's `open -g`, else inside the app.
 
-It returns the new window's element tree, so you can act immediately without a
-separate `computer_get_state`. Two things to remember:
+It returns the new window's element tree, so act without a `computer_get_state`:
 
-- **A cold start can take ten seconds.** The result says how long it took. Do NOT
-  call it twice for one app — a second call is how you end up with two copies and two
-  unsaved documents.
+- **A cold start can take ten seconds.** Do NOT call it twice for one app: that is
+  how you end up with two copies and two unsaved documents.
 - **If the app already has a window it is not launched again.** The refusal names
   that window and carries its tree: act on it.
 
@@ -225,7 +220,7 @@ single/double/triple), and `click_method`:
   reached the app but nothing happened. That is the signature of an app whose
   renderer does its own hit-testing and so ignores a posted click while another
   window is in front — browser-based and iPad-ported apps behave this way (Chrome,
-  VS Code, Slack, Freeform are the ones you will meet). It is the
+  VS Code, Slack, Freeform, Office pages). It is the
   one method built on a private Apple API, so it can stop working on a future macOS —
   when it is unavailable the refusal says so and names `app_post`. Do not reach for it
   first; reach for it when a covered window is the reason a click did nothing.
@@ -341,6 +336,11 @@ document, layout problem, or unexposed control. Reading the file adds about 1,00
 request to read it; capture alone is cheap. If the user asked "show me", give them
 the path to render. Use `screenshot=false` only for unwatched, structure-only work.
 
+## A request from the desktop agent panel
+
+A user message after a `[Desktop agent request]` context entry is from the panel
+over a Mac app. Read `references/desktop-panel.md` before you answer or act on it.
+
 ## Reading the refusals correctly
 
 These are **answers**, not failures. Relay them and adapt; do not loop.
@@ -398,29 +398,5 @@ this is what stops you clicking the same wrong index four times:
 
 ## Worked example
 
-> "Rename the top file in my Documents Finder window to notes-2026.md"
-
-```
-computer_get_state(app="Finder", screenshot=True)    # screenshot=True opens the live view
-  → 0 window "Documents"
-      12 row "draft.md"
-      ...
-computer_click(app="Finder", element_index=12)       # select the row
-computer_press_key(app="Finder", element_index=12, key="return")   # rename shortcut
-computer_get_state(app="Finder", screenshot=True)     # rename mode = a visible change
-  → 13 textfield "draft.md"
-computer_set_value(app="Finder", element_index=13, value="notes-2026.md")
-computer_press_key(app="Finder", element_index=13, key="return")   # commit
-computer_get_state(app="Finder", screenshot=True)     # show the user the renamed file
-```
-
-Two things to copy from this:
-
-- **Take the new index from the refreshed tree after the keypress**: entering rename
-  mode changed the tree, so the old index for the row is no longer the index of the
-  field. Never carry an index across a UI change. The `computer_get_state` call is
-  there for the screenshot (a visible change), not to re-read indices.
-- **Three screenshots, not seven.** One to open the live view, one when the row turned
-  into a field, one to show the result. The `click`, `set_value` and the first
-  `press_key` produced no separate frame — they are steps toward one visible change,
-  and their refreshed trees already told me what I needed.
+Read `references/worked-example.md` before your first multi-step task: a Finder
+rename showing when to take a new index and when to push a screenshot.

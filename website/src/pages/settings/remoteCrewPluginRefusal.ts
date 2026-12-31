@@ -98,6 +98,16 @@ type ToolRefusal = {
   ownerUid?: number | null
   /** The command that clears the refusal, or "" when none is known. */
   command: string
+  /** Every file and folder the check refuses on the way, when the reason above
+   *  does not already name the only one. */
+  components?: { path: string; reason: string }[]
+}
+
+/** The check's own words for *r*: one `<path>: <reason>` line per refused file
+ *  and folder when the gateway listed them, else its one reason. */
+function refusalDetail(r: ToolRefusal): string {
+  if (r.components?.length) return r.components.map((c) => `${c.path}: ${c.reason}`).join('\n')
+  return r.reason
 }
 
 function pluginRefusalOf(p: CloudPreflight): ToolRefusal {
@@ -108,6 +118,7 @@ function pluginRefusalOf(p: CloudPreflight): ToolRefusal {
     owner: p.session_manager_plugin_refused_owner,
     ownerUid: p.session_manager_plugin_refused_owner_uid,
     command: p.session_manager_plugin_command ?? '',
+    components: p.session_manager_plugin_refused_components,
   }
 }
 
@@ -120,6 +131,7 @@ function awsCliRefusalOf(p: CloudPreflight): ToolRefusal {
     owner: p.aws_cli_refused_owner,
     ownerUid: p.aws_cli_refused_owner_uid,
     command: '',
+    components: p.aws_cli_refused_components,
   }
 }
 
@@ -159,8 +171,8 @@ export function pluginRefusalSentence(p: CloudPreflight, path: string): string |
 export type PluginRefusalCopy = {
   /** The diagnosis: where the binary was found and why it was refused. */
   failure: string
-  /** The safety check's own English reason, under a translated one, as the
-   *  notice's smaller second line. */
+  /** The safety check's own English words (its reason, or one line per refused
+   *  file and folder), under a translated one, as the notice's smaller second line. */
   failureDetail?: string
   /** What to do about it, as plain text under the diagnosis. */
   steps: { text: string; link?: { href: string; label: string } }
@@ -184,7 +196,7 @@ function nextStep(code: string | undefined): string {
 function refusalCopy(r: ToolRefusal): PluginRefusalCopy {
   const translated = refusalSentence(r)
   const failure = translated ?? i18nT('pages.settings.remoteCrewPanel.plugin_refused_found', { path: r.path, reason: r.reason })
-  const failureDetail = translated && r.reason ? r.reason : undefined
+  const failureDetail = translated && r.reason ? refusalDetail(r) : undefined
   if (!r.command) {
     // No fix command is known for this refusal, so point at the guide's entry.
     return {
@@ -272,7 +284,7 @@ function refusalReport(id: string, r: ToolRefusal, copy: PluginRefusalCopy): Err
     source: 'system',
     code: r.code || undefined,
     message: copy.failure,
-    detail: r.reason || undefined,
+    detail: refusalDetail(r) || undefined,
     endpoint: '/api/cloud/preflight',
     route: window.location.pathname,
   }

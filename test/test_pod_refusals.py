@@ -35,12 +35,12 @@ from kiro_crew.pod.config import EXIT_REFUSED_UNRECOVERABLE, TERMINAL_BOOT_EXIT_
 class TestBootRefusesAnUnverifiableOsHome:
     """A refused ``os-home`` stops the boot, not just the seed.
 
-    It becomes the kiro-cli child's ``HOME`` (``build_pod_env`` exports
+    It becomes the pod's agent ``HOME`` (``build_pod_env`` exports
     ``KIROCREW_OS_HOME``, ``acp.client._apply_pod_home_remap`` assigns it), so booting
     on a planted link would write MCP OAuth grants into the link's host target."""
 
     def _boot(
-        self, root: Path, monkeypatch: pytest.MonkeyPatch
+        self, root: Path, monkeypatch: pytest.MonkeyPatch, *, execve: object = None
     ) -> tuple[int, list[list[str]], PodConfig]:
         monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(root / "env"))
         monkeypatch.setenv("KIROCREW_POD_ROOT", str(root / "pods"))
@@ -48,8 +48,33 @@ class TestBootRefusesAnUnverifiableOsHome:
         rt.pin_checkout(c, "x", _ready_worktree(root, "x"))
         seen: list[list[str]] = []
         monkeypatch.setattr(rt, "derive_port", lambda cfg, n: 7811)
-        monkeypatch.setattr(os, "execve", lambda path, argv, e: seen.append(argv))
+
+        def _exec(path: str, argv: list[str], env: dict[str, str]) -> None:
+            seen.append(argv)
+            if callable(execve):
+                execve(path, argv, env)
+
+        monkeypatch.setattr(os, "execve", _exec)
         return rt.boot(c, "x"), seen, c
+
+    @requires_posix_pod_lifecycle
+    def test_a_broken_unused_kiro_cli_does_not_block_the_boot(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No harness runs kiro-cli, so a leftover one that cannot bootstrap is never
+        spawned at boot: the pod starts and its KAS sessions run Crew's own engine."""
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        broken = bin_dir / "kiro-cli"
+        broken.write_text("#!/bin/sh\necho 'error: chat binary missing' >&2\nexit 2\n")
+        broken.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+        monkeypatch.setenv("KIROCREW_KIRO_BIN", str(broken))
+
+        code, seen, _ = self._boot(tmp_path, monkeypatch)
+
+        assert code == 0, code
+        assert len(seen) == 1, "the gateway was not exec'd"
 
     @requires_posix_pod_lifecycle
     def test_a_symlinked_os_home_aborts_the_boot(
@@ -94,9 +119,6 @@ class TestBootRefusesAnUnverifiableOsHome:
     ) -> None:
         """The other half of the contract -- without this the refusal above
         passes vacuously if boot started refusing everything."""
-        # The last gate in ``boot`` spawns a real kiro-cli child when the pod's PATH holds
-        # one. The stub returns at once, so the exit code depends on the OS home alone.
-        monkeypatch.setattr(rt, "_probe_pod_child_bootstrap", lambda _env, **_kw: None)
         code, seen, c = self._boot(tmp_path, monkeypatch)
 
         assert code == 0, code
@@ -104,23 +126,23 @@ class TestBootRefusesAnUnverifiableOsHome:
         assert (c.home_dir("x") / "os-home").is_dir()
 
     @requires_posix_pod_lifecycle
-    def test_the_kiro_settings_dir_exists_before_the_child_probe(
+    def test_the_kiro_settings_dir_exists_before_the_gateway_starts(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """kiro-cli 3.x locks ``$KIRO_HOME/settings/cli.json.lock`` without creating
-        ``settings`` inside the pod, so the folder must exist when the probe runs."""
-        at_probe: list[bool] = []
+        ``settings`` inside the pod, so the folder exists when the gateway starts."""
+        at_exec: list[bool] = []
+        monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(tmp_path / "env"))
+        monkeypatch.setenv("KIROCREW_POD_ROOT", str(tmp_path / "pods"))
+        settings = PodConfig.load().home_dir("x") / "kiro" / "settings"
 
-        def probe(env: dict[str, str], **_kw: object) -> None:
-            settings = Path(env["KIRO_HOME"]) / "settings"
-            at_probe.append(settings.is_dir())
+        def execve(path: str, argv: list[str], env: dict[str, str]) -> None:
+            at_exec.append(settings.is_dir())
 
-        monkeypatch.setattr(rt, "_probe_pod_child_bootstrap", probe)
-        code, seen, c = self._boot(tmp_path, monkeypatch)
+        code, seen, c = self._boot(tmp_path, monkeypatch, execve=execve)
 
         assert code == 0, code
-        assert at_probe == [True]
-        assert len(seen) == 1
+        assert at_exec == [True]
         for path in (c.home_dir("x") / "kiro", c.home_dir("x") / "kiro" / "settings"):
             assert stat.S_IMODE(path.stat().st_mode) == 0o700, path
 
@@ -134,8 +156,6 @@ class TestBootRefusesAnUnverifiableOsHome:
         elsewhere = tmp_path / "host-kiro"
         elsewhere.mkdir()
         (home / "kiro").symlink_to(elsewhere, target_is_directory=True)
-        monkeypatch.setattr(rt, "_probe_pod_child_bootstrap", lambda _env, **_kw: None)
-
         code, seen, _ = self._boot(tmp_path, monkeypatch)
 
         assert code == EXIT_REFUSED_UNRECOVERABLE, code

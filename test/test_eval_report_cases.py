@@ -218,7 +218,7 @@ def test_a_report_case_is_judged_on_its_outputs_even_with_trunk_removed(tmp_path
         timeout=FALLBACK_TIMEOUT_SECS,
     )
     dirs = SimpleNamespace(repo=repo, origin=origin)
-    assert tasks._synced_check(case, dirs)["pass"] is True
+    assert tasks._synced_check(case, dirs)[0]["pass"] is True
 
 
 # ---------- L1: euro ledger ----------

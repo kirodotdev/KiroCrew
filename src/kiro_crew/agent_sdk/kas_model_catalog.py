@@ -258,6 +258,7 @@ def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> b
                     and _recorded_identity == identity
                     and rows_name_a_model(_recorded)
                 )
+                changed = rows != _recorded or identity != _recorded_identity
                 if not kept:
                     _recorded = rows
                     _recorded_identity = identity
@@ -267,9 +268,14 @@ def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> b
                     "the models recorded for this account"
                 )
                 return False
-            logger.debug(
-                "KAS model catalog recorded from the session's model select (%d rows)", len(rows)
-            )
+            # A KAS start records the same select more than once (after
+            # ``session/new`` and again after ``set_mode``), so only a recording
+            # that changes the rows or the account is logged.
+            if changed:
+                logger.debug(
+                    "KAS model catalog recorded from the session's model select (%d rows)",
+                    len(rows),
+                )
             return True
     return False
 

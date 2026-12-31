@@ -32,7 +32,10 @@ STOP_REQUESTED = "stop_requested"
 async def harness_stops_native_child(state: Any, card_info: dict[str, Any]) -> bool:
     """Whether the harness was asked to stop the child the card *card_info* draws.
 
-    False, with nothing sent, when the card's slot has no running turn, the turn's
+    Between turns the slot holds no client, so its session's is asked: a background
+    Agent's card stays open then, and the Agent runs on.
+
+    False, with nothing sent, when the session is gone, its
     client cannot stop a native child, or it declines this one (a Workflow agent, a
     child granted no cancel, one already ended). A failure to ask is False too: the
     caller then closes the card itself, so a Stop never raises. When it was asked, the
@@ -45,7 +48,7 @@ async def harness_stops_native_child(state: Any, card_info: dict[str, Any]) -> b
     sent = False
     try:
         slot = state.get_slot(card_info.get("slot", ""))
-        client = getattr(slot, "_acp_client", None)
+        client = getattr(slot, "_acp_client", None) or _session_client(state, slot)
         cancel = getattr(client, "cancel_native_child", None)
         if inspect.iscoroutinefunction(cancel):
             record = _open_record(slot, child_sid)
@@ -66,6 +69,16 @@ async def harness_stops_native_child(state: Any, card_info: dict[str, Any]) -> b
     except Exception:  # noqa: BLE001 - the child is stopping whatever its cards say
         logger.warning("settling a stopped native child's open cards failed", exc_info=True)
     return True
+
+
+def _session_client(state: Any, slot: Any) -> Any:
+    """The client of *slot*'s live session, as a turn puts it on the slot; else None."""
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    if slot is None:
+        return None
+    provider = state.sessions.get_provider(effective_session_key(slot))
+    return getattr(provider, "client", None)
 
 
 def _open_record(slot: Any, child_sid: str) -> dict[str, Any] | None:

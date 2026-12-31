@@ -8,12 +8,15 @@ import BrowserLiveCard, { browserLiveAnchor, isBrowserToolMessage } from '../pag
 import TurnBlock from '../pages/chat/TurnBlock'
 import ChatFooter from '../pages/chat/ChatFooter'
 import ChatMessageList from '../app-sdk/ChatMessageList'
-import { CREWMATE_BROWSER_ROLE, crewmateBrowserLiveRenderer, filterCrewmateChatWithBrowser } from '../components/chat/crewmateBrowserLive'
+import { CREWMATE_BROWSER_ROLE, crewmateLiveCardRenderers, filterCrewmateChatWithLiveCards } from '../components/chat/crewmateLiveCards'
 import type { DisplayItem, TurnItem } from '../pages/chat/types'
 import { api } from '../api/client'
 import { browserLiveStore } from '../hooks/useBrowserLive'
 import type { DecodedBrowserFrame } from '../hooks/useBrowserLive.frame'
 import { browserStageStore } from '../hooks/useBrowserLive.stage'
+
+const openExternal = vi.fn()
+vi.mock('../hooks/useFrameOpenLink', async (orig) => ({ ...(await orig<object>()), openExternal: (u: string) => openExternal(u) }))
 
 /**
  * BrowserLiveCard, driven through the store exactly as the websocket drives it.
@@ -440,6 +443,213 @@ describe('the in-control header and where the dashboard is read', () => {
   })
 })
 
+describe('copy and open the page URL in the reader\'s own browser', () => {
+  const openNewTab = () => i18next.t('pages.chat.browserLiveCard.open_in_new_tab')
+  const unavailable = () => i18next.t('pages.chat.browserLiveCard.open_in_new_tab_unavailable')
+
+  // The menu row stays, reads as inert with its reason, and keeps the menu open.
+  function expectMenuOpenUnavailable() {
+    const item = screen.getByTestId('browser-live-open-url-menu')
+    expect(item).toHaveAttribute('aria-disabled', 'true')
+    expect(item).toHaveAttribute('title', unavailable())
+    expect(item).toHaveTextContent(unavailable())
+    fireEvent.click(item)
+    expect(openExternal).not.toHaveBeenCalled()
+    expect(screen.getByTestId('browser-live-expand')).toBeInTheDocument()
+  }
+  // The done row icon stays, names the action, describes the reason, opens nothing.
+  function expectDoneOpenUnavailable() {
+    const open = screen.getByTestId('browser-live-open-url')
+    expect(open).toHaveAttribute('aria-disabled', 'true')
+    expect(open).toHaveAccessibleName(openNewTab())
+    expect(open).toHaveAccessibleDescription(unavailable())
+    fireEvent.click(open)
+    expect(openExternal).not.toHaveBeenCalled()
+  }
+  let originalLocation: Location
+
+  beforeEach(() => {
+    openExternal.mockClear()
+    originalLocation = window.location
+  })
+  afterEach(async () => {
+    // Unmount inside act: the Radix menu settles its exit a tick later.
+    await act(async () => { cleanup(); await Promise.resolve() })
+    Object.defineProperty(window, 'location', { value: originalLocation, writable: true, configurable: true })
+  })
+
+  function dashboardOn(hostname: string) {
+    Object.defineProperty(window, 'location', {
+      value: { protocol: 'http:', hostname, host: `${hostname}:6776`, origin: `http://${hostname}:6776`, pathname: '/chat', search: '', hash: '', href: `http://${hostname}:6776/chat` },
+      writable: true,
+      configurable: true,
+    })
+  }
+  const openMenu = () => act(async () => {
+    fireEvent.pointerDown(screen.getByLabelText(i18next.t('pages.chat.browserLiveCard.more_actions')), { button: 0, pointerType: 'mouse' })
+    await Promise.resolve()
+  })
+
+  it('done: Copy URL beside the host copies the URL as sent and acknowledges it', async () => {
+    const writeText = vi.fn(async () => undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    act(() => browserLiveStore.applyEvent(ev({ state: 'done', url: 'https://example.com/cb?token=[REDACTED: credential]' })))
+    render(card(false))
+    const copy = screen.getByTestId('browser-live-copy-url')
+    expect(copy.parentElement).toHaveTextContent(i18next.t('pages.chat.browserLiveCard.browsed_host', { host: 'example.com' }))
+    fireEvent.click(copy)
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('https://example.com/cb?token=[REDACTED: credential]'))
+    expect(await screen.findByLabelText(i18nT('components.redaction.copied'))).toBeInTheDocument()
+    // The host line's icons are not row actions ("Two actions, never three").
+    const actions = screen.getByTestId('browser-live-done-actions')
+    expect(within(actions).queryByTestId('browser-live-copy-url')).toBeNull()
+    expect(within(actions).queryByTestId('browser-live-open-url')).toBeNull()
+  })
+
+  it('done: a refused copy shows the same notice as the live view, with the full address', async () => {
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn(async () => { throw new Error('denied') }) } })
+    const realExec = Object.getOwnPropertyDescriptor(document, 'execCommand')
+    Object.defineProperty(document, 'execCommand', { value: vi.fn(() => false), configurable: true })
+    try {
+      act(() => browserLiveStore.applyEvent(ev({ state: 'done' })))
+      render(card(false))
+      fireEvent.click(screen.getByTestId('browser-live-copy-url'))
+      const notice = await screen.findByTestId('browser-live-copy-error-notice')
+      expect(notice).toHaveTextContent(i18nT('pages.chat.browserLiveCard.copy_url_failed'))
+      expect(screen.getByTestId('browser-live-copy-url-text')).toHaveTextContent('https://jspaint.app/')
+      fireEvent.click(within(screen.getByTestId('browser-live-copy-error')).getByRole('button', { name: /dismiss/i }))
+      expect(screen.queryByTestId('browser-live-copy-error-notice')).toBeNull()
+    } finally {
+      if (realExec) Object.defineProperty(document, 'execCommand', realExec)
+      else delete (document as unknown as Record<string, unknown>).execCommand
+    }
+  })
+
+  it('live menu and done row: Open in new tab opens the page URL in the reader\'s browser', async () => {
+    act(() => browserLiveStore.applyEvent(ev({ url: 'https://example.com/requests/42' })))
+    const live = render(card())
+    await openMenu()
+    fireEvent.click(screen.getByTestId('browser-live-open-url-menu'))
+    expect(openExternal).toHaveBeenCalledWith('https://example.com/requests/42')
+    await act(async () => { live.unmount(); await Promise.resolve() })
+    openExternal.mockClear()
+    act(() => browserLiveStore.applyEvent(ev({ state: 'done', url: 'https://example.com/requests/42' })))
+    render(card(false))
+    const open = screen.getByTestId('browser-live-open-url')
+    expect(open).toHaveAccessibleName(openNewTab())
+    fireEvent.click(open)
+    expect(openExternal).toHaveBeenCalledWith('https://example.com/requests/42')
+    expect(writes.open).not.toHaveBeenCalled()
+  })
+
+  it('done: unavailable Open in new tab reveals its reason to keyboard and touch users without opening the page', () => {
+    act(() => browserLiveStore.applyEvent(ev({ state: 'done', url: 'chrome://newtab/' })))
+    render(card(false))
+    const open = screen.getByTestId('browser-live-open-url')
+
+    act(() => { open.focus() })
+    expect(screen.getByRole('tooltip')).toHaveTextContent(unavailable())
+    fireEvent.blur(open)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    fireEvent.pointerEnter(open, { pointerType: 'touch' })
+    fireEvent.pointerDown(open, { pointerType: 'touch' })
+    fireEvent.pointerUp(open, { pointerType: 'touch' })
+    fireEvent.mouseEnter(open)
+    fireEvent.mouseDown(open)
+    fireEvent.focus(open)
+    expect(screen.getByRole('tooltip')).toHaveTextContent(unavailable())
+    fireEvent.mouseUp(open)
+    fireEvent.click(open)
+    expect(openExternal).not.toHaveBeenCalled()
+
+    fireEvent.scroll(window)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.pointerDown(open, { pointerType: 'touch' })
+    fireEvent.pointerUp(open, { pointerType: 'touch' })
+    expect(screen.getByRole('tooltip')).toHaveTextContent(unavailable())
+    fireEvent.click(open)
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a non-http(s) page', 'chrome://newtab/'],
+    ['a URL carrying a redaction marker', 'https://example.com/cb?token=[REDACTED: credential]'],
+  ])('shows Open in new tab disabled with its reason for %s, and keeps Copy URL', async (_what, url) => {
+    act(() => browserLiveStore.applyEvent(ev({ url })))
+    const live = render(card())
+    expect(screen.getByTestId('browser-live-copy-url')).toBeInTheDocument()
+    await openMenu()
+    expectMenuOpenUnavailable()
+    await act(async () => { live.unmount(); await Promise.resolve() })
+    act(() => browserLiveStore.applyEvent(ev({ state: 'done', url })))
+    render(card(false))
+    expect(screen.getByTestId('browser-live-copy-url')).toBeInTheDocument()
+    expectDoneOpenUnavailable()
+  })
+
+  it('shows Open in new tab disabled with its reason at the live URL bound on both faces, and keeps Copy URL', async () => {
+    const prefix = 'https://example.com/'
+    const url = prefix + 'a'.repeat(4096 - prefix.length)
+    expect(url).toHaveLength(4096)
+
+    act(() => browserLiveStore.applyEvent(ev({ url })))
+    const live = render(card())
+    expect(screen.getByTestId('browser-live-copy-url')).toBeInTheDocument()
+    await openMenu()
+    expectMenuOpenUnavailable()
+    await act(async () => { live.unmount(); await Promise.resolve() })
+
+    act(() => browserLiveStore.applyEvent(ev({ state: 'done', url })))
+    render(card(false))
+    expect(screen.getByTestId('browser-live-copy-url')).toBeInTheDocument()
+    expectDoneOpenUnavailable()
+  })
+
+  it('offers Open in new tab for a headless browser on a dashboard read off the gateway host', async () => {
+    dashboardOn('crew.tailnet.example')
+    act(() => browserLiveStore.applyEvent(ev({ browser: 'kiro_chromium', headless: true })))
+    const live = render(card())
+    await openMenu()
+    expect(screen.getByTestId('browser-live-open-url-menu')).toBeInTheDocument()
+    expect(screen.queryByText(/Open in (Chrome|Edge)/)).toBeNull()
+    await act(async () => { live.unmount(); await Promise.resolve() })
+    act(() => browserLiveStore.applyEvent(ev({ state: 'done', browser: 'kiro_chromium', headless: true })))
+    render(card(false))
+    fireEvent.click(screen.getByTestId('browser-live-open-url'))
+    expect(openExternal).toHaveBeenCalledWith('https://jspaint.app/')
+  })
+
+  it.each([
+    ['127.0.0.1', 'http://127.0.0.1:5173/'],
+    ['[::1]', 'http://[::1]:5173/'],
+    ['localhost', 'http://localhost:5173/'],
+    ['ip6-localhost', 'http://ip6-localhost:5173/'],
+    ['ip6-loopback', 'http://ip6-loopback:5173/'],
+  ])('never opens a gateway-loopback page (%s), even on a loopback dashboard: shows it disabled and keeps Copy URL', async (_host, url) => {
+    for (const dashboard of ['crew.tailnet.example', '127.0.0.1']) {
+      dashboardOn(dashboard)
+      act(() => browserLiveStore.applyEvent(ev({ state: 'done', url })))
+      const view = render(card(false))
+      expect(screen.getByTestId('browser-live-copy-url')).toBeInTheDocument()
+      expectDoneOpenUnavailable()
+      await act(async () => { view.unmount(); await Promise.resolve() })
+    }
+  })
+
+  it('hides Open in new tab on both faces when the turn has no page address', async () => {
+    act(() => browserLiveStore.applyEvent(ev({ url: undefined })))
+    const live = render(card())
+    await openMenu()
+    expect(screen.getByTestId('browser-live-expand')).toBeInTheDocument()
+    expect(screen.queryByTestId('browser-live-open-url-menu')).toBeNull()
+    await act(async () => { live.unmount(); await Promise.resolve() })
+    act(() => browserLiveStore.applyEvent(ev({ state: 'done', url: undefined })))
+    render(card(false))
+    expect(screen.queryByTestId('browser-live-open-url')).toBeNull()
+  })
+})
+
 describe('anchors and the tool-row test', () => {
   it('recognises the browser tool by its trusted name first, then by its pill text', () => {
     expect(isBrowserToolMessage({ role: 'tool', content: '🔧 browser', cls: '', meta: { tool_name: 'browser' } })).toBe(true)
@@ -536,22 +746,22 @@ describe('a crewmate chat (tool rows filtered) mounts the card', () => {
   const user = { role: 'user', content: 'Draw a house', cls: '' }
 
   it('keeps one card row per turn and drops every other tool row', () => {
-    const rows = filterCrewmateChatWithBrowser([user, tool('a', 'read'), tool('b', 'browser'), tool('c', 'browser'), user, tool('d', 'browser')])
+    const rows = filterCrewmateChatWithLiveCards([user, tool('a', 'read'), tool('b', 'browser'), tool('c', 'browser'), user, tool('d', 'browser')])
     expect(rows.map(r => r.role)).toEqual(['user', CREWMATE_BROWSER_ROLE, 'user', CREWMATE_BROWSER_ROLE])
     expect(rows[1].meta?.tool_call_id).toBe('b')
   })
 
   it('a steer joins the running turn, so it keeps that turn\'s one card', () => {
     const steer = { role: 'user', content: 'also the door', cls: '', meta: { steer: true } }
-    const rows = filterCrewmateChatWithBrowser([user, tool('b', 'browser'), steer, tool('c', 'browser')])
+    const rows = filterCrewmateChatWithLiveCards([user, tool('b', 'browser'), steer, tool('c', 'browser')])
     expect(rows.map(r => r.role)).toEqual(['user', CREWMATE_BROWSER_ROLE, 'user'])
     const wake = { role: 'nudge', content: '[auto-nudge cycle 2]', cls: '', meta: { steer: true } }
-    expect(filterCrewmateChatWithBrowser([user, tool('b', 'browser'), wake, tool('c', 'browser')]).map(r => r.role)).toEqual(['user', CREWMATE_BROWSER_ROLE])
+    expect(filterCrewmateChatWithLiveCards([user, tool('b', 'browser'), wake, tool('c', 'browser')]).map(r => r.role)).toEqual(['user', CREWMATE_BROWSER_ROLE])
   })
 
   it('a parked send drawn in place keeps the running turn\'s one card too', () => {
     const parked = { role: 'user', content: 'and a tree', cls: '', meta: { queuedBubble: true } }
-    const rows = filterCrewmateChatWithBrowser([user, tool('b', 'browser'), parked, tool('c', 'browser')])
+    const rows = filterCrewmateChatWithLiveCards([user, tool('b', 'browser'), parked, tool('c', 'browser')])
     expect(rows.map(r => r.role)).toEqual(['user', CREWMATE_BROWSER_ROLE, 'user'])
     expect(rows[1].meta?.cardTurnOver).toBeUndefined()
   })
@@ -559,7 +769,7 @@ describe('a crewmate chat (tool rows filtered) mounts the card', () => {
   it('a send parked at send time keeps the card until the running turn ends', () => {
     const echo = { role: 'user', content: 'and a tree', cls: '', meta: { queuedEntryId: 'q1' } }
     const end = { role: 'assistant', content: 'Done.', cls: '', meta: { turn_stats: { tools: 2 } } }
-    const rows = filterCrewmateChatWithBrowser([user, tool('b', 'browser'), echo, tool('c', 'browser'), end, tool('d', 'browser')])
+    const rows = filterCrewmateChatWithLiveCards([user, tool('b', 'browser'), echo, tool('c', 'browser'), end, tool('d', 'browser')])
     expect(rows.map(r => r.role)).toEqual(['user', CREWMATE_BROWSER_ROLE, 'user', 'assistant', CREWMATE_BROWSER_ROLE])
     expect(rows[1].meta?.tool_call_id).toBe('b')
     expect(rows[1].meta?.cardTurnOver).toBe(true)
@@ -568,7 +778,7 @@ describe('a crewmate chat (tool rows filtered) mounts the card', () => {
 
   it('a later turn, a hidden patrol wake included, marks the card\'s turn over', () => {
     const wake = { role: 'nudge', content: '[auto-nudge cycle 2]', cls: '' }
-    const rows = filterCrewmateChatWithBrowser([user, tool('b', 'browser'), wake, tool('d', 'browser')])
+    const rows = filterCrewmateChatWithLiveCards([user, tool('b', 'browser'), wake, tool('d', 'browser')])
     expect(rows.map(r => r.role)).toEqual(['user', CREWMATE_BROWSER_ROLE, CREWMATE_BROWSER_ROLE])
     expect(rows[1].meta?.cardTurnOver).toBe(true)
     expect(rows[2].meta?.cardTurnOver).toBeUndefined()
@@ -576,7 +786,7 @@ describe('a crewmate chat (tool rows filtered) mounts the card', () => {
 
   it('draws the card through the shared list', () => {
     act(() => browserLiveStore.applyEvent(ev()))
-    render(<ChatMessageList messages={filterCrewmateChatWithBrowser([user, tool('b', 'browser')])} running renderers={[crewmateBrowserLiveRenderer(S)]} />)
+    render(<ChatMessageList messages={filterCrewmateChatWithLiveCards([user, tool('b', 'browser')])} running renderers={crewmateLiveCardRenderers(S)} />)
     expect(screen.getAllByTestId('browser-live-card')).toHaveLength(1)
   })
 })

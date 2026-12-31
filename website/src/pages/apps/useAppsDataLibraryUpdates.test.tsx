@@ -77,4 +77,14 @@ describe('useAppsData Library update offers', () => {
     const offered = result.current.installedApps.filter(a => a.updateAvailable).map(a => a.name)
     expect(offered).toEqual(result.current.updatables.map(a => a.name))
   })
+
+  it.each([[undefined, 0], [{ rereadOnMount: true }, 1]])('reads a list it already has again only when asked: %o', async (options, reads) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    qc.setQueryData(['apps'], [installed('store-app', 'gateway')])
+    renderHook(() => useAppsData(options), {
+      wrapper: ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>,
+    })
+    await waitFor(() => expect(listRegistry).toHaveBeenCalled())
+    expect(listApps).toHaveBeenCalledTimes(reads)
+  })
 })

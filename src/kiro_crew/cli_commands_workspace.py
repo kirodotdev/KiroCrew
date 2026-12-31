@@ -238,6 +238,14 @@ def _locked_config_write(
             cleanup_conflict()
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
+    except _loader.ConfigReadError as exc:
+        # config.json does not parse (or cannot be opened): the in-lock read
+        # refused before mutate ran, so nothing was written or installed. One
+        # line, as ``kirocrew config set --file`` prints for the same file.
+        if cleanup_failure is not None:
+            cleanup_failure()
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
     except BaseException:
         if cleanup_failure is not None:
             cleanup_failure()
@@ -249,6 +257,24 @@ def _handle_workspace(args: argparse.Namespace) -> None:
 
     action = getattr(args, "workspace_action", None)
     cfg = KiroCrewConfig.load()
+
+    def _warn_if_overlay_decides(path: tuple[str, ...], entry_warning: str) -> None:
+        # config.local.json merges over config.json, which is all these commands
+        # write, so a value it holds at *path* (or a non-object above it) still
+        # decides what loads. Read as the loader reads it, as ``config set`` does.
+        from kiro_crew.cli_config import _overlay_shadowing_keys
+
+        keys = _overlay_shadowing_keys([("workspaces", *path)])
+        if ("workspaces",) in keys:
+            # A non-object section replaces config.json's whole section at load.
+            print(
+                "Warning: config.local.json holds a `workspaces` that is not an object, "
+                "which replaces the whole section in config.json, so this change does not "
+                "apply until it is fixed there; `kirocrew workspace list` shows what loads.",
+                file=sys.stderr,
+            )
+        elif keys:
+            print(entry_warning, file=sys.stderr)
 
     if action == "list":
         # Read here, not at module level: the facade's import inventory is frozen.
@@ -575,6 +601,12 @@ def _handle_workspace(args: argparse.Namespace) -> None:
             resources=args.name,
         )
         print(f"Updated workspace: {args.name}")
+        _warn_if_overlay_decides(
+            (args.name, "dir"),
+            f"Warning: config.local.json overrides config.json for workspace "
+            f"'{args.name}', so the dir in use does not come from this update until "
+            "the override is removed there; `kirocrew workspace list` shows it.",
+        )
 
     elif action == "delete":
         if args.name not in cfg.workspaces:
@@ -649,6 +681,12 @@ def _handle_workspace(args: argparse.Namespace) -> None:
             resources=args.name,
         )
         print(f"Deleted workspace: {args.name}")
+        _warn_if_overlay_decides(
+            (args.name,),
+            f"Warning: config.local.json also declares workspace '{args.name}' "
+            "and overrides config.json, so it is still listed and used until it "
+            "is removed there.",
+        )
 
     else:
         # No sub-action or an unknown one: a usage error. Print to stderr and

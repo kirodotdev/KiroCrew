@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import SourcesList from '../pages/knowledge/SourcesList'
 import * as api from '../pages/knowledge/api'
@@ -66,9 +66,20 @@ describe('SourcesList — mobile layout', () => {
 
   it('truncates a long source URI instead of overflowing the card', async () => {
     renderList()
-    const uri = await screen.findByTitle(LONG_URI)
+    const uri = await screen.findByText(`local_folder · ${LONG_URI}`)
     expect(uri.className).toContain('truncate')
     expect(uri.parentElement!.className).toContain('min-w-0')
+  })
+
+  it('shows a cut-off source line in the tip on keyboard focus, never in a native title', async () => {
+    renderList()
+    const line = await screen.findByText(`local_folder · ${LONG_URI}`)
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(line.textContent)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('keeps the source name truncated so long names cannot push actions offscreen', async () => {

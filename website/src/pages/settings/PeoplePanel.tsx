@@ -16,7 +16,7 @@
  *  A Crew that cannot say who people are shows why instead of the list. */
 import { Users } from 'lucide-react'
 import { Btn, ContentSkeleton, EmptyState } from '../../components/ui'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { capabilityUsable, membershipPointer, sharedAccessConfigured } from '../../api/sharedCrewUi'
 import { TeamConfigInvalid } from './PeopleModes'
 import { PeopleAdvanced } from './PeopleAdvanced'
@@ -44,13 +44,18 @@ export function PeoplePanel() {
   const hasDraftSurface = !missingData && (mode === 'personal' || mode === 'network')
   return (
     <>
-      {failures.map(({ query, testId, fallback }) => (
-        <div key={testId}>
-          {/* No hand-off: cached People content holds unsaved invite emails, name, picture and API key. */}
-          <ErrorNotice message={query.error instanceof Error ? query.error.message : fallback} askAgent={!hasDraftSurface} testId={testId} />
-          <Btn onClick={() => { void query.refetch() }}>{i18nT('components.mobileConnect.try_again')}</Btn>
-        </div>
-      ))}
+      {failures.map(({ query, testId, fallback }) => {
+        const message = query.error instanceof Error ? query.error.message : fallback
+        return (
+          <div key={testId}>
+            {/* No hand-off: cached People content holds unsaved invite emails, name, picture and API key. */}
+            <ErrorNotice message={message} askAgent={!hasDraftSurface} testId={testId} />
+            <HiddenWhileWaiting message={message}>
+              <Btn onClick={() => { void query.refetch() }}>{i18nT('components.mobileConnect.try_again')}</Btn>
+            </HiddenWhileWaiting>
+          </div>
+        )
+      })}
       {!missingData && <PeopleContent capabilities={caps.capabilities} data={people.data} modeData={modeQuery.data} />}
     </>
   )
@@ -100,11 +105,11 @@ function PeopleContent({ capabilities, data, modeData }: {
         <EmptyState
           icon={<Users size={20} />}
           title={i18nT(unnamed ? 'sharedCrew.people_unnamed_title' : 'sharedCrew.people_unavailable_title')}
-          subtitle={i18nT(
-            attributionReason === 'daemon_same_user' ? 'sharedCrew.people_unnamed_same_user_body'
-              : unnamed ? 'sharedCrew.people_unnamed_platform_body'
-                : 'sharedCrew.people_unavailable_body',
-          )}
+          subtitle={
+            attributionReason === 'daemon_same_user' ? i18nT('sharedCrew.people_unnamed_same_user_body')
+              : unnamed ? i18nT('sharedCrew.people_unnamed_platform_body')
+                : undefined
+          }
           testId={unnamed ? 'people-unnamed' : 'people-unavailable'}
         />
         {viewerOwns && <PeopleAdvanced />}
