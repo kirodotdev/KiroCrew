@@ -421,8 +421,12 @@ def post_text(
     done: int = 0,
     total: int = 0,
     why_stop: "Callable[[], str] | None" = None,
+    soft_breaks: bool = False,
 ) -> None:
     """Type *text* into *pid* as unicode key events.
+
+    *soft_breaks*: each ``\\n`` goes out as Option+Return, which macOS text views take as a new
+    line and never as the Return that sends. The character U+000A counts as that Return there.
 
     Uses ``CGEventKeyboardSetUnicodeString`` with a keycode of 0 rather than a
     per-character keycode lookup: that makes the path layout-independent and able
@@ -464,7 +468,7 @@ def post_text(
     with no key held, and the refusal says how many characters were typed. *why_stop* is asked
     at the same place for every text, and any reason it gives ends the typing there.
     """
-    from kiro_crew.computer_use import served_call, structured
+    from kiro_crew.computer_use import keymap, served_call, structured
 
     libs = _frameworks()
     encoded = typable(text)
@@ -474,6 +478,8 @@ def post_text(
         buf = (c_uint16 * (len(units) // 2)).from_buffer_copy(units)
 
         def build(is_down: bool, buf: "Array[c_uint16]" = buf) -> "c_void_p | None":
+            if soft_breaks and buf[0] == 0x0A:
+                return _key_event(libs, keymap.KEYCODES["return"], is_down, keymap.FLAG_ALTERNATE)
             return _key_event(libs, 0, is_down, 0, buf)
 
         where = {"index": typed + 1, "total": total, "typed": typed}
@@ -964,8 +970,10 @@ __all__ = [
     "ax_is_process_trusted",
     "ax_owned_attr",
     "ax_perform",
+    "ax_range",
     "ax_range_length",
     "ax_retained_elements",
+    "ax_set_range",
     "ax_set_str",
     "ax_set_true",
     "ax_str",
@@ -977,6 +985,7 @@ __all__ = [
     "cf_is",
     "cf_number_int",
     "cf_string",
+    "cf_string_units",
     "cf_string_value",
     "TextTooLong",
     "TextLimit",
@@ -1067,11 +1076,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_perform,
         ax_perform_bounded,
         ax_pid,
+        ax_range,
         ax_range_length,
         ax_read_scope,
         ax_read_timed_out,
         ax_retained_elements,
         ax_set_bool,
+        ax_set_range,
         ax_set_str,
         ax_set_true,
         ax_set_true_bounded,
@@ -1202,6 +1213,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         cf_number_double,
         cf_number_int,
         cf_string,
+        cf_string_units,
         cf_string_value,
         cf_true,
     )

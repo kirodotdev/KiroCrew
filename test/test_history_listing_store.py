@@ -101,13 +101,18 @@ def row_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def line_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The key of every metadata line read outside a listing row."""
     read: list[str] = []
-    real = ConversationLog._read_metadata_status
 
-    def counted(self: Any, key: str) -> Any:
-        read.append(key)
-        return real(self, key)
+    def count(name: str) -> None:
+        real = getattr(ConversationLog, name)
 
-    monkeypatch.setattr(ConversationLog, "_read_metadata_status", counted)
+        def counted(self: Any, key: str) -> Any:
+            read.append(key)
+            return real(self, key)
+
+        monkeypatch.setattr(ConversationLog, name, counted)
+
+    count("_read_metadata_status")
+    count("first_line_status")
     return read
 
 

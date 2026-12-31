@@ -108,7 +108,6 @@ export const PART_KEY: Record<Part, string> = {
 
 export const DECIDED_KEY: Record<DecidedBy['kind'], string> = {
   scope: 'pages.settings.securityPanel.approvalFlow.decided.scope',
-  classifier: 'pages.settings.securityPanel.approvalFlow.decided.classifier',
   crewDenyRows: 'pages.settings.securityPanel.approvalFlow.decided.crew_deny_rows',
   hook: 'pages.settings.securityPanel.approvalFlow.decided.hook',
   latch: 'pages.settings.securityPanel.approvalFlow.decided.latch',
@@ -135,6 +134,7 @@ export const STEP_KEY: Record<StepMsg, string> = {
   handoff_auto: 'pages.settings.securityPanel.approvalFlow.step.handoff_auto',
   handoff_consent: 'pages.settings.securityPanel.approvalFlow.step.handoff_consent',
   handoff_both: 'pages.settings.securityPanel.approvalFlow.step.handoff_both',
+  latch_flagged: 'pages.settings.securityPanel.approvalFlow.step.latch_flagged',
   latch_locked: 'pages.settings.securityPanel.approvalFlow.step.latch_locked',
   latch_ignored: 'pages.settings.securityPanel.approvalFlow.step.latch_ignored',
   latch_open: 'pages.settings.securityPanel.approvalFlow.step.latch_open',
@@ -152,7 +152,6 @@ export const STEP_KEY: Record<StepMsg, string> = {
   mode_afm_untagged: 'pages.settings.securityPanel.approvalFlow.step.mode_afm_untagged',
   mode_card: 'pages.settings.securityPanel.approvalFlow.step.mode_card',
   end_ka_refused: 'pages.settings.securityPanel.approvalFlow.step.end_ka_refused',
-  end_ka_blocked: 'pages.settings.securityPanel.approvalFlow.step.end_ka_blocked',
   end_ka_runs: 'pages.settings.securityPanel.approvalFlow.step.end_ka_runs',
   end_crew_deny: 'pages.settings.securityPanel.approvalFlow.step.end_crew_deny',
   end_crew_hook: 'pages.settings.securityPanel.approvalFlow.step.end_crew_hook',

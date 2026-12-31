@@ -340,7 +340,7 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
             takes another's place with the same questions waits to be read too. The
             stored answers come back with it. */}
         <CompactQuestionCard key={lockKey} {...cardProps} closed={locked} lead={props.lead} at={at.current?.id === lockKey ? at.current.page : undefined} onPage={page => { at.current = { id: lockKey, page } }} />
-        <div className="flex flex-col gap-1 pr-3 pb-2 pl-18 empty:hidden">
+        <div className="flex flex-col gap-1 pr-3 pb-2 pl-(--da-words) empty:hidden">
           {raisedBy && <div className="flex"><RaisedBy name={raisedBy} /></div>}
           {/* No hand-off: the card above holds the answers the failed request did not deliver.
               The panel's inline notice, at most two lines tall, so a long

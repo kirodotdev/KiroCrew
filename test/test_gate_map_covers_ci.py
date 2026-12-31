@@ -3,7 +3,7 @@
 ``pre_push_gate.py`` runs what the map says. A map that drifts from the workflows would
 write a proof for checks CI has dropped, or leave out one CI has added. Three
 pins keep it honest: every gate names CI text that is still in the workflow, every
-script a gate runs exists, and every ``check_*.py`` the workflows run is either a gate
+script a gate runs exists, and every check script the workflows run is either a gate
 or a ``ci_only`` entry with a reason.
 """
 
@@ -31,7 +31,8 @@ GATE_MAP = json.loads((SCRIPTS / "gate_map.json").read_text(encoding="utf-8"))
 
 # The CI steps this map has to account for: the repository's own checks.
 _CI_CHECK = re.compile(
-    r"scripts/(?:check_[a-z_]+\.py|docs_lint\.py|docs-lint\.sh|verify_vendor_manifest\.py)"
+    r"scripts/(?:check_[a-z_]+\.py|docs_lint\.py|docs-lint\.sh|verify_vendor_manifest\.py"
+    r"|check-[a-z0-9-]+\.mjs)"
 )
 
 
@@ -41,6 +42,18 @@ def _workflow_text() -> dict[str, str]:
 
 def _gate_ids() -> list[str]:
     return [g["id"] for g in GATE_MAP["gates"]]
+
+
+def _commands(gate: dict) -> list[list[str]]:
+    """Every command a gate can run: its self-test, its own, its per-file one."""
+    commands = gate["cmd"] if isinstance(gate["cmd"][0], list) else [gate["cmd"]]
+    if isinstance(gate.get("self_test"), list):
+        commands = [*commands, gate["self_test"]]
+    return [*commands, gate["files"]["cmd"]] if gate.get("files") else commands
+
+
+def _tokens(gate: dict) -> list[str]:
+    return [token for command in _commands(gate) for token in command]
 
 
 def test_gate_ids_are_unique_and_never_also_ci_only() -> None:
@@ -61,28 +74,59 @@ def test_every_gate_names_text_that_is_still_in_its_ci_workflow(gate) -> None:
 
 @pytest.mark.parametrize("gate", GATE_MAP["gates"], ids=_gate_ids())
 def test_every_gate_runs_a_file_that_exists_and_the_text_it_mirrors(gate) -> None:
-    for token in gate["cmd"]:
-        if token.startswith("scripts/"):
-            assert (ROOT / token).is_file(), "{}: {} is not in the repository".format(
-                gate["id"], token
-            )
-    if gate["ci"]["text"].startswith(("scripts/", "./scripts/")):
-        assert gate["ci"]["text"].removeprefix("./") in gate["cmd"]
+    folder = ROOT / gate.get("cwd", "")
+    for token in _tokens(gate):
+        if re.match(r"^(?:\.github/)?(?:scripts|test)/", token):
+            assert any(
+                p.is_file() for p in folder.glob(token)
+            ), "{}: {} is not in the repository".format(gate["id"], token)
+    if gate["ci"]["text"].startswith(("scripts/check", "./scripts/")):
+        assert gate["ci"]["text"].removeprefix("./") in _tokens(gate)
+
+
+@pytest.mark.parametrize("gate", GATE_MAP["gates"], ids=_gate_ids())
+def test_every_npm_script_and_locked_tool_a_gate_runs_exists(gate) -> None:
+    """A renamed npm script would read as a defect in the branch, not as rot in the map.
+
+    ``npx`` never appears: with no install it downloads the newest package of that name.
+    """
+    website = ROOT / "website"
+    scripts = json.loads((website / "package.json").read_text(encoding="utf-8"))["scripts"]
+    locked = json.loads((website / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    for command in _commands(gate):
+        assert "npx" not in command, gate["id"]
+        if command[0] == "npm":
+            assert command[command.index("run") + 1] in scripts, command
+        for token in command:
+            tool = re.match(r"\./(node_modules/(?:@[^/]+/)?[^/.][^/]*)/", token)
+            assert tool is None or tool[1] in locked, "{} is not locked".format(token)
+
+
+def test_the_electron_gate_is_the_npm_script_with_a_worker_limit() -> None:
+    """``npm run`` cannot hand ``--test-concurrency`` on, and Node reads it from no variable."""
+    package = json.loads((ROOT / "website/electron/package.json").read_text(encoding="utf-8"))
+    command = next(g["cmd"] for g in GATE_MAP["gates"] if g["id"] == "electron-tests")
+    limited = package["scripts"]["test"].replace("node ", "node --test-concurrency {threads} ", 1)
+    assert " ".join(command) == limited
 
 
 @pytest.mark.parametrize(
-    "gate", [g for g in GATE_MAP["gates"] if g.get("base_env")], ids=lambda g: g["id"]
+    "gate",
+    [g for g in GATE_MAP["gates"] if g.get("base_env") and not g.get("partial")],
+    ids=lambda g: g["id"],
 )
 def test_a_gate_that_takes_a_base_reads_the_same_variable_as_ci(gate) -> None:
     assert gate["base_env"] in (WORKFLOWS / gate["ci"]["file"]).read_text(encoding="utf-8")
 
 
-def test_every_check_ci_runs_is_a_gate_or_ci_only_with_a_reason() -> None:
-    covered = " ".join(" ".join(g["cmd"]) for g in GATE_MAP["gates"])
-    covered += " " + " ".join(e["needle"] for e in GATE_MAP["ci_only"])
+def test_a_partial_gate_says_what_it_leaves_to_ci() -> None:
     for gate in GATE_MAP["gates"]:
-        if isinstance(gate.get("self_test"), list):
-            covered += " " + " ".join(gate["self_test"])
+        assert len(gate.get("partial", "x" * 20)) >= 20, gate["id"]
+
+
+def test_every_check_ci_runs_is_a_gate_or_ci_only_with_a_reason() -> None:
+    covered = " ".join(token for gate in GATE_MAP["gates"] for token in _tokens(gate))
+    covered += " " + " ".join(e["needle"] for e in GATE_MAP["ci_only"])
     missing = sorted(
         {
             name
@@ -95,6 +139,15 @@ def test_every_check_ci_runs_is_a_gate_or_ci_only_with_a_reason() -> None:
         "CI runs {} and gate_map.json neither runs nor lists it: add a gate, or a "
         "ci_only entry with a reason".format(missing)
     )
+
+
+def test_every_tool_a_gate_pins_has_the_version_ci_pins() -> None:
+    """``uv tool run --from <tool>==<version>`` fetches CI's version, whatever is installed."""
+    pins = [t for g in GATE_MAP["gates"] for t in _tokens(g) if "==" in t]
+    assert pins
+    workflows = "\n".join(_workflow_text().values())
+    for pin in pins:
+        assert pin in workflows, pin
 
 
 @pytest.mark.parametrize("entry", GATE_MAP["ci_only"], ids=lambda e: e["id"])
@@ -167,27 +220,72 @@ def test_a_path_gated_gate_paths_cover_every_input_its_script_names(gate) -> Non
     the script names that no pattern matches would give a false green proof for a change to it.
     """
     patterns = [re.compile(p) for p in gate["paths"]]
+    folder = gate["cwd"] + "/" if gate.get("cwd") else ""
     inputs: list[str] = []
-    for token in gate["cmd"]:
-        if token.startswith("scripts/") and token.endswith(".py"):
-            inputs += [token] + _inputs_the_script_names(ROOT / token)
-        elif token.startswith("-") or token in ("{py}", "bash") or token == "-m":
-            continue
-        elif (ROOT / token).exists():
-            inputs.append(token)  # a tool run on named directories and files
-    if gate["cmd"][1:3] == ["-m", gate.get("module")]:
-        inputs += ["pyproject.toml", "setup.cfg"]  # isort, flake8 and mypy read their config
+    for command in _commands(gate):
+        for token in command:
+            path = folder + token.removeprefix("./")
+            if token.startswith("scripts/") and token.endswith(".py"):
+                inputs.append(path)
+                # A self-test names the paths it makes up, not what it reads.
+                inputs += [] if "--test" in command else _inputs_the_script_names(ROOT / path)
+            elif token.startswith(("-", "{", "node_modules/")) or token in ("bash", "website"):
+                continue
+            elif (ROOT / path).exists():
+                inputs.append(path)  # a tool run on named directories and files
+        if command[1:3] == ["-m", gate.get("module")]:
+            inputs += ["pyproject.toml", "setup.cfg"]  # isort, flake8, mypy and pytest read these
     unselected = [i for i in inputs if not any(p.search(_probe(i)) for p in patterns)]
     assert not unselected, "{}: paths miss inputs {}".format(gate["id"], sorted(set(unselected)))
 
 
 @pytest.mark.parametrize("gate", _PATH_GATED, ids=lambda g: g["id"])
 def test_only_a_measured_slow_gate_has_a_path_filter(gate) -> None:
+    """Or one that needs the website install: a backend diff must not ask for ``npm ci``."""
+    if gate["id"] == "website-install" or gate.get("needs") == "website-install":
+        assert any("website/" in p for p in gate["paths"]), gate["id"]
+        return
     assert re.match(r"^\d+(\.\d+)? s", gate.get("slow", "")), (
         "{}: a gate runs on every diff unless it has a measured 'slow' time; "
         "add the measurement or drop 'paths'".format(gate["id"])
     )
-    assert float(gate["slow"].split()[0]) >= 10 or "cold" in gate["slow"]
+    assert float(gate["slow"].split()[0]) >= 10 or re.search("cold|download", gate["slow"])
+
+
+@pytest.mark.parametrize(
+    "gate", [g for g in GATE_MAP["gates"] if g.get("files")], ids=lambda g: g["id"]
+)
+def test_a_per_file_gate_reads_the_whole_tree_when_its_rules_change(gate) -> None:
+    """``files.match`` picks what the whole run reads, and each rule file is in ``whole``."""
+    folder = gate["cwd"] + "/" if gate.get("cwd") else ""
+    roots = [folder + t for t in gate["cmd"] if not t.startswith(("-", "{", "."))]
+    named = [r for r in roots if (ROOT / r).exists()]
+    assert named, gate["id"]
+    for path in named:
+        probe = path if path.endswith(".py") else path.rstrip("/") + "/probe.py"
+        probe = probe.replace(".py", ".tsx") if folder else probe
+        assert any(re.search(p, probe) for p in gate["files"]["match"]), probe
+    rules = (
+        ["website/eslint.config.js", "website/eslint-rules/x.js", "website/package-lock.json"]
+        if folder
+        else ["pyproject.toml", "setup.cfg"]
+    )
+    for path in rules:
+        assert any(re.search(p, path) for p in gate["files"]["whole"]), path
+        assert any(re.search(p, path) for p in gate["paths"]), path
+
+
+def test_a_gate_that_needs_another_is_never_selected_without_it() -> None:
+    """The website gates name one cause, a missing install, instead of failing one by one."""
+    by_id = {g["id"]: g for g in GATE_MAP["gates"]}
+    for gate in GATE_MAP["gates"]:
+        if not gate.get("needs"):
+            continue
+        first = [re.compile(p) for p in by_id[gate["needs"]]["paths"]]
+        for pattern in gate["paths"]:
+            probe = pattern.lstrip("^").replace("(website/electron|packaging)", "packaging")
+            probe = re.sub(r"\(([^|)]+)\|[^)]*\)", r"\1", probe).replace("\\", "").rstrip("$")
+            assert any(p.search(probe) for p in first), (gate["id"], pattern)
 
 
 def test_the_cheap_gates_the_findings_named_have_no_path_filter() -> None:

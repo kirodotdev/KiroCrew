@@ -20,7 +20,7 @@ Composed onto :mod:`kiro_crew.slack.handler`; see
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Callable, cast
 
 if TYPE_CHECKING:
     from kiro_crew.slack.handler import (
@@ -209,6 +209,8 @@ class _SlackTurn:
     # A turn KAS started when a background job ended (``slack.wake_turns``): no sender.
     # A class default, so a turn built without ``__init__`` reads False too.
     _wake: "bool" = False
+    # Whether a Stop came since ``_run_turn`` took the session, once it knows the count.
+    stopped: "Callable[[], bool] | None" = None
 
     def __init__(
         self,
@@ -801,6 +803,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             # Stop issued anywhere in between -- on any surface -- keeps the
             # message dropped.
             _stop_gen_at_entry = session_stop_generation(sessions, session_key)
+        turn.stopped = lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry
         await running_bot_turns.begin_channel(
             turn, sessions, session_key, _alloc.get("agent"), _alloc.get("crew_agent")
         )

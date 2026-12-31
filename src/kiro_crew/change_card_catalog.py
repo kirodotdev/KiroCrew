@@ -74,6 +74,7 @@ from kiro_crew.change_card_catalog_kinds import (
     LIST_OP_ADD,
     LIST_OP_REMOVE,
     OP_APPLY,
+    PAUSED_CHECK_INS_KEY,
 )
 from kiro_crew.change_card_catalog_plans import (
     DASHBOARD_KEYS,
@@ -388,13 +389,15 @@ def _build_undo(
         back = {k: then[k] for k in CHECK_IN_FIELDS if k in p and k in then and p[k] != then[k]}
         if not back:
             return None, "identity_unknown"
-        return [
-            step(
-                "PUT",
-                _check_ins_path(str(slug)),
-                {"member": p["member"], **back, "expected": {k: p[k] for k in back}},
-            )
-        ], None
+        # A switch that read off because its job was paused stays on, and that
+        # job is paused again; a job the card created is removed.
+        paused = before.get(PAUSED_CHECK_INS_KEY) or {}
+        hold = {k: paused[k] for k in back if back[k] is False and k in paused}
+        body = {"member": p["member"], **back, **dict.fromkeys(hold, True)}
+        if hold:
+            body["hold"] = hold
+        body["expected"] = {k: p[k] for k in back}
+        return [step("PUT", _check_ins_path(str(slug)), body)], None
     if kind == KIND_CREWMATE_CAPABILITIES:
         # Step 0 is a preview (not a write), step 1 is the PUT. ``applied_steps``
         # counts writes (see :func:`applied_write_count`), so a PUT that never
@@ -744,6 +747,8 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/owner-actions/grants/revoke"),
         ("POST", _memory_send_kind.START_ROUTE),
         ("POST", _memory_send_kind.UNDO_ROUTE),
+        # A restart card's last step (``change_card_restart``).
+        ("POST", "/api/restart"),
     }
 )
 #: The Crew API Owner twin of each hooked /api route, as registered. The change-card
@@ -784,6 +789,8 @@ MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
     ("GET", "/api/mcp-gateway/servers/launch"),
     ("POST", "/api/mcp-gateway/servers/stub"),
     ("POST", "/api/sessions/restart"),
+    # A restart changes no setting; the card's writes before it are their own lines.
+    ("POST", "/api/restart"),
     ("POST", "/api/agents/{name}/capabilities/preview"),
     # The hook reads a base64url twin as its path-form route
     # (``change_cards.route_key``), so only the path form is looked up here.
@@ -871,6 +878,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         KIND_OWNER_ACTION_GRANT,
         KIND_OWNER_ACTION_REVOKE,
         KIND_PROJECT_MCP_SERVER,
+        KIND_RESTART_GATEWAY,
         KIND_SCHEDULE_UPDATE,
         KIND_TRUST_APP,
         KIND_WORKFLOW_SAVE,
@@ -909,7 +917,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _template_clear,
         _workflow_source,
         check_editable,
-        escape_hidden_characters,
         list_kinds,
         valid_mcp_name,
         validate_params,
@@ -979,6 +986,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import change_card_hook as _hook_kind  # noqa: F401
     from kiro_crew import change_card_owner_kinds as _owner_kinds  # noqa: F401
     from kiro_crew import change_card_project_mcp as _project_mcp_kind  # noqa: F401
+    from kiro_crew import change_card_restart as _restart_kind  # noqa: F401
     from kiro_crew import mate_capability_catalog as _mate_catalog  # noqa: F401
     from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES  # noqa: F401
     from kiro_crew.config.sections import (  # noqa: F401
@@ -992,7 +1000,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         effective_pin_scope,
         normalize_agent_model,
     )
-    from kiro_crew.terminal_safe import _is_invisible  # noqa: F401
+    from kiro_crew.config.sections_computer_use import DESKTOP_AGENT_START_MODES  # noqa: F401
+    from kiro_crew.terminal_safe import _is_invisible, escape_hidden_characters  # noqa: F401
 
 # This module is the facade of the change-card catalog: every name is reached through it
 # as ``kiro_crew.change_card_catalog.<name>``. A read is served by the owner that binds

@@ -55,6 +55,7 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_OWNER_ACTION_GRANT,
     KIND_OWNER_ACTION_REVOKE,
     KIND_PROJECT_MCP_SERVER,
+    KIND_RESTART_GATEWAY,
     KIND_SCHEDULE_CREATE,
     KIND_SCHEDULE_UPDATE,
     KIND_SECRET_SAVE,
@@ -203,6 +204,9 @@ def _setting_risk(path: str, before: Any, after: Any) -> str:
         # The route takes any short string and the loader applies its
         # normalised form, so rank the values the gateway will apply.
         before, after = effective_pin_scope(before), effective_pin_scope(after)
+    if path == "computer_use.desktop_agent.start_mode" and after == "trust_reads" != before:
+        # Reads runs where Approve for me cannot and the chat starts on Normal: wider there.
+        return RISK_WIDEN
     if order is not None and before in order and after in order:
         return _order_risk(order, before, after)
     segments = set(guide_catalog._SEGMENT_SPLIT.split(path.lower()))
@@ -347,6 +351,8 @@ def _server_spec_rows(name: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
         launch = str(spec["url"])
     else:
         launch = shlex.join([str(spec.get("command"))] + [str(a) for a in spec.get("args") or []])
+    from kiro_crew.change_card_mcp_server import PAIR_NAMES_KEY, pair_names
+
     rows: list[dict[str, Any]] = [{"label": name, "after": _display(launch)}]
     for field, sep in (("env", "="), ("headers", ": ")):
         values = spec.get(field)
@@ -355,6 +361,7 @@ def _server_spec_rows(name: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
                 {
                     "label": f"{name} {field}",
                     "add": [f"{k}{sep}{_display(_plain(v))}" for k, v in sorted(values.items())],
+                    PAIR_NAMES_KEY: pair_names(values, ()),
                 }
             )
     for field in sorted(set(spec) - {"command", "args", "url", "env", "headers"}):
@@ -476,6 +483,8 @@ def build_preview(
         if before == p["value"]:
             raise _fail("no_change", f"'{label}' already has that value")
         out["title"] = f"Change {label}"
+        # The part a press restarts is added where the card is read
+        # (``CardStore.public``), not stored: a record keeps the rows it was built with.
         out["changes"] = [{"label": label, "before": before, "after": p["value"]}]
         out["risk"] = _setting_risk(_setting_risk_key(p, snapshot), before, p["value"])
         out["apply"] = [setting_write_step(p, snapshot, p["value"])]
@@ -865,6 +874,11 @@ def build_preview(
                 row if _widening_row(row, impact) else {**row, "detail": True}
                 for row in out["changes"]
             ]
+        if context.get("broker_restart"):
+            # Shown in the main view: the press restarts the MCP servers every chat shares.
+            from kiro_crew.config.component_restart import part_rows
+
+            out["changes"] += part_rows("mcp_broker", gateway_wide=True)
         out["scope"] = {"members": [label], "count": 1, "only_this_member": True}
         # An auto-approval this draft grants widens what the member runs without
         # asking, and a launch line runs third-party code. Both can be true at
@@ -941,6 +955,12 @@ def build_preview(
                 if detail.get("repo_url")
                 else []
             ),
+            # This card's install lands switched off (``mcp_discover``), so the card says it.
+            *(
+                [{"field": "enabled", "label": "Enabled", "after": False}]
+                if p["provider"] != "capability"
+                else []
+            ),
         ]
         out["risk"] = RISK_CODE_EXEC
         out["apply"] = [step("POST", "/api/mcp/discover/install", dict(p))]
@@ -968,6 +988,10 @@ def build_preview(
         from kiro_crew.change_card_project_mcp import build_preview as _project_mcp_preview
 
         _project_mcp_preview(p, snapshot, out, legacy)
+    elif kind == KIND_RESTART_GATEWAY:
+        from kiro_crew.change_card_restart import build_preview as _restart_preview
+
+        _restart_preview(p, snapshot, out)
     elif kind in (KIND_OWNER_ACTION, KIND_OWNER_ACTION_GRANT, KIND_OWNER_ACTION_REVOKE):
         from kiro_crew import change_card_owner_kinds
 
@@ -1343,6 +1367,8 @@ def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
         KIND_MCP_ADD_CUSTOM,
         KIND_MCP_SERVER,
         KIND_PROJECT_MCP_SERVER,
+        # Each joined setting goes back on its own card or in Settings.
+        KIND_RESTART_GATEWAY,
         KIND_OWNER_ACTION,
         KIND_OWNER_ACTION_GRANT,
         KIND_OWNER_ACTION_REVOKE,

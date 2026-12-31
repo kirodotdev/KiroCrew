@@ -20,7 +20,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_hook_continuation_depth``, ``_last_enqueue_ts``, ``_last_turn_auth_required``,
 ``_last_turn_awaiting_permission``, ``_last_turn_children_announced``,
 ``_linked_session_busy``, ``_linked_session_provider``, ``_lock``,
-``_member_approval_seeded``, ``_member_approval_from``, ``_on_card_event``, ``_on_message``,
+``_member_approval_seeded``, ``_member_approval_from``, ``_named_origins``, ``_on_card_event``, ``_on_message``,
 ``_on_question_retired``, ``_on_row``, ``_pending``, ``_preparing_count``, ``_preparing_texts``, ``_pending_consumers``,
 ``_pending_context``, ``_pending_release_deferred``, ``_pending_variants``,
 ``_question_pending``, ``_queue``, ``_queue_persist_inflight``, ``_queue_persist_owed``,
@@ -271,6 +271,7 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._turn_admission_reserved = False
     self._desktop_stopping = False
     self._desktop_ask = None
+    self._named_origins = ()
     # Monotonic publication history for turn ownership. ``task`` returns to
     # None after teardown, so consumers that span awaits cannot distinguish
     # "stayed idle" from "ran and finished" by comparing task references.
@@ -410,6 +411,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._trust_owner_set = False
     # The mode is the chat's own pick, not All chats (the chats record keeps an own Normal).
     self._mode_own_pick = False
+    # The mode the owner picked in this chat (``mode_scope.keep_own_mode``), "" once anything
+    # else wrote its mode. A Bot's chat is kept over a restart only while it holds this one.
+    self._own_mode = ""
     # SafetyOverride scope key holding an EXPIRING, SEL-audited auto-approve
     # grant, for an unattended app worker with no human present to click
     # "trust this session". Empty on an ordinary session, and empty is what
@@ -959,7 +963,9 @@ def enqueue_or_run_prompt(
     (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for;
     the mark of a wake-up (``session_deliver.WAKE_META_KEY``), which draws its row as a note;
     the out-of-memory mark of a *gateway_prompt_kind* prompt, which its row carries on
-    either arm; and a channel server's Slack sender (``slack_sender`` and
+    either arm; the change cards a *gateway_prompt_kind* prompt continues
+    (``chat_utils_injected_rows.CARD_IDS_META_KEY``), which admission reads off the
+    turn's row (``handlers.guide_turn_origin``); and a channel server's Slack sender (``slack_sender`` and
     ``sender_label.SENDER_META_KEY``), which the turn reads off its row. The
     containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
@@ -999,8 +1005,10 @@ def enqueue_or_run_prompt(
 
     # circular import: chat_utils_injected_rows imports through state.
     from kiro_crew.dashboard.chat_utils_injected_rows import (
+        CARD_IDS_META_KEY,
         GATEWAY_PROMPT_INJECT_KINDS,
         TEXT_INJECTED_META_KEY,
+        card_ids_of,
     )
     from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 
@@ -1076,6 +1084,7 @@ def enqueue_or_run_prompt(
                 **({CARD_ORIGIN_META_KEY: True} if from_card else {}),
                 **({MESSAGE_AUTHOR_META_KEY: dict(author)} if author else {}),
                 **(with_out_of_memory(None) if is_out_of_memory({"meta": extra_meta}) else {}),
+                **({CARD_IDS_META_KEY: ids} if (ids := card_ids_of(extra_meta)) else {}),
             },
         )
         run_chat_coro = functools.partial(run_chat_coro, _current_message=row)

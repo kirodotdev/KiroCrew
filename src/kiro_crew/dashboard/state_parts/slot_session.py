@@ -7,7 +7,8 @@ bookkeeping, deferred resets, eager spawn and the MCP report.
 
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
-Writes: ``_app``, ``_auto_tagged``, ``_billed_usage``, ``_binding``, ``_channel_runtime_origin``,
+Writes: ``_app``, ``_approve_for_me_missed_restarts``,
+``_auto_tagged``, ``_billed_usage``, ``_binding``, ``_channel_runtime_origin``,
 ``_created_by``, ``_created_by_sid``, ``_credit_stopped``, ``_max_credits``,
 ``_request_credits``, ``_request_error``,
 ``_crew_log_opened_sid``, ``_crew_log_pending_channel``,
@@ -16,7 +17,7 @@ Writes: ``_app``, ``_auto_tagged``, ``_billed_usage``, ``_binding``, ``_channel_
 ``_eager_spawn_reported_resume``, ``_eager_spawn_retry_at``, ``_eager_spawn_task``,
 ``_engine_promoted_model``, ``_fork_lock``, ``_fork_title_spent``,
 ``_hidden_scratch_notice_shown``, ``_human_seen``, ``_last_stop_reason``, ``_lineage_minted``,
-``_mcp_banner_shown``, ``_mcp_report``,
+``_mcp_banner_shown``, ``_mcp_report``, ``_mcp_report_panel``,
 ``_mcp_report_session_id``, ``_mcp_sign_in_notice_shown``, ``_memory_assignment_from_history``,
 ``_model_pick_lock``, ``_model_withheld``, ``_nest_minted``, ``_nest_parent``,
 ``_model_withheld_for``, ``_origin``, ``_pending_discard_conversation_key``,
@@ -403,6 +404,8 @@ def init_session_fields(self: _ChatSlot) -> None:
     # "no servers". Cleared on session reset: the report is evidence, and a
     # report describing a torn-down session is worse than none.
     self._mcp_report = None
+    # The MCP panel's copy of it, or None when that is the report itself.
+    self._mcp_report_panel = None
     # The session the cached report describes — see set_mcp_report.
     self._mcp_report_session_id = ""
     # A tag of the backend session of each tool row a dashboard turn appended, by
@@ -456,6 +459,9 @@ def init_session_fields(self: _ChatSlot) -> None:
     # which the next one waits (chat_turn.eager_spawn._note_eager_spawn_failure).
     self._eager_spawn_failures = 0
     self._eager_spawn_retry_at = 0.0
+    # Approve-for-me changes that found no session to restart. A start under way
+    # compares it (chat_turn.eager_spawn._slot_binding) and ends when it moved.
+    self._approve_for_me_missed_restarts = 0
     # Unclaimed-prefetch teardown timer (resume prefetch). At most one per
     # slot: a newer resumed prefetch cancels the previous timer.
     self._prefetch_ttl_task = None
@@ -525,8 +531,17 @@ def init_session_fields(self: _ChatSlot) -> None:
     self._channel_runtime_origin = False
 
 
-def set_mcp_report(self: _ChatSlot, report: dict[str, Any] | None, session_id: str = "") -> bool:
+def set_mcp_report(
+    self: _ChatSlot,
+    report: dict[str, Any] | None,
+    session_id: str = "",
+    panel: dict[str, Any] | None = None,
+) -> bool:
     """Replace this slot's MCP session report. True when it changed.
+
+    *panel* is the MCP panel's copy of *report* (``StartReasons.panel``),
+    read only through :func:`mcp_report_panel_payload`; every other reader gets
+    *report*.
 
     The payload is built and sanitized by
     :class:`kiro_crew.acp.mcp_session_report.McpSessionReport`, which owns
@@ -539,9 +554,15 @@ def set_mcp_report(self: _ChatSlot, report: dict[str, Any] | None, session_id: s
     projection is only as valid as the identity it was taken under.
     """
     normalised = report if isinstance(report, dict) else None
-    if normalised == self._mcp_report and session_id == self._mcp_report_session_id:
+    own = panel if normalised is not None and isinstance(panel, dict) else None
+    if (
+        normalised == self._mcp_report
+        and own == self._mcp_report_panel
+        and session_id == self._mcp_report_session_id
+    ):
         return False
     self._mcp_report = normalised
+    self._mcp_report_panel = own
     self._mcp_report_session_id = session_id if normalised is not None else ""
     return True
 
@@ -558,6 +579,13 @@ def clear_mcp_report(self: _ChatSlot) -> bool:
 
 def mcp_report_payload(self: _ChatSlot) -> dict[str, Any] | None:
     """The stored MCP session report, or None when this slot has none."""
+    return self._mcp_report
+
+
+def mcp_report_panel_payload(self: _ChatSlot) -> dict[str, Any] | None:
+    """The stored report as the MCP panel reads it (``set_mcp_report``'s *panel*)."""
+    if self._mcp_report_panel is not None:
+        return self._mcp_report_panel
     return self._mcp_report
 
 

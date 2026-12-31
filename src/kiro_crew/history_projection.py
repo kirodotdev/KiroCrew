@@ -32,6 +32,8 @@ from kiro_crew import history_late_results as late
 from kiro_crew import (  # noqa: F401
     history_line_writes,
     history_patience,
+    history_state_line,
+    history_state_places,
     owner_only_files,
     platform_compat,
 )
@@ -776,7 +778,7 @@ class SessionMetadataProjection:
             return streamed
         # An undecodable first line comes back as a blank placeholder, so the
         # corrupt-line rewrite below can replace it (see _split_transcript_bytes).
-        data = path.read_bytes() if path.exists() else None
+        data = history_state_line.folded(path.read_bytes()) if path.exists() else None
         split = _head_and_undecodable_rows(data) if data is not None else None
         if split is not None:
             # Rows that are not UTF-8: only line 0 is rebuilt, their bytes stay.
@@ -799,6 +801,7 @@ class SessionMetadataProjection:
                 content,
                 mode=owner_only_files.OWNER_ONLY_FILE_MODE,
                 replace_budget_s=TRANSCRIPT_REPLACE_BUDGET_SECONDS,
+                on_staged=lambda fd: history_state_places.replaced(path, fd, content),
             )
             _history_facade()._restore_mtime(path, previous_mtime)
             self._log._invalidate_cache(key)
@@ -885,12 +888,15 @@ class SessionMetadataProjection:
             previous_mtime = _history_facade()._safe_mtime(path)
             # Rows that are not UTF-8 are carried through as bytes, as every
             # metadata-line write carries them (_head_and_undecodable_rows).
-            split = _head_and_undecodable_rows(path.read_bytes())
+            # The chat's state, which can be on a later line, comes back on line 0.
+            data = history_state_line.folded(path.read_bytes())
+            split = _head_and_undecodable_rows(data)
             rows = b""
             if split is not None:
                 lines, rows = [split[0]], split[1]
             else:
-                lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+                with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8") as text:
+                    lines = text.read().splitlines(keepends=True)
             if not lines:
                 return
             try:

@@ -13,6 +13,7 @@ if TYPE_CHECKING:
         channel_slots,
         chat,
         logger,
+        shutdown_event,
         slot_retention,
     )
 
@@ -74,8 +75,16 @@ async def _restore_dashboard_sessions(
     reconciler_started = completed = False
     from kiro_crew.dashboard import boot_tabs, owed_tabs
 
+    log = state.conversation_log
+    if log is not None:
+        # No pass below searches every chat for its state line: that is done at the end.
+        from kiro_crew import history_state_places
+
+        history_state_places.search_later(log._dir)
     try:
         state.arm_slot_list_rebuild_deadline()
+        if log is not None:
+            await asyncio.to_thread(history_state_places.load, log._dir)
         from kiro_crew.shared_crew.wiring import prepare_gateway
 
         await prepare_gateway(state)
@@ -87,6 +96,12 @@ async def _restore_dashboard_sessions(
         held_modes = await asyncio.to_thread(chat_trust_restart.arm, state)
         chat_trust_restart.start_prompt_writer(state)
         clean_chats = await asyncio.to_thread(kept_wake_marks.take)
+        from kiro_crew.dashboard import kept_session_yeses, pending_restart
+
+        # A planned restart's session yeses, given back as each chat is rebuilt, and the
+        # restart card it ran for, whose asking chats go on after the restore.
+        kept_yeses, restart_card = await asyncio.to_thread(kept_session_yeses.take)
+        setattr(state, pending_restart.KEPT_ATTR, restart_card)
         from kiro_crew.dashboard import chat_yolo
 
         # Each chat's own YOLO comes back before the chats do, so a restored turn
@@ -134,6 +149,7 @@ async def _restore_dashboard_sessions(
         async def _on_restored(key: str) -> None:
             with state.drop_slots_push():
                 kept_wake_marks.give_back(state, clean_chats, only=key)
+                kept_session_yeses.give_back(state, kept_yeses, only=key)
                 await chat_trust_restart.restore_chat(state, held_modes, key)
                 if owed_tabs.asked_for(state, key):
                     early_posture.follow_creator(state, key)
@@ -249,6 +265,7 @@ async def _restore_dashboard_sessions(
         _greet.add_done_callback(state._background_tasks.discard)
 
         kept_wake_marks.give_back(state, clean_chats)
+        kept_session_yeses.give_back(state, kept_yeses)
         # Give the kept ones their mode back, and tell the owner which came back
         # without it.
         await chat_trust_restart.restore_or_report(state, held_modes)
@@ -304,9 +321,12 @@ async def _restore_dashboard_sessions(
         # so a channel conversation started while the dashboard is open still shows
         # up without a restart. The task calls the partial-list finish after each
         # complete pass; nothing on the boot path waits for that pass.
-        if cfg.dashboard.surface_channel_sessions:
+        # Read live: a change saved while the restore ran is the one in force, and
+        # the applier leaves a change made before this point to it.
+        dashboard_now = channel_slots.live_dashboard(cfg.dashboard)
+        if dashboard_now.surface_channel_sessions:
             _chan_reconciler = asyncio.create_task(
-                channel_slots.channel_slot_reconciler(state, cfg.dashboard.restore_window_minutes)
+                channel_slots.channel_slot_reconciler(state, dashboard_now.restore_window_minutes)
             )
             state._channel_slot_reconciler = _chan_reconciler  # prevent GC
             reconciler_started = True
@@ -323,3 +343,10 @@ async def _restore_dashboard_sessions(
                 state.end_restore_progress()
         else:
             owed_tabs.abort(state)
+        if log is not None:
+            _search = asyncio.create_task(
+                asyncio.to_thread(log.search_state_lines, shutdown_event.is_set),
+                name="state-line-search",
+            )
+            state._background_tasks.add(_search)
+            _search.add_done_callback(state._background_tasks.discard)

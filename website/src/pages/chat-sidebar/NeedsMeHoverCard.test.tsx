@@ -361,6 +361,16 @@ describe('NeedsMeHoverCard', () => {
     expect(screen.queryByTestId('needs-me-decision-hint')).toBeNull()
   })
 
+  it.each([['1', 1], [undefined, 0]])('says beside the buttons whether the safety check flagged the call (%s)', async (safety_flagged, shown) => {
+    api.chatSlotDetail.mockResolvedValue({
+      key: 'gate', running: true, total: 1, has_more: false, next_before: 0, messages: [permission({ safety_flagged })],
+    })
+    mount()
+    hover('gate')
+    await screen.findByRole('button', { name: 'Approve Shell' })
+    expect(screen.queryAllByTestId('safety-flag')).toHaveLength(shown)
+  })
+
   it('a press refused as no longer pending shows the refusal as status, not the muted expired label (#18203)', async () => {
     const { ApiError } = await vi.importActual<typeof import('../../api/client')>('../../api/client')
     api.decideApproval.mockRejectedValue(new ApiError(404, 'not pending'))

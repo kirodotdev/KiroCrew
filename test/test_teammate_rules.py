@@ -220,7 +220,8 @@ async def test_every_row_names_registered_routes(
 def test_the_actions_are_unique_and_each_row_covers_something() -> None:
     actions = owner_only_actions()
     assert len(actions) == len(set(actions)) == len(OWNER_RULES)
-    assert all(rule.paths or rule.config_roots for rule in OWNER_RULES)
+    # A row no path decides names the handler that holds it.
+    assert all(rule.paths or rule.config_roots or rule.held_in for rule in OWNER_RULES)
     assert {rule.reason for rule in OWNER_RULES} == set(Reason)
 
 
@@ -772,7 +773,7 @@ def test_of_a_cards_steps_only_those_on_a_job_are_left_to_their_handler() -> Non
     ("routine", "extra", "applies"),
     [
         (False, {}, True),
-        # Other words end a routine, on the card as on the Schedule page.
+        # Other words on a card end a routine, also as the owner presses it: an agent wrote them.
         (True, {}, True),
         (True, {"approval_mode": "trust"}, False),
         (False, {"approval_mode": "trust"}, True),

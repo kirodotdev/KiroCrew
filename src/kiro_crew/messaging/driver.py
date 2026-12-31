@@ -62,6 +62,7 @@ from kiro_crew.constants import (
 )
 from kiro_crew.deny_notice import (
     DENY_CAUSE_BOT_WAKE_NO_ASKER,
+    decider_reject_kwargs,
     host_reject_kwargs,
     steer_refusal_notice,
 )
@@ -146,7 +147,7 @@ APPROVAL_INTERACTIVE = "interactive"
 #: the running turn BEFORE it rejects, each with its own reason, so the model is
 #: not left with kiro-cli's generic "User denied tool execution" for a call
 #: nobody answered. A plain callable without the attribute is a denial with no
-#: cause.
+#: cause. One offering ``take_person_reason`` hands over a reason typed with a Deny.
 ApprovalDecider = Callable[[Any], Awaitable[bool]]
 
 #: Strong references to the teardown-time orphan rejects scheduled by
@@ -1782,10 +1783,9 @@ class TurnDriver:
         :func:`kiro_crew.deny_notice.steer_refusal_notice`; a failure there
         never blocks the reject that follows.
 
-        Returns the ``reject_tool`` keyword arguments for that reject: Crew's own
-        reason (:func:`~kiro_crew.deny_notice.host_reject_kwargs`) for a host
-        cause on a request that takes one, else ``{}``, so a human's Deny stays
-        the bare reject.
+        Returns the ``reject_tool`` keyword arguments for that reject, only on a
+        request that takes a reason: Crew's own for a host cause, else the one a
+        person typed with their Deny (:func:`~kiro_crew.deny_notice.decider_reject_kwargs`).
 
         Cancellation mid-steer (turn teardown) must still answer the wire: a
         stranded ``session/request_permission`` blocks the subprocess forever and
@@ -1806,7 +1806,7 @@ class TurnDriver:
             DENY_CAUSE_BOT_WAKE_NO_ASKER: "no message started this turn (a background job did)",
         }.get(cause)
         if reason is None:
-            return {}
+            return decider_reject_kwargs(event, self.decider)
         reject_kwargs = host_reject_kwargs(event, reason, cause=cause)
         await self._steer_host_deny(
             event,

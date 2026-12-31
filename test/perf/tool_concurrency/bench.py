@@ -69,6 +69,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from bench_agent import ALLOWED_ROOTS_ENV, check_command  # noqa: E402
+from index_wait import await_index_saved  # noqa: E402
 
 #: Questions a search tool rotates through, one per call.
 QUERIES = [
@@ -459,6 +460,10 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
     """Warm *tool* once, then time it at each shape and level; one row each."""
     # Warm every session's server and the store once, unmeasured.
     _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
+    if tool == "memory_recall" and args.index_mode == "on":
+        # Time no recall while the gateway still builds its index: the single calls
+        # would be the gateway's own answers, not the recall children's.
+        await_index_saved(gateway.home / "memory_stores" / args.store / "memory.db.index")
     shapes = args.shapes.split(",")
     for shape in shapes:
         for level in levels:

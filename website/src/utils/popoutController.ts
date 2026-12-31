@@ -67,6 +67,8 @@ export type NavIntent = {
   search?: string
   /** Chat slot to activate before navigating. */
   slotKey?: string
+  /** Leave Split View for `slotKey`, because the grid may not contain it. */
+  leaveSplit?: boolean
   /**
    * The Redux `pendingInput` hand-off the forwarding window staged before it
    * navigated: the prompt a page puts in the store for ChatPage's launch intake

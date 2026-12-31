@@ -424,6 +424,9 @@ class DashboardState:
         # relaunch): the graceful stop then records the chats it cuts as a planned
         # restart, which the next start resumes on any build.
         self._shutdown_is_restart = False
+        # With ``"overnight": true`` beside it, the relaunch is the overnight update's:
+        # that stop also keeps the session yeses (``kept_session_yeses``).
+        self._shutdown_is_overnight = False
         # Read by POST /api/restart/when-idle and the restart confirm: the shared quiescence
         # census, ``(*, quiet_window_secs) -> Quiescence``. None until wired.
         self._quiescence_probe: Any = None
@@ -922,7 +925,10 @@ class DashboardState:
         self._bg_turns_running: int = 0
         self._bg_turns_waiting: int = 0
         self.no_crons: bool = False  # --no-crons flag: cron execution disabled
-        self.gateway_approval_mode: str = ""  # --approval, else agent.approval_mode
+        self.gateway_approval_mode: str = ""  # --approval; empty follows agent.approval_mode live
+        # The config this server booted with: what a live read keeps while a section of
+        # the document is degraded, as the gateway's readers keep its boot copy.
+        self.boot_config: Any = None
         self._hook_store: Any = None  # Lazy-init ScriptHookStore
         # Task refine state (background LLM spec generation)
         self._refine_status: str = "idle"  # idle, running, done, error, cancelled

@@ -55,7 +55,7 @@ log.
   and OS sandbox still apply to them as they do to you. Only add people you would
   let run your tools. To have their calls that need approval denied, set
   `agent.approval_mode` to `interactive` and `telegram.owner_user_id` to your own
-  ID, then restart the gateway: you get the prompt for your own calls, and theirs
+  ID. Both apply with no restart: you get the prompt for your own calls, and theirs
   are denied (see [Approving a tool](#approving-a-tool)).
 - Direct messages always work. A **group** is served only when it is a supergroup
   with Topics on, `allow_forum` is `true`, AND its `chat_id` is in

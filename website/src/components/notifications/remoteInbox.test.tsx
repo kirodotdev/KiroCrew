@@ -193,6 +193,19 @@ describe('an answer goes to the crew', () => {
     await waitFor(() => expect(listed()).toHaveLength(0))
   })
 
+  it.each([['beside the buttons', NATIVE.answer], ['where only its chat answers', null]])('says that the safety check flagged a call %s, and only then', async (_, answer) => {
+    const { payload } = NATIVE
+    items = [{ ...NATIVE, answer, payload: { ...payload, approval: { ...payload.approval, safety_flagged: '1' } } }]
+    setup()
+    await screen.findByTestId('notification-inbox-card')
+    expect(card().getByTestId('safety-flag')).toHaveTextContent("Kiro's safety check flagged this step.")
+    cleanup()
+    items = [NATIVE]
+    setup()
+    await screen.findByTestId('notification-inbox-card')
+    expect(card().queryByTestId('safety-flag')).toBeNull()
+  })
+
   it('takes a recorded question off the crew\'s list once its chat has the answer', async () => {
     items = [LEDGER]
     setup()
