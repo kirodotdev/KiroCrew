@@ -57,7 +57,7 @@ PR, a CI run, a ticket, or a deployment. This skill covers the scaffolded
 goal/roadmap/tasks pattern and the raw service surface underneath it. Use one
 vocabulary: `interval_secs` and `max_cycles` as the MCP tools name them.
 
-**Restart survival** — on `AutoNudgeService.start()`, loops marked `active:true` in `~/.kiro/crew/autonudge.json` are reloaded and re-armed from their persisted `next_due_ts`. A lost best-effort deadline write degrades to one fresh interval after restart; the normal path does not reset the countdown.
+**Restart survival** — on `AutoNudgeService.start()`, loops marked `active:true` in `~/.kiro/crew/autonudge.json` (a plain dashboard loop is a loop job of the quiet-time schedule instead, under `channel-host/scheduling-store/`, which restarts never stop) are reloaded and re-armed from their persisted `next_due_ts`. A lost best-effort deadline write degrades to one fresh interval after restart; the normal path does not reset the countdown.
 
 ## How to start a loop
 

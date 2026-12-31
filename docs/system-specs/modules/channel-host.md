@@ -1913,7 +1913,7 @@ it keeps; the time lives in cron instead of the inbox store.
   to the next one). A person's resume resets each spent bound on its own; a loop with no
   stored reason, or one its stop file ended, does not resume, except a row marked `resuming`
   by a resume cut off before the job was on. An arm and a release run to their end when
-  their caller is cancelled, so no row is left without its job and no owed wake is lost. An edit (`Loops.edit`) checks the whole change before it writes, runs one at a time per loop, refuses an editor whose read token (`goal_token`, new with each text) is not the loop's, keeps whichever of the text and the quiet time it omits as the job has it under the lock, signs a new text again with the right the old grant gives, and writes the job before the row's caps, so a fire never reads a cap the job refused; a new text adds one to the loop's `generation`. A wake sent with an older generation (the first an event id was sent with: a fire that sends a pending event again keeps it, as the inbox keeps that first text) is dropped when its chat takes it, also on a try after one the chat refused (closed, busy), and counts no wake (`no_turn`, so even a last cycle is left); once its end clears the pending event, one with the new text is sent (`Loops.superseded`). A loop marked replaced is `gone` to `quiet_state`, the last check before a turn; a failed turn of an older generation is not charged, and a spent usage limit charges the whole streak. A stop and a removal run to their end when their caller is cancelled. A person's pause turns the job off only once its reason is on disk (`saved_first`). `fired_at` is when the last wake started its turn. A resume that may run and cannot be written raises. Only a running loop takes an approval hold. A
+  their caller is cancelled, so no row is left without its job and no owed wake is lost. An edit (`Loops.edit`) checks the whole change before it writes, runs one at a time per loop, refuses an editor whose read token (`goal_token`, new with each text) is not the loop's, keeps whichever of the text and the quiet time it omits as the job has it under the lock, signs a new text again with the right the old grant gives, and writes the job before the row's caps, so a fire never reads a cap the job refused; a new text adds one to the loop's `generation`. A wake sent with an older generation (the first an event id was sent with: a fire that sends a pending event again keeps it, as the inbox keeps that first text; and across a restart, the wake a text edit found pending, which the edit writes into the row with its new generation, `LoopRow.stale_event`) is dropped when its chat takes it, also on a try after one the chat refused (closed, busy), and counts no wake (`no_turn`, so even a last cycle is left); once its end clears the pending event, one with the new text is sent (`Loops.superseded`). A loop marked replaced is `gone` to `quiet_state`, the last check before a turn; a failed turn of an older generation is not charged, and a spent usage limit charges the whole streak. A stop and a removal run to their end when their caller is cancelled. A person's pause turns the job off only once its reason is on disk (`saved_first`). `fired_at` is when the last wake started its turn. A resume that may run and cannot be written raises. Only a running loop takes an approval hold. A plain dashboard arm makes a loop job while the schedule runs (`monitor-architecture.md`, "A plain dashboard loop runs on the quiet-time schedule"); its grant may be a listed sender's (`wake_rights.LISTED`), and its wake then runs with that sender's right and no more (`deliver._start_loop_turn`). A
   loop takes the arming turn's right only when that turn follows the chat's mode, never the
   listed sender's (`wake_rights.LISTED`), and none when the turn lost it while the grant was
   signed. Its fire skips the policy
@@ -2564,14 +2564,24 @@ the base on.
   switch as this gateway read it at start, `bot_messaging_boot.started_with_preview`),
   so a reload after an unapplied flip still shows the restart pill.
   The page's last group, "Chats that act on their own" (`DevSwitchesSection.tsx`),
-  is four config switches, not previews, named for what the person gets: "Let tools
+  is five config switches, not previews, named for what the person gets: "Let tools
   on this computer message a chat on their own" (`mcp_gateway.event_subscriptions.enabled`),
   "Tell a chat when a file or page it follows changes"
   (`mcp_gateway.resource_subscriptions.enabled`), "File and page updates wait safely
   for a busy chat" (`mcp_gateway.resource_subscriptions.event_service`, which needs the
   switch above) and "Messages from other programs wait safely for a busy chat"
   (`channel_servers.webhook_inbox`, whose tip says a webhook is a message another program
-  sends). No name says "restart", and rows 3 and 4 differ in their first words. While a
+  sends), then "Keep a chat's Loop check-ins running through a restart"
+  (`channel_servers.loops_on_schedule`, `monitor-architecture.md`: new plain Loop check-ins
+  on the quiet-time schedule). Its "On, ..." line says what a Loop check-in is (the chat
+  waking itself when quiet) and that off changes new ones only, moved ones running on; its
+  tip says running ones move at the next restart and only plain check-ins move (not PR,
+  gated, judged, work-ledger, patrol or channel loops). Both keep the 20-word Settings cap;
+  the config description adds that a wake has the rights of the turn that set it. It is the
+  owner's (`OwnerOnly`, the `config.security` owner rule): a teammate reads it held with
+  the owner-only notice. A change card for it asks for the widening acknowledgement either
+  way (`_EITHER_WAY_WIDENS_SETTINGS`): on keeps check-ins waking through restarts, off
+  gives new ones the old engine's rights. No name says "restart", and rows 3 and 4 differ in their first words. While a
   switch shows a tag, the group says once "A tag on a switch says how it changes at the
   next restart. Restart in Settings › About.", the last two words a link to About, whose restart re-executes the
   gateway in place, one started from a terminal included; a changed row's tag says
@@ -2596,13 +2606,13 @@ the base on.
   events" command, which names the inbox the local schedules already use
   (`schedule-wakes.db`, account `crew`); while the status read is pending or failed those
   two rows take no "on" and show no setup line; or, on an LTS build, which starts no chat
-  inbox and no webhook inbox, "Not in this edition: this edition does not run it." on
-  the three rows that need one. An LTS row is drawn locked like the dependent row; saved
+  inbox, no webhook inbox and no quiet-time schedule, "Not in this edition: this edition
+  does not run it." on the four rows that need one (1, 3, 4 and 5). An LTS row is drawn locked like the dependent row; saved
   on, it says "Not in this edition: this edition does not run it. It is still saved on;
   Turn off clears that saved value." and has its own Turn off button, named "Turn off
   “<switch>”" for a screen reader (a saved "on" still changes what the gateway admits, such
   as refusing `steer`). A row held by setup can only be turned off; until the
-  edition is known the three take no "on". Each writes its own key through
+  edition is known the four take no "on". Each writes its own key through
   `PATCH /api/config/kirocrew` (curated `resettable` bool rules, so `unset` still
   restores the default) and shows the restart pill alone while its saved value
   differs from `dev_switches_at_start` on `/api/status`: the values the orchestrator's
