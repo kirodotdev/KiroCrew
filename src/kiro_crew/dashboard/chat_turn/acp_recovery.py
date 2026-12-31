@@ -41,7 +41,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.recovery_replays import SHARED_DEATH, replays_of
 from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS, retry_wait
-from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers, person_took_over_cut_turn
 from kiro_crew.llm_helpers import (
     CREDENTIAL_RELOAD_RETRY_NOTICE,
     acp_error_is_connection_failure,
@@ -200,7 +200,8 @@ async def _recover_posttoken_transient(
         # have it resume the abandoned turn on a LATER drain, when the
         # intervention signal is gone. Dropping costs nothing: the partial
         # stands and the give-up row's Continue affordance is the way on.
-        _posttoken_took_over = bool(_has_user_queued_followup(slot) or person_pending_steers(slot))
+        # A work-ledger wake is nobody's answer: it goes behind the continuation.
+        _posttoken_took_over = person_took_over_cut_turn(slot)
         if _should_suppress_requeue(slot) or _stop_pressed() or _posttoken_took_over:
             # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- the rule matches the word "token" in "Post-token" (this arm runs on `_turn_emitted`, i.e. after the turn streamed its first token); the format string holds no secret and every interpolated value is non-sensitive: a session slot key, a float delay and a bool  # noqa: E501
             logger.info(
@@ -413,6 +414,7 @@ async def _binding_rebuild_allowed(turn) -> bool:
 async def _on_process_died(turn: _ChatTurn, exc) -> None:
     """The session's process died under the turn."""
     from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.dashboard.failed_job_turns import cut_by_engine_death
 
     _prompt_depth = turn._prompt_depth
     slot = turn.slot
@@ -538,6 +540,16 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
                 meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SHARED_RUNTIME_RESTARTING),
             )
             turn.died_notice = "chat_stopped_agent_restarting"
+    elif cut_by_engine_death(turn):
+        slot.append(
+            "error",
+            gn.GATEWAY_CONNECTION_LOST_RETRYING_TEXT,
+            "msg msg-err",
+            meta={
+                "kind": TRANSIENT_RETRY_KIND,
+                **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONNECTION_LOST_RETRYING),
+            },
+        )
     else:
         slot.append(
             "error",

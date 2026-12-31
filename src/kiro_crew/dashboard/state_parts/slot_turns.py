@@ -20,7 +20,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_hook_continuation_depth``, ``_last_enqueue_ts``, ``_last_turn_auth_required``,
 ``_last_turn_awaiting_permission``, ``_last_turn_children_announced``,
 ``_linked_session_busy``, ``_linked_session_provider``, ``_lock``,
-``_member_approval_seeded``, ``_on_card_event``, ``_on_message``,
+``_member_approval_seeded``, ``_member_approval_from``, ``_on_card_event``, ``_on_message``,
 ``_on_question_retired``, ``_on_row``, ``_pending``, ``_preparing_count``, ``_preparing_texts``, ``_pending_consumers``,
 ``_pending_context``, ``_pending_release_deferred``, ``_pending_variants``,
 ``_question_pending``, ``_queue``, ``_queue_persist_inflight``, ``_queue_persist_owed``,
@@ -410,6 +410,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._trust_owner_set = False
     # The mode is the chat's own pick, not All chats (the chats record keeps an own Normal).
     self._mode_own_pick = False
+    # The mode the owner picked in this chat (``mode_scope.keep_own_mode``), "" once anything
+    # else wrote its mode. A Bot's chat is kept over a restart only while it holds this one.
+    self._own_mode = ""
     # SafetyOverride scope key holding an EXPIRING, SEL-audited auto-approve
     # grant, for an unattended app worker with no human present to click
     # "trust this session". Empty on an ordinary session, and empty is what
@@ -425,6 +428,8 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._posture_inherited = False
     # A crewmate thread took its profile's approval mode (members handler).
     self._member_approval_seeded = False
+    # The Profile's mode it was seeded or saved with (``crewmate_approval``); None: none yet.
+    self._member_approval_from = None
     self._trusted_patterns = set()  # session-scoped fnmatch globs
     # Timed command-scoped grants, kept apart from ``_trusted_patterns`` so
     # no other writer of that set can end or extend one. Each maps a pattern

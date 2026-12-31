@@ -2041,6 +2041,24 @@ again. The debt ends with the Resume however that ends; a session whose Continue
 Resume all waits for it, and answers `memory_preparing` when it is not ready in time, only if
 a turn is still owed (`stopped` without `ended`); a crew that owes none resumes at once.
 
+**What Pause all stops.** Each session's turn, and the commands it runs in the background
+(`crew_pause_jobs.py`): a command that runs past about a minute outlives its turn, so a
+session can work with no turn at all. `pause_stops` is the one answer to "does Pause all stop
+this session". The pause asks it, and the worker list carries it on each live row
+(`pause_stops`), so the confirm dialog counts what stops, not every worker that reads as
+Working: one that only waits for its sub-agents is not counted, and those run on. The model
+is told, before the stop, that a pause is stopping its command: to use the result of one that
+ended by itself in that moment, and to look first how far it got where a second run would
+double a change (a deploy, a send). The session is then among the stopped ones, so
+Resume all continues it once, as it does a stopped turn, and the command runs again if the
+work still needs it. A command the engine did not stop, or whose end it could not confirm,
+leaves its session out of the count (`not_stopped`). A person's Stop of the session's last turn still ends what is owed: the
+command stops, and only the session's own Continue goes on. The engine starts a turn for a
+command's end by itself; under the pause that turn is cancelled at the engine at its first
+event (`turn_dispatch_gates`), and the session is owed a Continue (`crew_pause.owe_turn`,
+`asked=False`). A Bot session whose last turn answered a command's end keeps its command:
+nothing would continue it (see the Bot rules below).
+
 **Pause.** A Bot's pause IS conductor mode's Pause all with the Bot's own pinned
 thread as the root: one record in `crew_pause.py`, no store of its own
 (decision 2026-12-01). A quiet **Pause** pill sits beside Fresh start in the
@@ -2996,7 +3014,8 @@ by the dotted key or inside an `agents.<name>` object, refuses a value outside
 stored value outside them (a hand edit, `config set --file`) still loads as `""`,
 so the thread opens in `trust` as before, and the loader logs one warning naming
 the Bot and the value on each disk read (#53340). A stored choice is applied as stored, a grant already on the slot is
-kept, and the seed runs once per in-memory slot (`_member_approval_seeded`).
+kept, and the seed runs once per in-memory slot (`_member_approval_seeded`), and not after a mode the
+owner picked in the chat.
 YOLO is never a Bot setting: it is process-global.
 The **Summarize old messages at** row is the Bot's `autocompact_pct`
 (`agents.<name>.autocompact_pct`, #37072): how full each of its chats may get,
@@ -3037,11 +3056,20 @@ once per live slot and before the provider is claimed
 the conductor) and each worker (a `template` record on `kirocrew-mate-worker`
 carrying the Bot's `member_id`), so a session restored, revived or resumed
 after a restart runs under the Bot's Permissions instead of asking for
-every tool. A session that belongs to a local grant
+every tool. A mode the owner picked in one of these chats comes back over a restart instead,
+while the Bot's Permissions are what they were ([session](session.md), "A chat's Trust or Read
+mode is kept"). A session that belongs to a local grant
 (`crew_api_app_turn.grant_of`) is not seeded. A worker opened by the conductor takes the record's mode at birth,
 not the thread's live grant, read once its own record is on disk
 (`crewmate_approval.seed_new_worker`), so a Profile change saved while the
-worker was being created still reaches it. The governance ceiling still decides each call
+worker was being created still reaches it. A mode written into `config.json` by hand reaches
+no open chat. Each slot keeps the Profile mode it was seeded or saved with
+(`_member_approval_from`), the one the two files give together, so after a Profile save it is
+the mode `config.local.json` names, where it names one (`crewmate_approval.taken_by_save`).
+A mode the owner picked in a chat that a restart gives back (`chat_trust_restart.py`) is
+compared with it: a Profile mode changed since ends the pick. A pick made before the chat's
+first turn is compared the same way: the pick first seeds the chat as that turn would
+(`crewmate_approval.seed_before_pick`). The governance ceiling still decides each call
 (`test/test_crewmate_worker_approval.py`). The profile locks its pickers while the
 thread is opening or refused.
 

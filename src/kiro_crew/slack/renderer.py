@@ -1621,8 +1621,8 @@ class SlackRenderer(
         # armed together rather than one of them trailing the post.
         nonce = self.decider.reserve(request_id) if self.decider is not None else ""
         try:
-            await self.slack.post_blocks(
-                self.channel,
+            await self._post_approval_card(
+                request_id,
                 build_approval_blocks(
                     title,
                     request_id,
@@ -1634,7 +1634,6 @@ class SlackRenderer(
                     notice=self.prompt_notice,
                 ),
                 "Tool approval requested",
-                self.thread_ts,
             )
         except BaseException:
             # The prompt never reached the thread, so nothing can be clicked and

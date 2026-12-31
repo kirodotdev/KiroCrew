@@ -23,14 +23,11 @@ def crewmate_name_for(config: Any, execution: Any) -> str:
     a missing one, or an id the config does not hold answers ``""``.
     """
     from kiro_crew.execution_context import member_config_for_id
-    from kiro_crew.mate_worker import MATE_WORKER_AGENT, is_conductor_execution
+    from kiro_crew.mate_worker import is_conductor_execution
 
     if execution is None:
         return ""
-    is_worker = (
-        getattr(execution, "selection_kind", "") == "template"
-        and getattr(execution, "template_id", "") == MATE_WORKER_AGENT
-    )
+    is_worker = _is_worker(execution)
     if not (is_worker or is_conductor_execution(execution, config)):
         return ""
     member_id = getattr(execution, "member_id", None)
@@ -41,6 +38,16 @@ def crewmate_name_for(config: Any, execution: Any) -> str:
             return ""
     name = getattr(execution, "selection_name", "") or ""
     return name if not is_worker and name in getattr(config, "agents", {}) else ""
+
+
+def _is_worker(execution: Any) -> bool:
+    """Whether *execution* is a worker on a crewmate's kit, whatever the config holds."""
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    return (
+        getattr(execution, "selection_kind", "") == "template"
+        and getattr(execution, "template_id", "") == MATE_WORKER_AGENT
+    )
 
 
 def seed_for_turn(state: Any, slot: Any, config: Any, execution: Any) -> bool:
@@ -66,6 +73,115 @@ def seed_for_turn(state: Any, slot: Any, config: Any, execution: Any) -> bool:
     record = config.agents.get(name)
     _seed_member_approval(state, slot, getattr(record, "approval_mode", "") or "")
     return True
+
+
+async def seed_before_pick(state: Any, slots: list[Any]) -> None:
+    """Seed the Bots' chats among *slots* that had no turn yet, as that turn would.
+
+    A mode picked now then stands over the Profile's, as one picked after a turn does: the
+    first turn seeds nothing over it, and a restart compares the Profile with what it was.
+    """
+    waiting = [s for s in slots if getattr(s, "_member_approval_seeded", True) is False]
+    if not waiting:
+        return
+    import asyncio
+
+    from kiro_crew.approval_mode_policy import ensure_resolved
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.chat_trust_restart import UNREAD_PROFILE_MODE
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.dashboard.crew_api_app_turn import grant_of
+    from kiro_crew.execution_context import read_session_execution
+    from kiro_crew.members import DM_SLOT_MODE
+
+    def _read() -> tuple[Any, list[tuple[Any, Any]]]:
+        ensure_resolved()
+        found = []
+        for slot in waiting:
+            try:
+                found.append((slot, read_session_execution(slot_history_key(slot))))
+            except Exception:  # noqa: BLE001 - an unreadable record names no Bot
+                logger.debug("No record to seed %s from", slot.key, exc_info=True)
+        return KiroCrewConfig.load(), found
+
+    config, found = await asyncio.to_thread(_read)
+    for slot, execution in found:
+        if state._slots.get(slot.key) is not slot or seed_for_turn(state, slot, config, execution):
+            continue
+        if grant_of(slot) or slot._member_approval_seeded or not _not_read_whole(config):
+            continue
+        if slot.mode == DM_SLOT_MODE or _is_worker(execution):
+            # A Bot's chat, and the file with the Bot's row cannot be read now. Its next turn
+            # seeds it, unless this pick is the owner's.
+            slot._member_approval_from = UNREAD_PROFILE_MODE
+
+
+def note_taken(slot: Any, value: str) -> None:
+    """The Profile mode *slot* was last seeded or saved with is *value*."""
+    slot._member_approval_seeded, slot._member_approval_from = True, value
+
+
+def _not_read_whole(config: Any) -> bool:
+    """Whether *config*'s load missed a settings file: the mode it names can be one that
+    file overrides (``config.local.json``, a link whose target is gone)."""
+    from kiro_crew.config.unparsed import read_as_defaults
+    from kiro_crew.dashboard.slot_ownership import bot_rows_unreadable
+
+    return read_as_defaults(config) or bot_rows_unreadable(config)
+
+
+def _file_mode(config: Any, name: str) -> str:
+    """The mode *config*'s file names for *name*; ``""`` when it names none or was not read."""
+    if _not_read_whole(config):
+        return ""
+    return getattr(config.agents.get(name), "approval_mode", "") or ""
+
+
+def taken_by_save(name: str, saved: str) -> str:
+    """The value to note once *saved* is written for *name*: the one the files now name.
+
+    A save writes ``config.json``; a mode ``config.local.json`` names stays in force over
+    it, and noting *saved* would make that unchanged mode look like a new one. File IO.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig, overlay_entry
+
+    if not overlay_entry("agents", name, "approval_mode")[0]:
+        return saved
+    return _file_mode(KiroCrewConfig.load(), name)
+
+
+def _bot_name(config: Any, slot: Any, execution: Any) -> str:
+    """The Bot whose Profile mode *slot* takes: its worker's, or its own chat's."""
+    from kiro_crew.members import DM_SLOT_MODE
+
+    name = crewmate_name_for(config, execution)
+    return name or (slot.agent if slot.mode == DM_SLOT_MODE else "")
+
+
+def file_mode_of(slot: Any) -> str | None:
+    """The mode the settings watcher read last for *slot*'s Bot (``""``: the file names none);
+    ``None`` when it runs for no Bot, or that or the file cannot be read. File IO."""
+    from kiro_crew.config import live
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.execution_context import read_session_execution
+
+    try:
+        config = live.snapshot() or KiroCrewConfig.load()
+        name = _bot_name(config, slot, read_session_execution(slot_history_key(slot)))
+    except Exception:  # noqa: BLE001 - an unreadable file or record names no Bot
+        return None
+    return _file_mode(config, name) if name and not _not_read_whole(config) else None
+
+
+async def note_file_mode(slot: Any) -> None:
+    """Note :func:`file_mode_of` for a *slot* that no seed gave a mode (a channel session
+    after a restart), for a mode the owner picks in it. Changes no mode."""
+    import asyncio
+
+    value = await asyncio.to_thread(file_mode_of, slot)
+    if value is not None and slot._member_approval_from is None:
+        note_taken(slot, value)
 
 
 #: The state attribute mapping a worker's session key to the start on the conducting
@@ -278,6 +394,7 @@ async def apply_to_live_sessions(state: Any, name: str, mode: str) -> int:
     from kiro_crew.approval_mode_policy import clamp_session_mode, ensure_resolved
     from kiro_crew.config.sections import MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
 
+    taken = await asyncio.to_thread(taken_by_save, name, mode)
     # A final policy answer before the clamp: a passing deny is not a Profile choice.
     await asyncio.to_thread(ensure_resolved)
     workers = await asyncio.to_thread(_workers)
@@ -294,5 +411,5 @@ async def apply_to_live_sessions(state: Any, name: str, mode: str) -> int:
             cron_creator="",
             audit_caller=lambda label: "dashboard:member_profile",
         )
-        slot._member_approval_seeded = True
+        note_taken(slot, taken)
     return len(workers)

@@ -2903,6 +2903,10 @@ shape they were written with and the next trim applies the new retention.
 attribute the store compares against is in bytes. The directory decision above is
 NOT re-run — usability is a property of the filesystem, not of these caps.
 
+**A run's text keeps its messages apart.** `stream_and_collect` puts a blank line where the
+model goes on after a tool call, unless a line already ends there, so a summary does not
+run the last sentence before the call into the first one after it.
+
 **The summary cut keeps the facts (`truncate_summary`).** `append()` is the ONE
 place a summary is truncated: the run recorder in `cron.py` passes the full
 summary, because a cut on the way in would land before the configured cap could
@@ -9706,7 +9710,11 @@ steer also tells the engine it came from automation, not the person
 from `steer_retract` too): `agent_sdk/steer_origin.steer_params` adds `origin`
 to kiro's `_session/steer` params only when it is not `user`, KAS then frames
 the text as from the host application, and every other steer transport ignores
-it. A running turn whose
+it. When a request limit or a server error cuts the turn after output, a wake it
+never read does not take over from the turn's continue
+(`steer_wire_origin.person_took_over_cut_turn`): the continue runs, then the
+requeued wake. A script cron's and a resource wake's unread steer go behind that
+continue too, in the order they came. A running turn whose
 `steering_consumed` echo settles that steer adopts the wake as its `_wake_cycle`
 (the newest, last-sent one when one echo settles several), replacing a cycle it
 already carries (the steer names the slot's live loop at its current

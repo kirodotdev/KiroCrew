@@ -1,7 +1,8 @@
 """The turn Kiro Crew starts when the turn a background job's end started has failed.
 
 KAS starts a turn when a job ends in an idle chat. When that turn fails (a rate limit, a
-short network cut), KAS ends it with the stop reason ``error`` and starts nothing again.
+short network cut), KAS ends it with the stop reason ``error`` and starts nothing again. Nor
+does it when its own process dies during that turn (:func:`cut_by_engine_death`).
 It answered no prompt, so no retry of the dashboard's has a prompt to send again, and the
 chat would wait for ever under "the jobs are running".
 
@@ -74,6 +75,16 @@ def note_turn_end(state: Any, slot: Any, turn: Any) -> None:
         logger.warning("failed job turn: the end of a turn was not read", exc_info=True)
 
 
+def cut_by_engine_death(turn: Any) -> bool:
+    """The engine died under *turn*: True, and noted, when it is a job's turn KAS started.
+
+    It answered no prompt, so nothing can be sent again, and its end starts the hidden
+    turn instead: the notice to show is that Kiro Crew goes on, not that the person must.
+    """
+    turn._job_turn_cut = bool(turn._prompt_depth == 0 and turn._agent_started and turn._kas_wake)
+    return turn._job_turn_cut
+
+
 def _stopped(turn: Any) -> bool:
     from kiro_crew.dashboard.chat_runner import _stop_pressed
 
@@ -84,6 +95,8 @@ def _lost_news(turn: Any) -> bool:
     """Whether *turn* is a job's wake that left news untold (``held_job_notices.news_lost``)."""
     if not turn._kas_wake:
         return False
+    if turn._job_turn_cut:
+        return True
     # A typed turn that failed is retried or reported as any typed turn is.
     ended = turn._stop_reason if turn._agent_started else None
     session_id = bt.provider_session(turn.client)[0]
