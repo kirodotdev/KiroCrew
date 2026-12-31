@@ -643,10 +643,9 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
     if runtime_fabric_on():
         from kiro_crew.dashboard.handlers.taskrunner_fabric import step_scope
 
-        named = step_scope(body)
-        if isinstance(named, web.Response):
-            return named
-        scope = named
+        scope, refused = step_scope(body)
+        if refused is not None:
+            return refused
 
     # The spec as the calling chat read it, with its real path, which only names the run.
     sent = body.get("content")
@@ -753,11 +752,9 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
         run_id = "" if run_principal is None else str(runner.mint_task_id(spec_path))
         if run_id and not await link_run(run_admission, run_id):
             raise _RunNotLinked
-        optional: dict[str, Any] = {} if scope is None else scope.start_arguments()
-        if inline_content is not None:
-            optional["input_content"] = inline_content
-        if run_id:
-            optional["task_id"] = run_id
+        optional: dict[str, Any] = scope.start_arguments() if scope else {}
+        optional |= {"input_content": inline_content} if inline_content is not None else {}
+        optional |= {"task_id": run_id} if run_id else {}
         with principal_scope(run_principal), owner_grants.dispatching(withheld):
             task_id = await state.task_runner.start_background(
                 spec_path,

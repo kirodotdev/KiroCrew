@@ -150,10 +150,7 @@ def test_a_call_leaving_the_queue_frees_its_bytes_once_and_never_below_zero(f):
     assert f.pending_total == _wire(_call(2, "t", "y" * 50))
     f.forget_pending(a)  # an abandon or a second settle frees nothing more
     assert f.pending_total == _wire(_call(2, "t", "y" * 50))
-    assert (
-        f.take_next(collections.deque([b]), lambda _p: None, set(), lambda *a: None, lambda _p: "")
-        is b
-    )
+    assert _take(f, b) is b
     assert f.pending_total == 0 and f.pending_bytes == {}
 
 
@@ -171,6 +168,14 @@ def _offloaded(f) -> list:
     return seen, f.wrap_call(lambda name, args: seen.append(dict(args)) or "ok")
 
 
+def _take(f, req):
+    """*req* taken off a queue that holds it alone."""
+    queue = collections.deque([(req, 5.0)])
+    taken, received_at = f.take_next(queue, lambda _p: None, set(), lambda *a: None, lambda _p: "")
+    assert received_at == 5.0 and not queue
+    return taken
+
+
 def test_a_parked_call_keeps_its_size_through_any_number_of_later_frames(f):
     """The checker's shape: a 4 MiB call waits while 8,200 small calls are read; its size
     rides on its own request, so nothing later can take it away."""
@@ -178,8 +183,7 @@ def test_a_parked_call_keeps_its_size_through_any_number_of_later_frames(f):
     f.note_pending(big)
     for i in range(8200):
         f.note_pending(_read(f, _call(1000 + i, "t")))
-    queue = collections.deque([big])
-    assert f.take_next(queue, lambda _p: None, set(), lambda *a: None, lambda _p: "") is big
+    assert _take(f, big) is big
     seen, call = _offloaded(f)
     pool = call("t", big["params"]["arguments"])
     assert pool.held_bytes == _wire(_call(1, "t", "x" * (4 * MIB))) > 4 * MIB
@@ -217,12 +221,7 @@ def test_held_bytes_equal_the_frames_really_held_in_any_sequence(f):
             )
         elif kind == "take" and pending:
             req = pending.pop(0)
-            assert (
-                f.take_next(
-                    collections.deque([req]), lambda _p: None, set(), lambda *a: None, lambda _p: ""
-                )
-                is req
-            )
+            assert _take(f, req) is req
             f.deferred[f"t{step}"] = types.SimpleNamespace(
                 deferred=call("t", req["params"]["arguments"])
             )

@@ -723,7 +723,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.sel", "_infer_source"),
         ("kiro_crew.session", "_stateless_keys"),
         ("kiro_crew.session_allocation", "SessionAllocationService.open_task_session"),
-        ("kiro_crew.session_allocation", "_registry_lock"),
+        ("kiro_crew.start_priority", "registry_lock"),
+        # A finished child is dropped by when it ended, not by when it started.
+        ("kiro_crew.context_management", "evict_completed_agents"),
         ("kiro_crew.session_cleanup", "SessionCleanup._expire_idle"),
         # An engine over its RSS ceiling is emptied in one pass (session_rss_drain_fabric).
         ("kiro_crew.session_cleanup", "SessionCleanup._rss_threshold_check"),

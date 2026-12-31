@@ -49,13 +49,14 @@ class StepScope:
         return await run_reply_keys(execution, self._servers, agent=agent, cwd=cwd)
 
 
-def step_scope(body: dict[str, Any]) -> StepScope | web.Response:
+def step_scope(body: dict[str, Any]) -> tuple[StepScope | None, web.Response | None]:
     """The scope *body* names, or the refusal of one the run cannot have, as a spawn's is."""
     try:
         named = sel.parse(body.get("mcp_servers"))
     except sel.SelectionRefused as exc:
-        return web.json_response({"error": str(exc), "code": exc.code}, status=400)
-    return StepScope(None if named is None else list(named))
+        refusal = {"error": str(exc), "code": exc.code}
+        return None, web.json_response(refusal, status=400)
+    return StepScope(None if named is None else list(named)), None
 
 
 __all__ = ["StepScope", "step_scope"]

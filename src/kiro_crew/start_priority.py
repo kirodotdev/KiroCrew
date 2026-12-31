@@ -411,3 +411,16 @@ class PrioritySemaphore:
 
     async def __aexit__(self, *exc: object) -> None:
         self.release(StartPriority.BACKGROUND)
+
+
+def registry_lock() -> asyncio.Lock:
+    """The session registry's lock: main's ``asyncio.Lock``, or with the runtime fabric on
+    ``cpu_lane.ClaimPathLock``, which a person's claim takes so a holder's calls are
+    never held back. Chosen per construction, never at import."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+        return cpu_lane.ClaimPathLock()
+    return asyncio.Lock()

@@ -109,6 +109,20 @@ def follow_parent(child_key: str, parent_key: str) -> None:
         keep(_PARENTS, child_key, parent_key)
 
 
+def follow_run(child_key: str, parent_key: str, *, on_chats_process: bool) -> None:
+    """:func:`follow_parent` for a session of one run (a Task Runner run, a workflow).
+
+    Every session of the run works in one folder: a later step and the reviewer read what
+    an earlier step left there. A step on its chat's own process also joins that chat's
+    user servers, as the engine's dedupe does with the switch off (``kas_mcp_session_scope``).
+    """
+    follow_parent(child_key, parent_key)
+    if on_chats_process:
+        from kiro_crew.agent_sdk.kas_mcp_sessions import share_parent_scope
+
+        share_parent_scope(child_key, parent_key)
+
+
 def top_of(parents: "OrderedDict[str, str]", session_key: str) -> str:
     """The top of *session_key*'s chain in *parents* (child key -> parent key)."""
     key, seen = session_key, {session_key}

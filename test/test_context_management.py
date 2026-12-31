@@ -140,6 +140,33 @@ def test_evict_completed_agents():
     assert "a59" in agents  # newest kept
 
 
+@pytest.mark.parametrize("switch", ["runtime_fabric_on", "runtime_fabric_off"])
+def test_a_child_that_started_first_and_ended_last_outlives_the_next_endings(request, switch):
+    """On: its parent waits for it and reads the record. Dropped at the next ending, the
+    parent would be told "not done" from disk until its whole wait ran out. Off: main's order.
+    """
+    from kiro_crew.context_management import evict_completed_agents
+
+    request.getfixturevalue(switch)
+    slow = SimpleNamespace(done=False, started=0.0)
+    agents = {"slow": slow}
+    for i in range(1, 51):
+        agents[f"a{i}"] = SimpleNamespace(done=True, started=float(i))
+        assert evict_completed_agents(agents, max_retained=50) == 0
+    slow.done = True  # each run is seen ended by the pass the next run's ending makes
+    assert evict_completed_agents(agents, max_retained=50) == 1
+    assert ("slow" in agents) is (switch == "runtime_fabric_on")
+    assert ("a1" in agents) is (switch == "runtime_fabric_off")
+    if switch == "runtime_fabric_on":
+        for i in range(51, 100):
+            agents[f"a{i}"] = SimpleNamespace(done=True, started=float(i))
+            assert evict_completed_agents(agents, max_retained=50) == 1
+            assert "slow" in agents
+        agents["a100"] = SimpleNamespace(done=True, started=100.0)
+        assert evict_completed_agents(agents, max_retained=50) == 1
+        assert "slow" not in agents  # the bound holds for it too
+
+
 def _failed(started: float, **extra):
     return SimpleNamespace(done=True, started=started, outcome="failed", **extra)
 

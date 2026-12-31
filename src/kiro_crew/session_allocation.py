@@ -51,7 +51,7 @@ from kiro_crew.session_allocation_parts.errors import (
 )
 from kiro_crew.session_idle_clock import release_ends_a_turn, turn_was_automated
 from kiro_crew.session_lifecycle import adopt_parked_queue
-from kiro_crew.start_priority import PrioritySemaphore, StartPriority
+from kiro_crew.start_priority import PrioritySemaphore, StartPriority, registry_lock
 
 if TYPE_CHECKING:
     from kiro_crew.providers.base import LLMProvider
@@ -179,17 +179,6 @@ def widen_cold_start_semaphore(sem: PrioritySemaphore, width: int) -> None:
     sem.widen_to(width + FOREGROUND_COLD_START_RESERVE)
 
 
-def _registry_lock() -> asyncio.Lock:
-    """The registry's lock: main's ``asyncio.Lock``, or with the runtime fabric on
-    ``cpu_lane.ClaimPathLock``, which a person's claim takes so a holder's calls are
-    never held back. Chosen per construction, never at import."""
-    if runtime_fabric_on():
-        from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
-
-        return cpu_lane.ClaimPathLock()
-    return asyncio.Lock()
-
-
 def resize_cold_start_semaphore(sem: PrioritySemaphore, width: int) -> None:
     """Make *sem* *width* background permits plus the reserve, wider or narrower."""
     sem.resize(width + FOREGROUND_COLD_START_RESERVE)
@@ -200,7 +189,7 @@ class SessionRegistryState:
     """Mutable state exclusively owned by the allocation boundary."""
 
     sessions: dict[str, Any] = field(default_factory=dict)
-    lock: asyncio.Lock = field(default_factory=lambda: _registry_lock())
+    lock: asyncio.Lock = field(default_factory=registry_lock)
     closing: bool = False
     update_pause_owned: bool = False
     update_restart_fenced: bool = False
@@ -1168,19 +1157,9 @@ class SessionAllocationService:
             else {}
         )
         if runtime_fabric_on():
-            from kiro_crew.session_scratch_fabric import follow_parent  # noqa: PLC0415
+            from kiro_crew.session_scratch_fabric import follow_run  # noqa: PLC0415
 
-            # Every session of one run works in one scratch folder: a later step and
-            # the reviewer read what an earlier step left there.
-            follow_parent(key, parent_session_key)
-            if host_chosen:
-                # A step on its chat's own process joins that chat's user servers, as
-                # the engine's dedupe does on main (``kas_mcp_session_scope``).
-                from kiro_crew.agent_sdk.kas_mcp_sessions import (  # noqa: PLC0415
-                    share_parent_scope,
-                )
-
-                share_parent_scope(key, parent_session_key)
+            follow_run(key, parent_session_key, on_chats_process=host_chosen)
         try:
             handle = await runtime.create_session(
                 cwd=cwd or None,

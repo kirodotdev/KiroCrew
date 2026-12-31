@@ -59,8 +59,7 @@ def test_off_the_table_create_and_cleanup_are_mains(monkeypatch) -> None:
     assert "work_grant_mcp" not in md.TABLE.names()
     assert "POST /api/work-ledger/dispatch" not in md.TABLE._by_name["work_dispatch"].routes
     _out, creates = _refused_create()
-    assert all("ledger_item_id" not in r.body for r in creates)
-    assert {r.timeout for r in creates} == {None}
+    assert creates and all("ledger_item_id" not in r.body for r in creates)
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")

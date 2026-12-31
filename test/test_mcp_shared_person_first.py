@@ -181,12 +181,15 @@ def test_each_queued_call_is_ranked_once_and_the_order_holds() -> None:
         return CallerContext.from_meta(params["_meta"])
 
     def queue(req_id: int, origin: str) -> None:
-        pending.append(_call(req_id, f"dashboard:{req_id}", origin))
-        fabric.note_pending(pending[-1])
+        call = _call(req_id, f"dashboard:{req_id}", origin)
+        pending.append((call, float(req_id)))
+        fabric.note_pending(call)
 
     def take() -> int:
-        req = fabric.take_next(pending, req_caller, set(), lambda *_: None, lambda _: "")
-        assert req is not None
+        req, received_at = fabric.take_next(
+            pending, req_caller, set(), lambda *_: None, lambda _: ""
+        )
+        assert req is not None and received_at == float(req["id"])
         return req["id"]
 
     for req_id in range(200):

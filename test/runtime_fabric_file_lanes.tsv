@@ -442,3 +442,5 @@ src/kiro_crew/workflows/runner.py	L4
 src/kiro_crew/workflows/runner_errors.py	L4
 src/kiro_crew/workflows/service.py	L4
 src/kiro_crew/workflows/shared_nodes.py	L4
+src/kiro_crew/context_management.py	L3
+src/kiro_crew/start_priority.py	L3
