@@ -68,13 +68,15 @@ function htmlTable(html: string, text: string): string | null {
  *  lines with the same number of tabs, and not every line indented with a tab
  *  (code); else null. A quoted field (it may hold a tab or a line break) also
  *  gives null, as does a field the table would change: a run of spaces, a
- *  no-break space (the table makes it a plain one) or an edge space. */
+ *  no-break space (the table makes it a plain one), an edge space, or a field
+ *  of spaces alone (the table would make it an empty cell). An empty field
+ *  stays an empty cell. */
 function tsvLines(text: string): string[] | null {
   const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n')
   if (lines.length < 2 || lines.length > MAX_ROWS) return null
   const width = lines[0].split('\t').length
   if (width < 2 || lines.some(l => l.split('\t').length !== width) || lines.every(l => l.startsWith('\t'))) return null
-  if (lines.some(l => l.split('\t').some(c => c.startsWith('"') || (c.trim() !== '' && c.replace(/\s+/g, ' ').trim() !== c)))) return null
+  if (lines.some(l => l.split('\t').some(c => c.startsWith('"') || c.replace(/\s+/g, ' ').trim() !== c))) return null
   return lines
 }
 
