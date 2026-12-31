@@ -125,10 +125,12 @@ class _StubbedScriptChild:
         raise RuntimeError("the run stops here")
 
 
-def test_the_script_child_joins_its_temp_dirs_job_and_is_then_resumed(monkeypatch, wrap_calls):
+def test_the_script_child_is_resumed_in_its_tree_job_which_its_dir_then_holds(
+    monkeypatch, wrap_calls
+):
     child = _StubbedScriptChild(monkeypatch)
     order: list[object] = []
-    monkeypatch.setattr(agent_scratch_job, "join", lambda tree, proc: order.append(tree))
+    monkeypatch.setattr(agent_scratch_job, "hold", lambda tree, proc: order.append(tree))
     monkeypatch.setattr(
         cron_script.platform_compat, "start_in_tree_job", lambda proc: order.append("resumed")
     )
@@ -137,8 +139,8 @@ def test_the_script_child_joins_its_temp_dirs_job_and_is_then_resumed(monkeypatc
         run_script_sandboxed(f"{_script_path()}:run", "scriptjob", timeout=default_timeout())
 
     assert child.communicated == 1
-    assert len(order) == 2 and order[1] == "resumed", order
-    assert order[0] in {path.name for path in _scratch_entries()}
+    assert len(order) == 2 and order[0] == "resumed", order
+    assert order[1] in {path.name for path in _scratch_entries()}
 
 
 def _script_path() -> Path:

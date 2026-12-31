@@ -136,9 +136,9 @@ def _record_cron_scratch_owner(scratch: Path | None, proc: subprocess.Popen) -> 
     never deleted in place, only moved into the quarantine after a week with no
     write.
 
-    On Windows the child also joins the tree's Job object
-    (:mod:`kiro_crew.agent_scratch_job`), so the sweep can see a background
-    process the script left behind after the child itself has exited.
+    On Windows the tree's sweep also keeps the child's tree Job
+    (:mod:`kiro_crew.agent_scratch_job`), so it can see a background process
+    the script left behind after the child itself has exited.
     """
     if scratch is None:
         return True
@@ -148,7 +148,7 @@ def _record_cron_scratch_owner(scratch: Path | None, proc: subprocess.Popen) -> 
         return False
     # Fail-open like the rest of this hygiene: with no job, the sweep judges the
     # run by the recorded pid alone.
-    agent_scratch_job.join(scratch.name, proc)
+    agent_scratch_job.hold(scratch.name, proc)
     return True
 
 

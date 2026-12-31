@@ -10,25 +10,23 @@ server, a detached helper) with the run's temp dir as its working directory and
 returns leaves that process behind a dead recorded owner, and an hour later the
 sweep would delete every file the process does not hold open.
 
-Windows can answer the question directly. Each run's script child joins a Job
-object of its own (:func:`join`) before it runs, and a Windows process's
-descendants join its job automatically, so the job lists exactly the live
-processes the run started, whether or not their parent is still alive. The
-sweep reads each job's process list (:func:`scratch_users`): a non-empty list is
-a live user.
+Windows can answer the question directly. Each run's script child is already in
+a tree Job (:func:`kiro_crew.platform_compat.start_in_tree_job`) before it runs,
+and a Windows process's descendants join its Job automatically, so that Job lists
+exactly the live processes the run started, whether or not their parent is still
+alive. :func:`hold` keeps a second handle to it for the run's tree, and the sweep
+reads each held Job's process list (:func:`scratch_users`): a non-empty list is a
+live user.
 
-This process keeps the job's handle, keyed by the tree's directory name, for as
-long as the job has a live member, and closes it the first time it reads the job
-empty. It has to: a job object outlives its last handle while members remain,
-but nothing can open it again, by name or otherwise (``pod/_windows_job.py``
-records the same rule for a named job), so a handle closed early would leave a
-job no sweep can read. The job carries only ``BREAKAWAY_OK`` (a helper started with
-``CREATE_BREAKAWAY_FROM_JOB`` can leave it, as a helper could without a
-job, and the sweep does not see that helper) and no
-``KILL_ON_JOB_CLOSE``,
-matching the agent Job (:func:`kiro_crew.platform_compat.apply_job_limits`): it
-only lists the run's processes, so background work a script started on purpose
-keeps running, and closing the handle ends nothing.
+This process keeps that handle, keyed by the tree's directory name, for as long as
+the Job has a live member, and closes it the first time it reads the Job empty. It
+has to: the tree Job's own handle is closed with the child's ``Popen``, and a Job
+object outlives its last handle while members remain, but nothing can open it
+again, by name or otherwise (``pod/_windows_job.py`` records the same rule for a
+named job), so without this handle no sweep could read it. The tree Job carries
+only ``BREAKAWAY_OK`` (a helper started with ``CREATE_BREAKAWAY_FROM_JOB`` can
+leave it, and the sweep does not see that helper) and no ``KILL_ON_JOB_CLOSE``, so
+closing this handle ends nothing.
 
 shortcut: the handles live in this process only, so after a gateway restart a
 run from before it has no job to read and its tree is judged by the owner
@@ -40,22 +38,19 @@ Windows only. Every function answers "nothing" elsewhere.
 
 from __future__ import annotations
 
-import ctypes
 import logging
 import subprocess
 import threading
-from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
-from kiro_crew.platform_compat_winproc import _JOB_OBJECT_LIMIT_BREAKAWAY_OK
+from kiro_crew.platform_compat_kill import duplicate_tree_job
+from kiro_crew.platform_compat_winproc import close_process_handle
 from kiro_crew.platform_compat_wintree import _query_job_member_pids
 
 logger = logging.getLogger(__name__)
 
-_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 
 #: Process ids read per query. One is enough to name a user; the rest only makes
 #: the call fill more of the list.
@@ -66,59 +61,22 @@ _JOBS: dict[str, int] = {}
 _JOBS_LOCK = threading.Lock()
 
 
-def join(tree_name: str, proc: subprocess.Popen[Any]) -> bool:
-    """Put the child *proc* into a new Job object kept for the scratch tree *tree_name*.
+def hold(tree_name: str, proc: subprocess.Popen[Any]) -> bool:
+    """Keep a handle to the tree Job of the child *proc* for the scratch tree *tree_name*.
 
-    Called for a script child that was created ``CREATE_SUSPENDED``, before it
-    has run any of the script, so every process it starts afterwards is a
-    member. Returns False, and logs, when the job could not be made or the
-    process not assigned: the run goes on and the sweep falls back to the owner
-    marker alone.
+    Called once the child is in its tree Job. Returns False, and logs, when the
+    child has no tree Job or its handle cannot be duplicated: the run goes on and
+    the sweep falls back to the owner marker alone.
     """
     if not platform_compat.IS_WINDOWS:
         return False
-    try:  # pragma: no cover - Win32 calls; exercised by test_agent_scratch_job.py on Windows
-        kernel32 = _kernel32()
-        job = kernel32.CreateJobObjectW(None, None)
-        if not job:
-            logger.warning(
-                "agent-scratch: could not create the job for %r (err=%s)",
-                tree_name,
-                platform_compat._windows_last_error(),
-            )
-            return False
-        limits = _JobObjectExtendedLimitInformation()
-        limits.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_BREAKAWAY_OK
-        if not kernel32.SetInformationJobObject(
-            job,
-            _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
-            ctypes.byref(limits),
-            ctypes.sizeof(limits),
-        ):
-            logger.warning(
-                "agent-scratch: could not allow breakaway for the job of %r (err=%s)",
-                tree_name,
-                platform_compat._windows_last_error(),
-            )
-            kernel32.CloseHandle(job)
-            return False
-        # Popen's own handle carries every right the assignment needs, and is
-        # the exact process this spawn made, never a reused pid.
-        if not kernel32.AssignProcessToJobObject(job, int(getattr(proc, "_handle"))):
-            logger.warning(
-                "agent-scratch: could not put pid %d in the job of %r (err=%s)",
-                proc.pid,
-                tree_name,
-                platform_compat._windows_last_error(),
-            )
-            kernel32.CloseHandle(job)
-            return False
-    except Exception:  # pragma: no cover - Windows only
-        logger.warning("agent-scratch: joining the job of %r failed", tree_name, exc_info=True)
+    job = duplicate_tree_job(proc.pid)  # pragma: no cover - Windows only
+    if job is None:  # pragma: no cover - Windows only
+        logger.warning("agent-scratch: no tree Job to keep for %r (pid %d)", tree_name, proc.pid)
         return False
     with _JOBS_LOCK:  # pragma: no cover - Windows only
         previous = _JOBS.get(tree_name)
-        _JOBS[tree_name] = int(job)
+        _JOBS[tree_name] = job
     if previous is not None:  # pragma: no cover - a tree is allocated for one run
         _close(previous)
     return True  # pragma: no cover - Windows only
@@ -163,25 +121,4 @@ def job_pids(job: int) -> list[int] | None:
 
 
 def _close(job: int) -> None:  # pragma: no cover - Windows only
-    try:
-        _kernel32().CloseHandle(job)
-    except Exception:
-        logger.debug("agent-scratch: closing a scratch job failed", exc_info=True)
-
-
-def _kernel32() -> Any:  # pragma: no cover - Windows only
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-    kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
-    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
-    kernel32.SetInformationJobObject.argtypes = [
-        wintypes.HANDLE,
-        ctypes.c_int,
-        wintypes.LPVOID,
-        wintypes.DWORD,
-    ]
-    kernel32.SetInformationJobObject.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-    return kernel32
+    close_process_handle(job)

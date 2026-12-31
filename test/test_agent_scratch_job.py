@@ -5,8 +5,9 @@ owner's groups on Linux (``agent_scratch_users``, read from ``/proc``). On
 Windows a script cron's run would be judged by the recorded script pid alone,
 so a background process the script started with the run's temp dir as its
 working directory would lose every file it does not hold open an hour after
-the script returned. The run's script child joins a Job object the gateway
-keeps (``agent_scratch_job.join``), and the sweep reads that job's member list.
+the script returned. The run's script child is in its tree Job, the gateway
+keeps a handle to it (``agent_scratch_job.hold``), and the sweep reads that
+Job's member list.
 
 The sweep tests here run on every host: they stand fakes in for the Win32 read
 (``agent_scratch_job.job_pids``), the handle close and the platform check, and
@@ -147,17 +148,15 @@ def test_the_users_are_the_trees_under_the_root_whose_job_has_a_member(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the job calls run for real on Windows")
-def test_off_windows_nothing_joins_and_nothing_is_held(monkeypatch) -> None:
+def test_off_windows_nothing_is_held(monkeypatch) -> None:
     monkeypatch.setattr(agent_scratch_job, "_JOBS", {})
-    assert agent_scratch_job.join("tree", SimpleNamespace(pid=_MEMBER)) is False  # type: ignore[arg-type]
+    assert agent_scratch_job.hold("tree", SimpleNamespace(pid=_MEMBER)) is False  # type: ignore[arg-type]
     assert agent_scratch_job._JOBS == {}
 
 
-def test_the_script_child_joins_its_trees_job_once_the_owner_is_recorded(
-    scratch_root: Path, monkeypatch
-) -> None:
+def test_the_trees_job_is_held_once_the_owner_is_recorded(scratch_root: Path, monkeypatch) -> None:
     joined: list[tuple[str, object]] = []
-    monkeypatch.setattr(agent_scratch_job, "join", lambda tree, proc: joined.append((tree, proc)))
+    monkeypatch.setattr(agent_scratch_job, "hold", lambda tree, proc: joined.append((tree, proc)))
     tree = sc.allocate_scratch("cron-run")
     child = SimpleNamespace(pid=os.getpid())
 
@@ -165,11 +164,11 @@ def test_the_script_child_joins_its_trees_job_once_the_owner_is_recorded(
     assert joined == [(tree.name, child)]
 
 
-def test_a_run_whose_owner_could_not_be_recorded_joins_no_job(
+def test_a_run_whose_owner_could_not_be_recorded_holds_no_job(
     scratch_root: Path, monkeypatch
 ) -> None:
     joined: list[tuple[str, object]] = []
-    monkeypatch.setattr(agent_scratch_job, "join", lambda tree, proc: joined.append((tree, proc)))
+    monkeypatch.setattr(agent_scratch_job, "hold", lambda tree, proc: joined.append((tree, proc)))
     monkeypatch.setattr(sc, "record_owner", lambda directory, pid: "refused")
     tree = sc.allocate_scratch("cron-run")
     child = SimpleNamespace(pid=os.getpid())
@@ -223,7 +222,7 @@ class _ScriptRun:
 
 @pytest.fixture(scope="module")
 def windows_script_run(tmp_path_factory) -> Iterator[_ScriptRun]:
-    """Spawn the script suspended, put it in its tree's job, resume it, and wait for it.
+    """Spawn the script suspended, put it in its tree Job, hold that Job, and wait for it.
 
     Module-scoped, so it runs outside the function-scoped floor: it pins its own
     data home and takes the job handle out of ``_JOBS`` so the per-test reset does
@@ -260,10 +259,12 @@ def windows_script_run(tmp_path_factory) -> Iterator[_ScriptRun]:
     run: _ScriptRun | None = None
     try:
         assert sc.record_owner(tree, script.pid) == "recorded"
-        assert agent_scratch_job.join(tree.name, script)
+        # As the cron runner does: the tree Job, which resumes the child, then the
+        # held handle the sweep reads.
+        platform_compat.start_in_tree_job(script)
+        assert agent_scratch_job.hold(tree.name, script)
         job = agent_scratch_job._JOBS.pop(tree.name)
         run = _ScriptRun(home, tree, stop, record, 0, job)
-        assert platform_compat.resume_process_main_thread(script.pid)
         out, _ = script.communicate(timeout=default_timeout())
         run.background = int(out.strip())
         yield run

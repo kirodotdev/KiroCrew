@@ -746,8 +746,7 @@ def run_script_sandboxed(
                 start_new_session=True,
                 # Windows ignores start_new_session, so the child would share the gateway's
                 # console group and die on a Ctrl+C typed there. Its own group leaves the run's
-                # end to the cron stop path. Suspended until it is in its scratch and tree Jobs;
-                # 0 on POSIX.
+                # end to the cron stop path. Suspended until it is in its tree Job; 0 on POSIX.
                 creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
                 | platform_compat.CREATE_SUSPENDED,
                 abort_retry=lambda: _spawn_cancelled(job_id),
@@ -776,6 +775,7 @@ def run_script_sandboxed(
         finally:
             for fd in refused_fds:
                 os.close(fd)
+        platform_compat.start_in_tree_job(proc)
         cron_scratch_used = True
         if _finish_spawn(job_id, proc):
             # The cancel raced the successful spawn, so the child is live and was
@@ -797,11 +797,6 @@ def run_script_sandboxed(
                 # reaped, so remove the dir here (rmtree never follows a link).
                 cron_scratch_used = False
                 return {"status": "error", "error": _SCRATCH_OWNER_ERROR}
-            # Only once the child is in its scratch tree's Job: the tree Job resumes it
-            # (and kills a child it cannot resume), and a child that ran before the
-            # scratch join could start a process outside that Job. Suspended, it has
-            # started nothing the tree Job misses.
-            platform_compat.start_in_tree_job(proc)
             try:
                 raw_stdout, raw_stderr = proc.communicate(
                     input=(stdin_payload + "\n") if stdin_payload is not None else body_stdin,
