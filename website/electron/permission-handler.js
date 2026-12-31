@@ -137,7 +137,9 @@ function frameOk(permission, details) {
  * registered for that webContents by `registerTunnelDocument`. A remote crew's
  * gateway chooses what its windows load, so a redirect to another loopback port
  * must not inherit the window's grants; with no webContents to match (a check
- * Electron sends with a null `wc`) a `127.0.0.1` origin is refused.
+ * Electron sends with a null `wc`) a `127.0.0.1` origin is refused. A
+ * registered window is held to that origin for every source, `localhost`
+ * included: a redirect to `localhost` gets nothing either.
  *
  * @param {{ getURL?: () => string } | null | undefined} wc
  * @param {string} [origin] - securityOrigin string, when Electron supplies one
@@ -179,12 +181,26 @@ function isAppOrigin(wc, origin) {
     fromWc = undefined; // a destroyed webContents throws on getURL()
   }
   const tunnel = wc && typeof wc === "object" ? tunnelDocuments.get(wc) : undefined;
+  if (tunnel) {
+    // A registered tunnel window is held to its own origin: every source it
+    // supplies must equal it, so a redirect to `localhost` (or anything else)
+    // does not keep the window's grants. The `localhost` rule below is for
+    // the shell's own, unregistered windows only.
+    const sources = [fromWc, origin].filter((s) => typeof s === "string" && s);
+    if (sources.length === 0) return false;
+    return sources.every((s) => {
+      try {
+        return new URL(s).origin === tunnel;
+      } catch {
+        return false;
+      }
+    });
+  }
   for (const candidate of [fromWc, origin]) {
     if (!candidate || typeof candidate !== "string") continue;
     try {
       const url = new URL(candidate);
       if (url.hostname === "localhost") return true;
-      if (url.hostname === TUNNEL_HOSTNAME && tunnel && url.origin === tunnel) return true;
     } catch {
       // Unparseable — try the next source rather than denying outright.
     }

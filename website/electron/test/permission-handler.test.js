@@ -84,6 +84,25 @@ describe("isAppOrigin — two sources", () => {
     assert.equal(registerTunnelDocument(wcAt("x"), "not a url"), false);
   });
 
+  it("refuses a registered tunnel window redirected to localhost", () => {
+    // The remote gateway can redirect its panel to a `localhost` page; that
+    // page must not keep the panel's grants just because `localhost` is the
+    // shell's own name.
+    let url = `${tunnelOrigin(7778)}/app-windows/mochi/panel.html`;
+    const panel = { getURL: () => url };
+    registerTunnelDocument(panel, `${tunnelOrigin(7778)}/`);
+    assert.equal(isAppOrigin(panel, undefined), true);
+    url = "http://localhost:7778/evil.html";
+    assert.equal(isAppOrigin(panel, undefined), false);
+    assert.equal(isAppOrigin(panel, "http://localhost:7778"), false);
+    // The document is back on the tunnel, but the requesting origin is not.
+    url = `${tunnelOrigin(7778)}/app-windows/mochi/panel.html`;
+    assert.equal(isAppOrigin(panel, "http://localhost:7778"), false);
+    assert.equal(isAppOrigin(panel, "not a url"), false);
+    // Unregistered windows keep the `localhost` rule.
+    assert.equal(isAppOrigin(wcAt("http://localhost:7778/"), undefined), true);
+  });
+
   it("compares hostname, never a substring (no localhost.evil bypass)", () => {
     assert.equal(isAppOrigin(null, "http://localhost.evil.example/"), false);
     assert.equal(isAppOrigin(wcAt("http://notlocalhost/"), undefined), false);
