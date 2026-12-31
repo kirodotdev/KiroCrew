@@ -25,6 +25,15 @@ active, which cycle it is on, and the countdown to the next wake. Open it to set
 a goal, change the seconds between wakes, adjust the cycle cap, or stop the loop
 yourself.
 
+When the chat also holds a schedule its agent set with the `schedule` tool, the
+control opens on a list of every wake-up of the chat instead: the goal loop or
+pull request watch, and each schedule. A row has **Run now** while it can run
+(**Resume** when it is paused) and **More**, which holds **Pause** and **Edit**
+where the row allows them, and **Stop and remove** (with a confirm). Each acts
+on that row only. A chat with no schedule keeps the
+views above; while it holds neither a loop nor a watch, an **Add a wake-up**
+line offers both. On a phone the views open as a sheet at the bottom.
+
 ## Timing
 
 The interval is the gap between wakes, and it is **deadline-preserving**: your
@@ -175,6 +184,16 @@ and `wake_on_terminal` included, except `also_wake_on`, which is refused with
 it. Arming it again on the same pull request and interval with other settings
 is refused while that watch still runs; once it has ended, a new arm with
 other settings starts a new watch.
+
+`monitor_start` takes the same `deliver: "events"` for a gated loop on ONE
+github.com pull request, named in the message by its URL (or as `PR <number>`
+when the session log names a single one). The Event service then runs the gated
+loop's own rules on that pull request: it wakes the chat with your message only
+when a tick needs you, charges the loop's cycles and budgets, and ends after the
+last turn of a merged or closed pull request. It has the same needs and the same
+dashboard-chat limit as the `monitor_watch` form, and it refuses `gate: false`,
+`watch` and `banner`. `list(kind: "subscriptions")` shows it, and `cancel` with
+its `evs_` id ends it; `monitor_stop` does not.
 
 ## Where loops work
 
