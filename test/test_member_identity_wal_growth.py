@@ -41,6 +41,8 @@ def checks(monkeypatch):
 
     monkeypatch.setattr(member_db, "_member_identity", counting)
     monkeypatch.setattr(member_db, "_IDENTITY_CACHE", {})
+    monkeypatch.setattr(member_db, "_FAILURES", {}, raising=False)
+    monkeypatch.setattr(member_db, "_CLAIMS", set(), raising=False)
     return seen
 
 
@@ -386,6 +388,23 @@ def test_a_failing_check_at_expiry_raises_for_the_next_lookup_and_frees_the_clai
         assert not member_db._CLAIMS, "a check that raised kept the claim"
     assert checks["checks"] == 3
     assert path.resolve() not in member_db._IDENTITY_CACHE
+
+
+def test_a_pass_that_started_before_a_failed_check_is_not_kept(store, checks):
+    path, writer = store
+    _commit(writer, "a")
+    nested = {"on": False}
+
+    def a_later_check_fails() -> None:
+        if nested["on"]:
+            raise ValueError("Member memory database integrity check failed")
+        nested["on"] = True
+        with pytest.raises(ValueError):
+            read_member_database_identity(path, full=True)
+
+    checks["during"] = a_later_check_fails
+    assert read_member_database_identity(path) == _IDENTITY
+    assert path.resolve() not in member_db._IDENTITY_CACHE, "a failed check's drop was undone"
 
 
 # Every caller of read_member_database_identity, and whether it judges a copy, a
