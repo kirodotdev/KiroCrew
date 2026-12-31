@@ -658,6 +658,7 @@ from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E40
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_first_policy_reads,
     _forget_hook_link_warnings,
+    _forget_refused_folder_listings,
     _forget_sandbox_exec_failure,
     _hide_host_session_bus_from_plans,
     _no_unsealed_spawn_carried_over,
