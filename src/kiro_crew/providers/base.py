@@ -1019,6 +1019,11 @@ class LLMProvider(ABC):
         return None
 
     @property
+    def sandbox_level(self) -> str:
+        """The live process's recorded applied tier, or empty when unmeasured (H14)."""
+        return ""
+
+    @property
     def sandbox_mode(self) -> str | None:
         """The ``agent.sandbox`` tier the process this session runs on was spawned under.
 

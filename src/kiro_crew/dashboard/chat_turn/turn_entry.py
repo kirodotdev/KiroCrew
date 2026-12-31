@@ -267,6 +267,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # once. Set on the turn object here, before any call reaches the seam that
     # writes it, so every reader sees one value.
     turn._turn_usage_persisted = False
+    turn._app_turn_counted = False
+    turn._app_turn_pending = ""
+    turn._app_turn_replayed = False
     # True once this turn's billing is in the slot's total (``_note_turn_billed``). Apart
     # from the row's flag, which stays False when the row could not be written.
     turn._turn_usage_noted = False
@@ -651,6 +654,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     #: An error arm ended the turn and queued no retry. Unlike ``died_notice`` it is set
     #: where no bell rings too: a coded refusal, and a give-up inside a nested turn.
     turn._gave_up = False
+    turn._job_turn_cut = False
 
     # Time-to-first-token clock: starts when the user's message reaches the
     # runner, stops at the first visible model output (text OR thinking chunk).
@@ -1344,6 +1348,24 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     return None
 
 
+def _count_abnormal_app_turn(turn: _ChatTurn) -> None:
+    """Count ``kirocrew.app.turns`` for a turn that ended abnormally for good.
+
+    Nothing is counted when a replay was queued (the replay counts the turn) or the
+    completion event already counted it.
+    """
+    outcome = getattr(turn, "_app_turn_pending", "")
+    if not outcome or turn._app_turn_counted or turn._app_turn_replayed:
+        return
+    from kiro_crew.metrics.feature_usage import record_app_turn
+
+    turn._app_turn_counted = True
+    live = getattr(turn, "client", None)
+    # A session that failed to start has no client; the slot still names its app.
+    app = getattr(turn.slot, "_app", "") if live is None else getattr(live, "owning_app", "")
+    record_app_turn(app, outcome)
+
+
 async def _turn_release_handles(turn: _ChatTurn) -> None:
     """Hand back the turn's hold on its slot: the live handles, the batch latch and
     the state of a retry cycle that ends with the turn."""
@@ -1352,6 +1374,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     slot = turn.slot
     state = turn.state
     _note_unrecorded_billing(turn)
+    _count_abnormal_app_turn(turn)
     # Completion can be bypassed by cancellation, provider errors, or timeouts.
     # Close cards idempotently and retain only bounded terminal records for
     # reconnect replay until the next turn installs a fresh tracker.
