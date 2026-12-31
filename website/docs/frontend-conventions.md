@@ -313,7 +313,7 @@ a filler sentence.
 
 For anyone who writes text that users see on a screen: buttons, settings, tips, empty pages, notifications, confirmations and errors. AI agents follow it too.
 
-The examples come from Kiro Crew. "Before" is an earlier version of a text, and "After" is the better one.
+The examples come from Kiro Crew. "Before" is the text we started from, and "After" is the better one.
 
 ##### Before you write
 
