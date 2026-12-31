@@ -10,6 +10,10 @@ and :func:`install` answers those compiles from it. The gateway's own start does
 same from its boot image (:mod:`kiro_crew.boot_image`), which is far too large for a
 server to open.
 
+One more entry holds a value a module would compute at every start, read with
+:func:`stored`: the committed UI index's search forms (``ui_index_load``), keyed by the
+index text and the source of the code that computes them.
+
 **It is a cache, never a source.** Each entry is keyed by a digest of the exact text
 (and flags) and holds what compiling that text gives, under the interpreter and flags
 the file records. A text the file lacks, a file of another Python or of other flags,
@@ -236,6 +240,27 @@ class _Answers:
                 return compiled
         self.misses += 1
         return None
+
+
+def stored(kind: bytes, text: bytes) -> Any:
+    """The value the fill stored for *text* under *kind* (``codegen_key``), or ``None``.
+
+    For a module that keeps one large value it would otherwise compute at every
+    start (``ui_index_load``'s search forms). Only under ``-X pycache_prefix``, as
+    :func:`install`; the file is opened, read once and closed. Never raises.
+    """
+    if blake2b is None or not sys.pycache_prefix:
+        return None
+    try:
+        reader = _Reader.open(os.path.join(sys.pycache_prefix, FILE_NAME))
+    except Exception:  # noqa: BLE001 - a cache that cannot be used is no cache
+        return None
+    if reader is None:
+        return None
+    try:
+        return reader.value(codegen_key(kind, text))
+    finally:
+        reader.close()
 
 
 def install() -> _Answers | None:
