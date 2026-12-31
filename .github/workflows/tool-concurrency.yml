@@ -45,6 +45,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
@@ -132,39 +133,57 @@ jobs:
           KIROCREW_SKIP_MODEL_DOWNLOAD: ""
         run: .venv/bin/python test/perf/tool_concurrency/make_store.py "$BENCH_BASE/store"
 
-      - name: Run the bench
+      # Throwaway A/B: base (main) and head (the identity fix), in one
+      # job, order rotated by run. Only src/ changes between arms (editable install).
+      - name: Run the bench, two arms
         env:
           HOME: ${{ env.BENCH_BASE }}/home
           KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
           KIRO_HOME: ${{ env.BENCH_BASE }}/kiro
           TMPDIR: ${{ env.BENCH_BASE }}/tmp
+          BASE_SHA: 04f8f53d3b0fb5d02c9a4d990e5f390d555bd6a3
         run: |
           set -o pipefail
-          result="$BENCH_BASE/out/result-${{ matrix.run }}.json"
-          echo "cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg)"
-          .venv/bin/python test/perf/tool_concurrency/bench.py \
-            --store-copy "$BENCH_BASE/store/memory.db" \
-            --member slack-bench --store member-slack-bench \
-            --models "$BENCH_BASE/crew/models" --index-mode on \
-            --shapes per-session --levels 1,5,20 \
-            --tools learn_add,memory_recall --min-single 30 --recall-during 6 \
-            --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}.log"
-          echo "load after $(cut -d' ' -f1-3 /proc/loadavg)"
-          if [ ! -s "$result" ]; then
-            echo "::error::the bench wrote no result"
-            exit 1
-          fi
-          if grep -q '"harness_error"' "$result"; then
-            echo "::error::the bench could not measure every tool; see the summary"
-            exit 1
-          fi
+          head_sha="$(git rev-parse HEAD)"
+          site="$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          cp test/perf/tool_concurrency/benchtrace.py "$site/benchtrace.py"
+          echo "import benchtrace" > "$site/zz_benchtrace.pth"
+          case "${{ matrix.run }}" in
+            1) arms="base head" ;;
+            2) arms="head base" ;;
+            *) arms="base head" ;;
+          esac
+          for arm in $arms; do
+            if [ "$arm" = base ]; then sha="$BASE_SHA"; else sha="$head_sha"; fi
+            git restore --source="$sha" --worktree -- src
+            trace="$BENCH_BASE/out/trace-${{ matrix.run }}/$arm"
+            mkdir -p "$trace"
+            echo "$trace" > "$site/benchtrace.dir"
+            if [ "$arm" = paused ]; then touch "$trace/PAUSE"; fi
+            result="$BENCH_BASE/out/result-${{ matrix.run }}-$arm.json"
+            echo "arm $arm src $sha cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg)"
+            .venv/bin/python test/perf/tool_concurrency/bench.py \
+              --store-copy "$BENCH_BASE/store/memory.db" \
+              --member slack-bench --store member-slack-bench \
+              --models "$BENCH_BASE/crew/models" --index-mode on \
+              --shapes per-session --levels 1,5,20 \
+              --tools learn_add,memory_recall --min-single 30 --recall-during 6 \
+              --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}-$arm.log"
+            echo "arm $arm load after $(cut -d' ' -f1-3 /proc/loadavg)"
+          done
+          git restore --source="$head_sha" --worktree -- src
+          rm -f "$site/zz_benchtrace.pth"
 
       - name: Write this run's table
         if: always()
         run: |
-          if [ -f "$BENCH_BASE/out/result-${{ matrix.run }}.json" ]; then
-            .venv/bin/python test/perf/tool_concurrency/summary.py "$BENCH_BASE/out/result-${{ matrix.run }}.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          for arm in base head; do
+            if [ -f "$BENCH_BASE/out/result-${{ matrix.run }}-$arm.json" ]; then
+              echo "### $arm" >> "$GITHUB_STEP_SUMMARY"
+              .venv/bin/python test/perf/tool_concurrency/summary.py "$BENCH_BASE/out/result-${{ matrix.run }}-$arm.json" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          .venv/bin/python test/perf/tool_concurrency/benchtrace_summary.py "$BENCH_BASE"/out/trace-${{ matrix.run }}/* >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Upload the raw result and log
         if: always()
@@ -197,9 +216,10 @@ jobs:
       - name: Write the table over all runs
         run: |
           shopt -s nullglob
-          files=(results/result-*.json)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "No run produced a result." >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          python3 test/perf/tool_concurrency/summary.py --gate ${files[@]+"${files[@]}"} >> "$GITHUB_STEP_SUMMARY"
+          for arm in base head; do
+            files=(results/result-*-$arm.json)
+            echo "## $arm (${#files[@]} runs)" >> "$GITHUB_STEP_SUMMARY"
+            if [ ${#files[@]} -gt 0 ]; then
+              python3 test/perf/tool_concurrency/summary.py "${files[@]}" >> "$GITHUB_STEP_SUMMARY" || true
+            fi
+          done
