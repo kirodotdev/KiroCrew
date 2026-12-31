@@ -99,7 +99,7 @@ async def deliver(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(chat, "is_member", is_member)
     orch = SimpleNamespace(_cfg=KiroCrewConfig(), dashboard_state=None)
     monkeypatch.setattr(Path, "mkdir", lambda *a, **k: None)
-    await bot_messaging_boot._run_bot_messaging(orch, lambda n: True, chat)
+    await bot_messaging_boot._run_bot_messaging(orch, chat)
     captured["sent"] = sent
     return captured
 

@@ -82,8 +82,14 @@ def _stub(method: str, path: str) -> Callable[[web.Request], Awaitable[web.Strea
 
 
 def register(app: web.Application) -> None:
+    from kiro_crew.dashboard.crew_api_owner import app_route
+
     for method, path in ROUTES:
         handler = _stub(method, path)
+        if (method, path) in APP_ROUTES:
+            # The handlers judge an app themselves; the shell judges it again once the
+            # body is read and before the answer leaves, as on every app-served route.
+            handler = app_route(handler, (method, path))
         if method == "GET":
             app.router.add_get(path, handler)  # and its HEAD
         else:
