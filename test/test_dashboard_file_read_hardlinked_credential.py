@@ -49,6 +49,10 @@ def only_the_test_home(tmp_path, monkeypatch):
     from kiro_crew.security import paths as gate_paths
 
     monkeypatch.setattr(gate_paths, "_wsl_windows_profiles", lambda **_: ((), (), ()))
+    # Nor the host's own /mnt/c/Users: a WSL case turns WSL on itself.
+    from kiro_crew import sandbox_probe
+
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: False)
     return home
 
 
@@ -824,3 +828,26 @@ def test_a_folder_listing_keeps_only_the_names_a_refused_path_asks_for(tmp_path)
     kept = sandbox_aliases._matching_entries(str(folder), memo, threading.Event())
 
     assert {name for names in kept.values() for name in names} == {"npmrc", "NPMRC"}
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX directory modes that bind the test's own user",
+)
+def test_an_unlistable_folder_another_account_owns_keeps_the_literal_name(
+    tmp_path, monkeypatch, only_the_test_home
+):
+    # A second Windows profile or /home: no agent of this user can rename inside it.
+    kube = only_the_test_home / ".kube"
+    kube.mkdir()
+    alias = _hard_linked_notes(tmp_path)
+    assert sandbox_aliases._owned_by_this_user(str(kube)) is True
+    monkeypatch.setattr(sandbox, "_owned_by_this_user", lambda folder: False)
+
+    kube.chmod(0o311)
+    try:
+        refused = _refused(alias)
+    finally:
+        kube.chmod(0o755)
+
+    assert refused is False

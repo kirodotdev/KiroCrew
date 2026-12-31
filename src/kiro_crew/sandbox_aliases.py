@@ -1383,9 +1383,11 @@ def _matching_entries(folder: str, memo: dict, stop: threading.Event) -> dict[st
     The folder is read as a stream and only the entries whose fold a refused path asks for
     (:func:`_spelling_memo`) are kept, so memory follows the matches, not the folder. A folder
     that is not there, or is not a folder, has none. One that cannot be listed raises
-    :class:`_SpellingsUnknown`, except a folder the home sits under (``/``, ``/home``): a
-    multi-user host often makes those unlistable, and the files there are no agent's to
-    rename. Stops, by raising, once *stop* is set.
+    :class:`_SpellingsUnknown` when this user owns it, since an agent running as this user
+    could have made it unlistable and named a credential inside it in another case. A folder
+    another account owns (``/home``, a second Windows profile under ``/mnt/c/Users``) keeps
+    the literal spelling only: no agent of this user can rename anything inside it. Stops,
+    by raising, once *stop* is set.
     """
     _match_fold = str.casefold  # this line's name gate compares casefolded paths
 
@@ -1405,19 +1407,21 @@ def _matching_entries(folder: str, memo: dict, stop: threading.Event) -> dict[st
     except (FileNotFoundError, NotADirectoryError):
         pass
     except (OSError, ValueError) as exc:
-        if not _holds_the_home(folder):
+        if _owned_by_this_user(folder):
             raise _SpellingsUnknown(folder) from exc
     memo[key] = kept
     return kept
 
 
-def _holds_the_home(folder: str) -> bool:
-    """Whether the home folder, as written or as it resolves, sits under *folder*."""
-    home = os.path.expanduser("~")
-    for spelled in {home, os.path.realpath(home)}:
-        if spelled.startswith(folder.rstrip(os.sep) + os.sep) and spelled != folder:
-            return True
-    return False
+def _owned_by_this_user(folder: str) -> bool:
+    """Whether this process's user owns *folder*; ``False`` where there is no uid to compare."""
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return False
+    try:
+        return os.stat(folder).st_uid == getuid()
+    except (OSError, ValueError):
+        return False
 
 
 def _tree_holds(
