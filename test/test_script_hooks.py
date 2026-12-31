@@ -643,13 +643,15 @@ class TestRunScriptHook:
         # NoDefaultCurrentDirectoryInExePath reaches the hook; then the PATH copy
         # runs. The test owns PATH and PATHEXT, so no host setting picks the file.
         # The unset case proves cmd.exe looks in the folder, so the set case is
-        # not vacuous.
+        # not vacuous. Each copy writes a marker next to itself instead of
+        # printing, so output from a host Command Processor AutoRun script cannot
+        # change the verdict.
         work = tmp_path / "work"
         bin_dir = tmp_path / "bin"
         work.mkdir()
         bin_dir.mkdir()
-        (work / "kcprobe.cmd").write_text("@echo planted\r\n")
-        (bin_dir / "kcprobe.cmd").write_text("@echo fallback\r\n")
+        for folder in (work, bin_dir):
+            (folder / "kcprobe.cmd").write_text('@type nul>"%~dp0ran.txt"\r\n')
         monkeypatch.setenv("PATH", str(bin_dir))
         monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
         if user_set_it:
@@ -666,7 +668,10 @@ class TestRunScriptHook:
         result = await run_script_hook(hook, "ctx", cwd=str(work))
 
         assert result.exit_code == 0, result.stderr
-        assert result.stdout.strip() == ("fallback" if user_set_it else "planted")
+        ran = bin_dir if user_set_it else work
+        skipped = work if user_set_it else bin_dir
+        assert (ran / "ran.txt").is_file(), result
+        assert not (skipped / "ran.txt").exists(), result
 
     def test_subprocess_env_excludes_gateway_credentials(self, monkeypatch):
         from kiro_crew.hooks import _hook_subprocess_env
