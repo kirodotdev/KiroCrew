@@ -83,9 +83,17 @@ async def _store_bot_memory(
             # A turn started under read_write keeps its memory-writing session.
             await _stop_narrowed_turns(request, narrowed)
         return await asyncio.to_thread(_store_choice, name, memory)
+    from kiro_crew.apps.bot_grants import read_app_bot_memory
+
+    previous = await asyncio.to_thread(_stored_or_none, read_app_bot_memory, name)
     stored = await asyncio.to_thread(_store_choice, name, memory)
     if stored is not None:
-        await asyncio.to_thread(_set_live_grant, name, memory, caller)
+        try:
+            await asyncio.to_thread(_set_live_grant, name, memory, caller)
+        except (OSError, ValueError):
+            # Reported as not saved, so the next enable must not take it either.
+            await asyncio.to_thread(_store_choice, name, previous or "read")
+            raise
     return stored
 
 

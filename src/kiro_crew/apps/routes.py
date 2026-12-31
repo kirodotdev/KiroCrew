@@ -448,10 +448,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.apps.routes_bot_memory import (  # noqa: F401
         _bot_memory_now,
         _set_live_grant,
-        _store_choice,
-        _stored_or_none,
         _stop_narrowed_turns,
         _store_bot_memory,
+        _store_choice,
+        _stored_or_none,
     )
     from kiro_crew.apps.routes_enable import (  # noqa: F401
         _APP_STATE_BOOT,

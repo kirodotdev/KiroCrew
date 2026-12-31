@@ -236,3 +236,20 @@ async def test_a_narrowing_left_half_done_is_finished_and_its_turns_end(
     assert await _call(_request(tmp_path, "PUT", {"memory": "read"})) == (200, {"memory": "read"})
     stop.assert_awaited_once()
     assert bot_grants.read_app_bot_memory(APP) == "read"
+
+
+@pytest.mark.asyncio
+async def test_a_widening_the_live_grant_refuses_is_not_kept_for_the_next_enable(
+    tmp_path, store, grant, monkeypatch
+):
+    from kiro_crew.apps import bot_grants, crew_api_grant
+
+    def busy(*_a, **_k):
+        raise la.RecordBusy("the grant record is in use")
+
+    monkeypatch.setattr(installed, "set_memory", busy)
+    status, answer = await _call(_request(tmp_path, "PUT", {"memory": "read_write"}))
+    assert (status, answer["code"]) == (500, "bot_memory_not_saved")
+    assert store.memory_setting(grant) == "read"
+    assert bot_grants.read_app_bot_memory(APP) == "read"
+    assert crew_api_grant._bot_memory(APP) == "read"
