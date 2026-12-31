@@ -193,6 +193,35 @@ async def _shared_answer_refused(
     return True
 
 
+async def _chat_user_answer_refused(
+    channel: str, user_id: str, thread_ts: str, tool_name: str, asker: str | None
+) -> bool:
+    """Refuse a ``chat`` user's answer to a question another session asked, BEFORE the
+    card is claimed: their answer only ever reaches their own tool-less session, so the
+    asker would get nothing and the card would be spent. A card whose token names one
+    of their own sessions passes; one with no asker cannot be shown to be theirs, so it
+    is refused too (they can type the answer instead).
+    """
+    from kiro_crew.config.sections_slack import SHARED_TRUST_CHAT
+    from kiro_crew.slack.handler import shared_trust_of
+    from kiro_crew.slack.shared_access import SHARED_CHAT_UNSERVED_TEXT
+    from kiro_crew.slack.shared_chat_turn import owns_chat_session
+
+    if shared_trust_of(user_id) != SHARED_TRUST_CHAT or owns_chat_session(user_id, asker):
+        return False
+    sel().log_tool_invocation(
+        session_key=thread_ts,
+        agent="kirocrew",
+        source="slack",
+        tool_name=tool_name,
+        tool_kind="interaction",
+        outcome="denied",
+        metadata={"reason": "chat_user_other_asker", "channel": channel},
+    )
+    await _tell_user(channel, user_id, thread_ts, SHARED_CHAT_UNSERVED_TEXT)
+    return True
+
+
 async def _shared_destination_refused(
     channel: str,
     user_id: str,
@@ -734,6 +763,8 @@ async def _answer_options(
         if await _shared_destination_refused(
             channel, user_id, thread_ts, tool_name, _early_key, getattr(_early_slot, "key", None)
         ):
+            return
+        if await _chat_user_answer_refused(channel, user_id, thread_ts, tool_name, _early_key):
             return
 
     # One rule, checked before any work: does this control still belong to the

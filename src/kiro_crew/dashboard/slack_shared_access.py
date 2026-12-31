@@ -488,8 +488,13 @@ def drop_shared_user(section: dict, user_id: str) -> None:
     a person added again starts at the default level, not the one they had."""
     section["user_ids"] = [u for u in section["user_ids"] if u != user_id]
     by_user = section.get("trust_by_user")
-    if isinstance(by_user, dict) and user_id in by_user:
-        section["trust_by_user"] = {k: v for k, v in by_user.items() if k != user_id}
+    if isinstance(by_user, dict):
+        # The loader trims each key, so an entry written with spaces is theirs too.
+        kept = {
+            k: v for k, v in by_user.items() if not (isinstance(k, str) and k.strip() == user_id)
+        }
+        if len(kept) != len(by_user):
+            section["trust_by_user"] = kept
 
 
 async def api_shared_access_remove(request: web.Request) -> web.Response:

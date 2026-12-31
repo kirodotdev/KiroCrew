@@ -640,7 +640,11 @@ def test_a_chat_turn_reads_the_live_slack_settings_and_keeps_its_spool_route(mon
     cfg = _cfg()
     cfg.slack.reactions_enabled = False
     cfg.slack.show_thinking = False
-    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
+    # The gateway's live config, never a load on the event loop.
+    monkeypatch.setattr(handler, "_orch_cfg", cfg)
+    monkeypatch.setattr(
+        KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: pytest.fail("loaded"))
+    )
     renderer = MagicMock()
     monkeypatch.setattr(shared_chat_turn, "SlackRenderer", renderer)
     seen: list = []
@@ -777,3 +781,34 @@ def test_removing_a_shared_user_drops_their_trust_override():
     assert section == {"user_ids": [PAL], "trust": "prompt", "trust_by_user": {PAL: "chat"}}
     drop_shared_user(section, "UNOBODY001")
     assert section["trust_by_user"] == {PAL: "chat"}
+
+
+def test_removing_a_shared_user_drops_an_override_written_with_spaces():
+    from kiro_crew.dashboard.slack_shared_access import drop_shared_user
+
+    section = {"user_ids": [FRIEND], "trust_by_user": {f" {FRIEND} ": "owner", PAL: "chat"}}
+    drop_shared_user(section, FRIEND)
+    assert section["trust_by_user"] == {PAL: "chat"}
+
+
+@pytest.mark.parametrize(
+    "level, asker, refused",
+    [
+        ("chat", None, True),
+        ("chat", "dashboard:owner-chat", True),
+        ("chat", f"slack-chat:{FRIEND}:C1:{KEY_TS}", False),
+        ("prompt", None, False),
+    ],
+)
+def test_a_chat_user_cannot_spend_another_sessions_question(monkeypatch, level, asker, refused):
+    from kiro_crew.slack import interactions_options
+
+    _install(monkeypatch, trust=level)
+    told = AsyncMock()
+    monkeypatch.setattr(interactions_options, "_tell_user", told)
+    monkeypatch.setattr(interactions_options, "sel", MagicMock())
+    out = asyncio.run(
+        interactions_options._chat_user_answer_refused("C1", FRIEND, KEY_TS, "options", asker)
+    )
+    assert out is refused
+    assert told.await_count == (1 if refused else 0)

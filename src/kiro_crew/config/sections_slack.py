@@ -260,9 +260,11 @@ class SlackSharedAccessConfig:
         default=DEFAULT_SHARED_TRUST,
         metadata=_meta(
             "Shared User Trust",
-            "What a listed user's tool calls may do without you. prompt (default): every "
-            "tool call asks and they answer it, even under auto or !yolo. owner: they run "
-            "under your approval mode, so auto and !yolo cover them. chat: no tools.",
+            "What a listed user's tool calls may do without you. prompt (default): a tool "
+            "call that asks in Slack asks them, even under auto or !yolo; their own !trust "
+            "covers their own thread, and a linked chat or code channel keeps its own "
+            "approval settings. owner: they run under your approval mode, so auto and "
+            "!yolo cover them. chat: no tools.",
             tags=["slack"],
         ),
     )

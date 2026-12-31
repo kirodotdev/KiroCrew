@@ -36,6 +36,11 @@ def chat_session_key(user_id: str, channel: str, reply_ts: str) -> str:
     return f"{CHAT_SESSION_PREFIX}:{user_id}:{channel}:{reply_ts}"
 
 
+def owns_chat_session(user_id: str, session_key: str | None) -> bool:
+    """Whether *session_key* is one of *user_id*'s own ``chat`` sessions."""
+    return bool(session_key) and str(session_key).startswith(f"{CHAT_SESSION_PREFIX}:{user_id}:")
+
+
 #: The thread part of a flat DM's key (``slack.dm_single_session``): one session per
 #: person in their 1:1 DM, whatever message started a thread.
 FLAT_DM_THREAD = "dm"
@@ -70,9 +75,10 @@ async def run_shared_chat_turn(
     message text is never spooled.
     """
     if reactions_enabled is None or show_thinking is None:
-        from kiro_crew.config.loader import KiroCrewConfig
+        # The gateway's live config, held in memory: no file read on the event loop.
+        from kiro_crew.slack.handler import slack_cfg
 
-        cfg = KiroCrewConfig.load()
+        cfg = slack_cfg()
         if reactions_enabled is None:
             reactions_enabled = cfg.slack.reactions_enabled
         if show_thinking is None:
