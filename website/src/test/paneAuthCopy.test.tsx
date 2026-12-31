@@ -120,7 +120,7 @@ describe('pane auth recovery', () => {
 
     fetchMock.mockResolvedValue(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
     advance(60_000)
-    vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 3_600_000)
+    vi.spyOn(Date, 'now').mockReturnValue(1_000)
     checkSessionExpired(authDenial())
     await vi.waitFor(() => expect(refresh()).toBe(2))
   })
