@@ -189,6 +189,9 @@ def find_brew() -> str | None:
     if found:
         return found
     for p in _BREW_CANDIDATE_PATHS:
+        # macOS automounts /home: a probe there is a directory-service lookup.
+        if platform_compat.IS_MACOS and p.startswith("/home/"):
+            continue
         if os.path.isfile(p) and os.access(p, os.X_OK):
             return p
     return None
@@ -488,7 +491,9 @@ async def transcribe_audio(audio_path: str, stt_config=None) -> str | None:  # t
     if stt_config is None:
         stt_config = await asyncio.to_thread(_load_stt_config)
 
-    if not stt_config.enabled or stt_config.provider == STT_PROVIDER_OFF:
+    from kiro_crew.config.sections_stt import voice_input_on
+
+    if not voice_input_on(stt_config):
         logger.debug("STT disabled in config")
         return None
 
@@ -1223,6 +1228,7 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.transcribe_aws import (  # noqa: F401
+        _ASK_SECS,
         _TRANSCRIBE_MAX_BYTES,
         _TRANSCRIBE_SAMPLE_RATE_HZ,
         _VOCABULARY_ACCESS_DENIED_ERRORS,
@@ -1251,6 +1257,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _use_configured_proxy,
         boto3,
         list_custom_vocabularies,
+        use_proxy,
+        use_waiting_body,
+        waiting_body,
     )
     from kiro_crew.transcribe_ffmpeg import (  # noqa: F401
         _DECODER_DETAIL_MAX_CHARS,

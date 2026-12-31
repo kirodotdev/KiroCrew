@@ -5,6 +5,7 @@
  * If the useEffect cleanup (refs + unmount persist) is removed from ChatPage.tsx,
  * this test FAILS.
  */
+import type { ComponentProps } from 'react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -101,6 +102,7 @@ function renderChatPage(
   chatOverrides: Partial<RootState['chat']> = {},
   connected = false,
   entry = '/chat',
+  surface: Partial<ComponentProps<typeof ChatPage>> = {},
 ) {
   const store = createTestStore({
     dashboard: {
@@ -125,7 +127,7 @@ function renderChatPage(
       <Provider store={store}>
         <ThemeProvider>
           <MemoryRouter initialEntries={[entry]}>
-            <ChatPage mode={mode} />
+            <ChatPage mode={mode} {...surface} />
           </MemoryRouter>
         </ThemeProvider>
       </Provider>
@@ -168,6 +170,23 @@ describe('ChatPage unmount slot persistence (real component)', () => {
     localStorage.removeItem('mc-active-slot-dashboard')
     await act(() => { u2() })
     expect(localStorage.getItem('mc-active-slot-dashboard')).toBe('chat-1')
+    expect(localStorage.getItem('mc-active-slot-chat')).toBe('chat-2')
+  })
+
+  it.each([
+    ['a popout', { embedded: true, embedMode: 'chat', popout: true }],
+    ['the artifact panel', { embedded: true, embedMode: 'chat', noUrlSync: true }],
+    ["an app's panel", { embedded: true }],
+  ] as const)('%s, given its chat, leaves the stored one alone', async (_name, surface) => {
+    localStorage.setItem('mc-active-slot-chat', 'chat-1')
+    const { unmount } = renderChatPage(undefined, 'chat-2', allSlots, {}, false, '/chat', surface)
+    await act(() => { unmount() })
+    expect(localStorage.getItem('mc-active-slot-chat')).toBe('chat-1')
+  })
+
+  it('an embedded chat page that picks its chat still stores it', async () => {
+    const { unmount } = renderChatPage(undefined, 'chat-2', allSlots, {}, false, '/embed/chat', { embedded: true, embedMode: 'chat' })
+    await act(() => { unmount() })
     expect(localStorage.getItem('mc-active-slot-chat')).toBe('chat-2')
   })
 

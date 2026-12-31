@@ -11,6 +11,7 @@ for all of them is the owner-only endpoint that authenticates Register;
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import math
 import os
 from typing import TYPE_CHECKING, Any, Optional
@@ -19,7 +20,13 @@ from kiro_crew import opt2_pycache, platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.env import pinned_gateway_spec_path
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
-from kiro_crew.mcp_gateway import control_proof, folder_scope, launch_approval, socketsec
+from kiro_crew.mcp_gateway import (
+    control_proof,
+    folder_scope,
+    launch_approval,
+    owned_targets,
+    socketsec,
+)
 from kiro_crew.mcp_gateway.admission import Admission
 from kiro_crew.mcp_gateway.daemon import identity as _identity
 from kiro_crew.mcp_gateway.daemon import logger
@@ -35,7 +42,9 @@ from kiro_crew.mcp_gateway.daemon.identity import (
     _bind_agents,
     _bind_token,
     _caller_from_register,
+    _claim_has_stub,
     _confine,
+    _note_unmatched_claim,
     _pid_live_tenants,
     _refresh_bound_agents,
     _release_token,
@@ -47,7 +56,7 @@ from kiro_crew.mcp_gateway.daemon.launch import (
     bound_to_owner_port,
     resolvable_target_stems,
 )
-from kiro_crew.mcp_gateway.daemon.session_describe import describe_session_reply
+from kiro_crew.mcp_gateway.daemon.session_describe import close_holders, describe_session_reply
 from kiro_crew.mcp_gateway.daemon.wire import _write_json_line
 from kiro_crew.mcp_gateway.pool import DRAIN_DEADLINE_SECS, BackendPool
 from kiro_crew.mcp_gateway.prewarm import HotKeyStore
@@ -322,7 +331,15 @@ async def _apply_claim(
             "noop",
             f"claim pid={pid} matched no indexed connection",
         )
+        # Followed up by the heartbeat (``identity._warn_unmatched_claims``), which
+        # names it if the session's stubs never register.
+        _note_unmatched_claim(session_token, updated_caller.session_key, pid)
         return {"type": "claim-noop", "updated": 0, "connections": 0}
+    if session_token and not _claim_has_stub(conns, session_token, shared_pid):
+        # The pid has stubs, but none of this session's: a ``spawn_run`` child
+        # whose stubs have not come (or never will) under a runtime the parent's
+        # stubs already sit in. Followed up the same way as the no-connection case.
+        _note_unmatched_claim(session_token, updated_caller.session_key, pid)
     updated = 0
     skipped = 0
     # PID-recycle guard: the frame's token identifies the process the gateway
@@ -502,9 +519,23 @@ async def _apply_claim(
     return {"type": "claimed", "updated": updated, "connections": len(conns), "skipped": skipped}
 
 
+def _claimed_for(token: str, pid: int) -> bool:
+    """Whether a claim bound *token* to *pid*: its session is a tenant of that runtime."""
+    entry = _identity._TOKEN_BINDINGS.get(token)
+    return entry is not None and entry[1] == pid
+
+
 async def _apply_abort(frame: dict[str, Any], pool: "BackendPool") -> dict[str, Any]:
     """Apply an ``abort`` frame: cancel in-flight requests for all stubs under
     the named PIDs.
+
+    ``stub_session_tokens`` on the frame narrow the abort to those sessions (the
+    stopped one and its sub-agents), as a token narrows a claim: a connection
+    is skipped only when its token is not in the list AND a claim bound that
+    token to the same pid, so it names a co-tenant session of this runtime. Any
+    other token-carrying connection (a nested run whose own runtime sits under
+    this process tree) is cancelled, as before. A tokenless connection, or a frame with no token, keeps
+    the PID-wide behavior.
 
     This is the gateway-authoritative abort path:
     on session hard-stop, the gateway sends abort for the killed runtime's
@@ -520,12 +551,25 @@ async def _apply_abort(frame: dict[str, Any], pool: "BackendPool") -> dict[str, 
         facade._audit_abort_applied([], "no valid pids", "denied")
         return {"type": "abort-rejected", "reason": "no valid pids"}
     reason = str(frame.get("reason", "session hard-stop"))
+    raw_tokens = frame.get("stub_session_tokens")
+    session_tokens = (
+        {t for t in raw_tokens if isinstance(t, str) and t}
+        if isinstance(raw_tokens, list)
+        else set()
+    )
 
     total_cancelled = 0
     affected_stubs = set()
     for pid in pids:
         conns = _CONN_INDEX.get(pid, set())
         for conn in list(conns):
+            if (
+                session_tokens
+                and conn.stub_session_token
+                and conn.stub_session_token not in session_tokens
+                and _claimed_for(conn.stub_session_token, pid)
+            ):
+                continue  # another session on this runtime: its calls are not ours to stop
             affected_stubs.add(conn.stub_uuid)
     # Find backends attached to the affected stubs and cancel their in-flight work
     for backend in pool.all_backends():
@@ -575,6 +619,12 @@ async def _owner_sender_refusal(writer: asyncio.StreamWriter) -> tuple[Optional[
     successor an in-app restart through a supervising launcher leaves running.
     Every connection already passed the same-uid peer gate, which any process at
     this uid passes too, so that gate alone does not say who sent a frame.
+
+    A pid number is recycled by the kernel, so when the owner's start time was
+    read before the bind (``_OWNER_START_TIME``) the owner pid must still carry
+    it: another process that took the number after the owner exited is not the
+    owner, and neither is anything it starts. An owner whose start time could
+    not be read keeps the pid-only rule, as the owner-liveness sweeper does.
     """
     owner = facade._OWNER_PID
     peer_pid = socketsec.get_peer_pid(writer)
@@ -586,6 +636,13 @@ async def _owner_sender_refusal(writer: asyncio.StreamWriter) -> tuple[Optional[
         return None, (
             "the sender's pid cannot be read (this host's socket layer reports no peer pid)"
         )
+    baseline = facade._OWNER_START_TIME
+    if baseline is not None:
+        now = await asyncio.to_thread(facade._get_process_start_id, owner)
+        if now != baseline:
+            return peer_pid, (
+                f"owner pid {owner} no longer runs the process that started this daemon"
+            )
     if peer_pid != owner and not await asyncio.to_thread(
         platform_compat.is_exec_supervisor_of, owner, peer_pid
     ):
@@ -840,89 +897,134 @@ async def _apply_recycle_server(frame: dict[str, Any], pool: BackendPool) -> dic
     }
 
 
-def _replace_targets_refusal(
-    frame: dict[str, Any],
-) -> tuple[str, list[str], set[str], dict[str, str]]:
-    """``(why the frame is refused, servers, their stems, new entries)``; ``""`` when it is not.
+@dataclasses.dataclass(frozen=True)
+class _TargetSwap:
+    """A checked ``replace-targets`` frame."""
 
-    A ``replace-targets`` frame may only swap the launch of servers this daemon
-    already routes, never add or drop one: each named server's stem must be
-    resolvable now and keep at least one entry, and every entry must belong to a
-    named server. A change of the routed set still stops the daemon (the
-    gateway's restart path). Every new launch must also be one the approval store
-    admits, the same filter the gateway runs before a spawn's env
-    (``launch_approval.filter_target_env``); the spawn check still runs too.
+    servers: list[str]
+    #: Servers with a launch now and a new one after: their backends may not stay.
+    changed: list[str]
+    added: list[str]
+    dropped: list[str]
+    #: Stems of every named server: the entries this swap owns.
+    stems: set[str]
+    targets: dict[str, str]
+    #: The new list of servers whose idle backend stays, or ``None``: as it was.
+    keep_alive: list[str] | None
+
+
+def _server_names(value: Any) -> bool:
+    """Whether *value* is a list of usable server names (an empty list is one)."""
+    return isinstance(value, list) and all(
+        isinstance(s, str) and s and len(s) <= _RECYCLE_SERVER_NAME_MAX and s.isprintable()
+        for s in value
+    )
+
+
+def _checked_target_swap(frame: dict[str, Any]) -> tuple[str, _TargetSwap | None]:
+    """``(why the frame is refused, None)``, or ``("", the swap)``.
+
+    Each named server is one of three kinds, and must be what the frame says it is: one
+    named in ``added`` is not routed by this daemon now, one named in ``dropped`` is and
+    gets no entry, and any other is routed and gets at least one. A frame that disagrees
+    with this daemon's own map comes from a gateway with another view of it, and that
+    gateway's restart settles both. Every entry must belong to a named server, and every
+    new launch must be one the approval store admits, the same filter the gateway runs
+    before a spawn's env (``launch_approval.filter_target_env``); the spawn check still
+    runs too.
 
     BLOCKING: reads the approval store.
     """
     servers = frame.get("servers")
     targets = frame.get("targets")
-    if (
-        not isinstance(servers, list)
-        or not servers
-        or not all(
-            isinstance(s, str) and s and len(s) <= _RECYCLE_SERVER_NAME_MAX and s.isprintable()
-            for s in servers
-        )
-    ):
-        return "missing or invalid 'servers'", [], set(), {}
+    if not servers or not _server_names(servers):
+        return "missing or invalid 'servers'", None
     if not isinstance(targets, dict) or not all(
         isinstance(k, str) and isinstance(v, str) and k.isprintable() and v.isprintable()
         for k, v in targets.items()
     ):
-        return "missing or invalid 'targets'", [], set(), {}
-    stems = {launch_approval.target_stem(s) for s in servers}
+        return "missing or invalid 'targets'", None
+    added, dropped = frame.get("added", []), frame.get("dropped", [])
+    keep_alive = frame.get("keep_alive")
+    for label, names in (("added", added), ("dropped", dropped), ("keep_alive", keep_alive)):
+        if names is not None and not _server_names(names):
+            return f"invalid {label!r}", None
+    added, dropped = added or [], dropped or []
+    if set(added) - set(servers) or set(dropped) - set(servers):
+        return "'added' or 'dropped' names a server that 'servers' does not", None
+    stem = launch_approval.target_stem
+    stems = {stem(s) for s in servers}
     for key in targets:
         if (
             not key.startswith("KIROCREW_MCP_TARGET_")
             or launch_approval.target_env_stem(key) not in stems
         ):
-            return f"{key!r} is not a target of a named server", [], set(), {}
+            return f"{key!r} is not a target of a named server", None
     routed = set(resolvable_target_stems())
     given = {launch_approval.target_env_stem(k) for k in targets}
-    if stems - routed:
-        return f"not routed by this daemon: {', '.join(sorted(stems - routed))}", [], set(), {}
-    if stems - given:
-        return f"no new target for: {', '.join(sorted(stems - given))}", [], set(), {}
-    kept, dropped = launch_approval.filter_target_env(targets, launch_approval.load_approvals())
-    if dropped or len(kept) != len(targets):
-        return f"not an approved launch: {', '.join(sorted(dropped)) or 'unknown'}", [], set(), {}
-    return "", list(dict.fromkeys(servers)), stems, dict(targets)
+    new, gone = {stem(s) for s in added}, {stem(s) for s in dropped}
+    for why, found in (
+        ("already routed by this daemon", new & routed),
+        ("not routed by this daemon", stems - new - routed),
+        ("a target for a dropped server", gone & given),
+        ("no new target for", stems - gone - given),
+    ):
+        if found:
+            return f"{why}: {', '.join(sorted(found))}", None
+    kept, refused = launch_approval.filter_target_env(targets, launch_approval.load_approvals())
+    if refused or len(kept) != len(targets):
+        return f"not an approved launch: {', '.join(sorted(refused)) or 'unknown'}", None
+    names = list(dict.fromkeys(servers))
+    return "", _TargetSwap(
+        servers=names,
+        changed=[s for s in names if s not in added and s not in dropped],
+        added=[s for s in names if s in added],
+        dropped=[s for s in names if s in dropped],
+        stems=stems,
+        targets=dict(targets),
+        keep_alive=keep_alive,
+    )
 
 
 async def _apply_replace_targets(
     frame: dict[str, Any], writer: asyncio.StreamWriter, pool: BackendPool
 ) -> dict[str, Any]:
-    """Swap the launch of routed servers in place (the ``replace-targets`` frame).
+    """Change the named servers' targets in place (the ``replace-targets`` frame).
 
-    The gateway sends it when only the launch of servers it already routes moved:
-    their ``KIROCREW_MCP_TARGET_<SERVER>`` entries in this process's environment are
-    replaced and their pooled backends drained as ``recycle-server`` drains them, so
-    the next acquire spawns the new launch. Every other server and every attached
-    stub of another server keep running; before this frame the gateway stopped the
-    whole daemon and reset every open chat for one server's change.
+    The gateway sends it when a server was added to the routed set, left it, or got a
+    new launch: those servers' ``KIROCREW_MCP_TARGET_<SERVER>`` entries in this process's
+    environment are set or emptied, and their pooled backends drained as
+    ``recycle-server`` drains them. The next acquire then spawns the new launch, or finds
+    no target for a dropped server. A dropped server takes no new call, from a chat still
+    attached to it either (``BackendPool.dropped_servers``); the calls already running keep
+    their backend for up to ``DRAIN_DEADLINE_SECS``, and a private one until its chat's turn
+    ends. The gateway's own subscriptions on it stop at once
+    (``session_describe.close_holders``). Every other server, with its backend, its attached
+    stubs and its running calls, is untouched. The answer does not wait for idle backends to
+    end: one that ignores SIGTERM would outlast the gateway's wait for it.
 
     Only the owning gateway or its exec successor may send it, with no fallback to
     the same-uid gate: a daemon that cannot attest its sender refuses it, and the
-    gateway then restarts the daemon as before. SEL-audited both ways.
+    gateway then restarts the daemon. SEL-audited both ways.
     """
     peer_pid, refusal = await _owner_sender_refusal(writer)
-    servers: list[str] = []
-    stems: set[str] = set()
-    targets: dict[str, str] = {}
+    swap: _TargetSwap | None = None
     if not refusal:
-        refusal, servers, stems, targets = await asyncio.to_thread(_replace_targets_refusal, frame)
-    if not refusal:
+        refusal, swap = await asyncio.to_thread(_checked_target_swap, frame)
+    if swap is not None:
         # A connection-private backend is left alone by a drain and would keep
-        # running the old launch for its chat; only a restart ends it.
-        names = {n for s in servers for n in (s, mcp_server_alias(s))}
+        # running the old launch for its chat; only a restart ends it. A dropped
+        # server's private backend ends with its chat's stub, which the gateway
+        # resets once the turn is over.
+        names = {n for s in swap.changed for n in (s, mcp_server_alias(s))}
         private = [b for b in list(pool._exclusive.values()) if b.pool_key.server_name in names]
         if private:
             refusal = f"{len(private)} connection-private backend(s) still run the old launch"
-    if refusal:
+    if refusal or swap is None:
         logger.warning("gatewayd: replace-targets refused: %s", refusal)
         facade._audit_replace_targets(peer_pid, [], "denied", refusal)
         return {"type": "replace-targets-rejected", "reason": refusal}
+    servers = swap.servers
     # Which sessions' stubs registered for these servers, read from the mount
     # ledger before the swap. An open chat that holds one re-attaches under its
     # old pool key and would keep the old launch, args and env, so the gateway
@@ -940,24 +1042,33 @@ async def _apply_replace_targets(
     # New entries first, then the stale ones are emptied, never removed: a
     # resolver thread copying ``os.environ`` meanwhile would raise on a key that
     # vanished under it, and ``_target_spec`` already skips an empty value.
-    stale = [k for k in os.environ if launch_approval.target_env_stem(k) in stems]
-    for key, spec in targets.items():
+    stale = [k for k in os.environ if launch_approval.target_env_stem(k) in swap.stems]
+    for key, spec in swap.targets.items():
         os.environ[key] = spec
     # Windows env names are case-insensitive and read back upper-cased, while the
     # args hash in a key is lower-case hex: compare them folded, or the new entry
     # would be emptied under its other spelling.
-    fresh = {key.upper() for key in targets}
+    fresh = {key.upper() for key in swap.targets}
     for key in stale:
         if key.upper() not in fresh:
             os.environ[key] = ""
+    if swap.keep_alive is not None:
+        pool.keep_alive_servers = frozenset(swap.keep_alive)
+    pool.dropped_servers = (pool.dropped_servers | {mcp_server_alias(s) for s in swap.dropped}) - {
+        mcp_server_alias(s) for s in swap.added
+    }
+    holders = close_holders(swap.dropped)
     evicted = draining = 0
     for server in servers:
         for name in dict.fromkeys((server, mcp_server_alias(server))):
-            drained = await pool.drain_server(name)
+            drained = await pool.drain_server(name, wait=False)
             evicted += drained.evicted
             draining += drained.draining
-    detail = f"evicted={evicted} draining={draining} deadline={int(DRAIN_DEADLINE_SECS)}s"
-    logger.info("gatewayd: replaced the launch of %s (%s)", ", ".join(servers), detail)
+    detail = (
+        f"evicted={evicted} draining={draining} holders_closed={holders} "
+        f"deadline={int(DRAIN_DEADLINE_SECS)}s"
+    )
+    logger.info("gatewayd: changed the target of %s (%s)", ", ".join(servers), detail)
     facade._audit_replace_targets(peer_pid, servers, "allowed", detail)
     return {
         "type": "targets-replaced",
@@ -1119,7 +1230,14 @@ async def _serve_control_frame(
     # Register and initialize of one session's live stub for one server.
     # Read-only; same uid-gated socket.
     if register.get("type") == "describe-session":
-        await _write_json_line(writer, describe_session_reply(register))
+        # A server the gateway owns is described only to the owning gateway itself, the
+        # one sender whose holder may register it (``owned_targets``).
+        from_owner = False
+        server = register.get("server")
+        if isinstance(server, str) and server in owned_targets.offered_names():
+            _peer, owner_refusal = await _owner_sender_refusal(writer)
+            from_owner = not owner_refusal
+        await _write_json_line(writer, describe_session_reply(register, from_owner=from_owner))
         return True
 
     if register.get("type") == "session-mounts":
@@ -1177,8 +1295,8 @@ async def _serve_control_frame(
         return True
 
     # Replace-targets short-circuit (one-shot control connection from the owning
-    # gateway): only the launch of servers this daemon already routes moved, so
-    # their targets are swapped and their pools drained instead of the daemon
+    # gateway): servers were added, dropped or given a new launch, so their
+    # targets are changed and their pools drained instead of the daemon
     # stopping. Trust basis: the strict owner check, no same-uid fallback.
     # Validation and auditing live in ``_apply_replace_targets``.
     if register.get("type") == "replace-targets":

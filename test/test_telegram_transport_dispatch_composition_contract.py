@@ -547,7 +547,9 @@ BASE_MEMBERS = {
     "deliver_spawn_approval": (
         "function",
         "(self, request_id: 'str', description: 'str', "
-        "parent_session_key: 'str') -> 'bool | HostSpawnDecision | None'",
+        "parent_session_key: 'str', *, header: 'str' = '', "
+        "one_time_only: 'bool' = False, on_posted: 'Callable[[], None] | None' = None) "
+        "-> 'bool | HostSpawnDecision | None'",
     ),
     "handle_message": (
         "function",
@@ -1243,7 +1245,7 @@ def test_dashboard_imports_stay_call_time() -> None:
     lazy = re.findall(
         r"^ +from kiro_crew\.dashboard\.[\w.]+ import", _owner_sources()["commands"], re.M
     )
-    assert len(lazy) == 2, "the /kirocrew dashboard handler's two call-time imports"
+    assert len(lazy) == 3, "two in the /kirocrew dashboard handler, one in the /yolo handler"
 
 
 def test_the_seam_import_comment_tells_the_reader_why() -> None:

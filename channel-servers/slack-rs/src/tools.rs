@@ -55,6 +55,13 @@ fn model(name: &'static str, description: impl Into<String>, params: Vec<Param>)
     }
 }
 
+const FMT_HELP: &str = " format: markdown (default; standard Markdown, tables render) or mrkdwn \
+                        (Slack's classic text).";
+
+fn fmt() -> Param {
+    opt("format", "Format", Ty::Str, json!("markdown"))
+}
+
 /// The tools in the Python server's registration order.
 pub fn catalog(reply_only: bool, file_max: u64, real: bool, has_assistant: bool) -> Vec<ToolDef> {
     let conv = || p("conversation", "Conversation");
@@ -68,19 +75,31 @@ pub fn catalog(reply_only: bool, file_max: u64, real: bool, has_assistant: bool)
                 } else {
                     ""
                 }
-            ),
-            vec![conv(), p("text", "Text")],
+            ) + FMT_HELP,
+            vec![conv(), p("text", "Text"), fmt()],
         ),
         model(
             "reply_in_thread",
             "Reply in a Slack thread. thread_id is the id of the thread's top-level message; \
-             passing a top-level message that has no thread yet opens one under it.",
-            vec![conv(), p("thread_id", "Thread Id"), p("text", "Text")],
+             passing a top-level message that has no thread yet opens one under it."
+                .to_string()
+                + FMT_HELP,
+            vec![
+                conv(),
+                p("thread_id", "Thread Id"),
+                p("text", "Text"),
+                fmt(),
+            ],
         ),
         model(
             "update_message",
-            "Edit a message this bot posted.",
-            vec![conv(), p("message_id", "Message Id"), p("text", "Text")],
+            "Edit a message this bot posted.".to_string() + FMT_HELP,
+            vec![
+                conv(),
+                p("message_id", "Message Id"),
+                p("text", "Text"),
+                fmt(),
+            ],
         ),
         model(
             "add_reaction",
@@ -106,7 +125,11 @@ pub fn catalog(reply_only: bool, file_max: u64, real: bool, has_assistant: bool)
             format!(
                 "Upload a file into a Slack conversation, or into a thread when thread_id \
                  is given. path is relative to your work dir, or absolute under the outbox or the \
-                 workspace. Kiro Crew's file_send check runs first; at most {file_max} bytes."
+                 workspace. Kiro Crew's file_send check runs first; at most {file_max} bytes. \
+                 comment is the post's text, standard Markdown up to 12,000 characters. \
+                 message_id is the post's id, for update_message; null means the file was posted but \
+                 Slack did not give the id in time, so its comment shows as plain text; do not upload \
+                 it again."
             ),
             vec![
                 conv(),
@@ -150,18 +173,6 @@ pub fn catalog(reply_only: bool, file_max: u64, real: bool, has_assistant: bool)
             ],
         ));
     }
-    out.push(ToolDef {
-        name: "events_poll",
-        description:
-            "Kiro Crew's events shim only (SEP-3415 events/poll shape): new messages after cursor."
-                .into(),
-        params: vec![
-            opt("name", "Name", Ty::Str, json!("message.received")),
-            opt("cursor", "Cursor", Ty::Str, json!("0")),
-            opt("timeoutMs", "Timeoutms", Ty::Int, json!(30_000)),
-        ],
-        audience: HARNESS,
-    });
     out.push(ToolDef {
         name: "set_posting",
         description: "Kiro Crew only: whether this bot may use the channel now.".into(),

@@ -37,7 +37,7 @@ from typing import Any
 
 from kiro_crew import hooks as hooks_mod
 from kiro_crew import sel as sel_mod
-from kiro_crew.config import KiroCrewConfig
+from kiro_crew.config import KiroCrewConfig, load_memo
 from kiro_crew.hooks import hook_gate_kwargs
 
 logger = logging.getLogger(__name__)
@@ -117,9 +117,10 @@ def refusal_for(
     approval passes any.
     """
     try:
-        manager = hooks_mod.HookManager(
-            hooks_mod.hooks_config_from_config_dict(KiroCrewConfig.load().hooks)
-        )
+        # Every permission request asks, so the config is not rebuilt for it while its
+        # files are unchanged. Read-only: the object is shared across calls.
+        cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
+        manager = hooks_mod.HookManager(hooks_mod.hooks_config_from_config_dict(cfg.hooks))
         counting = hooks_mod.uncounted_gate() if security_only else contextlib.nullcontext()
         with counting:
             decision = manager.on_tool_call(

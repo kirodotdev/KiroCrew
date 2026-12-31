@@ -32,12 +32,15 @@ describe('parseBackgroundTask', () => {
 
   it('keeps a known stop reason and drops an unknown one', () => {
     expect(parseBackgroundTask(rec({ status: 'cancelled', stop_reason: 'memory_watchdog' }))?.stop_reason).toBe('memory_watchdog')
+    for (const reason of ['time_limit', 'run_deadline']) {
+      expect(parseBackgroundTask(rec({ status: 'cancelled', stop_reason: reason }))?.stop_reason).toBe(reason)
+    }
     expect(parseBackgroundTask(rec({ status: 'cancelled', stop_reason: 'gremlins' }))?.stop_reason).toBeNull()
   })
 })
 
 describe('parseBackgroundTaskList', () => {
-  it('shows nothing and offers nothing while the preview is off', () => {
+  it('shows nothing and offers nothing while the gateway says off', () => {
     const list = parseBackgroundTaskList({ enabled: false, actions: { cancel: true, move: true, output: true }, tasks: [rec()] }, SLOT)
     expect(list.enabled).toBe(false)
     expect(list.tasks).toEqual([])
@@ -56,6 +59,66 @@ describe('parseBackgroundTaskList', () => {
     }, SLOT)
     expect(list.tasks.map(t => t.id)).toEqual(['b', 'a'])
     expect(list.wake_paused_until).toBe('2026-12-16T11:00:00Z')
+  })
+})
+
+/** *n* records, the oldest first: each one starts a minute after the one before. */
+function recs(n: number, prefix: string, status: string, from = 0): Record<string, unknown>[] {
+  return Array.from({ length: n }, (_, i) => {
+    const at = new Date(Date.UTC(2026, 11, 16, 0, from + i)).toISOString()
+    return rec({ id: `${prefix}${i}`, status, started_at: at, ended_at: status === 'running' ? null : at })
+  })
+}
+
+describe('the per-chat bound', () => {
+  // The oldest running jobs start before every ended one, so a plain newest-first
+  // cut at 100 is what would drop them.
+  const running = recs(3, 'run-', 'running')
+  const ended = recs(102, 'done-', 'completed', 10)
+
+  it('keeps every running KAS job and only the newest ended ones', () => {
+    const list = parseBackgroundTaskList({ enabled: true, actions: {}, tasks: [...running, ...ended] }, SLOT)
+    const ids = list.tasks.map(t => t.id)
+    expect(ids.filter(id => id.startsWith('run-'))).toEqual(['run-2', 'run-1', 'run-0'])
+    // The running jobs take their room from the bound, as at the gateway.
+    expect(ids.filter(id => id.startsWith('done-'))).toHaveLength(97)
+    expect(ids).not.toContain('done-4')
+    expect(ids).toContain('done-5')
+    expect(ids[0]).toBe('done-101') // still newest start first
+    expect(list.tasks.find(t => t.id === 'run-0')?.can_cancel).toBe(true)
+  })
+
+  it('keeps more running KAS jobs than the bound', () => {
+    const list = parseBackgroundTaskList({ enabled: true, actions: {}, tasks: recs(105, 'run-', 'running') }, SLOT)
+    expect(list.tasks).toHaveLength(105)
+  })
+
+  it('keeps the oldest running task through a live update', () => {
+    const list = parseBackgroundTaskList({ enabled: true, actions: {}, tasks: [...running, ...ended.slice(0, 97)] }, SLOT)
+    expect(list.tasks).toHaveLength(100)
+    const newer = parseBackgroundTask(rec({ id: 'done-new', status: 'completed', started_at: '2026-12-17T00:00:00Z' }))!
+    const next = withTaskUpdate(list, newer)
+    expect(next?.tasks[0].id).toBe('done-new')
+    expect(next?.tasks.map(t => t.id)).toContain('run-0')
+    // As the gateway does, the oldest ended record makes room for the new one.
+    expect(next?.tasks).toHaveLength(100)
+    expect(next?.tasks.map(t => t.id)).not.toContain('done-0')
+  })
+
+  it('drops the oldest ended record when a new running KAS job joins a full list', () => {
+    const list = parseBackgroundTaskList({ enabled: true, backend: 'kas', actions: {}, tasks: ended.slice(0, 100) }, SLOT)
+    const started = parseBackgroundTask(rec({ id: 'run-new', started_at: '2026-12-17T00:00:00Z' }))!
+    const next = withTaskUpdate(list, started)
+    expect(next?.tasks).toHaveLength(100)
+    expect(next?.tasks[0].id).toBe('run-new')
+    expect(next?.tasks.map(t => t.id)).not.toContain('done-0')
+  })
+
+  it('bounds running records of a backend whose running rows the gateway drops', () => {
+    const launched = recs(101, 'claude-', 'running').map(r => ({ ...r, backend: 'claude' }))
+    const list = parseBackgroundTaskList({ enabled: true, backend: 'claude', actions: {}, tasks: launched }, SLOT)
+    expect(list.tasks).toHaveLength(100)
+    expect(list.tasks.map(t => t.id)).not.toContain('claude-0')
   })
 })
 

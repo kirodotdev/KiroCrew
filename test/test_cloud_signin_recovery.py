@@ -1043,10 +1043,10 @@ BASE_BODY = {"profile": "dev", "region": "us-east-1", "size_key": "balanced"}
 
 
 @pytest.fixture(autouse=True)
-def _posix_host(monkeypatch):
+def _posix_host(_floor_monkeypatch):
     """These routes are POSIX-only by design; pin the platform so the host cannot
     turn a success-path assertion into a 400 that is nothing to do with the code."""
-    monkeypatch.setattr(hc.sys, "platform", "linux")
+    _floor_monkeypatch.setattr(hc.sys, "platform", "linux")
 
 
 class _NoSigninThread(threading.Thread):
@@ -1757,7 +1757,7 @@ class TestSigninPromptReprobe:
             "launch_signin",
             "error",
             request_id=job.id,
-            error="could not reach the crew to check its sign-in",
+            error="could not reach the crew to check its sign-in via=page session=- app=- tool=-",
         )
 
     @pytest.mark.parametrize(

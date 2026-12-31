@@ -16,7 +16,7 @@ before anything is drawn or sent:
   another session's refuses with nothing sent, and so does an ``auto`` point
   ``point_click`` resolved to a control whose window moved during the drift walk;
 * an element click is left to the drift check, and a backend without the flag (Linux,
-  the downloaded driver, the fake) keeps today's behaviour.
+  the fake) keeps today's behaviour.
 
 Pinned against the shipped fake, given the flag and a live rect that its snapshots
 record, so moving the window is one assignment.
@@ -44,7 +44,6 @@ from kiro_crew.computer_use import overlay
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use.backend import UnsupportedBackend
-from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.macos_driver import MacOSBackend
 from kiro_crew.computer_use.types import (
@@ -553,7 +552,7 @@ class TestWhichBackendsBindPoints:
 
     @pytest.mark.parametrize(
         "cls",
-        [LinuxBackend, CuaBackend, FakeComputerUseBackend, UnsupportedBackend],
+        [LinuxBackend, FakeComputerUseBackend, UnsupportedBackend],
         ids=lambda cls: cls.__name__,
     )
     def test_every_other_backend_leaves_it_off(self, cls: type) -> None:

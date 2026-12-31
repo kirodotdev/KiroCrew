@@ -452,10 +452,12 @@ def _repair_store_once(self: GatewayOrchestrator, name: str, store: Any, *, fres
         load = resource_status._read_load_per_cpu(os.cpu_count() or 1)
         return load is not None and load < 0.5 and not person_turn_running(self)
 
+    # The embedder loads in this process or a plain child of it, so a low cap
+    # on the gateway's own cgroup holds the backlog as well as agent pressure.
     def memory_ample() -> bool:
         status = resource_status.probe()
         return status.decision_posture == resource_status.POSTURE_AMPLE and not (
-            status.memory_pressure_held
+            status.memory_pressure_held or status.gateway_cap_low
         )
 
     loaded_at = getattr(self, "_memory_backlog_loaded_at", None)
@@ -544,7 +546,7 @@ def _repair_store_once(self: GatewayOrchestrator, name: str, store: Any, *, fres
         if fresh:
             return False
         status = resource_status.probe()
-        if status.under_pressure or status.memory_pressure_held:
+        if status.under_pressure or status.memory_pressure_held or status.gateway_cap_low:
             return True
         return owned and not host_idle()
 

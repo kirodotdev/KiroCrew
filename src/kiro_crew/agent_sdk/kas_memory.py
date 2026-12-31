@@ -11,7 +11,18 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from kiro_crew.acp.kas_memory import MemoryPlan as MemoryPlan
 
-__all__ = ["memory_plan"]
+__all__ = ["crew_reachable_by_others", "memory_plan"]
+
+
+def crew_reachable_by_others() -> bool:
+    """Whether anyone but the local operator can reach this Crew.
+
+    ``acp.kas_memory.crew_reachable_by_others``, for the dashboard: an unreadable
+    sharing state counts as shared.
+    """
+    from kiro_crew.acp import kas_memory
+
+    return kas_memory.crew_reachable_by_others()
 
 
 def memory_plan(

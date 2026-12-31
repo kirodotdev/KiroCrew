@@ -33,6 +33,7 @@ Two halves with deliberately different auth, because they are different acts:
 #   ``agent_panel_snapshot`` -- the picture of a crewmate's own page, ``.../dashboard/snapshot``
 #   ``agent_panel_record`` -- the record door a script cron appends through, ``.../dashboard/record``
 #   ``agent_panel_record_app`` -- the same door for an installed app, ``/api/member-records/{slug}``
+#   ``agent_panel_read_door`` -- the read door a script cron reads its Bot's page through, ``.../dashboard/read``
 
 from __future__ import annotations
 
@@ -59,6 +60,7 @@ from kiro_crew.dashboard.handlers.agent_panel_publish import (
     api_agent_panel_templates,
 )
 from kiro_crew.dashboard.handlers.agent_panel_read import api_member_panel
+from kiro_crew.dashboard.handlers.agent_panel_read_door import api_dashboard_read
 from kiro_crew.dashboard.handlers.agent_panel_record import api_dashboard_record
 from kiro_crew.dashboard.handlers.agent_panel_record_app import api_member_record
 from kiro_crew.dashboard.handlers.agent_panel_snapshot import api_dashboard_snapshot
@@ -101,6 +103,9 @@ def register_agent_panel_routes(app: web.Application) -> None:
     # cookie must not reach it. Its own gate then admits a member-bound script cron
     # and nothing else (``agent_panel_record._resolve_record_writer``).
     app.router.add_post("/api/agent-panel/dashboard/record", api_dashboard_record)
+    # The read door, the record door's twin: the same cron-only gate, and what it answers
+    # is the Bot's own applied page and values, read the way its tab reads them.
+    app.router.add_get("/api/agent-panel/dashboard/read", api_dashboard_read)
     # The drawer's read. NOT under /api/agent-panel: that prefix is
     # strict-internal (MCP-only), and this one is called by the browser.
     app.router.add_get("/api/members/{slug}/panel", api_member_panel)
@@ -120,6 +125,7 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.agent_panel_snapshot",
     "kiro_crew.dashboard.handlers.agent_panel_record",
     "kiro_crew.dashboard.handlers.agent_panel_record_app",
+    "kiro_crew.dashboard.handlers.agent_panel_read_door",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
@@ -149,6 +155,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _page_check,
         _record_refusal,
         _resolve_dashboard_caller,
+        _resolve_view,
+        _sync_refresh,
         _template_matches,
         _template_on_screen,
         _templates_for_agent,
@@ -180,6 +188,18 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_and_compose,
         _with_board_numbers,
         owned_panel_record,
+    )
+    from kiro_crew.dashboard.handlers.agent_panel_read_door import (  # noqa: F401
+        _READ_KEYS,
+        _READ_OPERATION,
+        _body,
+        _empty_body,
+        _field_types,
+        _passed_on,
+        _read_failed,
+        _read_once,
+        _read_template,
+        _template_record,
     )
     from kiro_crew.dashboard.handlers.agent_panel_record import (  # noqa: F401
         _OPERATION,
@@ -261,6 +281,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         custom_record_fits,
         custom_type_name_ok,
     )
+    from kiro_crew.dashboard.handlers import (  # noqa: F401
+        dashboard_view_file,
+        governance_reads,
+        member_dashboard,
+        member_dashboard_fields,
+    )
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         _is_restricted_session,
         member_request_scope,
@@ -273,6 +299,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         skipped_note,
         theme_warnings,
     )
+    from kiro_crew.dashboard.handlers.member_dashboard_page_safe import page_safe_for  # noqa: F401
     from kiro_crew.dashboard.handlers.members import (  # noqa: F401
         _deny_app_caller,
         _member_names_for_slug,

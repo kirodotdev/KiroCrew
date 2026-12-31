@@ -142,6 +142,27 @@ def test_delay_is_derived_from_the_row_s_own_elapsed_time(store, monkeypatch):
     assert seen[0] >= 0.0
 
 
+def test_a_row_shorter_than_a_coarse_clock_tick_still_reads_its_time(store, monkeypatch):
+    """``monotonic()`` steps 15.625 ms on Windows through 3.12, so a few-ms embed read 0
+    and got no delay; the elapsed is read from ``perf_counter()``."""
+    readings = iter([10.0, 10.004])
+
+    class _CoarseClock(_PaceClock):
+        def monotonic(self) -> float:
+            return 5000.0
+
+        def perf_counter(self) -> float:
+            return next(readings)
+
+    slept: list[float] = []
+    monkeypatch.setattr(vm, "time", _CoarseClock(slept.append))
+    monkeypatch.setattr(vm, "bulk_pace_delay", lambda elapsed: elapsed)
+    store.embed_fn = lambda text: [0.5, 0.5, 0.5, 0.5]
+
+    store._embed_bulk_row("a short row", pace=True)
+    assert slept == [pytest.approx(0.004)]
+
+
 def test_semantic_and_lesson_sweeps_are_paced_too(store, sleeps, monkeypatch):
     """All three sweeps share the paced helper, not just the episodic one."""
     monkeypatch.setattr(vm, "bulk_pace_delay", lambda elapsed: 0.01)

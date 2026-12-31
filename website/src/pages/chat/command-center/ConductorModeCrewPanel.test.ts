@@ -337,6 +337,14 @@ describe('crewTree', () => {
     expect(lead.kids[0]).toMatchObject({ needsYou: 1, running: 1, size: 3 })
   })
 
+  it('counts the members below a lead whose last turn got no reply, as the List groups them', () => {
+    const [lead] = crewTree([
+      worker('lead', root), g(worker('sub', 'lead'), 'interrupted'), g(worker('cut', 'sub'), 'interrupted'), g(worker('idle', 'lead'), 'waiting'),
+    ], root)
+    expect(lead).toMatchObject({ interrupted: 2, running: 0, needsYou: 0 })
+    expect(lead.kids[0]).toMatchObject({ interrupted: 1 })
+  })
+
   it('orders siblings by creation time, newest or oldest, and keeps the list order for default', () => {
     const at = (w: CrewWorker, created_at: number): CrewWorker => ({ ...w, created_at })
     const list = [at(worker('a', root), 20), at(worker('b', root), 30), at(worker('c', root), 10), at(worker('a1', 'a'), 2), at(worker('a2', 'a'), 3)]

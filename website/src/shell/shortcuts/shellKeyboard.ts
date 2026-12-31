@@ -14,6 +14,7 @@ import { performAgentSlotSwitch } from '../../lib/agentSwitch'
 import { focusComposerElement, queryComposerOrExpand } from '../../pages/chat/composerFocus'
 import { agentSwitchErrorNotice, agentSwitchFailureNotice, modelSwitchDeferredMessage } from '../../utils/agentSwitchFeedback'
 import { api } from '../../api/client'
+import { pickRefusalNotice, slotApprovalMode } from '../../utils/slotApprovalMode'
 import { newTerminalByChord, toggleTerminalByChord } from '../../lib/terminalChordFocus'
 import { TERMINAL_TAB_COMMAND_EVENT, TOGGLE_SIDE_TERMINAL_EVENT, type TerminalTabCommand } from '../../lib/panelToggleShortcuts'
 import { focusPopout as focusTerminalPopout } from '../../utils/terminalPopout'
@@ -29,6 +30,7 @@ import { modelSupportsEffort } from '../../lib/effort'
 import { useAgents } from '../../hooks/useAgents'
 import { PREVIOUS_PROJECT_UNAVAILABLE, SESSION_FOLDER_UNAVAILABLE_EVENT } from '../../lib/sessionFolderNotice'
 import { DEFAULT_MODE_REFUSED_EVENT } from '../../lib/defaultModeNotice'
+import { readsOfflineNow } from '../../lib/offlineReading'
 
 const REASONING_EFFORT_LEVELS = ['', 'low', 'medium', 'high', 'xhigh', 'max']
 
@@ -44,7 +46,21 @@ function sessionEffortLevels(queryClient: QueryClient, slot: string, model: stri
 }
 // Approval-mode DISCRIMINANTS in escalating order, cycled by keyboard shortcut.
 // Sent to the backend and compared, never rendered — the picker has its own copy.
-const APPROVAL_MODE_LEVELS = ['normal', 'trust_reads', 'trust', 'yolo']
+// YOLO is not one: it is turned on in Settings > Security.
+const APPROVAL_MODE_LEVELS = ['normal', 'trust_reads', 'trust']
+
+/** The mode *slot* is in, as its picker reads it: its own YOLO, Trust or Reads, not the dashboard-wide value. */
+function activeSlotMode(state: ReturnType<typeof store.getState>, slot: string): string {
+  return slotApprovalMode(state.dashboard.approvalMode, state.dashboard.slots?.find(s => s.key === slot))
+}
+
+/** A cycle shortcut's pick the gateway refused with the mode unchanged: say so,
+ *  as the picker does (`pickRefusalNotice`). */
+function reportPickRefusal(r: { meta: { requestStatus: string }; payload?: unknown }): void {
+  if (r.meta.requestStatus !== 'rejected') return
+  const notice = pickRefusalNotice(r.payload)
+  if (notice) store.dispatch(setAgentSwitchNotice(notice))
+}
 
 /**
  * The shell's global keyboard entry points: the shortcuts modal, the command
@@ -178,12 +194,18 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       else window.dispatchEvent(new CustomEvent<TerminalTabCommand>(TERMINAL_TAB_COMMAND_EVENT, { detail: command }))
     }
     : undefined
+  // Offline the pickers and New Chat a shortcut stands for are refused, so the
+  // shortcuts that write to the gateway are too: a create started now would
+  // pause and run on reconnect, and a switch would fail. Local ones stay live.
+  const offlineNow = () => readsOfflineNow(appStore.getState().dashboard)
   useKeyboardShortcuts({ onToggleShortcutsModal: toggleShortcutsModal, onNewChat: () => {
+    if (offlineNow()) return
     const s = appStore.getState()
     newChatMutation.mutate(newChatShortcutArgs(s.dashboard.slots, s.chat.activeSlot, queryClient.getQueryData<ChatFolder[]>(['chat-folders'])))
   }, disabled: shortcutsOpen, off: chordsOff,
     onToggleFocusMode: toggleFocusMode,
     onCycleAgent: () => {
+      if (offlineNow()) return
       const slots = store.getState().dashboard.slots
       const activeSlot = store.getState().chat.activeSlot
       if (!activeSlot || installedAgents.length === 0) return
@@ -198,6 +220,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       if (target) void switchActiveSlotAgent(activeSlot, target)
     },
     onCyclePrevAgent: () => {
+      if (offlineNow()) return
       const slots = store.getState().dashboard.slots
       const activeSlot = store.getState().chat.activeSlot
       if (!activeSlot || installedAgents.length === 0) return
@@ -208,6 +231,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       if (target) void switchActiveSlotAgent(activeSlot, target)
     },
     onCycleReasoningEffort: async () => {
+      if (offlineNow()) return
       const activeSlot = store.getState().chat.activeSlot
       if (!activeSlot) return
       const slots = store.getState().dashboard.slots
@@ -240,6 +264,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       }
     },
     onCyclePrevReasoningEffort: async () => {
+      if (offlineNow()) return
       const activeSlot = store.getState().chat.activeSlot
       if (!activeSlot) return
       const slots = store.getState().dashboard.slots
@@ -269,24 +294,31 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       }
     },
     onCycleApprovalMode: () => {
+      if (offlineNow()) return
       const state = store.getState()
       const activeSlot = state.chat.activeSlot
-      if (!activeSlot) return
-      const current = state.dashboard.approvalMode || 'normal'
-      const idx = APPROVAL_MODE_LEVELS.indexOf(current)
+      // While YOLO is on for the whole gateway the picker is locked; so is the cycle,
+      // since any step from YOLO would turn it off for every chat.
+      if (!activeSlot || state.dashboard.status?.yolo_scope === 'gateway') return
+      const current = activeSlotMode(state, activeSlot)
+      // YOLO sits above the cycle, so one step on from it wraps to its bottom, Normal.
+      const idx = current === 'yolo' ? -1 : APPROVAL_MODE_LEVELS.indexOf(current)
       const next = APPROVAL_MODE_LEVELS[(idx + 1) % APPROVAL_MODE_LEVELS.length]
-      store.dispatch(changeApprovalMode({ mode: next, slot: activeSlot }))
+      void store.dispatch(changeApprovalMode({ mode: next, slot: activeSlot })).then(reportPickRefusal)
     },
     onCyclePrevApprovalMode: () => {
+      if (offlineNow()) return
       const state = store.getState()
       const activeSlot = state.chat.activeSlot
-      if (!activeSlot) return
-      const current = state.dashboard.approvalMode || 'normal'
-      const idx = APPROVAL_MODE_LEVELS.indexOf(current)
+      if (!activeSlot || state.dashboard.status?.yolo_scope === 'gateway') return
+      const current = activeSlotMode(state, activeSlot)
+      // YOLO sits above the cycle, so one step back from it is its top, Trust.
+      const idx = current === 'yolo' ? APPROVAL_MODE_LEVELS.length : APPROVAL_MODE_LEVELS.indexOf(current)
       const prev = APPROVAL_MODE_LEVELS[(idx - 1 + APPROVAL_MODE_LEVELS.length) % APPROVAL_MODE_LEVELS.length]
-      store.dispatch(changeApprovalMode({ mode: prev, slot: activeSlot }))
+      void store.dispatch(changeApprovalMode({ mode: prev, slot: activeSlot })).then(reportPickRefusal)
     },
     onCycleModel: async () => {
+      if (offlineNow()) return
       const activeSlot = store.getState().chat.activeSlot
       if (!activeSlot) return
       // The active session's own list when its harness is not the configured one (see ChatPage).
@@ -325,6 +357,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       }
     },
     onCyclePrevModel: async () => {
+      if (offlineNow()) return
       const activeSlot = store.getState().chat.activeSlot
       if (!activeSlot) return
       // The active session's own list when its harness is not the configured one (see ChatPage).
@@ -393,6 +426,8 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
         const slot = s.chat.activeSlot
         if (!slot) return
         if (getChatPopouts().has(slot)) focusChatPopout(slot)
+        // A new window could not load its chat while offline; focusing one stays.
+        else if (offlineNow()) return
         else openChatPopout(slot, s.dashboard.slots.find(x => x.key === slot)?.title)
       }
       : undefined,

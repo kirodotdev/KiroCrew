@@ -1,0 +1,4 @@
++2
+
+`sleep` joins the read-only allowlist of `readonly_bash`, plus its one-line note: a
+pause then adds no approval card before a read. Table data, no matcher change.

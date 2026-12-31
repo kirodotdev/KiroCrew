@@ -10,11 +10,10 @@
 // App Translocation path. Both look normal at launch — the gateway still spawns,
 // because every write target (logs, pycache, the data home) is redirected to
 // ~/ — so nothing complains. What silently cannot work is the macOS in-place
-// bundle swap: electron-updater does not install on macOS itself, it serves the
-// downloaded zip over a loopback server and delegates to Electron's built-in
-// autoUpdater (Squirrel.Mac), so `quitAndInstall()` still ends in ShipIt
-// replacing the running .app. Neither a read-only DMG mount nor an ephemeral
-// translocated copy is a bundle ShipIt can usefully replace, and
+// bundle swap, whoever does it: the app's own exchange of a prepared update
+// (runtime/update/mac-switch.py), or ShipIt, to which electron-updater hands any
+// other (Squirrel.Mac). Neither a read-only DMG mount nor an ephemeral
+// translocated copy is a bundle they can usefully replace, and
 // electron-updater has no writability or translocation check of its own. The app
 // therefore downloads updates forever and applies none, with no visible reason.
 //
@@ -23,7 +22,7 @@
 // is perfectly writable, so refusing on the path prefix alone would disable
 // updates (and nag) for a legitimately updatable install. The property that
 // actually decides it is whether the directory CONTAINING the bundle can be
-// written, since that is what ShipIt must modify to swap the .app. So the path
+// written, since that is what an install must modify to swap the .app. So the path
 // yields a location, and writability decides the verdict.
 //
 // Translocation is the exception that needs no writability test: even if the
@@ -99,7 +98,26 @@ function appBundlePath(resourcesPath) {
 }
 
 /**
- * The directory ShipIt must be able to write in order to replace this bundle:
+ * The real .app that a translocated copy is a view of, read from `mount` output:
+ * `/Applications/Foo.app on /private/var/.../AppTranslocation/<UUID> (nullfs, ...)`.
+ *
+ * @param {string} resourcesPath  process.resourcesPath of the translocated copy
+ * @param {string} mountTable     what /sbin/mount printed
+ * @returns {string} the source bundle, or "" when no line names it
+ */
+function translocationSource(resourcesPath, mountTable) {
+  if (typeof resourcesPath !== "string" || typeof mountTable !== "string") return "";
+  // /var is a link to /private/var, and either spelling can be handed over.
+  const real = (p) => (p.startsWith("/private/") ? p.slice("/private".length) : p);
+  for (const line of mountTable.split("\n")) {
+    const found = /^(\/.+\.app) on (\/.+\/AppTranslocation\/[^/]+) \(nullfs[,)]/.exec(line);
+    if (found && real(resourcesPath).startsWith(real(found[2]) + "/")) return found[1];
+  }
+  return "";
+}
+
+/**
+ * The directory an install must be able to write in order to replace this bundle:
  * the parent of the .app itself. Given a resourcesPath
  * (`/x/Foo.app/Contents/Resources`) that is `/x`.
  *
@@ -121,7 +139,7 @@ function containingDirForBundle(resourcesPath) {
 }
 
 /**
- * Can Squirrel's in-place bundle swap succeed from this location?
+ * Can an in-place bundle swap succeed from this location?
  *
  * Fail-safe direction is deliberately "allow": only states we can positively
  * identify as un-swappable are refused, so a path we failed to read — or a
@@ -274,6 +292,7 @@ function describeLinuxInstall(kind, { imageWritable = true, packageFormat = "" }
 module.exports = {
   classifyBundleLocation,
   appBundlePath,
+  translocationSource,
   containingDirForBundle,
   canInstallUpdates,
   shouldOfferRelocation,

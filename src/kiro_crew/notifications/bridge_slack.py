@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.notifications.bridge import BridgeTransportUnavailable
 from kiro_crew.notifications.bridge_actions import QUESTION_CHOICES, SLACK_ACTION_PREFIX
 from kiro_crew.notifications.bridge_approval_note import (
@@ -182,8 +183,16 @@ def render_slack_parts(note: Mapping[str, Any]) -> list[str]:
     cuts an entity in half, and each message fits Slack's text limit however much
     the escaping grows it. The deep link is a dashboard-internal path (the bus
     validates it), shown as text after the body.
+
+    The title and the body are scanned as Slack draws them, not only as written,
+    the way the gateway's own Slack replies are (``slack.renderer._display_safe``):
+    Slack renders the markup of ``xoxb-*<rest>*`` away and shows the owner an intact
+    key that the dispatcher's literal scan read as none. Before the slice, so the
+    scan reads each field whole, and before the escape, so a redaction tag is
+    escaped like any other text.
     """
     title, body, url = (_text(note, field) for field in ("title", "body", "url"))
+    title, body = (redact_for_display(text, _redact)[0] for text in (title, body))
     head = f"*{escape_mrkdwn(title)}*" if title else ""
     if note.get("priority") == "critical":
         head = f"{_CRITICAL_MARKER} {head}".rstrip()

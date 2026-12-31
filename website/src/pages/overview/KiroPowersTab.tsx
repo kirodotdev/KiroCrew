@@ -64,7 +64,16 @@ function PowerRow({ rec }: { rec: AgentPluginRecord }) {
   return (
     <Card className="flex flex-col gap-2" data-testid="kiro-power-row">
       <div className="flex items-center gap-2 flex-wrap">
-        <CardTitle className="font-mono">{rec.name}</CardTitle>
+        {/* §5.4: prefer the 1.1.0 displayName, and keep the name it is
+            installed under beside it, since that is what installed.json lists. */}
+        {rec.display_name ? (
+          <>
+            <CardTitle data-testid="kiro-power-display-name">{rec.display_name}</CardTitle>
+            <span className="text-[13px] text-muted font-mono">{rec.name}</span>
+          </>
+        ) : (
+          <CardTitle className="font-mono">{rec.name}</CardTitle>
+        )}
         {rec.version && <span className="text-[13px] text-muted font-mono">{rec.version}</span>}
         <Badge variant="muted" data-testid="kiro-power-not-loaded">{t('pages.overview.kiroPowersTab.not_loaded')}</Badge>
       </div>

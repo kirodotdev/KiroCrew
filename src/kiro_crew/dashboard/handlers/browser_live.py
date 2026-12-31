@@ -52,6 +52,7 @@ from kiro_crew.browser_harness.live_hub import (
 )
 from kiro_crew.browser_harness.takeover import InputEventError
 from kiro_crew.dashboard import full_chat_waits
+from kiro_crew.dashboard.handlers import browser_ask
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_dashboard_request,
@@ -267,7 +268,8 @@ async def api_browser_input_release(request: web.Request) -> web.Response:
     most ``HANDBACK_CHOICE_MAX``); either one too long, or not a string, is 400 and
     nothing is handed back. The answer's ``delivered`` says where they went:
     ``agent`` (its waiting op takes them), ``chat`` (no turn is left to: the card
-    sends them as the person's next message), or ``""``.
+    sends them as the person's next message), or ``""``. A quick ask that waited
+    through the takeover ends with it (``browser_ask.handed_back``).
     """
 
     async def act(hub: LiveHub, key: str, body: dict[str, Any]) -> dict[str, Any] | web.Response:
@@ -284,6 +286,8 @@ async def api_browser_input_release(request: web.Request) -> web.Response:
                     400,
                 )
             said[field] = text
+        # First, so the card never shows the ask again between the two.
+        await browser_ask.handed_back(hub, key)
         delivered = await hub.release(key, note=said.get("note", ""), choice=said.get("choice", ""))
         return {"in_control": False, "delivered": delivered}
 

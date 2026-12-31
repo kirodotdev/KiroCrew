@@ -93,7 +93,7 @@ def test_the_scan_catches_every_import_form(source, importer, is_package):
     "source",
     [
         "from kiro_crew.apps import app_agent_tools",
-        "from kiro_crew.apps.builtins import BUILTIN_NAMES",
+        "from kiro_crew.apps.builtins import _MIGRATED_BUILTINS",
         "import kiro_crew.apps.builtins.design_tweak_other",
     ],
 )

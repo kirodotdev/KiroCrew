@@ -23,7 +23,8 @@ Four mechanisms clean up processes. They are complementary — not redundant.
 3. ``_expire_idle()`` — **periodic** (every ~5 min).
    Kills sessions idle for >``timeout_secs`` (default 60 min) via
    ``reset()`` → ``provider.shutdown()`` → SIGKILL process tree.
-   Protected keys: ``_PERSISTENT_KEYS`` (``_bg`` and ``_hb``).
+   Protected keys: ``_idle_kept_keys`` (``_hb``, and ``_bg`` on a backend whose
+   one-liners run on it).
    Also expires on a second, clock-independent axis: the session's owning
    dashboard slot is gone (``_owner_is_gone``). A ``dashboard:`` key is
    slot-owned by construction; a key of any other shape counts as slot-owned
@@ -71,6 +72,7 @@ from kiro_crew import platform_compat, released_sessions, shutdown_event
 from kiro_crew.config.paths import config_dir
 from kiro_crew.executors import maintenance_executor, subprocess_executor
 from kiro_crew.member_memory_auth import prune_legacy_member_pid_bindings
+from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.metrics.events import SESSION_IDLE_EXPIRED, emit_counter
 from kiro_crew.pycache_gc import PYCACHE_GC_INTERVAL_SECS, prune_pycache
 from kiro_crew.sandbox import cleanup_stale_sandbox_profiles
@@ -81,6 +83,7 @@ from kiro_crew.session_parts.policy import (
     _CHANNEL_PREFIX,
     _PERSISTENT_KEYS,
     _STUCK_TURN_REPORT_SECS,
+    BACKGROUND_KEY,
 )
 from kiro_crew.session_parts.provider_probes import (
     _provider_background_launch,
@@ -116,6 +119,19 @@ logger = logging.getLogger("kiro_crew.session")
 def runtime_reconciler(self: SessionManager) -> Any:
     """The retained runtime reconciler, or ``None`` before the first cleanup tick."""
     return self._cleanup_state_boundary().runtime_reconciler
+
+
+def _idle_kept_keys(bg_has_shared_runtime: bool) -> frozenset[str]:
+    """The persistent sessions the idle sweep never ends.
+
+    ``_bg`` is not one of them on a backend with the shared background runtime: it
+    starts on first use there and no person waits on it. On any other backend every
+    one-liner runs on it, through a handle that holds the session object itself
+    (``_ProviderBgSession``), and a person can wait on one.
+    """
+    if bg_has_shared_runtime:
+        return _PERSISTENT_KEYS - {BACKGROUND_KEY}
+    return _PERSISTENT_KEYS
 
 
 def _cleanup_deps(self: SessionManager) -> CleanupDeps:
@@ -170,6 +186,7 @@ def _cleanup_deps(self: SessionManager) -> CleanupDeps:
         provider_has_active_turn=lambda provider: _provider_has_active_turn(provider),
         emit_counter=lambda event, dimensions: emit_counter(event, dimensions),
         get_persistent_keys=lambda: _PERSISTENT_KEYS,
+        idle_kept_keys=lambda: _idle_kept_keys(self._bg_backend_supports_runtime()),
         provider_background_launch=lambda provider: _provider_background_launch(provider),
         get_channel_prefix=lambda: _CHANNEL_PREFIX,
         get_stuck_turn_report_secs=lambda: _STUCK_TURN_REPORT_SECS,
@@ -289,7 +306,10 @@ def set_idle_hold(
     The idle sweep adds what they name to ``session.idle_exempt_keys`` for that
     sweep only, and asks again just before each idle reset; nothing is written to
     the config. ``remove_if_unclaimed`` (the pre-warm limit and eviction) keeps a
-    key one names too. Nothing else asks: a held session whose slot has closed is
+    key one names too. A ``soft`` rotation (``session_compaction_rotation.rotate``)
+    is the third reader: it restarts nothing while one names the key. If one names it
+    before the rotation commits, ``native`` compacts instead; if later, the rotation
+    answers ``busy``. Nothing else asks: a held session whose slot has closed is
     still reaped as orphaned, and the RSS recycle never asks. Each source has a
     *name*, and the hold is the union of every installed source: the dashboard
     installs one for chats whose Kiro Workflows run is working or waiting on a
@@ -439,6 +459,19 @@ async def _cleanup_loop(self: SessionManager) -> None:
 def set_active_dashboard_slots(self: SessionManager, slot_keys: set[str]) -> None:
     """Publish the live dashboard slot set for orphan-session expiry."""
     self._cleanup_boundary().set_active_dashboard_slots(slot_keys)
+
+
+def add_active_dashboard_slot(self: SessionManager, slot_key: str) -> None:
+    """Publish one more live dashboard slot, beside the set already published.
+
+    The slot is recorded as an owner exactly as :func:`set_active_dashboard_slots`
+    records each of its keys. Nothing is pruned here: the caller publishes the whole
+    set once its bulk work is done.
+    """
+    state = self._cleanup_state_boundary()
+    state.active_dashboard_slots = {*(state.active_dashboard_slots or ()), slot_key}
+    if not is_channel_session_key(slot_key):
+        state.slot_owned_keys.add(slot_key)
 
 
 async def _expire_idle(self: SessionManager, timeout_secs: int) -> None:

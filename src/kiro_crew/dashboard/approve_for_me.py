@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import functools
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk import kas_approve_for_me
 from kiro_crew.approval_mode_policy import APPROVE_FOR_ME_MODE, session_mode_permitted
@@ -81,6 +81,13 @@ def profile_binds(session_key: str, agent: str = "") -> bool:
         return True
 
 
+def _slot_asks_nobody(slot: Any) -> bool:
+    """A Bot's running turn that asks nobody (``background_tasks.running_asks_nobody``)."""
+    from kiro_crew.dashboard.background_tasks import running_asks_nobody
+
+    return running_asks_nobody(slot)
+
+
 def owner_allows(state: DashboardState, session_key: str) -> bool:
     """Whether *session_key*'s approve-for-me may stay on. Memory reads only."""
     if not approve_for_me_permitted():
@@ -107,6 +114,9 @@ def owner_allows(state: DashboardState, session_key: str) -> bool:
         if isinstance(agent, str) and agent and profile_binds(session_key, agent):
             return False
         if getattr(slot, "running", False) and not turn_is_owners(slot):
+            return False
+        if _slot_asks_nobody(slot):
+            # Only while the turn runs: an idle picker shows the owner's own choice.
             return False
         if slot._trust or slot._trust_reads or slot._trust_scope:
             return False

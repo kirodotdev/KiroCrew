@@ -1,5 +1,6 @@
-import type { MutableRefObject } from 'react'
+import { useSyncExternalStore, type MutableRefObject } from 'react'
 
+import { getQuietOutage, subscribeTransportOutage } from '../../../api/transportHealth'
 import type { pendingQuestionFor } from '../../../store/chatSlice'
 import type { ChatMessage } from '../../../types'
 import type { useKnowledgeFetch } from '../useKnowledgeFetch'
@@ -12,6 +13,15 @@ interface WelcomeStateOptions {
   sendingRef: MutableRefObject<boolean>
   knowledgeFetch: ReturnType<typeof useKnowledgeFetch>
   pendingQuestion: ReturnType<typeof pendingQuestionFor>
+}
+
+/**
+ * True while a chat that holds messages has none on screen because the gateway is
+ * away: it is still loading, not a new chat, so the welcome screen must not say so.
+ */
+export function useTranscriptAway(slots: ReadonlyArray<{ key: string; messages: number }>, activeSlot: string | null, shown: number): boolean {
+  const away = useSyncExternalStore(subscribeTransportOutage, getQuietOutage) !== 0
+  return away && shown === 0 && (slots.find(s => s.key === activeSlot)?.messages ?? 0) > 0
 }
 
 /** Whether the empty-transcript welcome screen shows. */

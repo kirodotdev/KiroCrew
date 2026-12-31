@@ -48,6 +48,8 @@ vi.mock('../chat-core/composer/Composer', () => ({ useComposerDraftText: () => n
 vi.mock('../composerActions/useComposerActionItems', () => ({ useComposerActionItems: () => [] }))
 vi.mock('./chat/McpLoadingBar', () => ({ default: () => null }))
 vi.mock('./chat/SubagentProgressBar', () => ({ default: () => null }))
+// Background tasks are always on now; the dock has its own tests (ActivityDock.test.tsx).
+vi.mock('./chat/backgroundTasks/ActivityDock', () => ({ default: () => null }))
 vi.mock('./chat/TaskProgressBar', () => ({ default: () => null }))
 vi.mock('./chat/WorkflowProgressBar', () => ({ default: () => null }))
 vi.mock('./chat/KnowledgePicker', () => ({ KnowledgePicker: (p: Captured) => { seen.knowledge = p; return null } }))

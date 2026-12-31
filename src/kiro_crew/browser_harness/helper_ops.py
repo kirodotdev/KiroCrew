@@ -151,3 +151,30 @@ async def wait_for_network_idle(ctx: _ops.OpContext, args: dict[str, Any]) -> di
     if await ctx.helper("wait_for_network_idle", timeout=timeout, idle_ms=idle_ms):
         return {"ok": True, "idle_ms": idle_ms}
     return _ops.refusal("wait_timeout", f"the page was still loading requests after {timeout:g}s")
+
+
+async def locate(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
+    """Where each of ``texts`` is drawn: ``found`` lists ``{text, boxes}`` in order."""
+    texts = args.get("texts")
+    if (
+        not isinstance(texts, list)
+        or not 0 < len(texts) <= _ops.LOCATE_TEXTS_CAP
+        or not all(isinstance(t, str) and 0 < len(t) <= _ops.LOCATE_TEXT_CHARS for t in texts)
+    ):
+        return _ops.refusal(
+            "bad_texts",
+            f"texts must be 1-{_ops.LOCATE_TEXTS_CAP} strings of 1-{_ops.LOCATE_TEXT_CHARS} characters",
+        )
+    await _ops._step(ctx, "Find text on the page")
+    data = await _ops._page(ctx, "locate", texts, _ops.LOCATE_BOXES_CAP)
+    raw = data.get("found") if isinstance(data, dict) else None
+    if not isinstance(raw, list) or len(raw) != len(texts):
+        return _ops.refusal("locate_error", "the page answered no positions")
+    found = []
+    for text, entry in zip(texts, raw):
+        boxes = entry.get("boxes") if isinstance(entry, dict) else None
+        kept = [
+            b for b in map(_ops._box, boxes if isinstance(boxes, list) else []) if b is not None
+        ]
+        found.append({"text": text, "boxes": kept[: _ops.LOCATE_BOXES_CAP]})
+    return {"ok": True, "found": found}

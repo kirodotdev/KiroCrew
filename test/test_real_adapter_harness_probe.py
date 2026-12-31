@@ -47,6 +47,8 @@ from pathlib import Path
 import pytest
 from real_adapter_gate import GOOSE_PIN, MANIFEST_DIR, require_real_adapter
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout
+
 ROOT = Path(__file__).resolve().parents[1]
 PROBE_DIR = MANIFEST_DIR / "harness_probe"
 EXPECTATIONS = json.loads((PROBE_DIR / "expectations.json").read_text(encoding="utf-8"))
@@ -147,7 +149,7 @@ SMOKE_CASE_IDS = tuple(f"{backend}-{scenario}" for backend, scenario in SMOKE_CA
 #: Each run once, kept even when it failed, timed out or wrote no record, so its
 #: checks do not start the harness again; every return from ``_run`` re-asserts
 #: ``ok`` through ``_checked``.
-_RUNS: dict[tuple[str, bool, str], dict] = {}
+_RUNS: dict[tuple[str, bool, str, str], dict] = {}
 
 
 def _checked(backend: str, result: dict) -> dict:
@@ -163,7 +165,7 @@ def _tail(stream: str | bytes | None) -> str:
     return (stream or "")[-3000:]
 
 
-def _failed(key: tuple[str, bool, str], error: str) -> dict:
+def _failed(key: tuple[str, bool, str, str], error: str) -> dict:
     """Cache a run that produced no record, then refuse it like any failed run."""
     _RUNS[key] = {"ok": False, "error": error}
     return _checked(key[0], _RUNS[key])
@@ -177,13 +179,15 @@ def _run(
     run_s: float = 600.0,
     toolless: bool = False,
     script: str = "drive.py",
+    claude_cli: str = "",
 ) -> dict:
     """The one probe run for *backend*, shared by its four checks.
 
     *toolless* is a second run whose spec mounts nothing (``PROBE_TOOLLESS``).
     *script* is the file in ``harness_probe/`` that runs, ``drive.py`` unless a
-    check needs its own scenario; each writes ``<root>/out.json``."""
-    key = (backend, toolless, script)
+    check needs its own scenario; each writes ``<root>/out.json``. *claude_cli* names
+    the ``claude`` wrapper a claude run starts (``PROBE_CLAUDE_CLI``)."""
+    key = (backend, toolless, script, claude_cli)
     if key in _RUNS:
         return _checked(backend, _RUNS[key])
     entries = {}
@@ -193,9 +197,8 @@ def _run(
         entries[env] = resolved
     node = shutil.which("node")
     require_real_adapter(node, what="node", install="install Node 22 or newer")
-    root = tmp_path_factory.mktemp(
-        f"probe-{backend}{'-toolless' if toolless else ''}-{Path(script).stem}"
-    )
+    suffix = ("-toolless" if toolless else "") + (f"-{claude_cli}" if claude_cli else "")
+    root = tmp_path_factory.mktemp(f"probe-{backend}{suffix}-{Path(script).stem}")
     home, crew, work = root / "home", root / "crew", root / "work"
     for path in (home, crew, work, root / "tmp"):
         path.mkdir()
@@ -230,6 +233,8 @@ def _run(
         # Windows reads the home from USERPROFILE, not HOME: without it,
         # Path.home() in the ACP client stack raises before the driver writes out.json.
         "USERPROFILE": str(home),
+        # The account's own home on Windows, which the driver refuses to write.
+        **{name: os.environ[name] for name in ("HOMEDRIVE", "HOMEPATH") if name in os.environ},
         "USER": "probe",
         "LANG": "C.UTF-8",
         "TERM": "dumb",
@@ -249,6 +254,7 @@ def _run(
         "DO_NOT_TRACK": "1",
         "PROBE_SANDBOX_STAND_IN": os.environ.get("PROBE_SANDBOX_STAND_IN", ""),
         "PROBE_TOOLLESS": "1" if toolless else "0",
+        "PROBE_CLAUDE_CLI": claude_cli,
         **entries,
     }
     # A hung harness costs *run_s* once: the failure is cached like a failed record,
@@ -390,19 +396,183 @@ def test_a_claude_session_that_asked_no_mode_asks_crew_before_an_mcp_call(tmp_pa
     assert run["mcp_stop_reason"] == "end_turn", run
 
 
-def test_the_codex_session_waits_for_every_mcp_server_before_its_turn(monkeypatch, tmp_path):
-    """The probe's mount wait sees only the probe servers, so codex's own
-    startup wait is what keeps a slow kirocrew-core's tools on the measured request.
-    The driver asks for it on top of whatever meta the client already sends."""
-    import importlib.util
-    from types import SimpleNamespace
+def _settings_over_stdin(argv: list[str]) -> bool:
+    """Whether a Claude Code start asked for its settings in the initialize request."""
+    fields = [a.split("=", 1)[1] for a in argv if a.startswith("--initialize-fields=")]
+    fields += [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--initialize-fields"]
+    return any("settings" in field.split(",") for field in fields)
 
-    monkeypatch.setattr(sys, "argv", ["drive.py", "codex", str(tmp_path)])
+
+def _settings_in_flag(argv: list[str]) -> bool:
+    """Whether a start carries the session's settings in ``--settings``. The wrapper
+    records the argv it was given, before a launcher's own ``--settings``."""
+    return any(a == "--settings" or a.startswith("--settings=") for a in argv)
+
+
+#: The Claude delivery scenarios run on one worker, one after another, as the lane runs them.
+_CLAUDE_DELIVERY_GROUP = "claude-settings-delivery"
+
+
+def _claude_scenario(tmp_path_factory: pytest.TempPathFactory, mode: str) -> dict:
+    """One Claude delivery scenario's run behind the *mode* wrapper (``PROBE_CLAUDE_CLI``),
+    bounded by half the test's own timeout so a stalled run names its scenario."""
+    return _run("claude", tmp_path_factory, claude_cli=mode, run_s=default_timeout())
+
+
+def _claude_turn(run: dict) -> list[list[str]]:
+    """The run's Claude Code session starts, once its turn reached the loopback model.
+
+    The adapter's ``claude auth status --json`` probe is left out: it passes the
+    session's settings in ``--settings`` on every release, and a failure there only
+    leaves the reported sign-in unrefreshed (``auth-status-reporter.js``)."""
+    assert "request" in run, f"claude: no model request: {run.get('turn_error')}"
+    starts = [argv for argv in run["claude_starts"] if "auth" not in argv]
+    assert starts, "claude: the wrapper recorded no Claude Code session start"
+    return starts
+
+
+def test_the_claude_wrapper_names_an_adapter_outside_an_npm_install(tmp_path):
+    """A shim outside ``node_modules`` has no agent SDK beside it: the driver says which
+    variable to fix instead of stopping on ``StopIteration``."""
+    shim = tmp_path / "claude-agent-acp"
+    shim.write_text("#!/bin/sh\n", encoding="utf-8")
+    script = (
+        "import runpy, sys; "
+        f"sys.argv = ['drive.py', 'claude', {str(tmp_path)!r}]; "
+        f"runpy.run_path({str(PROBE_DIR / 'drive.py')!r}, run_name='probe')"
+        "['wrap_claude_code']('record')"
+    )
+    env = {**os.environ, "HOME": str(tmp_path), "CLAUDE_AGENT_ACP_BIN": str(shim)}
+    completed = subprocess.run(
+        # -B and the temp cwd: the driver imports its sibling stub_model, whose bytecode
+        # cache would otherwise land in the checkout.
+        [sys.executable, "-B", "-c", script],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=FALLBACK_TIMEOUT_SECS,
+        check=False,
+    )
+    assert completed.returncode == 1, completed.stderr
+    assert "CLAUDE_AGENT_ACP_BIN" in completed.stderr
+    assert "StopIteration" not in completed.stderr
+
+
+@pytest.mark.real_adapter
+@pytest.mark.xdist_group(_CLAUDE_DELIVERY_GROUP)
+def test_claude_session_settings_go_over_stdin(tmp_path_factory):
+    """No session settings on the command line, so their size cannot fail the spawn
+    with ``E2BIG``."""
+    starts = _claude_turn(_claude_scenario(tmp_path_factory, "record"))
+    assert all(_settings_over_stdin(argv) for argv in starts), starts
+    assert not any(_settings_in_flag(argv) for argv in starts), starts
+
+
+@pytest.mark.real_adapter
+@pytest.mark.xdist_group(_CLAUDE_DELIVERY_GROUP)
+def test_claude_behind_a_launcher_that_adds_settings_still_runs_its_turn(tmp_path_factory):
+    """Claude Code refuses stdin settings beside the launcher's ``--settings``,
+    and the session starts again with them in the flag."""
+    starts = _claude_turn(_claude_scenario(tmp_path_factory, "adds-settings"))
+    assert _settings_over_stdin(starts[0]), starts
+    assert _settings_in_flag(starts[-1]), starts
+    assert not _settings_over_stdin(starts[-1]), starts
+
+
+@pytest.mark.real_adapter
+@pytest.mark.xdist_group(_CLAUDE_DELIVERY_GROUP)
+def test_claude_code_without_stdin_settings_still_runs_its_turn(tmp_path_factory):
+    """A Claude Code older than 2.1.328 has no ``--initialize-fields=settings``."""
+    starts = _claude_turn(_claude_scenario(tmp_path_factory, "old-cli"))
+    assert _settings_over_stdin(starts[0]), starts
+    assert _settings_in_flag(starts[-1]) and not _settings_over_stdin(starts[-1]), starts
+
+
+@pytest.mark.real_adapter
+@pytest.mark.xdist_group(_CLAUDE_DELIVERY_GROUP)
+def test_a_resumed_claude_chat_behind_such_a_launcher_loads_its_session(tmp_path_factory):
+    """claude-agent-acp starts Claude Code for ``session/load`` as for ``session/new``,
+    so the launcher refuses the resume over stdin, and the next attempt loads the same
+    session in the flag."""
+    run = _claude_scenario(tmp_path_factory, "resume-adds-settings")
+    assert (run["resumed"], run["resumed_session"]) == (True, run["first_session"]), run
+    starts = [a for a in run["claude_starts"] if "auth" not in a][run["first_starts"] :]
+    resumes = [a for a in starts if any(x.startswith("--resume") for x in a)]
+    assert resumes and _settings_over_stdin(resumes[0]), starts
+    assert _settings_in_flag(resumes[-1]) and not _settings_over_stdin(resumes[-1]), starts
+    assert sum(1 for a in starts if _settings_over_stdin(a)) <= 2, starts
+
+
+def _load_drive(monkeypatch, tmp_path, backend: str):
+    """``drive.py`` as a module, with the argv and home its own process would have."""
+    import importlib.util
+
+    monkeypatch.setattr(sys, "argv", ["drive.py", backend, str(tmp_path)])
     monkeypatch.setattr(sys, "path", list(sys.path))  # drive.py prepends its own dir
     monkeypatch.setenv("HOME", str(tmp_path))
     spec = importlib.util.spec_from_file_location("probe_drive", PROBE_DIR / "drive.py")
     drive = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(drive)
+    return drive
+
+
+def test_a_start_that_stalls_once_reaches_crews_own_retry(monkeypatch, tmp_path):
+    """Crew's client starts a fresh process when a harness never answers. No timer of
+    the driver's may end the run before that, or one stalled start fails every check
+    that reads the run. The loop's clock is moved, so no real time passes."""
+    import asyncio
+    import inspect
+
+    import kiro_crew.acp.client as client_mod
+    from kiro_crew.acp.client_timeouts import _INIT_TIMEOUT
+    from kiro_crew.acp.transport_errors import AcpTimeoutError
+
+    drive = _load_drive(monkeypatch, tmp_path, "goose")
+    monkeypatch.setattr(drive, "TOOLLESS", True)  # no probe servers to wait for
+    monkeypatch.setenv("PROBE_NO_TURN", "1")
+    client = client_mod.AcpClient(work_dir=tmp_path, acp_backend="goose")
+    loop = asyncio.new_event_loop()
+    real_time, skipped, starts = loop.time, [], []
+
+    async def spawn():
+        starts.append("spawn")
+
+    async def initialize():
+        # Each start spends the client's whole window; only the first is a stall.
+        skipped.append(_INIT_TIMEOUT)
+        for _ in range(3):  # loop passes in which an expired timer would cancel this
+            await asyncio.sleep(0)
+        if len(starts) == 1:
+            raise AcpTimeoutError(message="ACP session/new timed out")
+
+    async def nothing():
+        return None
+
+    monkeypatch.setattr(loop, "time", lambda: real_time() + sum(skipped))
+    monkeypatch.setattr(client, "_spawn", spawn)
+    monkeypatch.setattr(client, "_initialize_session", initialize)
+    for name in ("_snapshot_process_tree", "_cleanup_failed_live_spawn", "shutdown"):
+        monkeypatch.setattr(client, name, nothing)
+    monkeypatch.setattr(client_mod, "AcpClient", lambda **_kwargs: client)
+    try:
+        assert loop.run_until_complete(drive.drive_client()) == {}
+    finally:
+        loop.close()
+
+    assert starts == ["spawn", "spawn"]
+    # The run's lost-run ceiling leaves room for both windows.
+    assert inspect.signature(_run).parameters["run_s"].default > sum(skipped)
+
+
+def test_the_codex_session_waits_for_every_mcp_server_before_its_turn(monkeypatch, tmp_path):
+    """The probe's mount wait sees only the probe servers, so codex's own
+    startup wait is what keeps a slow kirocrew-core's tools on the measured request.
+    The driver asks for it on top of whatever meta the client already sends."""
+    from types import SimpleNamespace
+
+    drive = _load_drive(monkeypatch, tmp_path, "codex")
 
     calls = []
 

@@ -64,14 +64,17 @@ async def _reply_in_thread(session_key: str) -> None:
         await task
 
 
-def _voice_applier():
+def _voice_applier(state=None):
     from aiohttp import web
 
     from kiro_crew.dashboard.server import _register_config_watch
 
     app = web.Application()
-    state = SimpleNamespace(
-        workflow_service=None, channel_manager=None, set_dynamic_cards_enabled=MagicMock()
+    state = state or SimpleNamespace(
+        workflow_service=None,
+        channel_manager=None,
+        set_dynamic_cards_enabled=MagicMock(),
+        push_refresh=MagicMock(),
     )
     _register_config_watch(app, state, None)
     subs = {s.name: s for s in app["config_watch_subscriptions"]}
@@ -107,6 +110,34 @@ async def test_config_change_stops_audio_in_a_thread(tmp_path, monkeypatch, voic
     await _voice_applier()(_change("voice_reply.enabled"))
     await _reply_in_thread("slack:1.0")
     assert voice_on == []
+
+
+@pytest.mark.asyncio
+async def test_applied_change_tells_open_tabs_to_reread_voice(tmp_path, monkeypatch, voice_on):
+    """A tab reads auto-speak once at connect: the gateway must say when it moved."""
+    _write(tmp_path, monkeypatch, json.dumps({"voice_reply": {"auto_speak": False}}))
+    state = SimpleNamespace(
+        workflow_service=None,
+        channel_manager=None,
+        set_dynamic_cards_enabled=MagicMock(),
+        push_refresh=MagicMock(),
+    )
+    await _voice_applier(state)(_change("voice_reply.auto_speak"))
+    state.push_refresh.assert_called_once_with("voice")
+
+
+@pytest.mark.asyncio
+async def test_a_deferred_change_tells_no_tab(tmp_path, monkeypatch, voice_on):
+    _write(tmp_path, monkeypatch, '{"voice_reply": {"auto_sp')
+    state = SimpleNamespace(
+        workflow_service=None,
+        channel_manager=None,
+        set_dynamic_cards_enabled=MagicMock(),
+        push_refresh=MagicMock(),
+    )
+    with pytest.raises(ConfigDeferred):
+        await _voice_applier(state)(_change("voice_reply.auto_speak"))
+    state.push_refresh.assert_not_called()
 
 
 @pytest.mark.asyncio

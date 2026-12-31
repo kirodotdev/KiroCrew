@@ -166,6 +166,7 @@ function windowsHarness(port) {
     processRef: {
       platform: "win32",
       arch: "x64",
+      pid: 4321,
       env: { KIROCREW_HOME: "/virtual/kirocrew-home" },
       resourcesPath: "/virtual/resources",
       kill() { throw new Error("process kill must not run in this harness"); },
@@ -332,6 +333,32 @@ test("a dialog Retry after a spawn error with no exit starts a new gateway", asy
   built.mainWindow.destroyed = true;
 });
 
+// The failed spawn posted nothing, so last night's bell entry goes to the gateway
+// the dialog's Retry starts.
+test("a dialog Retry after a spawn error carries the overnight notice", async () => {
+  const built = windowsHarness(await freePort());
+  built.store.data.overnightUpdateNotice = "2.0.0";
+  await bootOwnGateway(built);
+  assert.strictEqual(built.spawnCalls[0][2].env.KIROCREW_OVERNIGHT_NOT_INSTALLED, "2.0.0");
+  const enoent = Object.assign(new Error("spawn kirocrew ENOENT"), { code: "ENOENT" });
+  built.spawnCalls[0].child.emit("error", enoent);
+
+  const tab = fakeAppWindow();
+  built.supervisor.connect(tab);
+  await settle(built.timers);
+  assert.strictEqual(built.dialogs.windows.length, 1, `the failure dialog opened:\n${built.logs.join("\n")}`);
+  const before = built.spawnCalls.length;
+
+  built.dialogs.windows[0].click("retry");
+  await settle(built.timers);
+
+  assert.strictEqual(built.spawnCalls.length - before, 1, `the Retry spawned a gateway:\n${built.logs.join("\n")}`);
+  assert.strictEqual(built.spawnCalls[before][2].env.KIROCREW_OVERNIGHT_NOT_INSTALLED, "2.0.0");
+  assert.strictEqual(built.store.data.overnightUpdateNotice, "", "a later spawn carries nothing");
+  tab.destroyed = true;
+  built.mainWindow.destroyed = true;
+});
+
 // An LTS gateway that served its sign-in screen exits 79 once signed in
 // (lts_signin_gateway.SIGNED_IN_RESTART_EXIT_CODE): the app starts it again and
 // reconnects the main window, with no start failure filed for the exit.
@@ -347,6 +374,46 @@ test("a gateway signed in on its sign-in screen is started again", async () => {
   assert.strictEqual(built.spawnCalls.length - before, 1, `the gateway was started again:\n${built.logs.join("\n")}`);
   assert.ok(built.logs.some((l) => l.includes("signed in on the sign-in screen")), built.logs.join("\n"));
   assert.ok(!built.errors.some((l) => l.includes("gateway child exited")), built.errors.join("\n"));
+});
+
+// The sign-in screen runs no coordinator, so last night's bell entry goes to the
+// gateway started after the sign-in.
+test("a gateway started after the sign-in screen carries the overnight notice that screen took", async () => {
+  const built = windowsHarness(await freePort());
+  built.store.data.overnightUpdateNotice = "2.0.0";
+  await bootOwnGateway(built);
+  assert.strictEqual(built.spawnCalls[0][2].env.KIROCREW_OVERNIGHT_NOT_INSTALLED, "2.0.0");
+  const before = built.spawnCalls.length;
+
+  built.spawnCalls[0].child.emit("exit", 79, null);
+  await settle(built.timers);
+  built.mainWindow.destroyed = true;
+
+  assert.strictEqual(built.spawnCalls.length - before, 1, `the gateway was started again:\n${built.logs.join("\n")}`);
+  assert.strictEqual(built.spawnCalls[before][2].env.KIROCREW_OVERNIGHT_NOT_INSTALLED, "2.0.0");
+  assert.strictEqual(built.store.data.overnightUpdateNotice, "", "a later spawn carries nothing");
+});
+
+// On Windows the dashboard's own restart ends the gateway with 80
+// (platform_compat.DESKTOP_RESTART_EXIT_CODE), and the app starts it again: the new
+// one is the app's child too, so a quit stops it.
+test("a gateway that restarts on Windows is started again, with the page left alone", async () => {
+  const built = windowsHarness(await freePort());
+  await bootOwnGateway(built);
+  const before = built.spawnCalls.length;
+  assert.strictEqual(
+    built.spawnCalls[0][2].env.KIROCREW_DESKTOP_RESTARTS, "4321", "the gateway knows whose child it is",
+  );
+
+  built.http.hold(); // a probe of the port would be parked here
+  built.spawnCalls[0].child.emit("exit", 80, null);
+  await settle(built.timers);
+
+  assert.strictEqual(built.spawnCalls.length - before, 1, `it was started again:\n${built.logs.join("\n")}`);
+  assert.strictEqual(built.http.held.length, 0, "the port was this app's own: nobody is looked for on it");
+  assert.strictEqual(built.supervisor.stopsGatewayOnQuit(), true, "a quit stops the new one");
+  assert.ok(!built.errors.some((l) => l.includes("gateway child exited")), built.errors.join("\n"));
+  built.mainWindow.destroyed = true;
 });
 
 test("any other gateway exit is not started again on its own", async () => {

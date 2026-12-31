@@ -1,3 +1,4 @@
+import OwnerOnly from '../../components/OwnerOnly'
 import { Loader2, PanelLeft, SquareTerminal, FileCode, Palette, Monitor, Sun, Moon, FolderOpen, Clock } from 'lucide-react'
 import { useState, useMemo, useEffect, useRef, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -30,7 +31,7 @@ import {
   DEFAULT_TERMINAL_FONT_SIZE,
   TERMINAL_CURSOR_STYLES,
 } from '../../hooks/useTerminalFont'
-import { FONT_FAMILY_OPTIONS, OPENDYSLEXIC_MONO_FAMILY_NAME } from '../../utils/fontFamilyOptions'
+import { FONT_FAMILY_OPTIONS, OPENDYSLEXIC_MONO_FAMILY_NAME, ATKINSON_MONO_FAMILY_NAME } from '../../utils/fontFamilyOptions'
 import { isMac } from '../../utils/platform'
 import { useFontOptions } from '../../hooks/useFontOptions'
 import { isFontInstalled, monospaceFontStack, proportionalFontStack } from '../../utils/fontDetect'
@@ -43,7 +44,6 @@ import { ThemeExperienceSettings } from './ThemeExperienceSettings'
 import { TaskRunnerSetting } from './TaskRunnerSetting'
 import { ThemeScheduleMethodSetting } from './ThemeScheduleMethodSetting'
 import { ChannelsSetting } from './ChannelsSetting'
-import { KeepBotsRosterOpenSetting } from './KeepBotsRosterOpenSetting'
 import ErrorNotice from '../../components/ErrorNotice'
 import { REMOTE_EDITORS } from '../../utils/remoteEditorUrl'
 import { useImeGuard } from '../../hooks/useImeGuard'
@@ -62,6 +62,7 @@ import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
 import { LookPreview } from '../../components/LookPreview'
 import { canPickFolderNatively, hasNativeFolderPicker, pickFolderNatively } from '../../lib/electron'
 import { saveFailureText } from '../../api/apiError'
+import { VIEWPORT_SCALE_MAX, VIEWPORT_SCALE_MIN } from '../../utils/viewportScale'
 /**
  * Lightweight inline spinner (no modal / progress bar — matches the "status,
  * not ceremony" preference). Colors come from theme CSS vars via Tailwind
@@ -101,7 +102,7 @@ const CONTRAST_SETTING = SETTINGS_REGISTRY.find(e => e.id === 'display.contrast'
 export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
   const ime = useImeGuard()
   const { resolved: resolvedLanguage } = useLanguage()
-  const { zoom, zoomSupported, zoomIn, zoomOut, setZoom, family, setFontFamily, customFontFamily, setCustomFontFamily, customFontLigatures, setCustomFontLigatures } = useZoomCtx()
+  const { zoom, zoomSupported, pageZoom, zoomIn, zoomOut, setZoom, family, setFontFamily, customFontFamily, setCustomFontFamily, customFontLigatures, setCustomFontLigatures } = useZoomCtx()
   // Shortcut label for the zoom hint/description: ⌘ on macOS, Ctrl elsewhere.
   const modKey = /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl'
   const {
@@ -118,6 +119,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     themeSwitching,
     overridesDropReport,
     installedThemeLoadFailed,
+    installedThemeLoadReason,
     customThemesLoadError,
     customThemesLoaded,
     customThemeDataMap,
@@ -184,21 +186,38 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
   // no dep change ever invalidates it. Resolved inline instead, like the
   // description beside it.
   const fontRows = useMemo(
-    () => fontFamilies.map(family => ({ value: family, label: family, ...fontPreview(family) })),
+    () =>
+      fontFamilies
+        // A user with a bundled a11y mono face installed (Detect Fonts granted)
+        // would otherwise get a duplicate OS-detected row beside the inlined one
+        // — two indistinguishable options, both aria-selected in the single-select
+        // listbox. Drop detected families that match a bundled terminal row; the
+        // inlined row already offers that face.
+        .filter(
+          family =>
+            family !== OPENDYSLEXIC_MONO_FAMILY_NAME && family !== ATKINSON_MONO_FAMILY_NAME,
+        )
+        .map(family => ({ value: family, label: family, ...fontPreview(family) })),
     [fontFamilies],
   )
-  // The bundled OpenDyslexicMono row sits between the Default row and the OS-
-  // detected list. Always selectable regardless of what Local Font Access
-  // reports, because the browser has the family loaded from the page's own
-  // @font-face declaration. Users who pick OpenDyslexic for the dashboard can
-  // apply OpenDyslexicMono to the terminal without having to type the family
-  // name. A future bundled mono face becomes a second inlined row.
+  // The two bundled a11y mono rows (OpenDyslexicMono, AtkinsonHyperlegibleMono)
+  // sit between the Default row and the OS-detected list, in the same order as
+  // the a11y body fonts in the Font Family picker. Always selectable regardless
+  // of what Local Font Access reports, because the browser has each family loaded
+  // from the page's own @font-face declaration. Users who pick an a11y font for
+  // the dashboard can apply its mono face to the terminal without having to type
+  // the family name. A future bundled mono face becomes a further inlined row.
   const fontOptions = [
     { value: '', label: i18nT('pages.settings.displayPanel.terminal_font_default') },
     {
       value: OPENDYSLEXIC_MONO_FAMILY_NAME,
       label: OPENDYSLEXIC_MONO_FAMILY_NAME,
       ...fontPreview(OPENDYSLEXIC_MONO_FAMILY_NAME),
+    },
+    {
+      value: ATKINSON_MONO_FAMILY_NAME,
+      label: ATKINSON_MONO_FAMILY_NAME,
+      ...fontPreview(ATKINSON_MONO_FAMILY_NAME),
     },
     ...fontRows,
   ]
@@ -729,7 +748,9 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
       <SettingsSection title={i18nT('pages.settings.displayPanel.zoom_font')}>
         <SettingsCard>
           {zoomSupported ? (
-            <SettingsStepper label={i18nT('pages.settings.displayPanel.zoom_level')} hint={i18nT('pages.settings.displayPanel.native_window_zoom_tip', { mod: modKey })} value={zoom} suffix="%" onIncrement={zoomIn} onDecrement={zoomOut} onSet={setZoom} min={50} max={300} />
+            // pageZoom is a touch browser's page scale (utils/viewportScale.ts):
+            // 100-200%, and no keyboard hint, since a phone has no Cmd/Ctrl +/-.
+            <SettingsStepper label={i18nT('pages.settings.displayPanel.zoom_level')} hint={pageZoom ? undefined : i18nT('pages.settings.displayPanel.native_window_zoom_tip', { mod: modKey })} value={zoom} suffix="%" onIncrement={zoomIn} onDecrement={zoomOut} onSet={setZoom} min={pageZoom ? VIEWPORT_SCALE_MIN : 50} max={pageZoom ? VIEWPORT_SCALE_MAX : 300} decrementDisabled={pageZoom && zoom <= VIEWPORT_SCALE_MIN} incrementDisabled={pageZoom && zoom >= VIEWPORT_SCALE_MAX} />
           ) : (
             <div className="flex items-center justify-between gap-4 py-1.5">
               <div className="flex items-center gap-1.5">
@@ -864,7 +885,8 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               the screen themed and gets no notice. Two copies: an installed pack
               can be reinstalled; an editor-created pack has no install source,
               so it is told to edit or pick another. The flag is the provider's
-              trigger only; the rejection is never shown. No hand-off:
+              trigger; the gateway's reason, when it gave one, goes in the
+              footer as the pack author's lead. No hand-off:
               the `shellDraft` and `installValue` fields further down this panel
               are unsaved local state, and the navigation unmounts the panel. */}
           {showThemeLoadError && (
@@ -872,6 +894,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               message={isInstalledTheme
                 ? i18nT('pages.settings.displayPanel.installed_theme_could_not_be_loaded')
                 : i18nT('pages.settings.displayPanel.custom_theme_could_not_be_loaded')}
+              footer={installedThemeLoadReason || undefined}
             />
           )}
           {preference === 'schedule' && (
@@ -897,10 +920,10 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             </>
           )}
 
-          {allThemes.filter(t => t.custom).length > 0 && (
+          {allThemes.filter(t => t.custom && !t.official).length > 0 && (
             <div className="flex flex-col gap-1.5 pt-2">
               <span className="text-[12px] text-muted font-medium uppercase tracking-[.04em]">{i18nT('pages.settings.displayPanel.custom_installed_themes')}</span>
-              {allThemes.filter(t => t.custom).map(t => (
+              {allThemes.filter(t => t.custom && !t.official).map(t => (
                 <div key={t.value} className="flex items-center justify-between px-3 py-2 rounded-md bg-bg-elevated border border-border">
                   <span className="text-[13px] text-text font-medium">{t.label}</span>
                   <div className="flex items-center gap-2">
@@ -1037,7 +1060,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             checked={!discoverHidden}
             onChange={on => { if (on === discoverHidden) toggleAppNavHidden(BUILTIN_SURFACE_NAV.apps.navId) }}
           />
-          <KeepBotsRosterOpenSetting />
           <ChannelsSetting />
         </SettingsCard>
       </SettingsSection>
@@ -1143,16 +1165,18 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               clears the draft, and text typed in the meantime would vanish
               with it. Locking the field for the round-trip makes that
               interleaving unrepresentable (same pattern as SttSettings). */}
-          <SettingsInput
-            label={i18nT('pages.settings.displayPanel.terminal_shell')}
-            hint={i18nT('pages.settings.displayPanel.terminal_shell_hint')}
-            value={shellDraft ?? shownShell}
-            onChange={setShellDraft}
-            onBlur={commitShell}
-            disabled={shellMut.isPending || !mcQ.isSuccess}
-            configKey="dashboard.terminal.shell"
-            aria-label={i18nT('pages.settings.displayPanel.terminal_shell')}
-          />
+          <OwnerOnly action="config.security">
+            <SettingsInput
+              label={i18nT('pages.settings.displayPanel.terminal_shell')}
+              hint={i18nT('pages.settings.displayPanel.terminal_shell_hint')}
+              value={shellDraft ?? shownShell}
+              onChange={setShellDraft}
+              onBlur={commitShell}
+              disabled={shellMut.isPending || !mcQ.isSuccess}
+              configKey="dashboard.terminal.shell"
+              aria-label={i18nT('pages.settings.displayPanel.terminal_shell')}
+            />
+          </OwnerOnly>
           {/* No hand-off: shellDraft (terminal shell path) is uncommitted —
               a rejected path stays in the field for the user to fix, and the
               hand-off would navigate away from it. */}

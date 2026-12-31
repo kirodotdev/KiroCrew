@@ -125,6 +125,10 @@ def _pin_default_config(monkeypatch) -> None:
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: _pristine()))
     monkeypatch.setattr(KiroCrewConfig, "load_credentials", lambda self, **kw: {})
     monkeypatch.setattr(cli_doctor, "resolve_kiro_cli", lambda: "/usr/local/bin/kiro-cli")
+    # Every KAS role runs Kiro Crew's own engine, which no test host has installed,
+    # and a missing engine is always an issue. The KAS backend section is not the
+    # subject of these tests (test_cli_doctor_agent_auth.py covers it).
+    monkeypatch.setitem(cli_doctor._doctor.__globals__, "_doctor_kas", lambda issues: None)
 
 
 @pytest.fixture(autouse=True)

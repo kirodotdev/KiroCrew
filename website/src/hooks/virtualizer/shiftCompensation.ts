@@ -903,10 +903,10 @@ export function useShiftCompensation<T>(ctx: {
    *  displacement part 1 re-based the window with; see WindowState. */
   shiftRetainedRange: (delta: number) => void
   shift: ShiftCapture
-  follow: Pick<FollowState, 'stickRef' | 'writeScrollTop'>
+  follow: Pick<FollowState, 'stickRef' | 'writeScrollTop' | 'lastWriteTopRef' | 'lastHardInputAtRef' | 'lastGrabInputAtRef' | 'smoothPinActiveRef'>
   pinning: Pick<Pinning, 'prePaintRepin'>
   reading: Pick<ReadingPositionEntry, 'settleMeasuringRef'>
-  ops: Pick<WindowOperations, 'recomputeWindow' | 'stageLeadingOverscan'>
+  ops: Pick<WindowOperations, 'recomputeWindow' | 'stageLeadingOverscan' | 'entryFillRef' | 'entryFillAtRef'>
 }): ShiftCompensation {
   const {
     itemCount, windowRange, heightCommit, offsetIndex, scrollerRef, elIndexRef, itemsRef, anchorIdOf, setWindowRange,
@@ -916,10 +916,10 @@ export function useShiftCompensation<T>(ctx: {
     shiftAnchorRef, shiftStageRef, prependCountRef, shiftInsertedRef, prependPreScrollTopRef, prependNetRef,
     prependFirstShiftRef, heightAnchorPendingRef, spliceCommit, captureAnchorCands, rebasedInRenderRef, leadIdAt,
   } = ctx.shift
-  const { stickRef, writeScrollTop } = ctx.follow
+  const { stickRef, writeScrollTop, lastWriteTopRef, lastHardInputAtRef, lastGrabInputAtRef, smoothPinActiveRef } = ctx.follow
   const { prePaintRepin } = ctx.pinning
   const { settleMeasuringRef } = ctx.reading
-  const { recomputeWindow, stageLeadingOverscan } = ctx.ops
+  const { recomputeWindow, stageLeadingOverscan, entryFillRef, entryFillAtRef } = ctx.ops
 
   /** The owner whose announcements the height-sync consumer is paying -- an
    *  identity change there is the width-scope swap, not a reprice. */
@@ -1249,6 +1249,17 @@ export function useShiftCompensation<T>(ctx: {
     const el = scrollerRef.current
     if (!el || typeof el.getBoundingClientRect !== 'function') return
     if (stickRef.current) {
+      // A session opening at the bottom is still filling its overscan: a row
+      // that mounts above the reader lands at its real height, and the engine's
+      // scroll anchoring moves scrollTop by that row's estimate error. With no
+      // input since the fill began, that move is not the reader's, so it must
+      // not read as leaving the bottom: the reader rests where it landed and the
+      // re-pin below keeps them at the end.
+      // A smooth pin in flight (Scroll on Send) owns the position and its
+      // recorded destination; the re-pin below leaves it alone.
+      if (entryFillRef.current && !smoothPinActiveRef.current && Math.max(lastHardInputAtRef.current, lastGrabInputAtRef.current) < entryFillAtRef.current) {
+        lastWriteTopRef.current = el.scrollTop
+      }
       prePaintRepin(el)
       return
     }

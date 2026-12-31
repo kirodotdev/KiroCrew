@@ -23,7 +23,11 @@ from kiro_crew.dashboard.cron_inject import (
     prefetch_cron_history,
     stored_cron_line,
 )
-from kiro_crew.dashboard.state import MANUAL_RESUME_RECOVERY_PREFIX, DashboardState
+from kiro_crew.dashboard.state import (
+    AUTO_RESUME_RECOVERY_PREFIX,
+    MANUAL_RESUME_RECOVERY_PREFIX,
+    DashboardState,
+)
 from kiro_crew.history_schema import is_retracted_steer_row
 from kiro_crew.session_summary import is_injected_text
 
@@ -184,7 +188,8 @@ def _continued_ending_at(messages: list[dict[str, Any]]) -> float | None:
     ):
         return None
     continued = any(
-        m.get("role") == "inject" and _content(m).startswith(MANUAL_RESUME_RECOVERY_PREFIX)
+        m.get("role") == "inject"
+        and _content(m).startswith((MANUAL_RESUME_RECOVERY_PREFIX, AUTO_RESUME_RECOVERY_PREFIX))
         for m in later
     )
     return ended_at if continued else None
@@ -208,7 +213,10 @@ async def _record_continued_run(
     state: DashboardState, job_id: str, answer: str, ended_at: float
 ) -> None:
     try:
-        await state.crons.record_continued_run_async(job_id, answer, ended_at)
+        if await state.crons.record_continued_run_async(job_id, answer, ended_at):
+            from kiro_crew.dashboard.inbox_settle import settle_continued_job
+
+            settle_continued_job(state, job_id)
     except Exception:
         logger.warning(
             "Cron '%s': the run a Continue finished was not recorded", job_id, exc_info=True

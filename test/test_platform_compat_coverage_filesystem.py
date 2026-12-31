@@ -256,6 +256,7 @@ class TestChmodHelpers:
 def _token_dlls(
     *,
     sid: str = "S-1-5-21-1-2-3-1000",
+    label: str = "S-1-16-4096",
     open_process: int = 55,
     open_token: bool = True,
     size: int = 64,
@@ -266,11 +267,12 @@ def _token_dlls(
 
     Returns ``(kernel32, advapi32, closed)`` where ``closed`` records which
     handles the product closed — the pseudo-handle from ``GetCurrentProcess``
-    must never be one of them.
+    must never be one of them. A ``TokenIntegrityLevel`` read converts to
+    *label*, any other class to *sid*.
     """
 
     closed: list[str] = []
-    info_calls: list[int] = []
+    classes: list[int] = []
 
     def _open_process_token(_process: Any, _access: Any, token: Any) -> int:
         if not open_token:
@@ -278,10 +280,10 @@ def _token_dlls(
         token._obj.value = 4242
         return 1
 
-    def _get_token_information(_token: Any, _cls: Any, buf: Any, _len: Any, out_size: Any) -> int:
-        info_calls.append(1)
-        if len(info_calls) == 1:
-            # First call sizes the buffer and is expected to "fail".
+    def _get_token_information(_token: Any, cls: Any, buf: Any, _len: Any, out_size: Any) -> int:
+        classes.append(cls.value)
+        if buf is None:
+            # The sizing call is expected to "fail".
             out_size._obj.value = size
             return 0
         return 1 if read_info else 0
@@ -289,7 +291,7 @@ def _token_dlls(
     def _convert(_sid: Any, out: Any) -> int:
         if not convert:
             return 0
-        out._obj.value = sid
+        out._obj.value = label if classes[-1] == 25 else sid  # 25: TokenIntegrityLevel
         return 1
 
     kernel32 = types.SimpleNamespace(
@@ -384,6 +386,31 @@ class TestProcessTokenSid:
         monkeypatch.setattr(pc, "IS_POSIX", False)
         monkeypatch.setattr(pc, "_process_token_sid_unguarded", _boom)
         assert pc.process_owner_sid(7) is None
+
+    def test_owner_and_integrity_come_from_one_handle_of_the_pid(self, monkeypatch):
+        kernel32, advapi32, closed = _token_dlls()
+        _fake_windows(monkeypatch, kernel32=kernel32, advapi32=advapi32)
+        assert pc.process_owner_sid_and_integrity(1234) == ("S-1-5-21-1-2-3-1000", 0x1000)
+        assert closed == ["4242", "55"]
+
+    def test_owner_and_integrity_of_this_process(self, monkeypatch):
+        kernel32, advapi32, closed = _token_dlls(label="S-1-16-8192")
+        _fake_windows(monkeypatch, kernel32=kernel32, advapi32=advapi32)
+        assert pc.process_owner_sid_and_integrity(None) == ("S-1-5-21-1-2-3-1000", 0x2000)
+        assert closed == ["4242"]
+
+    @pytest.mark.parametrize("label", ["S-1-5-21-1-2-3-1000", "S-1-16-", "S-1-16-x"])
+    def test_a_label_that_is_not_an_integrity_level_is_unverifiable(self, monkeypatch, label):
+        kernel32, advapi32, _ = _token_dlls(label=label)
+        _fake_windows(monkeypatch, kernel32=kernel32, advapi32=advapi32)
+        assert pc.process_owner_sid_and_integrity(1234) is None
+
+    def test_owner_and_integrity_is_none_on_posix_or_failure(self, monkeypatch):
+        monkeypatch.setattr(pc, "IS_POSIX", True)
+        assert pc.process_owner_sid_and_integrity(7) is None
+        kernel32, advapi32, _ = _token_dlls(read_info=False)
+        _fake_windows(monkeypatch, kernel32=kernel32, advapi32=advapi32)
+        assert pc.process_owner_sid_and_integrity(7) is None
 
 
 class TestRestrictToOwner:

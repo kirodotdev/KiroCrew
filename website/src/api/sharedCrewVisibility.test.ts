@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { showsTeamAttribution } from './sharedCrewMode'
+import { relayTeamCrew, showsTeamAttribution, type CrewModeResponse } from './sharedCrewMode'
 import { someoneJoined, type PeopleRow } from './sharedCrewUi'
 
 const row = (over: Partial<PeopleRow> & { id?: string }): PeopleRow => ({
@@ -29,11 +29,24 @@ describe('someoneJoined', () => {
 })
 
 describe('showsTeamAttribution', () => {
-  const on = { previewOn: true, attributes: true, mode: 'network' as const, joined: true }
+  const on = { previewOn: true, relayTeam: false, attributes: true, mode: 'network' as const, joined: true }
 
   it('shows with the preview on, attribution, a team mode and someone joined', () => {
     expect(showsTeamAttribution(on)).toBe(true)
     expect(showsTeamAttribution({ ...on, mode: 'console' })).toBe(true)
+  })
+
+  it('shows on a relay team Crew with the preview off', () => {
+    expect(showsTeamAttribution({ ...on, previewOn: false, relayTeam: true })).toBe(true)
+  })
+
+  it.each([
+    ['the Crew cannot attribute', { attributes: false }],
+    ['nobody besides the owner joined', { joined: false }],
+    ['the mode is not read yet', { mode: null }],
+    ['the Crew is personal', { mode: 'personal' as const }],
+  ])('hides on a relay team Crew with the preview off when %s', (_why, over) => {
+    expect(showsTeamAttribution({ ...on, previewOn: false, relayTeam: true, ...over })).toBe(false)
   })
 
   it.each([
@@ -44,5 +57,25 @@ describe('showsTeamAttribution', () => {
     ['nobody besides the owner joined', { joined: false }],
   ])('hides when %s', (_why, over) => {
     expect(showsTeamAttribution({ ...on, ...over })).toBe(false)
+  })
+})
+
+describe('relayTeamCrew', () => {
+  const body = (state: 'available' | 'degraded' | 'unavailable'): CrewModeResponse => ({
+    schema_version: 1, mode: 'network', crew_id: 'c', adapters: {}, workload_identity_ref: 'unavailable',
+    team_config: { state: 'not_configured', reason: '', capability: '', cause: '' },
+    console: { state: 'not_offered', url: '' },
+    sources: [{ id: 'kiro_login', state, reason: '', people: 1 }],
+  })
+
+  it('is true while the kiro_login source is on', () => {
+    expect(relayTeamCrew(body('available'))).toBe(true)
+    expect(relayTeamCrew(body('degraded'))).toBe(true)
+  })
+
+  it('is false without the source, or with no mode read', () => {
+    expect(relayTeamCrew(body('unavailable'))).toBe(false)
+    expect(relayTeamCrew({ ...body('available'), sources: undefined })).toBe(false)
+    expect(relayTeamCrew(undefined)).toBe(false)
   })
 })

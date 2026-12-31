@@ -367,13 +367,14 @@ async def _break_the_pipe(client: AcpClient, dashboard: _Dashboard) -> None:
     client._process.stdin.broken = True  # type: ignore[union-attr]
 
 
-async def _release_the_turn(client: AcpClient, dashboard: _Dashboard) -> None:
-    """The slot drops its live client at the turn's release."""
+async def _lose_the_session(client: AcpClient, dashboard: _Dashboard) -> None:
+    """No turn runs and the chat's session is gone."""
     dashboard.slot._acp_client = None
+    dashboard.state.sessions.get_provider.return_value = None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("spoil", [_withdraw_the_grant, _break_the_pipe, _release_the_turn])
+@pytest.mark.parametrize("spoil", [_withdraw_the_grant, _break_the_pipe, _lose_the_session])
 async def test_a_stop_the_harness_cannot_take_closes_the_card_alone(
     spoil: Callable[[AcpClient, _Dashboard], Any],
 ) -> None:
@@ -704,7 +705,7 @@ async def test_the_turn_goes_on_and_puts_the_next_request_to_the_person(
     assert [c.args[0] for c in client.reject_tool.await_args_list] == ["req-1"]
     assert [c.args[0] for c in client.approve_tool.await_args_list] == ["req-2"]
     rows = [m["content"] for m in slot.messages if m.get("role") == "tool"]
-    assert any("touch made.txt (rejected — this call only)" in row for row in rows)
+    assert any("touch made.txt (stopped before an answer)" in row for row in rows)
     assert not any("touch other.txt (rejected" in row for row in rows)
     assert slot._approval_stopped == set() and slot._approval_futures == {}
     resolved = [

@@ -166,6 +166,12 @@ def _reap(
     )
 
 
+def _fake_pidfd(monkeypatch, pin, send=lambda _fd, _sig: None) -> None:
+    """Stand *pin* and *send* in for the two pidfd calls the reaper signals through."""
+    monkeypatch.setattr(r._process_group_supervisor, "_pidfd_open", pin)
+    monkeypatch.setattr(r._process_group_supervisor, "_pidfd_send_signal", send)
+
+
 class _ModuleProxy:
     def __init__(self, module, **overrides):
         self._module = module

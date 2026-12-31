@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import json
 import os
 import re
@@ -186,6 +187,22 @@ class _DiskFull(Exception):
     """Writing more of the arrival would leave its volume with too little free space."""
 
 
+#: Errnos a write raises when the volume, a disk quota or a file-size limit has
+#: no room for it. The headroom check cannot see a quota or a size limit, and a
+#: volume whose free space cannot be read is not gated, so the write itself is
+#: what fails; it is the same condition the headroom answers.
+_DISK_FULL_ERRNOS = frozenset(
+    e for e in (errno.ENOSPC, getattr(errno, "EDQUOT", None), errno.EFBIG) if e is not None
+)
+
+
+def _is_disk_full(exc: BaseException) -> bool:
+    """True for the headroom stop and for a write the disk had no room for."""
+    if isinstance(exc, _DiskFull):
+        return True
+    return isinstance(exc, OSError) and exc.errno in _DISK_FULL_ERRNOS
+
+
 #: How many request bodies may be streaming to disk at once. Each holds a
 #: staging-file descriptor for as long as its sender keeps making progress, and
 #: the expansion permit is taken only after the body is on disk, so this is the
@@ -266,7 +283,9 @@ class _MemoryWaitTimedOut(Exception):
     """The host did not free enough memory within the wait budget."""
 
 
-def _cgroup_memory_bounds(*, measured_only: bool = False) -> tuple[int | None, int | None]:
+def _cgroup_memory_bounds(
+    *, measured_only: bool = False, agents: bool = False
+) -> tuple[int | None, int | None]:
     """The tightest memory limit on this process's own cgroup ancestry and the
     headroom left under it, in bytes; ``(None, None)`` off Linux or with no finite
     limit. **Blocking IO (small /proc and /sys reads).**
@@ -282,12 +301,19 @@ def _cgroup_memory_bounds(*, measured_only: bool = False) -> tuple[int | None, i
     read: import admission (the default) takes the headroom as ``0`` and waits;
     the dashboard passes ``measured_only=True`` and gets ``None``, so its free
     figure is bounded by the limit alone, as the resource posture reads it.
+
+    ``agents=True`` (the dashboard) counts only the levels agent work runs under
+    (``subagent.CGROUP_SCOPE_AGENTS``), the walk the posture reads; import
+    admission keeps every level, because an import parses in this process.
     """
     if not platform_compat.IS_LINUX:
         return None, None
     from kiro_crew import subagent
 
-    limit, headroom_gb = subagent._container_cgroup_reading(measured_only=measured_only)
+    scope = subagent.CGROUP_SCOPE_AGENTS if agents else subagent.CGROUP_SCOPE_OWN
+    limit, headroom_gb = subagent._container_cgroup_reading(
+        measured_only=measured_only, scope=scope
+    )
     return limit, int(headroom_gb * 1024**3) if headroom_gb >= 0 else None
 
 
@@ -382,6 +408,8 @@ def _gunzip_file(src: Path, dst: Path) -> int:
 
     Raises:
         _DiskFull: when the volume is down to its headroom.
+        OSError: when the write fails, such as a full disk or quota
+            (:func:`_is_disk_full`).
         zlib.error: if *src* is not a well-formed, single-member gzip stream.
     """
     dobj = zlib.decompressobj(16 + zlib.MAX_WBITS)
@@ -766,9 +794,9 @@ async def _read_bundle_body(
         try:
             with upload_slot:
                 is_gzip, _total = await _stream_request_to_file(request, raw_path)
-        except _DiskFull:
-            return None, _disk_full_response()
-        except Exception:
+        except Exception as exc:
+            if _is_disk_full(exc):
+                return None, _disk_full_response()
             # A client that hung up mid-upload, a malformed transfer-encoding.
             # Nothing durable was created beyond the temp cleaned up below.
             return None, _reject("could not read the request body", "transfer_body_unreadable")
@@ -807,9 +835,9 @@ async def _read_bundle_body(
                 return None, _disk_full_response()
             try:
                 await asyncio.to_thread(_gunzip_file, raw_path, dec_path)
-            except _DiskFull:
-                return None, _disk_full_response()
-            except Exception:
+            except Exception as exc:
+                if _is_disk_full(exc):
+                    return None, _disk_full_response()
                 # Corrupt or truncated gzip. A DISTINCT code from bad JSON: the
                 # sender needs to know its file did not survive the trip, not go
                 # looking for a syntax error in a document it never wrote by hand.

@@ -56,9 +56,7 @@ def _snapshot_memory_or_refuse() -> str:
 
 
 def _log_path() -> str:
-    from kiro_crew.config.paths import data_home
-
-    return str(data_home() / desktop.HELPER_LOG)
+    return desktop.helper_log_path()
 
 
 def _defer_to_app() -> None:
@@ -110,7 +108,7 @@ def update_desktop_install() -> None:
     print(f"  ✅ {version} verified: the release feed's sha512 and a valid signature by")
     print(f"     {', '.join(prepared.publishers)}.")
     if _gateway_running():
-        update_next_start.arm(version)
+        update_next_start.arm(version, by="cli")
         print(f"\n⏳ {version} is armed. It installs when the gateway next restarts:")
         print("     kirocrew restart")
         return
@@ -120,7 +118,7 @@ def update_desktop_install() -> None:
         sys.exit(1)
     # Armed as well, so the next start reports a failure the helper records, and
     # clears the record once this version runs.
-    update_next_start.arm(version)
+    update_next_start.arm(version, by="cli")
     helper = desktop.hand_off(prepared, wait_pids=(os.getpid(),), restart=False)
     print(f"\n⬇  Installing {version} now (helper pid {helper}), once this command exits.")
     print(f"   Its log: {_log_path()}")

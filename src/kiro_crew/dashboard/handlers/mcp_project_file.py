@@ -34,6 +34,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.mcp_server_policy import policy_refusal_response
 from kiro_crew.project_mcp_files import KIRO_PROJECT_MCP_FILE, PROJECT_MCP_FILES
 from kiro_crew.sel import sel
 
@@ -377,6 +378,11 @@ async def api_mcp_project_file(request: web.Request) -> web.Response:
         return _deny(400, "invalid_spec", f"server '{name}': {err}")
     folder = os.path.normpath(folder)
     clean = _clean_spec(spec)
+    blocked = await asyncio.to_thread(
+        policy_refusal_response, {name: clean}, action="mcp_project_file"
+    )
+    if blocked is not None:
+        return blocked
     try:
         outcome = await asyncio.to_thread(write_project_server, folder, file, name, clean)
     except OSError as exc:

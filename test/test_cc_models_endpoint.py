@@ -15,6 +15,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from kiro_crew import model_registry
 from kiro_crew.dashboard.handlers.agents import (
     _advertised_cc_models,
@@ -360,6 +362,22 @@ class TestCcModelsMerge:
         names = [m["model_name"] for m in out]
         assert names.count("global.anthropic.claude-opus-4-8[1m]") == 1
         assert names.count("global.anthropic.claude-sonnet-4-6[1m]") == 1
+
+    @pytest.mark.parametrize(
+        "advertised",
+        [
+            ["claude-opus-5-6[1m]", "claude-sonnet-5-6[1m]"],
+            ["global.anthropic.claude-opus-5-6[1m]", "global.anthropic.claude-sonnet-5-6[1m]"],
+        ],
+        ids=["bare", "prefixed"],
+    )
+    def test_an_advertised_5_6_id_is_one_row_with_its_registry_name(self, advertised):
+        prov = _FakeProvider([{"modelId": i, "name": "", "description": ""} for i in advertised])
+        out = _cc_models(_request_with_providers({"s": prov}))
+        labels = [m["display_name"] for m in out]
+        assert labels.count("Opus 5.6 (1M context)") == 1
+        assert labels.count("Sonnet 5.6 (1M context)") == 1
+        assert {m["model_name"] for m in out} == {"auto", *advertised}
 
     def test_registry_display_is_fallback_when_backend_sends_no_name(self):
         # The backend advertises the id but with NO usable name (name == id, the

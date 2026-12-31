@@ -26,7 +26,7 @@ This RFC proposes that the preview releases local pictures into the frame only a
 
 ### Current state
 
-`HtmlViewer` (`website/src/components/FileRenderers.tsx`) renders the file text as `srcDoc` in an `<iframe sandbox="">`. A `srcDoc` frame resolves relative URLs against the dashboard page, so `../figma/shot0.png` asks the gateway for a path that does not exist, and the picture is broken.
+`HtmlViewer` (`website/src/components/FileRenderers.tsx`) loads the file text as a minted `/sandbox-doc/` document (`useSandboxDoc`) in an `<iframe sandbox="">`. The document has its own URL, so a `#section` link stays inside the file, but a relative URL resolves against `/sandbox-doc/`: `../figma/shot0.png` asks the gateway for a path that does not exist, and the picture is broken. Before `34da4e0fa0` the frame was a `srcDoc` one, which resolved relative URLs against the dashboard page; the tests below ran on that frame.
 
 The use case that prompted this: an agent writes `html/report.html` next to a `figma/` folder of screenshots, 10 to 30 MB in total, and regenerates the report several times while the user reads it.
 

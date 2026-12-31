@@ -110,6 +110,14 @@ class TestPiResolutionLadder:
         resolved, _searched = _resolve_pi_bin()
         assert resolved == (acp_client._normalize_exe_casing(str(binary)) or str(binary))
 
+    def test_a_relative_override_resolves_to_an_absolute_path(self, monkeypatch, tmp_path):
+        (tmp_path / "my-pi").write_text("#!/bin/sh\n", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(acp_client.platform_compat, "is_executable_file", lambda _p: True)
+        monkeypatch.setenv(_ENV_PI_COMMAND, "my-pi")
+        resolved, _searched = _resolve_pi_bin()
+        assert Path(resolved).is_absolute() and Path(resolved).samefile(tmp_path / "my-pi")
+
     def test_a_bare_override_name_is_looked_up_on_path(self, monkeypatch, tmp_path):
         """The adapter accepts a bare command name there, so this resolver does too."""
         monkeypatch.setattr(acp_client.platform_compat, "is_executable_file", lambda _p: False)
@@ -688,9 +696,9 @@ class TestAdapterVersionIsNamedAtHandshake:
     def test_a_release_is_named_once_per_process(self, tmp_path, caplog):
         """A gateway on a newer adapter is told once, not on every session."""
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
-            self._client(tmp_path, "0.0.36")._note_pi_adapter_version()
-            self._client(tmp_path, "0.0.36")._note_pi_adapter_version()
             self._client(tmp_path, "0.0.37")._note_pi_adapter_version()
+            self._client(tmp_path, "0.0.37")._note_pi_adapter_version()
+            self._client(tmp_path, "0.0.38")._note_pi_adapter_version()
         hits = [r for r in caplog.records if "gate extension contract" in r.getMessage()]
         assert len(hits) == 2
 
@@ -699,7 +707,7 @@ class TestAdapterVersionIsNamedAtHandshake:
             self._client(tmp_path, acp_client.PI_ACP_VERIFIED_VERSION)._note_pi_adapter_version()
         assert not [r for r in caplog.records if "gate extension contract" in r.getMessage()]
 
-    @pytest.mark.parametrize("version", ["0.0.36", ""])
+    @pytest.mark.parametrize("version", ["0.0.37", ""])
     def test_another_or_unknown_release_is_logged_with_both_versions(
         self, tmp_path, caplog, version
     ):

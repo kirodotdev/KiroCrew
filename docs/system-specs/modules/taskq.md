@@ -177,10 +177,13 @@ and the legacy importer drops a persisted `auto_approve` for the same reason
 
 `taskq.store_work` adds two tables to the same file: `accepted_work` (one admission
 record per accepted unit of work, unique on its idempotency `scope`, written through
-the writer thread with compare-and-set on `revision`) and `principal_storage` (the
-per-principal byte ledger). Both are created by `apply_schema` with `IF NOT EXISTS`;
-the schema version is unchanged because an older build that does not know the tables
-leaves them in place. `shared_crew.work_store` is their only writer.
+the writer thread with compare-and-set on `revision`) and `principal_storage` (a
+per-principal byte ledger admission no longer reads or writes). A work row's
+`request_bytes` column is what it counts against its person's storage limit;
+`release_work_bytes` zeroes it for a deleted session. `apply_schema` creates both tables
+with `IF NOT EXISTS` and adds the column to a table made before it; the schema version
+is unchanged because an older build that does not know the tables or the column leaves
+them in place. `shared_crew` (`work_store`, `accounting`) is the only writer.
 
 ## State machine
 
@@ -1189,7 +1192,11 @@ backslash in it and writes every other byte as it is), `statfs`
 (`f_fstypename`, `MNT_LOCAL`; macOS) or — Windows having no mount table — the
 volume ROOT's drive type (`platform_compat.path_volume_is_remote`, which reports
 a UNC path and a mapped network drive alike as remote and asks about the root
-alone, so a disconnected drive costs no SMB round trip). A network mount gets
+alone, so a disconnected drive costs no SMB round trip). On Linux only a type in
+`_LINUX_LOCAL_FS_TYPES` is local (`overlay`, a container's own root, included), a type
+in `NETWORK_FS_TYPES` is a network one, and every other type, an unlisted
+`fuse.<subtype>` included, is unknown. Unknown takes
+`DELETE` and a warning here too. A network mount gets
 `journal_mode=DELETE` and a warning in `TaskStore.warnings`. `sqlite_wal.enable_wal`
 asks the same detector for the other WAL stores, which move a file out of WAL on a
 positive network answer only (memory-skills-hooks, "No WAL on a network
@@ -1230,8 +1237,12 @@ so the gateway's store, which reads the key at each open, reopens in it too. Wit
 `wal` or `delete`, `kirocrew doctor`'s diagnostic open keeps the mode the file is in
 and warns when it is not the key's (an empty file takes the key's); a file in the
 key's mode gets no note, so a forced `delete` does not fail doctor. A value saved
-after the gateway booted waits for its restart, a failed open in between included,
-except at doctor once the key is back at `auto`: doctor then detects, as on main.
+after the gateway booted waits for its restart, a failed open in between included.
+With the key back at `auto`, doctor detects, but its open never moves a file that has a
+mode into WAL, so it cannot flip the file under a gateway that holds it in DELETE (one
+that booted with `delete`, or one on another OS that reads the volume as a network one).
+It can still fail to open a file a gateway holds in WAL when it detects a network
+volume or cannot tell, since leaving WAL is refused while another connection holds the file.
 The store never refuses to open over the filesystem. `store.doctor_lines()` renders depth,
 oldest wait and the warnings for `kirocrew doctor` (`doctor_checks/workload.py` prints
 them under the task-store section).
@@ -1277,7 +1288,7 @@ nothing. Sources:
 
 | Source | Rows | Notes |
 |---|---|---|
-| `<home>/subagents/<id>/state.json` without `tombstone.json` | `kind=subagent`, `state=recovering`, `attempts=1`, `result_ref=<folder>`, class `unknown` | the same set `list_orphans()` scans; a folder whose state names another id, or is unreadable, is skipped; a `max_turns` of `"unlimited"` (or `infinite`, `inf`, `no limit`, `none`, or a JSON `Infinity`) imports as `SUBAGENT_MAX_TURNS_CEILING`, the largest cap the runner allows, since `0` means "not set" and falls back to the configured default; any other value `int()` cannot read imports as `0` with a warning, so one bad folder never costs the others their rows |
+| `<home>/subagents/<id>/state.json` without `tombstone.json` | `kind=subagent`, `state=recovering`, `attempts=1`, `result_ref=<folder>`, class `unknown` | the same set `list_orphans()` scans; a folder whose state names another id, or is unreadable, is skipped; a `max_turns` of `"unlimited"` (or `infinite`, `inf`, `no limit`, `none`, or a JSON `Infinity`) imports as `LEGACY_NO_CAP_MAX_TURNS` (1000), the largest per-run limit the runner allowed when such records were written, since `0` means "not set" and falls back to the configured default; any other value `int()` cannot read imports as `0` with a warning, so one bad folder never costs the others their rows |
 | TaskRunner `runs.json` entries with `status=="paused"` | `id=taskrunner:<task_id>`, `kind=taskrunner_step`, `state=recovering`, `scope_ref={"auto_approve": false}` | `runs.json` lives in the runner's work dir, so its path is a parameter of `open_default_store`; the persisted `auto_approve` is never carried |
 
 Old files are never deleted or rewritten.
@@ -1668,7 +1679,7 @@ that (RFC §14.4, SPEC-ADDENDUM §4):
 The ONE shape every adapter translates a service error into:
 
 ```text
-DependencySignal {kind, dependency_scope, source, retry_at: float?, retryable: bool, detail}
+DependencySignal {kind, dependency_scope, source, retry_at: float?, retryable: bool, detail, as_of: float?}
 ```
 
 | `kind` | Meaning | Retryable | Example shapes |
@@ -1676,7 +1687,7 @@ DependencySignal {kind, dependency_scope, source, retry_at: float?, retryable: b
 | `dependency_unavailable` | down or unreachable | yes | HTTP 5xx, `ECONNREFUSED`, `could not resolve host`, model capacity rollout, IAM propagation delay |
 | `rate_limited` | up, asked us to slow down | yes; `retry_at` honoured exactly | GitHub 403/429 with `X-RateLimit-Reset` / `Retry-After`, GraphQL `RATE_LIMITED`, Bedrock `ThrottlingException`, any HTTP 429 |
 | `concurrency_exceeded` | too many in flight from us | yes | Bedrock `ServiceQuotaExceededException` |
-| `quota_exhausted` | an allowance is spent until it resets | only with a known `retry_at` | `monthly usage limit`, `MonthlyLimitError`; with the `usage_limit_pause` preview on, an `AcpError` tagged `usage_limit` whose reset is known is retryable on the one scope `provider:usage_limit` with `retry_at` at that reset, and the scope's wall-clock deadline counts from the reset (`error-handling.md`, "Usage limit mid-turn") |
+| `quota_exhausted` | an allowance is spent until it resets | only with a known `retry_at` | `monthly usage limit`, `MonthlyLimitError`; an `AcpError` tagged `usage_limit` whose reset is known (its own clause, or for a Kiro 402 the newest usage reading's spent windows) is retryable on the one scope `provider:usage_limit` with `retry_at` at that reset, and the scope's wall-clock deadline counts from the reset (`error-handling.md`, "Usage limit mid-turn") |
 | `auth_failed` | credentials rejected or expired | **never** | 401, 403 (non-rate-limit), `bad credentials`, `AccessDeniedException`, session expired |
 | `permanent_param_error` | the request itself is wrong | **never** | 404, 422, `could not resolve to a repository`, `Improperly formed request` |
 
@@ -1727,7 +1738,7 @@ One `ScopeSchedule` per `dependency_scope`; the rules:
 | never infinite | `attempts > agent.dependency_max_attempts` or `now − since > agent.dependency_wait_deadline_secs` fails every waiter in the scope with the reason (`dependency_failed` event, `failed` row) and drops the schedule |
 | terminal signals | `permanent_param_error` and a reset-less `quota_exhausted` → `failed` at once; `auth_failed` → `waiting_input` (`WaitRecord.input("auth:<scope>")` — signing in is real user input) when the row is running, else `failed`. Never scheduled, never retried |
 | fault isolation | `tick()` handles each due scope independently; a throttled scope never delays another scope's wake, and a scope's failure fails only its own waiters |
-| `recovered(scope)` | an external recovery signal makes the scope due now; the wake is still staged (probe, then batches) |
+| `recovered(scope)` | an external recovery signal makes the scope due now; the wake is still staged (a new probe, also when an earlier wave is out, then batches). The wait deadline restarts here, so a wait older than the budget wakes instead of failing. A signal whose `retry_at` was looked up before the recovery, not stated by the error (`as_of`), is due now too, so a late report cannot bring the old instant back. Production caller: `usage_limit_pause`, when a usage limit ends before its reset |
 
 Where a waiter is parked: a LIVE run (`running`) enters `waiting_dependency`
 with `WaitRecord.dependency(scope, since, retry_at, deadline_at = since +

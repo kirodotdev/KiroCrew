@@ -13,9 +13,16 @@ its window, comes after the Effect line.
 | `Effect: could not confirm (no readback for this action); …` | Most actions read nothing back. Read the tree for the change. |
 | `Effect: could not confirm (the value cannot be read back); …` | The read failed, showed neither the old value nor the one written, or a scroll area reports no position. Read the tree for the change. |
 | `Effect: could not confirm (web content echoes writes); …` | A web page shows whatever was written, whether or not it took it. If the page did not react (no new results, a button still disabled), click the field with `computer_click` and enter the text with `computer_type_text`. |
-| `Effect: could not confirm (the document edit is not registered); …` | The text is in the document, but the app may not save or undo it. To edit a document, click into it and use `computer_type_text`. |
+| `Effect: could not confirm (the document edit is not registered); …` | The text is in the document, but the app may not save or undo it. To edit a document, click into it and use `computer_type_text`. A box in the toolbar or Excel's name box can drop a set value on `return` too: type into it. Typing adds at the caret, so select the old text first if yours replaces it. |
 | `Effect: could not confirm (the app did not answer in time; the action may have landed); …` | The action was sent, but the app did not answer before its time ran out, so it may have happened. Read the refreshed tree for the change before you repeat it. If the refreshed state is unavailable, wait a few seconds, then call `computer_get_state`. On macOS a click that opens an alert or a menu can read this way: it is not a failure, so look for what it opened instead of clicking again. |
 
 A `computer_set_value` that the element proves did not apply is refused instead: the
 field still holds its old value, so nothing changed. Click the field, then use
 `computer_type_text`.
+
+On macOS `computer_type_text` can add that nothing there changed, or that the whole text
+could not be read back. Look first whether the text is there, in a screenshot if you can.
+Only if it is not, put the insertion point there and type again: in an app that is not in
+front, a slide or a sheet (PowerPoint, Excel) takes only a `click_method: "sky_click"` click.
+In Excel, once you typed a cell name into the name box and pressed `return`, read the name
+box before you type the value: it names the cell the value will go to.

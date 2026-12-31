@@ -112,6 +112,23 @@ The test checks the base URL first, never follows a redirect, and gives up after
 A base URL on this machine skips the environment proxy. Any other base URL uses
 `HTTPS_PROXY` when it is set.
 
+## Fetch models
+
+When you edit a saved provider on one of the three base-URL API formats, the
+**Models** field has **Fetch models**. It asks the provider's base URL for its model
+list (`GET <base URL>/models`; on the Anthropic format, `/v1/models`) with the saved
+key, under the same rules as Test connection: the base URL is checked first, a
+redirect is never followed, and it gives up after 10 seconds.
+
+The ids the vendor lists are added under the ones already typed, so nothing you typed
+is lost. Only ids Save accepts are kept (letters, digits and `. _ : / @ - [ ]`, up to
+200 characters), and the list stops at 50 models, the most one provider holds; the
+card says so when the vendor listed more. Nothing is saved until you press **Save**,
+and you can delete the ids you do not want first.
+
+Fetch models uses the saved base URL and key. After you change either, press Save
+before you fetch. A vendor that answers 404 does not list its models; type the ids in.
+
 ## Bedrock
 
 Bedrock can be a list entry too, for example to keep two regions or two accounts

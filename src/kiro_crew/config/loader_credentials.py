@@ -87,6 +87,13 @@ MANAGED_VAULT_FIXED_CONSUMERS = {
 # scrubs it out of the gateway's /proc/<pid>/environ.
 CRED_KIRO_API_KEY = "KIRO_API_KEY"
 
+# The Kiro API key saved for pods (``pod/sign_in.py``). Unlike ``KIRO_API_KEY`` no
+# process on this machine signs in with it: only a pod's boot reads it from
+# ``.env``, outside any sandbox, and hands it to the pod gateway it starts. So it IS
+# in ``sandbox._AGENT_DENIED_ENV_KEYS``, ``pod.runtime.build_pod_env`` scrubs it with
+# the rest of this roster, and it is in :data:`UNEXPORTED_CREDENTIAL_KEYS`.
+CRED_POD_KIRO_API_KEY = "POD_KIRO_API_KEY"
+
 CREDENTIAL_KEYS = (
     CRED_SLACK_APP_TOKEN,
     CRED_SLACK_BOT_TOKEN,
@@ -108,7 +115,17 @@ CREDENTIAL_KEYS = (
     CRED_BITBUCKET_API_TOKEN,
     CRED_BITBUCKET_ACCESS_TOKEN,
     CRED_KIRO_API_KEY,
+    CRED_POD_KIRO_API_KEY,
 )
+
+# Credentials the roster protects (the ``.env`` mask, the Docker scrub, the child
+# environment scrubs) whose value no process here reads from its own environment,
+# so the loader never puts them into ``os.environ``: not at boot
+# (``KiroCrewConfig.load_credentials``), not on a live ``.env`` change
+# (:func:`apply_env_credential_changes`, which removes them instead). Their readers
+# open ``.env`` themselves. A value the gateway was started with is dropped at boot,
+# so no helper the gateway starts (a browser, a worker, the MCP daemon) inherits it.
+UNEXPORTED_CREDENTIAL_KEYS: frozenset[str] = frozenset({CRED_POD_KIRO_API_KEY})
 
 # Channel secrets whose every reader resolves a ``secret://`` reference through
 # :func:`resolve_env_credentials`, so their ``.env`` line may hold a reference
@@ -237,18 +254,25 @@ def enforce_env_permissions(ep: Path) -> None:
     -- the setup wizard and the dashboard credential writers -- not on a read
     path, because a reader has no business rewriting a descriptor it did not
     create. A failure to chmod warns rather than raising, so a credential read
-    on a file the process cannot re-mode still proceeds.
+    on a file the process cannot re-mode still proceeds. The mode is read back
+    after the chmod and a group or other bit that survived gets the same warning:
+    a filesystem that takes its modes from its mount options (FAT, exFAT) accepts
+    the chmod and keeps the mode it had.
     """
     try:
-        if platform_compat.IS_POSIX and ep.stat().st_mode & 0o077:
-            ep.chmod(0o600)
+        if not (platform_compat.IS_POSIX and ep.stat().st_mode & 0o077):
+            return
+        ep.chmod(0o600)
+        if not ep.stat().st_mode & 0o077:
+            return
     except FileNotFoundError:
         # No file, nothing to enforce. The watcher's reader calls this on every
         # forced cycle, so a home with no ``.env`` must not log a misleading
         # "cannot enforce permissions" warning for a file that does not exist.
-        pass
+        return
     except OSError:
-        logger.warning("SECURITY: cannot enforce owner-only permissions on %s", ep)
+        pass
+    logger.warning("SECURITY: cannot enforce owner-only permissions on %s", ep)
 
 
 def parse_env_lines(text: str) -> dict[str, str]:
@@ -550,6 +574,25 @@ def _env_name_key(name: str) -> str:
     return name.upper() if platform_compat.IS_WINDOWS else name
 
 
+def is_unexported_credential(key: str) -> bool:
+    """Whether *key* names an :data:`UNEXPORTED_CREDENTIAL_KEYS` entry (Windows folds case)."""
+    return _env_name_key(key) in {_env_name_key(k) for k in UNEXPORTED_CREDENTIAL_KEYS}
+
+
+def drop_unexported_credentials(environ: MutableMapping[str, str] | None = None) -> list[str]:
+    """Remove every :data:`UNEXPORTED_CREDENTIAL_KEYS` entry from *environ*.
+
+    *environ* defaults to ``os.environ``. Returns the names removed, never a value,
+    and discards any ``.env`` ownership claim on them.
+    """
+    target = os.environ if environ is None else environ
+    removed = [k for k in list(target) if is_unexported_credential(k)]
+    for k in removed:
+        target.pop(k, None)
+        discard_env_owned_key(k)
+    return removed
+
+
 def is_legal_env_name(key: str) -> bool:
     """Whether *key* is a name ``os.environ[key] = ...`` accepts.
 
@@ -654,6 +697,8 @@ def apply_env_credential_changes(
     # never leaves a partial apply behind. Scrub-skipped credential keys are not
     # written here, so they need no validation.
     for k in changed:
+        if is_unexported_credential(k):
+            continue
         if scrubbed and (k in CREDENTIAL_KEYS or _JIRA_TOKEN_RE.match(k)):
             continue
         v = new.get(k)
@@ -693,6 +738,13 @@ def apply_env_credential_changes(
     applied: set[str] = set()
     entries: dict[str, list[str]] = {}
     for k in changed:
+        if is_unexported_credential(k):
+            # Never written: a saved, replaced or removed value is taken out, so a
+            # value an older build exported does not outlive the change.
+            os.environ.pop(k, None)
+            discard_env_owned_key(k)
+            applied.add(k)
+            continue
         if scrubbed and (k in CREDENTIAL_KEYS or _JIRA_TOKEN_RE.match(k)):
             continue
         if platform_compat.env_key_allowed(k, ("PATH",)):

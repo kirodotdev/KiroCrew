@@ -78,19 +78,23 @@ _ROUTE_RAISED = (
 )
 
 
-def _is_replay(reply: Any, request_id: str) -> bool:
-    """Whether *reply* is the gateway answering a repeat from the first post."""
+def _is_replay(reply: Any, request_id: str, first: int = 0) -> bool:
+    """Whether *reply* is the gateway answering a repeat from the first post.
+
+    *first* is the first post that may have reached the gateway; posts before it were
+    never sent.
+    """
     return (
         isinstance(reply, dict)
         and reply.get(_REQUEST_ID_FIELD) == request_id
         and reply.get(_REPLAY_FIELD) == _REPLAYED
-        and reply.get(_REPLAY_ATTEMPT_FIELD) == 0
+        and reply.get(_REPLAY_ATTEMPT_FIELD) == first
     )
 
 
-def _replays_first_outcome(refused: DashboardError, request_id: str) -> bool:
+def _replays_first_outcome(refused: DashboardError, request_id: str, first: int = 0) -> bool:
     """Whether a refused resend is the gateway replaying the first post's own refusal."""
-    return _is_replay(refused.body, request_id) and refused.code not in _REPLAY_UNKNOWN_CODES
+    return _is_replay(refused.body, request_id, first) and refused.code not in _REPLAY_UNKNOWN_CODES
 
 
 def _post_once(
@@ -107,18 +111,27 @@ def _post_once(
     *attempts* caps the posts, for a route whose one wait already fills the tool call.
 
     Raises the last :class:`DashboardError`: a refusal at once, a lost reply only
-    after *attempts* posts. A resend's refusal that cannot show the first post's
+    after *attempts* posts. A post that was never sent (``not_sent``) is posted again
+    like a lost reply; only a post that may have reached the gateway makes a later
+    answer an unknown outcome or a possible double. A resend's refusal that cannot show the first post's
     outcome is raised as a lost reply too, and so is a first post whose route raised
     instead of answering (``server_fault``), at once: a resend could run it again.
     """
     request_id = uuid.uuid4().hex
+    first: int | None = None  # the first post that may have reached the gateway
     for attempt in range(attempts):
         keyed = {**body, _REQUEST_ID_FIELD: request_id, _ATTEMPT_FIELD: attempt}
         try:
             resp = ctx.client.post(path, keyed, session_key=ctx.caller_key, timeout=timeout)
-        except DashboardError as refused:
-            lost = bool(refused.body.get("transport_error"))
-            if attempt > 0 and not lost and not _replays_first_outcome(refused, request_id):
+        except DashboardError as failed:
+            refused = failed
+            never_sent = bool(refused.body.get("not_sent"))
+            reached = first is not None
+            if reached and never_sent:
+                # A resend that never left says nothing about an earlier post either.
+                refused = DashboardError({**refused.body, "transport_error": True})
+            lost = bool(refused.body.get("transport_error")) or never_sent
+            if reached and not lost and not _replays_first_outcome(refused, request_id, first or 0):
                 # A refused resend says nothing about the first post, whose reply was
                 # lost: it may have done the work. Keep it an unknown outcome.
                 raise DashboardError({**refused.body, "transport_error": True}) from refused
@@ -126,10 +139,17 @@ def _post_once(
                 fault = {**refused.body, "error": _ROUTE_RAISED, "transport_error": True}
                 raise DashboardError(fault) from refused
             if not lost or attempt + 1 == attempts:
-                raise
+                if refused is failed:
+                    raise
+                raise refused from failed
             time.sleep(LOST_REPLY_PAUSE_SECS)
+            if first is None and not never_sent:
+                first = attempt
             continue
-        return _OnceReply(resp, resent_unprotected=attempt > 0 and not _is_replay(resp, request_id))
+        reached = first is not None
+        return _OnceReply(
+            resp, resent_unprotected=reached and not _is_replay(resp, request_id, first or 0)
+        )
     raise AssertionError("unreachable: the last attempt returns or raises")
 
 

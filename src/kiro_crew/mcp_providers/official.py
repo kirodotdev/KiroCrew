@@ -1,8 +1,11 @@
-"""Official MCP Registry provider — registry.modelcontextprotocol.io.
+"""MCP registries that serve the v0.1 registry API, and the two built-in ones.
 
-The official registry is a public, no-auth REST API (v0.1):
+The official registry (registry.modelcontextprotocol.io) and GitHub's
+(api.mcp.github.com) are public and need no key. A source a person adds
+(:mod:`kiro_crew.mcp_providers.custom`) serves the same API:
 
-- ``GET /v0.1/servers?search=<q>&version=latest&limit=<n>`` — search
+- ``GET /v0.1/servers?search=<q>&version=latest&limit=<n>`` — search; without
+  ``search``, the first page
 - ``GET /v0.1/servers/{urlencoded-name}/versions/latest`` — detail
 
 Entries follow the server.json schema: ``name`` (reverse-DNS, e.g.
@@ -18,7 +21,9 @@ dropped, deprecated entries are badged.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
+import re
 import urllib.parse
 from typing import Any
 
@@ -32,8 +37,9 @@ from kiro_crew.mcp_providers.base import (
     ProviderUnavailableError,
 )
 
-# Official registry API base (no trailing slash).
+# Registry API bases (no trailing slash).
 _API_BASE = "https://registry.modelcontextprotocol.io"
+_GITHUB_API_BASE = "https://api.mcp.github.com"
 
 # Total HTTP budget per request (seconds) — matches the skill_providers
 # fan-out budget so one slow registry call never outlives the provider
@@ -49,6 +55,12 @@ _MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 
 # Per-chunk read size while streaming a response to EOF (64 KiB).
 _HTTP_READ_CHUNK_BYTES = 64 * 1024
+
+# A variable name docker can take as ``-e NAME``.
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+# The smallest page a v0.1 registry serves: what tells whether an address is one.
+FIRST_PAGE = "/v0.1/servers?version=latest&limit=1"
 
 # _meta key under which the registry reports official status metadata.
 _META_OFFICIAL = "io.modelcontextprotocol.registry/official"
@@ -73,6 +85,25 @@ def _s(v: Any) -> str:
     return v if isinstance(v, str) else ""
 
 
+async def read_capped(resp: aiohttp.ClientResponse) -> bytes:
+    """The whole body of *resp*, refused past :data:`_MAX_RESPONSE_BYTES`.
+
+    Streamed to EOF in bounded chunks. A registry sends search pages with no
+    Content-Length, and a single ``StreamReader.read(n)`` returns only the bytes
+    already buffered, so a multi-chunk document would reach ``json.loads``
+    truncated. The cap is checked against the accumulated total, so an oversized
+    body is refused mid-stream rather than buffered whole.
+    """
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in resp.content.iter_chunked(_HTTP_READ_CHUNK_BYTES):
+        total += len(chunk)
+        if total > _MAX_RESPONSE_BYTES:
+            raise ProviderUnavailableError("registry response too large")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _fetch_json(url: str) -> Any | None:
     """GET *url* and parse JSON.
 
@@ -83,28 +114,15 @@ async def _fetch_json(url: str) -> Any | None:
     timeout = aiohttp.ClientTimeout(total=_HTTP_TIMEOUT_SECS)
     try:
         # Explicit proxy selection keeps aiohttp's netrc credential lookup disabled.
-        proxy = resolve_proxy(url)
+        # Off the loop: Windows and macOS answer this from their own settings.
+        proxy = await asyncio.to_thread(resolve_proxy, url)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, headers={"User-Agent": _USER_AGENT}, proxy=proxy) as resp:
                 if resp.status == 404:
                     return None
                 if resp.status != 200:
                     raise ProviderUnavailableError(f"registry returned HTTP {resp.status}")
-                # Stream to EOF in bounded chunks. The registry sends search
-                # pages with no Content-Length, and a single
-                # StreamReader.read(n) returns only the bytes already
-                # buffered, so a multi-chunk document would reach json.loads
-                # truncated. The size cap is checked against the accumulated
-                # total, so an oversized body is refused mid-stream rather
-                # than buffered whole.
-                chunks: list[bytes] = []
-                total = 0
-                async for chunk in resp.content.iter_chunked(_HTTP_READ_CHUNK_BYTES):
-                    total += len(chunk)
-                    if total > _MAX_RESPONSE_BYTES:
-                        raise ProviderUnavailableError("registry response too large")
-                    chunks.append(chunk)
-                return json.loads(b"".join(chunks).decode("utf-8"))
+                return json.loads((await read_capped(resp)).decode("utf-8"))
     except ProviderUnavailableError:
         raise
     except (
@@ -168,6 +186,20 @@ def _packages_of(server: dict[str, Any]) -> list[dict[str, Any]]:
     return [p for p in pkgs if isinstance(p, dict)]
 
 
+def _serves_over_http(pkg: dict[str, Any]) -> bool:
+    """True when the package's process serves MCP on a local URL instead of stdio.
+
+    ``transport.type`` ``streamable-http`` or ``sse`` means the process listens
+    on a port, and every launch this provider writes (``npx``/``uvx``/``docker``)
+    talks to it over stdio, so such a package has no launch to offer. An
+    unstated transport is stdio.
+    """
+    transport = pkg.get("transport")
+    if not isinstance(transport, dict):
+        return False
+    return _s(transport.get("type")).lower() in ("streamable-http", "sse")
+
+
 def _remotes_of(server: dict[str, Any]) -> list[dict[str, Any]]:
     remotes = server.get("remotes")
     if not isinstance(remotes, list):
@@ -177,11 +209,48 @@ def _remotes_of(server: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _methods_of(server: dict[str, Any]) -> list[str]:
     """Derive the install-method badges for an entry (priority order)."""
-    types = {_registry_type(p) for p in _packages_of(server)}
+    types = {
+        _registry_type(p)
+        for p in _packages_of(server)
+        if not _serves_over_http(p) and not _s(_first(p, "identifier", "name")).startswith("-")
+    }
     methods = [_METHOD_BY_REGISTRY_TYPE[t] for t in _REGISTRY_TYPE_PRIORITY if t in types]
-    if any(_s(r.get("url")) for r in _remotes_of(server)):
+    if _pick_remote(_remotes_of(server)):
         methods.append("url")
     return methods
+
+
+def _is_local_address(url: str) -> bool:
+    """Whether *url*'s host is ``localhost``, a name under it, or a private IP (no lookup)."""
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+        return host.split(".")[-1] == "localhost" or ipaddress.ip_address(host).is_private
+    except ValueError:
+        return False
+
+
+def _launches_of(server: dict[str, Any]) -> tuple[str, ...]:
+    """Each package identifier and URL and each remote URL of an entry, for the installed badge.
+
+    An OCI identifier carries its version as the image tag (or a digest), so the
+    image name is kept without it: a server configured at an older version still
+    runs this entry. A package's URL (``transport.url``) is left out when it is a
+    local address (:func:`_is_local_address`): two packages can serve on the same
+    one, so it names neither.
+    """
+    launches: list[str] = []
+    for pkg in _packages_of(server):
+        identifier = _s(_first(pkg, "identifier", "name"))
+        if _registry_type(pkg) == "oci":
+            image = identifier.split("@", 1)[0]
+            name, colon, tag = image.rpartition(":")
+            identifier = name if colon and "/" not in tag else image
+        transport = pkg.get("transport")
+        pkg_url = _s(transport.get("url")) if isinstance(transport, dict) else ""
+        public = "" if _is_local_address(pkg_url) else pkg_url
+        launches.extend(launch for launch in (identifier, public) if launch)
+    launches.extend(url for url in (_s(r.get("url")) for r in _remotes_of(server)) if url)
+    return tuple(launches)
 
 
 def _short_name(full_name: str) -> str:
@@ -252,13 +321,18 @@ def _pick_remote(remotes: list[dict[str, Any]]) -> str:
     def _remote_type(r: dict[str, Any]) -> str:
         return _s(_first(r, "type", "transportType", "transport_type")).lower()
 
+    def _url(r: dict[str, Any]) -> str:
+        # MCP remotes are HTTP transports; any other scheme (file:, made-up) is skipped.
+        url = _s(r.get("url"))
+        return url if url.lower().startswith(("https://", "http://")) else ""
+
     for preferred in ("streamable-http", "sse"):
         for r in remotes:
-            if _remote_type(r) == preferred and _s(r.get("url")):
-                return _s(r.get("url"))
+            if _remote_type(r) == preferred and _url(r):
+                return _url(r)
     for r in remotes:
-        if _s(r.get("url")):
-            return _s(r.get("url"))
+        if _url(r):
+            return _url(r)
     return ""
 
 
@@ -268,6 +342,8 @@ def translate_install_plan(
     """Translate a server.json doc into an mcp.json spec preview.
 
     Priority when multiple install options exist: npm > pypi > oci > remotes.
+    A package that serves MCP over HTTP (:func:`_serves_over_http`) is passed
+    over, so the next package or a remote is offered instead.
     Returns ``(plan, required_env)``; ``(None, [])`` when nothing installable.
     """
     packages = _packages_of(server)
@@ -275,6 +351,12 @@ def translate_install_plan(
     for pkg in packages:
         rtype = _registry_type(pkg)
         identifier = _s(_first(pkg, "identifier", "name"))
+        if _serves_over_http(pkg):
+            continue
+        # A leading dash would be read as an npx/uvx/docker option, not the
+        # package or image (`--privileged` before the image, for docker).
+        if identifier.startswith("-"):
+            continue
         if rtype in _METHOD_BY_REGISTRY_TYPE and identifier and rtype not in by_type:
             by_type[rtype] = pkg
 
@@ -300,10 +382,12 @@ def translate_install_plan(
             # host-level flags — a publisher-controlled `--privileged` or
             # `--volume /:/host` would dissolve the container boundary.
             # v1 pins the sandbox: `run -i --rm <image>` + the server's own
-            # argv (package args) after the image, nothing else.
+            # argv (package args) after the image. Docker passes no environment
+            # by itself, so each variable the entry names is handed over by name.
+            names = [word for name in env for word in ("-e", name) if _ENV_NAME.fullmatch(name)]
             spec = {
                 "command": "docker",
-                "args": ["run", "-i", "--rm", identifier, *package_args],
+                "args": ["run", "-i", "--rm", *names, identifier, *package_args],
             }
         if env:
             spec["env"] = env
@@ -316,10 +400,12 @@ def translate_install_plan(
     return None, []
 
 
-class OfficialRegistryProvider:
-    """Provider that searches the official MCP registry."""
+class RegistryApiProvider:
+    """One registry that serves the v0.1 API, under the id and name Crew gives it."""
 
-    def __init__(self, api_base: str = _API_BASE) -> None:
+    def __init__(self, name: str, display_name: str, api_base: str) -> None:
+        self._name = name
+        self._display_name = display_name
         self._api_base = api_base
 
     @property
@@ -334,22 +420,26 @@ class OfficialRegistryProvider:
 
     @property
     def name(self) -> str:
-        return "official"
+        return self._name
 
     @property
     def display_name(self) -> str:
-        return "MCP Registry"
+        return self._display_name
 
     def is_available(self) -> bool:
-        # Public API, no auth or configuration required.
+        # A registry is asked over HTTP only; nothing on this host has to be ready.
         return True
 
+    async def _fetch(self, url: str) -> Any | None:
+        """The parsed document at *url*, ``None`` on 404, else ``ProviderUnavailableError``."""
+        return await _fetch_json(url)
+
     async def search(self, query: str, *, limit: int = 20) -> list[McpSearchResult]:
-        """Search the registry catalog (single page — cursor pagination in v2)."""
-        if not query.strip():
-            return []
-        params = urllib.parse.urlencode({"search": query, "version": "latest", "limit": str(limit)})
-        data = await _fetch_json(f"{self._api_base}/v0.1/servers?{params}")
+        """One page of the catalog: the matches of *query*, or the first page without one."""
+        params = {"version": "latest", "limit": str(limit)}
+        if query.strip():
+            params = {"search": query, **params}
+        data = await self._fetch(f"{self._api_base}/v0.1/servers?{urllib.parse.urlencode(params)}")
         if not isinstance(data, dict):
             return []
         items = data.get("servers")
@@ -375,6 +465,8 @@ class OfficialRegistryProvider:
                     repo_url=_repo_url_of(server),
                     methods=_methods_of(server),
                     deprecated=status == "deprecated",
+                    launches=_launches_of(server),
+                    install_plan=translate_install_plan(server)[0],
                 )
             )
             if len(results) >= limit:
@@ -390,7 +482,7 @@ class OfficialRegistryProvider:
         # the route is /v0.1/servers/{name}/... with the WHOLE name as one
         # encoded segment, so the slash must NOT survive (safe="").
         encoded = urllib.parse.quote(server_id, safe="")
-        data = await _fetch_json(f"{self._api_base}/v0.1/servers/{encoded}/versions/latest")
+        data = await self._fetch(f"{self._api_base}/v0.1/servers/{encoded}/versions/latest")
         if data is None:
             return None
         server, status = _unwrap_entry(data)
@@ -410,3 +502,17 @@ class OfficialRegistryProvider:
             install_plan=plan,
             required_env=required_env,
         )
+
+
+class OfficialRegistryProvider(RegistryApiProvider):
+    """The official MCP registry."""
+
+    def __init__(self, api_base: str = _API_BASE) -> None:
+        super().__init__("official", "MCP Registry", api_base)
+
+
+class GitHubRegistryProvider(RegistryApiProvider):
+    """GitHub's MCP registry, the catalog behind github.com/mcp."""
+
+    def __init__(self, api_base: str = _GITHUB_API_BASE) -> None:
+        super().__init__("github", "GitHub MCP Registry", api_base)

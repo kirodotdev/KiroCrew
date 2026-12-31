@@ -25,13 +25,14 @@ from unittest.mock import patch
 
 import pytest
 from test_mcp_gateway_pool_integ import _FAKE_SERVER, _drive_initialize, _reap, _spawn_stub
+from windows_sim import atomic_write_retries_as_on_windows, replace_sharing_violation
 
 from kiro_crew import atomic_write, platform_compat, process_identity
 from kiro_crew.mcp_gateway import backend_record
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.testing.ids import unallocatable_pids
-from kiro_crew.testing.wait import async_wait_until, finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
 
@@ -257,6 +258,74 @@ async def test_reap_logs_why_each_entry_was_left(
         "left 5 entr(ies): not_found=[111] identity_mismatch=[222] no_identity=[333] "
         "unconfirmed=[444] refused:PermissionError=[555]"
     ), line
+
+
+@pytest.mark.asyncio
+async def test_reap_stops_every_tree_together_and_reports_in_record_order(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """On Windows each tree stop is a walk on a worker thread, so a reap that
+    waits for one before starting the next takes the sum over the trees. Every
+    stop starts before any ends, and the outcomes are still counted and listed
+    in record order when the last entry finishes first."""
+    path = tmp_path / "gw.sock.backends"
+    path.write_text("111 s\n222 s\n333\n444 s\n555 s\n", encoding="utf-8")
+    outcomes = {111: "killed", 222: "not_found", 444: "killed", 555: "unconfirmed"}
+    yields = {111: 4, 222: 3, 444: 2, 555: 1}
+    running = 0
+    peak = 0
+
+    async def _kill(pid: int, recorded: str) -> str:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        for _ in range(yields[pid]):
+            await asyncio.sleep(0)
+        running -= 1
+        return outcomes[pid]
+
+    with (
+        patch.object(backend_record, "_kill_pinned", _kill),
+        caplog.at_level(logging.WARNING, logger=backend_record.__name__),
+    ):
+        assert await backend_record.reap(path, reason="test") == 2
+    assert peak == 4, "every entry with a start id is being stopped at once"
+    [line] = [r.getMessage() for r in caplog.records if r.name == backend_record.__name__]
+    assert line.endswith(
+        "left 3 entr(ies): not_found=[222] no_identity=[333] unconfirmed=[555]"
+    ), line
+
+
+@pytest.mark.asyncio
+async def test_reap_retries_a_stop_refused_for_an_admission_the_others_held(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A Windows stop is refused while the stops started beside it hold the last
+    cleanup admission, which a one-at-a-time reap never met, so the refused stop
+    is tried again once they finish instead of leaving its backend running."""
+    path = tmp_path / "gw.sock.backends"
+    path.write_text("111 s\n222 s\n333 s\n", encoding="utf-8")
+    free = 1
+    stopped: list[int] = []
+
+    async def _kill(pid: int, recorded: str) -> str:
+        nonlocal free
+        if not free:
+            return "refused:WindowsCleanupCapacityError"
+        free -= 1
+        await asyncio.sleep(0)
+        free += 1
+        stopped.append(pid)
+        return "killed"
+
+    with (
+        patch.object(backend_record, "_kill_pinned", _kill),
+        caplog.at_level(logging.WARNING, logger=backend_record.__name__),
+    ):
+        assert await backend_record.reap(path, reason="test") == 3
+    assert stopped == [111, 222, 333]
+    [line] = [r.getMessage() for r in caplog.records if r.name == backend_record.__name__]
+    assert line.endswith("left 0 entr(ies): none"), line
 
 
 @pytest.mark.asyncio
@@ -530,6 +599,70 @@ async def test_a_daemon_that_cannot_move_the_record_aside_refuses_to_start(
             gw.run_gatewayd(sock, max_backends=1, idle_timeout_secs=60, stop_event=asyncio.Event()),
             timeout=30,
         )
+    assert record.read_text(encoding="utf-8") == "222 b\n"
+    assert not await asyncio.to_thread(transport.endpoint_exists, sock)
+    lock = transport.acquire_singleton_lock(sock)
+    assert lock is not None, "the refused daemon must release the singleton lock"
+    os.close(lock)
+
+
+def test_detach_retries_a_record_another_handle_holds_for_a_moment(tmp_path: Path) -> None:
+    """On Windows a scanner or an inherited handle on the record refuses the
+    rename with a PermissionError while it is open. A hold that clears inside the
+    retry window must not keep the daemon from starting."""
+    path = tmp_path / "gw.sock.backends"
+    path.write_text("222 b\n", encoding="utf-8")
+    with (
+        atomic_write_retries_as_on_windows(),
+        replace_sharing_violation(match=path.name, times=1) as attempts,
+    ):
+        (pending,) = backend_record.detach(path)
+    assert attempts["n"] == 2, "the held first rename is retried"
+    assert not path.exists()
+    assert pending.read_text(encoding="utf-8") == "222 b\n"
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_a_record_held_past_the_retry_still_refuses_the_start(
+    tmp_path: Path,
+    short_sock_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A hold that outlasts the retry gets the refusal a failed rename always
+    got: the same log line, the record left in place and the lock released."""
+    from kiro_crew.mcp_gateway import transport
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    sock = short_sock_dir / "gw.sock"
+    await asyncio.to_thread(transport.prepare_dir, sock)
+    record = backend_record.record_path(sock)
+    record.write_text("222 b\n", encoding="utf-8")
+    with (
+        caplog.at_level(logging.ERROR, logger=gw.logger.name),
+        atomic_write_retries_as_on_windows(),
+        # More holds than the retry makes attempts: the record stays held.
+        replace_sharing_violation(
+            match=record.name, times=atomic_write._REPLACE_MAX_ATTEMPTS + 1
+        ) as attempts,
+        pytest.raises(PermissionError),
+    ):
+        await asyncio.wait_for(
+            gw.run_gatewayd(
+                sock,
+                max_backends=1,
+                idle_timeout_secs=FALLBACK_TIMEOUT_SECS,
+                stop_event=asyncio.Event(),
+            ),
+            timeout=30,
+        )
+    assert attempts["n"] == atomic_write._REPLACE_MAX_ATTEMPTS
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == gw.logger.name and r.levelno == logging.ERROR
+    ] == ["gatewayd: could not move the previous backend record aside -- refusing to start"]
     assert record.read_text(encoding="utf-8") == "222 b\n"
     assert not await asyncio.to_thread(transport.endpoint_exists, sock)
     lock = transport.acquire_singleton_lock(sock)

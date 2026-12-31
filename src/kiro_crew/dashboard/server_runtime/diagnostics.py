@@ -1,13 +1,15 @@
 """Boot telemetry and the diagnostic recorder.
 
-The gateway-start telemetry event and its pre-computed fields, the recorder started
-beside the loop stall watchdog, and the recorder's shutdown.
+The two records a ready gateway makes of its own start (how long it took, and the
+gateway-start event with its pre-computed fields), the recorder started beside the
+loop stall watchdog, and the recorder's shutdown.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -17,12 +19,46 @@ if TYPE_CHECKING:
         DashboardState,
         current_context,
         logger,
+        record_boot_to_ready,
         register_pre_exec_stop,
     )
 
 
+def _kick_ready_records(state: "DashboardState", *, server: str) -> None:
+    """Record this start, off the loop, now that the gateway is ready.
+
+    The boot duration is measured here, at the moment of ready, and recorded in a worker
+    thread: the first use of the metrics recorder waits for whichever thread is building
+    it. Privacy-safe: the only labels are the fixed ``server``/``outcome`` enums.
+
+    The gateway-start event's inputs are read in a worker thread too (on macOS two
+    ``sysctl`` children); both reads are cached, so the event itself is built on the loop,
+    where a telemetry provider is always called. ``/api/status`` reads the same two caches
+    and fills them itself, off the loop, when a request arrives first.
+    """
+    from kiro_crew.dashboard.handlers_system import _get_owner_hash, _get_static_system_info
+
+    duration_ms = (time.time() - state.start_time) * 1000.0
+
+    async def _record_duration() -> None:
+        await asyncio.to_thread(record_boot_to_ready, duration_ms, server=server)
+
+    async def _record_start() -> None:
+        for read in (lambda: _get_owner_hash(state), _get_static_system_info):
+            try:
+                await asyncio.to_thread(read)
+            except Exception:
+                logger.debug("a gateway-start field could not be read ahead", exc_info=True)
+        _precompute_telemetry(state)
+
+    for name, record in (("boot-to-ready", _record_duration), ("gateway-start", _record_start)):
+        task = asyncio.create_task(record(), name=name)
+        state._background_tasks.add(task)
+        task.add_done_callback(state._background_tasks.discard)
+
+
 def _precompute_telemetry(state: "DashboardState") -> None:
-    """Pre-compute telemetry data (blocking I/O — call before server starts)."""
+    """Emit the gateway-start event from the two cached reads (:func:`_kick_ready_records`)."""
     from kiro_crew.dashboard.handlers_system import _get_owner_hash, _get_static_system_info
 
     _log = logging.getLogger(__name__)

@@ -1,8 +1,9 @@
-"""``POST /api/strands-providers/test``: Test connection for one saved provider entry.
+"""Test connection and Fetch models for one saved Strands provider entry.
 
-The claims: owner-only; the entry comes from the saved config by id; one tool-call
-request goes to the entry's own wire and model; a redirect is never followed; the
-answer is a code and a status, never the vendor's body or the key.
+The claims: owner-only; the entry comes from the saved config by id; Test connection
+sends one tool-call request on the entry's own wire and model, Fetch models one
+model-list request; a redirect is never followed; the answer is a code and a status,
+or allowlisted model ids, never the vendor's body or the key.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ class _Vendor:
         self.requests: list[tuple[str, dict, dict]] = []
         self.answer: tuple[int, object, dict] = (200, {}, {})
         self.chunked = False
+        #: ``(content_encoding, bytes)`` sent as is, whatever the request asked for.
+        self.encoded: tuple[str, bytes] | None = None
         self.app = web.Application()
         self.app.router.add_route("*", "/{tail:.*}", self.handle)
 
@@ -32,8 +35,15 @@ class _Vendor:
         import json as _json
 
         body = await request.json() if request.can_read_body else {}
-        self.requests.append((request.path, dict(request.headers), body))
+        self.requests.append((request.path_qs, dict(request.headers), body))
         status, payload, headers = self.answer
+        if self.encoded is not None:
+            encoding, raw = self.encoded
+            return web.Response(
+                body=raw,
+                status=status,
+                headers={"Content-Type": "application/json", "Content-Encoding": encoding},
+            )
         if not self.chunked:
             return web.json_response(payload, status=status, headers=headers)
         # The reply in two network writes, so one read sees only the first half.
@@ -62,6 +72,7 @@ def _gateway(user: str = "local-app") -> web.Application:
     app = web.Application(middlewares=[_owner(user)])
     app["state"] = MagicMock()
     app.router.add_post("/api/strands-providers/test", route.api_strands_provider_test)
+    app.router.add_post("/api/strands-providers/models", route.api_strands_provider_models)
     return app
 
 
@@ -273,3 +284,165 @@ async def test_the_session_never_reads_netrc_and_takes_the_proxy_explicitly(monk
     assert seen["trust_env"] is False and seen["proxy"] == "http://proxy.example:3128"
     await route._send(entry, "http://127.0.0.1:9/v1/chat/completions", {}, {})
     assert seen["trust_env"] is False and seen["proxy"] is None
+
+
+async def _models(entry_id: str = "relay", user: str = "local-app"):
+    async with TestClient(TestServer(_gateway(user))) as client:
+        resp = await client.post("/api/strands-providers/models", json={"id": entry_id})
+        return resp.status, await resp.json()
+
+
+#: A ``GET /models`` reply in the shape DeepSeek's API reference documents.
+_RECORDED_MODELS_REPLY = {
+    "object": "list",
+    "data": [
+        {"id": "deepseek-chat", "object": "model", "owned_by": "deepseek"},
+        {"id": "deepseek-reasoner", "object": "model", "owned_by": "deepseek"},
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_fetch_models_lists_the_ids_of_a_recorded_reply(monkeypatch, vendor) -> None:
+    _use(monkeypatch, _entry(vendor.base, models=[]))
+    vendor.answer = (200, _RECORDED_MODELS_REPLY, {})
+    status, body = await _models()
+    assert (status, body) == (
+        200,
+        {"ok": True, "status": 200, "models": ["deepseek-chat", "deepseek-reasoner"]},
+    )
+    path, headers, _sent = vendor.requests[0]
+    assert path == "/v1/models"
+    assert headers["Authorization"] == "Bearer sk-test-key"
+
+
+@pytest.mark.asyncio
+async def test_fetch_models_on_the_anthropic_wire(monkeypatch, vendor) -> None:
+    _use(monkeypatch, _entry(vendor.base, wire="anthropic", base_url=f"{vendor.base}/anthropic/v1"))
+    vendor.answer = (200, {"data": [{"id": "claude-x", "type": "model"}], "has_more": False}, {})
+    assert (await _models())[1]["models"] == ["claude-x"]
+    path, headers, _sent = vendor.requests[0]
+    assert path == "/anthropic/v1/models?limit=1000"
+    assert headers["x-api-key"] == "sk-test-key" and headers["anthropic-version"]
+
+
+def test_the_model_allowlist_keeps_only_model_ids() -> None:
+    reply = {
+        "data": [
+            {"id": "good-1"},
+            {"id": "org/model:tag@v2"},
+            {"id": "plus+sign"},
+            {"id": "good-1"},
+            {"id": "<img src=x onerror=alert(1)>"},
+            {"id": "has space"},
+            {"id": "line\nbreak"},
+            {"id": "-leading-dash"},
+            {"id": "x" * 201},
+            {"id": "leak-sk-test-key"},
+            {"id": 42},
+            {"name": "no-id"},
+            "not-an-object",
+        ]
+    }
+    import json
+
+    verdict = route.strands_models_verdict(200, json.dumps(reply), "sk-test-key")
+    assert verdict == {"ok": True, "status": 200, "models": ["good-1", "org/model:tag@v2"]}
+
+
+def test_every_fetched_id_is_one_save_accepts() -> None:
+    import json
+
+    from kiro_crew.config.strands_providers import strands_provider_entry_issue
+
+    reply = {"data": [{"id": i} for i in ("a-1", "b.2:x", "c/d@e", "f[1m]", "g+h", "i j")]}
+    models = route.strands_models_verdict(200, json.dumps(reply), "")["models"]
+    entry = _entry("https://api.example.com", models=models)
+    assert models == ["a-1", "b.2:x", "c/d@e", "f[1m]"]
+    assert strands_provider_entry_issue(entry) == ""
+
+
+def test_the_card_caps_the_list_where_save_does() -> None:
+    from pathlib import Path
+
+    from kiro_crew.config import strands_providers
+
+    ts = Path(__file__).resolve().parents[1] / "website/src/pages/developer/strandsProviders.ts"
+    line = f"export const STRANDS_MAX_MODELS = {strands_providers._MAX_MODELS}\n"
+    assert line in ts.read_text(encoding="utf-8")
+
+
+def test_a_short_key_is_still_kept_out_of_the_ids() -> None:
+    reply = '{"data": [{"id": "local-llama"}, {"id": "other"}]}'
+    assert route.strands_models_verdict(200, reply, "local")["models"] == ["other"]
+    assert route.strands_models_verdict(200, reply, "")["models"] == ["local-llama", "other"]
+
+
+@pytest.mark.asyncio
+async def test_a_compressed_reply_is_never_expanded(monkeypatch, vendor) -> None:
+    import gzip
+    import json
+
+    _use(monkeypatch, _entry(vendor.base, models=[]))
+    # Even a well-formed list is not decoded: the cap counts the bytes that arrive,
+    # so a compressed reply can never expand past it in the gateway's buffer.
+    vendor.encoded = ("gzip", gzip.compress(json.dumps({"data": [{"id": "m"}]}).encode()))
+    status, body = await _models()
+    assert (status, body["code"]) == (200, "bad_reply")
+    assert vendor.requests[0][1]["Accept-Encoding"] == "identity"
+
+
+def test_a_reply_nested_past_the_decoder_limit_is_a_bad_reply() -> None:
+    deep = "[" * 100_000 + "]" * 100_000
+    assert route.strands_models_verdict(200, deep, "")["code"] == "bad_reply"
+
+
+def test_the_model_list_stops_at_its_cap() -> None:
+    import json
+
+    reply = {"data": [{"id": f"m{i}"} for i in range(route._MAX_MODELS + 10)]}
+    verdict = route.strands_models_verdict(200, json.dumps(reply), "")
+    assert len(verdict["models"]) == route._MAX_MODELS
+
+
+@pytest.mark.parametrize(
+    ("status", "text", "code"),
+    [
+        (200, "not json", "bad_reply"),
+        (200, '{"models": []}', "bad_reply"),
+        (200, '{"data": [{"id": "<b>"}]}', "no_models"),
+        (401, '{"error": "bad key sk-test-key"}', "auth"),
+        (404, "no such route", "not_listed"),
+        (502, "upstream down", "vendor_error"),
+    ],
+)
+def test_the_model_list_failure_codes(status: int, text: str, code: str) -> None:
+    verdict = route.strands_models_verdict(status, text, "sk-test-key")
+    assert verdict == {"ok": False, "code": code, "status": status}
+
+
+@pytest.mark.asyncio
+async def test_fetch_models_never_follows_a_redirect_or_echoes_the_body(
+    monkeypatch, vendor, caplog
+) -> None:
+    _use(monkeypatch, _entry(vendor.base))
+    vendor.answer = (302, {"key": "sk-test-key"}, {"Location": f"{vendor.base}/elsewhere"})
+    with caplog.at_level("DEBUG"):
+        status, body = await _models()
+    assert body == {"ok": False, "code": "redirect", "status": 302}
+    assert len(vendor.requests) == 1
+    assert "sk-test-key" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_fetch_models_refuses_before_any_request(monkeypatch, vendor) -> None:
+    _use(monkeypatch, _entry(vendor.base, base_url="http://203.0.113.9/v1"))
+    assert (await _models())[1] == {"ok": False, "code": "url_refused"}
+    _use(monkeypatch, _entry(vendor.base, wire="bedrock", base_url="", region="us-west-2"))
+    status, body = await _models()
+    assert status == 400 and body["code"] == "unsupported_wire"
+    _use(monkeypatch, _entry(vendor.base))
+    assert (await _models("gone"))[1] == {"ok": False, "code": "unknown_entry"}
+    status, _ = await _models(user="teammate@example.com")
+    assert status in (401, 403)
+    assert vendor.requests == []

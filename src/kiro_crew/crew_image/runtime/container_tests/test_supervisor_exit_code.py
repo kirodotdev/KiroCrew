@@ -91,6 +91,7 @@ def test_teardown_still_runs_on_the_failure_path(wired, tmp_path):  # noqa: F811
 class _FakeSidecar:
     """A sidecar whose drain reports the status this test wants to exercise."""
 
+    name = "sidecar"
     pid = 8321
 
     def __init__(self, status: int | None) -> None:

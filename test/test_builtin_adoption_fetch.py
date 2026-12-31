@@ -9,6 +9,7 @@ import os
 import shutil
 import tarfile
 import threading
+import time
 import urllib.error
 
 import pytest
@@ -21,7 +22,7 @@ from builtin_adoption_helpers import (
     write_tree,
 )
 
-from kiro_crew import pinned_fs, platform_compat
+from kiro_crew import asset_downloader, pinned_fs, platform_compat
 from kiro_crew.apps import builtin_adoption_fetch as fetch_mod
 from kiro_crew.apps.builtin_adoption_fetch import (
     AdoptionRefused,
@@ -31,6 +32,7 @@ from kiro_crew.apps.builtin_adoption_fetch import (
     stage_pin,
 )
 from kiro_crew.apps.builtin_adoption_pins import adoption_pin
+from kiro_crew.atomic_write import rename_with_retry
 
 pytestmark = requires_git
 
@@ -449,6 +451,90 @@ def test_the_archive_download_never_writes_through_a_planted_link(tmp_path, monk
     assert result.ok and result.staged is not None
     assert result.staged.path.read_bytes() == world.archive
     assert victim.read_text(encoding="utf-8") == "untouched"
+
+
+class _Hooked(io.BytesIO):
+    """The archive body; *during* runs once, on the first read."""
+
+    def __init__(self, body: bytes, during) -> None:  # noqa: ANN001
+        super().__init__(body)
+        self._during = during
+
+    def read(self, *args) -> bytes:  # noqa: ANN002
+        if self._during is not None:
+            during, self._during = self._during, None
+            during()
+        return super().read(*args)
+
+
+def _staged():
+    return [p for p in fetch_mod.adoption_dir().iterdir() if ".part-" in p.name]
+
+
+def _left_by_an_ended_fetch(monkeypatch, world, pin):
+    """The staging file an archive fetch of *pin* leaves when its process ends mid-way.
+
+    Its name comes from a real fetch, so the sweep is held to what a fetch stages.
+    """
+    fetch_mod._prepare_dir(fetch_mod.adoption_dir())
+    before, seen = set(_staged()), []
+
+    def _killed():
+        seen.extend(set(_staged()) - before)
+        raise ConnectionResetError("the process was killed")
+
+    monkeypatch.setattr(fetch_mod, "_open_archive", lambda _req: _Hooked(world.archive, _killed))
+    assert _run(stage_pin(pin, git_available=False)).code == "network_unreachable"
+    [staged] = seen
+    # Only the fetch's own `finally` removed it, and a killed process runs none.
+    staged.write_bytes(b"partial archive")
+    monkeypatch.setattr(fetch_mod, "_open_archive", world.open_archive)
+    return staged
+
+
+def test_an_archive_fetch_removes_what_an_ended_one_staged_for_any_pin(tmp_path, monkeypatch):
+    world = build_world(tmp_path, monkeypatch)
+    pin = adoption_pin(NAME)
+    assert pin is not None
+    earlier = _left_by_an_ended_fetch(monkeypatch, world, pin)
+    earlier_pin = earlier.with_name(earlier.name.replace(world.commit, "0" * 40))
+    rename_with_retry(earlier, earlier_pin)
+    left, young = (_left_by_an_ended_fetch(monkeypatch, world, pin) for _ in range(2))
+    folder = fetch_mod.adoption_dir()
+    kept = [young, folder / f"{NAME}-{'0' * 40}.tar.gz", folder / f".{NAME}.tar.gz.part-abc"]
+    for path in kept[1:]:
+        path.write_bytes(b"not a staging file")
+    shaped_folder = folder / f".{NAME}.tar.gz.part-abcdefgh"
+    shaped_folder.mkdir()
+    for path, hours in ((earlier_pin, 7), (left, 6.02), (young, 5.98), (kept[2], 7)):
+        stamp = time.time() - hours * 3600
+        os.utime(path, (stamp, stamp))
+
+    result = _run(stage_pin(pin, git_available=False))
+
+    assert result.ok and not left.exists() and not earlier_pin.exists()
+    assert all(path.exists() for path in kept) and shaped_folder.is_dir()
+
+
+def test_a_running_archive_fetch_keeps_its_file_through_another_fetchs_sweep(tmp_path, monkeypatch):
+    """The age rule is turned off here, so only the running fetch's lock keeps its file."""
+    world = build_world(tmp_path, monkeypatch)
+    pin = adoption_pin(NAME)
+    assert pin is not None
+    monkeypatch.setattr(asset_downloader, "_STALE_STAGING_SECS", -3600)  # flake-ok: age rule off
+    live = []
+
+    def _another_process_sweeps():
+        folder = fetch_mod.adoption_dir()
+        asset_downloader.sweep_stale_staging(folder, fetch_mod._is_archive_staging)
+        live.extend(_staged())
+
+    monkeypatch.setattr(
+        fetch_mod, "_open_archive", lambda _req: _Hooked(world.archive, _another_process_sweeps)
+    )
+    result = _run(stage_pin(pin, git_available=False))
+
+    assert result.ok and len(live) == 1 and _staged() == []
 
 
 @pytest.mark.parametrize("raises", [False, True])
