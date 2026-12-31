@@ -103,6 +103,11 @@ STATE_EVENT = "desktop_agent_state"
 REASON_NOT_MACOS = "not_macos"
 REASON_COMPUTER_USE_OFF = "computer_use_off"
 ERR_BUSY = "desktop_agent_busy"
+#: On a request that this process made (``live_voice_tasks``): the one run it is for. A press in
+#: the page carries none and is for the run on screen.
+RUN_KEY = "desktop_agent_run"
+#: And on an ask: the chat that its words go on with.
+CHAT_KEY = "desktop_agent_chat"
 ERR_OFF = "desktop_agent_off"
 ERR_COMPUTER_USE_OFF = "computer_use_off"
 #: A stop landed while the ask was being answered: the run is not set going over it.
@@ -921,6 +926,10 @@ async def _take_ask(
     current = agent.current_slot()
     if current is not None and current.running:
         return _error(ERR_BUSY, 409)
+    if (chat := request.get(CHAT_KEY)) is not None:
+        # Nor in the place of a request that was taken and whose words are still to come.
+        if chat is not current or chat._desktop_ask is not None:
+            return _error(ERR_BUSY, 409)
     if _stops_now(request) != seen:
         return _error(ERR_STOPPED, 409)
     from kiro_crew.computer_use.desktop_agent import hold
@@ -979,6 +988,12 @@ def _pressed_ago(request: web.Request) -> float:
     return max(0.0, time.time() - int(pressed) / 1000)
 
 
+def _another_run(request: web.Request, agent: DesktopAgent) -> bool:
+    """The request is for one run (:data:`RUN_KEY`), and that is not the one of now."""
+    meant = request.get(RUN_KEY)
+    return meant is not None and agent.hold.snapshot().run_id != meant
+
+
 async def api_desktop_agent_stop(request: web.Request) -> web.Response:
     """POST .../stop: set the latch, then end the chat's turn and all the run started. With
     ``?lost=1`` the desktop app sends it for a panel whose page is gone, and nobody pressed.
@@ -991,12 +1006,18 @@ async def api_desktop_agent_stop(request: web.Request) -> web.Response:
     from kiro_crew.computer_use import desktop_agent
     from kiro_crew.computer_use.desktop_agent import hold
     from kiro_crew.dashboard import desktop_run_end
+    from kiro_crew.dashboard.stop_retry import ONCE_KEY
 
+    now, voice = agent.hold.snapshot(), request.get(RUN_KEY) is not None
+    # The live voice's stop is for one run. Once that is over, what is asked for is another's.
+    if _another_run(request, agent) or (voice and not now.turn_open):
+        return _error(ERR_BUSY, 409)
     ago = _pressed_ago(request)
     # An app from before ``lost`` marks neither. That counts as the person's: a Stop of theirs that
     # leaves a drawing is worse than a drawing lost in a crash of a panel that old.
     if request.query.get("lost") != "1":
-        desktop_agent.end_drawings("the person pressed Stop", ago=ago)
+        only = now.session_key if voice else ""  # what other chats drew stays
+        desktop_agent.end_drawings("the person pressed Stop", only, ago=ago)
     # The request counts, not its run: that one starts once the app in front and the settings are
     # read, so a press can come between the two.
     if request.query.get("drawn") == "1" or (
@@ -1008,23 +1029,24 @@ async def api_desktop_agent_stop(request: web.Request) -> web.Response:
     # nothing else: what a chat did since is not the panel's, but for the turn on screen.
     owns = agent.hold.snapshot().turn_open
     run = agent.hold.stop(hold.REASON_PERSON, ending=owns)
+    escalate = request.get(ONCE_KEY) is not True
     if owns:
-        if agent.stop is not None and not agent.stop.work.done():
+        if agent.stop is None or agent.stop.work.done():
+            begin_stop(agent, run, escalate=escalate)
+        elif escalate:
             agent.stop.press_again()  # no ask is taken meanwhile: it is the same run's
-        else:
-            begin_stop(agent, run)
         await asyncio.wait({agent.stop.work}, timeout=desktop_run_end.STOP_WAIT_SECS)
     elif (slot := agent.current_slot()) is not None:
-        await _stop_turn(agent.state, slot)
+        await _stop_turn(agent.state, slot, escalate=escalate)
     _audit(request, OP_STOP, "ok")
     return web.json_response(await agent.payload())
 
 
-def begin_stop(agent: DesktopAgent, run: Any) -> None:
+def begin_stop(agent: DesktopAgent, run: Any, *, escalate: bool = True) -> None:
     """End all that *run*, whose hold is stopped, started."""
     from kiro_crew.dashboard import desktop_run_end
 
-    agent.stop = desktop_run_end.RunStop(agent.state, run, agent.run_slot(run))
+    agent.stop = desktop_run_end.RunStop(agent.state, run, agent.run_slot(run), escalate=escalate)
     agent.stop.work.add_done_callback(agent.stop_is_over)
 
 
@@ -1041,8 +1063,11 @@ async def api_desktop_agent_pause(request: web.Request) -> web.Response:
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
     from kiro_crew.computer_use.desktop_agent import hold
+    from kiro_crew.dashboard.stop_retry import ONCE_KEY
 
-    agent.hold.pause(hold.REASON_PERSON)
+    if _another_run(request, agent):
+        return _error(ERR_BUSY, 409)
+    agent.hold.pause(hold.REASON_VOICE if request.get(ONCE_KEY) is True else hold.REASON_PERSON)
     _audit(request, OP_PAUSE, "ok")
     return web.json_response(await agent.payload())
 
@@ -1052,6 +1077,8 @@ async def api_desktop_agent_resume(request: web.Request) -> web.Response:
     agent, refused = await _gate(request, OP_RESUME)
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
+    if _another_run(request, agent):
+        return _error(ERR_BUSY, 409)
     agent.hold.resume()
     _audit(request, OP_RESUME, "ok")
     return web.json_response(await agent.payload())
@@ -1341,7 +1368,7 @@ def _seat_request(
         return False
 
 
-async def _stop_turn(state: Any, slot: Any) -> None:
+async def _stop_turn(state: Any, slot: Any, *, escalate: bool = True) -> None:
     """The slot stop path for the desktop chat's turn. Never raises."""
     try:
         from kiro_crew import crew_pause
@@ -1354,7 +1381,13 @@ async def _stop_turn(state: Any, slot: Any) -> None:
         # A person's Stop: Resume all does not continue this turn.
         await crew_pause.stop_for_person(
             slot,
-            stop_slot_turn(state, slot, cancel_key=_cancel_target(slot), source="desktop_agent"),
+            stop_slot_turn(
+                state,
+                slot,
+                cancel_key=_cancel_target(slot),
+                source="desktop_agent",
+                escalate=escalate,
+            ),
         )
     except Exception:
         logger.debug("desktop agent turn stop failed", exc_info=True)

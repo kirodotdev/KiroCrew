@@ -1093,6 +1093,16 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   could not start, the panel says why, with **Open settings** when a step is missing, and your next
   conversation tries it again. A profile that gets its keys from a program of its own may ask you
   to sign in there: finish that first.
+- **A live voice that talks by itself.** Not in Settings yet, and off. The model of the live
+  conversation can also answer you by itself and hand work to Kiro Crew's agents: it starts
+  tasks in chats of their own, tells you how they go and stops them. "Stop everything" or "cancel
+  all" pauses all of it and ends nothing: say "go on" to continue. Each chat keeps its own
+  rules and approval cards, and a card is only ever answered by your click. It then also gets what
+  was said, the names and states of your sessions and the end of their replies. Kiro Crew turns it
+  on only when you ask its API for it by name, `"converse": true` in
+  `PUT /api/computer-use/desktop-agent/voice-provider`, and the panel does not use it yet. With
+  Amazon Nova Sonic the profile then also needs `bedrock:InvokeModel` for
+  `amazon.nova-2-5-sonic`.
 - **Your sessions.** Ask the panel about your Kiro Crew sessions, such as "report on
   all my sessions", or to take you to one, such as "take me to the session that was
   fixing the login page". The agent reads the sessions your sidebar lists, with the
