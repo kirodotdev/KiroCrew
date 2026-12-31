@@ -26,10 +26,10 @@ import pathlib
 import subprocess
 import sys
 
-#: Measured 41 on Linux; the slack (7) and ``platform_compat`` imports (the facade and
-#: every carved owner it imports) stay module level because a class and the
-#: collect-ignore hook need them at import.
-_BUDGET = 41
+#: Measured 42 on Linux; the slack (7) and ``platform_compat`` imports (the facade and
+#: every carved owner it imports, ``executors`` and its ``executor_timeouts`` among them)
+#: stay module level because a class and the collect-ignore hook need them at import.
+_BUDGET = 42
 
 _TEST_DIR = pathlib.Path(__file__).resolve().parent
 
