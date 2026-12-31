@@ -43,7 +43,8 @@ TURN_S = float(os.environ.get("KAS_E2E_TURN_S", "120"))
 STEP_S = 180.0
 KILL_S = 60.0
 #: ``plain`` (one turn, no user config), ``stdio-env`` (scenario_env.py), or
-#: ``load`` (turn one, a session load in a new engine, then the stdio-env turn).
+#: ``load`` (turn one, a session load in a new engine, then the stdio-env turn), or
+#: ``registry`` (registry mode, scenario_registry.py).
 SCENARIO = os.environ.get("KAS_E2E_SCENARIO", "plain")
 
 
@@ -109,6 +110,12 @@ async def _kill(runtime, seen: dict, key: str = "shutdown_error") -> None:
         seen[key] = repr(exc)[:300]
 
 
+def _report(handle) -> dict:
+    """The session's MCP report after a turn, so the engine's status frames are in it."""
+    report = handle.mcp_session_report()
+    return {"mcp_registry_dropped": sorted(report.registry_dropped), "mcp_report": report.payload()}
+
+
 async def one_turn(prompt: str, server: str | None) -> dict:
     """One prompt through ``AcpRuntime``, the driver KAS sessions run on."""
     import drive as probe  # noqa: E402 - harness_probe/drive.py, same argv contract
@@ -125,6 +132,8 @@ async def one_turn(prompt: str, server: str | None) -> dict:
         if server is not None:
             seen["server_listed"] = await wait_for_server(server)
         await _prompt(handle, prompt, seen)
+        if SCENARIO == "registry":
+            seen.update(_report(handle))
     finally:
         await _kill(runtime, seen)
     return seen
@@ -182,7 +191,9 @@ def main() -> None:
     import drive as probe  # noqa: E402 - harness_probe/drive.py
     import engine_root
     import fake_service
+    import registry_fake
     import scenario_env
+    import scenario_registry
 
     from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
     from kiro_crew.testing.fake_kas_engine import seed_placeholder_sign_in
@@ -197,6 +208,13 @@ def main() -> None:
         value = scenario_env.new_value()
         scenario_env.write_config(Path(os.environ["KIRO_HOME"]), LOGS, value)
         server, responder = scenario_env.SERVER, scenario_env.responder
+    elif SCENARIO == "registry":
+        registry = registry_fake.RegistryFake(
+            [scenario_registry.SERVER, *scenario_registry.CREW_SERVERS]
+        )
+        registry.start(ROOT / "tls")
+        scenario_registry.write_config(Path(os.environ["KIRO_HOME"]), LOGS)
+        prompt, server, responder = scenario_registry.PROMPT, None, scenario_registry.responder
     elif SCENARIO != "plain":
         raise SystemExit(f"unknown KAS_E2E_SCENARIO {SCENARIO!r}")
     service = fake_service.FakeService(
@@ -209,14 +227,28 @@ def main() -> None:
         ],
         responder=responder,
         watch=value.encode("utf-8"),
+        answers=(
+            {"GetProfile": scenario_registry.profile_answer(registry.catalog_url)}
+            if SCENARIO == "registry"
+            else None
+        ),
     )
     try:
         engine = engine_root.installed(Path(os.environ[engine_root.ENGINE_ROOT_ENV]))
         if engine is None:
             raise RuntimeError(f"no pinned engine under ${engine_root.ENGINE_ROOT_ENV}")
         url = service.start()
-        seed_placeholder_sign_in(Path(os.environ["KIROCREW_HOME"]))
-        wrap = engine_root.wrapper_root(engine, ROOT / "engine-wrap", url, NET_NODE)
+        if SCENARIO == "registry":
+            from kiro_crew import kas_registry_loopback
+
+            scenario_registry.seed_organization_sign_in(Path(os.environ["KIROCREW_HOME"]))
+            # The stand-in for a gateway holding the registry loopback listener.
+            kas_registry_loopback.set_listening(True)
+            extra_ca = registry.cert
+        else:
+            seed_placeholder_sign_in(Path(os.environ["KIROCREW_HOME"]))
+            extra_ca = None
+        wrap = engine_root.wrapper_root(engine, ROOT / "engine-wrap", url, NET_NODE, extra_ca)
         os.environ[BUNDLED_KAS_DIR_ENV] = str(wrap)  # flake-ok: a driver process of its own
         os.environ["CLOUD_CONFIG_ENDPOINT"] = url  # flake-ok: a driver process of its own
         out["sandbox_stand_in"] = probe.stand_in_for_the_sandbox()
@@ -231,6 +263,8 @@ def main() -> None:
         out["traceback"] = traceback.format_exc()[-3000:]
     finally:
         service.stop()
+        if SCENARIO == "registry":
+            registry.stop()
     out["operations"] = service.operations()
     out["unknown"] = service.unknown()
     out["unexpected"] = service.unexpected()
@@ -245,6 +279,8 @@ def main() -> None:
         out["first_turn_in_later_requests"] = scenario_env.earlier_turn_comes_back(
             service.calls, LOAD_FIRST, REPLY
         )
+    if SCENARIO == "registry":
+        out.update(scenario_registry.findings(registry, service.calls, LOGS))
     if SCENARIO in ("stdio-env", "load"):
         out.update(scenario_env.findings(value, service.calls, ROOT))
     (ROOT / "out.json").write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")
