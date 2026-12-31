@@ -170,7 +170,7 @@ _BASE_DEFINED = frozenset("""
     infer_use_case is_registered_agent_name is_valid_followup_branch judge_is_off
     max_section_label
     normalize_lesson_category normalize_theme_consent_sha normalize_unicode sanitize_json_values
-    sanitize_response sanitize_string strip_hidden_unicode validate_api_body
+    sanitize_keeping_edges sanitize_response sanitize_string strip_hidden_unicode validate_api_body
     validate_ask_user_question validate_field validate_jsonrpc_request validate_jsonrpc_response
     validate_judge_spec validate_mcp_tool_arguments validate_string_field validate_tool_args
     """.split())

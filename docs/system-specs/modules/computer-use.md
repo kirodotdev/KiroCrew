@@ -3693,6 +3693,60 @@ Apple's Text Input Sources and `UCKeyTranslate` references describe.
 
 Pinned by `test_computer_use_macos_keyboard_layout.py`.
 
+**A typed text keeps its edges.** The tool servers trim every string argument, which took a
+line break, a tab or a space off the start and the end of a text with no word about it. The
+`text` of `computer_type_text` and the `value` of `computer_set_value` are cleaned but not
+trimmed (`FieldSpec.keep_edges`), in both servers that validate a call. The deny rules judge
+the text without its edges, as before. What becomes of a break or a tab (`line_breaks`):
+
+| Field | A break or tab at an end | One inside the text |
+|---|---|---|
+| Typing only: macOS `AXTextField` (a search field and a web input too) and `AXComboBox`; Linux, a field with the `SINGLE_LINE` state | left out, and the result says so and names `computer_press_key`, or a click where keys are refused, as on Wayland | a space, and the result says so |
+| macOS, a plain field of more lines on a web page (`textarea`) | in, as one write of the whole field (`web_text_macos`) | the same |
+| macOS, a field with formatted text on a web page (`contenteditable`) | not typed; the result names `shift+return` | the same |
+| macOS, a text view of an app with no document, whose text can be written | Option+Return | Option+Return |
+| macOS, a document window, a field whose text can be written; Linux, a field with a text interface | typed as U+000A | typed as U+000A |
+| macOS, an app that is a terminal (`launch_macos.is_terminal`) | left out, and the result says so: it runs what stands there | typed as U+000A, as before; the result says that a terminal can take one as Enter |
+| macOS, any other field that does not say its text can be written (`AXValue` not settable), and a tab in a text of one line on a web page | left out, and the result says so | as in the rows above; the result says that a terminal can take one as Enter |
+| Linux, a field with no text interface (XTest) and more lines | left out, and the result says so | refused, as before: the key would move the focus |
+| Windows, where a field does not say how many lines it takes | left out, and the result says so: a field can take one as Enter | typed as U+000A, as before; the result says that it may not have gone in, or can have counted as Enter |
+
+"At an end" is the whole run of white space there: in `"hello\n "` the break is left out and the space
+stays (`line_breaks.without_edges`).
+
+A terminal inside another app has the role and the window of a text field, and nothing names it. Its
+screen is text that nobody can write, so on macOS a break at an end goes out as a key only where the
+field says its text can be written (TextEdit's does, measured). No terminal was run: the rule is
+pinned by tests. A terminal that says its text can be written is not told apart, and neither is a
+field in a document window that takes U+000A as Enter, such as a cell of a sheet. A terminal on a web
+page is a field of that page: no break goes to it as a key, and where the field does not show the
+first line, the call ends after it and says so.
+
+Measured on macOS 26. A typed U+000A counts as Return in an app's own field: a text field with an
+action sent the half of a text before a break in it, and a text view that sends on Return sent
+"hello" when a break came after it. Option+Return is `insertNewlineIgnoringFieldEditor:` there, a new line that sends
+nothing. Chrome gets a typed U+000A as a key without a meaning and drops it. There, a write of
+`AXSelectedText` answers success and does nothing; a write of `AXValue` puts the lines into a
+`textarea` with one input event and sends nothing, but the page's undo does not take it back, which
+the result says. So the field and its caret are read, the whole value is written once and read back,
+and the caret is set behind the text. It is written only when all of the text was read (compared by
+its length in UTF-16), the kind of the field is certain, and the text and the caret are the same
+right before; else nothing is written. A person's key in the moment between that read and the write is
+written over: Chrome has no write that takes the live caret. Where the surface cannot be told in
+time, a text with a break is refused, since Option+Return runs a cell in some notebooks. In a `contenteditable` such a write loses the format and the
+page is told of nothing, so none is made. Both fields have the same role and attributes; a
+`textarea` has no children, and the other has its text as children once there is some. So the first
+line goes into an empty field by keys, and then it is told. In a borrowed window that line goes out in
+parts with the focus checked between them, as every text does, and nothing more is written when it
+did not go out whole; a text that begins with a break is
+refused there. `shift+return` puts a new line into both
+and is not pressed unasked: in a code cell it runs the cell, and a code cell looks the same.
+
+A text of nothing but breaks or tabs is refused for a field of one line. `\r\n` and `\r` are
+typed as one `\n`, since an app can take a typed U+000D as Enter; when a typing on macOS ends
+early, its result says how its count differs from the text that was given (`NOTE_COUNTED`); `computer_set_value` writes
+them as they are. Pinned by `test_computer_use_line_breaks.py`.
+
 **An app that is not in front is typed into through a borrowed key window.** Posted to an
 app none of whose windows is the key window, characters are dropped or damaged. Measured
 on macOS 26 with another app in front: PowerPoint took no character of a text, and Excel
