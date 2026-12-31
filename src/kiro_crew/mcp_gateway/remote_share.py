@@ -39,6 +39,7 @@ stay on the holder's own link. No bearer, header value or message body is logged
 from __future__ import annotations
 
 import asyncio
+import email.utils
 import hashlib
 import hmac
 import itertools
@@ -51,6 +52,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 logger = logging.getLogger(__name__)
@@ -187,14 +189,19 @@ class _Pending:
 
 
 def _retry_after_secs(value: Optional[str]) -> float:
-    """A ``Retry-After`` in seconds (delta-seconds only; a date or junk is 0).
-
-    shortcut: an HTTP-date Retry-After counts as 0 (the backoff floor applies);
-    parse dates if a server sends them."""
+    """A ``Retry-After`` in seconds: delta-seconds, or an HTTP-date as the seconds
+    until it (RFC 9110 section 10.2.3). A past date or junk is 0."""
+    text = (value or "").strip()
     try:
-        secs = float((value or "").strip())
+        secs = float(text)
     except ValueError:
-        return 0.0
+        try:
+            when = email.utils.parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return 0.0
+        if when.tzinfo is None:  # "-0000": a UTC time with no zone named
+            when = when.replace(tzinfo=timezone.utc)
+        secs = when.timestamp() - time.time()
     return secs if math.isfinite(secs) and secs > 0 else 0.0
 
 
