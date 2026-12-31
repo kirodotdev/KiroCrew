@@ -343,9 +343,6 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/api/computer-use/desktop-agent/panel-input", handlers.api_desktop_agent_panel_input
     )
-    app.router.add_post(
-        "/api/computer-use/desktop-agent/addressed", handlers.api_desktop_agent_addressed
-    )
     app.router.add_post("/api/computer-use/desktop-agent/opened", _desktop_agent_opened)
     # The duplex voice session and its provider, same gate (``handlers/desktop_agent_voice.py``).
     app.router.add_get("/api/computer-use/desktop-agent/voice", _voice_session)

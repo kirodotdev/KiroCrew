@@ -482,6 +482,8 @@ test("main.js composes the owner after the registrar and before the first window
   assert.match(main, /trayExtraItems: \(\) => desktopAgent\?\.trayItems\(\) \|\| \[\],/);
   const quit = main.slice(main.indexOf('app.on("will-quit"'));
   assert.match(quit.slice(0, quit.indexOf("});")), /desktopAgent\?\.dispose\(\);/);
+  assert.match(main, /onTrayRemoved: \(\) => \{ void desktopAgent\?\.refresh\(\); \},/);
+  assert.match(read("window-lifecycle.js"), /tray = null;\s*onTrayRemoved\(\);/);
   assert.match(read("window-lifecycle.js"), /createCloseHideWiring\(\{[\s\S]*?trayExtraItems,[\s\S]*?\}\)/);
 });
 

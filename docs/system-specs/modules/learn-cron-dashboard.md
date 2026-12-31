@@ -5400,7 +5400,8 @@ click. The call runs after the steer RPC returns, so
 the backend already holds the steer when the rejection wakes the runner. A
 peer's, an app's, a channel's or an automation's steer leaves the card open,
 and so does a Shared Crew teammate's, who cannot decide approvals on the card
-either. A steer already consumed never settles a card opened after it, and a
+either. A hands-free phrase of the desktop agent (`meta.spoken`) leaves an approval card
+open and cancels only a question. A steer already consumed never settles a card opened after it, and a
 steer taken back after it was written leaves its card settled. The rejection
 covers the rest of the batch the card was in, and no later call: the group ends
 when the backend reports the steer read (`EVENT_STEER_CONSUMED`) and no call of

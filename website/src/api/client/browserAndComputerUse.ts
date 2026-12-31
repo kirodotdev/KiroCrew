@@ -6,28 +6,6 @@
 
 import type { ClientTransport } from './transport'
 import { TAB_ID } from '../tabId'
-import { withDeadline } from '../../lib/withDeadline'
-
-/** How many characters of the utterance and of the agent's last line the
- *  addressee check sends. The server keeps less (`computer_use.text_limit`) and
- *  sizes the route's body for this many (`ADDRESSED_TEXT_MAX_CHARS` in
- *  `dashboard/handlers/computer_use_desktop_agent.py`). */
-export const ADDRESSED_TEXT_MAX_CHARS = 2000
-
-/** How long the addressee check may take, its answer read included, before it
- *  reads as `none`. The decision model's own wait is `REALTIME_LATENCY_MS`
- *  (500 ms, `computer_use/desktop_agent/addressed.py`); the rest is room for the
- *  route's settings reads and the decision log's write around it. A check
- *  nothing answers in time is held for a press, as a none is. */
-export const ADDRESSED_DEADLINE_MS = 1500
-
-/** *text*'s first `ADDRESSED_TEXT_MAX_CHARS` characters, never half a pair. */
-function clipForAddressee(text: string): string {
-  if (text.length <= ADDRESSED_TEXT_MAX_CHARS) return text
-  const next = text.charCodeAt(ADDRESSED_TEXT_MAX_CHARS)
-  const halvesAPair = next >= 0xdc00 && next <= 0xdfff
-  return text.slice(0, halvesAPair ? ADDRESSED_TEXT_MAX_CHARS - 1 : ADDRESSED_TEXT_MAX_CHARS)
-}
 
 /** The app macOS holds responsible for the grants: a kind and a display name.
  * `kind` is one of `unknown`, `self`, `this_app`, `program`, `terminal` and
@@ -185,9 +163,6 @@ export interface DuplexVoiceChoice {
   providers: unknown
 }
 
-/** The answer to `POST /api/computer-use/desktop-agent/addressed`. */
-export type DesktopAgentAddressee = 'act' | 'reply' | 'none' | 'unjudged'
-
 /** The answer to `POST /api/computer-use/desktop-agent/ask`: the slot the panel
  *  sends to, or the 409 `error` code (`desktop_agent_busy`, `computer_use_off`,
  *  `desktop_agent_stopped`). */
@@ -291,7 +266,7 @@ export interface ComputerUseSetupDoc {
   private_desktop?: ComputerUsePrivateDesktop
 }
 
-export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch: fetch, sessionKeyHeader: _sk }: ClientTransport) {
+export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: ClientTransport) {
   const hostAutomation = {
     // Computer use (desktop automation). The PUT returns the refreshed snapshot so
     // the panel re-renders from server truth rather than its optimistic guess.
@@ -353,34 +328,6 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     getDuplexVoiceChoice: () => get('/api/computer-use/desktop-agent/voice-provider').then(j) as Promise<DuplexVoiceChoice>,
     setDuplexVoiceChoice: (provider: string) =>
       put('/api/computer-use/desktop-agent/voice-provider', { provider }).then(j) as Promise<{ chosen: string }>,
-    /** Whether an utterance the voice session heard was meant for the agent, or
-     *  `unjudged` when the gateway says that no decision model answered. Every
-     *  failure of the request reads as `none`, a check past `ADDRESSED_DEADLINE_MS`
-     *  included. */
-    desktopAgentAddressed: async (text: string, lastLine: string, spokeRecently: boolean): Promise<DesktopAgentAddressee> => {
-      try {
-        return await withDeadline(ADDRESSED_DEADLINE_MS, undefined, async (signal): Promise<DesktopAgentAddressee> => {
-          const r = await fetch('/api/computer-use/desktop-agent/addressed', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ..._sk },
-            body: JSON.stringify({
-              text: clipForAddressee(text),
-              last_line: clipForAddressee(lastLine),
-              spoke_recently: spokeRecently,
-            }),
-            signal,
-          })
-          if (!r.ok) return 'none'
-          const body: unknown = await r.json().catch(() => null)
-          const answer = body && typeof body === 'object' ? (body as { answer?: unknown }).answer : undefined
-          // The gateway read only the clip: the rest may hold what it would refuse.
-          if (answer === 'unjudged') return clipForAddressee(text) === text ? answer : 'none'
-          return answer === 'act' || answer === 'reply' ? answer : 'none'
-        })
-      } catch {
-        return 'none'
-      }
-    },
   }
 
   return { hostAutomation }

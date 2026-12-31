@@ -262,6 +262,9 @@ declare global {
     registered?: string
     /** Whether the app's menu bar icon is shown. Absent in an app that predates it. */
     menuBarIcon?: boolean
+    /** The shortcut or the menu bar can stop a run while the panel is hidden, and the app brings
+     *  such a panel back once neither can. Not said by an app from before that. */
+    stopsOutside?: boolean
   }
 
   /** Why the app refused a shortcut: `reserved` when another owner holds it,

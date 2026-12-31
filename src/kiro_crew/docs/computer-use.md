@@ -272,7 +272,7 @@ apps again, instead of reading or clicking in another window of the same app.
 On a Mac the app can be on another desktop, or in full screen on its own. The agent
 reads it, presses, types and clicks there, while your screen, your pointer and the app
 in front of you stay as they are. Two things need the desktop you are looking at: a
-click with the real pointer, and a drawing over the app. Both are refused with that
+click with the real pointer, and a new drawing over the app. Both are refused with that
 reason. A web page there is not redrawn until you look at it, so the agent gets no screenshot
 of it and its text comes some seconds late; the agent is told so and still types and
 clicks in it. A few apps do not hand out their window while it is on another desktop, and the
@@ -291,7 +291,7 @@ window that is on the screen: a click at a point, and typing into a window that 
 Dock or into a page the app draws, such as a slide. For these the agent shows the window for
 a moment and puts it back, and once for the first press on a web page. The app does not
 come to the front. If you go to its window meanwhile, it stays open, and the agent says so. A
-click with the real pointer and a drawing over such a window are refused. An app that is
+click with the real pointer and a new drawing over such a window are refused. An app that is
 open without any window is in the agent's list too, with that said.
 
 A window with only a few controls in an app built on Electron (such as Slack or
@@ -860,10 +860,11 @@ Settings, then press your shortcut or choose **Ask Kiro Crew** from the menu bar
 Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held a small
 **Ask Kiro Crew** app, and an update takes it away.
 
-- **The panel.** It is one small round icon with the Kiro ghost, at the top
+- **The panel.** It is one round icon with the Kiro ghost, at the top
   of the screen under the middle of the menu bar, and shows nothing else until you
-  point at it, click it or press your shortcut. Then it grows to the right and down from
-  the ghost, which never moves, and it is the icon again as you leave. Click the ghost to type.
+  point at it, click it or press your shortcut. Then the field and the ways to type and speak come beside
+  it, and go again as you leave. The icon stays where it is and keeps its size. While a request runs, one line
+  beside it says what it does, such as **Working in Notes**, or that it needs your answer, which stays until you give it. Clicks beside the icon and the line go to the app behind.
   The icon tells you what goes on:
 
   | You see | It means |
@@ -877,29 +878,27 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   | An amber triangle | Something is wrong: point at it to read what |
   | A dot | The field keeps words you did not send |
 
-  To close it, point at the ghost and click the small **x** beside it, or choose
-  **Hide Ask Kiro Crew** from the menu bar icon. While you type or it listens, the
-  **x** is at the end of the row, and ends the listening too. Rest the pointer on the
+  To close it, point at the icon and click the small **x** at the end of the row (while a request runs, **Hide**: the request goes on), or choose
+  **Hide Ask Kiro Crew** from the menu bar icon. The **x** shows only while the pointer is on the panel, or when
+  you reach it with Tab. While it listens, the **x** ends the listening too. Rest the pointer on the
   **x** to read what it does and how to open the panel again. When you come from another
-  app, the first click on the panel only brings you to it, except on the **x**, which
-  closes it at once, and on the ghost of a request, which opens it with the field. Escape closes it too while the panel has the
-  keyboard. What you typed is kept. Your shortcut or the menu bar icon brings the
-  panel back; it does not come back by itself. While a request runs, **Stop** is there instead.
+  app, the first click on the panel only brings you to it, except on the **x** or **Hide**, which
+  closes it at once, on the icon, which opens it, and in the field, where you can type at once. Escape closes the panel too while it has the
+  keyboard and nothing runs. What you typed is kept. Your shortcut or the menu bar icon brings the
+  panel back; it does not come back by itself.
+  You can hide it while a request or a routine runs, when your shortcut or the menu bar icon is on. The work goes on. Your
+  shortcut still stops it, and so does **Stop** in the menu bar icon's menu; when it needs you, the menu bar icon shows a bell, and **Ask Kiro Crew** there brings the panel back.
   You can stop a run without the panel: press your shortcut (twice while only its
   sub-agents work, since the first press opens the field), or choose **Stop** from the
-  menu bar icon. With neither turned on, point at the ghost and click **Stop**.
-  1. Ask, and the panel folds back to the ghost. A ring around it turns while it
-     works.
-  2. Point at the panel, or move the keyboard focus to it with Tab, to see **Stop** and the newest step. A
-     small arrow after it says a click opens the run. **Pause** is in the open run.
-  3. Click it, or press the Down Arrow while the panel has the keyboard, to open the steps, Pause, Stop and the field, where you can type to
-     guide the run while it works. Click the ghost, or the top row with the small arrow pointing up, or press Escape to
-     fold it back; it folds by itself as you leave it.
-     The steps and the reply keep their newest line in view, and fade at the top
-     when there is more above; scroll up to read it.
+  menu bar icon. With neither turned on, point at the icon and click **Stop**.
+  1. Ask, and the field goes. A ring on the icon turns while it
+     works, and the line beside it says where.
+  2. Point at the panel, or move the keyboard focus to it with Tab, to see **Stop**, **Pause** and the field, where you can type to
+     guide the run while it works. Click the icon to keep them there while the panel has the keyboard; Escape lets them go.
+  3. The panel does not list the steps of a run. They are in the chat on the dashboard.
   4. When it needs a permission or asks a question, the icon shows a bell until you
-     answer, and the menu bar icon shows a bell too. Point at the ghost or click it to open the card, with
-     Stop beside it. A long request scrolls, with **Allow** at its end and
+     answer, with **Needs your OK** or **Has a question** beside it while the run goes on, and the menu bar icon shows a bell too. Point at the icon or click it to open the card, with
+     Stop in it. A long request scrolls, with **Allow** at its end and
      **Deny** always in view; words beside Deny say so until you are there. A long question scrolls in its own box, and Dismiss and
      Submit stay in view under it. A choice that says more shows it under its name.
      Dismiss lets the agent go on without your answers.
@@ -912,17 +911,17 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
      they turn away leaves the button as it was, so click it again. **Stop**, **Deny**,
      **Dismiss** and **Choose how to allow** always take a click. If an answer does not go
      through, two lines under the card say why; point at them to read all of it.
-  5. When the run is done, the icon shows a check. Point at it to read the reply. A run
+  5. When the run is done, the icon shows a check. Point at it to read the whole reply; a long one scrolls. A run
      that did not get done shows a red triangle; point at it to read what failed, with the
      error under it when there is one. Either mark stays until you looked, and then the icon rests.
      A square says that you stopped it, for a few seconds.
 
-  Click elsewhere, and the panel goes back to the ghost. Words you did not send stay in
+  Click elsewhere, and the panel is the icon again. Words you did not send stay in
   the field, and a dot on the icon says so. When a permission is still off the icon shows an amber
   triangle, and its Permissions card comes as you point at it.
   With the keyboard, the focus stays in the panel when a button you press goes
-  away: Pause in the open run passes it to Resume, and a card's buttons pass it to
-  the ghost once the card goes, never to Allow or Submit.
+  away: Pause passes it to Resume, and a card's buttons pass it to
+  the icon once the card goes, never to Allow or Submit.
   With reduced motion on, it changes at once and nothing on the icon moves; its ring,
   its pose and its mark still say the state.
 - **Asking.** The panel names the app in front, other than Kiro Crew. What you type
@@ -959,13 +958,25 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   It stays in the list, and a message wakes it. If
   voice input cannot record, the panel shows **Set up voice input in Settings**,
   which opens Settings > Voice in the dashboard.
+- **Drawing on the screen.** Ask it to write, draw or point ("circle the Export button"),
+  and it draws over your apps. Clicks go through the drawing. It stays until you say
+  "clear it", while you click, type and scroll and while the agent works on. You can also ask
+  for a time, as long as you like, and the agent can give a short pointer one and tells
+  you so. It ends too when you press **Stop** while a
+  run goes on, close that chat, unplug the display it is on, or turn off Computer Use or Ask Kiro Crew. The agent may
+  also take it away when it no longer helps, such as after you did the step, but not one that
+  you gave a time or asked it to keep. A mark on
+  an app's window moves with the window and is hidden while the window is away or
+  covered; it does not follow what you scroll. While a password field has the keyboard
+  or macOS asks for a permission, every drawing is hidden, and it comes back afterwards.
+  It can also be hidden for a moment while Kiro Crew is very busy.
 - **"This".** Select some text or have a document open, and say "rewrite this" or "what
   is in this file?". A small chip under the field says what goes along: **Selected
   text**, or the name of the file, folder or web site. Click its **x** to leave it out.
   From then on nothing new is added to that request until you send it, clear the field or press
   **New**. Words that come back after a reload come back without chips.
   Both go along only once you saw them: when you just speak, with the pointer elsewhere, the
-  agent looks at the window instead. Point at the ghost first to send them with what you say.
+  agent looks at the window instead. Point at the icon first to send them with what you say.
   Kiro Crew reads them only as you open the panel, come back to it or ask, sends them with that one
   request, and forgets them, also a few seconds after you leave the panel without a word. A selected password is never read, and a web address goes
   without the part after the question mark. A file is read as it was last saved. Not
@@ -987,49 +998,36 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
 - **Hands-free voice.** With voice chosen, **Streaming** on in Settings > Voice and
   Computer Use on, the microphone or your shortcut starts listening, and the panel keeps listening across requests,
   also while it reads a reply aloud. The microphone stays on until listening ends.
-  Talk over a reply to stop it. Your first sentence after you start listening needs no name, and
-  neither does your next one after it finishes reading a reply. Each must begin within 8 seconds, and the
-  one after it needs the name again. In those seconds it also takes what you say to somebody else. If you use the decision
-  model below, that model decides instead. A reply you stopped does not count.
-  At any other time, it takes what you say when you start with its
-  name ("Kiro, open my mail" or "Hey Kiro, open my mail"). Only that name is taken
-  out, so "Kiro, what is Kiro Crew?" asks "what is Kiro Crew?". Its name later in
-  a sentence, as in "Tell Kiro Crew to open Mail", does not count as talking to it. A request whose transcript has a stray word before the name, such as a "you" the recognizer writes after a long silence, does not start with its name either, so it is not sent: it is held for one press of **Send**, which shows the words it holds, unless the decision model below takes it. It also takes what you start to say within 8 seconds
-  after you said only its name, or after a reply of its that ended on a question
-  has played to its end. Anything else is either taken or ignored by the decision
-  model, and only if you turned on **Also send what Kiro Crew hears on the
-  desktop so the decision model can tell whether it was meant for it** for **Voice: speech meant for Kiro Crew**, on the Decisions card under
-  Settings > Developer > Feature Previews. If you say something else to it while the
-  decision model is still judging earlier words, the earlier words are held for
-  **Send** instead of going after what you said since. Without that switch, or when the model gives no answer, only the speech
-  above is taken. The panel finds the end of what you said from the pause alone
-  and does not run AI Cleanup on it, so before that choice what it hears goes
-  only to the speech recognizer. Speech it ignores, also speech that repeats what it
-  just said, is not kept, logged or sent to the chat; the ghost pulses once, and
-  for 8 seconds, as you point at it, a **Send** button with what you said in quotes shows on a row of its
-  own at the bottom, with **Not sent** and when the words go away over it, and a line under it that runs
-  out (not with reduced motion on): clicking it sends those words, and otherwise they are dropped.
-  Clicking anywhere else on the panel only opens the run. If
+  Talk over a reply to stop it. Everything you say while it listens is for the agent and goes to it
+  at each short pause, so it starts at once and no name is needed. Keep talking: what you say next joins the same
+  request, before the work starts and while it runs. The pause is **End-of-phrase silence** in Settings > Voice (0.7 seconds unless you change it);
+  a Live conversation service has its own. The agent cannot tell who you talk to: what you
+  or somebody else says to another person in the room reaches it too. Your approval mode still decides
+  what the agent may do, and **Stop listening** ends it. When you start with its
+  name ("Kiro, open my mail" or "Hey Kiro, open my mail"), the name is taken
+  out, so "Kiro, what is Kiro Crew?" asks "what is Kiro Crew?".
+  Only speech that repeats what it
+  just said is not sent, since it may be its own voice: the ghost pulses once, and you can say it again.
+  A reply does not begin while you speak. If
   the panel keeps hearing its own voice on your speakers, talking over a reply
-  stops working for that session; the shortcut still stops it. What it takes while
-  the agent works guides it, as typed words do; if listening ends before a request
-  it takes has gone to the agent, nothing is sent and your words come back into the
+  stops working for that session; the shortcut still stops it. What you say while
+  the agent works guides it, as typed words do. While it asks for an approval, what you say does not
+  answer the request: the panel says **Sending…** and sends it once you chose, or the request ran out. If listening ends before a request
+  has gone to the agent, nothing is sent and your words come back into the
   field. While it listens, the panel shows level bars and the words it hears as you point at it. Until then the icon shows a microphone, and so does
   the menu bar icon.
-  During a run the ring turns and the panel shows the newest step as you point at it; a pause and a
-  Stop say Paused and Stopping. The run's **Stop** (a
-  red square and its word) is at its start and **Stop listening** at its far end. While the
-  run is paused, once it is over, and under an approval or a question, **Stop listening**
-  has a row of its own below. Click anywhere on the panel that is no button, or press
-  the Down Arrow, to open the run. While it reads a reply
+  During a run the ring turns and the panel says what it does; a pause and a
+  Stop say Paused and Stopping. As you point at it, the run's **Stop** (a
+  red square and its word) is at its start and **Stop listening** beside the field under it. Under an approval or a question, **Stop listening**
+  has a row of its own below. While it reads a reply
   aloud, it says Reading aloud.
   Listening ends with Stop or **Stop listening** (a small button with a stop sign
-  in a circle and its name, beside the ghost; while it reads a reply aloud it is
+  in a circle and its name; while it reads a reply aloud it is
   **Stop reading**, which stops only the reply and keeps listening), Escape twice (also with the panel open), the **x** (which also closes the panel),
   your shortcut (which sends what you are saying, after any text you can see in the field; text a card or a reply covers stays there), switching to typing, typing in
   the field, Computer Use or **Streaming** turned off, the panel going away
   (turning the agent off, as Clear shortcut does, or anything else that hides
-  it, which also stops a reply it reads aloud), locking the screen on a Mac or Windows PC (which does the same, and nothing starts listening until you unlock it), or 5 minutes without speech meant for it. Typing in the field keeps what the field
+  it, which also stops a reply it reads aloud), locking the screen on a Mac or Windows PC (which does the same, and nothing starts listening until you unlock it), or 5 minutes without speech. Typing in the field keeps what the field
   holds and sends nothing, and so does a microphone or connection error; every other end but the
   shortcut takes what you were saying out of the field. When typing ends listening,
   the recognizer's last correction of your words still replaces them, next to what
