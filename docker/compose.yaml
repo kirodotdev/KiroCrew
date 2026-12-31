@@ -53,11 +53,11 @@ services:
       # Alternative: use the custom seccomp profile to enable the inner
       # sandbox (adds unconditional unshare/clone/mount/umount2 allows to the Docker
       # default; see docs/guides/docker.md "Sandbox troubleshooting"). A host
-      # with AppArmor needs the apparmor line too; on Ubuntu 23.10 or newer it
-      # names the host profile that guide installs, kirocrew-docker:
+      # with AppArmor also needs one apparmor line, and that guide says which:
       #   security_opt:
-      #     - apparmor:unconfined
       #     - seccomp:./docker/seccomp/kirocrew-seccomp.json
+      #     - apparmor:kirocrew-docker  # Ubuntu 23.10 or newer, after the guide's host step
+      #     - apparmor:unconfined       # other hosts with AppArmor
       KIROCREW_ALLOW_UNSANDBOXED: ${KIROCREW_ALLOW_UNSANDBOXED:-}
       # `restart:` above makes Docker this gateway's supervisor, so on releases
       # after 0.17.0 the gateway takes the supervised loop-stall budget (90 s)
