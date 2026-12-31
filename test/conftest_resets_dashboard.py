@@ -165,6 +165,7 @@ def _forget_pr_watch_turns():
             ("kiro_crew.events.pr_watch_gated", "_ANCHORS"),
             ("kiro_crew.events.pr_watch_gated", "_REREADS"),
             ("kiro_crew.events.pr_watch_gated", "_HOLD_STARTS"),
+            ("kiro_crew.events.pr_watch_gated", "_COMPOSING"),
         ):
             module = _if_loaded(name)
             if module is not None:

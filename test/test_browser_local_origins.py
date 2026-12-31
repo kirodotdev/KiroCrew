@@ -220,7 +220,7 @@ def test_tool_still_refuses_unlisted(monkeypatch: pytest.MonkeyPatch, url: str) 
     assert "dashboard.browser_local_origins" in out
     # The refusal names the Settings control AND the exact command, so the agent
     # can hand the user either route to add an origin without guessing.
-    assert "Settings -> Browser -> Local preview origins" in out
+    assert "Settings -> Browser -> More -> Local addresses" in out
     assert "`kirocrew config set dashboard.browser_local_origins '[\"localhost:5173\"]'`" in out
 
 

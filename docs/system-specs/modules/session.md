@@ -3901,6 +3901,54 @@ the account the newest caller read.
   footprint over libproc's live child lists (`platform_compat.darwin_footprint_tree_mb`).
   Any other host reads 0 and logs one warning that the ceiling cannot measure.
   On macOS the background runtime's 1536 MiB fallback ceiling applies too.
+- **Idle session pressure recycle** (`session_pressure_recycle.py`,
+  `session.pressure_recycle`, default off; design in
+  `docs/request-for-change/rfc-idle-session-pressure-recycle.md`): a third
+  memory layer for many idle sessions that each sit under the per-session
+  ceiling but fill memory together. `ResourcePressureNotifier._maybe_pressure_recycle`
+  hands every sample to `observe(manager, status, armed, stall, guard)` after
+  the guard hand-off. `advance` keeps the episode: it starts once
+  `guard_trigger` has held for `session.pressure_recycle_hold_secs` (60 s) and
+  the guard's pass on that sample found no tree to stop
+  (`MemoryGuardState.last_found` is `False`; `None`, set while a pass runs and
+  kept when one fails, counts as found). A sample that only rebuilt the cgroup
+  stall baseline is passed as `armed=None` and changes nothing. While it runs, each sample may take one single-flight pass even after
+  the trigger lifts; a pass on a sample where the guard ran and found a tree
+  does nothing. It ends once the decision posture is neither tight nor critical
+  and the stall figure (the visible cgroup's share when out of view, else host
+  PSI `full avg10`) is at most `session.pressure_recycle_stop_psi` (5); with no
+  stall figure the posture alone decides. A pass gathers every session under
+  the manager's lock; a session is a candidate when it is not persistent, not a
+  channel key (the channel prefix or `is_channel_session_key`), not in
+  `_idle_exempt_keys()` (`session.idle_exempt_keys` and the idle hold: running
+  background jobs, workflows waiting for a person), not a running dashboard
+  turn's key (`PressureRecycleState.turn_keys`, wired by `memory_guard_events`),
+  not busy, not injecting, idle at least `session.pressure_recycle_min_idle_secs`
+  (1800 s) by `session_idle_clock.last_activity`, and its harness launched no
+  background work inside `harness_background_hold_secs`.
+  `attempt_order` counts a runtime only when every tenant is a candidate,
+  puts single-tenant runtimes first (idle longest, whole-second ties to the
+  larger tree, measured only for ties), then shared runtimes by their most
+  recently used tenant, each offering only its idle-longest session so a shared
+  runtime drains one session per pass. Each attempt measures the tree, then
+  asks `_has_attached_subagents` and `holds_open_ledger_item` (the work
+  ledger's fail-closed `worker_holds_open_item`, so a worker bound to an open
+  item is left alone) for every tenant of the runtime. It then calls
+  `reset(expect_session=..., skip_if_busy=True, skip_if_injecting=True,
+  refuse_if=...)`, whose predicate runs in the reset's lock hold: it reads the
+  settings and the episode live and refuses once the layer is off or the
+  episode ended, gathers again with the live idle floor and refuses unless the
+  runtime has the same tenants, each the same session and still a candidate,
+  and asks `holds_open_ledger_item` again for every tenant; an unreadable
+  answer refuses. A declined attempt falls through to the next. At most one
+  recycle per pass. It flushes no deferred notes: the hold is on the dashboard
+  slot, which the reset does not touch. A recycle logs one `Pressure recycle:` WARNING (session,
+  idle age, tree size, tenants, posture, free memory, stall), bumps
+  `inc_session_cleaned`, fires the recycle callback with a `memory pressure`
+  reason, and counts in `PressureRecycleState.recycled`, which
+  `GET /api/spawn/adaptive` carries as `pressure_recycle` and
+  `resource_status` prints as one line. Every setting is read live from
+  `cfg.session`.
 - **Harness background work** (`CleanupDeps.provider_background_launch`,
   `session.harness_background_hold_secs`, default
   `session_background_hold.HARNESS_BACKGROUND_WORK_HOLD_SECS` = 3600 s,
@@ -6077,6 +6125,18 @@ the filename stem (`dashboard_chat-1-xxx`), producing session key
 `dashboard:dashboard_chat-1-xxx`. `SessionMap.get()` handles this by falling
 back to the canonical form (`dashboard:chat-1-xxx`) when the direct lookup
 fails.
+
+**Where a new chat runs:** a slot minted with a workspace keeps it, and
+`get_or_create_slot()` names `default` when its caller says nothing. A route that
+serves a signed-in person and makes up the chat's name passes `workspace=None`
+instead: `/v1/chat/completions` with no `id`, and the owner's `/v1/responses`, Bot wake
+and schedule run.
+The first turn of such a chat then takes the workspace and the directory of the Bot
+it runs, once, in `chat_turn/bot_workspace.py`. A workspace set before that turn
+wins, `default` included. Every other caller's chat stays in the workspace its caller
+named, and so does one whose name the caller gave (`/api/chat`, a completion with an
+`id`): that name can be a closed chat's, which has a workspace already. The mark is
+never saved, so a restored chat keeps the workspace it ran in.
 
 **Slot-key filename normalization:** `get_or_create_slot()` folds every
 caller-provided slot name to the `_safe_key()` filename charset

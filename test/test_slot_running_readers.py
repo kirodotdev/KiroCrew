@@ -178,6 +178,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # made only while nothing holds it.
                 ("live_voice_tasks.py", "Desk._message"),
                 ("live_voice_tasks.py", "Desk._unused_closes"),
+                # A request that waits for the desktop agent starts once no desktop chat
+                # has a turn, or a send that reserved one.
+                ("desktop_queue.py", "Line.in_use"),
                 # A summon starts the panel's chat ahead only while no send has
                 # reserved it: that send starts the session itself.
                 ("handlers/computer_use_desktop_agent.py", "_start_ahead"),

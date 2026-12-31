@@ -36,6 +36,8 @@ const fx = vi.hoisted(() => ({
   voiceError: null as string | null,
   /** The stream's code for it (`useVoiceInput.errorCode`). */
   voiceErrorCode: '',
+  /** The microphone's level, 0 to 1. */
+  level: 0,
   /** Whether the window took the page's first size: true here, where nothing is
    *  laid out to measure; null leaves it to the page's own fit. */
   placed: true as boolean | null,
@@ -130,7 +132,7 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
         lastWrite,
         noteComposerValue: () => {},
         noteUserInput: () => {},
-        voice: { recording, transcribing: false, level: 0, partial: '', error: fx.voiceError ?? startError, errorCode: fx.voiceErrorCode, streamEnabled: fx.streaming },
+        voice: { recording, transcribing: false, level: fx.level, partial: '', error: fx.voiceError ?? startError, errorCode: fx.voiceErrorCode, streamEnabled: fx.streaming },
         voiceOwned: true,
         sttReady: fx.sttReady,
         sttKnown: fx.sttKnown,
@@ -339,6 +341,7 @@ export function resetDesktopAgentPageCase() {
   fx.sttReason = 'disabled'
   fx.sttNotice = null
   fx.voiceErrorCode = ''
+  fx.level = 0
   fx.voiceError = null
   fx.placed = true
   fx.held = false

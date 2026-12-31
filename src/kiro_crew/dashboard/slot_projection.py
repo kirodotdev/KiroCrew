@@ -741,6 +741,11 @@ class SlotProjection:
             "wake_starting": bool(
                 slot.turn_running and getattr(slot, "_wake_starting_task", None) is slot.task
             ),
+            # The running turn still waits for its agent session, whose start is slow
+            # (``slot_preparing.slow_start_shown``). Display only.
+            "session_starting": bool(
+                slot.turn_running and getattr(slot, "_session_starting", False)
+            ),
             **turn_identity,
             # The directory the running turn's process works in, which a
             # mid-reply pick does not move (``project`` follows the pick). Null

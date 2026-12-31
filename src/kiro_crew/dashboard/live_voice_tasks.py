@@ -54,6 +54,7 @@ from kiro_crew.dashboard.steer_retract import (
     pending_steer_row,
 )
 from kiro_crew.dashboard.stop_retry import ONCE_KEY
+from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.platform.interfaces_conversation import ConversationTool
 from kiro_crew.session_lifecycle import compaction_in_flight
@@ -71,6 +72,8 @@ JOB: Final = "replied, and a job it started still runs"
 PERMISSION: Final = "waits for a permission that the person has to click in the app"
 QUESTION: Final = "asks the person something"
 
+#: The states as the page names them. The ones above are words for the model.
+_SHOWN: Final = {OVER: "stopped", JOB: "job", PERMISSION: "permission", QUESTION: "question"}
 _AT_WORK: Final = (RUNNING, PERMISSION, JOB)
 _WAITS: Final = (PERMISSION, QUESTION)
 _ENDED: Final = (FINISHED, FAILED, STOPPED, CLOSED, OVER)
@@ -462,6 +465,16 @@ class Desk:
             for task in self._book.tasks.values()
         ]
 
+    def shown(self) -> "list[dict[str, str]]":
+        """Each task for the page, with the chat it is in and which conversation that shows."""
+        rows = []
+        for task in self._book.tasks.values():
+            state = self._state_of(task)[0]
+            word = _SHOWN.get(state, state)
+            row = {"id": task.id, "slot": task.slot, "identity": task.identity}
+            rows.append({**row, "name": task.name, "state": word})
+        return rows
+
     async def _named(self, task_id: str, *, adopt: bool = True) -> Task:
         """The task *task_id* means. A listed session becomes one when it is acted on."""
         words = " ".join(task_id.replace("任务", "task ").replace("_", " ").casefold().split())
@@ -717,7 +730,8 @@ class Desk:
         return {"done": "all", "state": PAUSED, **still, **unread, "note": note}
 
     async def _pause_panel(self) -> "list[str]":
-        """Pause what the panel does for no task of here, once it has begun when it is about to.
+        """Pause what the panel does for no task of here, once it has begun when it is about to,
+        and what waits there.
         One that takes too long to begin does not begin then: the hold sees to that. The answer
         names it when something of it still works."""
         clock = asyncio.get_running_loop().time
@@ -727,7 +741,10 @@ class Desk:
             await asyncio.sleep(0.05)
         run = self._agent.hold.snapshot()
         slot = self._agent.run_slot(run) if run.turn_open else None
-        if not (run.turn_open or ask) or (slot is not None and slot.key in self._live_slots()):
+        ours = slot is not None and slot.key in self._live_slots()
+        if ours:  # that task has a pause of its own, or is left since it asks
+            self._agent.line.pause(REASON_VOICE, run=False)
+        if ours or not (run.turn_open or ask or len(self._agent.line)):
             return []
         took = await self._quietly(self._panel_verb("pause", run.run_id))
         goes_on = slot is not None and self._goes_on_beside(slot)
@@ -737,10 +754,13 @@ class Desk:
         """Go on with each thing that a pause of all or "wait" interrupted, as by its own name."""
         answers: "list[dict[str, Any]]" = []
         tasks, run = list(self._book.tasks.values()), self._agent.hold.snapshot()
-        ours = {task.run for task in tasks if not task.ended}
-        if (run.state, run.reason) == (RUN_PAUSED, REASON_VOICE) and run.run_id not in ours:
+        ours, line = {task.run for task in tasks if not task.ended}, self._agent.line
+        # What waits is paused by itself, but for a task whose own go on lets go of both.
+        waits = len(line) > 0 and not (run.turn_open and run.state == RUN_PAUSED)
+        paused = line.pauses or (run.reason if run.state == RUN_PAUSED else "")
+        if paused == REASON_VOICE and (run.run_id not in ours or waits):
             took = await self._quietly(self._panel_verb("resume", run.run_id))
-            state = RUNNING if run.turn_open else OVER
+            state = RUNNING if run.turn_open or waits else OVER
             answers.append({"task_id": "the panel", "state": state if took else PAUSED})
         for task in tasks:
             if self._state_of(task)[0] == PAUSED and task.go_on:
@@ -1287,12 +1307,14 @@ def _asking_row(slot: Any) -> "Mapping[str, Any]":
 
 
 def _last_words(slot: Any) -> "tuple[str, str]":
-    """Who wrote the newest row that says how the chat's work went, and its text."""
+    """Who wrote the newest row that says how the chat's work went, and its text without the note
+    an agent writes on a message sent into its turn, as the ones of the voice are."""
     for row in reversed(slot.sidebar_messages()):  # also of a chat not opened since a restart
         if row.get("role") in ("assistant", "error"):
             # A request of the panel that did not get done says so beside its words.
             undone = (row.get("meta") or {}).get("ending") in ("not-done", "needs-you")
-            return "error" if undone else str(row["role"]), str(row.get("content") or "")
+            text = strip_steering_acks(str(row.get("content") or ""))
+            return "error" if undone else str(row["role"]), text
         if row.get("role") == "user":
             break
     return "", ""

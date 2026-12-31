@@ -172,6 +172,11 @@ def _order_risk(order: tuple[Any, ...], before: Any, after: Any) -> str:
 
 #: Listener ports where 0 is off and every other port opens a way in.
 _LISTENER_PORT_SETTINGS = frozenset({"dashboard.shared_crew.tailnet_direct_https_port"})
+#: Switches whose every change widens, each way for its own reason.
+#: ``channel_servers.loops_on_schedule``: on, Loop check-ins keep waking through
+#: restarts with no one watching; off, new ones arm on the old engine, whose wakes take
+#: the chat's mode whoever set them.
+_EITHER_WAY_WIDENS_SETTINGS = frozenset({"channel_servers.loops_on_schedule"})
 
 
 def _listener_port_risk(before: Any, after: Any) -> str:
@@ -195,6 +200,8 @@ def _setting_risk(path: str, before: Any, after: Any) -> str:
         return RISK_CODE_EXEC
     if path in _LISTENER_PORT_SETTINGS:
         return _listener_port_risk(before, after)
+    if path in _EITHER_WAY_WIDENS_SETTINGS:
+        return RISK_NORMAL if before == after else RISK_WIDEN
     order = _SETTING_ORDER.get(path)
     if path == "session.max_per_creator" and isinstance(after, float) and math.isfinite(after):
         # The route saves ``int(value)``, so a card for 449.5 writes 449: rank the
@@ -351,6 +358,8 @@ def _server_spec_rows(name: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
         launch = str(spec["url"])
     else:
         launch = shlex.join([str(spec.get("command"))] + [str(a) for a in spec.get("args") or []])
+    from kiro_crew.change_card_mcp_server import PAIR_NAMES_KEY, pair_names
+
     rows: list[dict[str, Any]] = [{"label": name, "after": _display(launch)}]
     for field, sep in (("env", "="), ("headers", ": ")):
         values = spec.get(field)
@@ -359,6 +368,7 @@ def _server_spec_rows(name: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
                 {
                     "label": f"{name} {field}",
                     "add": [f"{k}{sep}{_display(_plain(v))}" for k, v in sorted(values.items())],
+                    PAIR_NAMES_KEY: pair_names(values, ()),
                 }
             )
     for field in sorted(set(spec) - {"command", "args", "url", "env", "headers"}):

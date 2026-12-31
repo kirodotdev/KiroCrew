@@ -66,11 +66,30 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   saved with an empty list (`ChannelType.senders_optional`): it hears nobody and
   its row says so, which is how an owner who does not know their id finds it.
   Slack still needs at least one id.
-- **Trust.** None: a WeCom sender's turn never follows the Bot chat's grants, so its
-  tool calls always ask on the dashboard. The trusted path is Slack's own, by the
-  host's `channel_type` (`boot.TRUSTED_LIVE_MEMBERS`; docs/decisions 2026-12-18 and
-  2026-12-21), and the owner's label rides only on such a turn, so a WeCom entry
-  holds no owner id either.
+- **Trust.** As Slack's ([decision](../../decisions/2026-12-30-a-listed-senders-live-wecom-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md);
+  `boot.TRUSTED_LIVE_MEMBERS`, by the entry's `channel_type`): a listed sender's message
+  that is proven live starts a turn that follows the Bot chat's Trust, a live YOLO and
+  the saved always-allow patterns, with the limits of "Whose message" below, and a
+  wake-up that turn sets does too. How a message is proven:
+  - *From WeCom.* Only on an entry with `CHANNEL_REAL=1`, whose server dials
+    `wss://openws.work.weixin.qq.com` and no other address over verified TLS and signs in
+    with the AI bot's own secret. A proxy only tunnels that connection.
+  - *Who.* `from.userid`, which WeCom writes; the sender does not choose it. Only a
+    one-to-one message counts. A group's is refused before the queue, and so are the
+    calls that WeCom's AI assistant makes for a person and the posts of its channels
+    (频道), because WeCom sends both as `chattype: group`.
+  - *Live.* `PushQueue.add` marks what this process took off the socket, and
+    `Inbox._live` keeps the mark in memory only, across a socket reconnect. A message
+    read back from `inbox-<hash>.json` after the server or Kiro Crew restarts is not
+    live, so its turn asks. While Kiro Workflows can run, it waits without starting
+    a turn until the chat is off Trust and YOLO (`deliver_to_session`, `hold_under_grants`).
+  - *Sent again.* WeCom may send a callback twice and names `msgid` to tell. The client
+    drops a repeat for 10 minutes (512 ids) and the host's shim one of the last 2,000
+    events. Both are in memory. shortcut: a callback WeCom sends again after a restart of
+    the connection or of the gateway runs once more, as the listed sender's own words;
+    keep the taken ids on disk if that is seen.
+  - *Label.* The line says `allowed sender`, for the owner too: a WeCom entry holds no
+    owner id, and the label never decides what a turn may take.
 - **Messages.** `send_message` is a push (`aibot_send_msg`, chat_type 1) that WeCom
   confirms on its own `req_id`; an error means WeCom did not confirm it, and the
   person may have it all the same. There is no
@@ -1089,7 +1108,8 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   falls back to its server name), where a direct message cannot be told apart. The owner's own label stays a person's
   own post's (maintainer decisions of 2026-12-21 and, for bots under `*`, 2026-12-23). In Normal mode a tool still asks, unless an
   always-allow pattern the owner saved covers it. This departs from draft RFC
-  #53085 (its open question 1) by the owner's decision. A Slack message's turn follows the chat's Trust, YOLO and
+  #53085 (its open question 1) by the owner's decision. A Slack message's turn (a WeCom one's too, by its own proof: The WeCom
+  server, Trust, above) follows the chat's Trust, YOLO and
   always-allow rules when all of this holds: the entry names a Bot (`"bot"`; an
   entry bound to a `"session"` key by hand gives no grant, as the decision covers
   a Bot's own chat), the sender's id is written in the
@@ -1112,9 +1132,10 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   the turn's `_outside_text`, which a queued delivery and a retry keep:
   `deny_override.note_turn_opener` records such a turn as one that does not follow
   the chat's mode). The owner is told
-  where the mode is set: for a Bot with a channel connection, the Permissions
-  page of its Settings says that the listed senders get the Bot's permission too
-  (`pages/members/CrewProfileSettings.tsx`).
+  where the mode is set: for a Bot with a channel connection that is not held, the
+  Permissions page of its Settings says that the listed senders get the Bot's
+  permission too (`pages/members/CrewProfileSettings.tsx`); the WeCom note also
+  requires the channels read's `proves_live` to be true.
   While Kiro Workflows can run (off by default, its switch hidden), an untrusted
   message waits under Trust or YOLO, as it did before; a listed sender's live
   message does not (Delivery, below; #55103, #53194).
@@ -1892,7 +1913,7 @@ it keeps; the time lives in cron instead of the inbox store.
   to the next one). A person's resume resets each spent bound on its own; a loop with no
   stored reason, or one its stop file ended, does not resume, except a row marked `resuming`
   by a resume cut off before the job was on. An arm and a release run to their end when
-  their caller is cancelled, so no row is left without its job and no owed wake is lost. An edit (`Loops.edit`) checks the whole change before it writes, runs one at a time per loop, refuses an editor whose read token (`goal_token`, new with each text) is not the loop's, keeps whichever of the text and the quiet time it omits as the job has it under the lock, signs a new text again with the right the old grant gives, and writes the job before the row's caps, so a fire never reads a cap the job refused; a new text adds one to the loop's `generation`. A wake sent with an older generation (the first an event id was sent with: a fire that sends a pending event again keeps it, as the inbox keeps that first text) is dropped when its chat takes it, also on a try after one the chat refused (closed, busy), and counts no wake (`no_turn`, so even a last cycle is left); once its end clears the pending event, one with the new text is sent (`Loops.superseded`). A loop marked replaced is `gone` to `quiet_state`, the last check before a turn; a failed turn of an older generation is not charged, and a spent usage limit charges the whole streak. A stop and a removal run to their end when their caller is cancelled. A person's pause turns the job off only once its reason is on disk (`saved_first`). `fired_at` is when the last wake started its turn. A resume that may run and cannot be written raises. Only a running loop takes an approval hold. A
+  their caller is cancelled, so no row is left without its job and no owed wake is lost. An edit (`Loops.edit`) checks the whole change before it writes, runs one at a time per loop, refuses an editor whose read token (`goal_token`, new with each text) is not the loop's, keeps whichever of the text and the quiet time it omits as the job has it under the lock, signs a new text again with the right the old grant gives, and writes the job before the row's caps, so a fire never reads a cap the job refused; a new text adds one to the loop's `generation`. A wake sent with an older generation (the first an event id was sent with: a fire that sends a pending event again keeps it, as the inbox keeps that first text; and across a restart, the wake a text edit found pending, which the edit writes into the row with its new generation, `LoopRow.stale_event`) is dropped when its chat takes it, also on a try after one the chat refused (closed, busy), and counts no wake (`no_turn`, so even a last cycle is left); once its end clears the pending event, one with the new text is sent (`Loops.superseded`). A loop marked replaced is `gone` to `quiet_state`, the last check before a turn; a failed turn of an older generation is not charged, and a spent usage limit charges the whole streak. A stop and a removal run to their end when their caller is cancelled. A person's pause turns the job off only once its reason is on disk (`saved_first`). `fired_at` is when the last wake started its turn. A resume that may run and cannot be written raises. Only a running loop takes an approval hold. A plain dashboard arm makes a loop job while the schedule runs (`monitor-architecture.md`, "A plain dashboard loop runs on the quiet-time schedule"); its grant may be a listed sender's (`wake_rights.LISTED`), and its wake then runs with that sender's right and no more (`deliver._start_loop_turn`). A
   loop takes the arming turn's right only when that turn follows the chat's mode, never the
   listed sender's (`wake_rights.LISTED`), and none when the turn lost it while the grant was
   signed. Its fire skips the policy
@@ -1926,7 +1947,35 @@ it keeps; the time lives in cron instead of the inbox store.
   (`chat_wakes.governance_refusal`): a repeating schedule is kept and its next fire under a
   looser policy goes through; a one-shot is parked, stays in `list` and fires no more, so the
   chat cancels it and sets it again. An event a fire sent before the policy changed still
-  comes once.
+  comes once. With `channel_servers.wake_policy_at_claim` on (off by default, read at start),
+  the fire still asks for the session key but sends unjudged, and the Receiver runs the same
+  check when it takes the wake, before anything reaches the chat, a closed one included
+  (`channel_host/wake_policy.py`); a loop job's wake (a plain nudge loop that
+  `channel_servers.loops_on_schedule` moved there included) and any other sender's event are not
+  judged. With no signing key the wake would go unsigned, which the claim cannot tell from
+  any other sender's, so the fire judges it, as with the switch off. The pending row says
+  whether every send of that occurrence was judged (`checked`): a resend that skipped the
+  check clears it and none sets it again, since any unjudged send may be the one still in
+  the inbox. A wake no row says was judged is judged at the claim whatever the switch says
+  now, the row read again from disk when this gateway has none, and the check still runs
+  the cron job's own gate when its schedule was cancelled while the wake waited. It is
+  judged at every take, by the policy of that moment; the check and
+  its audit rows run again only when the session, the policy or a profile
+  (`governance_answer_generation`) or the job changed since that wake's last answer, so a
+  wake a closed or paused chat holds leaves one set of rows. While the transcript cannot be
+  read it waits and is tried again with the reader's backoff, logged once. A refusal ends it with `chat_wakes.denial`,
+  owed before the ack, which `take_outcome` sets as a fire-time denial, also on a later fire
+  when it came after the fire's wait: a one-shot whose wake was not taken in time, and
+  whose row says a send of it went unjudged, stays due, so the next fire takes that end and
+  parks it (only its first wait leaves a run row, as with the switch off; a fire again of a
+  wake still waiting is a quiet run), and a repeating job's late refusal is written to its
+  record when no fire waits for that occurrence. That record is the job's, as for the engine's other
+  out-of-run denial (`report_changed_script_async`); the skipped run row stays as written.
+  A late refusal the job store cannot take (busy, or unreadable) keeps its end owed, and the same report again
+  writes it. A refused wake handed over again is dropped
+  unjudged once its end is reported, and held while that end is still owed. A refusal for a
+  deleted Bot's chat still removes the chat's schedules. An older build that takes such a
+  wake runs it unjudged.
 - **Once.** The event id is `sch_<job>_<occurrence>` (`schp_` for a kept pause): the one-shot's time or the cron
   minute. Its body is a pure function of that occurrence, so a send
   again after a crash is the same delivery (a `conflict` is logged and taken as stored). The
@@ -2290,7 +2339,7 @@ one connection per chat app per Bot, through the one writer for those entries:
 
 | Route | Who | Does |
 |---|---|---|
-| `GET /api/members/{slug}/channels?member=<name>` | owner | the Bot's connections, and whether the preview is on |
+| `GET /api/members/{slug}/channels?member=<name>` | owner | the Bot's connections, whether the preview is on, and `proves_live` (whether the host can prove a message live) |
 | `PUT /api/members/{slug}/channels/{kind}` | owner, from the gateway's own machine | add (`create: true`) or edit one |
 | `DELETE /api/members/{slug}/channels/{kind}?member=<name>` | owner, from the gateway's own machine | remove one (its tokens stay in the vault) |
 
@@ -2387,7 +2436,14 @@ gateway restart, as before. A Bot chat is reloaded once its servers listen,
 when its grants changed or a server of its was given another command or
 environment (a new token can change its tools); one owed a reload for a server
 still down gets it when that server comes back by itself, once no turn, sub-agent
-or background job holds the chat, or at the next apply. The read's `live` says a host runs. Each
+or background job holds the chat, or at the next apply. The read's `live` says a
+host runs. Its `proves_live` comes from
+`host.proves_live()` (the same `_HANDS_SECRET` used to start a server). The WeCom
+Trust notes in the dialog and Permissions page appear only when it is true and
+the connection is valid, not denied, held or refused, and has neither a changed
+Bot ID nor rejected credentials. A new connection still shows the dialog note;
+waiting for a restart does not hide either note. A missing `proves_live` hides
+both WeCom notes. Any Slack connection shows the Permissions page's Slack note. Each
 non-refused connection then has its own Restart button, `POST
 /api/members/{slug}/channels/restart` with `{member, server}`, gated as a save is.
 The route identifies the row by `server`, then follows its stable `entry` name
@@ -2536,14 +2592,24 @@ the base on.
   switch as this gateway read it at start, `bot_messaging_boot.started_with_preview`),
   so a reload after an unapplied flip still shows the restart pill.
   The page's last group, "Chats that act on their own" (`DevSwitchesSection.tsx`),
-  is four config switches, not previews, named for what the person gets: "Let tools
+  is five config switches, not previews, named for what the person gets: "Let tools
   on this computer message a chat on their own" (`mcp_gateway.event_subscriptions.enabled`),
   "Tell a chat when a file or page it follows changes"
   (`mcp_gateway.resource_subscriptions.enabled`), "File and page updates wait safely
   for a busy chat" (`mcp_gateway.resource_subscriptions.event_service`, which needs the
   switch above) and "Messages from other programs wait safely for a busy chat"
   (`channel_servers.webhook_inbox`, whose tip says a webhook is a message another program
-  sends). No name says "restart", and rows 3 and 4 differ in their first words. While a
+  sends), then "Keep a chat's Loop check-ins running through a restart"
+  (`channel_servers.loops_on_schedule`, `monitor-architecture.md`: new plain Loop check-ins
+  on the quiet-time schedule). Its "On, ..." line says what a Loop check-in is (the chat
+  waking itself when quiet) and that off changes new ones only, moved ones running on; its
+  tip says running ones move at the next restart and only plain check-ins move (not PR,
+  gated, judged, work-ledger, patrol or channel loops). Both keep the 20-word Settings cap;
+  the config description adds that a wake has the rights of the turn that set it. It is the
+  owner's (`OwnerOnly`, the `config.security` owner rule): a teammate reads it held with
+  the owner-only notice. A change card for it asks for the widening acknowledgement either
+  way (`_EITHER_WAY_WIDENS_SETTINGS`): on keeps check-ins waking through restarts, off
+  gives new ones the old engine's rights. No name says "restart", and rows 3 and 4 differ in their first words. While a
   switch shows a tag, the group says once "A tag on a switch says how it changes at the
   next restart. Restart in Settings › About.", the last two words a link to About, whose restart re-executes the
   gateway in place, one started from a terminal included; a changed row's tag says
@@ -2568,13 +2634,13 @@ the base on.
   events" command, which names the inbox the local schedules already use
   (`schedule-wakes.db`, account `crew`); while the status read is pending or failed those
   two rows take no "on" and show no setup line; or, on an LTS build, which starts no chat
-  inbox and no webhook inbox, "Not in this edition: this edition does not run it." on
-  the three rows that need one. An LTS row is drawn locked like the dependent row; saved
+  inbox, no webhook inbox and no quiet-time schedule, "Not in this edition: this edition
+  does not run it." on the four rows that need one (1, 3, 4 and 5). An LTS row is drawn locked like the dependent row; saved
   on, it says "Not in this edition: this edition does not run it. It is still saved on;
   Turn off clears that saved value." and has its own Turn off button, named "Turn off
   “<switch>”" for a screen reader (a saved "on" still changes what the gateway admits, such
   as refusing `steer`). A row held by setup can only be turned off; until the
-  edition is known the three take no "on". Each writes its own key through
+  edition is known the four take no "on". Each writes its own key through
   `PATCH /api/config/kirocrew` (curated `resettable` bool rules, so `unset` still
   restores the default) and shows the restart pill alone while its saved value
   differs from `dev_switches_at_start` on `/api/status`: the values the orchestrator's

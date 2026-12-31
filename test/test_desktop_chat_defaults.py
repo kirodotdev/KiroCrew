@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 import threading
 from types import SimpleNamespace
@@ -118,12 +119,16 @@ def _app(state: Any) -> web.Application:
     return app
 
 
+#: No two asks have one id: the second would be the first, sent again.
+_SENT = itertools.count(100)
+
+
 async def _ask(state: Any, *bodies: dict[str, Any]) -> list[Any]:
     """The chats that the panel's asks with *bodies* are on."""
     slots = []
     async with TestClient(TestServer(as_owner(_app(state)))) as client:
-        for n, body in enumerate(bodies):
-            answer = await client.post(ASK, json={"send_id": f"desktop-{n}", **body})
+        for body in bodies:
+            answer = await client.post(ASK, json={"send_id": f"desktop-{next(_SENT)}", **body})
             assert answer.status == 200, await answer.text()
             slots.append(state._slots[(await answer.json())["slot"]])
     return slots

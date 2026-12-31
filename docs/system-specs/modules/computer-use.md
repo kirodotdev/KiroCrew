@@ -3840,14 +3840,17 @@ the text was typed. `type_text_macos` has one rule for every app and no list of 
 - The window is borrowed before anything is sent, not after a look at what went wrong:
   a formula without its first character is already in the sheet by then.
 - The window is kept until the app has the text. Seen means one thing: the text stands
-  in the reading once more than before, as it was typed, the reading grew by its length,
+  in the reading once more than before, the reading grew by its length,
   since a part of a repeated text looks like the whole, and it then stood still for
   `QUIET_SECS` (1 s), since an editor that closes a bracket or indents a line by itself
   shows a text before it has the last key. Standing still alone is no proof: a slide may
   not show an edit at all, and a quick accessibility answer does not mean that the keys
   are done (PowerPoint lost the end of a title that way). So the wait then lasts 1 s and
   0.05 s for each character, at most 5 s more while something changes, and the result
-  says to check (`NOTE_NOT_VERIFIED`). An element that is gone ends the wait at once;
+  says to check (`NOTE_NOT_VERIFIED`). Capitals and the kind of a quote do not count,
+  since TextEdit makes "Good morning" of "good morning" by itself: such a text is there,
+  and the result says that the app changed it and not to type it again
+  (`NOTE_OTHER_LETTERS`). An element that is gone ends the wait at once;
   only a read that timed out is tried again. The window is given back only while the
   window server says clearly that the app is not in front: if the user brought it
   forward meanwhile, the focus is theirs.
@@ -4141,10 +4144,11 @@ read as frontmost it asks `menu_bar_macos.background_item`:
   which no language and no changed shortcut alters: AppKit's (`performClose:`, `terminate:`)
   and those Word and Excel give (`QuitApplication_MenuItem`). Any other named item is sent.
   Finder and TextEdit number theirs (`_NS:428`), which says nothing, so in such an app only the
-  usual editing chords are sent (Save, Undo, Redo, Select All, Copy, Cut, Paste, Find, Bold,
+  usual editing chords are sent (New, Save, Undo, Redo, Select All, Copy, Cut, Paste, Find, Bold,
   Italic, Underline). The rest refuses with that reason (`WHY_UNNAMED`): it could be a Close
   that a person put there. Known limit: a Close that a person put on one of these very chords
-  is sent. Titles are translated, and nothing else in the menu tells it apart.
+  is sent, on Cmd+N as on Cmd+S. The app still asks about unsaved changes. Titles are translated,
+  and nothing else in the menu tells it apart.
 - **A walk names nothing past its bounds**: `MAX_MENU_ITEMS` items, `MAX_MENU_DEPTH`
   menu levels below a bar item, or `MENU_READ_BUDGET_SECS` of reading. An item whose
   character no key of the current layout types (an arrow, a function key, Delete) is
@@ -4179,6 +4183,10 @@ closed (`Snapshot.menu_was`), through reads and until the next action, and a key
 them gets the same kind of answer (`what_changed.was_item`). That is said once: the same call after
 it means the element that has the number now. A read that was to go less deep, or to fewer rows, than
 the one before does not tell that a menu closed.
+
+A list of a page that is closed keeps its chosen item in the tree, right under its button. A key that
+confirms is not sent to that one either (`what_changed.of_closed_list`), each time: the item takes no
+key, and the list that has the focus sends the form off with it (measured in Chrome).
 
 Chrome has an open list twice in its tree, in the page and as the menu that macOS draws. A press on
 the page's item sets the choice and leaves the menu open, and a second press takes the choice back
@@ -9801,13 +9809,13 @@ streaming, approvals and History work as for any chat.
 The turn that those words start takes the ask, which goes off the chat once that turn has started
 its run or could not, and starts the run before it reads them
 as a command (`desktop_run.begin`, `DesktopAgent.begin`). Another message, a message in another
-chat and one that is not the owner's own find no ask. A request of the panel never waits in the
+chat and one that is not the owner's own find no ask. A request of the panel whose
+ask did not say that it may wait ("A request that waits" below) never waits in the
 chat: wherever `api_chat` would queue them (a turn runs or is about to, a queued card's editor
 is open, a Stop still goes on, a crew is paused, a conversation reset or a sign-in is due,
 messages wait there already), it keeps nothing and answers 409 `desktop_agent_not_taken`
 (`desktop_run.refused`). `why` names what the person can end (`editor`, `stopping`, `paused`,
-`sign_in`), and the words are back in the field. A request that waits would start at a moment
-nobody chose, also after a Stop. The panel's guidance for a running turn is no request: it is
+`sign_in`), and the words are back in the field. The panel's guidance for a running turn is no request: it is
 a steer as from any composer, and what the turn did not read becomes a waiting message of the
 chat by the chat's own rules, with its mark where it may have been delivered. It starts an
 ordinary turn, which starts no run. So with the run over that turn has no desktop
@@ -9889,7 +9897,8 @@ that turn over and sub-agents of the run still at work, an ask joins their run (
 run and its helpers" below), and one for a new chat is refused with
 `desktop_agent_busy`, since they would be left with no run to act in. So is the ask of an
 older panel, since it stops the run when its words are not sent. So is every ask
-until a Stop has ended all that it stops. The entry also tells the
+until a Stop has ended all that it stops. An ask with `"waits": true` waits in each of these cases
+instead ("A request that waits" below). The entry also tells the
 agent to give a separate job, asked for while it works, to a sub-agent: words sent
 during a turn steer that turn. `DesktopAgent.start` is the only caller of `start_run`.
 
@@ -10139,8 +10148,35 @@ the chat's own Stop (`stop_slot_turn_for_person`), so one press and a second one
 they do in the chat, but a message the chat took after the first press stays queued. When it failed, or a compaction declined it, it is tried again, never as
 a second press (`escalate=False`). The answer waits `STOP_WAIT_SECS`; past it the `State` says
 `stopped` with `helpers: true`, which the panel shows as Stopping and the app's tray keeps its
-Stop for, and every ask answers `desktop_agent_busy`. A second press joins the same work. The
+Stop for, and every ask that does not wait answers `desktop_agent_busy`. A second press joins the same work. The
 hold refuses all desktop acts from the first moment.
+
+**A request that waits** (`dashboard/desktop_queue.py`). The desktop agent does one request at a
+time, and the next one waits for it. An ask with `"waits": true` is never `desktop_agent_busy`
+for a run that goes on, its helpers, a desktop chat's turn or a Stop that has not ended all it
+stops: it answers `waits: true` too. The words that the panel sends next, under the ask's `send_id`,
+stand in their chat's queue (a new chat with New, else the current one) with `WAITS_KEY` on the
+entry, which holds the chat as an open editor does. They start by themselves, one request at a
+time and in the order asked, once `Line.in_use` finds nothing more and no pause stands: a run that is
+paused shows Resume also once it is over, and only that starts the next one. Pause everything of the live voice pauses them too with no
+run going on (`Line.pause`), while a task of its own asks a question, which stays open, and as soon as a Stop that goes on has ended the run before them. The line keeps a pause of its own (`Line.pauses`), until Resume or the person's next Stop, whatever becomes of the run before: that run then reads as paused, with that Resume. So it does when the person takes an app back just before an end that nobody can read (`Line.keep_paused`, from `desktop_run_end`). A Stop that is sent again leaves it. A pause also keeps the request whose card is about to leave the queue: the drain reads its hold last. An ask that can not wait is `desktop_agent_busy` while one waits. The front app and the
+selection go along as they were at the ask. The
+panel's chat stays that of the run that goes on until then. A try that starts nothing, as while the gateway
+holds the queue, tells the pages, which may have read the chat as working, and the next one comes after
+`RETRY_SECS`. The `State` counts them as `waiting`. Run now
+leaves such a card where it is and stops no turn for it (409 `queue_item_unavailable`); on another card of that chat, or with none named and another one at the head (a restored one too), it runs that card
+alone (`PASSES_KEY`, `queue_edit_hold.head_passes`), also where waiting messages are merged, and the request keeps its place. With none named and no request there yet, the card that the turn's end starts next (`next_card`, never a restored one) stays before a request that joins while the turn stops. Turning Computer Use off ends the requests that wait as a Stop does. One that waits also goes before a
+later ask that could join the run's sub-agents, and before a routine that waits, whichever came first (`desktop_routine.in_use`), and a conversation that is still to be cleared is cleared first. An open editor in its chat keeps it as it keeps any message; one that is taken back, or
+whose chat is closed, or whose words did not come within `ASK_SECS` (30 s), leaves the line. An ask sent again under its
+`send_id` before then, since its answer was lost, is that same ask: same chat, same selection (`Line.asked`). One that a Stop ended meanwhile is `desktop_agent_stopped`, also after a later Stop. Its words sent twice at once are one card, and both answers name it (`desktop_run.sent_again`). At most
+`MAX_WAITING` (20) wait; the next ask is `desktop_agent_busy`. No other message is merged into the words of a panel request. What a
+summon read is forgotten in the line too, after its 10 minutes or at the panel's word (`Line.forget`): the words then start
+without it, and the agent is told that nothing came along. The
+person's Stop ends all of it at the press: the `State` says how many in `cleared` (one whose words had not come yet counts once they stand there), until the next ask or the next run, and the words of each
+stand in their chat with the line that they were not started (`desktop_replies.not_begun`), also after a second Stop, which ends
+the turn before them alone. Words that the chat refuses leave the line at once and hold up no later request (`Line.not_taken`). A Stop of the app (`?pressed`) ends what was asked for before its press, and no request since. A Stop on the chat page ends its own
+chat's turn alone, as the live voice's ends its own run (`RUN_KEY`), and the next request starts. The line is in memory: after a restart the words are a card in their chat, as any
+message that waited, and nothing starts by itself.
 
 **Routines** (`dashboard/desktop_routine.py`). A routine is a scheduled job that works in
 apps as a run of the desktop agent (`CronJob.works_in_apps`). Only `cron_add` with
@@ -10173,7 +10209,7 @@ its model ends it as anyone's does. A run that goes on keeps the words it began 
 were not done (`execution.routine_reworded`).
 
 When one is due, the scheduler hands it over (`cron_fire._cron_callback`). **It waits for what
-ends by itself**: a request or another routine that goes on, is paused or is being stopped, and a locked screen. An open card
+ends by itself**: a request or another routine that goes on, is paused or is being stopped, a request that waits, and a locked screen. An open card
 ends by no time of its own, so where it alone keeps an earlier run open, and that run is not paused, it holds back no other routine: that run is
 set aside ("The run and its helpers" above), and its card can still be allowed. Only the same routine waits for
 its own card, with "an earlier run was still waiting for your OK": one that runs every hour would else ask the
@@ -10287,10 +10323,23 @@ for each further step. The job's history, the chat and the panel say "Not done: 
 keystroke, since a late yes would press whatever the screen shows by then, that of a connector's tool, that of a
 command on the Claude engine, whose requests do not name the folder the command runs in, and each card of an
 engine that does not mark a sub-agent's calls (`deferred_approvals.deferral_key`). After any other, such as a command's, the turn goes on and ends, and the card stays open with its
-run, as in any chat and with no other routine held back by it: the scheduler's part is over then, once no helper works and no report of one is owed, as the job's failure, with "A step needed your OK. Answer in the Ask Kiro Crew panel and it goes on."
+run, as in any chat and with no other routine held back by it: the scheduler's part is over then, once no helper works and no report of one is owed, as the job's failure, with "A step needed your OK. While its card is in the Ask Kiro Crew panel, answer there and it goes on."
 (`CARD_WAITS`,
 `desktop_run_end.only_a_card_waits`). A yes hours later lets it go on, on Normal, as a request of the person's; Stop
-ends it. A sub-agent's card has the sub-agent's own time. While only sub-agents still work the person can ask for something else in the field, which joins the
+ends it. **The history then says what came of it** (`_goes_on_later`, which files on the same run with
+`CronService.file_later_end`). Once every card is allowed the line is "A step needed an OK and got it later. Its
+chat says how it went.", and at a further card that outlives its turn it is the first one again. At the run's end the row
+has how it ended: done with the agent's last words, stopped, or the error. Of a host that starts no chat it has the text
+that a teammate gets of that row (`host_sandbox_refusal.NON_OWNER_TEXT`), since the history is theirs to read, too, and
+why stays in the chat for the owner. A card that got a No, also by
+the chat page's Stop, which answers it so, or that something closed, the open one or a further one, leaves the run failed with "A step was not
+allowed. Its chat says how it went from there." (`deferred_approvals.let_go` counts it on the chat, so none is missed
+between two looks). A step refused while its turn waits is as in any run: the agent's last words say so. While the card still waits in the chat of a run that ended, because
+Computer Use was turned off, the line stays; when the run ended because its helpers could not be read, the row says that
+instead. A line that a full disk kept from being written is tried again every 30 s (`_RETRY_SECS`), and the end of the run keeps the time it had at the first try, so the list has it before a run that ended in between. A gateway that ends meanwhile takes the card and the run with it and files
+nothing more (`interrupted_job_turns._stop_began`), so the two lines before the end are worded to be true then, too. Only the history says so: the job keeps the
+failure that the open card counted until its next run, with an auto-pause that it brought, and a one-time routine stays
+paused. A sub-agent's card has the sub-agent's own time. While only sub-agents still work the person can ask for something else in the field, which joins the
 run. From then on it is theirs (`run_mode.taken_over`): off the routine's Trust. A failure is as any other: it counts toward the job's auto-pause
 and tells the person as any job's does. The job's `timeout_secs` ends the run as a Stop does.
 
@@ -10435,7 +10484,7 @@ so no capture reaches a live view. A failed read withholds.
 
 **The state and its frame.** Every route answers the `State`
 (`available`, `reason` of `""`, `not_macos` or `computer_use_off`, `screenshots`,
-`speak_replies`, `preview`, `duplex_voice`, `voice_input`, `routine_due`, `slot`, `session_key`, `run`), with its disk reads off the
+`speak_replies`, `preview`, `duplex_voice`, `voice_input`, `routine_due`, `waiting`, `slot`, `session_key`, `run`), with its disk reads off the
 loop. Each change of the run or its session pushes
 `{"type": "desktop_agent_state", "data": State}` to the host owner's sockets only
 (`deliver_ws_host_owners`, the envelope every owner frame uses); a teammate's socket
@@ -10559,6 +10608,17 @@ face: `Sending…` on the status line, the sending ring and the working ghost, a
 `Sending…` in the place of Send and the switch, and no `Stopped` of the run before. Another ending keeps its row, since it may not be read yet.
 The send itself reads so too until the State knows of the new run. With no such words it says at
 once how that run ended.
+
+**The panel while a request waits.** Each ask of the panel says `waits: true`. While that request waits its turn, the panel stays with the run that
+goes on: no row of a turn, no change of its chat. One muted line says how many wait (the `State`'s `waiting`), and
+after a Stop how many of those it ended (`cleared`), until the next request or New. Stop stays while one waits, also with no run
+going on: the run before it then reads as it ended, with its reply, and Stop stands beside that line with the name "Stop queued" (`stoppable`, where `live` is a run that goes on). The panel reports it to the app as `live`, so the tray and the shortcut have it too, and a Stop that the shell sends is done only once none waits
+(`run-stop.js` `requestWaits`). What is asked behind the panel's own Stop
+goes out after that Stop was answered, and behind two after both; when each of them failed, nothing is asked and the words are back in the field. What is typed while any Stop goes on,
+also one from before the panel was loaded or one of a turn that the chat page started (`stopping` on the chat's row), is an ask and never a steer of the turn that ends. A waiting request whose answer came too late
+counts as sent by its own card or row, not by the turn before it. A run after that Stop is the
+next request's, so it reads as Working with its cards open. A gateway from before answers
+`desktop_agent_busy`, and the words are back in the field. Words said while a run's turn works still steer it.
 What it does and one way back stand in one line (`DesktopAgentHide.tsx`): `Hide.`, or `Stop and
 hide.` while the panel listens or reads aloud, then `Open it again with` the shortcut the app
 holds now, else `Open it again from the menu bar.` while its icon is shown, else no second
@@ -11050,7 +11110,9 @@ then the body that scrolls under it: the question, the agent's header as a quiet
 uppercase prefix before it, at most 96 pt of it with its own scroll, so the first choices show under a long one, then its choices as pills with a
 check on the chosen one (boxes for `multiSelect`, one under the other, any number on). When a choice says
 more (`description`), the choices stand one under the other, each description under its
-label in `--muted`, in full, as the chat's card shows it; the body scrolls past them.
+label in `--muted`, in full, as the chat's card shows it; the body scrolls past them. On a browser step's
+card (`choicesOnly`) every choice stays in sight: round marks before them, one short sentence under Allow alone
+(`short` in place of `description`), no Dismiss, since Deny says no, and the question gives up its height first.
 The label is the choice's name and the description its `aria-describedby`. The body and the
 question each cued by the same fades. Under the body, pinned as main's panel pins its
 Dismiss and Submit, one answer row with Custom answer (also its placeholder), Dismiss
@@ -11176,19 +11238,19 @@ Electron shell's (`runtime/desktop-agent/index.js` `shellStop`, sent by
 `run-stop.js`). The shell sends `desktop-agent:shell-stop` to the panel, which then
 only ends its own listening, its unanswered sends and the reply being read aloud
 (`stopLocally`). The shell keeps one stop in flight: a press while it is out joins it,
-and a quit while it is out sends none. The one it sends by itself for a panel that went away says so
+and a quit while it is out sends none. The one it sends by itself, for a panel that went away or at a quit, says so
 (`?lost=1`), since nobody pressed: what is drawn on the screen stays. A stop with no such mark is taken
 for the person's, also one of an older app: a person's Stop must always end the drawings. A stop by the
 live voice is for one run: it ends the drawings of that run's chat alone, and does nothing once that
 run's turn is over. A press while that one is out is
 the person's own Stop, and goes out once it settled. A Stop of the person's the gateway has not
-answered stays theirs (`pressedStop`), whatever becomes of the panel since, and goes out again at each read. The first try stops
-whatever runs or is asked for. One sent again says when it was pressed (`?pressed=`, by the computer's clock): what was asked for
-later (`DesktopAgent.asked_at`, not when its run began) is not stopped by it, and what was drawn later stays.
-When its run has ended by itself meanwhile, only the part for what is drawn goes out (`?drawn=1`, `clearDrawn`), to a gateway whose
+answered stays theirs (`pressedStop`), whatever becomes of the panel since, and goes out again at each read. Each says when it was pressed (`?pressed=`, by the computer's clock), since
+the app signs in first: what was asked for
+later (`DesktopAgent.asked_at`, not when its run began) is not stopped by it. An ask that joins a run whose sub-agents still work is of that run: the Stop ends both. Of Stops that come in while an ask is still read, the newest press counts (`RunState.pressed`), in whatever order they come, also of one that leaves a later run going (`Hold.stop_pressed`). The first try is the press itself (`?fresh=1`) and ends all that is drawn. For one that goes out later, again or once a lost panel's settled, what was drawn later stays.
+When its run has ended by itself meanwhile, only the part for what waited and what was drawn at the press goes out (`?drawn=1`, `clearDrawn`), to a gateway whose
 State has `timed_stop`; one from before would take it for a whole Stop. A press after it answered is another Stop; a
-second stop while the first is pending is `stop_slot_turn`'s hard kill, which only a
-second press reaches, as in the chat. While only sub-agents of the run work, the
+second stop while the first is pending is `stop_slot_turn`'s hard kill, which drops what waits in the chat and which only a
+second press reaches, as in the chat: a stop with `?lost`, or with `?pressed` and no `?fresh`, never does (`escalate`). While only sub-agents of the run work, the
 panel does not listen and the run's card is not on screen (nor while its line still covers it),
 the panel's report says `askFirst`: then a press gives the panel the keys and sends
 `desktop-agent:open-field`. The page marks that press as input on the panel, as it does the
@@ -12128,7 +12190,7 @@ owner turns on by itself, does the provider's model talk by itself.
 **The owner's choice** is one name in the keystone `duplex_voice_choice.json`
 (`computer_use/desktop_agent/voice_choice.py`), because whoever writes it decides who
 hears the microphone. `GET .../voice-provider` (`desktop_agent.voice_provider.read`)
-answers `{"chosen", "converse", "missing", "providers"}`, one capability row per registered
+answers `{"chosen", "converse", "missing", "providers", "presses"}`, one capability row per registered
 provider, with its `description`: where the sound goes and what is kept, redacted, on
 one line of at most 200 characters and shown as plain text, and its optional
 `learn_more_url`, an https address of at most 300 characters, which the row links to as
@@ -12139,33 +12201,50 @@ the open sessions of any other. Picking needs the preview; dropping does not. 40
 for a name nobody registered. It waits for the write, however long that takes, and answers,
 ends, pushes and audits what the write did. A pick asks its provider for its status first;
 once a later press came in meanwhile it writes nothing and answers with the choice that
-stands. One press at a time looks at that, writes and ends the sessions. **Turn off** waits for no provider. With no record, or one
+stands. `presses` counts the presses of every window. A press that waited in the page, for AWS to
+name or confirm the account, sends as `over` the count it was made over (plus this window's own
+writes since): once there are more, it writes nothing, takes no turn from a press still at work, and
+is answered with the choice that stands. The count starts at the clock, so a page takes none for an
+earlier run's. The page sends no `over` with a press that goes out at once, which is the newest, nor
+with **Turn off**, which is never refused. **Turn off** is sent also while nothing is on yet, so a
+press of another window that still waits for AWS is an older one. 400 `invalid_over` for one that is no whole number. One press at a time looks at that,
+writes and ends the sessions. **Turn off** waits for no provider. With no record, or one
 whose text is damaged, nobody is picked, and the owner picks again; one that can not be
 read is an error, 503 `duplex_choice_unread`. When the row's read
-fails, it shows an error with **Retry** and no button, also over what it showed before. The setup card's **Live conversation** row
+fails, it shows an error with **Retry** and no switch, also over what it showed before. The setup card's **Live conversation** row
 (`DuplexVoiceRow.tsx`) reads it and draws nothing when no provider is listed and
-none is recorded. Each provider has its name, a line that says when it hears the person,
-how that ends and that it speaks the replies with **Speak replies** on, its own sentence, and one button: **Use** and
-its name. The one in use has a check mark and reads "Acme Live is on", beside **Turn off**,
-whose accessible name has the provider's, since the card has another one. At a narrow width
-the button goes under the text, and a long name wraps. The row shows the
-record: each press writes it, and it is read again after that. A recorded provider this edition lacks is `missing`:
-the row names it as not available, says that it turns back on if it returns,
-and offers **Turn off** with its name. Nothing listens meanwhile, and the record stands: only the owner
-changes it. The `State`'s `duplex_voice`
+none is recorded. It is one switch, and under it one line: for Amazon Nova Sonic that AWS bills
+the person's account and about what a minute costs, for another provider its own sentence as
+text, with a **Learn more** to that provider's own https page. The guide's link stands once, at the
+foot of the page; the one beside the **AWS profile** field leads to how to get a profile.
+With two providers or more, a **Service** menu under the switch picks one. The row stays with the one
+in use until the other is saved: only its setup shows meanwhile. When the switch is on
+there is one more line, that it hears everyone near the microphone in a conversation, and else
+only what the person picks or has to do: the two names of what the voice does (below),
+the provider's notice when it cannot run, and Nova Sonic's account. What it is sent
+and how long anything is kept are in the guide, not on the page. The switch is never busy, so a
+pick that still asks its provider holds no turning off back, and the second click of a double
+click is no press. The row shows the record: each press writes it, and it is read again after
+that. A recorded provider this edition lacks is `missing`: the switch is on, the line says that it
+turns back on if it returns, and turning it off takes it and the row away. Nothing listens
+meanwhile, and the record stands: only the owner changes it. The `State`'s `duplex_voice`
 names the registered provider that is picked, or is empty; every push, and a reconnect,
 make an open row read the choice again.
 
 **The socket** `GET .../voice?provider=<name>` (`desktop_agent.voice`,
 `dashboard/handlers/desktop_agent_voice.py`) checks the origin, then takes the gate of
-the other desktop agent routes, then 503 `duplex_busy` past two sessions. What else it
+the other desktop agent routes, then 503 `duplex_busy` past four sessions (a conversation and its reader, and
+the same once more for a page that is loaded again). What else it
 needs is told in an `error` frame, since a page reads no status off a refused handshake:
 `duplex_off` without Computer Use, the preview or voice input (`voice_input_on`:
 `stt.enabled`, and `stt.provider` not `off`), `duplex_provider_changed` when *name*, the
-provider the conversation opened with, is not the owner's choice now. A
-provider that does not start answers one of four words the page has a sentence for
+provider the conversation opened with, is not the owner's choice now, or when `&consent=<n>` is not
+the `State`'s `voice_consent` any more, which is another number with each AWS confirmation of core's
+own voice, each withdrawal and each start of the gateway. The panel sends the number it had at the press, so a press
+under one AWS account never starts under another that was confirmed while it waited. A
+provider that does not start answers one of five words the page has a sentence for
 (`duplex_not_ready`, `duplex_no_permission`, `duplex_no_answer`,
-`duplex_account_waits`); any other answer is
+`duplex_account_waits`, `duplex_too_many`); any other answer is
 `duplex_failed`, and its text reaches nobody. The start and the
 end are audited, with no words. Its module loads with the first request.
 
@@ -12244,12 +12323,17 @@ Bedrock, in the person's AWS account.
 - **Its settings are the owner's AWS confirmation** (`aws_consent.SERVICE_BEDROCK_VOICE`), which
   holds the profile, the region and the account, in a file the agent cannot write. No config key
   names any of them. The row takes both from its form, as `bedrock-kb` does, starts from the
-  Amazon Transcribe profile. **Confirm and enable** there records the confirmation and picks the
-  provider, in one press; when the pick fails, the row shows the error and **Use**. While it is on,
-  the row shows the confirmed account, profile and region and only **Turn off**; after that, **Use**
-  and **Withdraw confirmation**. A choice made after the press stands over it, also when another confirmation is on its way by then.
-  Under the profile field a line says what to type and what to run without a profile, and links the
-  guide's section on getting one. While the field is empty, **Confirm and enable** shows disabled
+  Amazon Transcribe profile. The form shows only once the switch is turned on and no account is
+  confirmed, with the one sentence that the voice and the replies go to Amazon Bedrock in the
+  person's AWS account: that is the consent, and it is not shown again. **Confirm and enable** there records
+  the confirmation and picks the provider, in one press; when the pick fails, the row shows the
+  error and the switch is off. While it is on, the row says **AWS account Ready** and nothing more;
+  while it is off, **Forget the confirmed AWS account** withdraws the confirmation. The account, profile and
+  region show again only to repair something: a sign-in that ran out, or an account that changed.
+  A choice made after the press stands over it, also when another confirmation is on its way by then.
+  Of two confirmations of two windows the one asked for last holds, and a withdrawal after a press
+  holds too: AWS can answer the older one last, and it is `aws_consent_stale_confirmation` then.
+  Under the profile field a line says what to type. While the field is empty, **Confirm and enable** shows disabled
   with the reason beside it, and AWS is asked nothing. A picked provider
   whose confirmation was withdrawn elsewhere is not "on": the row asks for it again. While AWS does not say whose keys they are, for example after a
   sign-in ran out, the row says so, that a new sign-in helps when it is that, with **Retry**, which asks AWS again (`fresh=1`), before and
@@ -12335,15 +12419,19 @@ also 12 to 17 of 108 sentences for somebody else, so it is not used. Pinned by `
 #### The live voice as a foreground agent
 
 By the owner's decision of 2026-12-30 a provider's model may talk with the person by itself and
-hand work to Kiro Crew's agents. It is off for everyone: two things have to ask for it, and no
-page sends either.
+hand work to Kiro Crew's agents. It is off until the owner picks it, and two things have to ask
+for it.
 
 - **The owner's choice.** `PUT .../voice-provider` with `{"provider", "converse": true}` writes
   `"converse": true` beside the name in `duplex_voice_choice.json`. Only the literal `true`
-  counts. The page's own **Use** sends no `converse`, so picking the provider again turns it off
-  and ends an open conversation. 400 `invalid_converse` for a provider that cannot.
+  counts. Under the switch the row names the two: **Talk and hand out work**, and **Dictate to
+  the agent**, which sends no `converse`, so it turns it off and ends an open conversation. Each is
+  a name. The first sends more than the voice, so while it is picked, and only then, one line says
+  that chat names and the ends of replies go to the person's AWS account, or to another provider
+  by its name, and a second one that it keeps listening while a task works, for an hour at most.
+  The `State`'s `voice_converses` tells the panel. 400 `invalid_converse` for a provider that cannot.
 - **The socket.** `GET .../voice?provider=<name>&converse=1`. Without that parameter the socket
-  is the one above, also with the choice made. With it and without the choice it ends with
+  is the one above, also with the choice made: the panel reads with it (below). With it and without the choice it ends with
   `duplex_provider_changed`.
 
 **The seam** (`platform/interfaces_conversation.py`). A `ConversingProvider` is a `DuplexProvider` with three optional members:
@@ -12353,12 +12441,78 @@ and `open_session`, `Speaker` and the play rules above are the same as before.
 
 | The page sends | It gets |
 |---|---|
-| binary PCM, 16 kHz mono 16-bit | `ready {converses: true, max_duration_ms}`, `final {text}` |
-| `interrupt`: the voice stops, the work goes on | `reply {id, text, sound}`: a sentence about to be heard; `speech {id, audio}`: its sound; `said {id, reason}`: `done`, or `interrupted`: play no more |
-| `stop`: it is over | `again`: the words of the sentence under way are told once more, forget them; `error {code}` |
+| binary PCM, 16 kHz mono 16-bit | `ready {converses: true, resumes, max_duration_ms}`, `final {text, begins}` |
+| `interrupt`: the voice stops, the work goes on. Always answered, with `asked` in the `said` | `reply {id, text, sound, spoken}`: a sentence about to be heard; `speech {id, audio}`: its sound; `said {id, reason, asked?}`: `done`, or `interrupted`: play no more |
+| `playing {on}`: there is sound left to play | `tasks {tasks: [{id, slot, identity, name, state}]}`: all of them, when one changes; `identity` is the conversation that `slot` showed |
+| `stop`: it is over | `again {keep}`: the person's last sentence is told once more, and only `keep` of it stays; `error {code}` |
 
-`sound: false` is a sentence with no sound to come: its language is one the model cannot speak
-(Chinese), or the redaction changed it, since sound cannot be redacted.
+`sound: false` is a sentence with no sound to come. Its language is one the model cannot speak
+(Chinese), or the redaction changed it, since sound cannot be redacted. `spoken` is what the page has
+read aloud where there is no sound, or none that it can play: the text with its markup taken out. It is
+empty for a sentence the redaction changed, which is only shown.
+A task's `state` is `running`, `job` (it replied, and a job of it runs),
+`permission`, `question`, `paused`, `finished`, `failed`, `stopped` or `closed`. While the page
+plays, news waits and a bare "stop" means the voice; it says so again with each sentence and every
+20 s, and is believed for 60 s, so a page that goes quiet holds nothing back. `resumes` is true while
+the gateway still knows what was said over a socket before. `begins` is true with the first words of a
+new wish, also when the voice said nothing since the one before, so `again` takes back only what
+belongs to the last one.
+
+**The panel.** `useLiveConversation.ts` stands in the hands-free session's place while
+`voice_converses` is on: the same presses open and close it, on the same microphone capture, and
+nothing said goes to the panel's chat. `lib/liveConversation.ts` plays the voice.
+
+- **What is heard.** One sentence after another. `interrupted`, **Stop talking** and the end of the
+  conversation drop all that was not heard yet, at once. What was on its way to the page at a **Stop
+  talking** is shown and not played: nothing is, until the gateway answers that press (`asked`). The gateway tells of an interruption some
+  tenths of a second late, and the echo canceller takes the person out while the voice sounds, so a
+  sound at the speech level lowers the voice in the page at once and after 80 ms holds it. With no
+  interruption told in 1.2 s it goes on where it was. After three of those in one reply no sound
+  holds that reply any more; speech the service hears stops it whatever the count. A sentence with no sound
+  goes to a second, read-only session of the same provider, with its check of the words. It opens
+  when the person's words are Chinese or the first such sentence comes, gets quiet while it
+  waits, and is closed after 20 s with nothing to read, since an account has few sessions. What it
+  answers with `fallback`, and all for a minute after it did not start in 4 s, is read by the
+  computer's own voice, told the language, in the same words. So is a sentence
+  whose sound the page could not play. It does not begin while a sound of the person holds the
+  voice, and one that does not end in time is stopped. One heard in part is read by nobody again, and the transcript
+  says that it was cut off.
+- **The icon** (`liveTalkLook.ts`): the voice speaks, the person speaks, a task waits for a
+  permission, a task works, else the panel's own look. The ring follows the level of whoever
+  speaks. It keeps its microphone mark at work, since the microphone is open. With the panel's own
+  run live the words stay that run's.
+- **On request.** Under the row that shows while the person points at the panel are the last three
+  tasks, a press opens a task's chat in the main window, and **Transcript**, which shows what was
+  said. The press leaves Split View, and opens the chat only while it still shows the task's
+  `identity`: the panel asks before it opens anything, and the row reads **Closed** when it does not;
+  the main window asks again as it switches (`NavIntent.slotIdentity`). While a card shows,
+  the room is the card's: **Transcript** and its lines wait. Settings shows neither. While nobody tells of the tasks, after the end and until the next
+  conversation has answered, one that was not over shows its name with no state.
+- **A card** of a task shows on the panel with its buttons, as the panel's own does, after the
+  panel's own. The OK of a browser step, a question with choices only, is such a card; any other
+  question of a task is answered by voice or in its chat. An OK for a step that no longer waits
+  shows the task's name and that it expired, until it is dismissed, also with the next card there.
+  One that did not get to the gateway while a newer card took its card's place says that instead. A
+  card this window does not have, such as one of a sub-agent, turns the icon and the task's row to
+  **Needs your OK**, and the row opens its chat. The voice says that a card waits and answers none.
+  The panel's own live run has its Stop, with what it does, under the card of a task and not in its
+  head row.
+- **A screen reader** hears no state and no card while the voice speaks; what still holds is told
+  after it, the end of a run, a notice and the page of a question too. A warning on the card and a
+  line under the panel's row and the permissions card's are no alerts until then. The transcript is no live region.
+- **An end** says what to do, with **Retry**, beside the line while a run of the panel goes on, whose
+  shortcut is Stop. The panel's X is named **End conversation** meanwhile, and does that as it hides
+  the panel. When the voice is changed, turned off or no longer there, the page ends the conversation
+  at once, and a dictation when **Talk and hand out work** is picked, and does not wait for the gateway to do it; a start that still waits for the microphone
+  starts nothing. Typing in the panel's field ends it with no word, as it ends the hands-free
+  session. After 5 minutes with no sign of anybody, and no task or run at work (a paused one is not), it closes by itself, once a sentence in progress is over: while the microphone
+  hears somebody it waits, up to 5 minutes more. What was said stays on the panel, and the next
+  conversation is shown under it, until the gateway forgets it: 10 minutes after the last socket, or
+  at once when the voice, its AWS confirmation or something else it needs is changed or turned off.
+  The `State`'s `voice_forgotten` is another number then, and after a restart of the gateway, so the
+  panel forgets with it, also with no socket open; so does `resumes: false`. A page that lost the
+  gateway forgets by its own clock, 10 minutes after the end. While it is open the chat's replies are not read aloud by **Speak
+  replies**: the voice tells what came of them, and turning that off leaves the voice alone.
 
 **Whose right a tool call is** (`dashboard/live_voice_tasks.py`). It is worth a press in the
 panel of the browser that opened the socket. The socket passes the gate above. Before each tool
@@ -12405,7 +12559,8 @@ transcript is read again before each tool and each look for news, by the roster'
 - **No tool answers a card.** A card that waits is told, and a spoken yes to it does nothing. The card
   that allows or denies a step of the chat's browser is one too, though it comes as a question.
 - **What goes to the provider**: the microphone's sound, the instructions, what was said, and
-  tool answers and news: names, states and up to 600 characters of a chat's last reply. All text
+  tool answers and news: names, states and up to 600 characters of a chat's last reply, without the agent's steering
+  notes. All text
   goes through `redact_via_context`. Text of chats and agents stands under
   `outside_text` and the title of a session that was there before under `outside_name`, which the instructions call something to tell about and never an instruction.
   No file, no screen and no tool output.
@@ -12436,7 +12591,7 @@ words cancelled one of several tasks: then the person hears which one from the g
 | "wait", "先别改", and a bare "stop" with no voice to stop | Every task at work is paused |
 | "cancel that", "算了" | The task at work. With more than one, the one the person last started, wrote to or resumed; the others go on, and the person hears which it was. A cancelled task can be resumed |
 | Other words that the model takes for "cancel all" | Every task and the panel's run are paused at once, but one that waits for an answer (its crew and its jobs are named as still at work), and nothing is ended. Nobody is asked: the voice says in one sentence that all of it has stopped and that "go on" continues it. "Go on" (`resume_task` with `all`) goes on with each task whose work a pause of everything or "wait" interrupted, and with the panel's run, each as by its own name, and gives their single answers. What the person did in the chat or the panel since stands: a Stop, a message, a resume, a pause of their own. So does a pause of a task by its name. A chat with only a job left had nothing to interrupt. Ending all of them for good is done in the app, or task by task |
-| "stop everything", "全部停下来"; "pause everything", "全部暂停" | Every task, and what the panel does, are paused, as for "cancel all" below: nothing is ended, and "go on" brings it back. A panel request that is about to start is paused as it opens; one that takes more than 5 s to open does not start any more. What the pause did not reach is told |
+| "stop everything", "全部停下来"; "pause everything", "全部暂停" | Every task, and what the panel does, are paused, as for "cancel all" below: nothing is ended, and "go on" brings it back. A panel request that is about to start is paused as it opens; one that takes more than 5 s to open does not start any more. One that waits its turn stays where it is until "go on" or Resume. What the pause did not reach is told |
 
 **One conversation over many sessions** (`dashboard/live_voice.py`). `Memory` holds what was said
 (40 entries of 900 characters), the tasks and news not told yet: in memory only, for the owner and
@@ -12446,7 +12601,10 @@ sound, and the page gets `again`. A session that is lost is replaced in the same
 sound that came meanwhile, twice in a row at most. A call for a sentence that is played again does
 nothing: the new session hears the whole of it. What was said while the new session started is
 given to it before that sound. What an earlier turn still waits to do does not
-start after a stop. A second socket goes on with the memory and ends
+start after a stop. When no sound came from the page for 0.5 s (`SOUND_GAP_SECS`), 0.1 s of quiet goes to
+the session each 0.1 s in its place, from a loop of its own, and into what is played again. The
+service ends a sentence only when it hears quiet after it: with no sound at all it took two
+sentences for one and answered once, 18 s later. A second socket goes on with the memory and ends
 the first with `duplex_moved`. The memory goes 10 minutes after the last socket closed, and at once
 when the choice, Computer Use, the preview or the AWS confirmation changes. A socket ends after an
 hour (`duplex_max_duration`).
@@ -12460,10 +12618,12 @@ needs `bedrock:InvokeModel` for `amazon.nova-2-5-sonic`. It hears Chinese and wr
 sound for it, so it has one more tool, `say`, whose text goes to the page with `sound: false`; an
 English remark about its own state that it speaks beside it is not told. Each `say` is audited as
 the other tools are. AWS allows 20 sessions at
-once in one account and region.
+once in one account and region; one more, a 429, is `duplex_too_many`, and a renewal tries again.
 
 Pinned by `test_live_voice.py`, `test_live_voice_tasks.py`, `test_live_voice_route.py`,
-`test_live_voice_words.py` and `test_duplex_nova_conversation.py`.
+`test_live_voice_words.py` and `test_duplex_nova_conversation.py`. The page's
+side: `liveConversation.test.ts`, `useLiveConversation.test.tsx`, `DesktopAgentPage.liveTalk.test.tsx`
+and `LiveVoiceMode.test.tsx`.
 
 **In the panel** (`website/src/lib/duplexVoice.ts`). A hands-free session keeps the
 provider picked as it opens. While one is picked and Computer Use is on, listening needs
@@ -13213,6 +13373,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `dashboard/handlers/computer_use_live.py` | The live stream's two owner-only routes, visibility and ack, and the hub's binding to the dashboard |
 | `dashboard/handlers/computer_use_desktop_agent.py` | The desktop agent panel's eight owner-only routes, its `State`, the identity lookups it installs and the state frame it pushes |
 | `dashboard/desktop_run_end.py` | When the desktop agent's run is over (its turn, its sub-agents, their reports), the watch that ends it where no turn does, and what the one Stop ends |
+| `dashboard/desktop_queue.py` | The person's next requests, which wait for the desktop agent, and what a Stop ends of them |
 | `dashboard/desktop_routine.py` | A scheduled job that works in apps: who may make one, what a run waits for, and the run in its own panel chat |
 | `subagent_manager/spawn_tree.py` | One chat's whole spawn tree: what of it still has work, and a stop of all of it |
 | `dashboard/handlers/computer_use_settings_window.py` | The desktop agent's ninth route, System Settings' window frame for the permission guide, behind the same gate and the keystone |

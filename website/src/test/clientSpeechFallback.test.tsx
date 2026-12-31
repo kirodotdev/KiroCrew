@@ -323,6 +323,21 @@ describe('playback owner client fallback (#22710)', () => {
     expect(spoken.map(u => u.text)).not.toContain('```js')
   })
 
+  it("a new turn of the chat silences its own fallback speech, and not the live voice's", () => {
+    const { getCancelCount } = installSpeechSynthesis()
+    const ws = mount({ slot: ACTIVE, request_id: 'rq-before', clientFallback: true, text: 'a reply' })
+    const turn = (mid: string) => act(() => { ws.simulateMessage({ type: 'chat_message', data: { slot: ACTIVE, role: 'user', content: 'and now?', mid } }) })
+    act(() => { speakOnClient('What the live voice says.', { onPlaying: () => {}, onError: () => {} }) })
+    turn('m1')
+    expect(getCancelCount()).toBe(0)
+    stopClientSpeech()
+    const before = getCancelCount()
+    act(() => { window.dispatchEvent(new CustomEvent('voice-synthesis-start', { detail: { slot: ACTIVE, request_id: 'rq-own', clientFallback: true, text: 'a reply' } })) })
+    act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-own', code: 'voice_unavailable' } }) })
+    turn('m2')
+    expect(getCancelCount()).toBe(before + 1)
+  })
+
   describe('pause and resume of the client speech', () => {
     let stopMirroring: () => void
     beforeEach(() => { stopMirroring = mirrorVoiceFlagsToSingleton(testStore) })

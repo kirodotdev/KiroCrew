@@ -348,7 +348,7 @@ function init({
     }
     showFace();
     if (lost) {
-      void settle({ lost: pressedStop === null });
+      void settle({ lost: pressedStop === null, late: pressedStop !== null });
       watchPreview();
     }
     noteOnScreen();
@@ -360,33 +360,39 @@ function init({
    * says nothing is going. An answer to a stop sent before a newer document
    * reported says nothing about that document's run, so when that one is lost
    * too the run is stopped once more. A person's press while the shell stops a lost
-   * panel's run is sent after that one: it also ends what is drawn on the screen. Never rejects.
+   * panel's run is sent after that one, as of its own moment (*late*): it also ends what is
+   * drawn on the screen. Never rejects.
    */
-  function settle({ again = false, lost = false } = {}) {
-    if (settling && settlingLost && !lost) return settling.then(() => settle());
+  function settle({ again = false, lost = false, late = again } = {}) {
+    if (settling && settlingLost && !lost) return settling.then(() => settle({ late: true }));
     if (!settling) {
       settlingLost = lost;
-      settling = settleOnce(again, lost).finally(() => {
+      settling = settleOnce(again, lost, late).finally(() => {
         settling = null;
       });
     }
     return settling;
   }
 
-  async function settleOnce(again, lost) {
+  async function settleOnce(again, lost, late) {
     // Goes round again only after a newer document reported and was lost in
-    // turn, so it cannot spin on its own.
+    // turn, or once for the loss behind a press, so it cannot spin on its own.
     for (;;) {
       const seen = reports;
       const at = lost ? lostAt : pressedStop;
       let notGoing = false;
       try {
-        notGoing = await stopper.stop({ mayHaveEnded: again, lost, at: at ?? 0, onHeard: () => { if (!lost && pressedStop === at) pressedStop = null; } });
+        notGoing = await stopper.stop({ mayHaveEnded: again, lost, at: lost && !late ? 0 : at, fresh: !lost && !late, onHeard: () => { if (!lost && pressedStop === at) pressedStop = null; } });
       } catch (err) {
         log(`desktop agent: stop failed: ${err && err.message}`);
       }
       if (disposed || !orphaned) return;
-      if (seen !== reports) continue;
+      // Nobody is left at what was asked for since the press either: the loss has a stop too.
+      const since = !lost && !notGoing && pressedStop === null;
+      if (seen !== reports || since) {
+        settlingLost = lost = true;
+        continue;
+      }
       if (notGoing) {
         orphaned = false;
         setLive(false);
@@ -803,7 +809,7 @@ function init({
      */
     dispose() {
       if (!disposed && live && !settling) {
-        void stopper.stop();
+        void stopper.stop({ lost: true });
       }
       disposed = true;
       offered = false;

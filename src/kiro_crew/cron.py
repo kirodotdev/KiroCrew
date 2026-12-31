@@ -73,6 +73,7 @@ from kiro_crew.config.loader import (  # noqa: F401 -- patch seams the owners re
     config_dir,
     data_home,
     published_config_timezone,
+    published_config_timezone_history,
 )
 from kiro_crew.constants import env_flag_enabled
 from kiro_crew.cron_history import CronHistoryStore, CronRunRecord  # noqa: F401 -- re-exported
@@ -803,6 +804,7 @@ class CronService:
     unack_job_async = _job_writes.unack_job_async
     _unack_job_locked = _job_writes._unack_job_locked
     record_continued_run_async = _job_writes.record_continued_run_async
+    file_later_end = _job_writes.file_later_end
     _record_continued_run_locked = _job_writes._record_continued_run_locked
     record_crew_api_stop_async = _job_writes.record_crew_api_stop_async
     report_changed_script_async = _job_writes.report_changed_script_async

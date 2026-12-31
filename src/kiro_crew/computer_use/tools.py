@@ -557,12 +557,14 @@ def _dispatch(
     # (3) CACHED ELEMENT LOOKUP — in-memory, so the gate can bound the addressed
     #     element's role and subrole. Its refusals are deferred (see below).
     rec: "ElementRec | None" = None
+    last: "Snapshot | None" = None
     deferred: "StaleIndex | None" = None
     if target is not None and tool_name in _ELEMENT_SCOPED_TOOLS:
         raw_index = clean.get(ARG_ELEMENT_INDEX)
         if isinstance(raw_index, int):
             try:
-                rec = svc.element(svc.cached(target, session_key=session_key), raw_index)
+                last = svc.cached(target, session_key=session_key)
+                rec = svc.element(last, raw_index)
             except StaleIndex as exc:
                 # DEFERRED, not raised: "no state for 'Finder'" would confirm the
                 # app exists and is reachable to a caller governance is about to
@@ -685,14 +687,14 @@ def _dispatch(
 
     # (6) DEFERRED SNAPSHOT-FRESHNESS REFUSAL — now that the call is authorized.
     #     A snapshot this session held that expired is read again, audited as a read.
-    last, key = None, str(clean.get(ARG_KEY) or "")
+    key = str(clean.get(ARG_KEY) or "")
     if tool_name == TOOL_PRESS_KEY and target is not None:
-        last = svc.index.get(target.window_key, session_key=session_key, turn=active_turn())
-        was = what_changed.was_item(key, clean.get(ARG_ELEMENT_INDEX), last)
+        kept = what_changed.of_closed_list(key, rec, last)
+        was = kept or what_changed.was_item(key, clean.get(ARG_ELEMENT_INDEX), last)
         if was and last is not None:
             _audit_allowed(session_key, agent, tool_name, target)
-            # Said once: the same call after it means what has the number now.
-            svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
+            if not kept:  # The same call after it means what has the number now.
+                svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
             return _refusal_with_state(
                 ReadAgain(was, budget=last.walk_budget),
                 svc,
