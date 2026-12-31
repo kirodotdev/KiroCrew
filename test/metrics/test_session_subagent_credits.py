@@ -164,6 +164,100 @@ def test_runs_that_share_one_crew_log_count_its_children_once(store):
     assert d["credits_subagents"] == 7.0
 
 
+@pytest.mark.parametrize("priming", [False, True])
+def test_a_linked_session_reads_every_log_with_units(monkeypatch, priming):
+    from kiro_crew.dashboard import chat_utils
+    from kiro_crew.dashboard.handlers.telemetry_subagent_credits import subagent_credit_parts
+
+    workflow = "workflow-run-9"
+    _session(workflow, "acp-workflow", turn_credits=1.0, child_credits=[3.0])
+    _session(SLOT, "acp-chat", turn_credits=2.0, child_credits=[7.0])
+    _warm(workflow, *(() if priming else (SLOT,)))
+    monkeypatch.setattr(chat_utils, "crew_log_slots_for", lambda key: (workflow, SLOT))
+    monkeypatch.setattr(slot_prime, "schedule", lambda *a, **k: True)
+
+    parts, pending = subagent_credit_parts([workflow, SLOT])
+
+    assert parts == {workflow: 3.0 if priming else 10.0, SLOT: None}
+    assert pending is priming
+
+
+def test_a_cron_job_claims_its_log_before_its_runs():
+    from kiro_crew.dashboard.handlers.telemetry_subagent_credits import subagent_credit_parts
+
+    _session("cron-nightly", "acp-cron", turn_credits=1.0, child_credits=[7.0])
+    _warm("cron-nightly")
+
+    parts, pending = subagent_credit_parts(["cron:nightly", "cron:nightly:run-a"])
+
+    assert parts == {"cron:nightly": 7.0, "cron:nightly:run-a": None}
+    assert pending is False
+
+
+def test_a_cron_run_with_its_own_log_leaves_the_job_log_to_the_job():
+    from kiro_crew.dashboard.handlers.telemetry_subagent_credits import subagent_credit_parts
+
+    _session("cron-nightly-run-a", "acp-run", turn_credits=1.0, child_credits=[2.0])
+    _session("cron-nightly", "acp-job", turn_credits=1.0, child_credits=[7.0])
+    _warm("cron-nightly-run-a", "cron-nightly")
+
+    parts, pending = subagent_credit_parts(["cron:nightly:run-a", "cron:nightly"])
+
+    assert parts == {"cron:nightly:run-a": 2.0, "cron:nightly": 7.0}
+    assert pending is False
+
+
+@pytest.mark.parametrize("ownership", ["persisted", "live"])
+def test_a_tabbed_cron_run_without_a_log_never_borrows_the_job_log(monkeypatch, ownership):
+    from kiro_crew import session_surface
+    from kiro_crew.dashboard.handlers.telemetry_subagent_credits import subagent_credit_parts
+    from kiro_crew.history import ConversationLog
+
+    job, run = "cron:abcdef12", "cron:abcdef12:run-a"
+    if ownership == "persisted":
+        ConversationLog().update_metadata(run, {"cron_run": "tab"})
+    else:
+        monkeypatch.setattr(session_surface, "_dashboard_surfaced", frozenset({run}))
+    _session("cron-abcdef12", "acp-job", turn_credits=1.0, child_credits=[7.0])
+    _warm("cron-abcdef12")
+
+    parts, pending = subagent_credit_parts([run, job])
+
+    assert parts == {run: None, job: 7.0}
+    assert pending is False
+
+
+def test_log_existence_does_not_read_unit_succession(monkeypatch):
+    from kiro_crew.dashboard.handlers.telemetry_subagent_credits import _crew_log_slots
+
+    _session(SLOT, "acp-one", turn_credits=1.0, child_credits=[])
+    _session(SLOT, "acp-two", turn_credits=1.0, child_credits=[])
+    assert_drained()
+
+    def no_ordering(*args, **kwargs):
+        pytest.fail("an existence check must not order or read unit opening records")
+
+    monkeypatch.setattr(crew_log, "units_in_succession", no_ordering)
+    assert _crew_log_slots(SLOT) == (SLOT,)
+    assert _crew_log_slots(OTHER) == ()
+
+
+def test_a_fold_too_big_to_keep_is_not_asked_for_again(monkeypatch):
+    from kiro_crew.crew_log import projection
+    from kiro_crew.dashboard.handlers.telemetry_subagent_credits import subagent_credit_parts
+
+    _session(SLOT, "acp-one", turn_credits=2.0, child_credits=[18.0])
+    asked: list[str] = []
+    monkeypatch.setattr(projection, "slot_fold_over_ceiling", lambda slot, name: True)
+    monkeypatch.setattr(slot_prime, "schedule", lambda slot, *a, **k: asked.append(slot) or True)
+
+    parts, pending = subagent_credit_parts([SLOT])
+
+    assert parts == {SLOT: None}
+    assert pending is False
+    assert asked == []
+
+
 def test_a_prime_backing_off_does_not_keep_the_breakdown_uncached(store, monkeypatch):
     """A cold cell with no prime in flight reads null and the answer is cached."""
     _session(SLOT, "acp-one", turn_credits=2.0, child_credits=[18.0])
