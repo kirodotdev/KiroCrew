@@ -896,6 +896,20 @@ is not a fix for a slow call: the step time shows it, and the call is fixed in
 the code. Look for it first when a PowerShell call is fast in a terminal and
 slow on CI.
 
+### A git child on the Windows CI runner runs in the C locale
+
+The Windows backend shards set `LANG: C` (`backend-test-windows` in
+`.github/workflows/ci.yml`). The CodeBuild Windows runner is a process-isolated
+Windows Server 2022 container. There every Git for Windows start spent ~85 ms in
+`setlocale(LC_CTYPE, "")`, and ~430 ms when seven xdist workers started git at
+once. `hostname.exe` took 11 ms and `python -c pass` 21 ms. Under the C locale
+git takes ~8 ms, and a full shard ran 26-32% faster (probe PR #63099).
+`C.UTF-8` still costs ~23 ms, and `LC_MESSAGES=C` alone changes nothing. A test
+must therefore not need a UTF-8 locale in the inherited environment. A test of
+non-ASCII text through git or an msys tool sets the locale it needs on that
+child (`env={**os.environ, "LC_ALL": "C.UTF-8"}`). It does not drop `LANG` from
+the job.
+
 ### Shell stand-ins that trap a group signal
 
 A shell stand-in that must run a TERM/INT trap when the test signals its
