@@ -19,6 +19,7 @@ vi.mock('../hooks/useTheme', () => ({
 }))
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="page" /> }))
 vi.mock('../pages/ProjectsPage', () => ({ default: () => <div data-testid="page" /> }))
+vi.mock('../pages/ArtifactDetailPage', () => ({ default: () => <div data-testid="page" /> }))
 
 import App from '../App'
 import { setHiddenProfiles } from '../lib/hiddenProfilesNotice'
@@ -34,12 +35,15 @@ describe('the notice about hidden Kiro profiles', () => {
     ['a page without a chat', '/projects'],
     ['an embedded chat', '/embed/chat/chat-7?sid=chat-7'],
     ['a chat in its own window', '/popout/chat/chat-7?sid=chat-7'],
+    ['an artifact in its own window', '/popout/artifact/artifact-7'],
+    ['an app in its own window', '/popout/app/projects'],
   ])('shows in %s when a sign-in lands, until dismissed', async (_name, route) => {
     // The shell tells a pop-out from the document path it loaded at, not the router's.
     const original = window.location.pathname + window.location.search
     window.history.replaceState(null, '', route)
     onTestFinished(() => window.history.replaceState(null, '', original))
-    renderWithProviders(<App />, { route })
+    // App pop-outs receive app-space routes from their /popout/app router basename.
+    renderWithProviders(<App />, { route: route.replace(/^\/popout\/app(?=\/)/, '') })
     await screen.findByTestId('page')
     expect(screen.queryByTestId('hidden-profiles-notice')).not.toBeInTheDocument()
 

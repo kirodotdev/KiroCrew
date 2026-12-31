@@ -853,8 +853,8 @@ its ARN. When one remains, sign-in finishes without a choice and includes the co
 its `authorized` answer. The terminal says how many were hidden with its existing line.
 The dashboard keeps the count of the last landed sign-in in one place in memory
 (`lib/hiddenProfilesNotice.ts`) and says it in one dismissible app-level notice
-(`HiddenProfilesNotice`), beside the engine notice and in the chat popout and embed
-frames. Sign-in completion runs as for any other sign-in. The next landed sign-in replaces
+(`HiddenProfilesNotice`), beside the engine notice and in chat embeds and chat, artifact,
+and app popout frames. Sign-in completion runs as for any other sign-in. The next landed sign-in replaces
 the count, 0 included; a dismiss, a sign-out and a reload clear it.
 With none left the poll ends as `device_code_sign_in_off` and stores nothing, or as a failed
 lookup when a control plane failed, since that one may hold a profile; a profile change
