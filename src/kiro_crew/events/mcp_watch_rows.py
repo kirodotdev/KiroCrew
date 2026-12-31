@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import itertools
 import logging
 from collections.abc import Awaitable, Callable
 from types import ModuleType
@@ -22,6 +23,58 @@ if TYPE_CHECKING:
     from kiro_crew.events.mcp_source import Holders, WatchStopped
 
 logger = logging.getLogger("kiro_crew.events.mcp_source")
+
+#: The order of the facts that start or end a gated row's failure streaks: a wake turn's
+#: end, a landed turn's mark (``mcp_watch_turns.landed``) and a refused wake each take the
+#: next number, and a row applies them in that order. A counter, not a clock: two facts can
+#: share a timestamp, and the wall clock can step.
+_SEQ = itertools.count(1)
+#: The causes ``recovery.cycle_failure_kind`` gives a wake turn, as the loop reads the same
+#: turn: one that died after it started counts one failed turn (``notify_cycle_failed``),
+#: and a structural rejection stops the watch at once, with the loop's own stop reason
+#: (``autonudge_service.model.STRUCTURAL_TERMINAL_REASON``, the same string).
+CAUSE_FAILED = "failed"
+CAUSE_STRUCTURAL = "structural_terminal"
+
+
+#: The last number :func:`next_seq` gave.
+_LAST_SEQ = [0]
+
+
+def next_seq() -> int:
+    """The next number in the order of streak facts (:data:`_SEQ`)."""
+    _LAST_SEQ[0] = next(_SEQ)
+    return _LAST_SEQ[0]
+
+
+def last_seq() -> int:
+    """The last number :func:`next_seq` gave, 0 before the first."""
+    return _LAST_SEQ[0]
+
+
+def _counted(disposition: Any, cause: str) -> tuple[Any, str]:
+    """How a gated row counts a wake turn's end: by the *cause* the turn's exception arm
+    or refusal left (``recovery.cycle_failure_kind``,
+    ``model_fallback._record_refused_cycle``), as the loop counts its cycle in those
+    places only. A turn with no cause counts neither way, whatever its stop reason: if it
+    landed, its mark clears the streaks (:meth:`WatchRows.clear_streaks`), so no turn both
+    clears and counts. An approval stall stays one; a structural rejection is told apart
+    (:data:`CAUSE_STRUCTURAL`), since it stops the row."""
+    from kiro_crew.monitoring.models import MonitorActionDisposition
+
+    if disposition is MonitorActionDisposition.APPROVAL_STALL:
+        return disposition, ""
+    if cause == CAUSE_STRUCTURAL:
+        return MonitorActionDisposition.CANCELLATION, cause
+    if cause in (
+        pr_watch_gated.CAUSE_START_FAILURE,
+        pr_watch_gated.CAUSE_USAGE_LIMIT,
+        pr_watch_gated.CAUSE_MODEL_REFUSED,
+    ):
+        return MonitorActionDisposition.FAILURE, cause
+    if cause == CAUSE_FAILED:
+        return MonitorActionDisposition.FAILURE, ""
+    return MonitorActionDisposition.CANCELLATION, ""
 
 
 def _src() -> ModuleType:
@@ -46,6 +99,12 @@ class WatchRows:
     _sleep: Callable[[float], Awaitable[None]]
     _on_watch_notice: Optional[Callable[[dict[str, Any], str], Awaitable[None]]]
     _on_watch_ended: Optional[Callable[[dict[str, Any]], Awaitable[None]]]
+    #: Stores the kept turn facts in order and answers the conversations whose facts are
+    #: not all stored yet (``mcp_watch_turns``), given by :meth:`journal`.
+    _journal_drain: Optional[Callable[[], Awaitable[set[str]]]] = None
+    #: The conversations whose kept facts were not all stored when :meth:`start` read the
+    #: rows: their rows neither poll nor send until they are.
+    _journal_held: frozenset[str] = frozenset()
 
     if TYPE_CHECKING:
 
@@ -162,13 +221,17 @@ class WatchRows:
     ) -> None:
         """Keep :attr:`_flights` as watch row *row*'s stored *state* says, while it is
         live: its wake in flight ("" for none), the conversation it wakes (its inbox
-        address), and whether a gated row has a failure streak a landed turn there clears
-        (:meth:`clear_streaks`)."""
+        address), and whether a gated row has a failure streak. The gated rows are also
+        kept apart (``_gated_ids``): only they have streaks a landed turn clears."""
         from kiro_crew.events import pr_watch
 
+        gated: set[str] = self.__dict__.setdefault("_gated_ids", set())
         if not live:
             self._flights.pop(row["id"], None)
+            gated.discard(row["id"])
             return
+        if pr_watch_gated.is_gated(state):
+            gated.add(row["id"])
         flight = pr_watch.flight_of(state)
         occurrence = str((flight or {}).get("occurrence") or "")
         self._flights[row["id"]] = (
@@ -188,26 +251,155 @@ class WatchRows:
             return None
         return bool(occurrence) and found is not None and found[0] == occurrence
 
-    def streaked(self, chat: str) -> bool:
-        """Whether a live gated row that wakes the conversation whose inbox is *chat* has
-        a failure streak."""
-        return any(to == chat and streak for _, to, streak in self._flights.values())
+    @property
+    def _marks(self) -> dict[str, int]:
+        """The newest landed mark of each conversation inbox, by its number
+        (:func:`next_seq`), until every live watch row that wakes it applied it."""
+        found: dict[str, int] = self.__dict__.setdefault("_marks_map", {})
+        return found
 
-    async def clear_streaks(self, chat: str) -> None:
-        """A turn landed in the conversation whose inbox is *chat*: every live gated row
-        that wakes it starts its failure streaks again, as any landed turn on a loop's slot
-        clears them (``timers.notify_cycle_landed``). Matched by the conversation, not the
-        tab, so a tab that shows another conversation now clears none of the first's."""
-        for row_id, (_, to, streak) in list(self._flights.items()):
-            if to != chat or not streak:
+    @property
+    def _cleared(self) -> dict[str, int]:
+        """The number of the newest landed mark each live gated row applied, so the same
+        mark is not applied to it twice: once by a refusal under the row lock, then by
+        the caller walking the conversation's facts in order (:meth:`clear_streaks`)."""
+        found: dict[str, int] = self.__dict__.setdefault("_cleared_map", {})
+        return found
+
+    def journal(self, drain: Callable[[], Awaitable[set[str]]]) -> None:
+        """Store the kept turn facts through *drain* once :meth:`start` has read the rows,
+        before any of them polls or sends."""
+        self._journal_drain = drain
+
+    async def _journal_pending(self) -> frozenset[str]:
+        """The conversations whose kept facts are not all stored yet, after one more try."""
+        if self._journal_drain is None:
+            return frozenset()
+        try:
+            return frozenset(await self._journal_drain())
+        except Exception:  # noqa: BLE001 - those chats' rows wait and it is tried again
+            logger.warning("events: the kept watch turn facts were not stored", exc_info=True)
+            return self._journal_held
+
+    async def _seed_and_drain(self, rows: list[dict[str, Any]]) -> None:
+        """At start, note every row's flight (:meth:`_seed_flights`), then store what a
+        watch turn kept from before (an end, a landed turn), in order, before any row
+        polls or sends: a conversation whose facts cannot all be stored yet holds back its
+        own rows only (:meth:`_journal_allows`, :meth:`_send_or_hold`), and is tried again
+        until they are stored, whether or not one of its rows polls again."""
+        self._seed_flights(rows)
+        self._set_journal_held(await self._journal_pending())
+        if self._journal_held:
+            self._spawn(self._journal_retry(), "events-journal-retry")
+
+    def _set_journal_held(self, held: frozenset[str]) -> None:
+        """The conversations whose kept facts are not all stored yet are *held*: what a
+        row of any other conversation held back from its outbox is sent now."""
+        self._journal_held = held
+        sends: dict[str, str] = self.__dict__.setdefault("_sends_held", {})
+        for row_id, chat in list(sends.items()):
+            if chat not in held:
+                del sends[row_id]
+                self._send_soon(row_id)
+
+    async def _journal_retry(self) -> None:
+        """Store the held conversations' kept facts again every ``RESUME_RETRY_SECS``
+        until none is held: a chat with no live row left to poll is released too."""
+        while self._journal_held and not self._closed:
+            await self._sleep(_src().RESUME_RETRY_SECS)
+            self._set_journal_held(await self._journal_pending())
+
+    def _send_or_hold(self, row: dict[str, Any]) -> None:
+        """Send what *row*'s outbox holds, unless its chat's kept facts wait: then it is
+        sent once they are stored (:meth:`_set_journal_held`), a stopped row's last
+        notice too."""
+        if self._journal_holds_back(row):
+            self.__dict__.setdefault("_sends_held", {})[row["id"]] = row["to"]
+        else:
+            self._send_soon(row["id"])
+
+    def _journal_allows(
+        self, rows: list[dict[str, Any]], waiting: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """The *rows* whose chat's kept facts are all stored; the others join *waiting*."""
+        held = [row for row in rows if self._journal_holds_back(row)]
+        waiting.extend(held)
+        return [row for row in rows if row not in held]
+
+    def _journal_holds_back(self, row: dict[str, Any]) -> bool:
+        """Whether *row* waits for its chat's kept facts: a watch row only, since an
+        ordinary subscription keeps no watch state to restore."""
+        return row["to"] in self._journal_held and _src().source_kind(row) == SOURCE_WATCH
+
+    async def _journal_freed(self, rows: list[dict[str, Any]]) -> bool:
+        """Whether *rows* held back for their chat's kept facts may resume now, after one
+        more try to store those facts."""
+        if not any(self._journal_holds_back(row) for row in rows):
+            return False
+        self._set_journal_held(await self._journal_pending())
+        return not any(self._journal_holds_back(row) for row in rows)
+
+    def wakes(self, chat: str) -> Optional[bool]:
+        """Whether a live gated watch row (the kind with failure streaks) wakes the
+        conversation whose inbox is *chat*; None until :meth:`start` has read every row."""
+        gated = self.__dict__.get("_gated_ids", set())
+        if any(to == chat and rid in gated for rid, (_, to, _) in self._flights.items()):
+            return True
+        return False if self.__dict__.get("_flights_seeded") else None
+
+    def note_landed(self, chat: str, seq: int) -> None:
+        """A turn landed in the conversation whose inbox is *chat*, as fact *seq*: every
+        live gated row that wakes it starts its failure streaks again before it counts a
+        later fact, as any landed turn on a loop's slot clears them
+        (``timers.notify_cycle_landed``). Kept here, with no await, so a refusal counted
+        under a row lock already held sees it (:meth:`_wake_refused`)."""
+        if chat not in self._marks or seq > self._marks[chat]:
+            self._marks[chat] = seq
+
+    def _mark_of(self, row_id: str, chat: str) -> Optional[int]:
+        """The number of *chat*'s landed mark that row *row_id* has not applied yet."""
+        mark, done = self._marks.get(chat), self._cleared.get(row_id)
+        return mark if mark is not None and (done is None or mark > done) else None
+
+    @staticmethod
+    def _with_mark(state: dict[str, Any]) -> dict[str, Any]:
+        """*state* with both failure streaks cleared, when a landed mark is applied."""
+        step = pr_watch_gated.streak_cleared(state)
+        return step.state if step is not None else state
+
+    async def clear_streaks(self, chat: str, mark: int) -> bool:
+        """Apply landed mark *mark* of *chat* to every live watch row that wakes that
+        conversation, each under its row lock. The caller applies a conversation's facts
+        in order (``mcp_watch_turns``), so every end before *mark* is stored by now.
+        Matched by the conversation, not the tab, so a tab that shows another
+        conversation now clears none of the first's. False while :meth:`start` has not
+        read every row: the caller keeps the mark and asks again. A failed write
+        raises."""
+        self.note_landed(chat, mark)
+        for row_id, (_, to, _) in list(self._flights.items()):
+            if to != chat:
                 continue
             async with self._lock(row_id):
+                done = self._cleared.get(row_id)
+                if done is not None and done >= mark:
+                    continue
                 current = await asyncio.to_thread(self._events.get, row_id)
                 if current is None or _src()._terminal(current) or current["to"] != chat:
                     continue
-                step = pr_watch_gated.streak_cleared(current["state"])
-                if step is not None:
-                    await self._apply_watch(current, step)
+                if pr_watch_gated.streak_of(current["state"]):
+                    step = pr_watch_gated.streak_cleared(current["state"])
+                    if step is not None:
+                        await self._apply_watch(current, step)
+                self._cleared[row_id] = mark
+        if not self.__dict__.get("_flights_seeded"):
+            return False
+        if self._marks.get(chat) == mark:
+            del self._marks[chat]
+        return True
+
+    def forget_landed(self, chat: str) -> None:
+        """No mark of *chat* is owed any more: none waits to be applied."""
+        self._marks.pop(chat, None)
 
     async def _wake_refused(
         self, row: dict[str, Any], body: dict[str, Any], reason: str
@@ -227,23 +419,28 @@ class WatchRows:
         if _src().source_kind(row) != SOURCE_WATCH or _src()._terminal(row):
             return row
         occurrence = str(wake.get("occurrence") or "")
-        refused = (
-            pr_watch_gated.wake_refused
-            if pr_watch_gated.is_gated(row["state"])
-            else pr_watch.wake_refused
-        )
-        step = refused(row["state"], occurrence, now=self._now())
+        gated = pr_watch_gated.is_gated(row["state"])
+        refused = pr_watch_gated.wake_refused if gated else pr_watch.wake_refused
+        state, mark = row["state"], self._mark_of(row["id"], row["to"]) if gated else None
+        if mark is not None:
+            # A turn landed in the chat before this refusal: the streak starts again first.
+            state = self._with_mark(state)
+        step = refused(state, occurrence, now=self._now())
         if step is None:
             return row
         logger.info("events: watch %s lost its wake: %s", row["id"], reason)
         if await self._apply_watch(row, step):
             return {**row, "health": HEALTH_GONE, "state": {**step.state, "ended": HEALTH_GONE}}
+        if mark is not None:
+            self._cleared[row["id"]] = mark
         return {**row, "state": step.state}
 
     async def _watch_ended(self, row: dict[str, Any]) -> None:
         """Tell the gateway that the gated watch *row* (as it was while live) ended, so a
         note waiting on its hold can go. A failure is logged: the end is stored."""
         self._flights.pop(row["id"], None)
+        self.__dict__.get("_gated_ids", set()).discard(row["id"])
+        self._cleared.pop(row["id"], None)
         if self._on_watch_ended is None or not pr_watch_gated.is_gated(row.get("state") or {}):
             return
         try:
@@ -277,6 +474,7 @@ class WatchRows:
         *,
         billed: tuple[Optional[int], Optional[int]] = (None, None),
         ended: Any = None,
+        seq: Optional[int] = None,
     ) -> bool:
         """The wake *occurrence* of watch row *row_id* started a turn in the chat whose
         inbox is *chat*, with the chat's *billed* token totals, or (with *ended*,
@@ -284,7 +482,10 @@ class WatchRows:
         read, and only its own wake is settled (``pr_watch.turn_started``,
         ``turn_ended``). True when *occurrence* is that row's wake in flight, False when
         it is not; :class:`SourceClosed` when this source closed, so the caller keeps the
-        fact for the next one. A source closed after this check still writes: the store
+        fact for the next one. *seq* is the end's place among the streak facts
+        (:func:`next_seq`): a gated row applies a landed mark of the chat numbered before
+        it, and not yet applied, first. One numbered after it is the caller's to apply
+        next, in order. A source closed after this check still writes: the store
         stays open.
 
         A start by the chat whose start the row already holds is the same start, charged
@@ -325,19 +526,26 @@ class WatchRows:
             if flight.get("occurrence") != occurrence:
                 return False
             now = self._now()
-            if gated:
-                step = (
-                    pr_watch_gated.turn_started(current["state"], occurrence, chat, now=now)
-                    if ended is None
-                    else pr_watch_gated.turn_ended(
-                        current["state"],
-                        chat,
-                        ended[0],
-                        occurrence=occurrence,
-                        now=now,
-                        cause=cause,
-                    )
+            applied: Optional[int] = None
+            if gated and ended is None:
+                step = pr_watch_gated.turn_started(current["state"], occurrence, chat, now=now)
+            elif gated:
+                disposition, cause = _counted(ended[0], cause)
+                state, mark = current["state"], self._mark_of(row_id, chat)
+                if mark is not None and seq is not None and mark < seq:
+                    state, applied = self._with_mark(state), mark
+                step = pr_watch_gated.turn_ended(
+                    state,
+                    chat,
+                    disposition,
+                    occurrence=occurrence,
+                    now=now,
+                    cause="" if cause == CAUSE_STRUCTURAL else cause,
                 )
+                if cause == CAUSE_STRUCTURAL and step.stopped is None:
+                    # The backend refused the payload's shape: the next wake would send
+                    # the same, so the row stops now, as the loop does.
+                    step = pr_watch_gated.ended(step.state, CAUSE_STRUCTURAL)
             elif ended is None:
                 step = pr_watch.turn_started(
                     current["state"], occurrence, chat, now=now, billed=billed
@@ -354,6 +562,8 @@ class WatchRows:
                     now=now,
                 )
             ended_now = await self._apply_watch(current, step)
+            if applied is not None and not ended_now:
+                self._cleared[row_id] = applied
         delay = pr_watch_gated.settles_after(step.state) if ended is not None else None
         if delay is not None and not ended_now:
             # Its final turn or its last cycle ended: the row settles now or within the
