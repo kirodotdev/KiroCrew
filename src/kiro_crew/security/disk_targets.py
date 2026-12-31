@@ -32,10 +32,10 @@ def read_gate_disk_targets() -> ReadGateDiskTargets:
     from the gate's own sources, none restated: :data:`_SENSITIVE_HOME_DIRS` and the
     installed apps' credential-mask rows anchored as :func:`sandbox_credential_targets`
     anchors them, plus the anchors that function leaves out or filters (each WSL Windows
-    profile for the static rows, ``KIROCREW_OS_HOME``, and each profile-folder row on any
-    drive, as :func:`_home_dir_targets_uncached` adds them), the machine token file, the
-    scratch override's index files, and the keystone artifact parents under the same roots. Blocking (resolves
-    the roots, lists the apps and the WSL profiles); call it off the loop. Raises
+    profile for the static rows and ``KIROCREW_OS_HOME``, as
+    :func:`_home_dir_targets_uncached` adds them), the machine token file, the scratch
+    override's index files, and the keystone artifact parents under the same roots. Blocking
+    (resolves the roots, lists the apps and the WSL profiles); call it off the loop. Raises
     :class:`PathResolutionStalled` or :class:`OSError` when a source cannot be read, so a
     caller can refuse rather than judge a partial set.
     """
@@ -47,31 +47,17 @@ def read_gate_disk_targets() -> ReadGateDiskTargets:
     # and on every other drive that answered. The gate anchors only the static rows there.
     # A users folder whose listing has not answered names no profile to anchor on, so the
     # set would be partial: refuse.
-    profiles, drives, fenced = resolved.wsl_profiles
+    profiles, drives, fenced = _paths._wsl_windows_profiles()
     if fenced:
         raise OSError(f"the Windows profiles under {fenced[0]} could not be listed")
     wsl_roots = [root for p, real in profiles for root in (p, real)]
     wsl_roots += [root for p, real, _reals in drives for root in (p, real)]
-    # The gate anchors a profile-folder row under its folder as configured and as found,
-    # whatever drive it is on; the sandbox anchoring below leaves off-drive ones out.
-    profile_roots = {env: (root, found) for env, root, found in resolved.profile_roots}
-    profile_rows = [
-        (leaf, envs, under)
-        for leaf, envs, under in _paths._OVERRIDE_ANCHORED_LEAVES
-        if leaf in _paths._PROFILE_FOLDER_LEAVES
-    ]
 
     def anchored(entries: list[str], static: list[str]) -> set[str]:
         found = set(_paths._anchored_home_targets((), entries))
         found.update(os.path.join(r, *_paths._leaf_segments(d)) for r in wsl_roots for d in static)
         if resolved.os_home:
             found.update(os.path.join(resolved.os_home, *_paths._leaf_segments(d)) for d in entries)
-        for leaf, envs, under in profile_rows:
-            if leaf in entries:
-                for env in envs:
-                    for root in profile_roots.get(env, ()):
-                        if root:
-                            found.add(os.path.join(root, *_paths._leaf_segments(under)))
         return found
 
     targets = anchored(leaves, list(_paths._SENSITIVE_HOME_DIRS))
