@@ -3172,8 +3172,7 @@ renew or confirm, built-in tools not ready, a session that did not start); every
 error keeps "Resume", since the agent may have had the message. The press is the same.
 An interrupted chat's sidebar row reads "Message failed" when its turn ended in an error
 (`interrupted_by_error`) and "Message interrupted" when a restart or a close cut it off.
-A chat that ended on a sign-in error reads "Turn interrupted · Sign
-in, then Resume", from the slot summary's `interrupted_by_sign_in`: the browser
+A chat that ended on a sign-in error reads "Sign-in needed", from the slot summary's `interrupted_by_sign_in`: the browser
 holds no transcript for a chat that is not open, so the gateway answers the same
 question (`newest_error_is_sign_in`), and
 `test/fixtures/sign_in_newest_rows.json` holds both to one table. The browser's

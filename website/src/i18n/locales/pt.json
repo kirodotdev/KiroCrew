@@ -12108,7 +12108,7 @@
     },
     "chatSidebar": {
       "sessions_settings": "Configurações da sessão…",
-      "sign_in_then_resume": "Entre e depois toque em Retomar",
+      "sign_in_needed": "É preciso entrar",
       "needsMeCard": {
         "card_label": "{{title}}: precisa de você",
         "close": "Fechar",

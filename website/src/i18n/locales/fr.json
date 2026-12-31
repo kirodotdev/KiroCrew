@@ -12108,7 +12108,7 @@
     },
     "chatSidebar": {
       "sessions_settings": "Paramètres de session…",
-      "sign_in_then_resume": "Connecte-toi, puis Reprendre",
+      "sign_in_needed": "Connexion requise",
       "needsMeCard": {
         "card_label": "{{title}} : a besoin de toi",
         "close": "Fermer",

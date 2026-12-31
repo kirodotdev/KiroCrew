@@ -52,7 +52,7 @@ describe('Conductor mode Board: a member whose turn got no reply', () => {
   it.each([
     ['a local member cut off by a restart', {}, 'Message interrupted'],
     ['a local member whose turn ended in an error', { interrupted_by_error: true }, 'Message failed'],
-    ['a turn that ended on a sign-in error: the sign-in first', { interrupted_by_sign_in: true }, 'Turn interrupted · Sign in, then Resume'],
+    ['a turn that ended on a sign-in error', { interrupted_by_sign_in: true }, 'Sign-in needed'],
     ['a remote-bound member, whose composer has no Resume: the marker alone', { executor: 'remote' }, 'Message interrupted'],
   ])('%s', async (_name, over, words) => {
     mount([member('w-1', 'interrupted', { ledger_item: 'it_w' })], [slot(over)])

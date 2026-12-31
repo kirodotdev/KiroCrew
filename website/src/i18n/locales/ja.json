@@ -11568,7 +11568,7 @@
     },
     "chatSidebar": {
       "sessions_settings": "セッション設定…",
-      "sign_in_then_resume": "サインインしてから「再開」",
+      "sign_in_needed": "サインインが必要です",
       "needsMeCard": {
         "card_label": "{{title}}：対応が必要です",
         "close": "閉じる",

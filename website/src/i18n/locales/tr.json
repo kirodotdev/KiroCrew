@@ -13234,7 +13234,7 @@
       "show_sessions_count_one": "{{n}} oturumu göster",
       "show_sessions_count_other": "{{n}} oturumu göster",
       "show_the_folder_list": "Klasör listesini göster",
-      "sign_in_then_resume": "Giriş yapın, sonra sürdürün",
+      "sign_in_needed": "Oturum açmanız gerekiyor",
       "skip_running_sessions_one": "Çalışan {{n}} oturumu atla",
       "skip_running_sessions_other": "Çalışan {{n}} oturumu atla",
       "some_folders_kept": "Bazı klasörler korundu: artık boş değiller.",

@@ -26,7 +26,7 @@ export interface CompactMark { key: string; label: string; glyph: ReactNode }
  *  crew ask is `CompactCrewMarks`'. */
 export function compactAttentionMark(a: {
   key: string | undefined; label: string; crewState: CrewState | null | undefined; iconPx: number
-  /** The interrupted line's words (`useInterruptedRowLabel`), so a sign-in error still says to sign in first. */
+  /** The interrupted line's words (`useInterruptedRowLabel`), so a sign-in error still names the sign-in. */
   interruptedLabel: string; goalLoop: boolean; goalLoopStalled: boolean
   monitorBlocked: boolean; subtreeNeedsYou: boolean; unread: boolean
 }): CompactMark | null {

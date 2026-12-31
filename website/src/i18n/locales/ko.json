@@ -11568,7 +11568,7 @@
     },
     "chatSidebar": {
       "sessions_settings": "세션 설정…",
-      "sign_in_then_resume": "로그인한 다음 ‘재개’",
+      "sign_in_needed": "로그인 필요",
       "needsMeCard": {
         "card_label": "{{title}}: 처리가 필요합니다",
         "close": "닫기",

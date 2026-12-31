@@ -361,7 +361,7 @@ describe('ChatSidebar – PR chip', () => {
 
     const marker = screen.getByTestId('session-compact-attention')
     expect(marker.getAttribute('data-state')).toBe('interrupted')
-    expect(marker.getAttribute('aria-label')).toBe('Turn interrupted · Sign in, then Resume')
+    expect(marker.getAttribute('aria-label')).toBe('Sign-in needed')
   })
 
   it('keeps the runs-elsewhere chip on the title line of a title-only card', () => {

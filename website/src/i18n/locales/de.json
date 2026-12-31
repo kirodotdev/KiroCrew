@@ -11838,7 +11838,7 @@
     },
     "chatSidebar": {
       "sessions_settings": "Sitzungseinstellungen…",
-      "sign_in_then_resume": "Anmelden, dann „Wieder aufnehmen“",
+      "sign_in_needed": "Anmeldung erforderlich",
       "needsMeCard": {
         "card_label": "{{title}}: braucht dich",
         "close": "Schließen",

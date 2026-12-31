@@ -12378,7 +12378,7 @@
     },
     "chatSidebar": {
       "sessions_settings": "Настройки сессий...",
-      "sign_in_then_resume": "Войди, затем «Возобновить»",
+      "sign_in_needed": "Нужно войти",
       "needsMeCard": {
         "card_label": "{{title}}: нужно твоё участие",
         "close": "Закрыть",

@@ -11838,7 +11838,7 @@
     },
     "chatSidebar": {
       "sessions_settings": "সেশন সেটিংস…",
-      "sign_in_then_resume": "সাইন ইন করো, তারপর ‘পুনরায় শুরু করো’",
+      "sign_in_needed": "সাইন-ইন দরকার",
       "needsMeCard": {
         "card_label": "{{title}}: তোমাকে দরকার",
         "close": "বন্ধ করো",

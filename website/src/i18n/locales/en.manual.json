@@ -7542,7 +7542,7 @@
       "resume_all_waiting": "Waiting to resume",
       "message_failed": "Message failed",
       "message_interrupted": "Message interrupted",
-      "sign_in_then_resume": "Sign in, then Resume",
+      "sign_in_needed": "Sign-in needed",
       "resume_all_dismiss": "Dismiss: hide this notice until another session is interrupted",
       "resume_all_dismiss_failed_title": "Could not save your choice",
       "resume_all_dismiss_failed_message": "The banner is closed for now, but it will come back when you reload.",

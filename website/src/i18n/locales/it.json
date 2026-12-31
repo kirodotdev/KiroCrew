@@ -12108,7 +12108,7 @@
     },
     "chatSidebar": {
       "sessions_settings": "Impostazioni sessione…",
-      "sign_in_then_resume": "Accedi, poi Riprendi",
+      "sign_in_needed": "Accesso necessario",
       "needsMeCard": {
         "card_label": "{{title}}: ha bisogno di te",
         "close": "Chiudi",
