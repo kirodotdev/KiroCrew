@@ -135,8 +135,8 @@ def test_a_windows_launch_gets_the_desktop_allowlist_not_the_gateway_environment
 
 
 def test_the_windows_only_names_stay_off_the_shared_allowlist():
-    # The Linux launch and the driver child read ALLOWED_NAMES alone, so they are
-    # unchanged by what only the Windows launch adds.
+    # The Linux launch reads ALLOWED_NAMES alone, so it is unchanged by what only
+    # the Windows launch adds.
     assert not desktop_env.WINDOWS_LAUNCH_NAMES & desktop_env.ALLOWED_NAMES
     base = {"ALLUSERSPROFILE": "C:\\ProgramData", "COMPUTERNAME": "HOST", "DISPLAY": ":1"}
     assert desktop_env.desktop_env(base, case_insensitive=True) == {"DISPLAY": ":1"}

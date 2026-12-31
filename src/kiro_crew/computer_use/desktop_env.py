@@ -83,7 +83,7 @@ ALLOWED_NAMES: frozenset[str] = frozenset(
 )
 
 #: Names only the Windows launch (:func:`launch_windows.spawn_detached`) adds to
-#: :data:`ALLOWED_NAMES`, so the Linux launch and the driver child are unchanged: the
+#: :data:`ALLOWED_NAMES`, so the Linux launch is unchanged: the
 #: rest of the default Windows process environment, where none holds a secret and a
 #: launcher that expands one gets an empty path without it, and the user's own
 #: current-directory program lookup switch.
