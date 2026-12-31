@@ -422,13 +422,14 @@ def test_spawn_gate_windowed_failures_let_the_cap_recover():
     t = 0.0
     actions: list[str] = []
 
-    def observe(failures: int, step: int, *, timeout_rate: float = 0.0) -> None:
+    def observe(failures: int, step: int, *, timeout_rate: float = 0.0, timeouts: int = 0) -> None:
         nonlocal t
         t += 5.0
         sample = Sample(
             t=t,
             free_mem_mb=8192.0,
             attributable_timeout_rate=timeout_rate,
+            attributable_timeouts=timeouts,
             completions=step * 5,
             running=policy.exec_cap,
             queued=50,
@@ -442,7 +443,7 @@ def test_spawn_gate_windowed_failures_let_the_cap_recover():
     step = 0
     for failures in range(1, 9):  # eight start timeouts inside one window
         step += 1
-        observe(failures, step, timeout_rate=0.5)
+        observe(failures, step, timeout_rate=0.5, timeouts=failures)
     assert ACTION_DECREASE in actions
     low = policy.exec_cap
     assert low < 10

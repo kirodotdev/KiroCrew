@@ -44,6 +44,8 @@ from typing import Any
 from kiro_crew import chat_search_cache as csc
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard import chat_history_search as chs
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+from kiro_crew.executors import subprocess_executor
 from kiro_crew.history_index import fold_texts, storable_text
 from kiro_crew.history_projection import TranscriptRevisionChanged
 from kiro_crew.history_search import needles_match_text
@@ -236,8 +238,7 @@ def _pinned_rows(conn: Any, where: str, params: list, pinned: chs.Pinned | None)
 
 
 def _hit(static: str, shown: str, html_files: int, labels: list[str], query: Any) -> dict[str, Any]:
-    hit = json.loads(static)
-    hit["snippet"] = chs.hit_snippet(shown, query)
+    hit = chs.with_snippet(json.loads(static), shown, query)
     return chs.with_html_labels(hit, html_files, labels)
 
 
@@ -410,7 +411,17 @@ def _update_task(store: csc.ChatSearchCache, log: Any, key: str) -> asyncio.Futu
         # fresh context, never in the request's: the text it stores is always
         # the redacted form.
         loop = asyncio.get_running_loop()
-        task = loop.run_in_executor(_builds(), store.update, log, key, cache_entry, _yield)
+
+        async def update() -> csc.Snapshot:
+            # Building the pool starts threads, so the loop leaves that to another thread.
+            # Chosen: first searches of several chats that come together each hold one of the
+            # eight workers until the pool is there. It happens once per process, and the
+            # loop goes on meanwhile.
+            pool = _executor or await loop.run_in_executor(subprocess_executor(), _builds)
+            return await loop.run_in_executor(pool, store.update, log, key, cache_entry, _yield)
+
+        # A caller that is cancelled leaves it running: each waits by ``asyncio.wait``.
+        task = asyncio.ensure_future(update())
         _updates[marker] = task
         task.add_done_callback(lambda done: _forget(marker, done))
     return task
@@ -454,7 +465,8 @@ async def cached_search(log: Any, key: str, **search: Any) -> dict[str, Any] | N
             # A count read (``history/counts``) lists no hit, so no layout to hold.
             return reply
         layout = await asyncio.to_thread(_unmoved_layout, log, key, snap)
-        return None if layout is None else {**reply, "row_layout": layout}
+        reply |= {"row_layout": layout, "revision": snap.revision}
+        return None if layout is None else reply
     except (
         OSError,
         ValueError,
@@ -503,10 +515,13 @@ def start_build(log: Any, key: str) -> bool:
 
 
 def _builds() -> ThreadPoolExecutor:
+    """The build thread's pool, created on first use. Enqueue-only: the loop submits here."""
     global _executor
     with _executor_lock:
         if _executor is None:
-            _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="chat-search-cache")
+            _executor = EnqueueOnlyThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="chat-search-cache"
+            )
         return _executor
 
 

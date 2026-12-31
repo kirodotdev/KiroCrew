@@ -16,7 +16,9 @@ report delivered.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call
 
@@ -576,6 +578,8 @@ async def test_each_channel_attempt_builds_the_parent_turn_from_its_session(
         "context_provider": done.client,
         "resumed": False,
         "skill_trigger_text": "",
+        # An ordinary thread: the builder's own default, so reads stay on.
+        "blocks_reads": False,
     }
     assert ("stream", f"built:{args[0]}") in done.calls
     assert info._report_delivered is True
@@ -662,13 +666,26 @@ async def test_a_cron_parent_gets_the_redacted_reply_and_its_session_reset(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ended", ["before the claim", "while the claim waited"])
+@pytest.mark.parametrize(
+    ("ended", "logged"),
+    [
+        pytest.param("before the claim", "has no live session", id="before the claim"),
+        pytest.param(
+            "while the claim waited",
+            "came back as a new session when this completion claimed it",
+            id="while the claim waited",
+        ),
+    ],
+)
 async def test_a_cron_parent_whose_session_is_gone_is_told_by_the_bell_alone(
-    done: _Done, ended: str
+    done: _Done, ended: str, logged: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A ``cron:`` key is stateless, so a session started for it holds none of the
     run. No prompt is sent to one, a session the claim started is reset before its
-    release, the bell carries the result and the report stays undelivered."""
+    release, the bell carries the result and the report stays undelivered. The
+    gateway log names which way the parent went, so its reader looks for the right
+    event: no session at all, or a registered one the claim found replaced by a new
+    session (it ended while the claim waited, or its provider had already died)."""
     key = "cron:j1:r1"
     if ended == "before the claim":
         done.parent_live = False
@@ -678,7 +695,12 @@ async def test_a_cron_parent_whose_session_is_gone_is_told_by_the_bell_alone(
         claim = [("acquire", key), ("reset", key), ("cancel", key), ("release", key)]
     info = make_info(parent=key)
 
-    await done.done(info)
+    with caplog.at_level(logging.WARNING):
+        await done.done(info)
+
+    assert [r.getMessage() for r in caplog.records if "only the bell has it" in r.getMessage()] == [
+        f"Subagent {info.id}: cron parent {key} {logged}; only the bell has it"
+    ]
 
     # The last ``reset`` is the route's own cleanup, finding no session left.
     assert _owner_calls(done) == [*claim, ("reset", key)]
@@ -841,6 +863,22 @@ async def test_an_open_cron_tab_takes_the_turn_and_the_cron_session_still_resets
     )
     done.orch.cron_svc.retire_finished_session_key.assert_called_once_with("j1", "cron:j1:r1")
     assert done.orch._cron_injecting == {}
+
+
+@pytest.mark.asyncio
+async def test_a_run_beside_its_job_s_open_tab_gets_the_result_itself(done: _Done) -> None:
+    """The tab has another agent picked, so it takes no turn for the run's sub-agent."""
+    key = "cron:j1:alpha"
+    _cron_tab(done, key)
+    job = SimpleNamespace(persistent_session=True, agent_sequence=[])
+    done.orch.cron_svc.get_job.return_value = job
+
+    await done.done(make_info(parent=key))
+    await done.drain()
+
+    assert done.chats == []
+    assert ("acquire", key) in done.calls
+    done.orch._deliver_cron_response.assert_awaited_once_with(key, "parent reply", silent=False)
 
 
 @pytest.mark.asyncio

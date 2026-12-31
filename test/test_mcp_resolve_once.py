@@ -8,15 +8,20 @@ read as "launch it as before". No test spawns npm: a stubbed ``npm`` writes a tr
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 import os
+import signal
+import sys
 import time
 from types import SimpleNamespace
 
 import pytest
 
+from kiro_crew.constants import KIROCREW_SPAWNED_ENV, KIROCREW_SPAWNED_VALUE
 from kiro_crew.mcp_gateway import resolve_once as R
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 # Spec parsing
 
@@ -504,6 +509,24 @@ def _hermetic_sandbox(monkeypatch):
     monkeypatch.setattr(R, "sandboxed_spawn_argv", _passthrough)
 
 
+def _proc_start(pid: int) -> str | None:
+    """The start time in ``/proc/<pid>/stat`` (field 22), or ``None`` once the pid is gone."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+            return fh.read().rsplit(")", 1)[1].split()[19]
+    except (FileNotFoundError, ProcessLookupError, IndexError):
+        return None
+
+
+def _proc_state(pid: int) -> str | None:
+    """The one-letter state in ``/proc/<pid>/stat``, or ``None`` once the pid is gone."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+            return fh.read().rsplit(")", 1)[1].split()[0]
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
 @_posix_only
 @pytest.mark.asyncio
 class TestInstall:
@@ -694,6 +717,69 @@ class TestInstall:
         # The GROUP was signalled, not just the pid.
         assert killed and killed[0][1] == platform_compat.SIGKILL
 
+    @pytest.mark.skipif(
+        not sys.platform.startswith("linux"), reason="the group vouch is Linux-only"
+    )
+    async def test_a_clean_exit_reaps_a_detached_lifecycle_descendant(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        # npm exits 0 while a lifecycle script's background process stays in its
+        # group. npm is reaped by then, so only the spawn's instance can find it.
+        monkeypatch.setenv(KIROCREW_SPAWNED_ENV, KIROCREW_SPAWNED_VALUE)
+        mark = tmp_path / "descendant.pid"
+        npm = tmp_path / "detaching-npm"
+        # The start time (field 22 of /proc/<pid>/stat) is read while the child is
+        # surely this one, so the test never trusts a pid the OS reissued.
+        npm.write_text(
+            f"#!/bin/sh\n"
+            f"sh '{_fake_npm(tmp_path, bin_field='cli.js')}' \"$@\" || exit 1\n"
+            f"sleep 3600 </dev/null >/dev/null 2>&1 &\n"
+            f"echo $! > '{mark}'\n"
+            f"sed 's/.*) //' /proc/$!/stat | cut -d' ' -f20 > '{mark}.start'\n"
+            f"exit 0\n",
+            encoding="utf-8",
+        )
+        npm.chmod(0o755)
+        home = str(tmp_path / "home")
+        spec = R.NpmSpec(package="foo@1.0.0", passthrough=())
+        start_mark = tmp_path / "descendant.pid.start"
+        state: str | None = None
+        try:
+            # Half the runner's per-test timeout, so a stalled install ends through
+            # install()'s own timeout path before the runner kills the test.
+            rec = await R.install(home, spec, npm=str(npm), timeout_secs=default_timeout())
+            pid = int(mark.read_text(encoding="utf-8"))
+            started = start_mark.read_text(encoding="utf-8").strip()
+            assert started.isdigit(), f"no start time recorded for {pid}: {started!r}"
+            assert rec is not None
+
+            def _gone() -> bool:
+                # The pid is the descendant only while its start time is the recorded
+                # one; a SIGKILLed task can still be exiting when the reap returns, so
+                # wait (bounded) for it to be gone or a zombie.
+                nonlocal state
+                state = _proc_state(pid) if _proc_start(pid) == started else None
+                return state in (None, "Z")
+
+            # The default bound (half the runner's timeout) is far shorter than the
+            # 3600 s sleeper, so on main (nothing kills it) the wait fails instead of
+            # seeing it exit on its own.
+            await async_wait_until(
+                _gone,
+                off_loop=True,
+                describe=lambda: f"descendant {pid} outlived install() ({state})",
+            )
+        finally:
+            # Only a survivor is signalled, and only while its pid is still the one
+            # the stand-in recorded.
+            mark_text = mark.read_text(encoding="utf-8").strip() if mark.exists() else ""
+            started = start_mark.read_text(encoding="utf-8").strip() if start_mark.exists() else ""
+            if mark_text.isdigit() and started.isdigit():
+                pid = int(mark_text)
+                if _proc_start(pid) == started and _proc_state(pid) not in (None, "Z"):
+                    with contextlib.suppress(OSError):
+                        os.kill(pid, signal.SIGKILL)
+
     async def test_the_install_is_spawned_in_its_own_process_group(self) -> None:
         # Reaping the tree is only possible if the tree is a group of its own;
         # the two halves have to stay together.
@@ -783,8 +869,6 @@ class TestInstall:
         npm = _fake_npm(tmp_path, bin_field="cli.js")
         first = await R.install(home, spec, npm=npm)
         assert first is not None
-        # Same millisecond would collide on the resolution name.
-        time.sleep(0.01)
         second = await R.install(home, spec, npm=npm)
         assert second is not None
         root = R.spec_dir(home, spec)

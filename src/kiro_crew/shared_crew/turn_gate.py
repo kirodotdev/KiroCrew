@@ -32,6 +32,7 @@ from kiro_crew.metrics.feature_usage import record_channel_message
 from kiro_crew.metrics.usage_attrs import TRIGGER_MONITOR, TRIGGER_USER, set_current_trigger
 from kiro_crew.shared_crew import admission_entry
 from kiro_crew.shared_crew import admission_gate as _gate
+from kiro_crew.shared_crew import admission_parked as _parked
 from kiro_crew.shared_crew.admission import OperationKind, ReasonCode
 from kiro_crew.shared_crew.contracts import Principal
 from kiro_crew.shared_crew.work_store import new_work_id
@@ -52,6 +53,15 @@ _IN_CHANNEL_TURN: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _QUEUED_WORK: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
     "shared_crew_queued_work", default=()
 )
+#: The queue ids of the drained entries, so the transcript can find their rows.
+_QUEUED_ENTRY_IDS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+    "shared_crew_queued_entry_ids", default=()
+)
+#: The drained entries were all people's own sends (none restored), so a turn
+#: admitted afresh for them waits while its chat is open, as their parked work did.
+_QUEUED_BY_PERSON: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "shared_crew_queued_by_person", default=False
+)
 
 #: Turn actors that are a person. Every other recorded actor is automation.
 _PERSON_ACTORS = frozenset({"", "user"})
@@ -62,37 +72,41 @@ _ERROR_CLS = "msg msg-err"
 #: Turn outcomes (``metrics.turns.turn_outcome``) that settle the work ``failed``.
 _FAULT_OUTCOMES = frozenset({"error", "timeout", "stall_exhausted"})
 
-#: Slot or session key -> (principal, task) of a turn running outside admitted
-#: work (fair admission off). Admitted work is stopped through the admission
+#: Slot or session key -> (principal, task) of each turn running outside admitted
+#: work (fair admission off), the newest last. Admitted work is stopped through the admission
 #: service; this is how a removed person's unadmitted turn is found. In memory.
-_UNADMITTED_RUNNING: dict[str, tuple[str, asyncio.Task[Any] | None]] = {}
+_UNADMITTED_RUNNING: dict[str, list[tuple[str, asyncio.Task[Any] | None]]] = {}
 
 
 @contextlib.contextmanager
 def _running_unadmitted(slot_key: str, principal_id: str) -> Iterator[None]:
     entry = (principal_id, asyncio.current_task())
-    prior = _UNADMITTED_RUNNING.get(slot_key)
-    _UNADMITTED_RUNNING[slot_key] = entry
+    _UNADMITTED_RUNNING.setdefault(slot_key, []).append(entry)
     try:
         yield
     finally:
-        if _UNADMITTED_RUNNING.get(slot_key) is entry:
-            if prior is None:
-                _UNADMITTED_RUNNING.pop(slot_key, None)
-            else:
-                _UNADMITTED_RUNNING[slot_key] = prior
+        # Turns of one key can overlap and end in any order: each takes out only itself.
+        left = [e for e in _UNADMITTED_RUNNING.get(slot_key, ()) if e is not entry]
+        if left:
+            _UNADMITTED_RUNNING[slot_key] = left
+        else:
+            _UNADMITTED_RUNNING.pop(slot_key, None)
 
 
 def unadmitted_slots(principal_ids: Iterable[str]) -> list[str]:
     """The keys running a turn charged to one of *principal_ids* outside admitted work."""
     wanted = frozenset(principal_ids)
-    return [key for key, (pid, _t) in list(_UNADMITTED_RUNNING.items()) if pid in wanted]
+    return [
+        key
+        for key, running in list(_UNADMITTED_RUNNING.items())
+        if any(pid in wanted for pid, _t in running)
+    ]
 
 
 def cancel_unadmitted(key: str) -> bool:
-    """Cancel the turn under *key* that runs in no chat slot (a thread or side reply)."""
-    entry = _UNADMITTED_RUNNING.get(key)
-    task = entry[1] if entry else None
+    """Cancel the newest turn under *key* that runs in no chat slot (a thread or side reply)."""
+    running = _UNADMITTED_RUNNING.get(key)
+    task = running[-1][1] if running else None
     if task is None or task.done():
         return False
     task.cancel()
@@ -134,11 +148,15 @@ def independent_turn() -> Iterator[None]:
     admitted = _ADMITTED_WORK.set("")
     initiator = _INITIATOR.set("")
     queued = _QUEUED_WORK.set(())
+    entry_ids = _QUEUED_ENTRY_IDS.set(())
+    by_person = _QUEUED_BY_PERSON.set(False)
     channel = _IN_CHANNEL_TURN.set(False)
     try:
         yield
     finally:
         _IN_CHANNEL_TURN.reset(channel)
+        _QUEUED_BY_PERSON.reset(by_person)
+        _QUEUED_ENTRY_IDS.reset(entry_ids)
         _QUEUED_WORK.reset(queued)
         _INITIATOR.reset(initiator)
         _ADMITTED_WORK.reset(admitted)
@@ -162,15 +180,31 @@ def queued_work(entries: Iterable[Mapping[str, Any]]) -> Iterator[None]:
     (``admission_entry.admit_queued_send``); the drain's turn runs as that work
     rather than being admitted a second time.
     """
-    token = _QUEUED_WORK.set(tuple(admission_entry.queued_work_ids(entries)))
+    entries = list(entries)
+    work_ids = admission_entry.queued_work_ids(entries)
+    # Their entries left the queue for this turn, not for a cancel: keep the work.
+    _parked.note_handed_off(_gate.installed_service(), work_ids)
+    token = _QUEUED_WORK.set(tuple(work_ids))
+    ids = _QUEUED_ENTRY_IDS.set(
+        tuple(e["id"] for e in entries if isinstance(e.get("id"), str) and e["id"])
+    )
+    person = _QUEUED_BY_PERSON.set(bool(_queued_people(entries)))
     try:
         yield
     finally:
+        _QUEUED_BY_PERSON.reset(person)
+        _QUEUED_ENTRY_IDS.reset(ids)
         _QUEUED_WORK.reset(token)
 
 
 def queued_initiator(entries: Iterable[Mapping[str, Any]]) -> str:
     """The budget of the one person every live queue entry names as its author, else ``""``."""
+    authors = _queued_people(entries)
+    return authors.pop() if len(authors) == 1 else ""
+
+
+def _queued_people(entries: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The budgets of the people who wrote *entries*; empty unless every one is a live person's."""
     from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
     from kiro_crew.shared_crew.attribution import is_person, message_author
     from kiro_crew.shared_crew.identity import budget_id
@@ -178,13 +212,13 @@ def queued_initiator(entries: Iterable[Mapping[str, Any]]) -> str:
     authors: set[str] = set()
     for entry in entries:
         if entry.get(RESTORED_QUEUE_KEY):
-            return ""
+            return set()
         meta = entry.get("meta")
         author = message_author(meta if isinstance(meta, Mapping) else None)
         if not is_person(author):
-            return ""
+            return set()
         authors.add(budget_id(author.id))
-    return authors.pop() if len(authors) == 1 else ""
+    return authors
 
 
 def admission_active() -> bool:
@@ -290,13 +324,26 @@ def _judge_turn(
             service.note_failure(work_id, detail)
 
 
-def _note_not_started(slot: Any, reason: ReasonCode | None) -> None:
+def _note_not_started(slot: Any, reason: ReasonCode | None) -> str:
+    note = "⚠ " + capacity_note(reason or ReasonCode.CREW_ACTIVE_LIMIT)
     try:
-        slot.append(
-            "error", "⚠ " + capacity_note(reason or ReasonCode.CREW_ACTIVE_LIMIT), _ERROR_CLS
-        )
+        slot.append("error", note, _ERROR_CLS)
     except Exception:  # noqa: BLE001 -- the note is best effort
         logger.debug("shared crew: could not note an unstarted turn", exc_info=True)
+    return note
+
+
+def note_turn_opener(slot: Any, turn_kwargs: Mapping[str, Any]) -> None:
+    """Mark whose request *slot*'s dispatched turn answers, from its dispatch on.
+
+    ``turn_entry._turn_open`` sets the same mark, but only after the admission wait. A
+    dispatcher whose message has just left the queue or the composer sets it itself, so
+    no moment is left in which the message is in neither place.
+    """
+    slot._turn_person_asked = bool(
+        turn_kwargs.get("_directive_user_origin")
+        and not turn_kwargs.get("_directive_channel_origin")
+    )
 
 
 def note_admission_ended(slot: Any, admission: _gate.Admission) -> None:
@@ -334,6 +381,7 @@ async def admit_turn(
     session_key: str,
     text: str,
     operation: OperationKind = OperationKind.CHAT_TURN,
+    wait_while: Callable[[], bool] | None = None,
 ) -> _gate.Admission | None:
     """Admit one turn charged to *budget_key*; None when it runs unadmitted.
 
@@ -350,6 +398,7 @@ async def admit_turn(
         idempotency_key="srv-" + new_work_id(),
         digest=_gate.request_digest(operation.value, session_key, text),
         request_bytes=len(text.encode("utf-8", "replace")),
+        wait_while=wait_while,
     )
     return None if admission.passthrough else admission
 
@@ -374,18 +423,29 @@ async def gate_turn(
     admitted = _ADMITTED_WORK.get()
     initiator = _INITIATOR.get()
     parked = list(_QUEUED_WORK.get())
+    queue_ids = _QUEUED_ENTRY_IDS.get()
+    by_person = _QUEUED_BY_PERSON.get()
     _ADMITTED_WORK.set("")
     _INITIATOR.set("")
     _QUEUED_WORK.set(())
+    _QUEUED_ENTRY_IDS.set(())
+    _QUEUED_BY_PERSON.set(False)
     nested = int(kwargs.get("_prompt_depth") or 0) > 0
+    if not nested:  # Before the first await: a close can run during any of them.
+        note_turn_opener(slot, kwargs)
     if admitted or nested:
         start_total = getattr(slot, "total_messages", 0)
         await run()
         if not nested:
             _judge_turn(slot, admitted, start_total, stop_reason)
         return
+    from kiro_crew.dashboard import turn_credit_cap
     from kiro_crew.dashboard.chat_slack import slot_is_live
     from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    def _refused(reason: ReasonCode | None) -> None:
+        # A capped request whose own turn never runs answers with why.
+        turn_credit_cap.note_not_started(slot, kwargs, _note_not_started(slot, reason))
 
     budget = turn_budget(kwargs, initiator)
     text = message if isinstance(message, str) else ""
@@ -395,26 +455,29 @@ async def gate_turn(
             budget_key=budget,
             session_key=effective_session_key(slot) or slot.key,
             text=text,
+            # A person's drained messages (re-admitted after a merge was dropped)
+            # wait while their chat is open; every other turn keeps the expiry.
+            wait_while=(lambda: slot_is_live(state, slot)) if by_person else None,
         )
     if admission is None:
         from kiro_crew.shared_crew import access_set
 
         if access_set.principal_removed(budget):
             # Removed while this turn waited (a queued follow-up being drained).
-            _note_not_started(slot, ReasonCode.ACCESS_REMOVED)
+            _refused(ReasonCode.ACCESS_REMOVED)
             return
         with _running_unadmitted(slot.key, budget):
             await run()
         return
     if admission.rejected:
-        _note_not_started(slot, admission.reason)
+        _refused(admission.reason)
         return
 
     def _ended() -> None:
         work = admission.work
         reason = work.reason if work is not None else None
         if reason is not ReasonCode.CANCELLED_BY_USER:
-            _note_not_started(slot, reason)
+            _refused(reason)
         state.push_slots_update()
 
     async def _judged() -> None:
@@ -433,7 +496,16 @@ async def gate_turn(
         stop_count=(
             None if kwargs.get("_agent_started") is True else session_stop_count(state, slot)
         ),
+        queue_ids=queue_ids,
+        row_mid=_row_mid(kwargs.get("_current_message")),
     )
+
+
+def _row_mid(row: object) -> str:
+    """*row*'s ``meta.mid``, or ``""``: the drain hands the turn its row as ``_current_message``."""
+    meta = row.get("meta") if isinstance(row, dict) else None
+    mid = meta.get("mid") if isinstance(meta, dict) else None
+    return mid if isinstance(mid, str) else ""
 
 
 async def _start_parked(
@@ -594,8 +666,15 @@ async def run_channel_turn(
     cannot name its sender passes ``""``, which no Stop reaches. A monitor
     wake is never stopped this way.
     """
+    # Imported here: a gateway with no scheduler loads this module too.
+    from kiro_crew.cron_service import run_mode
+
+    # A conversation that resumed a dashboard chat runs its turns under that chat's key and
+    # passes no turn of the chat. Its words end what a routine lent there as they arrive.
+    run_mode.take_back(session_key)
 
     async def _inside() -> T:
+        run_mode.taken_over(session_key)
         token = _IN_CHANNEL_TURN.set(True)
         # Admission let the message start a turn. Counted here, once admission
         # has decided and before the turn runs, so a turn that later fails is
@@ -676,6 +755,7 @@ __all__ = [
     "initiated_by",
     "mark_admitted",
     "note_admission_ended",
+    "note_turn_opener",
     "queued_initiator",
     "queued_work",
     "TurnRefused",

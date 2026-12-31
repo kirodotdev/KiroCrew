@@ -56,8 +56,8 @@ def _write(section: dict) -> None:
 
 
 def _boot_with(section: dict) -> None:
-    """Write *section* and adopt the loaded config on the live watcher, as boot does."""
-    _write(section)
+    """Write *section* with the brief turned on and adopt it, as boot does."""
+    _write({"warm_task_brief": True, **section})
     live.watch().prime(KiroCrewConfig.load())
 
 

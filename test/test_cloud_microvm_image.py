@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from botocore_model_helpers import installed_service_model
 
 from kiro_crew.cloud.microvm import api
 from kiro_crew.cloud.microvm.image import (
@@ -527,10 +528,8 @@ class TestImageContract:
     @pytest.fixture(scope="class")
     def model(self):
         pytest.importorskip("botocore")
-        import botocore.session
-
         try:
-            return botocore.session.get_session().get_service_model("lambda-microvms")
+            return installed_service_model("lambda-microvms")
         except Exception as exc:  # noqa: BLE001
             pytest.fail(f"botocore is installed but does not know the service: {exc}")
 

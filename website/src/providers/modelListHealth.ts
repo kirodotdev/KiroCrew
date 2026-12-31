@@ -12,6 +12,7 @@
 // a provider whose adapter never marks itself only ever stops polling, so this
 // can never regress an unmarked provider into perpetual polling.
 import { useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 const degradedByProvider = new Map<string, boolean>()
 // Set when a provider's model list is degraded SPECIFICALLY because kiro-cli's
@@ -31,6 +32,15 @@ const reasonByProvider = new Map<string, string>()
 // `degradedByProvider`.
 const coldByProvider = new Map<string, boolean>()
 const subscribers = new Set<() => void>()
+/** Test seam: every provider live and signed in, as at load. Subscribers are the
+ *  mounted readers', which drop themselves on unmount. */
+function __resetModelListHealthForTests(): void {
+  degradedByProvider.clear()
+  authRequiredByProvider.clear()
+  reasonByProvider.clear()
+  coldByProvider.clear()
+}
+registerModuleStateReset(__resetModelListHealthForTests)
 
 /** Record whether the last fetch for a provider was degraded (fallback) or
  *  live, and the error text of a failed one. The adapter calls this on every

@@ -56,7 +56,7 @@ from pathlib import Path
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout
 
 __all__ = [
     "RepoTemplateError",
@@ -561,6 +561,7 @@ def _surface_git(*args: str, cwd: Path) -> str:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 

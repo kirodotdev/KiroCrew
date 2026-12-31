@@ -21,6 +21,7 @@ const system = vi.fn()
 vi.mock('../api/client', () => ({
   api: {
     getApp: (...a: unknown[]) => getApp(...a),
+    listApps: async () => [],
     listRegistry: (...a: unknown[]) => listRegistry(...a),
     system: (...a: unknown[]) => system(...a),
   },
@@ -144,8 +145,8 @@ describe('AppDetailPage — registry rows normalized at the fetch site', () => {
     renderDetail('perm-row')
 
     await waitFor(() => expect(heroTitle()).toBe('Perm Row'))
-    expect(screen.getByText('Network: yes')).toBeInTheDocument()
-    expect(screen.queryByText('Storage: yes')).not.toBeInTheDocument()
+    expect(screen.getByText('Use the network')).toBeInTheDocument()
+    expect(screen.queryByText('Keep data of its own')).not.toBeInTheDocument()
     expect(screen.queryByText('/api/chat')).not.toBeInTheDocument()
   })
 

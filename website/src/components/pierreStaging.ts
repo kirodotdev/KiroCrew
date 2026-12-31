@@ -39,6 +39,7 @@
  */
 
 import { createContext, useContext, useEffect, useState } from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Registrants released in the mounting commit, before any staging begins. */
 export const EAGER_ROWS = 4
@@ -257,6 +258,7 @@ export function __resetStagingForTests(): void {
   scheduled = false
   latched.clear()
 }
+registerModuleStateReset(__resetStagingForTests)
 
 /** Test seam: how many registrants are still waiting. */
 export function __stagedWaitingCount(): number {

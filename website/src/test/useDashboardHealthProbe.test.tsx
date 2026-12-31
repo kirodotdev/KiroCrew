@@ -7,8 +7,8 @@
  *   - On INITIAL page load (connected=false, never been true), the probe is
  *     silent -- it only kicks in for genuine post-connect disconnects.
  *   - When the WS goes connected -> disconnected, /api/status is polled
- *     immediately + on interval, and a 200 response triggers forceReconnect
- *     exactly once per disconnect cycle.
+ *     immediately + on interval, and each 200 response triggers
+ *     forceReconnect until the socket is back.
  *   - When the probe rejects (e.g. /api/status 403 -> throws via the j
  *     wrapper, or network error), forceReconnect is NOT called.
  *   - When the connected flag flips back to true mid-poll-cycle, the
@@ -26,6 +26,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { useDashboardHealthProbe } from '../hooks/useDashboardHealthProbe'
+import { ApiError } from '../api/apiError'
 
 function makeStore(connected: boolean) {
   return createTestStore({
@@ -164,25 +165,23 @@ describe('useDashboardHealthProbe', () => {
     expect(forceReconnect).toHaveBeenCalled()
   })
 
-  it('only calls forceReconnect ONCE per disconnect cycle, even if WS handshake exceeds INTERVAL_MS', async () => {
-    // Regression: without `cancelled = true` after the first success, the
-    // 3s interval would tick again, hit api.status() success, and call
-    // forceReconnect() a second time -- tearing down the in-progress WS
-    // and starting a new one in a reconnection loop. This test pins that
-    // forceReconnect fires AT MOST ONCE between disconnect and reconnect,
-    // even when the probe stays successful for many intervals (simulating
-    // a slow WS handshake e.g. over SSH tunnel).
+  it('forces again on each successful tick while still disconnected', async () => {
+    // A stopping gateway answers /api/status 200 while it refuses new sockets,
+    // so one forced reconnect against it must not be the last: the probe goes
+    // on forcing until the socket opens, and the new gateway is found within a
+    // tick instead of at the backoff's next try (up to 10s). A slow handshake
+    // (SSH tunnel) is protected inside forceReconnect, which leaves a
+    // CONNECTING socket alone (useWebSocket.relayQuietReconnect.test.ts).
     const forceReconnect = vi.fn()
     apiStatusMock.mockResolvedValue({ ok: true })
     await renderProbeAfterDisconnect(forceReconnect)
-    // Immediate probe + 5 interval ticks (15s of "successful" probes).
     await vi.advanceTimersByTimeAsync(0)
     await Promise.resolve()
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 2; i++) {
       await vi.advanceTimersByTimeAsync(3000)
       await Promise.resolve()
     }
-    expect(forceReconnect).toHaveBeenCalledTimes(1)
+    expect(forceReconnect).toHaveBeenCalledTimes(3)
   })
 
   it('does NOT call forceReconnect when /api/status rejects', async () => {
@@ -216,5 +215,25 @@ describe('useDashboardHealthProbe', () => {
     unmount()
     await vi.advanceTimersByTimeAsync(10_000)
     expect(apiStatusMock.mock.calls.length).toBe(callsBeforeUnmount)
+  })
+
+  it.each([
+    ['a removed SSM guest', { error: 'Open the invite link.', code: 'ssm_refused', reason: 'not_invited' }, 1],
+    ['any other 403', { error: 'Forbidden' }, 0],
+  ])('reloads the page only for a refusal no reconnect can pass: %s', async (_name, body, reloads) => {
+    const original = window.location.reload
+    const reload = vi.fn()
+    Object.defineProperty(window.location, 'reload', { configurable: true, value: reload })
+    try {
+      const forceReconnect = vi.fn()
+      apiStatusMock.mockRejectedValue(new ApiError(403, body.error, JSON.stringify(body)))
+      await renderProbeAfterDisconnect(forceReconnect)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(apiStatusMock).toHaveBeenCalled()
+      expect(reload).toHaveBeenCalledTimes(reloads)
+      expect(forceReconnect).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(window.location, 'reload', { configurable: true, value: original })
+    }
   })
 })

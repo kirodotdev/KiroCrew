@@ -178,7 +178,10 @@ describe('ChatEmbed long-paste collapse', () => {
     await act(async () => {
       view.rerender(<QueryClientProvider client={queryClient}><ChatEmbed slotKey="slot-2" /></QueryClientProvider>)
     })
-    // The embed keeps the draft across the switch, so the history is still
+    await act(async () => {
+      view.rerender(<QueryClientProvider client={queryClient}><ChatEmbed slotKey="slot-1" /></QueryClientProvider>)
+    })
+    // Back on slot-1 its stored draft is restored, so the history is still
     // settling when the user's first edit lands.
     expect(editor().value).toBe(token)
     const ta = editor()

@@ -66,6 +66,15 @@ fails the export, through the ordinary audited failure: a document with a guess 
 it would be a reading copy that hides turns without saying so, which is worse than
 no document.
 
+**A message too long to parse is shown as plain text without one.** A parse
+builds more than ten times the message's size in line tables and tokens, so one
+pasted log would make the whole export slow and memory-heavy. A message longer
+than :data:`_MAX_PARSE_CHARS` skips it and is written inside the same kind of
+fence (:func:`_plain_text_chunks`), and that fence needs no parse to be trusted.
+The role heading before it is a top-level heading, so the fence opens at the top
+level, where a backtick fence ends only on a line of at least its own length of
+backticks, and the message holds no run that long.
+
 **Where the guard stops.** Its boundary is CommonMark's: what the parser itself
 reports as swallowing the next heading. What a given HTML renderer does with raw
 HTML that CommonMark treats as ended is that renderer's contract — an element
@@ -113,6 +122,19 @@ MARKDOWN_FILE_SUFFIX = ".kcsession.md"
 #: than dropped, because losing a turn from a transcript is worse than printing a
 #: role name this module did not expect.
 _ROLE_LABELS = {"user": "User", "assistant": "Assistant"}
+
+#: Heading for a ``user`` message the bundle marks ``injected`` (a prompt the
+#: gateway sent on someone else's behalf, ``session_transfer._assemble_bundle``),
+#: so a cron's message does not read as one the person typed. A kind not listed
+#: gets the generic label.
+_INJECTED_LABELS = {
+    "cron": "Cron",
+    "mcp_app": "App",
+    "workflow": "Workflow",
+    "subagent": "Sub-agent",
+    "nudge": "Wake",
+}
+_INJECTED_LABEL = "Injected"
 
 #: Provenance rows, in display order: the bundle/``source`` key and its label. A
 #: field the source gateway could not read is absent from ``source`` rather than
@@ -167,10 +189,25 @@ def _escape_cell(value: str) -> str:
     workspace name, a model id — never message content, which is written as
     ordinary block text where neither character means anything.
     """
-    markdown_safe = (
-        value.replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ").replace("\r", " ")
-    )
-    return html.escape(markdown_safe, quote=False)
+    one_line = value.replace("\n", " ").replace("\r", " ")
+    return _escape_inline(one_line).replace("|", "\\|")
+
+
+#: The ASCII punctuation that opens a CommonMark inline construct in a metadata
+#: line: a backslash escape, a code span, emphasis, a link or image bracket.
+#: ``<`` and ``&`` (raw HTML, autolinks, entities) are html-escaped instead.
+_INLINE_ACTIVE_RE = re.compile(r"([\\`*_\[\]])")
+
+
+def _escape_inline(value: str) -> str:
+    """*value* as literal text in a metadata line (a heading or a table cell).
+
+    A title, role label, timestamp or provenance value is data, so a bundle
+    whose title reads ``![t](https://host/t.png)`` must not render an image
+    (fetched when the file is viewed) or a link. Each character that opens an
+    inline construct is backslash-escaped; message bodies never pass here.
+    """
+    return html.escape(_INLINE_ACTIVE_RE.sub(r"\\\1", value), quote=False)
 
 
 # ── the structural guard ───────────────────────────────────────────────────────
@@ -225,6 +262,11 @@ def _boundary(content: str) -> str:
 #: it, so one closer settles a message. The bound is a backstop for a parser that
 #: disagrees with its own terminator, never a count an ordinary message nears.
 _MAX_CLOSERS = 8
+
+#: The longest message, in characters, that is parsed. A longer one is written as
+#: plain text without a parse (see the module docstring). A message that long is
+#: almost always a pasted log, file or tool output, which reads as well as source.
+_MAX_PARSE_CHARS = 256 * 1024
 
 #: CommonMark §4.6 conditions 1-5: the HTML blocks that run until their own
 #: terminator, past any number of blank lines. Each entry is the opener (matched
@@ -345,24 +387,37 @@ def _unterminated_blocks(content: str) -> str:
         closers.append(closer)
 
 
-def _fenced(content: str) -> str:
+def _plain_text_chunks(content: str) -> Iterator[str]:
     """*content* as plain text: inside one backtick fence longer than any run it holds.
 
-    The fallback for a message :func:`_unterminated_blocks` could not settle. A
-    backtick fence ends only on a line of at least its own length of backticks, so
-    one longer than the longest run in the message — counted anywhere in it, not
-    only at the start of a line — cannot be ended from inside, and the message
-    cannot reach the headings after it however it is built. The fence is at least
-    three long, the shortest that opens one.
+    A backtick fence ends only on a line of at least its own length of backticks,
+    so one longer than the longest run in the message — counted anywhere in it,
+    not only at the start of a line — cannot be ended from inside, and the message
+    cannot reach the headings after it however it is built. Three is the shortest
+    fence that opens one, so only runs of three or more can lengthen it. Those are
+    measured one at a time rather than collected, so a long message of short runs
+    costs one scan and no list.
 
+    Yielded as the fence, the message and the closing fence, so the message is
+    written without being copied.
+    """
+    runs = re.finditer(r"`{3,}", content)
+    longest = max((run.end() - run.start() for run in runs), default=0)
+    fence = "`" * max(3, longest + 1)
+    yield f"{fence}\n"
+    yield content
+    yield f"{fence}\n" if content.endswith("\n") else f"\n{fence}\n"
+
+
+def _fenced(content: str) -> str:
+    """*content* as plain text (:func:`_plain_text_chunks`), verified by a parse.
+
+    The fallback for a message :func:`_unterminated_blocks` could not settle.
     Verified by the same parse as a closer rather than trusted: the result is
     parsed exactly as the file will carry it, and :class:`ValueError` is raised if
     the stand-in heading does not survive, so an unproven wrapper is never written.
     """
-    longest = max(map(len, re.findall(r"`+", content)), default=0)
-    fence = "`" * max(3, longest + 1)
-    body = content if content.endswith("\n") else content + "\n"
-    fenced = f"{fence}\n{body}{fence}\n"
+    fenced = "".join(_plain_text_chunks(content))
     boundary = _boundary(content)
     if not _markdown_need(_probe(fenced, [], boundary), boundary)[0]:
         raise ValueError("session_markdown: a message could not be shown as plain text")
@@ -373,7 +428,8 @@ def _fenced(content: str) -> str:
 
 
 def _message_heading(message: dict[str, Any]) -> str:
-    """``## User`` / ``## Assistant``, with the message's timestamp when it has one.
+    """``## User`` / ``## Assistant`` (an ``injected`` message's sender instead), with the
+    message's timestamp when it has one.
 
     The timestamp is printed as the transcript recorded it — an ISO 8601 instant
     with its offset — rather than reformatted for a locale: this file is read on
@@ -390,10 +446,13 @@ def _message_heading(message: dict[str, Any]) -> str:
     text — so neither is this module's to trust.
     """
     role = str(message.get("role", "") or "")
-    label = html.escape(
-        _single_line(_ROLE_LABELS.get(role, role.title() or "Message")), quote=False
-    )
-    ts = html.escape(_single_line(str(message.get("ts", "") or "")), quote=False)
+    injected = message.get("injected")
+    if injected:
+        text = _INJECTED_LABELS.get(str(injected), _INJECTED_LABEL)
+    else:
+        text = _ROLE_LABELS.get(role, role.title() or "Message")
+    label = _escape_inline(_single_line(text))
+    ts = _escape_inline(_single_line(str(message.get("ts", "") or "")))
     return f"## {label} — {ts}\n" if ts else f"## {label}\n"
 
 
@@ -408,7 +467,7 @@ def iter_session_markdown(bundle: dict[str, Any]) -> Iterator[str]:
     ``title`` and non-user ``content`` went through ``session_transfer``'s egress
     scrubbers on the way in, and this renderer adds no new source of text.
     """
-    title = html.escape(_single_line(str(bundle.get("title", "") or "")), quote=False)
+    title = _escape_inline(_single_line(str(bundle.get("title", "") or "")))
     yield f"# {title}\n" if title else "# Session\n"
 
     source = bundle.get("source")
@@ -437,9 +496,14 @@ def iter_session_markdown(bundle: dict[str, Any]) -> Iterator[str]:
         yield _SEPARATOR
         yield _message_heading(message)
         content = str(message.get("content", "") or "")
-        if not content.strip():
+        # isspace() rather than strip(), which copies the message to test it.
+        if not content or content.isspace():
             continue
         yield "\n"
+        if len(content) > _MAX_PARSE_CHARS:
+            # Too long to parse, and plain text needs no parse (module docstring).
+            yield from _plain_text_chunks(content)
+            continue
         try:
             closing = _unterminated_blocks(content)
         except ValueError:

@@ -10,6 +10,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import NoConfiguredOwner, as_owner, owner_claims
+from office_parse_helpers import office_in_process  # noqa: F401 - fixture
 
 from kiro_crew.dashboard.handlers import api_file_sheet
 from kiro_crew.dashboard.handlers.files import (
@@ -18,9 +19,10 @@ from kiro_crew.dashboard.handlers.files import (
     _SHEET_MAX_ROWS,
     _load_sheet_payload,
     _parse_workbook_grid,
-    _sheet_cell_json,
     _SheetRefusal,
 )
+
+pytestmark = pytest.mark.usefixtures("office_in_process")
 
 
 def _make_app() -> web.Application:
@@ -31,8 +33,10 @@ def _make_app() -> web.Application:
 
 @pytest.fixture
 def mock_sel():
-    with patch("kiro_crew.sel.sel") as m, \
-         patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False):
+    with (
+        patch("kiro_crew.sel.sel") as m,
+        patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False),
+    ):
         instance = MagicMock()
         m.return_value = instance
         yield instance
@@ -89,6 +93,22 @@ def test_formula_without_cached_value_falls_back_to_formula_text():
 
     grid = _parse_workbook_grid(_workbook_bytes(populate))
     assert grid["sheets"][0]["rows"] == [[5, "=A1*2"]]
+    assert grid["sheets"][0]["formula_cells"] == [[0, 1]]
+
+
+def test_a_text_cell_starting_with_equals_is_not_listed_as_a_formula():
+    # A label such as "=Cs/(Cs + Ce)" is a string cell, not a formula. The
+    # client's "no stored value" note reads formula_cells, never a leading "=".
+    def populate(wb):
+        ws = wb.active
+        ws["A1"] = "=Cs/(Cs + Ce)"
+        ws["A1"].data_type = "s"
+        ws["B1"] = "="
+        ws["B1"].data_type = "s"
+
+    grid = _parse_workbook_grid(_workbook_bytes(populate))
+    assert grid["sheets"][0]["rows"] == [["=Cs/(Cs + Ce)", "="]]
+    assert grid["sheets"][0]["formula_cells"] == []
 
 
 def test_trailing_empty_rows_and_columns_are_trimmed():
@@ -167,6 +187,8 @@ def test_datetime_and_nonfinite_floats_serialize_json_safe():
     import datetime as dt
     import json
 
+    from kiro_crew.office_extract_child import _cell_value
+
     def populate(wb):
         ws = wb.active
         ws["A1"] = dt.datetime(2026, 8, 16, 1, 30)
@@ -179,12 +201,12 @@ def test_datetime_and_nonfinite_floats_serialize_json_safe():
     # midnight datetimes, so the round-tripped cell carries the time part.
     assert row[1] == "2026-08-16 00:00:00"
     # The serializer's date/time branches, hit directly.
-    assert _sheet_cell_json(dt.date(2026, 8, 16)) == "2026-08-16"
-    assert _sheet_cell_json(dt.time(9, 30)) == "09:30:00"
+    assert _cell_value(dt.date(2026, 8, 16)) == "2026-08-16"
+    assert _cell_value(dt.time(9, 30)) == "09:30:00"
     # NaN/Infinity must not reach the JSON encoder as float — JSON.parse in the
     # browser rejects the JS-only tokens the stdlib encoder would emit.
-    assert _sheet_cell_json(float("nan")) == "nan"
-    assert _sheet_cell_json(float("inf")) == "inf"
+    assert _cell_value(float("nan")) == "nan"
+    assert _cell_value(float("inf")) == "inf"
     json.dumps(grid, allow_nan=False)  # whole payload must be strict-JSON safe
 
 
@@ -325,6 +347,17 @@ def test_oversized_cell_text_is_truncated():
     assert cell.endswith("…")
 
 
+def test_one_text_past_the_budget_hides_that_cell_only(monkeypatch):
+    # The redactor never sees a text this long, so none of it may be shown.
+    def populate(wb):
+        wb.active["A1"] = "x" * 4001
+        wb.active["B1"] = "kept"
+
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.files._SHEET_MAX_TEXT_CHARS", 4000)
+    grid = _parse_workbook_grid(_workbook_bytes(populate))
+    assert grid["sheets"][0]["rows"] == [["[text too large to show]", "kept"]]
+
+
 def test_workbook_text_budget_refuses_amplified_shared_strings():
     # A single shared string referenced by many cells amplifies far past the
     # archive-size caps; the cumulative text budget must refuse the preview.
@@ -380,9 +413,11 @@ async def test_rejects_invalid_path(mock_sel):
 async def test_rejects_sensitive_path(tmp_path):
     f = tmp_path / "creds.xlsx"
     f.write_bytes(b"PK\x03\x04junk")
-    with patch("kiro_crew.sel.sel", return_value=MagicMock()), \
-         patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True), \
-         patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
+    with (
+        patch("kiro_crew.sel.sel", return_value=MagicMock()),
+        patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True),
+        patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)),
+    ):
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get("/api/file-sheet", params={"path": str(f)})
             assert resp.status == 403
@@ -401,8 +436,10 @@ async def test_missing_file_answers_404(tmp_path, mock_sel):
 async def test_oversized_file_answers_413(tmp_path, mock_sel):
     f = tmp_path / "big.xlsx"
     f.write_bytes(b"PK\x03\x04" + b"\x00" * 16)
-    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)), \
-         patch("kiro_crew.dashboard.handlers.files._MAX_UPLOAD_BYTES", 8):
+    with (
+        patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)),
+        patch("kiro_crew.dashboard.handlers.files._MAX_UPLOAD_BYTES", 8),
+    ):
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get("/api/file-sheet", params={"path": str(f)})
             assert resp.status == 413
@@ -421,22 +458,21 @@ async def test_cancellation_during_parse_still_audits(tmp_path, mock_sel):
     """
     f = tmp_path / "model.xlsx"
     f.write_bytes(_workbook_bytes(lambda wb: None))
-    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)), \
-         patch(
-             # The parse is offloaded through the bounded probe pool, so that is
-             # the seam a cancellation arrives through.
-             "kiro_crew.dashboard.handlers.files._run_path_probe",
-             side_effect=asyncio.CancelledError,
-         ):
+    with (
+        patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)),
+        patch(
+            # The parse is offloaded through the bounded probe pool, so that is
+            # the seam a cancellation arrives through.
+            "kiro_crew.dashboard.handlers.files._run_path_probe",
+            side_effect=asyncio.CancelledError,
+        ),
+    ):
         request = owner_claims(MagicMock())
         request.app = {"state": NoConfiguredOwner()}
         request.query = {"path": str(f)}
         with pytest.raises(asyncio.CancelledError):
             await api_file_sheet(request)
-    outcomes = [
-        call.kwargs.get("outcome")
-        for call in mock_sel.log_tool_invocation.call_args_list
-    ]
+    outcomes = [call.kwargs.get("outcome") for call in mock_sel.log_tool_invocation.call_args_list]
     assert "cancelled" in outcomes
 
 

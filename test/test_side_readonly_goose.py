@@ -1,6 +1,6 @@
 """The safe scope of a goose Side Chat turn, end to end through the gate.
 
-A goose tool_call frame and its permission request -- shaped as goose 1.50.1 sent
+A goose tool_call frame and its permission request -- shaped as goose 1.61.1 sent
 them live -- go through the real ACP parser, the provider's event conversion and
 ``stream_and_collect``. On a ``side_read_only`` session under READ_ONLY goose's own
 ``tree`` and ``read_image`` run, and every write, shell, platform-extension and

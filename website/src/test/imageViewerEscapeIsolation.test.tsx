@@ -9,11 +9,10 @@
  * an artifact and pressing Escape therefore closed BOTH the viewer and the
  * artifact underneath it.
  *
- * The fix is `stopPropagation()` in each viewer's capture-phase Escape handler:
- * the capture listener runs before the event descends to any bubble-phase host
- * listener, so stopping it there keeps the artifact's Escape handler from ever
- * firing, while the viewer still closes (the image viewer from its own handler,
- * the diagram viewer from `useDialogFocusTrap`'s capture listener).
+ * Each viewer closes on Escape as an overlay layer on the Escape stack, which
+ * takes the press on window capture (`preventDefault()` + `stopPropagation()`)
+ * before it descends to any bubble-phase host listener, so the artifact's
+ * Escape handler never fires while the viewer still closes.
  *
  * These specs stand in for the artifact with a plain bubble-phase keydown spy —
  * the exact binding ArtifactPanel/MarkdownPanel use — and assert it never hears
@@ -57,7 +56,7 @@ describe('DiagramLightbox — Escape isolation (#20630)', () => {
     try {
       render(<DiagramLightbox svg={svgWithViewBox()} onClose={onClose} />)
       pressEscape()
-      // The viewer closed (via useDialogFocusTrap's capture listener)…
+      // The viewer closed (its Escape stack layer)…
       expect(onClose).toHaveBeenCalledTimes(1)
       // …and the artifact's bubble-phase handler never heard the Escape.
       expect(artifactEscape).not.toHaveBeenCalled()

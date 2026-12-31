@@ -12,6 +12,7 @@ import logging
 import sys as _sys
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
@@ -139,6 +140,7 @@ class TaskRunner:
     # ── Run scope: sessions, identity, trust, teardown (run_scope) ──
     _capture_execution = _run_scope._capture_execution
     _bind_run_execution = _run_scope._bind_run_execution
+    _register_run_origin = _run_scope._register_run_origin
     _bound_history_key = _run_scope._bound_history_key
     _grant_run_trust = _run_scope._grant_run_trust
     _reset_incomplete_tasks = staticmethod(_run_scope._reset_incomplete_tasks)
@@ -151,6 +153,7 @@ class TaskRunner:
     attach_workflow_service = _workflow_port.attach_workflow_service
     _workflow_begin = _workflow_port._workflow_begin
     _workflow_set_plan = _workflow_port._workflow_set_plan
+    _workflow_reopen_ended = _workflow_port._workflow_reopen_ended
     _mark_workflow_adapted = staticmethod(_workflow_port._mark_workflow_adapted)
     _workflow_persist_replacement = _workflow_port._workflow_persist_replacement
     _workflow_rebind = _workflow_port._workflow_rebind
@@ -218,6 +221,7 @@ class TaskRunner:
     cancel_paused = _run_lifecycle.cancel_paused
     pause = _run_lifecycle.pause
     _ensure_resumable_workspace = _run_lifecycle._ensure_resumable_workspace
+    _finalize_git = _run_lifecycle._finalize_git
 
     def __init__(
         self,
@@ -253,14 +257,18 @@ class TaskRunner:
         # task execution, so _resolve_workspace_dir rejects credential/secret
         # locations (canonicalized first to defeat traversal/symlink bypasses).
         self._workspace_dir = _resolve_workspace_dir(workspace_dir)
+        base_work_dir = work_dir or Path.cwd()
         if self._workspace_dir:
             self._work_dir = Path(self._workspace_dir)
         else:
-            self._work_dir = work_dir or Path.cwd()
+            self._work_dir = base_work_dir
         # What the constructor was handed, so a config write that later reverts
         # ``taskrunner.workspace_dir`` restores exactly this (see _refresh_from_config).
         self._ctor_workspace_dir = self._workspace_dir
-        self._ctor_work_dir = self._work_dir
+        # The base a cleared ``workspace_dir`` falls back to: the ``work_dir`` the
+        # constructor was handed, not the workspace it was built with, so clearing
+        # the field live lands runs where a restart with it cleared would.
+        self._ctor_work_dir = base_work_dir
         # The operator's taskrunner.test_command argv; never inferred from the project.
         self._test_cmd: list[str] | None = list(test_cmd) if test_cmd else None
         self._require_verification = require_verification
@@ -299,6 +307,8 @@ class TaskRunner:
         )
         self._ctor_max_parallel_steps = max_parallel_steps
         self._runs: dict[str, Project] = {}
+        # Plans still being decomposed, before they enter ``_runs`` (``plan_mode.plan``).
+        self._planning_runs: dict[str, Project] = {}
         # Serialize registry writes and enforce monotonic ordering. Snapshots
         # are always built on the event-loop thread (see _serialize_runs), so
         # an older snapshot whose offloaded write lands late must not clobber a
@@ -311,9 +321,15 @@ class TaskRunner:
         self._snapshot_recovery_incomplete = False
         self._tasks: dict[str, asyncio.Task] = {}  # type: ignore[type-arg]
         self._start_lock = asyncio.Lock()
+        # One run's plan and step edits, in order; another run's edits never wait on them.
+        self._edit_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
         self._start_ids_in_flight: set[str] = set()
         self._plan_task: asyncio.Task | None = None  # type: ignore[type-arg]
         self._on_tool_approval: Callable[[LLMEvent], Awaitable[bool]] | None = None
+        # Told the id of a run the person deleted, or cancelled while it was paused.
+        self._on_run_dropped: Callable[[str], None] | None = None
         self._stall_cancelled_ids: set[str] = set()
         # Set once by ``begin_shutdown`` when the gateway starts to stop; a run
         # driver then leaves its run for the next gateway instead of ending it.
@@ -335,6 +351,7 @@ class TaskRunner:
         # mirrors lifecycle and progress for one unified management surface.
         self._workflow_service = workflow_service
         self._workflow_initializing = False
+        self._workflow_attach_waiters: list[asyncio.Future[None]] = []
         # Durable task queue (``taskq``): attached by the gateway once the
         # SubagentManager's store is open. None keeps the legacy behaviour --
         # a fixed run cap and no rows. See ``attach_task_admission``.
@@ -371,6 +388,7 @@ class TaskRunner:
         workspace_dir: str = "",
         auto_approve: bool = False,
         adopting: bool = False,
+        app_agent: str = "",
     ) -> str:
         self._require_workflow_ready()
         run = self._runs.get(task_id)
@@ -390,12 +408,14 @@ class TaskRunner:
         if prior is not None and not prior.done():
             raise ValueError("Cannot restart while the previous run is still finishing")
 
-        await self._reserve_start(task_id)
+        await self._reserve_start(task_id, run)
 
         try:
             # Sized here, ahead of the checks below, so the hop adds no yield
             # between one of them and the refresh.
             sized = await self._live_config_with_cap()
+            if self._runs.get(task_id) is not run:  # deleted while the start waited
+                raise ValueError(f"Run {task_id} not found")
             # An automatic adoption resumes only a run that is still waiting: one
             # cancelled while the sweep ran an earlier run stays cancelled. The
             # reservation above already refuses a cancel from here on.
@@ -416,6 +436,14 @@ class TaskRunner:
             # Resume too) or adopting it after a restart cannot switch it.
             if agent and run.status == "planned":
                 run.agent = agent
+            # *app_agent* is the one agent an app's execute may run. Compared here, under the
+            # reservation: no cancel or other start can change the run's status or agent now.
+            if app_agent and run.agent != app_agent:
+                from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
+
+                raise AgentTurnRefused(
+                    f"run {task_id} keeps agent {run.agent!r}, not {app_agent!r}"
+                )
 
             # Guard: limit concurrent running tasks — check BEFORE mutating state.
             # With the task queue attached the cap is the lane's: excess steps
@@ -444,13 +472,14 @@ class TaskRunner:
             await self._grant_run_trust(run, bool(auto_approve))
             await self._apersist_runs()
 
-            history_key = await self._bound_history_key(run, f"taskrunner:run:{task_id}")
+            history_key = await self._bound_history_key(run)
         except BaseException:
             self._release_start(task_id)
             raise
 
         async def _execute() -> None:
             watchdog_task: asyncio.Task | None = None  # type: ignore[type-arg]
+            duration_s = 0.0  # the attempt's awake-clock age, taken as it completes
             # Pessimistic from entry for a run that already owns a worktree:
             # the finally-block finalize() force-removes run.worktree_path,
             # and until _ensure_resumable_workspace positively identifies
@@ -464,6 +493,7 @@ class TaskRunner:
             workspace_lost = bool(run.branch_name)
             try:
                 run.status = "running"
+                run.finished_at = 0.0
                 run.started_at = run.last_task_time = time.time()
                 # The global timeout counts from here; the watchdog and the executor
                 # both read this one age of it, so they cannot disagree after a step.
@@ -500,6 +530,7 @@ class TaskRunner:
                 if run.status == "running" and not self._stopping():
                     run.status = "completed"
                     run.finished_at = time.time()
+                    duration_s = _run_steps._MonotonicAge.of_run_start(run).age(run.started_at)
                     await self._apersist_runs()
                     await self._notify(
                         "Task completed",
@@ -557,11 +588,8 @@ class TaskRunner:
                         await self._apersist_runs()
                         await self._taskq_end_run(run)
                         if run.branch_name and not workspace_lost:
-                            try:
-                                await git_coord.finalize(run)
-                            except Exception:
-                                logger.debug("Git finalize failed", exc_info=True)
-                        await self._workflow_finalize(run)
+                            await self._finalize_git(run)
+                        await self._workflow_finalize(run, duration_s=duration_s)
                         if self._consolidator:
                             self._consolidator.maybe_consolidate(history_key)
                 finally:
@@ -591,6 +619,12 @@ class TaskRunner:
             raise ValueError("Cannot retry a running task")
         if run.status in ("cancelling", "pausing"):
             raise ValueError("Cannot retry while cancel is in progress")
+        if (
+            not isinstance(from_task, int)
+            or isinstance(from_task, bool)
+            or (run.tasks and not any(t.index >= from_task and not t.superseded for t in run.tasks))
+        ):
+            raise ValueError(f"No runnable step at or after {from_task!r}")
         # The status flips terminal BEFORE the prior run's finally-block
         # finishes -- git finalize (which removes the worktree) runs after
         # the terminal status is persisted. A retry accepted in that window
@@ -601,13 +635,16 @@ class TaskRunner:
         if prior is not None and not prior.done():
             raise ValueError("Cannot retry while the previous run is still finishing")
 
-        await self._reserve_start(task_id)
+        steps = run.tasks  # a plan edit replaces this list, never edits it in place
+        await self._reserve_start(task_id, run)
         try:
+            if self._runs.get(task_id) is not run:  # deleted while the retry waited
+                raise ValueError(f"Run {task_id} not found")
+            if run.tasks is not steps:  # a plan edit queued ahead replaced the steps it named
+                raise ValueError(f"Run {task_id} changed while the retry waited")
             # Resolve fallible prerequisites before resetting results. After the
             # acknowledged snapshot there must be no await before task handoff.
-            history_key = await self._bound_history_key(
-                run, f"taskrunner:run:{Path(run.spec_path).stem}"
-            )
+            history_key = await self._bound_history_key(run)
             previous_run = (
                 run.status,
                 run.error,
@@ -619,7 +656,8 @@ class TaskRunner:
             previous_tasks = [
                 (task, task.status, task.error, task.result, task.verification, task.attempts)
                 for task in run.tasks
-                if task.index >= from_task
+                # A step a revised plan replaced is never run again, as in execute_plan.
+                if task.index >= from_task and not task.superseded
             ]
             try:
                 for task, *_ in previous_tasks:
@@ -660,10 +698,15 @@ class TaskRunner:
 
         async def _retry() -> None:
             watchdog_task: asyncio.Task | None = None  # type: ignore[type-arg]
+            duration_s = 0.0  # the attempt's awake-clock age, taken as it completes
+            # Pessimistic until the worktree is vouched for, as in execute_plan:
+            # finalize() force-removes run.worktree_path.
+            workspace_lost = bool(run.branch_name)
             try:
                 await self._workflow_rebind(run)
                 if not await self._ensure_resumable_workspace(run, "retry"):
                     return
+                workspace_lost = False
                 await self._notify("Retrying", f"From task {from_task}", run=run)
                 await self._taskq_begin_run(run)
                 watchdog_task = asyncio.create_task(self._watchdog_loop(run))
@@ -671,11 +714,9 @@ class TaskRunner:
                 if run.status == "running" and not self._stopping():
                     run.status = "completed"
                     run.finished_at = time.time()
+                    duration_s = _run_steps._MonotonicAge.of_run_start(run).age(run.started_at)
                     await self._apersist_runs()
-                    passed = sum(1 for t in run.tasks if t.status == TaskStatus.PASSED)
-                    await self._notify(
-                        "Task completed", f"{passed}/{len(run.tasks)} passed", run=run
-                    )
+                    await self._notify("Task completed", format_completion_summary(run), run=run)
             except asyncio.CancelledError:
                 # Always a cancellation, never read as the stop: the stop ends a
                 # run through failures, while a cancel can come from an operator
@@ -693,6 +734,7 @@ class TaskRunner:
                     logger.exception("Retry failed")
                     run.status = "failed"
                     run.error = str(exc)
+                    await self._notify("Error: Task error", str(exc), run=run)
             finally:
                 try:
                     await asyncio.shield(self._cleanup_run_sessions(run))
@@ -724,7 +766,11 @@ class TaskRunner:
                         save_progress(run)
                         await self._apersist_runs()
                         await self._taskq_end_run(run)
-                        await self._workflow_finalize(run)
+                        if run.branch_name and not workspace_lost:
+                            await self._finalize_git(run)
+                        await self._workflow_finalize(run, duration_s=duration_s)
+                        if self._consolidator:
+                            self._consolidator.maybe_consolidate(history_key)
                 finally:
                     if watchdog_task and not watchdog_task.done():
                         watchdog_task.cancel()

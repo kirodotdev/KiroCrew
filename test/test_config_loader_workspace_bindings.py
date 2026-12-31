@@ -968,18 +968,18 @@ class TestEdgeCases:
         cfg = _load_from_dict({})
         assert cfg.memory.embedding_provider == "llama_cpp"
 
-    def test_legacy_ollama_provider_coerces_to_llama_cpp(self) -> None:
-        """Old configs with 'ollama' load fine and coerce to the in-process runtime."""
+    @pytest.mark.parametrize(
+        "provider",
+        [
+            pytest.param("ollama", id="legacy_ollama_provider"),
+            # Embeddings are always on, so the disabled spelling coerces too.
+            pytest.param("none", id="none_provider"),
+        ],
+    )
+    def test_provider_coerces_to_llama_cpp(self, provider: str) -> None:
+        """A config naming a legacy provider loads and runs the in-process runtime."""
         raw_config: dict = {
-            "memory": {"embedding_provider": "ollama"},
-        }
-        cfg = _load_from_dict(raw_config)
-        assert cfg.memory.embedding_provider == "llama_cpp"
-
-    def test_none_provider_coerces_to_llama_cpp(self) -> None:
-        """Embeddings are always-on: a legacy 'none' (the disabled spelling) coerces too."""
-        raw_config: dict = {
-            "memory": {"embedding_provider": "none"},
+            "memory": {"embedding_provider": provider},
         }
         cfg = _load_from_dict(raw_config)
         assert cfg.memory.embedding_provider == "llama_cpp"

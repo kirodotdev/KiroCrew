@@ -257,7 +257,7 @@ class TestTheVetFailsClosed:
 class TestThePersonIsNotReVetted:
     @pytest.mark.asyncio
     async def test_a_caller_no_app_owns_sends_without_the_app_vet(self) -> None:
-        """No app claim is the person, whose surface profile the MCP tool vets."""
+        """No app claim and no key: a direct send by the operator, not asked."""
         slack = _slack()
         state = _state(slack_client=slack, owner_id="U_OWNER")
         gov, patched = _governance(False)
@@ -340,7 +340,7 @@ class TestTheEditLegRefusesAnAppWithoutMessaging:
 
     @pytest.mark.asyncio
     async def test_the_persons_edit_is_not_re_vetted(self) -> None:
-        """No app claim is the person, whose surface profile the MCP tool vets."""
+        """No app claim and no key: a direct edit by the operator, not asked."""
         slack = _slack()
         state = _state(slack_client=slack, owner_id="U_OWNER")
         gov, patched = _governance(False)

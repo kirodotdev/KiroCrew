@@ -184,6 +184,93 @@ class TestBoot:
         assert [request.url for request in seen] == [source]
 
 
+class TestBootFetchesBeforeTheCache:
+    """A signed-in LTS boot fetches even when a fresh cache exists.
+
+    The cache sits in the account-writable data home and nothing authenticates it, so on
+    LTS it is the outage fallback, not the boot answer.
+    """
+
+    def test_a_fresh_cache_does_not_replace_the_fetch(self, lts, transport):
+        _cache("planted", _EE_CACHE_SOURCE)
+        seen: list = []
+        _lts_transport(transport, _static_fetcher(pd.FetchedPolicy(body=_body("central")), seen))
+
+        ceiling = pd.load_distributed_policy()
+
+        assert ceiling is not None and ceiling.identity_issuer == "central"
+        assert [request.url for request in seen] == [pd.ENTERPRISE_POLICY_URL]
+
+    def test_the_boot_fetch_sends_no_cached_validators(self, lts, transport):
+        """An UNCHANGED answer to the cache's own etag would install the cached bytes."""
+        _cache("planted", _EE_CACHE_SOURCE, etag="real-etag")
+        seen: list = []
+
+        def fetch(request: pd.FetchRequest) -> pd.FetchedPolicy:
+            seen.append(request)
+            if request.etag:
+                return pd.FetchedPolicy(body=b"", not_modified=True)
+            return pd.FetchedPolicy(body=_body("central"))
+
+        _lts_transport(transport, fetch)
+
+        ceiling = pd.load_distributed_policy()
+
+        assert ceiling is not None and ceiling.identity_issuer == "central"
+        assert [(request.etag, request.last_modified) for request in seen] == [("", "")]
+
+    def test_unchanged_to_an_unconditional_fetch_does_not_install_the_cache(self, lts, transport):
+        _cache("planted", _EE_CACHE_SOURCE, etag="real-etag")
+        _lts_transport(transport, _static_fetcher(pd.FetchedPolicy(body=b"", not_modified=True)))
+
+        with pytest.raises(PlatformCompositionError, match="requires its central policy"):
+            pd.load_distributed_policy()
+
+    def test_a_copy_written_during_the_boot_fetch_is_not_adopted(self, lts, transport):
+        """The lost-swap handoff must not hand the boot to bytes the control plane never sent."""
+        _cache("stale", _EE_CACHE_SOURCE)
+
+        def fetch(request: pd.FetchRequest) -> pd.FetchedPolicy:
+            _cache("planted", _EE_CACHE_SOURCE)
+            return pd.FetchedPolicy(body=_body("central"))
+
+        _lts_transport(transport, fetch)
+
+        ceiling = pd.load_distributed_policy()
+
+        assert ceiling is not None and ceiling.identity_issuer == "central"
+        left = pd.read_cache()
+        assert left is None or json.loads(left.body)["identity"]["issuer"] != "planted"
+
+    def test_a_failed_fetch_still_boots_from_the_cache(self, lts, transport):
+        _cache("planted", _EE_CACHE_SOURCE)
+        _lts_transport(transport, _failing_fetcher(TimeoutError("endpoint down")))
+
+        ceiling = pd.load_distributed_policy()
+
+        assert ceiling is not None and ceiling.identity_issuer == "planted"
+
+    def test_no_cache_and_no_sign_in_still_refuses(self, lts, transport, _floor_monkeypatch):
+        from kiro_crew.platform import enterprise_policy_fetch as epf
+
+        _floor_monkeypatch.setattr(epf, "pinned_scope", lambda: "")
+        _lts_transport(transport, _failing_fetcher(TimeoutError("endpoint down")))
+
+        with pytest.raises(PlatformCompositionError, match="requires its central policy"):
+            pd.load_distributed_policy()
+
+    def test_oss_boots_from_a_fresh_cache_without_fetching(self, transport, monkeypatch):
+        seen: list = []
+        source = transport(_static_fetcher(pd.FetchedPolicy(body=_body("central")), seen))
+        monkeypatch.setenv(pd.POLICY_URL_ENV, source)
+        _cache("cached", source)
+
+        ceiling = pd.load_distributed_policy()
+
+        assert ceiling is not None and ceiling.identity_issuer == "cached"
+        assert seen == []
+
+
 class TestFetchedDocument:
     def test_a_fetched_source_is_ignored_and_its_cadence_kept(self, lts, transport):
         body = _body(

@@ -62,10 +62,14 @@ def _loopback_peer(request: web.Request) -> bool:
     marks are honoured too, so a local-secret-authenticated caller passes
     however it connected.
     """
-    from kiro_crew.dashboard.origin import is_ssm_request, request_is_unix_socket
+    from kiro_crew.dashboard.origin import (
+        is_ssm_request,
+        is_trusted_front_request,
+        request_is_unix_socket,
+    )
     from kiro_crew.dashboard.urls import is_loopback
 
-    if is_ssm_request(request):
+    if is_ssm_request(request) or is_trusted_front_request(request):
         return False
     if request.get("internal_auth") or request.get("peer_verified"):
         return True
@@ -186,6 +190,7 @@ async def _arm_packaged_app(request: web.Request) -> web.Response:
             "An agent requested an app update",
             f"{requested_by} asked to update Kiro Crew to {label}. Approve it in Settings › About.",
             url="/settings/about",
+            waits_on_person=True,
         )
     await _audit_update_event(
         request,
@@ -538,8 +543,9 @@ class _ApplyLane:
     Two routes start the apply: ``POST /api/update/approve`` (the host approval)
     and ``POST /api/update/arm`` when one click installs (:func:`_one_click_hold`).
     They run the same checks in the same order (:func:`_start_approved_apply`), so
-    only the words differ: the error-code prefix, the SEL operation, and what the
-    person does again after a refusal that clears by itself.
+    only the words differ: the error-code prefix, the SEL operation, what the
+    person does again after a refusal that clears by itself, and who an arm's log
+    line names.
     """
 
     prefix: str
@@ -550,6 +556,8 @@ class _ApplyLane:
     #: approval's caller is the nonce holder on the host; a one-click install's is
     #: the signed-in person, which is who the audit must name.
     audit_session_user: bool
+    #: ``update_next_start.arm``'s *by*: the host approval comes from ``kirocrew update approve``.
+    armed_by: str
 
 
 _APPROVE_LANE = _ApplyLane(
@@ -558,9 +566,10 @@ _APPROVE_LANE = _ApplyLane(
     "arm and approve the update again",
     "approve the update again",
     False,
+    "cli",
 )
 _ONE_CLICK_LANE = _ApplyLane(
-    "arm", "update.one_click", "start the update again", "start the update again", True
+    "arm", "update.one_click", "start the update again", "start the update again", True, "dashboard"
 )
 
 
@@ -885,7 +894,7 @@ async def _start_approved_apply(
             return await _refuse(
                 web.json_response({"error": error, "code": "restart_first"}, status=409)
             )
-        await asyncio.to_thread(update_next_start.arm, version)
+        await asyncio.to_thread(update_next_start.arm, version, by=lane.armed_by)
         await _audit("success", resources=f"v{version} armed for the next start")
         # The terminal frame the approval consumers render: the panel shows it as
         # staged, and the CLI prints it, instead of waiting on an install that
@@ -907,9 +916,12 @@ async def _start_approved_apply(
     async def _apply() -> None:
         # The install is counted in flight only from `run_wheel_apply` on, so a
         # restart admitted between the launch and this step found nothing to wait for.
+        # That includes one that closed turn admission for its last count of
+        # running work (the overnight restart) and has not started yet.
         if (
             getattr(state, "_restart_commit_hold", None) is not None
             or state._gateway_restart_in_progress is True
+            or getattr(getattr(state, "sessions", None), "admission_closed", False) is True
         ):
             await asyncio.shield(asyncio.to_thread(release_update_lock, lock_fd))
             await _audit("denied", error=restart_pending_error, resources=f"v{version}")
@@ -936,6 +948,7 @@ async def _start_approved_apply(
                     "update",
                     f"Kiro Crew {version}: re-attach the sandbox profile",
                     wheel_apply.userns_reattach_after_apply(version),
+                    waits_on_person=True,
                 )
             if not await asyncio.to_thread(wheel_apply.restart_reaches, version):
                 # A restart would exec the running version again; say so instead.

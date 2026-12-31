@@ -1,6 +1,6 @@
 """Tests for the startup cleanup of a dead gateway's tracking-file entries.
 
-``_cleanup_orphaned_mcp_servers`` and ``_cleanup_orphaned_sessions`` read the
+``_cleanup_orphaned_mcp_servers`` and ``cleanup_orphaned_sessions`` read the
 two tracking files, reap what a dead gateway left running, and prune its lines.
 """
 

@@ -20,10 +20,13 @@
  * ChatPage.mobileSingleTopbar.test.tsx) and renders whatever rail it is handed.
  */
 import { useLayoutEffect, useState } from 'react'
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { captureMockDefaults } from './mockDefaults'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useLocation } from 'react-router-dom'
 import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
+import { relayPaneOpened } from '../store/instancesSlice'
+import { noteTransportRejection } from '../api/transportHealth'
 import { renderWithProviders } from './helpers'
 import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import App from '../App'
@@ -125,6 +128,11 @@ const header = () => document.querySelector('header.topbar') as HTMLElement
 /** Ceiling for a wait behind App's React.lazy route boundary. */
 const LAZY_ROUTE = { timeout: 5000 }
 const flowChildren = (el: HTMLElement) => [...el.children].filter(c => !c.className.includes('absolute'))
+
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(restoreApiDefaults)
 
 describe('phone chat page: one top bar', () => {
   it('renders the single-bar variant with the chat page portal targets and none of the old shell controls', async () => {
@@ -405,6 +413,39 @@ describe('phone chat page: one top bar', () => {
     expect(strip).not.toHaveClass('z-[1]')
     await act(async () => { store.dispatch(sseConnected()) })
     expect(screen.queryByTestId('mobile-offline-strip')).toBeNull()
+  })
+
+  it('gives way to the connection banner, so a phone shows one offline sign, and comes back without it', async () => {
+    localStorage.setItem('mc-onboarded', '1')
+    const { store } = renderWithProviders(<App />, { route: '/settings' })
+    await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
+    act(() => { store.dispatch(sseDisconnected()) })
+    expect(screen.getByTestId('mobile-offline-strip')).toBeInTheDocument()
+    act(() => { noteTransportRejection('/api/teams', new TypeError('Failed to fetch'), Date.now()) }) // flake-ok: a send time; only its order with the module's own Date.now() counts
+    expect(screen.getByTestId('connection-banner')).toBeInTheDocument()
+    expect(screen.queryByTestId('mobile-offline-strip')).toBeNull()
+    // A remote crew's pane covers the page and its banner: the strip speaks again.
+    act(() => { store.dispatch(relayPaneOpened({ id: 'crew-a', name: 'A' })) })
+    expect(screen.queryByTestId('connection-banner')).toBeNull()
+    expect(screen.getByTestId('mobile-offline-strip')).toBeInTheDocument()
+  })
+
+  it('announces not signed in, with no gateway or expiry claim, to a browser that never signed in', async () => {
+    localStorage.setItem('mc-onboarded', '1')
+    const { isAuthBannerShown } = await import('../api/client')
+    const { noteNotSignedIn } = await import('../api/signInState')
+    vi.mocked(isAuthBannerShown).mockReturnValue(true)
+    noteNotSignedIn(true)
+    try {
+      const { store } = renderWithProviders(<App />, { route: '/settings' })
+      await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
+      act(() => { store.dispatch(sseDisconnected()) })
+      const status = screen.getByTestId('mobile-offline-sr')
+      expect(status).toHaveTextContent(/not signed in/i)
+      expect(status.textContent).not.toMatch(/gateway|offline|expired/i)
+    } finally {
+      vi.mocked(isAuthBannerShown).mockReturnValue(false)
+    }
   })
 
   it('stays quiet while the socket is down for an expired session, which has its own banner', async () => {

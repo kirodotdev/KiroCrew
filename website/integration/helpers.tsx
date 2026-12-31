@@ -1,1 +1,1 @@
-export { createTestStore, renderWithProviders } from '../src/test/helpers'
+export { createTestStore, renderWithProviders, openSessionSubmenu } from '../src/test/helpers'

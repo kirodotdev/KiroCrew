@@ -96,7 +96,7 @@ describe('RemoteFilesPanel', () => {
     wrap(panel('chat-1', CODER))
     expect(await screen.findByText('Files on Coder MicroVM')).toBeInTheDocument()
     await open(u, /src/, /main\.py/)
-    expect(read).toHaveBeenCalledWith('chat-1', 'src/main.py')
+    expect(read).toHaveBeenCalledWith('chat-1', 'src/main.py', expect.any(AbortSignal))
     expect(await openedEditor()).toHaveValue('print("hi")\n')
     expect(save()).toBeDisabled()
   })
@@ -150,16 +150,16 @@ describe('RemoteFilesPanel', () => {
     await open(u, /src/, /main\.py/)
     await u.type(await openedEditor(), 'x')
     await u.click(save())
-    expect(await screen.findByText(/changed in the workspace, so it was not saved/)).toBeInTheDocument()
+    expect(await screen.findByText(/changed in the workspace\. Copy your edits/)).toBeInTheDocument()
     // Another file: its buffer is not the one in conflict, so no recovery controls act on it.
     await open(u, /README\.md/)
     await u.type(await openedEditor(), 'y')
-    expect(screen.queryByText(/changed in the workspace, so it was not saved/)).toBeNull()
+    expect(screen.queryByText(/changed in the workspace\. Copy your edits/)).toBeNull()
     expect(screen.queryByRole('button', { name: /Copy my edits/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /drops my edits/ })).toBeNull()
     // Back on the conflicted file, its recovery is still offered and copies its own edits.
     await open(u, /main\.py/)
-    expect(await screen.findByText(/changed in the workspace, so it was not saved/)).toBeInTheDocument()
+    expect(await screen.findByText(/changed in the workspace\. Copy your edits/)).toBeInTheDocument()
     const copy = vi.mocked(copyToClipboard).mockResolvedValue(true)
     await u.click(screen.getByRole('button', { name: 'Copy my edits' }))
     expect(copy).toHaveBeenCalledWith('print("hi")\nx')
@@ -239,8 +239,8 @@ describe('RemoteFilesPanel', () => {
     await open(u, /src/, /main\.py/)
     await u.type(await openedEditor(), 'x')
     await u.click(save())
-    expect(await screen.findByText(/changed in the workspace, so it was not saved/)).toBeInTheDocument()
-    expect(screen.getByText(/Your edits are still here/)).toBeInTheDocument()
+    expect(await screen.findByText(/changed in the workspace\. Copy your edits/)).toBeInTheDocument()
+    expect(screen.getByText(/Copy your edits if you want to keep them, then load the new version/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument()
     expect(save()).toBeEnabled()
     // A refused clipboard says so, with no hand-off: the editor holds the only copy.
@@ -265,7 +265,7 @@ describe('RemoteFilesPanel', () => {
     await open(u, /src/, /main\.py/)
     await u.type(await openedEditor(), 'x')
     await u.click(save())
-    await screen.findByText(/changed in the workspace, so it was not saved/)
+    await screen.findByText(/changed in the workspace\. Copy your edits/)
     read.mockResolvedValue({ ...ROOT, path: 'src/main.py', content: 'print("newer")\n', binary: false })
     const calls = read.mock.calls.length
     await u.click(screen.getByRole('button', { name: 'Load workspace version (drops my edits)' }))
@@ -273,7 +273,7 @@ describe('RemoteFilesPanel', () => {
     await u.click(within(dialog).getByRole('button', { name: 'Discard my edits' }))
     await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(calls))
     await waitFor(() => expect(editor()).toHaveValue('print("newer")\n'))
-    expect(screen.queryByText(/changed in the workspace, so it was not saved/)).toBeNull()
+    expect(screen.queryByText(/changed in the workspace\. Copy your edits/)).toBeNull()
   })
 
   it('never offers to save a truncated file', async () => {
@@ -284,7 +284,7 @@ describe('RemoteFilesPanel', () => {
     await open(u, /big\.log/)
     // Said on its own line, not appended to the path (which truncates).
     const notice = await screen.findByRole('status')
-    expect(notice).toHaveTextContent("This file is larger than 256 KB, so only the first 256 KB is shown and it can't be edited here.")
+    expect(notice).toHaveTextContent("This file is larger than 256 KB. Only the first 256 KB is shown, and it can't be edited here.")
     for (const el of screen.getAllByText(/big\.log/)) expect(el).not.toHaveTextContent(/256 KB/)
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
   })
@@ -297,26 +297,6 @@ describe('RemoteFilesPanel', () => {
     expect(await screen.findByText(/The workspace is stopped/)).toBeInTheDocument()
     // The hand-off stays: drafts live in the query cache, so leaving loses nothing.
     expect(screen.getByRole('button', { name: /Ask the agent/ })).toBeInTheDocument()
-  })
-
-  it('shows a refused cloud browse as an error with the hand-off, and no refresh, tree, viewer or terminal', async () => {
-    const list = vi.spyOn(api, 'chatSlotEnvironmentList').mockRejectedValue(
-      new ApiError(409, 'cloud', JSON.stringify({ error: 'cloud', code: 'cloud_sandbox' })),
-    )
-    wrap(<RemoteFilesPanel slot="chat-1" name="Kiro Cloud" workdir="" onOpenTerminal={() => {}} />)
-    // A rejected request is an error (errors-use-error-notice); only a recorded
-    // cloud placement is the neutral notice. Placement -> browser -> listing chain.
-    const notice = await screen.findByRole('alert', {}, { timeout: CHAINED_LISTING_TIMEOUT_MS })
-    // Its own sentence says what failed, so it never reads as the neutral notice.
-    expect(notice).toHaveTextContent("Couldn't open this chat's files")
-    expect(notice).not.toHaveTextContent('This chat runs in a Kiro Cloud Sessions sandbox')
-    expect(within(notice).getByRole('button', { name: /Ask the agent/ })).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull()
-    expect(screen.queryByText(/Select a file to view it/)).toBeNull()
-    expect(screen.queryByRole('tree')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Open a terminal in this workspace' })).toBeNull()
-    // The panel and the root tree share one listing request.
-    expect(list).toHaveBeenCalledTimes(1)
   })
 
   it('keeps a real listing failure as an error with the hand-off', async () => {
@@ -362,7 +342,7 @@ describe('RemoteFilesPanel', () => {
     expect(editor()).toHaveValue('print("hi")\n# draft')
     await u.click(save())
     expect(write).toHaveBeenCalledWith('chat-1', 'README.md', 'print("hi")\n# draft', 'print("hi")\n', '/workspace/w')
-    expect(await screen.findByText(/changed in the workspace, so it was not saved/)).toBeInTheDocument()
+    expect(await screen.findByText(/changed in the workspace\. Copy your edits/)).toBeInTheDocument()
   })
 
   it('applies an in-flight save to its original session after a chat switch', async () => {
@@ -402,6 +382,21 @@ describe('RemoteFilesPanel', () => {
     expect(await openedEditor()).toHaveValue('print("hi")\n draft')
     await u.click(save())
     await waitFor(() => expect(save()).toBeDisabled())
+    expect(unloadBlocked()).toBe(false)
+  })
+
+  it('reads the buffers for the unload guard only on a buffers query event', async () => {
+    mockTree()
+    wrap(panel())
+    expect(await screen.findByText('Files on Remote')).toBeInTheDocument()
+    const qc = clients[clients.length - 1]
+    const findAll = vi.spyOn(qc.getQueryCache(), 'findAll')
+    qc.setQueryData(['unrelated', 1], 1)
+    expect(findAll).not.toHaveBeenCalled()
+    qc.setQueryData(['remote-file-buffers', 'chat-1'], { selected: 'README.md', drafts: { 'README.md': { content: 'b', expected: 'a' } } })
+    expect(findAll).toHaveBeenCalled()
+    expect(unloadBlocked()).toBe(true)
+    qc.setQueryData(['remote-file-buffers', 'chat-1'], { selected: 'README.md', drafts: { 'README.md': { content: 'a', expected: 'a' } } })
     expect(unloadBlocked()).toBe(false)
   })
 
@@ -517,11 +512,11 @@ describe('RemoteGitPanel', () => {
     expect(copied).toHaveTextContent('orig inal.md → copy of.md')
     await u.click(renamed)
     expect(await screen.findByTestId('patch', {}, { timeout: 5000 })).toHaveTextContent('diff --git a/docs/new name.md')
-    expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', 'docs/new name.md', 'docs/old name.md')
-    expect(git).not.toHaveBeenCalledWith('chat-1', 'git_diff', 'docs/old name.md')
+    expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', 'docs/new name.md', 'docs/old name.md', expect.any(AbortSignal))
+    expect(git).not.toHaveBeenCalledWith('chat-1', 'git_diff', 'docs/old name.md', undefined, expect.any(AbortSignal))
     // A copy's source still exists, so its diff is the copy's own.
     await u.click(copied)
-    await waitFor(() => expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', 'copy of.md'))
+    await waitFor(() => expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', 'copy of.md', undefined, expect.any(AbortSignal)))
   })
 
   it('shows a mode-only diff as its header, not as no difference', async () => {
@@ -604,12 +599,12 @@ describe('RemoteGitPanel', () => {
     expect(opened).toHaveAttribute('aria-controls', screen.getByTestId('remote-git-diff').id)
     rerender(<RemoteGitPanel slot="chat-b" name="Remote" />)
     const row = await screen.findByRole('button', { name: 'Modified shared.py' })
-    await waitFor(() => expect(git).toHaveBeenCalledWith('chat-b', 'git_status'))
+    await waitFor(() => expect(git).toHaveBeenCalledWith('chat-b', 'git_status', undefined, undefined, expect.any(AbortSignal)))
     expect(row).toHaveAttribute('aria-expanded', 'false')
     expect(row).not.toHaveAttribute('aria-controls')
     expect(screen.queryByTestId('remote-git-diff')).not.toBeInTheDocument()
     expect(screen.queryByTestId('patch')).not.toBeInTheDocument()
-    expect(git).not.toHaveBeenCalledWith('chat-b', 'git_diff', 'shared.py')
+    expect(git).not.toHaveBeenCalledWith('chat-b', 'git_diff', 'shared.py', undefined, expect.any(AbortSignal))
   })
 
   it.each([
@@ -649,7 +644,7 @@ describe('RemoteGitPanel', () => {
     wrap(<RemoteGitPanel slot="chat-1" name="Remote" />)
     const pill = await screen.findByText('No upstream')
     expect(screen.getByTitle('Current branch (read-only)').textContent).toBe(branch)
-    expect(pill).toHaveAttribute('title', 'This branch has no upstream branch, so there is nothing to compare it with.')
+    expect(pill).toHaveAttribute('title', 'This branch has no upstream branch to compare it with.')
     expect(pill.closest('button')).toBeNull()
     expect(pill.className).not.toMatch(/\b(border|rounded|bg-)/)
     expect(screen.queryByText(/↑|↓/)).not.toBeInTheDocument()
@@ -750,7 +745,7 @@ describe('RemoteGitPanel', () => {
     expect(await screen.findByText('first commit', {}, { timeout: 5000 })).toBeInTheDocument()
     await u.click(screen.getByRole('button', { name: `Modified ${filename}` }))
     expect(await screen.findByTestId('patch', {}, { timeout: 5000 })).toHaveTextContent(`diff --git a/${filename}`)
-    expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', filename)
+    expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', filename, undefined, expect.any(AbortSignal))
   })
 
   it('renders the addition patch for an untracked row', async () => {
@@ -764,7 +759,7 @@ describe('RemoteGitPanel', () => {
     await u.click(await screen.findByRole('button', { name: 'Untracked new.txt' }))
     // The status row selection enables the addition-diff query.
     expect(await screen.findByTestId('patch', {}, { timeout: 5000 })).toHaveTextContent('+entirely new content')
-    expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', 'new.txt')
+    expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', 'new.txt', undefined, expect.any(AbortSignal))
     expect(screen.queryByText('No changes in this file.')).not.toBeInTheDocument()
   })
 
@@ -1214,52 +1209,15 @@ describe('RemoteGitPanel', () => {
   })
 })
 
-describe('recorded cloud placement', () => {
-  it('shows neutral info and makes no browse requests for files', async () => {
-    vi.mocked(api.chatSlotEnvironment).mockResolvedValue({ profile: 'removed-cloud', provider: 'kiro_cloud', profiles: [] })
-    const list = vi.spyOn(api, 'chatSlotEnvironmentList')
-    const read = vi.spyOn(api, 'chatSlotEnvironmentRead')
-    wrap(<RemoteFilesPanel slot="chat-1" name="Kiro Cloud" workdir="" onOpenTerminal={() => {}} />)
-    const notice = await screen.findByRole('status')
-    expect(notice).toHaveAttribute('data-tone', 'info')
-    expect(notice).toHaveTextContent('This chat runs in a Kiro Cloud Sessions sandbox')
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.queryByRole('tree')).toBeNull()
-    expect(screen.queryByRole('button', { name: /terminal/i })).toBeNull()
-    expect(list).not.toHaveBeenCalled()
-    expect(read).not.toHaveBeenCalled()
-  })
-
+describe('placement', () => {
   it('waits for placement before mounting files browse', async () => {
     let finish!: (v: Awaited<ReturnType<typeof api.chatSlotEnvironment>>) => void
     vi.mocked(api.chatSlotEnvironment).mockReturnValue(new Promise(resolve => { finish = resolve }))
     const list = vi.spyOn(api, 'chatSlotEnvironmentList')
-    wrap(<RemoteFilesPanel slot="chat-1" name="Cloud" workdir="" />)
+    wrap(<RemoteFilesPanel slot="chat-1" name="Coder" workdir="/workspace/w" />)
     expect(await screen.findByText('Loading…')).toHaveAttribute('aria-busy', 'true')
     expect(list).not.toHaveBeenCalled()
-    await act(async () => finish({ profile: 'cloud', provider: 'kiro_cloud', profiles: [] }))
-    await screen.findByRole('status')
-    expect(list).not.toHaveBeenCalled()
-  })
-
-  it('re-reads a stale placement after a cloud refusal and settles on the neutral notice', async () => {
-    const placement = vi.mocked(api.chatSlotEnvironment)
-      .mockResolvedValueOnce({ profile: 'dev', provider: 'coder', profiles: [{ id: 'dev', name: 'Coder', provider: 'coder', workdir: '/workspace/w' }] })
-      .mockResolvedValue({ profile: 'cloud', provider: 'kiro_cloud', profiles: [] })
-    vi.spyOn(api, 'chatSlotEnvironmentList').mockRejectedValue(
-      new ApiError(409, 'cloud', JSON.stringify({ error: 'cloud', code: 'cloud_sandbox' })),
-    )
-    wrap(<RemoteFilesPanel slot="chat-1" name="Coder" workdir="/workspace/w" />)
-    // Placement (coder) -> browser -> listing refused -> placement re-read
-    // (kiro_cloud) -> wrapper swaps to the neutral notice: three awaited requests.
-    const notice = await screen.findByRole('status', {}, { timeout: STALE_PLACEMENT_TIMEOUT_MS })
-    expect(notice).toHaveAttribute('data-tone', 'info')
-    expect(notice).toHaveTextContent('This chat runs in a Kiro Cloud Sessions sandbox')
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(placement).toHaveBeenCalledTimes(2)
+    await act(async () => finish({ profile: 'dev', provider: 'coder', profiles: [{ id: 'dev', name: 'Coder', provider: 'coder', workdir: '/workspace/w' }] }))
+    await waitFor(() => expect(list).toHaveBeenCalled())
   })
 })
-
-/** Placement read, browser listing refusal, then the placement re-read the
- * refusal triggers: three awaited requests before the neutral notice renders. */
-const STALE_PLACEMENT_TIMEOUT_MS = 5_000

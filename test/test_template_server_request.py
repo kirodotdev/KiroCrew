@@ -33,6 +33,8 @@ from kiro_crew.mate_capability_catalog import AdditionError as CatalogAdditionEr
 AGENT = {"X-Test-Auth": "internal", "X-Session-Key": SK}
 #: The real caller lookup, which the ``env`` fixture replaces.
 _CALLER_TEMPLATE = tsr._caller_template
+#: The real server lookup, which the ``env`` fixture replaces.
+_RESOLVE_SERVER = capability_catalog.resolve_server
 
 #: The official registry's install plan for "io.example/fetch". Never sent by the agent.
 REGISTRY_ENTRY = {"command": "uvx", "args": ["mcp-server-fetch"]}
@@ -1147,9 +1149,22 @@ def test_an_entry_the_record_cannot_hold_raises_no_card(env, tmp_path, monkeypat
     assert (status, body["code"]) == (400, "entry_not_recordable")
 
 
-# --------------------------------------------------------------------------- #
+def test_a_server_a_change_card_added_to_the_mcp_page_can_be_requested(env, tmp_path, monkeypatch):
+    """The page's mount-only stamp is its bookkeeping, not a key the record refuses."""
+    from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+    from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+
+    stamped = {**GATEWAY_ENTRY, MOUNT_ONLY_KEY: True}
+    monkeypatch.setattr(capability_catalog, "resolve_server", _RESOLVE_SERVER)
+    monkeypatch.setattr(mcp_handlers, "_find_server_spec_anywhere", lambda name: dict(stamped))
+    monkeypatch.setattr(capability_catalog, "_switched_on", lambda name: True)
+    store = CardStore(tmp_path / "c.json")
+    status, card = _run(store, lambda c: _request(c))
+    assert status == 200, card
+    assert card["params"]["entry"] == GATEWAY_ENTRY
+
+
 # Settings > Developer: a managed set on the default agent with no entry
-# --------------------------------------------------------------------------- #
 
 DEFAULT_ADD = "/api/agents/detail/kirocrew/mcp-additions"
 #: The Settings write carries no card: the card middleware binds a card id to a
@@ -1383,6 +1398,27 @@ def test_apply_refuses_a_gateway_entry_that_changed_since_the_card(gateway, tmp_
 
     assert _run(store, go) == (409, "entry_changed")
     assert additions.read_additions("kirocrew-conductor") == {}
+
+
+def test_a_gateway_server_s_query_url_is_masked_on_the_card_and_filled_in_at_apply(
+    gateway, tmp_path
+):
+    gateway["entry"] = {"url": "https://mcp.example.test/mcp?project_ref=prj-4417"}
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        status, card = await _request(c)
+        assert status == 200, card
+        step = card["plan"]["apply"][0]
+        applied = await c.post(step["path"], json=step["body"], headers=_card_headers(card))
+        assert applied.status == 200, await applied.text()
+        return card, store.get(card["id"])
+
+    card, record = _run(store, go)
+    assert card["params"]["entry"] == {"url": "[REDACTED]"}
+    assert "prj-4417" not in json.dumps(card) and "prj-4417" not in json.dumps(record)
+    recorded = dict(additions.read_additions("kirocrew-conductor")["files"].entry)
+    assert recorded == {"url": "https://mcp.example.test/mcp?project_ref=prj-4417"}
 
 
 def test_a_setting_value_repeated_in_an_argument_is_not_copied(gateway, tmp_path):

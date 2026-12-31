@@ -77,3 +77,24 @@ def test_unreadable_refresh_state_degrades_keeps_file_and_recovers(tmp_path, mon
 def test_missing_files_still_start_empty(tmp_path):
     assert RefreshStateManager(state_path=tmp_path / "rt.json").degraded_reason() == ""
     assert _ta.RevokedNonceStore(state_path=tmp_path / "n.json").readable() is True
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b'{"revoked_nonces": [{"nonce": "\xff", "exp": 1}]}',
+        b"[]",
+        b"null",
+        b'{"revoked_nonces": null}',
+        b'{"revoked_nonces": {}}',
+    ],
+    ids=["invalid-utf8", "list-root", "null-root", "null-entries", "object-entries"],
+)
+def test_damaged_revoked_nonce_store_fails_closed_and_keeps_file(tmp_path, caplog, content):
+    state = tmp_path / "n.json"
+    state.write_bytes(content)
+    store = _ta.RevokedNonceStore(state_path=state)  # the gateway builds this at start
+    assert "revoked-nonce store; failing closed" in caplog.text
+    assert store.readable() is False
+    assert store.revoke("n1", 4102444800.0) is False
+    assert state.read_bytes() == content

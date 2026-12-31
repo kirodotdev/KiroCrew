@@ -343,9 +343,7 @@ def test_a_builder_with_no_loop_keeps_the_baseline(tmp_path, tree, enabled, monk
     assert decide.calls == []
 
 
-# ---------------------------------------------------------------------------
 # The prior turns: read from the session's own transcript, on this thread
-# ---------------------------------------------------------------------------
 
 
 def _transcript(tmp_path, *rows):

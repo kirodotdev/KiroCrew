@@ -25,7 +25,7 @@ vi.mock('../chat/command-center/CrewWorkerList', () => ({
   crewWorkersQueryKey: (root: string) => ['crew-workers', root] as const,
   // `rootPaused` follows `paused` unless a case sets it: a root a Resume released.
   useCrewWorkerSummary: (root: string) => ({
-    paused: false, workers: [], failed: false, savedTitle: '', lastWorkers: undefined, closedOmitted: 0,
+    paused: false, workers: [], failed: false, savedTitle: '', lastWorkers: undefined, closedOmitted: 0, pausedAt: '',
     rootPaused: summary.byRoot[root]?.paused ?? false,
     ...summary.byRoot[root],
   }),
@@ -64,6 +64,22 @@ describe('CrewBotPauseControl', () => {
       'Its Heartbeat, check-ins and own schedules skip, and messages wait, until you resume it.',
       'Not held: a scheduled run already going, a schedule that runs several agents in turn, and chats that run this bot elsewhere.',
     ].join('\n\n'))
+  })
+
+  it('does not count a running app wake turn among the workers Pause stops', async () => {
+    summary.byRoot['member-ada'] = { paused: false, workers: [{ status: 'working' }, { status: 'working', woken_by: 'Kiro Software Factory' } as { status: string }] }
+    show(<CrewBotPauseControl slug="ada" threadKey="member-ada" threadOpen />)
+    fireEvent.click(screen.getByTestId('crew-profile-pause-button'))
+    await waitFor(() => expect(confirm.asked).toHaveLength(1))
+    expect(confirm.asked[0].body).toContain('It stops its current turn and 1 running worker now.')
+  })
+
+  it('counts the workers whose turn or background command Pause stops', async () => {
+    summary.byRoot['member-ada'] = { paused: false, workers: [{ status: 'working', pause_stops: true }, { status: 'working', pause_stops: false }] as { status: string }[] }
+    show(<CrewBotPauseControl slug="ada" threadKey="member-ada" threadOpen />)
+    fireEvent.click(screen.getByTestId('crew-profile-pause-button'))
+    await waitFor(() => expect(confirm.asked).toHaveLength(1))
+    expect(confirm.asked[0].body).toContain('It stops its current turn and 1 running worker now.')
   })
 
   it('pauses nothing when the person cancels', async () => {

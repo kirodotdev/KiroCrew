@@ -30,7 +30,7 @@ from kiro_crew.skills import SkillsLoader
 SLOT = "chat-ledger-reinject-1"
 SESSION_KEY = f"dashboard:{SLOT}"
 # build_message folds em dashes to "--" in the final prompt.
-HEADER = "[REINJECTED AFTER COMPACTION -- work ledger]"
+HEADER = "[REINJECTED AFTER COMPACTION -- session ledger]"
 GOAL = "LEDGER-GOAL-PROOF-4b1e"
 
 

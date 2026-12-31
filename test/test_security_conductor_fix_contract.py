@@ -34,6 +34,8 @@ from pathlib import Path
 import pytest
 from skill_script_helpers import load_skill_script
 
+from kiro_crew.testing.wait import default_timeout
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILL_DIR = REPO_ROOT / "src" / "kiro_crew" / "builtin_skills" / "security-conductor"
 SCRIPT = SKILL_DIR / "scripts" / "check_fix_contract.py"
@@ -149,7 +151,7 @@ def build_repo(
     ``<merge-base>..HEAD`` reports; ``staged`` is written and added to the index but
     never committed, which is how an untracked proof-of-concept copy reaches the
     gate. The remote ref is written by hand because the default base is
-    ``origin/main`` and a scratch repository has no remote.
+    ``refs/remotes/origin/main`` and a scratch repository has no remote.
 
     Shared with the ``verify_fix.py`` suite: both need a checkout git can answer
     about, and a second copy of this would be a second thing to keep correct.
@@ -203,7 +205,7 @@ def run(worktree: Path, *extra: str) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=120,
+        timeout=default_timeout(),
         cwd=str(worktree.parent),
     )
 
@@ -529,9 +531,20 @@ class TestTheBaseIsTheCallersAlone:
         result = run(worktree)
         assert result.returncode == EXIT_VIOLATED, result.stdout
         body = payload(result)
-        assert body["base"] == "origin/main"
+        assert body["base"] == "refs/remotes/origin/main"
         assert body["violations"]["outside_allowed"] == ["src/kiro_crew/security.py"]
         assert "base" not in body["contract"]
+
+    def test_a_local_branch_named_origin_main_does_not_move_the_base(self, repo) -> None:
+        """git reads a short ``origin/main`` as a local branch of that name first, and
+        one at the fix's own tip would drop every committed change from the judged
+        range."""
+        worktree = repo("namesake", committed=("src/kiro_crew/security.py",))
+        write_contract(worktree, CONTRACT)
+        git(worktree, "branch", "origin/main", "HEAD")
+        result = run(worktree)
+        assert result.returncode == EXIT_VIOLATED, result.stdout
+        assert payload(result)["violations"]["outside_allowed"] == ["src/kiro_crew/security.py"]
 
     def test_an_explicit_base_is_used(self, repo) -> None:
         worktree = repo("explicit-base", committed=("test/test_x.py",))
@@ -541,7 +554,7 @@ class TestTheBaseIsTheCallersAlone:
         assert payload(result)["base"] == "refs/remotes/origin/main"
 
     def test_the_default_is_origin_main(self, mod) -> None:
-        assert mod.DEFAULT_BASE == "origin/main"
+        assert mod.DEFAULT_BASE == "refs/remotes/origin/main"
 
 
 class TestInvalidInputIsTwoNotAVerdict:
@@ -671,3 +684,33 @@ class TestAnUnstagedEditIsStillTheFix:
         assert body["violations"]["outside_allowed"] == [".gitignore"]
         assert "scratch/probe.py" not in body["changed"]
         assert "scratch/probe.py" not in body["ignored"]
+
+
+class TestGitIsTheOneOnPath:
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows program lookup only")
+    def test_a_git_exe_in_the_worktree_does_not_answer_the_check(self, repo) -> None:
+        """``verify_fix.py`` runs this script with the worktree as its working folder.
+
+        Its child environment does not carry Windows' setting that keeps a bare
+        program name out of the working folder, so a ``git.exe`` planted there
+        would answer every git call. Only the real git lists that file as changed.
+        """
+        worktree = repo("planted-git", committed=("test/test_x.py",), contract=CONTRACT)
+        whoami = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "whoami.exe"
+        shutil.copyfile(whoami, worktree / "git.exe")
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"
+        }
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--worktree", str(worktree)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+            cwd=str(worktree),
+            env=env,
+        )
+        assert result.returncode == EXIT_VIOLATED, result.stdout + result.stderr
+        assert payload(result)["violations"]["outside_allowed"] == ["git.exe"]

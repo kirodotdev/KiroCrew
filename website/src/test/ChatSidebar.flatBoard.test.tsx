@@ -218,12 +218,10 @@ describe('flat view inside the board', () => {
     // lane tells the user the press goes somewhere it does not. And with a board
     // configured the toggle flattens INSIDE each column, so it must still not promise
     // "all chats without folders" (one combined list).
-    expect(toggle.getAttribute('title')).toBe('Switch to flat view (hide folders in the board columns)')
     expect(toggle.getAttribute('aria-label')).toBe('Switch to flat view (hide folders in the board columns)')
     fireEvent.click(toggle)
     const on = getByTestId('flat-view-toggle')
-    expect(on.getAttribute('title')).toBe('Show folders in the board columns')
-    // The aria-label mirrors the tooltip rather than paraphrasing it.
+    // The hint shows this same name, so there is one string to keep right.
     expect(on.getAttribute('aria-label')).toBe('Show folders in the board columns')
   })
 
@@ -238,11 +236,13 @@ describe('flat view inside the board', () => {
 
   it('creating a folder while flat view is on exits flat view so the folder is visible', async () => {
     safeSetItem('mc-sidebar-flat-view', '1')
-    const { container, getByTestId } = renderSidebar()
+    const { container, findByTestId } = renderSidebar()
     // Flat view active: no folder blocks inside the lane.
     expect(within(columnEl(container, 'col-all')).queryByText('Alpha')).toBeNull()
     fireEvent.click(within(columnEl(container, 'col-all')).getByTestId('column-new-folder-col-all'))
-    fireEvent.click(getByTestId('stub-folder-modal-submit'))
+    // FolderConfigModal is a lazy import (folderModal.tsx): wait past the
+    // default 1 s for its chunk on a loaded worker.
+    fireEvent.click(await findByTestId('stub-folder-modal-submit', {}, { timeout: 5000 }))
     // Create succeeded -> flat view exits: folder blocks render again and the
     // persisted preference is cleared.
     await waitFor(() => {

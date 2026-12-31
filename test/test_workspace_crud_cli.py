@@ -512,24 +512,30 @@ class TestWorkspaceUpdate:
 class TestWorkspaceDelete:
     """Test ``kirocrew workspace delete`` error paths."""
 
-    def test_delete_default_workspace_exits_nonzero(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    @pytest.mark.parametrize(
+        "name, error",
+        [
+            # Req 5.9
+            pytest.param("default", "cannot delete default workspace", id="default"),
+            # Req 5.11
+            pytest.param("nonexistent", "not found", id="nonexistent"),
+        ],
+    )
+    def test_delete_workspace_exits_nonzero(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, error: str
     ) -> None:
-        """Req 5.9: delete default workspace → stderr + exit 1."""
+        """Deleting the default or a missing workspace → stderr + exit 1."""
         cfg_path = _write_config(tmp_path, _base_config())
         with (
             unittest.mock.patch("kiro_crew.config.loader.config_path", return_value=cfg_path),
-            unittest.mock.patch(
-                "sys.argv",
-                ["kirocrew", "workspace", "delete", "default"],
-            ),
+            unittest.mock.patch("sys.argv", ["kirocrew", "workspace", "delete", name]),
             pytest.raises(SystemExit) as exc_info,
         ):
             main()
 
         assert exc_info.value.code == 1
         err = capsys.readouterr().err
-        assert "cannot delete default workspace" in err
+        assert error in err
 
     def test_delete_agent_referenced_workspace_exits_nonzero(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -559,25 +565,6 @@ class TestWorkspaceDelete:
         err = capsys.readouterr().err
         assert "referenced by agents" in err
         assert "oncall-agent" in err
-
-    def test_delete_nonexistent_workspace_exits_nonzero(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """Req 5.11: non-existent workspace → stderr + exit 1."""
-        cfg_path = _write_config(tmp_path, _base_config())
-        with (
-            unittest.mock.patch("kiro_crew.config.loader.config_path", return_value=cfg_path),
-            unittest.mock.patch(
-                "sys.argv",
-                ["kirocrew", "workspace", "delete", "nonexistent"],
-            ),
-            pytest.raises(SystemExit) as exc_info,
-        ):
-            main()
-
-        assert exc_info.value.code == 1
-        err = capsys.readouterr().err
-        assert "not found" in err
 
 
 class TestWorkspaceDirContainmentMessage:

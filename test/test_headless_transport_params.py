@@ -19,9 +19,7 @@ from __future__ import annotations
 
 import pytest
 
-# ---------------------------------------------------------------------------
 # What decides that a crew is chatted with rather than embedded
-# ---------------------------------------------------------------------------
 #
 # ``registry.is_headless_provisioner`` is the one judge, and the connect path and
 # the self-heal prime already ask it. These cover the sites it could not reach,

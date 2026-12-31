@@ -4,8 +4,10 @@
  * panel. The recap is records-only, with no model-written summary.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { act, cleanup, render, screen, fireEvent, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { createTestStore } from '../../test/helpers'
 import type { ChatSlot, CrewWorker, CrewWorkerRecap } from '../../types'
 
 const crewWorkers = vi.fn()
@@ -23,6 +25,7 @@ vi.mock('../../api/client', () => ({
 
 import MateSessionsList, { MateSessionRecap, RecapBody } from './MateSessionsList'
 import { ApiError } from '../../api/apiError'
+import { browserLiveStore } from '../../hooks/useBrowserLive'
 
 const MATE = 'dm-ada'
 
@@ -36,15 +39,17 @@ const RECAP: CrewWorkerRecap = {
   summary: 'Draft done; waiting on the changelog owner.', decision: 'Ship the short version first.',
   pr: 42, pr_url: 'https://github.com/kirodotdev/KiroCrew/pull/42', artifacts: {},
   last_update: '2026-11-03T05:00:00Z',
-  open_approvals: 1, approvals: [{ tool: 'Shell', requested_at: '' }], open_questions: 2, live: true,
+  open_approvals: 1, approvals: [{ tool: 'Shell', requested_at: '' }], open_questions: 2, task: '', task_at: '', live: true,
 }
 
-function mount(live: Partial<ChatSlot>[] = [], onOpen: (w: CrewWorker) => void = () => {}) {
+function mount(live: Partial<ChatSlot>[] = [], onOpen: (w: CrewWorker) => void = () => {}, onWatch?: (w: CrewWorker) => void) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
-      <MateSessionsList root={MATE} mateName="Ada" liveSlots={live as ChatSlot[]} slotsLoaded
-        empty={<p data-testid="empty">empty</p>} onOpen={onOpen} />
+      <Provider store={createTestStore()}>
+        <MateSessionsList root={MATE} mateName="Ada" liveSlots={live as ChatSlot[]} slotsLoaded
+          empty={<p data-testid="empty">empty</p>} onOpen={onOpen} onWatch={onWatch} />
+      </Provider>
     </QueryClientProvider>,
   )
 }
@@ -105,7 +110,9 @@ describe('MateSessionsList', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={qc}>
-        <MateSessionsList root="" mateName="Ada" liveSlots={[]} slotsLoaded empty={<p data-testid="empty">empty</p>} />
+        <Provider store={createTestStore()}>
+          <MateSessionsList root="" mateName="Ada" liveSlots={[]} slotsLoaded empty={<p data-testid="empty">empty</p>} />
+        </Provider>
       </QueryClientProvider>,
     )
     expect(screen.getByTestId('empty')).toBeTruthy()
@@ -141,6 +148,50 @@ describe('MateSessionsList', () => {
   })
 })
 
+describe('MateSessionsList Live', () => {
+  const browse = (key: string, state: string) => act(() => {
+    browserLiveStore.applyEvent({ session_key: key, turn_id: `t-${key}`, state, url: 'https://example.com/docs' })
+  })
+  const rowOf = (title: string) => screen.getByText(title).closest('li') as HTMLElement
+  // Unmount first: a reset's notify() would re-render the mounted rows outside act().
+  afterEach(() => { cleanup(); browserLiveStore.__resetForTests() })
+
+  it('offers Live on a row whose session is browsing now, named after that row, and hands it to the host', async () => {
+    crewWorkers.mockResolvedValue({ root: MATE, workers: [
+      worker('m1', { title: 'Read the docs', group: 'working', status: 'working' }),
+      worker('m2', { title: 'Check the links', group: 'working', status: 'working' }),
+    ] })
+    browse('m1', 'live')
+    browse('m2', 'live')
+    browse('m2', 'done')
+    const onOpen = vi.fn()
+    const onWatch = vi.fn()
+    mount([], onOpen, onWatch)
+    await screen.findByText('Read the docs')
+    const live = within(rowOf('Read the docs')).getByTestId('mate-session-watch')
+    expect(live).toHaveTextContent('Live')
+    // The visible word first, then the row's title.
+    expect(live).toHaveAccessibleName('Live Read the docs')
+    expect(live).toHaveAccessibleDescription('Expand the live view')
+    // A finished turn offers nothing.
+    expect(within(rowOf('Check the links')).queryByTestId('mate-session-watch')).toBeNull()
+    fireEvent.click(live)
+    expect(onWatch).toHaveBeenCalledWith(expect.objectContaining({ key: 'm1' }))
+    expect(onOpen).not.toHaveBeenCalled()
+    // The turn ends: Live goes.
+    browse('m1', 'done')
+    expect(screen.queryByTestId('mate-session-watch')).toBeNull()
+  })
+
+  it('offers no Live where the host passes no onWatch (the Profile card)', async () => {
+    crewWorkers.mockResolvedValue({ root: MATE, workers: [worker('m1', { title: 'Read the docs', group: 'working', status: 'working' })] })
+    browse('m1', 'live')
+    mount()
+    await screen.findByText('Read the docs')
+    expect(screen.queryByTestId('mate-session-watch')).toBeNull()
+  })
+})
+
 describe('MateSessionsList polling', () => {
   it('keeps reading a mate that is not a root yet, and stops on a route that is not served', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -172,6 +223,14 @@ describe('RecapBody', () => {
     const qc = new QueryClient()
     return render(<QueryClientProvider client={qc}><RecapBody recap={recap} rowTitle={rowTitle} /></QueryClientProvider>)
   }
+
+  it('shows the task the Bot last gave a session with no report, never "No report yet"', () => {
+    const empty = { ...RECAP, status: '', reason: '', state: '', summary: '', decision: '', pr: null, pr_url: '', last_update: '', open_approvals: 0, approvals: [], open_questions: 0 }
+    body({ ...empty, task: 'Fix the flaky test', task_at: '2026-11-06T02:00:00Z' })
+    const r = screen.getByTestId('mate-recap')
+    expect(r.textContent).toContain('Last task givenFix the flaky test')
+    expect(within(r).queryByTestId('mate-recap-empty')).toBeNull()
+  })
 
   it('renders exactly the RFC table\'s lines', () => {
     body(RECAP)

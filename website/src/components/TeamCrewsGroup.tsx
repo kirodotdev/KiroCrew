@@ -14,9 +14,11 @@
  * Connect hands only the endpoint ID on: in the desktop app to the shell, which
  * shows that Crew as a tab in the main window (a shell without the pane calls
  * opens a window of its own); in a browser to the gateway, which answers the URL
- * of a new tab it relays the Crew on. Only a click opens one. A Team Crew
- * is not a destination in this dashboard: its rows are plain menu items, never
- * pinned, never in the stable order and never in the unread count.
+ * of a new tab it relays the Crew on. Only a click opens one. A Team Crew's rows
+ * are plain menu items, never in the stable order and never in the unread count.
+ * Where the Crew opens as a tab in this window (`relayPaneBridge`), its row has a
+ * pin beside it, as an SSH Crew's row does: pinned, the Crew keeps a header chip
+ * whether or not its tab is open, and choosing that chip opens or shows it.
  *
  * Loaded lazily from the top bar, so the relay hook stays out of the app core.
  * An SSH Crew's own switcher, which is the one on screen while that Crew is in
@@ -27,7 +29,7 @@ import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Check, ExternalLink, Lock, Users } from 'lucide-react'
+import { Check, ExternalLink, Lock, Pin, Users } from 'lucide-react'
 import type { RelayCrewEntry } from '../api/client'
 import {
   clearRelayCrewsUnseen, isRelayCrewOnline, isSignedOutRefusal, noteRelayCrewsWatched, openRelayCrewTab, recordRelayCrewsSeen, relayCrewStatusText,
@@ -35,7 +37,7 @@ import {
 } from '../hooks/useRelayViewerCrews'
 import { useAppDispatch, useAppSelector } from '../store'
 import { relayOpenRequests, relayPaneBridge, useRelayTabs } from '../lib/relayCrewPanes'
-import InstanceTabBar from './InstanceTabBar'
+import InstanceTabBar, { relayCrewPinId, useCrewPins } from './InstanceTabBar'
 import { DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from './ui/dropdown-menu'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
 import { i18nT } from '../i18n/t'
@@ -84,10 +86,14 @@ function KiroSignInMenuItem() {
 /** One Team Crew. A failed Open keeps the menu open and shows why under the row.
  *  The agent hand-off is a sibling menu item, so the keyboard reaches it. The row
  *  has no close of its own: an open pane past the warm cap closes by itself. */
-function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindowMark = !relayPaneBridge() }: {
+function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindowMark = !relayPaneBridge(), pinned = false, onTogglePin }: {
   crew: RelayCrewEntry
   refusal: { text: string; code?: string } | undefined
   onOpen: (endpointId: string) => void
+  /** Pinned to the header as a chip. */
+  pinned?: boolean
+  /** Set where the row can be pinned: draws the pin beside it. */
+  onTogglePin?: () => void
   /** The Crew opens in a window of its own, so the row says so. */
   ownWindowMark?: boolean
   /** Brings this Crew's open tab forward; set while it is open. */
@@ -107,6 +113,9 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindo
   const row = ROW[state]
   const stateId = `relay-crew-state-${crew.endpointId}`
   const statusId = `relay-crew-status-${crew.endpointId}`
+  const pinLabel = pinned
+    ? t('components.instanceTabBar.unpin_crew', { name: crew.name })
+    : t('components.instanceTabBar.pin_crew', { name: crew.name })
   return (
     <>
       <div className="flex items-center">
@@ -170,6 +179,28 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindo
           </span>
         )}
       </DropdownMenuItem>
+      {/* The pin is a sibling item sharing the row, as on an SSH Crew's row
+          (InstanceTabBar's SwitcherRow): one menuitemcheckbox the keyboard
+          reaches, toggled from `onSelect`, keeping the menu open. */}
+      {onTogglePin && (
+        <DropdownMenuItem
+          className="shrink-0"
+          role="menuitemcheckbox"
+          aria-checked={pinned}
+          data-testid={`relay-crew-pin-${crew.endpointId}`}
+          title={pinLabel}
+          aria-label={pinLabel}
+          onSelect={(e: Event) => {
+            e.preventDefault()
+            onTogglePin()
+          }}
+        >
+          {/* Padding and centring ride a wrapper: they are the item primitive's own to set. */}
+          <span className="flex justify-center">
+            <Pin className={`lucide-inline shrink-0 ${pinned ? 'text-accent fill-current' : 'text-muted'}`} aria-hidden />
+          </span>
+        </DropdownMenuItem>
+      )}
       </div>
       {refusal && (isSignedOutRefusal(refusal.code) ? (
         // Signed out is a state with a way forward, not a failure: no alert, no
@@ -242,6 +273,10 @@ export function TeamCrewsGroup({ crews, failed = false, offDomain = false, close
   }, [queryClient])
   const relayTabs = useRelayTabs()
   const relayActive = useAppSelector(s => s.instances?.relayActive ?? null)
+  const [crewPins, toggleCrewPin] = useCrewPins()
+  // Only where the Crew opens as a tab in this window: a Crew that opens a window
+  // of its own has no place in this window's header to come back to.
+  const pinnable = !!relayPaneBridge()
   const onOpen = useCallback((endpointId: string) => {
     setRefusals(prev => {
       const { [endpointId]: _dropped, ...rest } = prev
@@ -294,6 +329,8 @@ export function TeamCrewsGroup({ crews, failed = false, offDomain = false, close
               key={c.endpointId} crew={c} refusal={refusals[c.endpointId]} onOpen={onOpen}
               onShow={relayTabs.tabs.some(tab => tab.id === c.endpointId) ? () => { relayTabs.select(c.endpointId); close() } : undefined}
               current={relayActive === c.endpointId}
+              pinned={pinnable && crewPins.has(relayCrewPinId(c.endpointId))}
+              onTogglePin={pinnable ? () => toggleCrewPin(relayCrewPinId(c.endpointId)) : undefined}
             />
           ))}
     </div>
@@ -348,7 +385,7 @@ export function EmbeddedTeamCrewsGroup({ crews, failed = false, close, headed = 
  *  the group has a Crew to show or a signed-in account to say none is shared with. */
 export default function TeamCrewsSwitcher({ variant, compact = false }: { variant: 'strip' | 'inline'; compact?: boolean }) {
   const { hidden, crews, account, failed, offDomain, refreshOnOpen } = useRelayViewerCrews()
-  const [openRefusal, dismissOpenRefusal] = useOpenFromNote(crews)
+  const [openRefusal, dismissOpenRefusal, openCrew] = useOpenFromNote(crews)
   // The hook sends an account only with a loaded list.
   const accountLabel = account ? accountProviderLabel(account.accountType, account.startUrl) : ''
   const showGroup = !(hidden || (crews.length === 0 && !accountLabel && !failed && !offDomain))
@@ -360,6 +397,10 @@ export default function TeamCrewsSwitcher({ variant, compact = false }: { varian
       variant={variant}
       compact={compact}
       listedRelayCrews={listedRelayCrews}
+      // A pinned Crew's chip opens it as its row would, and a refusal says why in
+      // the top bar, where an open from a note says it.
+      pinnableRelayCrews={showGroup && relayPaneBridge() ? crews : undefined}
+      onOpenRelayCrew={openCrew}
       extraNew={!hidden && crews.some(c => c.unseen)}
       // Nothing while hidden or loading, or for an empty list with no account
       // label, so the bar stays as it is without the relay. A loaded empty list with an
@@ -396,7 +437,7 @@ export default function TeamCrewsSwitcher({ variant, compact = false }: { varian
  *  Nothing waits for a list read: the gateway lists the Crews again on every
  *  open and refuses one that isn't granted (or a signed-out account), so an
  *  open is sent at once and a later sign-in brings nothing back. */
-function useOpenFromNote(crews: RelayCrewEntry[]): [string | null, () => void] {
+function useOpenFromNote(crews: RelayCrewEntry[]): [string | null, () => void, (endpointId: string) => void] {
   const [params, setParams] = useSearchParams()
   const renderedLocationIsCurrent = useRenderedLocationIsCurrent()
   const queryClient = useQueryClient()
@@ -447,5 +488,5 @@ function useOpenFromNote(crews: RelayCrewEntry[]): [string | null, () => void] {
     }, { replace: true })
     openCrew(wanted)
   }, [wanted, setParams, openCrew, renderedLocationIsCurrent])
-  return [refusal, () => setRefusal(null)]
+  return [refusal, () => setRefusal(null), openCrew]
 }

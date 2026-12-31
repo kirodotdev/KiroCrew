@@ -102,14 +102,19 @@ def _api_port() -> int:
 def _api_base() -> str:
     """Gateway API base URL, resolved on first use and cached.
 
-    Pinned to the IPv4 literal ``127.0.0.1`` rather than ``localhost``: these
-    requests carry ``X-Internal-Secret``, and a hostname lookup could resolve
-    to ``::1`` where a different (possibly foreign) process may be listening —
-    the gateway itself binds IPv4 loopback. Mirrors ``cli_server._CLI_LOOPBACK``.
+    Pinned to a loopback literal rather than ``localhost``: these requests carry
+    ``X-Internal-Secret``, and a hostname lookup could resolve to the loopback
+    family the gateway does not hold, where a different (possibly foreign)
+    process may be listening. The literal is ``loopback_dial_host(port)``: ``::1`` when
+    the gateway exported ``KIROCREW_BOUND_HOST=::1`` for this port (it holds only
+    IPv6 loopback), else ``127.0.0.1``. Mirrors the CLI's own dial host.
     """
+    from kiro_crew.loopback_http import loopback_url_host
+
     global _API
     if _API is None:
-        base = f"http://127.0.0.1:{_api_port()}"
+        port = _api_port()
+        base = f"http://{loopback_url_host(port)}:{port}"
         if _API_PORT is None:
             # Port resolution fell through to the default — do not pin a URL
             # built on no evidence (see _api_port).
@@ -162,25 +167,28 @@ def _resolve_api_target() -> tuple[str, str]:
 
     ``_api_base`` and ``_api_unix_socket`` are correct for callers that want one
     of the two, but a request needs BOTH, and on a marker-discovered port
-    neither is cached — so asking each of them ran the discovery chain twice
-    for a single attempt. Two forks of ``lsof`` per gateway call is the cost;
-    the correctness half is that the two answers are independent, and the
+    neither is cached — so asking each of them would run the discovery chain
+    twice to find one attempt's target. One extra ownership proof per attempt is
+    the cost; the correctness half is that the two answers are independent, and the
     marker rule exists precisely because the answer can change between them. A
     gateway that exits and is replaced mid-attempt would leave the TCP base
     naming one gateway and the unix socket another — and ``loopback_urlopen``
     PREFERS the socket, so the component actually carrying the request is the
     one ``_send``'s replay guard never inspected.
 
-    Resolving once and deriving both halves from that single port restores the
+    Resolving once and deriving both halves from that single port keeps the
     "both transports derive from one resolution" invariant the cache comment
-    and :func:`_invalidate_api_base` already claim.
+    and :func:`_invalidate_api_base` state.
 
     This does NOT weaken the ownership proof. The proof is per ATTEMPT, not per
     process: a marker resolution is still never pinned, every attempt still
     re-runs the chain, and the replay in :func:`_send` resolves a FRESH pair
-    rather than reusing the refused one. What changes is that one attempt now
-    proves ownership once instead of twice.
+    rather than reusing the refused one. Finding an attempt's target proves
+    ownership once, not twice; the verb's ``_internal_secret`` read resolves the
+    port separately.
     """
+    from kiro_crew.loopback_http import loopback_url_host
+
     global _API, _API_UNIX_SOCKET
     if _API is not None and _API_UNIX_SOCKET is not None:
         # Answer exactly what the standalone getters would. Do not also require
@@ -188,7 +196,7 @@ def _resolve_api_target() -> tuple[str, str]:
         # holds, and tests pre-seed these two directly.
         return _API, _API_UNIX_SOCKET
     port = _api_port()
-    base = f"http://127.0.0.1:{port}"
+    base = f"http://{loopback_url_host(port)}:{port}"
     sock = _socket_path_for(port)
     if _API_PORT is not None:
         # Stable source (env / bound / config): pin exactly as the individual
@@ -269,11 +277,13 @@ def _replay_target(refused_base: str) -> tuple[str, str] | None:
     when a replay is allowed. ``None`` means "do not replay", not "report this
     particular text".
     """
+    from kiro_crew.loopback_http import loopback_url_host
+
     _invalidate_api_base()
     port, source = _resolve_api_port()
     if source == "default":
         return None
-    base = f"http://127.0.0.1:{port}"
+    base = f"http://{loopback_url_host(port)}:{port}"
     if base == refused_base:
         return None
     return base, _socket_path_for(port)
@@ -365,11 +375,13 @@ def _reverify_refused_target(refused_base: str) -> tuple[str, str] | None:
     was checked, keeping :func:`_resolve_api_target`'s "both transports derive
     from one resolution" invariant.
     """
+    from kiro_crew.loopback_http import loopback_url_host
+
     _invalidate_api_base()
     port, source = _resolve_api_port()
     if source == "default":
         return None
-    base = f"http://127.0.0.1:{port}"
+    base = f"http://{loopback_url_host(port)}:{port}"
     if base != refused_base:
         return None
     # Cheapest checks first: the two above are string work, this one forks a
@@ -383,15 +395,14 @@ def _internal_secret() -> str:
     """Credential for the gateway this client will dial, paired to its port.
 
     Thin wrapper over ``config.loader.read_local_secret``, which owns the
-    per-listener-then-shared order. The port is passed rather than re-resolved
-    because ``_api_port`` already resolved and cached it for this process. The
-    dial host is the IPv4 loopback literal every ``_api_base`` in this module
-    addresses, so the credential is resolved for that listener and refuses when
-    the address-keyed entry is absent rather than falling back to the port-keyed
-    read.
+    per-listener-then-shared order. Resolve the port once and select the
+    credential for the same loopback family that ``_api_base`` would dial.
     """
+    from kiro_crew.loopback_http import loopback_dial_host
+
     try:
-        return read_local_secret(_api_port(), dial_host="127.0.0.1")
+        port = _api_port()
+        return read_local_secret(port, dial_host=loopback_dial_host(port))
     except Exception:
         return ""
 
@@ -427,7 +438,6 @@ def _caller_header() -> dict[str, str]:
     authenticates on ``X-Internal-Secret`` and validates this name against a
     known set before trusting it into an audit line. Processes that never
     declared an identity (CLI, tests) send no header rather than a guess.
-
     """
     name = internal_caller()
     return {"X-Internal-Caller": name} if name else {}
@@ -460,19 +470,42 @@ def _session_token_header() -> dict[str, str]:
     return session_token_header(ctx.session_token if ctx is not None and ctx.from_gateway else "")
 
 
-def _transport_failure(message: str, mark: bool) -> dict:
-    """Error payload for a request whose outcome is unknown.
+def session_identity_headers(session_key: str) -> dict[str, str]:
+    """``X-Session-Key`` plus this caller's ``X-Session-Token``, for a direct sender.
+
+    For an in-sandbox sender that builds its own request rather than going
+    through :func:`_send`: it names the session the request acts for the same
+    way the verbs here do, so the gateway attributes it to that session and not
+    to the person. *session_key* is one the caller already resolved strictly.
+
+    Empty when there is no key, or the key cannot travel in a header, so such a
+    caller sends exactly the request it always sent.
+    """
+    if not session_key or _session_key_header_error(session_key):
+        return {}
+    return {"X-Session-Key": session_key, **_session_token_header()}
+
+
+def _transport_failure(exc: BaseException, mark: bool) -> dict:
+    """Error payload for a request that failed in transport.
 
     ``transport_error`` means acceptance is undetermined — the request may have
     reached the gateway before the response failed (a read timeout after spawn
     acceptance, say), so the caller must not declare a definite rejection nor
     retry on its own. Its readers (spawn_run's batch reconcile, the cron tool
     proxy, learn_add) all post, so the flag stays opt-in per verb rather than
-    becoming a new field on every reply.
+    becoming a new field on every reply. A failure before any byte was written
+    (``loopback_http.nothing_sent``: a missing socket, a listener that is not the
+    gateway, a connect timeout) is marked ``not_sent`` instead: the gateway cannot
+    have it, so it is no unknown outcome, and sending it again is safe.
     """
-    out: dict[str, object] = {"error": message}
+    # Imported here, not at the top: a top-level import would put the name on the
+    # mcp_core facade mirror, which serves only names the core family owns.
+    from kiro_crew.loopback_http import nothing_sent
+
+    out: dict[str, object] = {"error": str(exc)}
     if mark:
-        out["transport_error"] = True
+        out["not_sent" if nothing_sent(exc) else "transport_error"] = True
     return out
 
 
@@ -504,6 +537,8 @@ def _http_error_body(exc: urllib.error.HTTPError) -> dict:
     on the backend's actual message), then the raw body text, then
     ``str(exc)`` — so a non-JSON or empty error response still yields a usable
     ``{"error": ...}`` payload instead of an opaque ``"HTTP Error 400"``.
+    A 5xx without that JSON body also carries ``server_fault``: aiohttp's page for
+    a route that raised, among others, so the route may have acted before it failed.
 
     An HTTP response body is content originating outside Kiro Crew, so the
     decoded message is redacted (``redact_exfiltration_urls`` +
@@ -522,10 +557,12 @@ def _http_error_body(exc: urllib.error.HTTPError) -> dict:
     replay = ""
     replay_attempt: int | None = None
     hints: dict[str, str] = {}
+    answered = False
     if raw:
         try:
             parsed = json.loads(raw)
             if isinstance(parsed, dict) and "error" in parsed:
+                answered = True
                 message = str(parsed["error"])
                 # Keep api_spawn's "already counted" marker, or spawn_run
                 # double-reconciles in-process rejections and closes waves early.
@@ -576,6 +613,10 @@ def _http_error_body(exc: urllib.error.HTTPError) -> dict:
         # this explanation. The CLI reads the same table.
         message = explained
     out: dict = {"error": message}
+    if not answered and exc.code >= 500:
+        # The replay table keeps a route that raised as an unknown outcome, and
+        # ``mcp_session_once`` reads this mark the same way.
+        out["server_fault"] = True
     if counted:
         out["counted"] = True
     if code:
@@ -625,7 +666,7 @@ def _send(
         req = urllib.request.Request(
             f"{base}{path}", data=data, headers=hdrs if hdrs is not None else headers, method=method
         )
-        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- URL is the loopback gateway (_resolve_api_target(): 127.0.0.1 plus a port from config/env or a run-marker whose ownership is re-verified per request) + a fixed internal path; never user-controlled  # noqa: E501
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- URL is the loopback gateway (_resolve_api_target(): a loopback literal plus a port from config/env or a run-marker whose ownership is re-verified per request) + a fixed internal path; never user-controlled  # noqa: E501
         with _api_urlopen(req, timeout=timeout, unix_socket_path=socket_path) as resp:
             return json.loads(resp.read())
 
@@ -658,9 +699,9 @@ def _send(
 
         The window this covers is a gateway restarting on its own port, which
         :func:`_replay_target` deliberately declines to chase — there is no
-        moved base to find, so before this the caller got the raw errno with no
-        retry at all. On exhaustion it gets the port and the restart hypothesis
-        instead, with the raw error appended.
+        moved base to find. On exhaustion the caller gets the dialled address and
+        the restart hypothesis rather than a bare errno, with the raw error
+        appended.
 
         Sleeping does NOT let the target go unproven. The ownership proof is per
         ATTEMPT, so every re-dial re-resolves through
@@ -697,10 +738,10 @@ def _send(
                 return _http_error_body(exc)
             except urllib.error.URLError as exc:
                 if not isinstance(exc.reason, (ConnectionRefusedError, socket.gaierror)):
-                    return _transport_failure(str(exc), mark_transport_error)
+                    return _transport_failure(exc, mark_transport_error)
                 refusal = exc
             except Exception as exc:
-                return _transport_failure(str(exc), mark_transport_error)
+                return _transport_failure(exc, mark_transport_error)
         # ``refused`` is the one failure that proves nothing reached a gateway,
         # so a caller may fall back to a local path without risking a replay.
         return {"error": _refused_message(refused[0], refusal), "refused": True}
@@ -717,7 +758,7 @@ def _send(
         return _http_error_body(e)
     except urllib.error.URLError as e:
         if not isinstance(e.reason, (ConnectionRefusedError, socket.gaierror)):
-            return _transport_failure(str(e), mark_transport_error)
+            return _transport_failure(e, mark_transport_error)
         # The replay rule is _replay_target, shared with mcp_computer._invoke.
         # None means "do not replay" (no evidence, or the same dead base came
         # back). Nothing reached a live gateway, so a refusal below is a
@@ -736,17 +777,46 @@ def _send(
                 # Both refused; retry the re-resolved base, the fresher
                 # evidence of where the gateway lives.
                 return _retry_refused(retry_target, retry_exc)
-            return _transport_failure(str(retry_exc), mark_transport_error)
+            return _transport_failure(retry_exc, mark_transport_error)
         except Exception as retry_exc:
             # The replay reached the gateway, then failed (e.g. a read timeout
             # after spawn acceptance). Acceptance is unknown, so flag it like a
             # first-attempt failure, or spawn_run orphans a running member.
-            return _transport_failure(str(retry_exc), mark_transport_error)
+            return _transport_failure(retry_exc, mark_transport_error)
     except Exception as e:
         # The request may have reached the gateway before the response failed
         # (for example, a read timeout after spawn acceptance). Callers must
         # not present this as a definite rejection or retry automatically.
-        return _transport_failure(str(e), mark_transport_error)
+        return _transport_failure(e, mark_transport_error)
+
+
+def _verb_headers(
+    session_key: str | None, *, json_body: bool = False
+) -> tuple[dict[str, str], str | None]:
+    """The headers a verb sends, or the error that stops it before it dials.
+
+    The internal secret, this component's name and the session token, then
+    ``X-Session-Key`` for the session the request acts for: *session_key* when the
+    caller passes the key it verified, else :func:`_resolve_session_key`'s answer.
+    *json_body* puts ``Content-Type: application/json`` first.
+
+    The error is :func:`_session_key_header_error`'s text for a key that cannot
+    travel in a header; the verb returns it and sends nothing.
+    """
+    content_type: dict[str, str] = {"Content-Type": "application/json"} if json_body else {}
+    headers = {
+        **content_type,
+        "X-Internal-Secret": _internal_secret(),
+        **_caller_header(),
+        **_session_token_header(),
+    }
+    sk = _resolve_session_key() if session_key is None else session_key
+    sk_err = _session_key_header_error(sk)
+    if sk_err:
+        return {}, sk_err
+    if sk:
+        headers["X-Session-Key"] = sk
+    return headers, None
 
 
 def _post(
@@ -768,18 +838,9 @@ def _post(
     verified. It is still validated by ``_session_key_header_error``.
     """
     data = json.dumps(body or {}).encode()
-    headers = {
-        "Content-Type": "application/json",
-        "X-Internal-Secret": _internal_secret(),
-        **_caller_header(),
-        **_session_token_header(),
-    }
-    sk = _resolve_session_key() if session_key is None else session_key
-    _sk_err = _session_key_header_error(sk)
-    if _sk_err:
-        return {"error": _sk_err}
-    if sk:
-        headers["X-Session-Key"] = sk
+    headers, sk_err = _verb_headers(session_key, json_body=True)
+    if sk_err:
+        return {"error": sk_err}
     # ``transport_error`` means acceptance is unknown. Callers that read it
     # (spawn_run's batch reconcile, the cron tool proxy, learn_add) must not
     # report a definite failure; other callers see a normal error.
@@ -811,17 +872,9 @@ def _get(path: str, session_key: str | None = None, *, timeout: float = 10) -> d
     ``python -m kiro_crew pod`` subprocess in the gateway, so they pay a cold
     interpreter start that 10s cannot cover on a loaded host.
     """
-    headers = {
-        "X-Internal-Secret": _internal_secret(),
-        **_caller_header(),
-        **_session_token_header(),
-    }
-    sk = _resolve_session_key() if session_key is None else session_key
-    _sk_err = _session_key_header_error(sk)
-    if _sk_err:
-        return {"error": _sk_err}
-    if sk:
-        headers["X-Session-Key"] = sk
+    headers, sk_err = _verb_headers(session_key)
+    if sk_err:
+        return {"error": sk_err}
     return _send(path, headers=headers, timeout=timeout)
 
 
@@ -834,18 +887,9 @@ def _patch(path: str, body: dict | None = None, *, session_key: str | None = Non
     different session's authority than the one the gate approved.
     """
     data = json.dumps(body or {}).encode()
-    headers = {
-        "Content-Type": "application/json",
-        "X-Internal-Secret": _internal_secret(),
-        **_caller_header(),
-        **_session_token_header(),
-    }
-    sk = _resolve_session_key() if session_key is None else session_key
-    _sk_err = _session_key_header_error(sk)
-    if _sk_err:
-        return {"error": _sk_err}
-    if sk:
-        headers["X-Session-Key"] = sk
+    headers, sk_err = _verb_headers(session_key, json_body=True)
+    if sk_err:
+        return {"error": sk_err}
     return _send(path, data=data, headers=headers, method="PATCH")
 
 
@@ -863,39 +907,36 @@ def _put(path: str, body: dict | None = None, session_key: str | None = None) ->
     this path means writing another crew's work item and public ledger.
     """
     data = json.dumps(body or {}).encode()
-    headers = {
-        "Content-Type": "application/json",
-        "X-Internal-Secret": _internal_secret(),
-        **_caller_header(),
-        **_session_token_header(),
-    }
-    sk = _resolve_session_key() if session_key is None else session_key
-    _sk_err = _session_key_header_error(sk)
-    if _sk_err:
-        return {"error": _sk_err}
-    if sk:
-        headers["X-Session-Key"] = sk
+    headers, sk_err = _verb_headers(session_key, json_body=True)
+    if sk_err:
+        return {"error": sk_err}
     return _send(path, data=data, headers=headers, method="PUT")
 
 
-def _delete(path: str, body: dict | None = None, *, session_key: str | None = None) -> dict:
+def _delete(
+    path: str,
+    body: dict | None = None,
+    *,
+    session_key: str | None = None,
+    mark_transport_error: bool = False,
+) -> dict:
     """DELETE a loopback gateway path with the internal-secret handshake.
 
     ``session_key``: as in :func:`_patch`. A caller gated on
     :func:`_resolve_session_key_strict` must send the key it verified.
+    ``mark_transport_error``: as in :func:`_post`, opt-in per verb.
     """
     data = json.dumps(body or {}).encode() if body else None
-    headers = {
-        "X-Internal-Secret": _internal_secret(),
-        **_caller_header(),
-        **_session_token_header(),
-    }
-    sk = _resolve_session_key() if session_key is None else session_key
-    _sk_err = _session_key_header_error(sk)
-    if _sk_err:
-        return {"error": _sk_err}
-    if sk:
-        headers["X-Session-Key"] = sk
+    headers, sk_err = _verb_headers(session_key)
+    if sk_err:
+        return {"error": sk_err}
     if data:
         headers["Content-Type"] = "application/json"
-    return _send(path, data=data, headers=headers, method="DELETE", timeout=10)
+    return _send(
+        path,
+        data=data,
+        headers=headers,
+        method="DELETE",
+        timeout=10,
+        mark_transport_error=mark_transport_error,
+    )

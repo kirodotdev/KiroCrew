@@ -112,7 +112,7 @@ async def test_a_held_send_keeps_its_mark(env, monkeypatch, meta, marked):
     # Idle, but a queued card's edit hold keeps the send (and the drain) waiting.
     for target in (
         "kiro_crew.dashboard.queue_edit_hold.edit_hold_blocks_user_turn",
-        "kiro_crew.dashboard.chat_turn.queue_drain.edit_hold_blocks_user_turn",
+        "kiro_crew.dashboard.chat_turn.queue_hold.edit_hold_blocks_user_turn",
     ):
         monkeypatch.setattr(target, lambda s: True)
 

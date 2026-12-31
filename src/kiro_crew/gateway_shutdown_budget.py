@@ -30,6 +30,11 @@ SIGNAL_MARGIN_SECS = 10
 #: than one window would remain for its teardown once the second one closes.
 PERSISTENCE_DRAIN_GRACE_SECS = 2
 
+#: How long the shutdown waits for the dashboard sockets' close replies before
+#: it goes on. The shutdown closes them first, so the page says offline at once,
+#: and one slow tab must not spend the budget that saves the chats.
+SHUTDOWN_WS_CLOSE_SECS = 1.0
+
 #: SIGTERM-to-SIGKILL deadline shared by systemd and launchd.
 TOTAL_SHUTDOWN_BUDGET_SECS = GRACEFUL_SHUTDOWN_SECS + SIGNAL_MARGIN_SECS
 

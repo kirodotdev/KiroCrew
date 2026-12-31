@@ -874,6 +874,7 @@ def apply_pending_restore(db_path: Path) -> str | None:
                 manifest = _read_json(target / MANIFEST)
                 _manifest_valid(manifest, name, owner)
                 _complete_if_legacy(target, manifest, name, owner)
+                _stop_restored_copies(db_path)
                 pending.unlink()
                 return aside.name if prior_existed else ""
             manifest = _read_json(stage / MANIFEST)
@@ -906,5 +907,21 @@ def apply_pending_restore(db_path: Path) -> str | None:
                 if not target.exists() and aside.exists():
                     replace_with_retry(aside, target)
                 raise
+            _stop_restored_copies(db_path)
             pending.unlink()
             return aside.name if prior_existed else ""
+
+
+def _stop_restored_copies(db_path: Path) -> None:
+    """Stop the copies a restored memory brings back, so none goes on unasked.
+
+    The snapshot keeps its copy jobs (``memory_copy_job``), a running one too.
+    The restored file gets a new copy epoch, so each running one ends (Undo
+    stays) and an Undo a page sent before the restore is refused. Part of
+    activation: a failure leaves the journal pending, so the store stays
+    closed and the next start does it again (the branch that finds the
+    restored tree already in place).
+    """
+    from kiro_crew import memory_copy_job
+
+    memory_copy_job.hold_file(db_path, "restored")

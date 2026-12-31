@@ -65,11 +65,11 @@ of the whole run, and the report reads each run's newest attempt only:
 would else fall back. A git status letter (`A`, `D`, `M`, `R`) counts the
 changed docs and frontend paths whose readers took the place of a fall-back
 (`scripts/ci_test_data_readers.py`); `added_test` counts the test files the
-diff adds. Any key of letters and underscores is kept as written, so a cause
-the scorer names later needs no change here. A verdict written before the
-scorer had the field reads as none, and so does a run row without it. The
-summary splits the `select` runs and every miss by it, so a cause that lets
-misses through shows before selection is turned on.
+diff adds and `added_source` the modules. Any key of letters and underscores
+is kept as written, so a cause the scorer names later needs no change here. A
+verdict written before the scorer had the field reads as none, and so does a
+run row without it. The summary splits the `select` runs and every miss by it,
+so a cause that lets misses through shows before selection is turned on.
 
 `unknown` and `timings` are the verdict's own too, kept as written and summed
 up in the summary (`scripts/ci_test_selection_ledger_measures.py`).
@@ -94,16 +94,16 @@ failed under another `source` within `--window-days` (`shared`, decided over the
 ledger at report time). Those rows stay in the ledger and are reported apart; a
 poisoned shard is one event in the miss tables and the Windows-only failure count.
 
-Two more reasons are decided at report time
-(`scripts/ci_test_selection_ledger_causes.py`). `flake`: another `source`
-failed the file and passed it on a rerun within 14 days. A Windows miss that
-stays caused by the diff, was never rerun and is its file's only failure in
-14 days carries the note `one_off`, which changes no count. `from_main`, with
-`--notes`: a main-red issue the watcher wrote named the file while the run was
-created, whether the issue was still open when the pass ran or not. Each pass
-writes the spans of the issues it listed, and whether it left a listed run
-unread, to the notes file. Without `--notes` an issue that closed before the
-pass ran clears nothing, so its failures count as caused by the diff.
+Two more reasons are decided at report time, in
+`scripts/ci_test_selection_ledger_causes.py`. `flake`: another `source` failed
+the file and passed it on a rerun within 14 days, or, of a Windows failure, a
+`retried` note says the shard retry passed it on another branch and head in 14
+days. A Windows miss that stays caused by the diff, was never rerun and is its
+file's only failure in 14 days carries the note `one_off`, which changes no
+count. `from_main`, with `--notes`: a main-red issue the watcher wrote named the
+file while the run was created, open or closed since. Each pass writes the spans
+of the issues it listed, and whether it left a listed run unread, to the notes
+file. Without `--notes` an issue closed before the pass, or a retry, clears nothing.
 
 Each tier's rate is its diff-caused failing files over the files `select`
 verdicts placed in it, with the upper bound of the two-sided 95% Wilson
@@ -1286,7 +1286,7 @@ def _marked(
         )
         marks = {
             "shared": shared,
-            "flake": causes.flake(row, by_file.get(row["file"], [])),
+            "flake": causes.flake(row, by_file.get(row["file"], []), notes),
             "from_main": causes.from_main(row, notes),
         }
         caused = not (row["rerun_green"] or row["main_red"] or any(marks.values()))
@@ -1379,8 +1379,8 @@ def summarize(rows: list[Row], failures: list[Row], tiers: dict[str, Row]) -> st
         f"Runs excluded: {sum(skipped.values())}"
         + "".join(f"; {cell(reason)}: {n}" for reason, n in sorted(skipped.items()))
         + ".",
-        "Fitted runs by what their verdict covered, a status of a docs or frontend path "
-        f"or an added test file (a run counts under each it has): none {sum(1 for r in fitted if not r.get('covered'))}"
+        "Fitted runs by what their verdict covered, a status of a docs or frontend path, "
+        f"an added test file or module (a run counts under each it has): none {sum(1 for r in fitted if not r.get('covered'))}"
         + "".join(f"; {cell(status)}: {n}" for status, n in sorted(by_status.items()))
         + ".",
         "",

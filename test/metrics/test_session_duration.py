@@ -1241,6 +1241,12 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             "activation id -- not the session registry's dict[str, _SessionEntry], "
             "and it writes no crumb, so a removal there cannot leave one behind"
         ),
+        "agent_sdk.kas_step_identity": (
+            "a KAS workflow step's tool-call identity caches, an OrderedDict[str, "
+            "_Caches] keyed by step session id and bounded by an LRU -- not the "
+            "session registry, and it writes no crumb, so dropping a step's caches "
+            "cannot leave one behind"
+        ),
         "shared_crew.send_race": (
             "the send-race registry's OrderedDict[str, _Session] of per-session "
             "send revisions, bounded by an idle-only LRU -- not the session registry, "
@@ -1250,6 +1256,12 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             "the live browser card hub's dict[str, LiveSession] of per-chat card "
             "state, dropped when the chat's tab closes -- not the session registry, "
             "and it writes no crumb, so dropping a card cannot leave one behind"
+        ),
+        "computer_use.live_source": (
+            "the Computer Use live view's DrivingRegistry, a dict[str, _Driving] of which "
+            "window each session's computer use calls drive, bounded at "
+            "MAX_TRACKED_SESSIONS by evicting an idle entry -- not the session registry, "
+            "and it writes no crumb, so evicting an entry cannot leave one behind"
         ),
     }
 
@@ -1261,7 +1273,26 @@ class TestEveryRegistryRemovalRecordsAnEnd:
         return inspect.getsource(importlib.import_module(f"kiro_crew.{module_name}"))
 
     @staticmethod
-    def _owning_modules():
+    def _names_the_registry(source):
+        """Whether *source* reads a ``._sessions`` attribute, the only spelling
+        ``_removal_functions`` recognises. Every removal reads it, so a module that
+        only assigns it holds none.
+
+        Parsed rather than substring-matched: a substring hit also takes in every
+        file that merely spells a longer name, such as a ``pytest_sessionstart``
+        hook, and each one would be imported into this process for nothing.
+        """
+        import ast
+
+        return any(
+            isinstance(node, ast.Attribute)
+            and node.attr == "_sessions"
+            and isinstance(node.ctx, ast.Load)
+            for node in ast.walk(ast.parse(source))
+        )
+
+    @classmethod
+    def _owning_modules(cls, root=None):
         """Every module under ``src/kiro_crew`` that mutates the session registry.
 
         DISCOVERED, not listed. Design review's objection to a hardcoded list was
@@ -1271,15 +1302,16 @@ class TestEveryRegistryRemovalRecordsAnEnd:
         it lands, which is the only version of this gate that stays true as the
         lifecycle grows.
         """
-        import kiro_crew
+        if root is None:
+            import kiro_crew
 
-        root = Path(kiro_crew.__file__).resolve().parent
+            root = Path(kiro_crew.__file__).resolve().parent
         found = []
         for path in sorted(root.rglob("*.py")):
             if "__pycache__" in path.parts:
                 continue
             rel_parts = path.relative_to(root).parts
-            # A container image's build context, under ``apps/builtins/<app>/crew/runtime/**``.
+            # A container image's build context, under ``crew_image/runtime/**``.
             # This walk hands each hit to ``importlib.import_module``, and that tree is the
             # one place under ``src/kiro_crew`` that must never be imported from here:
             # ``test_spawn_audit.py::test_container_image_assets_are_not_imported`` forbids
@@ -1291,16 +1323,13 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             # This does not weaken the discovered-not-listed property the docstring
             # defends. That property is about GATEWAY removal paths, and nothing in an
             # image that runs on Fargate participates in this process's session registry.
-            if (
-                rel_parts[:2] == ("apps", "builtins")
-                and "crew" in rel_parts
-                and "runtime" in rel_parts
-            ):
+            if rel_parts[:2] == ("crew_image", "runtime"):
                 continue
             try:
-                if "_sessions" not in path.read_text(encoding="utf-8"):
-                    continue
+                source = path.read_text(encoding="utf-8")
             except OSError:
+                continue
+            if "_sessions" not in source or not cls._names_the_registry(source):
                 continue
             rel = path.relative_to(root).with_suffix("")
             found.append(".".join(rel.parts))
@@ -1382,30 +1411,38 @@ class TestEveryRegistryRemovalRecordsAnEnd:
         assert removals, "the AST walk found no registry removals at all"
         assert "drain_all_providers" in removals, "the mass-pop path must be in scope"
 
-    def test_the_container_image_tree_is_excluded_and_that_exclusion_is_needed(self):
+    def test_the_container_image_tree_is_excluded_and_that_exclusion_is_needed(self, tmp_path):
         """The image-tree skip must be load-bearing, not a line that matches nothing.
 
-        An exclusion matching no file would pass this gate while protecting nothing, and
-        would quietly stop protecting it the day the tree grew a match. So assert both
-        halves: files under the image tree DO contain the registry name this walk keys
-        on, and none of them reached the discovered list, where ``import_module`` would
-        have tried to import a tree that cannot be imported from this process.
+        The real image tree has no ``._sessions`` read today, so a check against it
+        alone would pass with the skip deleted. A tree whose image file DOES read the
+        registry shows the skip is what keeps it away from ``import_module``, which
+        would try to import a tree that cannot be imported from this process.
         """
-        import kiro_crew
-
-        root = Path(kiro_crew.__file__).resolve().parent
-        image_root = root / "apps" / "builtins" / "aws_control" / "crew" / "runtime"
-        matching = [
-            p
-            for p in image_root.rglob("*.py")
-            if "__pycache__" not in p.parts and "_sessions" in p.read_text(encoding="utf-8")
-        ]
-        assert matching, (
-            "no file under the image tree mentions the registry, so the skip in "
-            "_owning_modules is vacuous -- remove it or re-point it"
-        )
-        leaked = [m for m in self._owning_modules() if "crew.runtime" in m]
+        image_dir = tmp_path / "crew_image" / "runtime"
+        image_dir.mkdir(parents=True)
+        (image_dir / "sidecar.py").write_text("def drop(self, key):\n    self._sessions.pop(key)\n")
+        (tmp_path / "owner.py").write_text("def drop(self, key):\n    self._sessions.pop(key)\n")
+        assert self._owning_modules(tmp_path) == ["owner"]
+        leaked = [m for m in self._owning_modules() if "crew_image.runtime" in m]
         assert not leaked, f"the image tree reached an import-based walk: {leaked}"
+
+    def test_a_longer_name_containing_the_registry_name_is_not_discovered(self, tmp_path):
+        """Only a ``._sessions`` read is discovered, not every file spelling the letters.
+
+        Each discovered module is imported into this process, so a file that merely
+        defines a ``pytest_sessionstart`` hook, names ``_sessions`` in a string, or
+        only assigns the attribute would otherwise be loaded and measured for coverage
+        for nothing.
+        """
+        (tmp_path / "hooks.py").write_text(
+            'def pytest_sessionstart(session):\n    """Holds no registry: _sessions."""\n'
+        )
+        (tmp_path / "holder.py").write_text(
+            "def bind(self, sessions):\n    self._sessions = sessions\n"
+        )
+        (tmp_path / "owner.py").write_text("def drop(self, key):\n    self._sessions.pop(key)\n")
+        assert self._owning_modules(tmp_path) == ["owner"]
 
 
 class TestTeardownPathsAreWired:

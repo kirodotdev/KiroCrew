@@ -20,6 +20,7 @@ from pathlib import Path
 
 from kiro_crew import pinned_fs
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.skill_usage import SKILL_USAGE_FILENAME, merge_ledger_file
 from kiro_crew.snapshot_archive import _safe_name
 from kiro_crew.snapshot_components import (
     _CONFIG_SETTINGS_DOCUMENTS,
@@ -29,6 +30,8 @@ from kiro_crew.snapshot_components import (
     _WHOLE_TREE_COMPONENTS,
     COMPONENTS,
     CORE_FILES,
+    CRONS_HOME_FILE,
+    SETTINGS_PICK_FILES,
     ComponentRefused,
     UnsafeComponentRoot,
     _facade,
@@ -84,25 +87,21 @@ def _copy_notifications(src_path: Path, dst_path: Path) -> None:
     _serialise_with_notification_writes(lambda: _install_notifications(src_path, dst_path))
 
 
+def _check_merge_components(components: list[str] | None) -> None:
+    """Merging the files of a replace-only component would mix generations."""
+    if components and set(components).issubset(_REPLACE_ONLY_COMPONENTS):
+        names = ", ".join(c for c in _REPLACE_ONLY_COMPONENTS if c in components)
+        raise ComponentRefused(
+            f"component(s) {names} are restored with --mode replace only; re-run with that mode."
+        )
+
+
 def _do_merge(
     snap: Path, mc: Path, components: list[str] | None, *, allow_unpinned: bool = False
 ) -> None:
     facade = _facade()
-    # BOTH restore modes refuse an unsafe destination tree root up front: a merge that
-    # silently skips a tree would report an import that did not happen.
-    # REPLACE ONLY components: an artifact is a directory whose files describe each other,
-    # so a per-file no-overwrite merge would mix generations. Refused when that is all the
-    # operator asked for, skipped with a notice otherwise.
-    replace_only = [c for c in _REPLACE_ONLY_COMPONENTS if _want(components, c)]
-    if replace_only and components is not None and not set(components) - set(replace_only):
-        raise ComponentRefused(
-            f"component(s) {', '.join(replace_only)} are restored with --mode replace "
-            "only; re-run with that mode."
-        )
-    # Scoped to the components this MODE writes. Refusing over a replace-only root aborts
-    # an import that never reaches it -- a home keeping `uploads/` on another disk behind a
-    # link could not merge its memory at all. Never narrows to nothing: a selection of only
-    # those was refused above.
+    _check_merge_components(components)
+    # Check only roots the merge touches: keeping uploads on another disk does not block memory.
     merged_components = [
         c for c in COMPONENTS if _want(components, c) and c not in _REPLACE_ONLY_COMPONENTS
     ]
@@ -172,9 +171,10 @@ def _do_merge(
                 _copy_tree_no_overwrite(sd, dd, allow_unpinned=allow_unpinned)
 
     if _want(components, "crons"):
-        sc, dc = snap / "crons.json", mc / "crons.json"
+        sc, dc = snap / CRONS_HOME_FILE, mc / CRONS_HOME_FILE
         crons_ok = True
         if sc.is_file():
+            dc.parent.mkdir(exist_ok=True)  # the store's own directory, on a fresh home
             if dc.is_file():
                 crons_ok = _merge_crons(sc, dc)
             elif _install_core_file_if_absent(sc, dc):
@@ -221,7 +221,7 @@ def _do_merge(
                 print(
                     f"  ↩️  {f}: not applied; a merge never installs the bundle's config "
                     "overlay, which would outrank this install's config.json. To take it, "
-                    "re-run with --mode replace --components config."
+                    "re-run with --mode replace --components config --include-config."
                 )
                 continue
             if not os.path.lexists(d):
@@ -244,10 +244,13 @@ def _do_merge(
                 # replace would install the source host's paths, which need not exist.
                 continue
             kept_config.append(f)
+            # Only the documents a Replace holds back need the pick; a plain Replace
+            # installs the rest.
+            pick = " --include-config" if f in SETTINGS_PICK_FILES else ""
             print(
                 f"  ↩️  {f}: kept the existing file; the bundle's copy was NOT merged "
                 "into it. To take the bundle's settings instead, re-run with "
-                "--mode replace --components config."
+                f"--mode replace --components config{pick}."
             )
         if not kept_config:
             print("  ✅ config")
@@ -288,6 +291,29 @@ def _do_merge(
         if notifications_ok:
             print("  ✅ notifications")
 
+    if _want(components, "dashboard"):
+        # Installed only where this install has none: these are this install's own
+        # folders and tags, which a merge never overwrites.
+        dashboard_ok = True
+        for f in CORE_FILES["dashboard"]:
+            s, d = snap / f, mc / f
+            if not s.is_file():
+                continue
+            if d.is_file() and filecmp.cmp(s, d, shallow=False):
+                continue
+            if not os.path.lexists(d) and _install_core_file_if_absent(s, d):
+                print(f"  {f}: restored (was missing)")
+            elif os.path.lexists(d) and d.is_file() and not d.is_symlink():
+                print(
+                    f"  ↩  {f}: kept the existing file. To take the bundle's instead, "
+                    "re-run with --mode replace --components dashboard."
+                )
+            else:
+                dashboard_ok = False
+                print(f"  ↩  {_core_file_not_installed(d)}")
+        if dashboard_ok:
+            print("  ✅ dashboard")
+
     if _want(components, "security"):
         for f in CORE_FILES["security"]:
             s, d = snap / f, mc / f
@@ -295,6 +321,19 @@ def _do_merge(
                 if _copy_locked(s, d):
                     print(f"  {f}: restored (was missing)")
         print("  ✅ security")
+
+    merged: bool | None = True  # False: skill-usage.json was left as it was, so no tick
+    if _want(components, "skills") and (snap / SKILL_USAGE_FILENAME).is_file():
+        # Merged per skill, not copied where absent; a bundle without one leaves the live file.
+        d = mc / SKILL_USAGE_FILENAME
+        name = _safe_name(d.name)
+        if os.path.lexists(d) and (d.is_symlink() or not d.is_file()):
+            merged = False
+            print(f"  ↩️  {name}: not restored; the existing entry is not a regular file.")
+        elif (merged := merge_ledger_file(d, snap / SKILL_USAGE_FILENAME)) is None:
+            print(f"  ↩️  {name}: not merged; the bundle's copy holds no readable use.")
+        elif not merged:
+            print(f"  ⚠️  {name}: not merged; could not lock, read or write this home's copy.")
 
     for comp in _WHOLE_TREE_COMPONENTS:
         # A component with no trees this run (`named-workspaces` in a bundle without it)
@@ -319,6 +358,6 @@ def _do_merge(
                 dd = mc / dirname
                 dd.mkdir(parents=True, exist_ok=True)
                 _copy_tree_no_overwrite(sd, dd, allow_unpinned=allow_unpinned)
-        print(f"  ✅ {comp}")
+        print(f"  {'⚠️ ' if comp == 'skills' and merged is False else '✅'} {comp}")
 
     print("✅ Merge complete.")

@@ -29,11 +29,18 @@ def _turn(*, slim: bool, landed: bool = False, is_slash: bool = False) -> Simple
         state=MagicMock(),
         _admission_slot=None,
         _drained_subagent_notices=[],
+        _consumed_reported=False,
         _needs_reinjection=False,
         _member_session_start_pending=False,
         _slim_resume_pending=slim,
         is_slash=is_slash,
         _turn_landed=landed,
+        _saw_terminal_event=True,
+        _stop_reason="end_turn",
+        _had_empty_response_verdict=False,
+        _empty_verdict_left_prompt_unanswered=False,
+        needs_conversation_discard=False,
+        needs_session_reset=False,
     )
 
 

@@ -78,11 +78,25 @@ python3 scripts/kas_bundle_publish.py --kas-dir <KAS build drop> --version 0.66.
 - `provenance.json` beside `manifest.json` records where each piece came from.
 - Name it `KAS_PIN_AL2_VERSION` (`<KAS_PIN_VERSION>-al2`, or `-al2.<n>` for a later republish of the same engine and Node release); a published version is never overwritten.
 
+## New engine releases
+
+Packaging a new engine release and uploading it to the KAS CDN happen outside this repository, in the team's own infrastructure: the engine's package registry is not reachable from GitHub. That publisher uses `scripts/kas_al2_reuse.py` and `scripts/kas_bundle_publish.py` from this repository, and always uploads `manifest.json` last, so a served manifest is a finished release.
+
+Moving the pin is an agent's job, not a scheduled workflow's: a bump needs a live test on the new engine, fix-ups and review rounds. No scheduled workflow publishes or bumps KAS. The agent runs the helper:
+
+```bash
+python3 scripts/kas_pin_bump.py --cdn-base https://kas.crew.kiro.dev --find-newest --open-pr
+```
+
+`--find-newest` probes the CDN for the newest engine release past the pin, on the pin's Node, whose `<release>-node<N>` and `<release>-node<N>-al2[.<n>]` manifests are both served (the CDN cannot be listed; it looks 100 patch releases ahead and into the next minor). It then reads both releases back, requires every file each manifest lists to serve its sha256, rewrites the four constants and pushes `chore/kas-pin-<al2-version>`. Every step is decided from the remote, so a rerun resumes: a PR for that branch in any state (a closed one is a person's answer) or a base that already pins the target ends it, a pushed branch without a PR gets one, and anything else builds the branch afresh from the base. The PR stays red until the agent re-captures the bundle-route live fixtures under `test/fixtures/acp_frames/kas/` on its branch (`test/test_real_adapter_fixture_pins.py` holds them to the pin's engine release) and runs a chat on the new engine. That chat includes a conductor asked for its role after a `/compact`: Kiro Crew does not send the agent prompt again there, because the engine keeps it (`keeps_agent_prompt_on_compaction` in `src/kiro_crew/agent_sdk/capabilities.py`). A person merges.
+
+A release on a new Node or `onnxruntime-node` needs its AL2 pieces rebuilt (the **KAS AL2 Build** workflow) and is published and pinned by hand.
+
 ## Which host runs which pin
 
 | Host | Pin | glibc floor |
 |---|---|---|
-| Linux, glibc below 2.28, Node key the AL2 pin lists below 2.28 | `KAS_PIN_AL2_VERSION` (`<KAS_PIN_VERSION>-al2.2`) | 2.26 |
+| Linux, glibc below 2.28, Node key the AL2 pin lists below 2.28 | `KAS_PIN_AL2_VERSION` (`<KAS_PIN_VERSION>-al2`) | 2.26 |
 | Linux, any other key, or glibc 2.28+ or unreadable | `KAS_PIN_VERSION` | 2.28 |
 | macOS, Windows | `KAS_PIN_VERSION` | none |
 

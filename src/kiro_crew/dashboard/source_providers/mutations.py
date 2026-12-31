@@ -79,7 +79,7 @@ _GITHUB_PULL_REQUEST_NODE_QUERY = (
 # to wait for" (CLEAN/UNSTABLE) from "still gated" (BLOCKED/BEHIND/...). GitHub
 # COMPUTES it (a trial merge commit per PR), so folding it into a card query that
 # also walks the head commit and paginates the check rollup reliably 502s at
-# ``first:100`` (see issue_radar's github_client). This query is LEAN -- one
+# ``first:100`` (as the Issue Radar app's own client found). This query is LEAN -- one
 # ``pullRequest(number)`` node, no rollup, no pagination -- where the same field
 # is comfortable, so it is safe to carry here.
 

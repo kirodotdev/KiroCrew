@@ -37,6 +37,8 @@
  */
 import { isEmbeddedPane } from './embedded'
 import { parseLoopbackOriginPort } from './tunnelOrigin'
+import { isRelayParentOrigin } from './hostRelay'
+import { registerModuleStateReset } from './moduleStateReset'
 
 export const PANE_CLIPBOARD_IMAGE_TYPE = 'mc-clipboard-image'
 export const PANE_CLIPBOARD_RESULT_TYPE = 'mc-clipboard-image-result'
@@ -85,6 +87,12 @@ export function clipboardWriteBlockedByPolicy(): boolean {
 let relayHostOrigin: string | null = null
 let requestSeq = 0
 
+/** Test seam: no relay host noted, as at load. `requestSeq` only moves forward, so a late reply never matches a new request. */
+export function __resetPaneClipboardRelayForTests(): void {
+  relayHostOrigin = null
+}
+registerModuleStateReset(__resetPaneClipboardRelayForTests)
+
 /**
  * Record whether the host that just sent this pane its model performs image
  * copies. Called by EmbeddedHostBridge for every model from `window.parent`;
@@ -93,7 +101,10 @@ let requestSeq = 0
  * origin (the only shape an Instances host has). Anything else clears it.
  */
 export function noteClipboardRelayHost(origin: string | null, advertised: boolean): void {
-  relayHostOrigin = advertised && typeof origin === 'string' && parseLoopbackOriginPort(origin) !== null
+  // A relayed pane's hub is on its tunnel origin, accepted by the same rule the
+  // host model's own origin is (hostRelay.isRelayParentOrigin).
+  relayHostOrigin = advertised && typeof origin === 'string'
+    && (parseLoopbackOriginPort(origin) !== null || isRelayParentOrigin(origin))
     ? origin
     : null
 }

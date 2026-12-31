@@ -73,9 +73,7 @@ _MS_REMOUNT = 32
 MountHook = Callable[[object, object, int], None]
 
 
-# --------------------------------------------------------------------------
 # The stand-in libc and the bed
-# --------------------------------------------------------------------------
 
 
 class _Libc(CoveringLibc):
@@ -248,9 +246,7 @@ def _pin(run: Any, path: Path, kind: Callable[[int], bool], **kwargs: Any) -> An
     return program._pin_mount_path(run, str(path).encode(), kind, **kwargs)
 
 
-# --------------------------------------------------------------------------
 # The race, lost on purpose
-# --------------------------------------------------------------------------
 
 
 def test_file_mask_binds_the_pinned_file_when_its_name_is_swapped(tmp_path: Path) -> None:
@@ -371,9 +367,7 @@ def test_known_hosts_is_staged_into_the_standin_before_it_is_mounted(
     assert (bed.ssh / "known_hosts").read_text() == "example.com ssh-rsa AAAA\n"
 
 
-# --------------------------------------------------------------------------
 # A pin that fails must not become a mask that is missing
-# --------------------------------------------------------------------------
 
 
 def _deny_open(monkeypatch: pytest.MonkeyPatch, victim: Path, err: int) -> None:
@@ -669,9 +663,7 @@ def test_the_other_loop_meeting_a_masked_directory_still_skips(tmp_path: Path) -
     assert message is not None and "DIFFERENT object" in message
 
 
-# --------------------------------------------------------------------------
 # One object, two spellings: the second spelling reaches the first one's mask
-# --------------------------------------------------------------------------
 #
 # A symlinked ``$HOME`` makes the data home read as relocated, so every crew
 # hidden leaf can be listed under both spellings while the pre-spawn pass, which
@@ -1134,9 +1126,7 @@ def test_the_file_mask_registers_its_stand_in_too(tmp_path: Path) -> None:
         assert runs[0].own_stand_ins.get(source_id) == target_id, "a stand-in was not registered"
 
 
-# --------------------------------------------------------------------------
 # The other half of the window: the NAME must reach the mask
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("masked", ["aws", "secret", "ssh"])
@@ -1499,9 +1489,7 @@ def test_the_name_check_refuses_when_the_name_cannot_be_read_back(
     assert message is not None and "cannot confirm" in message
 
 
-# --------------------------------------------------------------------------
 # Residual: the write carve-out still resolves its name twice
-# --------------------------------------------------------------------------
 
 
 def test_write_carveout_still_resolves_its_own_name_twice(tmp_path: Path) -> None:

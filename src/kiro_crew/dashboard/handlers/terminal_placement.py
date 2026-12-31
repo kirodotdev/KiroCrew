@@ -32,15 +32,17 @@ async def _remote_terminal_argv(
     """``(argv, "", "")`` for a shell in ``slot_name``'s remote workspace, else
     ``(None, why, error_code)``."""
     from kiro_crew.coder.session_browse import (
-        CloudSandboxOnly,
         ConnectedComputerOnly,
+        KiroCloudRemoved,
         NotRemote,
         remote_terminal_argv,
     )
+    from kiro_crew.dashboard import tab_waits
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.session_environment import SessionEnvironmentUnavailable
 
     state = request.app.get("state")
+    await tab_waits.hold_for_chat(request, slot_name)
     slots = getattr(state, "_slots", None) or {}
     slot = slots.get(slot_name) if isinstance(slots, dict) else None
     if slot is None:
@@ -51,10 +53,10 @@ async def _remote_terminal_argv(
         return await remote_terminal_argv(effective_session_key(slot)), "", ""
     except NotRemote:
         return None, "This chat runs on this machine, not a remote environment", _WRONG_MACHINE
-    except (CloudSandboxOnly, ConnectedComputerOnly) as exc:
-        # Before their base class: neither a Kiro Cloud sandbox nor a connected
-        # computer has a shell this tab can reach, now or later, so the tab parks
-        # rather than redialing an outage.
+    except (ConnectedComputerOnly, KiroCloudRemoved) as exc:
+        # Before their base class: neither a connected computer nor a chat of the
+        # removed Kiro Cloud Sessions has a shell this tab can reach, now or later,
+        # so the tab parks rather than redialing an outage.
         return None, f"No terminal for this chat: {exc}", _WRONG_MACHINE
     except SessionEnvironmentUnavailable as exc:
         return None, f"The remote workspace is not available: {exc}", _PLACEMENT_UNAVAILABLE
@@ -90,6 +92,7 @@ async def _local_terminal_refusal(
     shell already runs here, and a chat that does not exist cannot be bound
     elsewhere, so refusing would only strand its running processes.
     """
+    from kiro_crew.dashboard import tab_waits
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.session_environment import (
         SessionEnvironmentUnavailable,
@@ -101,6 +104,7 @@ async def _local_terminal_refusal(
     if not session_environments_enabled():
         return "", ""
     state = request.app.get("state")
+    await tab_waits.hold_for_chat(request, slot_name)
     slots = getattr(state, "_slots", None) or {}
     slot = slots.get(slot_name) if isinstance(slots, dict) else None
     if slot is None:

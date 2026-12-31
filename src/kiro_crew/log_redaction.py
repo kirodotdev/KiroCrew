@@ -46,14 +46,17 @@ from typing import Callable, Optional
 
 from kiro_crew import redaction_seams
 from kiro_crew.credential_patterns import JWT_MULTI_SEGMENT, TOKEN_PARAMETER
+from kiro_crew.default_ignorable import DEFAULT_IGNORABLE_RUN_RE
 from kiro_crew.jwt_header import is_jwt_header
 
 logger = logging.getLogger(__name__)
 
 # Bearer tokens: RFC 6750 token68 charset (case-insensitive to catch
 # serializations that lowercase the scheme, e.g. "bearer <token>"). A match is
-# masked only when its value is token-shaped (:func:`_mask_bearer`).
-_BEARER_RE = re.compile(r"Bearer [A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE)
+# masked only when its value is token-shaped (:func:`_mask_bearers`).
+_TOKEN68 = r"[A-Za-z0-9._~+/=-]"
+_BEARER_RE = re.compile(rf"Bearer {_TOKEN68}{{8,}}", re.IGNORECASE)
+_BEARER_SCHEME_RE = re.compile("Bearer ", re.IGNORECASE)
 
 _DIGITS = frozenset(string.digits)
 _UPPER = frozenset(string.ascii_uppercase)
@@ -80,6 +83,47 @@ def _mask_bearer(m: re.Match[str]) -> str:
     return m.group()
 
 
+def _mask_bearers(text: str) -> str:
+    """Mask every token-shaped ``Bearer`` value in *text*.
+
+    Text with a default-ignorable character (a zero-width space, a variation
+    selector, a tag character) is read without those characters, as a reader sees
+    it and as the credential plan reads it, and each match is mapped back onto the
+    text as written: so one inside the scheme or the value cannot end the mask and
+    leave the token in the log. Each scheme is read on its own, not only where the
+    last match ended, so a value that runs into the next ``Bearer`` does not
+    swallow that one's value; a value stops at the space a scheme ends with, so
+    the reads stay linear.
+    """
+    if not DEFAULT_IGNORABLE_RUN_RE.search(text):
+        return _BEARER_RE.sub(_mask_bearer, text)
+    parts: list[str] = []
+    origin: list[int] = []
+    cursor = 0
+    for run in DEFAULT_IGNORABLE_RUN_RE.finditer(text):
+        parts.append(text[cursor : run.start()])
+        origin.extend(range(cursor, run.start()))
+        cursor = run.end()
+    parts.append(text[cursor:])
+    origin.extend(range(cursor, len(text)))
+    view = "".join(parts)
+    spans: list[list[int]] = []
+    for scheme in _BEARER_SCHEME_RE.finditer(view):
+        m = _BEARER_RE.match(view, scheme.start())
+        if m is None or not _token_shaped(m.group()[_BEARER_SCHEME_LEN:]):
+            continue
+        start, end = origin[m.start()], origin[m.end() - 1] + 1
+        if spans and start <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], end)
+        else:
+            spans.append([start, end])
+    out, cursor = [], 0
+    for start, end in spans:
+        out += [text[cursor:start], "Bearer [REDACTED]"]
+        cursor = end
+    return "".join(out) + text[cursor:]
+
+
 # Standalone JWTs: the shared ``eyJ`` header plus 2-4 further dot-separated
 # base64url segments, covering 3-segment JWS AND 4-5-segment JWE (dir/ECDH-ES).
 # Catches tokens logged OUTSIDE a ``Bearer `` scheme -- JSON-embedded, bare, or
@@ -95,6 +139,28 @@ _TOKEN_PARAM_RE = re.compile(TOKEN_PARAMETER)
 
 def _mask_token_value(m: re.Match[str]) -> str:
     return m.group()[: m.start(1) - m.start()] + "[REDACTED]"
+
+
+# The remote-crew pane relay (RFC rfc-remote-crew-pane-relay) carries a bearer
+# capability as the FIRST path segment under ``/instance-pane/``. Every layer in
+# the request chain that logs a path (the access logger, the slowloris header
+# guard, the relay-header strip, the entry gate, the kiro_relay ingress, the token
+# gate's audit lines) would otherwise write that secret. Masking it HERE -- in the
+# record-factory shape pass that covers every handler, current and future -- closes
+# the whole class at one point rather than per logger. The whole first segment is
+# masked: everything after ``/instance-pane/`` up to the next real delimiter (a
+# slash, a query or fragment marker, whitespace, a quote, a closing bracket, or the
+# end of the line), which is matched by LOOKAHEAD so it survives into the output.
+# Consuming the segment by its own charset instead would leave a dangling tail on a
+# capability ending in ``-`` and split a value on a ``.``; masking to the delimiter
+# never under-masks the secret. RFC section 2 does not rely on this URL staying
+# secret (the 15-minute lifetime, the 1-hour hard cap and the peer pin are the
+# control); redacting the log is defence in depth, not the control.
+_PANE_CAPABILITY_PATH_RE = re.compile(r"(/instance-(?:pane|doc)/)[^/?#\s\"'<>)\]}`]+")
+
+
+def _mask_pane_capability(text: str) -> str:
+    return _PANE_CAPABILITY_PATH_RE.sub(r"\1<pane-capability>", text)
 
 
 def _redact_jwts(text: str) -> str:
@@ -142,12 +208,17 @@ class SecretRedactionFilter:
         """Replace secret values, Bearer tokens, JWTs and ``token`` values.
 
         Zero I/O — only applies pre-compiled patterns. With the owner's
-        redaction setting off (``redaction_seams.published_off``) only the secret values are replaced.
+        redaction setting off (``redaction_seams.published_off``) the secret values
+        and the pane-relay capability floor are replaced; the shape passes are not.
         """
         # The literal vault-secret pass runs whatever the owner chose: these are
         # values the gateway resolved itself, never a shape guess.
         if self._secret_pattern is not None:
             text = self._secret_pattern.sub("[REDACTED]", text)
+        # The pane-relay capability mask is a FLOOR, not part of the LOGS seam: the
+        # URL secret must not reach a handler whether or not the owner published the
+        # shape passes, so it runs before the ``published_off`` early return below.
+        text = _mask_pane_capability(text)
         # The shape passes below are the LOGS output seam.
         if redaction_seams.published_off():
             return text
@@ -178,14 +249,18 @@ def redact_log_shapes(text: str) -> str:
     Zero I/O. :class:`SecretRedactionFilter` skips it with the owner's redaction setting
     off; a sink that reaches anyone but the owner (the dashboard's live log stream)
     applies it itself then. A plan that cannot run answers with the floor.
+
+    The pane-relay capability mask runs first, outside the plan/floor choice, so a
+    direct caller (the dashboard log stream) gets that floor whichever branch runs.
     """
+    text = _mask_pane_capability(text)
     plan = _loaded_plan()
     if plan is not None and not getattr(_IN_PLAN, "active", False):
         _IN_PLAN.active = True
         try:
             # The floor's Bearer pass runs after the plan too: a bare ``Bearer <token>``
             # with no header name before it is a credential in a log line.
-            return _BEARER_RE.sub(_mask_bearer, plan(text)[0])
+            return _mask_bearers(plan(text)[0])
         except Exception:  # noqa: BLE001 -- the floor below still redacts the line
             pass
         finally:
@@ -195,7 +270,7 @@ def redact_log_shapes(text: str) -> str:
 
 def _redact_floor(text: str) -> str:
     """Bearer tokens, signed JWTs and ``token`` values: what a line gets before the plan loads."""
-    text = _BEARER_RE.sub(_mask_bearer, text)
+    text = _mask_bearers(text)
     text = _redact_jwts(text)
     return _TOKEN_PARAM_RE.sub(_mask_token_value, text)
 

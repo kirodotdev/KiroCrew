@@ -19,6 +19,7 @@ every existing patch site.
 
 from __future__ import annotations
 
+import functools
 import importlib as _importlib
 import logging
 import os
@@ -26,6 +27,7 @@ import sys as _sys
 import uuid
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from kiro_crew import _facade_mirror, mcp_core
 from kiro_crew import resource_status as host_status
@@ -35,6 +37,7 @@ from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.mcp_tools.spawn_parts.listing import spawn_list, spawn_status
 from kiro_crew.mcp_tools.spawn_parts.session_memory import session_memory_lines
 from kiro_crew.mcp_tools.spawn_parts.wave import _SA_ERROR_MAX_CHARS, spawn_sub_agents
+from kiro_crew.resource_status_advice import advised_level
 from kiro_crew.spawn_label import normalize_spawn_label
 from kiro_crew.subagent_standalone import (  # noqa: F401 - the last two are read by spawn_parts.schemas
     agent_matches_allowlist,
@@ -48,6 +51,7 @@ from kiro_crew.validation import (
     SPAWN_RELEASE_SCHEMA,
     SPAWN_RUN_SCHEMA,
     SPAWN_STEER_SCHEMA,
+    SPAWN_STOP_SCHEMA,
     validate_tool_args,
 )
 
@@ -227,6 +231,14 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     tasks = args.get("tasks")
     task = args.get("task")
 
+    # The batch arm reads ``tasks`` alone, so a ``task`` beside it (a shared
+    # instruction, say) would reach no subagent and nobody would know.
+    if tasks and task and task.strip():
+        return (
+            "Error: give task or tasks, never both. Nothing was started. Write what every "
+            "task needs to know into each entry of tasks, and leave task out."
+        )
+
     # Support both single task and batch tasks. A ``tasks`` entry is a prompt
     # string or an object carrying per-task overrides; both
     # normalise to (prompt, overrides) here so the dispatch loop has one shape.
@@ -286,6 +298,7 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     reasoning_effort = args.get("reasoning_effort") or ""
     backend = args.get("backend") or ""
     label = normalize_spawn_label(args.get("label"))
+    task_kind = args.get("task_kind") or ""
     keep = bool(args.get("keep"))
     silent = args.get("silent") is True
     light = args.get("light") is True
@@ -348,13 +361,16 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
         """
         if not batch_id:
             return True
+        # Imported here: this runs only when a batch is lost, not on the helper's first calls.
+        from kiro_crew.credential_cut import cut_head
+
         try:
             reply = mcp_core._post(
                 "/api/spawn/lost",
                 {
                     "batch_id": batch_id,
                     "batch_total": len(task_list),
-                    "reason": reason[:300],
+                    "reason": cut_head(reason, 300),
                     "parent_session": parent_session,
                 },
                 timeout=_LOST_REPORT_TIMEOUT_SECS,
@@ -381,6 +397,7 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
         t_effort = over.get("reasoning_effort") or reasoning_effort
         t_backend = over.get("backend") or backend
         t_label = normalize_spawn_label(over.get("label")) or label
+        t_kind = over.get("task_kind") or task_kind
         t_light = over["light"] if isinstance(over.get("light"), bool) else light
         if a in refused_agents:
             # Short line on purpose: the full roster is already on the first
@@ -413,6 +430,8 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             body["backend"] = t_backend
         if t_label:
             body["label"] = t_label
+        if t_kind:
+            body["task_kind"] = t_kind
         if t_light:
             body["light"] = True
             # Only a light run reads a named true (agent.subagent_light_lean_context
@@ -438,8 +457,9 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
         can_work = can_work and d.get("parent_work_supported") is True
         if d.get("error"):
             error_line = f"{t[:60]}: {d['error']}"
-            if d.get("install_command"):
-                error_line += f" (install: {d['install_command']})"
+            install = d.get("install_command") or d.get("install_instructions")
+            if install:
+                error_line += f" (install: {install})"
             error_line = error_line[:_SA_ERROR_MAX_CHARS]
             if d.get("transport_error"):
                 # The gateway may have accepted the spawn before the
@@ -586,10 +606,13 @@ def _spawn_run_receipt(
         # fails silently — say it
         # loudly so the agent/user can fall back to spawn_list +
         # result.txt polling instead of waiting forever.
+        from kiro_crew.config.paths import data_home_display
+
+        result_file = data_home_display("subagents", "<id>", "result.txt")
         spawn_lines.append(
             "Warning: parent_session UNRESOLVED — these subagents are orphaned: "
             "completion events will NOT arrive in this conversation. "
-            "Poll spawn_list and read ~/.kiro/crew/subagents/<id>/result.txt "
+            f"Poll spawn_list and read {result_file} "
             "instead. (Identity plumbing issue — check KIROCREW_HOST_PID / "
             "session_pid / claim-push.)"
         )
@@ -690,10 +713,9 @@ def _spawn_run_receipt(
         elif parent_session:
             if can_work:
                 spawn_lines.append(
-                    "\nAdvance only your ready, non-overlapping parent work for a short bounded "
-                    "step (at most one minute), then END YOUR TURN so queued completion events "
-                    "can be delivered. If no such work remains, reply with one line saying what you "
-                    "started, then END YOUR TURN. "
+                    "\nParent work is supported: go on with your own ready work that no child has, for "
+                    "as long as there is any. Then reply with one line saying what you started and "
+                    "END YOUR TURN: completion events reach you only after it. "
                     "Do not poll, duplicate child work, or claim the task is complete."
                 )
             else:
@@ -819,7 +841,59 @@ def spawn_release(name: str, args: dict[str, Any]) -> str:
     return f"Released conversation {conv} — it can no longer be continued."
 
 
-def _live_adaptive_state() -> dict[str, Any] | None:
+def spawn_stop(name: str, args: dict[str, Any]) -> str:
+    """Stop a running or queued run this session started.
+
+    The same stop the dashboard's per-card Stop sends (``DELETE /api/spawn/{id}``),
+    behind the same ownership check as every other ``spawn_*`` control. ``stop_only``
+    keeps the route from dismissing a run that has already finished.
+    """
+    args = validate_tool_args(args, SPAWN_STOP_SCHEMA)
+    agent_id = (args.get("agent_id") or "").strip()
+    if not agent_id:
+        return "Error: agent_id is required"
+    d = mcp_core._delete(
+        f"/api/spawn/{quote(agent_id, safe=':')}?stop_only=1", mark_transport_error=True
+    )
+    if d.get("transport_error"):
+        return (
+            f"The stop for run {agent_id} was sent, but no answer came back "
+            f"({d.get('error')}): the stop may still be finishing. Check spawn_status "
+            "before stopping it again; the run's completion event carries its outcome."
+        )
+    if d.get("error"):
+        return f"Error: {d['error']}"
+    if d.get("queued"):
+        return (
+            f"Cancelled run {agent_id} while it waited to start, retry or resume: it "
+            "will not run. The run's completion event carries its outcome."
+        )
+    return f"Stop sent to run {agent_id}. The run's completion event carries its outcome."
+
+
+def _gateway_adaptive_payload() -> dict[str, Any] | None:
+    """One read of the gateway's ``/api/spawn/adaptive``; None when it fails.
+
+    Every failure is logged at debug. A silent degrade to the ceiling is exactly
+    what went unnoticed before, so the one line that explains it has to exist.
+    """
+    try:
+        payload = mcp_core._get("/api/spawn/adaptive", timeout=5)
+    except Exception:
+        logger.debug("adaptive state read failed in transport", exc_info=True)
+        return None
+    if not isinstance(payload, dict) or payload.get("error"):
+        logger.debug(
+            "adaptive state read refused: %s",
+            payload.get("error") if isinstance(payload, dict) else type(payload).__name__,
+        )
+        return None
+    return payload
+
+
+def _live_adaptive_state(
+    fetch: Callable[[], dict[str, Any] | None] = _gateway_adaptive_payload,
+) -> dict[str, Any] | None:
     """The adaptive controller's state, however this process can reach it.
 
     In the GATEWAY process the controller is a module-level registry read. A
@@ -836,28 +910,35 @@ def _live_adaptive_state() -> dict[str, Any] | None:
     also lists per-task session keys and lease owners). Reading it there would
     403 and leave the ceiling printed -- the defect this exists to fix.
 
-    Every failure is logged at debug. A silent degrade to the ceiling is exactly
-    what went unnoticed before, so the one line that explains it has to exist.
+    *fetch* makes that read (``_gateway_adaptive_payload``, which logs each
+    failure); ``resource_status`` passes one cached read that its request limit
+    lines share.
     """
     state = host_status.adaptive_state()
     if state:
         return state
-    try:
-        payload = mcp_core._get("/api/spawn/adaptive", timeout=5)
-    except Exception:
-        logger.debug("adaptive state read failed in transport", exc_info=True)
-        return None
-    if not isinstance(payload, dict) or payload.get("error"):
-        logger.debug(
-            "adaptive state read refused: %s",
-            payload.get("error") if isinstance(payload, dict) else type(payload).__name__,
-        )
+    payload = fetch()
+    if payload is None:
         return None
     remote = payload.get("adaptive")
     if isinstance(remote, dict) and remote:
         return remote
     logger.debug("adaptive state read returned no controller state")
     return None
+
+
+def _live_request_limit_lines(
+    fetch: Callable[[], dict[str, Any] | None] = _gateway_adaptive_payload,
+) -> list[str]:
+    """The Kiro request limit gate's lines, read from the gateway over loopback.
+
+    A tool server has no gate of its own; the gateway's ``/api/spawn/adaptive``
+    carries the snapshot. No lines when *fetch* returns None. It renders with
+    ``host_status``'s helper, so the gate's module never loads here.
+    """
+    payload = fetch()
+    state = payload.get("request_limit") if payload else None
+    return host_status.request_limit_summary_lines(state if isinstance(state, dict) else None)
 
 
 def _caller_runs_remotely() -> bool:
@@ -883,7 +964,11 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
     # OWNS the controller. It does not in a tool server, so fetch it and render
     # it with the same helper rather than a second formatting of the same facts.
     have_block = any(line.startswith("Adaptive concurrency") for line in out)
-    state = None if have_block else _live_adaptive_state()
+    have_limit = any(line.startswith("Kiro request limit") for line in out)
+    # One GET serves both blocks, so a gateway that takes the connection and
+    # never answers costs one 5 s timeout, not two.
+    fetch = functools.cache(_gateway_adaptive_payload)
+    state = None if have_block else _live_adaptive_state(fetch)
     if state:
         out.extend(host_status.adaptive_summary_lines(state))
     elif not have_block:
@@ -896,19 +981,33 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
                 f"  Sub-agent ceiling: {cap} (configured max; the cap actually in "
                 "force could not be read from the gateway)"
             )
+    if not have_limit:
+        out.extend(_live_request_limit_lines(fetch))
     out.extend(session_memory_lines())
     # The posture reads a looser figure than the spawn gate and knows nothing of
     # ``agent.spawn_min_memory_gb``, so it can read AMPLE while every start waits.
-    spawn = host_status.spawn_floor_reading(remote=_caller_runs_remotely())
+    remote = _caller_runs_remotely()
+    spawn = host_status.spawn_floor_reading(remote=remote)
     out.append(spawn.summary_line())
     blocked = spawn.blocked_sentence()
-    if rstatus.posture == "critical":
+    # A remote workspace runs this session's builds and tests, and this reading
+    # is the gateway's, so the session gets the advice its [RESOURCES] line gives
+    # for the same reading. With that line switched off the local advice stands.
+    advised = advised_level(rstatus)
+    remote_line = (
+        rstatus.context_line(remote=True)
+        if remote and (advised or rstatus.memory_pressure_held)
+        else ""
+    )
+    if remote_line:
+        out.append("\nGuidance: " + remote_line.removeprefix("[RESOURCES] "))
+    elif advised == "critical":
         out.append(
             "\nGuidance: memory is critically low — do NOT start heavy work "
             "(full suites, large builds, big sub-agent waves) now; run only "
             "light steps or wait for memory to free."
         )
-    elif rstatus.posture == "tight":
+    elif advised == "tight":
         out.append(
             "\nGuidance: memory is tight — prefer the lighter path (targeted "
             "tests, fewer sub-agents, deferred builds) for heavy work."
@@ -921,11 +1020,18 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
         # reports pressure; the AMPLE guidance would then contradict the gate.
         # The queue note itself is on the "Kernel memory pressure" line above.
         out.append(
-            f"\nGuidance: {MEMORY_PRESSURE_PHRASE} — prefer the lighter path for heavy work."
+            f"\nGuidance: {MEMORY_PRESSURE_PHRASE}, short of critical — proceed with "
+            "normal caution."
         )
     elif rstatus.posture == "ample":
         out.append(
             "\nGuidance: ample headroom right now — nothing is reserved, "
+            "so it can change before you act."
+        )
+    elif rstatus.memory_pressure_level is not None:
+        # The figure reads low or not at all; the macOS kernel reports no pressure.
+        out.append(
+            "\nGuidance: macOS reports normal memory pressure — nothing is reserved, "
             "so it can change before you act."
         )
     else:
@@ -949,6 +1055,7 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
     "spawn_continue": spawn_continue,
     "spawn_steer": spawn_steer,
     "spawn_release": spawn_release,
+    "spawn_stop": spawn_stop,
     "spawn_list": spawn_list,
     "spawn_status": spawn_status,
     "spawn_sub_agents": spawn_sub_agents,
@@ -982,7 +1089,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why  # noqa: F401
+    from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why, stopped_run_note  # noqa: F401
     from kiro_crew.mcp_tools.spawn_parts.schemas import (  # noqa: F401
         _BRIEF_LIMIT,
         _CORE,
@@ -1021,14 +1128,12 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
     from kiro_crew.agent_discovery import (  # noqa: F401
         SCOPE_GLOBAL,
         _kiro_agents_dir,
-        _read_agent_spec,
         is_internal_agent_spec,
         list_agents,
+        parsed_agent_specs,
         spec_is_toolless,
     )
-    from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING  # noqa: F401
     from kiro_crew.constants import (  # noqa: F401
-        DEFAULT_SUBAGENT_MAX_TURNS,
         LEAKED_TOOL_CALL_NOTE,
         NO_TOOL_CALLS_NOTE,
         UNVERIFIED_MODEL_NOTE,
@@ -1042,6 +1147,12 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
     from kiro_crew.platform import redact_via_context as redact  # noqa: F401
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls  # noqa: F401
     from kiro_crew.spawn_label import SPAWN_LABEL_MAX_CHARS  # noqa: F401
+    from kiro_crew.subagent_ending import (  # noqa: F401
+        START_REJECTED_NOTE,
+        START_REJECTED_ORIGIN,
+        STOPPED_AS_IT_FINISHED,
+        STOPPED_BEFORE_COMPLETING,
+    )
     from kiro_crew.subagent_read_collected import post_mark_collected  # noqa: F401
     from kiro_crew.subagent_standalone import (  # noqa: F401
         format_subagent_usage,

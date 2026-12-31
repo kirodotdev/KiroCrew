@@ -67,8 +67,9 @@ export function useComposerPromptStash({
   })
   trackSendRef.current = promptStash.trackSend
   // The stash rows need a pointer/touch host wherever there is a session to
-  // stash for. On touch that host is the overflow behind `composer-more-trigger`,
-  // which `stashInOverflow` mounts (see ChatInput's bottom icon row).
+  // stash for: the "+" menu, or on a host with no "+" the overflow behind
+  // `composer-more-trigger`, which `stashInOverflow` mounts (see ChatInput's
+  // bottom icon row).
   const stashTouchHost = enabled && !!slotId
   return { promptStash, promptStashChord, stashTouchHost, stashInOverflow: stashTouchHost && rowsInOverflow }
 }

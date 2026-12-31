@@ -452,8 +452,9 @@ class WhatsAppTransport(MessagingTransport):
         """Send one extracted image after the renderer's own decode screen.
 
         A picture the screen refuses (undecodable, past the pixel budget) answers
-        False rather than reaching :meth:`send_image`, whose image build would
-        fail on it.
+        False, so the caller names it as not sent. :meth:`send_image` screens
+        nothing: it would upload an undecodable picture broken, with no preview,
+        and decode an oversized one to build its preview.
         """
         from kiro_crew.whatsapp.files import _decode_refusal
 
@@ -633,19 +634,25 @@ class WhatsAppTransport(MessagingTransport):
         not.
 
         A failed lookup returns *sender* unchanged, so the allowlist still
-        fails CLOSED on an unresolvable alias.
+        fails CLOSED on an unresolvable alias. It is not remembered: the client
+        answers ``""`` both for "no such mapping" and for a lookup that raised,
+        and a mapping the store did not hold for one message can be there for
+        the next. Remembering the miss would keep refusing an allow-listed
+        person until the gateway restarted.
         """
         if not sender.endswith(self.LID_SUFFIX):
             return sender
         cached = self._alias.get(sender)
-        if cached is not None:
+        if cached:
             self._alias.move_to_end(sender)
-            return cached or sender
+            return cached
         phone = normalize_jid(await self._client.phone_for_lid(sender))
+        if not phone:
+            return sender
         self._alias[sender] = phone
         while len(self._alias) > _ALIAS_CACHE_MAX:
             self._alias.popitem(last=False)
-        return phone or sender
+        return phone
 
     # -- Inbound adapter ---------------------------------------------------
 

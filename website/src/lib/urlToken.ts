@@ -19,6 +19,7 @@
  * an embedded pane's token costs no second request.
  */
 import { exchangePastedToken } from '../api/client'
+import { registerModuleStateReset } from './moduleStateReset'
 
 type TokenPrompt = typeof import('../utils/tokenPrompt')
 
@@ -65,3 +66,9 @@ export function takeUrlToken(): Promise<string | null> {
   urlToken = null
   return token
 }
+
+/** Test seam: no token captured, as at load. */
+export function __resetUrlTokenForTests(): void {
+  urlToken = null
+}
+registerModuleStateReset(__resetUrlTokenForTests)

@@ -80,10 +80,15 @@ def _no_managed_agent_shadow_scan(_floor_monkeypatch):
     # resolver, which fails closed when a loaded runner misses its budget. These
     # tests own spawn lifecycle, not that gate, whose contract
     # test_managed_agent_shadow covers; stub it as test_kiro_acp_engine_pin does.
-    from kiro_crew.acp import managed_agent_shadow
+    # The project-agent command gate resolves it the same way;
+    # test_project_agent_commands covers that one.
+    from kiro_crew.acp import managed_agent_shadow, project_agent_commands
 
     _floor_monkeypatch.setattr(
         managed_agent_shadow, "managed_agent_shadow_refusal", lambda agent, work_dir: None
+    )
+    _floor_monkeypatch.setattr(
+        project_agent_commands, "project_agent_command_refusal", lambda agent, work_dir: None
     )
 
 
@@ -548,11 +553,14 @@ class TestSpawnFailureCannotLeaveAnUntrackedProcess:
         killed.assert_awaited_once_with(force=True)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("record_error", [None, OSError("tracking file locked")])
     async def test_client_spawn_skips_the_early_scan_where_the_walk_sees_nothing(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, record_error
     ) -> None:
         """The wait before the early scan and the scan itself are one step, and
-        neither runs on a platform whose walk cannot see a descendant.
+        neither runs on a platform whose walk cannot see a descendant. The tree
+        is recorded there through the guarded pass instead, and a failed record
+        does not fail the spawn.
 
         The settle delay is set far beyond the test, so the spawn can only come
         back because it did not take it."""
@@ -586,13 +594,64 @@ class TestSpawnFailureCannotLeaveAnUntrackedProcess:
             patch("kiro_crew.session._track_pid"),
             patch("kiro_crew.session._track_session_pid"),
             patch.object(client_mod, "_get_child_pids") as scan,
+            patch.object(
+                AcpClient, "refresh_process_tree", new=AsyncMock(side_effect=record_error)
+            ) as record,
         ):
             await await_until(asyncio.ensure_future(client._spawn()))
 
         await _stop_stderr_drain(client)
 
         scan.assert_not_called()
+        record.assert_awaited_once_with()
         assert client._child_pids == {}
+
+    @pytest.mark.asyncio
+    async def test_client_spawn_records_no_child_that_exited_before_the_capture(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A child with no start id gets no tracking row: the orphan sweep could
+        not tell an unrelated process that takes its number later from it."""
+        monkeypatch.setattr(runtime_process_tree, "walk_observes_descendants", lambda: True)
+        monkeypatch.setattr(runtime_process_tree, "EARLY_WALK_SETTLE_DELAY", 0)
+        client = AcpClient(work_dir=tmp_path / "workspace", session_key="k")
+        root, alive, exited = UNALLOCATABLE_PID, UNALLOCATABLE_PID - 1, UNALLOCATABLE_PID - 2
+
+        mock_proc = MagicMock()
+        mock_proc.pid = root
+        mock_proc.returncode = None
+        mock_proc.stderr = None
+
+        with (
+            patch("kiro_crew.acp.client._resolve_kiro_bin", return_value="/usr/bin/kiro-cli"),
+            patch.object(client_mod, "ensure_agent_materialized"),
+            patch(
+                "kiro_crew.acp.client.wrap_argv",
+                return_value=(["/usr/bin/kiro-cli", "acp"], None),
+            ),
+            patch(
+                "asyncio.create_subprocess_exec",
+                new_callable=AsyncMock,
+                return_value=mock_proc,
+            ),
+            patch.object(client_mod, "finish_suspended_spawn"),
+            patch(
+                "kiro_crew.platform_compat.get_process_start_id",
+                side_effect=lambda pid: None if pid == exited else "77",
+            ),
+            patch.object(client_mod, "_read_basename", return_value=b"node"),
+            patch.object(client_mod, "_get_child_pids", return_value=[alive, exited]),
+            patch("kiro_crew.session._track_pid"),
+            patch("kiro_crew.session._track_session_pid"),
+            patch("kiro_crew.session_pid.config_dir", return_value=tmp_path),
+        ):
+            await client._spawn()
+
+        await _stop_stderr_drain(client)
+
+        assert client._child_pids == {alive: ("77", b"node")}
+        rows = (tmp_path / "kiro_pids.txt").read_text(encoding="utf-8").split()
+        assert rows == [f"{alive}:{root}:77"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("resolver", ["live", "over_budget"])

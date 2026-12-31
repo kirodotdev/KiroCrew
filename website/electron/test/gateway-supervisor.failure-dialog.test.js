@@ -45,6 +45,7 @@ function clientOnlyClickHarness({
   platform = "test",
   timers,
   appExecMissing = false,
+  refusal = new Error("connection refused"),
 }) {
   const documents = [];
   const queue = [...actions];
@@ -87,7 +88,7 @@ function clientOnlyClickHarness({
           response.emit("end");
           return;
         }
-        request.emit("error", new Error("connection refused"));
+        request.emit("error", refusal);
       });
       return request;
     },
@@ -374,6 +375,50 @@ test("a gateway that exits past a silent holder names that holder, not the exit 
   assert.doesNotMatch(shown, /exited on launch/, "the bare exit code is not the message");
   assert.match(shown, /<pre class="log">/, "the launch log is still shown");
 });
+
+// What Node reports for a `localhost` that refuses on both loopback families.
+const refusedOnLoopback = () => {
+  const refused = () => Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+  return Object.assign(new AggregateError([refused(), refused()]), { code: "ECONNREFUSED" });
+};
+
+for (const [name, holder, exit, expected, unexpected] of [
+  ["a program only on another address of this machine is named when the gateway exits past it",
+    "some-other-server --port 5476", [1, null],
+    [/It is held by process 4242 \(some-other-server --port 5476\)\./, /kill -TERM 4242/, /port 5476 is in use by another program/, /Retry port 5476/],
+    /exited on launch/],
+  ["a gateway that exits with nothing else on the port keeps its exit code",
+    null, [1, null], [/exited on launch \(code 1\)/], /in use by another program/],
+  ["a gateway killed by a signal is not blamed on that program",
+    "some-other-server --port 5476", [null, "SIGKILL"], [/killed on launch \(SIGKILL\)/], /in use by another program/],
+]) {
+  test(`loopback refuses the health check: ${name}`, async () => {
+    // A listener on, say, this machine's LAN address leaves both loopback
+    // addresses refusing, so the launch spawns without looking for a holder.
+    const lookups = [];
+    const probe = ownerProbe(holder, { listening: holder !== null });
+    const { supervisor, documents, mainWindow, spawnCalls } = clientOnlyClickHarness({
+      actions: ["quit"],
+      store: fakeStore({ runLocalGateway: true, remoteHosts: {} }),
+      port: 5476,
+      refusal: refusedOnLoopback(),
+      execFileFn: (file, args, options, callback) => { lookups.push(file); probe(file, args, options, callback); },
+    });
+
+    assert.strictEqual(await supervisor.start(), true);
+    assert.strictEqual(spawnCalls.length, 1);
+    assert.deepStrictEqual(lookups, [], "the start itself looks nobody up");
+    spawnCalls[0].child.exitCode = exit[0];
+    spawnCalls[0].child.emit("exit", ...exit);
+
+    await supervisor.connect(mainWindow);
+    for (let i = 0; i < 80 && documents.length < 1; i += 1) await flush();
+    assert.strictEqual(documents.length, 1, "the failure dialog opens");
+    for (const text of expected) assert.match(documents[0], text);
+    assert.doesNotMatch(documents[0], unexpected);
+    if (exit[1]) assert.deepStrictEqual(lookups, [], "a signal never came from a held port");
+  });
+}
 
 test("a gateway killed by a signal past a silent holder keeps the signal diagnosis", async () => {
   // The port refusal exits 1; a signal (macOS Gatekeeper's SIGKILL) never came

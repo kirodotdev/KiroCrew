@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections import defaultdict
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -23,6 +24,9 @@ from kiro_crew.task_models import PROGRESS_FILE, Project, Task, TaskStatus
 from kiro_crew.task_reporter import save_progress
 from kiro_crew.taskrunner import TaskRunner
 from kiro_crew.testing.wait import await_until
+
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
 
 
 def member_execution(member="alpha", mode="persistent"):
@@ -136,7 +140,7 @@ async def test_a_plan_decomposes_and_runs_as_the_starting_chat_s_agent(
     session_key = ""
     if carrier is not None:
         session_key = "source-chat"
-        bind_session_execution(session_key, carrier)
+        await asyncio.to_thread(bind_session_execution, session_key, carrier)
 
     run = await runner.plan("a plan", agent=explicit, session_key=session_key)
     with patch("kiro_crew.taskrunner.asyncio.create_task", _discard_scheduled_coroutine):
@@ -152,7 +156,7 @@ async def test_a_plan_decomposes_and_runs_as_the_starting_chat_s_agent(
 async def test_a_background_start_runs_as_the_starting_chat_s_agent(tmp_path, monkeypatch):
     runner = make_runner(tmp_path)
     seen = record_session_agents(monkeypatch)
-    bind_session_execution("source-chat", template_execution())
+    await asyncio.to_thread(bind_session_execution, "source-chat", template_execution())
 
     async def fake_run(_spec_path, *, task_id, **_kwargs):
         await run_remaining_work(runner, runner._runs[task_id])
@@ -173,8 +177,8 @@ async def test_overlapping_runs_from_different_chats_each_keep_their_own_agent(
     """A start from one chat never moves a run another chat started onto its agent."""
     runner = make_runner(tmp_path)
     seen = record_session_agents(monkeypatch)
-    bind_session_execution("default-chat", template_execution("kirocrew"))
-    bind_session_execution("custom-chat", template_execution())
+    await asyncio.to_thread(bind_session_execution, "default-chat", template_execution("kirocrew"))
+    await asyncio.to_thread(bind_session_execution, "custom-chat", template_execution())
     spec = write_spec(tmp_path)
     started = defaultdict(asyncio.Event)
     proceed = defaultdict(asyncio.Event)
@@ -284,7 +288,7 @@ async def test_plan_captures_member_before_admission_and_survives_parent_change(
 ):
     runner = make_runner(tmp_path)
     alpha = member_execution()
-    bind_session_execution("source-chat", alpha)
+    await asyncio.to_thread(bind_session_execution, "source-chat", alpha)
     runner._decompose = AsyncMock(return_value=[Task(1, "test", "test")])
     captured = asyncio.Event()
     live_config_with_cap = runner._live_config_with_cap
@@ -331,7 +335,7 @@ async def test_restored_project_rebinds_without_origin_or_runtime_lookup(tmp_pat
     monkeypatch.setattr(
         restored, "_capture_execution", MagicMock(side_effect=AssertionError("origin reread"))
     )
-    history_key = await restored._bound_history_key(restored_run, "global-key")
+    history_key = await restored._bound_history_key(restored_run)
     assert history_key == "taskrunner:run:restored"
     assert read_session_execution(history_key) == alpha
     assert read_session_execution("taskrunner:restored:runtime") == alpha
@@ -418,3 +422,65 @@ async def test_restricted_project_does_not_persist_body_or_learn(tmp_path, mode)
     assert not (tmp_path / PROGRESS_FILE).exists()
     runner._conversation_log.append.assert_not_called()
     runner._call_llm_for_lesson.assert_not_awaited()
+
+
+async def _start_to_its_end(runner, spec, chat):
+    task_id = await runner.start_background(
+        spec, session_key=chat, execution_context=picked_execution(chat)
+    )
+    driver = runner._tasks.get(task_id)
+    if driver is not None:
+        await driver
+    return runner._runs[task_id]
+
+
+def picked_execution(chat):
+    """The carrier a chat that picked an agent holds: its revision is that chat's own."""
+    return replace(template_execution(), selection_revision=f"picked-in-{chat}")
+
+
+@pytest.mark.parametrize("folders", [("one", "one"), ("one", "two")])
+@pytest.mark.asyncio
+async def test_a_second_chat_runs_a_spec_name_the_first_chat_used(tmp_path, folders):
+    runner = make_runner(tmp_path)
+    planned = AsyncMock(return_value=[Task(1, "step", "work", status=TaskStatus.PASSED)])
+    runs = []
+    with (
+        patch.object(runner, "_decompose", planned),
+        patch.object(runner, "_execute_tasks", AsyncMock()),
+        patch.object(runner, "_cleanup_run_sessions", AsyncMock()),
+    ):
+        for chat, folder in zip(("chat-1", "chat-2"), folders):
+            (tmp_path / folder).mkdir(exist_ok=True)
+            spec = tmp_path / folder / "TASK.md"
+            spec.write_text("Do the work.", encoding="utf-8")
+            runs.append(await _start_to_its_end(runner, spec, chat))
+
+    assert [(run.status, run.error) for run in runs] == [("completed", ""), ("completed", "")]
+    for run, chat in zip(runs, ("chat-1", "chat-2")):
+        bound = read_session_execution(f"taskrunner:run:{run.task_id}")
+        assert bound is not None and bound.selection_revision == f"picked-in-{chat}"
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_history_key_cannot_be_bound_ends_failed_with_the_reason(tmp_path):
+    runner = make_runner(tmp_path)
+    notices = []
+
+    async def _on_notify(title, body, task_id=""):
+        notices.append((title, body))
+
+    runner._on_notify = _on_notify
+    spec = tmp_path / "TASK.md"
+    spec.write_text("Do the work.", encoding="utf-8")
+    refused = AsyncMock(side_effect=RuntimeError("the session record is unreadable"))
+    with (
+        patch.object(runner, "_bound_history_key", refused),
+        patch.object(runner, "_cleanup_run_sessions", AsyncMock()),
+    ):
+        run = await _start_to_its_end(runner, spec, "chat-1")
+
+    assert (run.status, run.error) == ("failed", "the session record is unreadable")
+    assert run.finished_at
+    assert [title.rpartition("] ")[2] for title, _ in notices] == ["Error: Task error"]
+    assert json.loads(runner._runs_path().read_text(encoding="utf-8"))[0]["status"] == "failed"

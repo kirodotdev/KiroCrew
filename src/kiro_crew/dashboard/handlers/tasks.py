@@ -795,24 +795,55 @@ def _degrade_reason(health: dict[str, Any], adaptive: dict[str, Any] | None) -> 
     return None
 
 
+class _ReadOnce:
+    """One summary poll's view of the task store: each depth read runs once.
+
+    ``monitor.compute`` and the summary body both read the per-state counts,
+    the oldest wait and the active rows. Handing both this view gives them one
+    reading of the store, so ``counts`` and ``depth`` cannot disagree and each
+    query runs once instead of twice. Only an answer is kept: a read that
+    raises reaches the store again when the other half asks, as it did when
+    each half read the store itself.
+    """
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+        self._answers: dict[str, Any] = {}
+
+    def _once(self, name: str) -> Any:
+        if name not in self._answers:
+            self._answers[name] = getattr(self._store, name)()
+        return self._answers[name]
+
+    def count_by_state(self) -> Any:
+        return self._once("count_by_state")
+
+    def oldest_wait_secs(self) -> Any:
+        return self._once("oldest_wait_secs")
+
+    def active_rows(self) -> Any:
+        return self._once("active_rows")
+
+
 def _summary_sync(store: Any, snapshot: Any, monitor: Any) -> dict[str, Any]:
     """Blocking half of ``GET /api/tasks/summary``."""
     wall_now = time.time()
     now = _store_now(store) if store is not None else wall_now
-    health = monitor.compute(snapshot, taskq=store, include_log_scan=False)
+    reads = _ReadOnce(store) if store is not None else None
+    health = monitor.compute(snapshot, taskq=reads, include_log_scan=False)
     adaptive = resource_status.adaptive_state()
     by_state: dict[str, int] = {}
     oldest = 0.0
     recovery_rows: list[dict[str, Any]] = []
     waiting_rows: list[dict[str, Any]] = []
     available = False
-    if store is not None:
+    if reads is not None:
         try:
-            by_state = {str(k): int(v) for k, v in store.count_by_state().items()}
-            oldest = float(store.oldest_wait_secs())
+            by_state = {str(k): int(v) for k, v in reads.count_by_state().items()}
+            oldest = float(reads.oldest_wait_secs())
             # ``retry_wait`` holds no runtime, so it is not an ACTIVE row; it
             # is still a task being recovered, and the panel lists it as one.
-            rows = list(store.active_rows()) + list(
+            rows = list(reads.active_rows()) + list(
                 store.list_rows(state=taskq_model.RETRY_WAIT, limit=_LANE_SCAN_LIMIT)
             )
             for rec in rows:
@@ -857,7 +888,9 @@ def _summary_sync(store: Any, snapshot: Any, monitor: Any) -> dict[str, Any]:
             "queued": queued_total,
             "waiting": len(waiting_rows),
             "recovering": recovering_total,
-            "running": int(by_state.get(taskq_model.RUNNING, 0)),
+            # A ``starting`` row holds its lane slot from its claim to its first
+            # stream event, so it is counted with the rows that are running.
+            "running": sum(by_state.get(s, 0) for s in taskq_model.EXECUTING),
             "total": sum(by_state.values()),
         },
         "oldest_wait_secs": oldest,

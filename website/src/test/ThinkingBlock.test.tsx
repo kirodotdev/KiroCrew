@@ -130,7 +130,8 @@ describe('ThinkingBlock live preview', () => {
     fireEvent.click(screen.getByRole('button'))
 
     expect(liveLine()).toBeNull()
-    expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('true')
+    // An expanded block also carries the Copy button, after the toggle.
+    expect(screen.getAllByRole('button')[0].getAttribute('aria-expanded')).toBe('true')
   })
 
   it('labels a settled block as a finished thought, not an in-progress one', () => {
@@ -248,7 +249,8 @@ describe('ThinkingBlock expanded follow-tail', () => {
   let writes: number[] = []
 
   const body = () => screen.getByTestId('thinking-body')
-  const expand = () => fireEvent.click(screen.getByRole('button'))
+  // The toggle is the first button; an expanded block adds Copy after it.
+  const expand = () => fireEvent.click(screen.getAllByRole('button')[0])
   /** Move the panel as a READER would, then let the component observe it. */
   const readerScrollsTo = (px: number) => {
     body().scrollTop = px
@@ -545,5 +547,27 @@ describe('ThinkingBlock expanded follow-tail', () => {
     rerender(<ThinkingBlock content="first second" />)
 
     expect(writes).toContain(height)
+  })
+})
+
+
+describe('ThinkingBlock content direction', () => {
+  it('isolates the live Hebrew text on an LTR base so the newest words stay at the right edge', () => {
+    const { rerender } = render(<ThinkingBlock content="שלום" />)
+    rerender(<ThinkingBlock content="שלום עולם" />)
+    const line = screen.getByTestId('thinking-live-line')
+    expect(line.querySelector('bdi[dir="ltr"]')?.textContent).toBe('שלום')
+    expect(line.hasAttribute('dir')).toBe(false)
+    expect(line.closest('button')?.hasAttribute('dir')).toBe(false)
+  })
+
+  it('lets each expanded reasoning paragraph choose direction without altering text', () => {
+    const content = 'שלום (API 42)\nEnglish second paragraph'
+    render(<ThinkingBlock content={content} />)
+    fireEvent.click(screen.getByRole('button', { name: /expand model reasoning/i }))
+    const prose = screen.getByText(content, { exact: true, collapseWhitespace: false })
+    expect(prose.getAttribute('dir')).toBe('auto')
+    expect(prose.style.unicodeBidi).toBe('plaintext')
+    expect(prose.textContent).toBe(content)
   })
 })

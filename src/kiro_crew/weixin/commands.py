@@ -31,6 +31,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec("new", "开始新对话", aliases=("新对话", "清空")),
     CommandSpec("compact", "压缩上下文，腾出空间"),
     CommandSpec("stop", "停止当前回复", aliases=("/cancel", "停止")),
+    CommandSpec("dashboard", "获取仪表板登录链接"),
     CommandSpec("help", "显示命令列表", aliases=("帮助",)),
 )
 

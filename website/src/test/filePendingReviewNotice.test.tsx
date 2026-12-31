@@ -9,6 +9,7 @@
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import ErrorNotice from '../components/ErrorNotice'
+import { InAppLinksProvider } from '../components/InAppLinks'
 import { friendlyErrText } from '../api/client'
 import {
   FILE_PENDING_REVIEW_CODE,
@@ -30,10 +31,12 @@ describe('a save refused for a file waiting for review', () => {
     expect(filePendingReviewMessage()).not.toBe(GATEWAY_SENTENCE)
   })
 
-  it('links the error notice to the review card', () => {
-    render(<ErrorNotice message={friendlyErrText(400, refusal())} />)
+  it('opens the review card in a new tab so the failed page keeps its state', () => {
+    render(<InAppLinksProvider><ErrorNotice message={friendlyErrText(400, refusal())} /></InAppLinksProvider>)
     const link = screen.getByRole('link', { name: 'Review the change' })
     expect(link).toHaveAttribute('href', FILE_PENDING_REVIEW_URL)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
     expect(FILE_PENDING_REVIEW_URL).toBe('/settings/security?highlight=security.config-pending')
     expect(screen.getByRole('alert')).toHaveTextContent(filePendingReviewMessage())
   })

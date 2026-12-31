@@ -20,8 +20,15 @@
  *   each entry shaped like an edge, with `fromPoint` / `toPoint` in place of a free
  *   end's node id. Once both ends are on shapes the line is written to `edges`. A
  *   canvas with no free line has no `freeLines` field, so `edges` stays valid.
- * - fields Kiro does not use, and nodes of a type it cannot draw (`file`, `link`),
- *   are kept and written back unchanged, so an autosave never drops them.
+ * - a pen stroke goes in the added top-level `strokes` list (`canvasStrokes.ts`),
+ *   which a canvas with no stroke does not have. A `strokes` value that is not a
+ *   list is not Kiro's and stays with the other top-level fields, and such a
+ *   board offers no pen (`canHoldStrokes`).
+ * - an image is a `file` node (added fields: `shape: "image"`, `alt`); a `file` node
+ *   whose path ends in an image extension reads as an image too.
+ * - fields Kiro does not use, and nodes of a type it cannot draw (`link`, a `file`
+ *   that is not an image), are kept and written back unchanged, so an autosave
+ *   never drops them.
  *
  * Array order is stacking order, back to front, as the spec says.
  */
@@ -29,9 +36,10 @@
 import { readDefaults } from './canvasDefaults'
 import { toHex } from './colorMath'
 import {
-  CANVAS_KIND, CANVAS_SCHEMA, DEFAULT_SIZE, SWATCH_STYLE, SWATCHES, alignOf, fontSizeOf, lookOf, emphasisOf, newId, textStyleOf, toSwatch,
+  CANVAS_KIND, CANVAS_SCHEMA, DEFAULT_SIZE, SWATCH_STYLE, SWATCHES, alignOf, valignOf, fontSizeOf, lookOf, emphasisOf, newId, textStyleOf, toSwatch,
   type Canvas, type Connector, type ConnectorArrows, type ConnectorLine, type ConnectorSide, type Pt, type Shape, type ShapeKind, type Swatch,
 } from './canvasModel'
+import { STROKES, readStroke, strokeOk, writeStroke } from './canvasStrokes'
 
 /** The top-level field that marks a document as one Kiro wrote, and its version. */
 export const FORMAT_MARK = 'kirocanvas'
@@ -42,6 +50,7 @@ export const FREE_LINES = 'freeLines'
 export const DEFAULTS_FIELD = 'defaultStyles'
 
 const KINDS = new Set<ShapeKind>(['sticky', 'rect', 'ellipse', 'diamond', 'text', 'section'])
+const IMAGE_FILE = /\.(png|jpe?g|webp|gif)$/i
 const SIDES = new Set<ConnectorSide>(['top', 'right', 'bottom', 'left'])
 const LINES = new Set<ConnectorLine>(['elbow', 'straight', 'curve'])
 
@@ -55,7 +64,9 @@ const presetOf = (color: unknown): Swatch | undefined =>
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v)
 const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
-const drawable = (o: Obj) => o.type === 'text' || o.type === 'group'
+/** A `file` node Kiro draws as a picture: one marked `shape: "image"`, or one naming an image file. */
+const isImage = (o: Obj) => o.type === 'file' && typeof o.file === 'string' && (o.shape === 'image' || IMAGE_FILE.test(o.file))
+const drawable = (o: Obj) => o.type === 'text' || o.type === 'group' || isImage(o)
 
 const rgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
 
@@ -92,7 +103,26 @@ function nodeColour(o: Obj): Pick<Shape, 'color'> & { hex?: string } {
   return named ? { color: named } : { color: swatch, hex: written }
 }
 
+function readImage(o: Obj, id: string): Shape {
+  const width = num(o.width, DEFAULT_SIZE.image.w)
+  const height = num(o.height, DEFAULT_SIZE.image.h)
+  // Nonpositive dimensions have no usable ratio; valid sides share one minimum-size scale.
+  const w = width > 0 ? width : 24
+  const h = height > 0 ? height : 24
+  const scale = Math.max(1, 24 / Math.min(w, h))
+  return {
+    id, kind: 'image',
+    x: num(o.x, 0), y: num(o.y, 0),
+    w: w * scale, h: h * scale,
+    text: '', color: 'white',
+    file: o.file as string,
+    ...(typeof o.alt === 'string' && o.alt ? { alt: o.alt } : {}),
+    ...(o.locked === true ? { locked: true } : {}),
+  }
+}
+
 function readShape(o: Obj, id: string): Shape {
+  if (isImage(o)) return readImage(o, id)
   const kind: ShapeKind = KINDS.has(o.shape as ShapeKind) ? (o.shape as ShapeKind) : o.type === 'group' ? 'section' : 'rect'
   const text = kind === 'section' ? (typeof o.label === 'string' ? o.label : '') : (typeof o.text === 'string' ? o.text : '')
   const { color, hex } = nodeColour(o)
@@ -104,10 +134,12 @@ function readShape(o: Obj, id: string): Shape {
     text,
     color,
     ...(o.locked === true ? { locked: true } : {}),
+    ...(typeof o.shadow === 'boolean' && kind !== 'section' && kind !== 'text' ? { shadow: o.shadow } : {}),
     ...look,
     ...(kind === 'text' ? textStyleOf(o) : {}),
     ...(kind === 'section' ? {} : emphasisOf(o)),
     ...alignOf(kind, o.align),
+    ...valignOf(kind, o.valign),
     ...fontSizeOf(kind, o.fontSize),
   }
 }
@@ -161,6 +193,7 @@ function readConnector(c: Obj, id: string): Connector {
   else if (written) conn.color = nearestSwatch(written, swatch)
   else if (swatch) conn.color = swatch
   if (c.dashed === true) conn.dashed = true
+  if (typeof c.label === 'string' && c.label.trim()) conn.label = c.label
   if (arrows) conn.arrows = arrows
   const route = Array.isArray(c.route) ? (c.route as unknown[]) : []
   if (route.length && route.every(p => isObj(p) && Number.isFinite(p.x) && Number.isFinite(p.y))) {
@@ -217,13 +250,21 @@ export function fromJsonCanvas(data: unknown): Canvas | null {
     const e = freeLines[id]
     if (lineOk(e, id => ours.has(id), true)) connectors.push(readConnector(e, id))
   }
-  const { nodes: _nodes, edges: _edges, [FREE_LINES]: _free, ...top } = data
+  const strokeList = Array.isArray(data[STROKES]) ? (data[STROKES] as unknown[]) : null
+  const strokeEntries: Record<string, Obj> = Object.create(null)
+  const strokeOrder: string[] = []
+  collect(strokeList ?? [], strokeEntries, strokeOrder, 'p')
+  const strokes = strokeOrder.filter(id => strokeOk(strokeEntries[id])).map(id => readStroke(strokeEntries[id], id))
+  const { nodes: _nodes, edges: _edges, [FREE_LINES]: _free, ...rest } = data
   void _nodes; void _edges; void _free
+  const top: Record<string, unknown> = rest
+  if (strokeList) delete top[STROKES]
   const defaults = readDefaults(data[DEFAULTS_FIELD])
   return {
     kind: CANVAS_KIND, schema: CANVAS_SCHEMA, shapes, connectors,
+    ...(strokes.length ? { strokes } : {}),
     ...(defaults ? { defaults } : {}),
-    source: freeze({ nodes, edges, freeLines, nodeOrder, edgeOrder, freeOrder, top }),
+    source: freeze({ nodes, edges, freeLines, nodeOrder, edgeOrder, freeOrder, strokes: strokeEntries, strokeOrder, top }),
   }
 }
 
@@ -241,7 +282,19 @@ function freeze<T>(value: T, depth = 0): T {
   return value
 }
 
+function writeImage(s: Shape): Obj {
+  return {
+    id: s.id, type: 'file',
+    x: Math.round(s.x), y: Math.round(s.y), width: Math.round(s.w), height: Math.round(s.h),
+    file: s.file ?? '',
+    shape: 'image',
+    ...(s.alt ? { alt: s.alt } : {}),
+    ...(s.locked ? { locked: true } : {}),
+  }
+}
+
 function writeShape(s: Shape): Obj {
+  if (s.kind === 'image') return writeImage(s)
   const section = s.kind === 'section'
   return {
     id: s.id,
@@ -257,6 +310,7 @@ function writeShape(s: Shape): Obj {
     ...(s.border ? { border: s.border } : {}),
     ...(s.borderColor ? { borderColor: s.borderColor } : {}),
     ...(s.borderHex ? { borderHex: s.borderHex } : {}),
+    ...(s.shadow !== undefined ? { shadow: s.shadow } : {}),
     ...(s.ink ? { ink: s.ink } : {}),
     ...(s.inkHex ? { inkHex: s.inkHex } : {}),
     ...(s.fontSize !== undefined ? { fontSize: s.fontSize } : {}),
@@ -265,6 +319,7 @@ function writeShape(s: Shape): Obj {
     ...(s.underline ? { underline: true } : {}),
     ...(s.strike ? { strike: true } : {}),
     ...(s.align ? { align: s.align } : {}),
+    ...valignOf(s.kind, s.valign),
     ...(s.locked ? { locked: true } : {}),
   }
 }
@@ -283,6 +338,7 @@ function writeConnector(c: Connector): Obj {
     ...(c.line ? { line: c.line } : {}),
     ...(c.dashed ? { dashed: true } : {}),
     ...(c.route ? { route: c.route } : {}),
+    ...(c.label ? { label: c.label } : {}),
   }
 }
 
@@ -348,6 +404,7 @@ export function toJsonCanvas(c: Canvas): Obj {
       [FORMAT_MARK]: FORMAT_VERSION, ...(c.defaults ? { [DEFAULTS_FIELD]: c.defaults } : {}),
       nodes: c.shapes.map(writeShape), edges: joined.map(writeConnector),
       ...(loose.length ? { [FREE_LINES]: loose.map(writeConnector) } : {}),
+      ...(c.strokes?.length ? { [STROKES]: c.strokes.map(writeStroke) } : {}),
     }
   }
   const nodes = ordered(source.nodes, source.nodeOrder, c.shapes, drawable,
@@ -366,7 +423,13 @@ export function toJsonCanvas(c: Canvas): Obj {
     e => lineOk(e, wasOurs), write, e => lineOk(e, kept))
   const free = ordered(source.freeLines, source.freeOrder, loose.filter(e => onKept(e.from, e.fromPt) && onKept(e.to, e.toPt)),
     e => lineOk(e, wasOurs, true), write, e => lineOk(e, kept, true))
-  return { ...withDefaults(source.top, c.defaults), nodes, edges, ...(free.length ? { [FREE_LINES]: free } : {}) }
+  const strokes = ordered(source.strokes, source.strokeOrder, c.strokes ?? [], strokeOk,
+    (s, raw) => preserve(raw, writeStroke(s), o => writeStroke(readStroke(o, s.id))))
+  return {
+    ...withDefaults(source.top, c.defaults), nodes, edges,
+    ...(free.length ? { [FREE_LINES]: free } : {}),
+    ...(strokes.length ? { [STROKES]: strokes } : {}),
+  }
 }
 
 /** The file's top-level fields, with its defaults replaced only when they changed. */

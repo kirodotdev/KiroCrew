@@ -1,9 +1,9 @@
 /**
- * Screenshots for #32176: Dev Fleet's row count and the local storage debug
- * page's key counts, in English and Russian.
+ * Screenshots for #32176: the local storage debug page's key counts, in
+ * English and Russian.
  *
  * Drives the ISOLATED capture entry (website/capture/count-labels-32176.html),
- * which mounts the REAL pages. Every shot asserts its count text first, so a
+ * which mounts the REAL page. Every shot asserts its count text first, so a
  * frame of the wrong state or an error boundary can never be emitted.
  *
  * Usage:
@@ -24,13 +24,8 @@ mkdirSync(OUT, { recursive: true })
 const browser = await chromium.launch()
 const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
 
-async function shoot({ scene, lang, theme = 'dark', filter, expect, name, exact = true }) {
+async function shoot({ scene, lang, theme = 'dark', expect, name, exact = true }) {
   await page.goto(`${BASE}/capture/count-labels-32176.html?scene=${scene}&lang=${lang}&theme=${theme}`)
-  if (filter) {
-    const box = page.locator('input[placeholder]').first()
-    await box.waitFor({ timeout: 15000 })
-    await box.fill(filter)
-  }
   const want = expect[MODE]
   const el = page.getByText(want, { exact }).first()
   await el.waitFor({ timeout: 15000 })
@@ -40,9 +35,6 @@ async function shoot({ scene, lang, theme = 'dark', filter, expect, name, exact 
   console.log(`captured ${MODE}-${name} (saw "${want}")`)
 }
 
-await shoot({ scene: 'fleet-one', lang: 'en', expect: { after: '1 row', before: '1 rows' }, name: '01-fleet-one-en.png' })
-await shoot({ scene: 'fleet-many', lang: 'en', filter: 'docs', expect: { after: '2 / 4 rows', before: '2 / 4 rows' }, name: '02-fleet-filtered-en.png' })
-await shoot({ scene: 'fleet-one', lang: 'ru', expect: { after: '1 строка', before: '1 строк' }, name: '03-fleet-one-ru.png' })
 await shoot({ scene: 'storage-one', lang: 'en', expect: { after: '1 key', before: '1 keys' }, name: '04-storage-one-en.png' })
 await shoot({ scene: 'storage-one', lang: 'ru', theme: 'light', expect: { after: '1 ключ', before: '1 ключей' }, name: '05-storage-one-ru-light.png' })
 await shoot({ scene: 'storage-many', lang: 'ru', expect: { after: 'Показано 200 из 205', before: 'Показано 200 из' }, exact: false, name: '06-storage-overflow-ru.png' })

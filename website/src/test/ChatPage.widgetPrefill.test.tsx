@@ -2,7 +2,7 @@
 // bypass. A widget action must NEVER auto-submit a user-role turn: it may only
 // pre-fill the composer, requiring an explicit human gesture (Enter) to send.
 // When the user does send pre-filled text, the turn is tagged meta.origin=widget.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -29,6 +29,9 @@ vi.mock('../api/client', () => ({
     spawnList: vi.fn().mockResolvedValue({ agents: [] }),
     uploadFiles: vi.fn().mockResolvedValue({ paths: [] }),
     screenshot: vi.fn().mockResolvedValue({ path: null }),
+    // The composer's environment chip reads this; without an answer its query throws and
+    // retries every 250 ms, and each retry lands in whatever test is running then.
+    chatSlotEnvironment: vi.fn().mockResolvedValue({ profile: null, profiles: [] }),
   },
   SEARCH_MIN_CHARS: 2,
 }))
@@ -94,7 +97,20 @@ async function renderAndWaitForInput(store: ReturnType<typeof makeStore>) {
     )
   })
   await waitFor(() => expect(screen.getByLabelText('Message input')).toBeTruthy())
+  await act(async () => { await loadLazyParts() })
 }
+
+// ChatPage lazy-loads these parts. A chunk's first load is a transform that can outlast
+// the test that asked for it, and its late resolve is an update outside act in whichever
+// test is running then. Loaded once here, a part resolves within a few ticks, and each
+// render settles them inside act with this same call.
+const loadLazyParts = () => Promise.all([
+  import('../pages/chat/page/UnrestoredTabsNotice'),
+  import('../components/SessionEnvironmentChip'),
+  import('../components/SessionAutomationPopover'),
+  import('../pages/chat/ThinkingTip'),
+])
+beforeAll(async () => { await loadLazyParts() })
 
 beforeEach(() => {
   sessionStorage.clear()
@@ -108,7 +124,7 @@ describe('ChatPage widget action pre-fill', { timeout: 15_000 }, () => {
     await renderAndWaitForInput(store)
 
     act(() => {
-      window.dispatchEvent(new CustomEvent('mc-widget-send', { detail: { text: '[UI] approve: {"id":"123"}' } }))
+      expect(window.dispatchEvent(new CustomEvent('mc-widget-send', { cancelable: true, detail: { text: '[UI] approve: {"id":"123"}' } }))).toBe(false)
     })
 
     const ta = await waitFor(() => screen.getByLabelText('Message input') as HTMLTextAreaElement)
@@ -116,6 +132,25 @@ describe('ChatPage widget action pre-fill', { timeout: 15_000 }, () => {
     // The forged turn must NOT have been submitted without a human gesture.
     await new Promise(r => setTimeout(r, 50))
     expect(api.sendChat).not.toHaveBeenCalled()
+  })
+
+  it.each([['takes the focus', false], ['leaves the focus in a full-screen artifact', true]])('fills the composer and %s', async (_what, modal) => {
+    await renderAndWaitForInput(makeStore('slot-w', [{ key: 'slot-w' }]))
+    fireEvent.change(screen.getByLabelText('Message input'), { target: { value: 'a hard break  \n' } })
+    const view = render(<div role="dialog" aria-modal={modal}><button>in the widget</button></div>)
+    act(() => { view.getByText('in the widget').focus(); window.dispatchEvent(new CustomEvent('mc-widget-send', { detail: { text: '[UI] ask' } })) })
+    await act(async () => { await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))) }) // the reveal waits a frame
+    expect(screen.getByLabelText('Message input')).toHaveValue('a hard break  \n[UI] ask')
+    expect(document.activeElement === view.getByText('in the widget')).toBe(modal)
+  })
+
+  it('declines the text while the draft is a terminal command, and leaves the command alone', async () => {
+    await renderAndWaitForInput(makeStore('slot-w', [{ key: 'slot-w' }]))
+    fireEvent.change(screen.getByLabelText('Message input'), { target: { value: '! pwd' } })
+    act(() => {
+      expect(window.dispatchEvent(new CustomEvent('mc-widget-send', { cancelable: true, detail: { text: '[UI] ask' } }))).toBe(true)
+    })
+    expect(screen.getByLabelText('Message input')).toHaveValue('! pwd')
   })
 
   it('tags the user-initiated send of pre-filled text with meta.origin=widget', async () => {

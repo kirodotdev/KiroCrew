@@ -29,6 +29,7 @@ _DIRECTIVE_NOT_APPLIED_OUTCOMES: dict[str, str] = {
     "chat_rename": "The session title was not changed.",
     "nothing_to_do": "The quiet end was not recorded.",
     "suggest_followup": "The follow-up suggestions were not shown.",
+    "section_marker": "The section end was not recorded.",
 }
 
 

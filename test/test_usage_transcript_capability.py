@@ -37,11 +37,15 @@ SHARD_COUNTED = frozenset(
 TRANSCRIPT_COUNTED = frozenset({"", "kas"})
 
 
-def test_the_ten_are_still_members_and_kiro_and_kas_are_not() -> None:
-    """A backend added later may join; none of the twelve may change sides."""
+def test_the_ten_and_kas_are_members_and_kiro_is_not() -> None:
+    """A backend added later may join; none of the twelve may change sides.
+
+    KAS writes a record the parse reads, but its engine deletes records, so its
+    sessions are counted from the rows (``_RECORD_KEEPING_HARNESSES``).
+    """
     members = usage_store._SHARD_COUNTED_HARNESSES
-    assert SHARD_COUNTED <= members
-    assert not members & TRANSCRIPT_COUNTED
+    assert SHARD_COUNTED | {"kas"} <= members
+    assert "" not in members
     assert members == usage_store._shard_counted_harnesses()
 
 
@@ -54,6 +58,9 @@ def test_each_backend_keeps_its_answer(backend: str) -> None:
 def test_every_known_backend_is_on_the_side_its_record_says() -> None:
     members = usage_store._SHARD_COUNTED_HARNESSES
     for backend in ACP_BACKENDS_KNOWN:
+        if backend in usage_store._RECORD_KEEPING_HARNESSES:
+            assert backend in members, backend
+            continue
         assert (backend in members) is not capabilities_for(
             backend
         ).writes_crew_readable_transcript, backend

@@ -90,7 +90,7 @@ class TestLabels:
         assert health._closed("overflowed", health.CAUSES, health.OTHER) == "overflowed"
         assert health._closed("session", health.SCOPES, health.OTHER) == "session"
         assert health._closed("savepoint", health.ORIGINS, health.OTHER) == "savepoint"
-        assert health._closed("radar", health.FOLD_LABELS, health.OTHER) == "radar"
+        assert health._closed("work", health.FOLD_LABELS, health.OTHER) == "work"
 
     def test_unknown_values_collapse_rather_than_pass_through(self):
         """An unbounded value would be a series the instrument cache never evicts."""
@@ -384,11 +384,11 @@ class TestFoldApply:
         ticks = iter([0.0, elapsed_s])
         monkeypatch.setattr(health, "_now", lambda: next(ticks))
         with as_fold_worker():
-            health.note_fold_apply("slot", "radar", health.begin_fold_pass())
+            health.note_fold_apply("slot", "work", health.begin_fold_pass())
         assert rec.attrs_for(health.FOLD_APPLY)[0]["bucket"] == expected
 
     def test_nothing_is_recorded_off_the_fold_worker_thread(self, rec):
-        health.note_fold_apply("slot", "radar", health.begin_fold_pass())
+        health.note_fold_apply("slot", "work", health.begin_fold_pass())
         assert rec.calls == []
 
     def test_an_out_of_enum_value_is_collapsed_at_the_record_site(self, rec, monkeypatch):

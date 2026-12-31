@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import json
 import unittest.mock
-from collections.abc import Mapping
-from typing import Any
 
 import pytest
 from crew_log_fold_eager_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -28,7 +26,6 @@ from crew_log_fold_eager_helpers import (  # noqa: F401 -- the autouse fixture r
 
 from kiro_crew.crew_log import CrewLog, eager
 from kiro_crew.crew_log import projection as crew_log
-from kiro_crew.crew_log.entry_types import RADAR_ENTRY_TYPE
 
 # --------------------------------------------------------------------------- #
 # 6. The memory the warm memos hold
@@ -165,8 +162,8 @@ def _work_cell_ceiling(monkeypatch, cells: int) -> None:
 def test_the_byte_budget_evicts_back_to_a_cold_fold(monkeypatch):
     """Past the resident-byte ceiling the least recently stored memo goes.
 
-    An evicted memo costs one refold. The budget is in bytes, not cells: a ``radar``
-    cell at its caps is charged 24,402 MiB against a ``panel`` cell's 10.1 MiB.
+    An evicted memo costs one refold. The budget is in bytes, not cells: a ``work``
+    cell at its caps is charged 165.6 MiB against a ``panel`` cell's 10.1 MiB.
     """
     # One SLOT's worth of memos, which is what a ``work/recorded`` entry stores: every
     # slot fold that declares the type gets a cell, so a ceiling of one ``work`` cell
@@ -491,10 +488,9 @@ def _append_row(handle: CrewLog, name: str, slot: str, index: int) -> None:
             },
             src=GATEWAY,
         )
-    elif name == "workstreams":
-        _append_workstreams_task(handle, slot, index)
     else:
-        _append_radar_item(handle, index)
+        assert name == "workstreams", f"no widest-row fixture for the {name} fold"
+        _append_workstreams_task(handle, slot, index)
 
 
 def _append_workstreams_task(handle: CrewLog, slot: str, index: int) -> None:
@@ -555,41 +551,6 @@ def _append_workstreams_task(handle: CrewLog, slot: str, index: int) -> None:
     )
 
 
-def _append_radar_item(handle: CrewLog, index: int) -> None:
-    """One ``radar`` item with EVERY field it keeps at its clamp, one field per entry.
-
-    No single entry can carry them all: at 4 bytes a character, each free-text field is
-    most of an entry's byte cap on its own. The item is the widest row this fold keeps;
-    its companion rows (the progress line each entry adds, a phase line, the update
-    digest) are far narrower.
-    """
-    limit = crew_log.RADAR_TEXT_LIMIT
-    base = {"crew_id": _WIDE[:64], "number": index + 1, "event_kind": "investigate", "event": "e"}
-    # Every entry names the repository, but only the first one's is kept (and copied
-    # into each item), so only that one carries it at its clamp.
-    wide = _WIDE[:256] if index == 0 else "o"
-    handle.append(
-        RADAR_ENTRY_TYPE, {**base, "owner": wide, "repo": wide, "phase": "resolved"}, src=GATEWAY
-    )
-    base = {**base, "owner": "o", "repo": "o"}
-    fields: list[dict[str, Any]] = [
-        {name: _WIDE[:limit]}
-        for name in ("decision", "why", "next", "worktree", "branch", "base_sha", "outcome")
-    ]
-    fields.append({"labels_applied": [_WIDE[:256]] * crew_log.RADAR_LABELS_LIMIT})
-    fields.append({"ci_state": {"state": _WIDE[:32], "passed": 1, "total": 1, "round": 1}})
-    for field in fields:
-        handle.append(RADAR_ENTRY_TYPE, {**base, **field}, src=GATEWAY)
-
-
-def _widest_radar_item(state: Mapping[str, Any]) -> int:
-    """The serialized bytes of the widest ``radar`` item *state* holds."""
-    return max(
-        len(json.dumps(item, ensure_ascii=False).encode("utf-8"))
-        for item in state["items"].values()
-    )
-
-
 @pytest.mark.parametrize("name", crew_log.SLOT_PROJECTION_NAMES)
 def test_every_slot_folds_row_cost_is_derived_from_its_own_rows(name):
     """MUTATION-SENSITIVE: each recorded per-row charge is re-measured, not asserted.
@@ -617,10 +578,6 @@ def test_every_slot_folds_row_cost_is_derived_from_its_own_rows(name):
     measured = (many - one) / (many_rows - one_rows)
     recorded = crew_log.slot_fold_row_bytes(name)
     state = crew_log.fold_slot_warm(name, (unit,), slot=slot).state
-    if name == "radar":
-        # Each item brings narrow companion rows, so the average sits far below the
-        # item; the figure must cover the item itself.
-        measured = _widest_radar_item(state)
     assert many <= crew_log.slot_fold_cell_bytes(name, state), (
         f"a driven {name} cell weighs {many:,} bytes and is charged "
         f"{crew_log.slot_fold_cell_bytes(name, state):,}: the charge is not an upper bound"
@@ -755,9 +712,10 @@ def test_a_cell_above_the_whole_ceiling_is_served_but_not_kept(monkeypatch):
 def test_a_wake_for_a_cell_above_the_ceiling_performs_no_fold(monkeypatch):
     """MUTATION-SENSITIVE: a cell the table refused is not folded again on every wake.
 
-    A cell whose charge is above the whole ceiling (``radar`` at its caps) cannot be kept,
-    so an eager pass for it is a cold fold of every unit the slot ran under, thrown away.
-    After the first refusal the worker leaves it to the read path, which still answers.
+    A cell whose charge is above the whole ceiling (a ``work`` board holding its full
+    parked set) cannot be kept, so an eager pass for it is a cold fold of every unit the
+    slot ran under, thrown away. After the first refusal the worker leaves it to the read
+    path, which still answers.
     """
     slot = "dashboard:oversize"
     unit = "s-oversize"

@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { Activity, EyeOff, HardDrive, PackageCheck, Radio, Terminal } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
@@ -94,6 +95,7 @@ interface TelemetryToggleProps {
 }
 
 export function TelemetryToggle({ renderControl }: TelemetryToggleProps) {
+  const held = useOwnerOnlyAction('data_sharing.consent')
   const qc = useQueryClient()
   const statusQ = useQuery<BeaconStatus>({
     queryKey: ['beaconStatus'],
@@ -143,7 +145,7 @@ export function TelemetryToggle({ renderControl }: TelemetryToggleProps) {
       {renderControl({
         checked: enabled,
         onChange: value => toggleMut.mutate(value),
-        disabled: statusQ.isLoading || toggleMut.isPending || pinned,
+        disabled: held || statusQ.isLoading || toggleMut.isPending || pinned,
       })}
       {toggleMut.isError && (
         <p role="alert" className="text-[12px] text-danger mt-1">

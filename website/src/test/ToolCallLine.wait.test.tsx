@@ -118,7 +118,7 @@ function makeStore({
 }
 
 function renderWait(store = makeStore(), message: ChatMessage = waitMsg()) {
-  return renderWithProviders(<ToolCallLine message={message} running />, { store })
+  return renderWithProviders(<ToolCallLine message={message} />, { store })
 }
 
 const row = () => screen.getByTestId('wait-countdown')

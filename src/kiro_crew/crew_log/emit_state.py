@@ -92,15 +92,20 @@ _last_class: "OrderedDict[str, tuple[str, str, bool, str]]" = OrderedDict()
 #: is bounded FIFO and released by the child's own terminal entry.
 _child_origin: "OrderedDict[str, tuple[str, int, bool, int]]" = OrderedDict()
 
-#: Superseded crew logs whose tail THIS process has repaired, oldest first, so a
-#: predecessor walk (:func:`_walk_to_predecessor`) stops at one rather than walking
-#: the slot's whole history again on every supersede. Membership is only a
-#: shortcut: a log in here was repaired and its own walk went on from it, and a
-#: superseded log is never resumed, so nothing reopens a tail this process closed.
-#: Bounded FIFO by :data:`_MAX_REPAIR_WALKED`, and an evicted id costs one more
-#: whole-file scan of a tail already closed, never a wrong outcome. Cleared by
-#: ``reset_caches``, because a new process has repaired nothing yet.
-_repair_walked: "OrderedDict[str, None]" = OrderedDict()
+#: parent session id -> how many child closers were handed to the writer for it and have
+#: not landed or been dropped yet. The closer path releases a child's pin right after
+#: that hand-over, so this is what covers the unit from then until the closer resolves,
+#: the way ``TurnTracker.closing`` covers a turn's terminal. A key is dropped at zero.
+_child_closers_owed: "dict[str, int]" = {}
+
+#: Superseded crew logs whose predecessor walk ran in THIS process, oldest first.
+#: Membership still stops a walk at one rather than walking the slot's whole history
+#: again. The value is True only when that log's own tail scan succeeded here; False
+#: means the scan refused a record it could not trust, so a resumed re-attach retries
+#: the scan even though later walks still stop at this log. Bounded FIFO by
+#: :data:`_MAX_REPAIR_WALKED`; an evicted id costs one more scan, never a wrong outcome.
+#: Cleared by ``reset_caches``, because a new process has scanned nothing yet.
+_repair_walked: "OrderedDict[str, bool]" = OrderedDict()
 
 
 #: Consumers to wake when a session's log grows. Registered by
@@ -108,6 +113,14 @@ _repair_walked: "OrderedDict[str, None]" = OrderedDict()
 #: names no reader. Survives ``reset_caches``: a listener is installed once per
 #: process, and each writer generation reports growth through the same list.
 _growth_listeners: "list[Callable[[str], None]]" = []
+
+#: The process's answer to "which session-map key maps this session id", at most one,
+#: registered by the gateway (:func:`~kiro_crew.crew_log.emit_session.set_session_key_probe`).
+#: A list filled in place rather than a rebound global, so the facade's mirror needs no
+#: rebound slot for it. Empty means no probe: no slot carry runs and no unit is closed
+#: ``superseded``. Survives ``reset_caches``, like the growth listeners: it is a property
+#: of the process.
+_session_key_probe: "list[Callable[[str], str | None]]" = []
 
 #: Guards installing the collaborators ``emit_runtime`` holds. Its own lock, so a caller already
 #: holding :data:`_lock` (the handle cache trimming through the tracker) can install

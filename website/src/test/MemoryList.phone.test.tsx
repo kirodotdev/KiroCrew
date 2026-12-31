@@ -13,6 +13,7 @@ const { api } = vi.hoisted(() => ({ api: {
   memoryStores: vi.fn(),
   memoryRecall: vi.fn(),
   memoryRecordHistory: vi.fn(),
+  memoryCopyJobs: vi.fn(),
 } }))
 vi.mock('../api/client', () => ({ api }))
 let phone = false
@@ -41,6 +42,7 @@ beforeEach(() => {
   api.memoryRecords.mockResolvedValue({ entries: [LESSON], total: 1, has_more: false, facets: FACETS })
   api.memoryStores.mockResolvedValue({ stores: [], active: 'default' })
   api.memoryRecordHistory.mockResolvedValue({ entries: [], has_more: false, current_revision: 1 })
+  api.memoryCopyJobs.mockResolvedValue({ jobs: [] })
 })
 
 describe('the memory toolbar', () => {

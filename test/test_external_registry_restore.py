@@ -14,10 +14,11 @@ import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from apps_registry_helpers import _install_script_runs_on_this_host  # noqa: F401 - fixture
+from apps_registry_helpers import CommunicatedProc
 from external_registry_helpers import _catalog_absent  # noqa: F401
 from external_registry_helpers import _explicit_registry_execution_admission  # noqa: F401
 
@@ -52,7 +53,7 @@ class TestBuildFailureRestoresOldCheckout:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _SuccessProc:
+        class _SuccessProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):
@@ -130,7 +131,7 @@ class TestBuildFailureRestoresOldCheckout:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _SuccessProc:
+        class _SuccessProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):
@@ -206,7 +207,7 @@ class TestRestoreCollision:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _FailProc:
+        class _FailProc(CommunicatedProc):
             returncode = 128
 
             async def communicate(self):
@@ -221,8 +222,9 @@ class TestRestoreCollision:
         def _stubborn_rmtree(path, ignore_errors=False, **kwargs):
             nonlocal rmtree_call_count
             rmtree_call_count += 1
-            # ALL rmtree calls on dest silently fail (simulating locked files).
-            if Path(str(path)) == dest:
+            # ALL rmtree calls on dest silently fail (simulating locked files),
+            # also in the extended-length spelling rmtree_force uses on Windows.
+            if Path(str(path).removeprefix("\\\\?\\")) == dest:
                 return  # silently fail — dest remains
             original_rmtree(path, ignore_errors=ignore_errors)
 
@@ -301,7 +303,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _SuccessProc:
+        class _SuccessProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):
@@ -519,7 +521,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
             error = None
 
         def _boom(*a, **k):
-            raise OSError("provenance store unwritable")
+            raise OSError("bookkeeping store unwritable")
 
         with (
             patch(
@@ -539,12 +541,13 @@ class TestInstallScriptFailurePreservesStaleCheckout:
             ),
             patch("kiro_crew.apps.registry.get_app", return_value=None),
             patch("kiro_crew.apps.registry.install_app", return_value=_Ok()),
-            patch("kiro_crew.apps.registry.set_app_provenance", side_effect=_boom),
+            patch("kiro_crew.apps.store_origin.count_install", side_effect=_boom),
             patch("kiro_crew.apps.registry.sel"),
         ):
             result = await install_from_registry("testapp")
 
         assert not result["ok"], "the bookkeeping failure is still reported"
+        assert result["version_landed"] is True
         assert (
             pkg_dir / "replacement.txt"
         ).exists(), "the installed source tree must NOT be rolled back under installed files"
@@ -578,6 +581,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
             message = "installed"
             error = None
             notice = ""
+            warnings = ("a warning",)
 
         with (
             patch(
@@ -597,7 +601,6 @@ class TestInstallScriptFailurePreservesStaleCheckout:
             ),
             patch("kiro_crew.apps.registry.get_app", return_value=None),
             patch("kiro_crew.apps.registry.install_app", return_value=_Ok()),
-            patch("kiro_crew.apps.registry.set_app_provenance"),
             # Needed for the rollback destination to be observable at all: without it a
             # wrongly-triggered restore would land outside tmp_path and the assertions
             # below would pass for the wrong reason.
@@ -607,6 +610,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
             result = await install_from_registry("testapp")
 
         assert result["ok"], result
+        assert result["warnings"] == ["a warning"]
         assert (
             pkg_dir / "replacement.txt"
         ).exists(), "a durable success must keep the tree it installed"
@@ -614,6 +618,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
 
     @pytest.mark.asyncio
     async def test_self_managed_install_propagates_reconsent_notice(self, tmp_path):
+        from kiro_crew.apps.app_redaction import unknown_permissions_warnings
         from kiro_crew.apps.registry import install_from_registry
 
         pkg_dir = tmp_path / "testapp"
@@ -624,6 +629,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
                     "name": "testapp",
                     "version": "1.0.0",
                     "resources": "app",
+                    "permissions": {"chat": True},
                 }
             ),
             encoding="utf-8",
@@ -631,6 +637,11 @@ class TestInstallScriptFailurePreservesStaleCheckout:
 
         async def _fake_clone_build(git_url, app_name, log_lines, branch="main", **kwargs):
             return {"ok": True, "pkg_dir": pkg_dir}
+
+        def _off_the_loop(keys):
+            with pytest.raises(RuntimeError):
+                asyncio.get_running_loop()
+            return unknown_permissions_warnings(keys)
 
         registration = SimpleNamespace(
             ok=True,
@@ -660,18 +671,21 @@ class TestInstallScriptFailurePreservesStaleCheckout:
                 "kiro_crew.apps.manager.register_external_app",
                 return_value=registration,
             ),
-            patch("kiro_crew.apps.registry.set_app_provenance"),
             patch("kiro_crew.apps.registry.is_clone_host_trusted", return_value=True),
             patch(
                 "kiro_crew.apps.registry._sweep_stale_checkouts",
                 new=AsyncMock(),
             ),
             patch("kiro_crew.apps.registry.sel"),
+            patch("kiro_crew.apps.registry.unknown_permissions_warnings", new=_off_the_loop),
         ):
             result = await install_from_registry("testapp")
 
         assert result["ok"] is True
         assert result["notice"] == "session_approval_reconsent"
+        [ignored] = result["warnings"]
+        assert "permissions.chat" in ignored
+        assert ignored in result["log"]
 
     @pytest.mark.asyncio
     async def test_self_managed_install_republishes_config_keys_off_the_loop(self, tmp_path):
@@ -726,7 +740,6 @@ class TestInstallScriptFailurePreservesStaleCheckout:
             ),
             patch("kiro_crew.apps.manager.register_external_app", side_effect=_register),
             patch("kiro_crew.apps.manager.refresh_app_config_keys", side_effect=_refresh),
-            patch("kiro_crew.apps.registry.set_app_provenance"),
             patch("kiro_crew.apps.registry.is_clone_host_trusted", return_value=True),
             patch("kiro_crew.apps.registry._sweep_stale_checkouts", new=AsyncMock()),
             patch("kiro_crew.apps.registry.sel"),
@@ -764,9 +777,11 @@ class TestInstallScriptFailurePreservesStaleCheckout:
             }
 
         refusal = SimpleNamespace(
-            ok=False, error=f"invalid manifest: {CRON_PERMISSION_REQUIRED_ERROR}", notice=""
+            ok=False,
+            error=f"invalid manifest: {CRON_PERMISSION_REQUIRED_ERROR}",
+            notice="",
+            record_written=False,
         )
-        provenance = MagicMock()
         with (
             patch(
                 "kiro_crew.apps.registry.get_registry_app",
@@ -788,7 +803,6 @@ class TestInstallScriptFailurePreservesStaleCheckout:
                 new=AsyncMock(return_value=None),
             ),
             patch("kiro_crew.apps.manager.register_external_app", return_value=refusal),
-            patch("kiro_crew.apps.registry.set_app_provenance", new=provenance),
             patch("kiro_crew.apps.registry.is_clone_host_trusted", return_value=True),
             patch("kiro_crew.apps.registry._sweep_stale_checkouts", new=AsyncMock()),
             patch("kiro_crew.apps.registry.app_source_dir", return_value=pkg_dir),
@@ -798,7 +812,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
 
         assert result["ok"] is False
         assert CRON_PERMISSION_REQUIRED_ERROR in result["error"]
-        provenance.assert_not_called()
+        assert "version_landed" not in result
         assert (pkg_dir / "my-work.txt").read_text(encoding="utf-8") == "important"
         assert not (pkg_dir / "replacement.txt").exists()
         assert not stale_dir.exists()
@@ -1009,14 +1023,8 @@ class TestBuildFailureRestoreRespectsRestorableStale:
         stale_dir.mkdir(parents=True)
         (stale_dir / "my-work.txt").write_text("important", encoding="utf-8")
 
-        real_to_thread = asyncio.to_thread
-
-        async def _to_thread_fail_rename(fn, *args, **kwargs):
-            # Fail only the restore rename (stale_dir.rename), pass everything
-            # else (the rmtree of the failed fresh clone) through.
-            if getattr(fn, "__name__", "") == "rename":
-                raise OSError("simulated restore rename failure")
-            return await real_to_thread(fn, *args, **kwargs)
+        def _fail_rename(_src, _dst):
+            raise OSError("simulated restore rename failure")
 
         with (
             patch("kiro_crew.apps.registry.app_source_dir", return_value=app_source),
@@ -1028,7 +1036,7 @@ class TestBuildFailureRestoreRespectsRestorableStale:
                 "kiro_crew.apps.registry._run_app_build",
                 new=AsyncMock(return_value={"ok": False, "name": "testapp"}),
             ),
-            patch.object(reg.asyncio, "to_thread", side_effect=_to_thread_fail_rename),
+            patch.object(reg, "rename_with_retry", _fail_rename),
             patch("kiro_crew.apps.registry.sel"),
         ):
             log_lines: list[str] = []

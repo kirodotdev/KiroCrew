@@ -1387,6 +1387,26 @@ describe('PierreWorkspaceTreeImpl — state row under a childless folder', () =>
     }
   })
 
+  it('re-plans the rows on the switch itself, so a re-render that bails out before the repaint cannot keep the old language', async () => {
+    // A store-driven re-render (a react-query notification, say) that lands
+    // between the switch and the provider's repaint changes nothing React
+    // tracks, so React bails out of it: the memos keep the new labels, the
+    // effect that resets the model is dropped, and the repaint then finds
+    // that effect's deps unchanged. Following the switch itself closes that.
+    vi.mocked(api.projectTree).mockResolvedValue(mkTree({ paths: ['README.md'], directories: ['empty'] }))
+    renderTree()
+    await waitForTree()
+    expect(treeMock.last().calls.resetPaths.at(-1)).toContain(`empty/Empty folder${M}`)
+
+    try {
+      await act(async () => { await i18next.changeLanguage('fr') })
+      expect(treeMock.last().calls.resetPaths.at(-1)).toContain(`empty/${i18next.t('components.workspaceTree.row_empty')}${M}`)
+      expect(i18next.t('components.workspaceTree.row_empty')).not.toBe('Empty folder')
+    } finally {
+      await act(async () => { await i18next.changeLanguage('en') })
+    }
+  })
+
   it('adds no state rows in changed mode, whose folders are all parents of a changed file', async () => {
     vi.mocked(api.projectGitStatus).mockResolvedValue(mkStatus([mkFile('project/src/a.ts', 'M')]))
     renderTree({ mode: 'changed' })

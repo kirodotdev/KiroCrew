@@ -19,13 +19,6 @@ import { CATALOGS } from './catalogs'
 // "Nothing ... until you ...", "none of them ... until you ...", within one clause.
 const REASSURANCE = /\b(?:nothing|none of (?:them|these|it))\b[^.!?;:。]{0,80}?\buntil\s+(?:you|your)\b/i
 
-// Copy that belongs to a built-in app pinned in apps/adoption-pins.json. Its fix
-// lands in the app's own repository first (AGENTS.md, "No built-in apps"); this
-// list only shrinks.
-const APP_REPO_OWNED = new Set([
-  'apps.codeReviewSage.views.learningView.reviews_read_the_consolidated_ruleset_below_neve',
-])
-
 function strings(node: unknown, path: string, out: Array<[string, string]>): void {
   if (typeof node === 'string') out.push([path, node])
   else if (node && typeof node === 'object') {
@@ -45,16 +38,8 @@ describe('English UI copy has no reassurance lines', () => {
   it('has no "Nothing ... until you ..." sentence', () => {
     const all: Array<[string, string]> = []
     strings(en, '', all)
-    const hits = all.filter(([k, v]) => REASSURANCE.test(v) && !APP_REPO_OWNED.has(k)).map(([k, v]) => `${k}: ${v}`)
+    const hits = all.filter(([, v]) => REASSURANCE.test(v)).map(([k, v]) => `${k}: ${v}`)
     expect(hits).toEqual([])
-  })
-
-  it('keeps the app-owned list to keys that still match', () => {
-    const all = new Map<string, string>()
-    const pairs: Array<[string, string]> = []
-    strings(en, '', pairs)
-    for (const [k, v] of pairs) all.set(k, v)
-    for (const key of APP_REPO_OWNED) expect(REASSURANCE.test(all.get(key) ?? ''), key).toBe(true)
   })
 
   it.each([

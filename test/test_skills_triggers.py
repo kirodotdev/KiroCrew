@@ -163,12 +163,6 @@ class TestRepoScope:
 
         pkg = Path(skills_mod.__file__).parent
         expected = {
-            pkg
-            / "apps"
-            / "builtins"
-            / "dev_fleet"
-            / "skills"
-            / "pod-e2e": "ONLY for developing Kiro Crew itself",
             pkg / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr": "Kiro Crew repo only",
             pkg
             / "builtin_skills"
@@ -223,18 +217,31 @@ class TestTriggeredSkills:
         loader = self._loader_with_skill(tmp_path, "tiny url, shorten url", monkeypatch)
         assert loader.get_triggered_skills("check my pipeline health") == []
 
-    def test_always_skills_excluded(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "name, text, message",
+        [
+            pytest.param(
+                "always-on",
+                "---\nname: always-on\nalways: true\ntriggers: hello world\n---\n# Always\n",
+                "hello world",
+                id="always_skills_excluded",
+            ),
+            pytest.param(
+                "no-trigger",
+                "---\nname: no-trigger\ndescription: No triggers\n---\n# No Trigger\n",
+                "anything",
+                id="empty_triggers_no_crash",
+            ),
+        ],
+    )
+    def test_not_triggered(self, tmp_path, monkeypatch, name, text, message):
         skills_dir = tmp_path / "skills"
-        _create_skill(
-            skills_dir,
-            "always-on",
-            "---\nname: always-on\nalways: true\ntriggers: hello world\n---\n# Always\n",
-        )
+        _create_skill(skills_dir, name, text)
         loader = SkillsLoader(skills_path=skills_dir, install_builtins=False)
         from unittest.mock import MagicMock
 
         monkeypatch.setattr("kiro_crew.skills.sel", lambda: MagicMock())
-        assert loader.get_triggered_skills("hello world") == []
+        assert loader.get_triggered_skills(message) == []
 
     def test_case_insensitive(self, tmp_path, monkeypatch):
         loader = self._loader_with_skill(tmp_path, "Tiny URL", monkeypatch)
@@ -244,19 +251,6 @@ class TestTriggeredSkills:
         loader = self._loader_with_skill(tmp_path, "tiny url, shorten url", monkeypatch)
         result = loader.get_triggered_skills("shorten this url for me")
         assert result.count("tiny-url") == 1
-
-    def test_empty_triggers_no_crash(self, tmp_path, monkeypatch):
-        skills_dir = tmp_path / "skills"
-        _create_skill(
-            skills_dir,
-            "no-trigger",
-            "---\nname: no-trigger\ndescription: No triggers\n---\n# No Trigger\n",
-        )
-        loader = SkillsLoader(skills_path=skills_dir, install_builtins=False)
-        from unittest.mock import MagicMock
-
-        monkeypatch.setattr("kiro_crew.skills.sel", lambda: MagicMock())
-        assert loader.get_triggered_skills("anything") == []
 
     def test_trigger_match_does_not_record_usage(self, tmp_path, monkeypatch):
         """A trigger match must not earn ranking weight in the ledger.
@@ -321,6 +315,44 @@ class TestTriggerMatching:
         assert "code-search" in loader.get_triggered_skills("search code repositories")
         # Negative trigger fires — "search" and "examples" both present
         assert "code-search" not in loader.get_triggered_skills("search for code examples")
+
+    def test_a_korean_particle_does_not_hide_a_latin_trigger_word(self, tmp_path, monkeypatch):
+        """``Redis를`` holds the word ``redis``, for a positive and a ``!`` negative."""
+        from unittest.mock import MagicMock
+
+        skills_dir = tmp_path / "skills"
+        _create_skill(
+            skills_dir,
+            "redis-ops",
+            "---\nname: redis-ops\ndescription: Restart Redis\ntriggers: redis, !staging\n---\n",
+        )
+        cfg = KiroCrewConfig(skills=SkillsConfig(max_triggered=3))
+        loader = _settled(SkillsLoader(skills_path=skills_dir, install_builtins=False, config=cfg))
+
+        monkeypatch.setattr("kiro_crew.skills.sel", lambda: MagicMock())
+
+        # "restart Redis", then "restart Redis on staging".
+        assert loader.get_triggered_skills("Redis를 재시작해줘") == ["redis-ops"]
+        assert loader.get_triggered_skills("staging에서 Redis 재시작해줘") == []
+
+    def test_a_hindi_trigger_word_does_not_fire_on_its_consonants(self, tmp_path, monkeypatch):
+        """डेटाबेस ("database") is one word, not the four consonants around its vowel signs."""
+        from unittest.mock import MagicMock
+
+        skills_dir = tmp_path / "skills"
+        _create_skill(
+            skills_dir,
+            "db-backup",
+            "---\nname: db-backup\ndescription: Back up the database\ntriggers: डेटाबेस\n---\n",
+        )
+        cfg = KiroCrewConfig(skills=SkillsConfig(max_triggered=3))
+        loader = _settled(SkillsLoader(skills_path=skills_dir, install_builtins=False, config=cfg))
+
+        monkeypatch.setattr("kiro_crew.skills.sel", lambda: MagicMock())
+
+        # "book a time to see the doctor", then "back up the database".
+        assert loader.get_triggered_skills("डॉक्टर से मिलने का समय बुक करो") == []
+        assert loader.get_triggered_skills("डेटाबेस का बैकअप लो") == ["db-backup"]
 
     def test_max_triggered_limit(self, tmp_path, monkeypatch):
         from unittest.mock import MagicMock

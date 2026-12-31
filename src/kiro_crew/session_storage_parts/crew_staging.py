@@ -46,7 +46,7 @@ def _crew_staging(batch_id: str, uid: str = "") -> Path:
     """
     from kiro_crew.crew_log.store import crew_log_trash_root
 
-    if uid and not _UNIT_ID_RE.match(uid):
+    if uid and not _UNIT_ID_RE.fullmatch(uid):
         raise SessionStorageError(f"not a valid session id: {uid!r}")
     base = crew_log_trash_root() / batch_id
     return base / uid if uid else base
@@ -151,7 +151,7 @@ def _staged_crew_dirs(batch_id: str, uid: str) -> list[Path]:
     exists but cannot be listed raises ``OSError``: an unreadable directory may hold
     the only copy of a session's crew logs, so no caller may read it as empty.
     """
-    if not _UNIT_ID_RE.match(uid):
+    if not _UNIT_ID_RE.fullmatch(uid):
         return []
     base = _crew_staging(batch_id, uid)
     try:
@@ -196,7 +196,7 @@ def _restore_crew_logs(batch_id: str, uid: str) -> list[tuple[str, Path]] | None
     from kiro_crew.crew_log.schema import KIND_SESSION
 
     restored: list[tuple[str, Path]] = []
-    if not _UNIT_ID_RE.match(uid):
+    if not _UNIT_ID_RE.fullmatch(uid):
         return restored
     try:
         staged_units = _staged_crew_dirs(batch_id, uid)
@@ -283,7 +283,7 @@ def _read_crew_holds(path: Path) -> list[str]:
     except OSError:
         logger.warning("could not read the crew-log holds in %s", path, exc_info=True)
         return []
-    return [line for line in text.splitlines() if _UNIT_ID_RE.match(line)]
+    return [line for line in text.splitlines() if _UNIT_ID_RE.fullmatch(line)]
 
 
 def _record_crew_holds(batch_id: str, uid: str, unit_ids: list[str]) -> None:
@@ -309,7 +309,7 @@ def _release_crew_holds(batch_id: str, uid: str) -> None:
     from kiro_crew.crew_log import store as crew_store
     from kiro_crew.crew_log.schema import KIND_SESSION
 
-    if not _UNIT_ID_RE.match(uid):
+    if not _UNIT_ID_RE.fullmatch(uid):
         return
     path = _crew_holds_path(batch_id, uid)
     for unit_id in _read_crew_holds(path):

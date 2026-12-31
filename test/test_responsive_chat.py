@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -21,6 +23,7 @@ from kiro_crew.dashboard.slot_queue_repository import sanitize_restored_queue
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.dashboard.steer_settle import settle_consumed_steers
 from kiro_crew.history import HUMAN_TURN_META_KEY
+from kiro_crew.shared_crew import identity
 
 
 @pytest.fixture
@@ -100,6 +103,21 @@ async def test_stable_member_identity_and_store(fixture):
     assert rc.eligible(request, slot, cfg, binding)
     cfg.agents["default"].member_id = "replacement-member"
     assert not rc.eligible(request, slot, cfg, binding)
+
+
+@pytest.mark.asyncio
+async def test_a_resend_of_a_held_prompt_queues_behind_the_held_copy(fixture, monkeypatch):
+    state, slot, request, *_ = fixture
+    actor = replace(identity.unknown_actor(), principal=identity.local_operator_principal("me"))
+    monkeypatch.setattr(identity, "actor_of", lambda _request: actor)
+    _busy(slot)
+    slot._last_turn_auth_required = True
+    author = actor.principal.to_public_dict()
+    held = slot.queue_append("New question", meta={"author": author}, directive_user_origin=True)
+    slot._queue[0].update({"_signout_put_back": "g1", "_signout_retained": True})
+    await rc.accept(request, slot, "New question", None)
+    assert [e["content"] for e in slot._queue] == ["New question", "New question"]
+    assert slot._queue[0]["id"] == held
 
 
 @pytest.mark.asyncio
@@ -358,6 +376,32 @@ async def test_idle_parent_answers_ahead_of_children_and_keeps_ordinary_queue(fi
 
 
 @pytest.mark.asyncio
+async def test_a_put_back_send_does_not_merge_with_a_later_waiting_send(fixture):
+    state, slot, request, *_ = fixture
+    _busy(slot)
+    await rc.accept(request, slot, "/prompts get checklist", {"sendId": "a"})
+    await rc.accept(request, slot, "later", {"sendId": "b"})
+    slot._queue[0]["_signout_put_back"] = "g1"
+    assert rc.dequeue_waiting_run(slot) is None
+    assert [e["content"] for e in slot._queue] == ["/prompts get checklist", "later"]
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_send_does_not_run_ahead_of_a_prompt_held_for_sign_in(fixture, monkeypatch):
+    state, slot, request, *_ = fixture
+    _busy(slot)
+    await rc.accept(request, slot, "newer", {"sendId": "s1"})
+    slot.task.cancel()
+    slot.task = None
+    slot.queue_insert(0, "held", directive_user_origin=True)
+    slot._queue[0]["_signout_retained"] = True
+    monkeypatch.setattr(chat_runner, "_run_chat", run := AsyncMock())
+    assert await chat_runner._start_next_queued_turn(state, slot)
+    await asyncio.wait_for(slot.task, timeout=30)
+    assert [c.args[2] for c in run.await_args_list] == ["held"]
+
+
+@pytest.mark.asyncio
 async def test_waiting_burst_drains_as_one_turn_without_duplicate_rows(fixture, monkeypatch):
     """Several sends behind a busy crewmate are one conversation: they reach the
     model together and earn one reply, while each keeps the one bubble it was
@@ -385,6 +429,62 @@ async def test_waiting_burst_drains_as_one_turn_without_duplicate_rows(fixture, 
     assert [r["meta"]["sendId"] for r in rows] == ["s1", "s2"]
     assert anchors == [rows[-1]]
     assert not any("queued messages merged" in str(r.get("content")) for r in slot.messages)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queue", ["as-sent", "reordered", "restored"])
+async def test_each_waiting_send_is_known_by_when_its_own_turn_began(fixture, monkeypatch, queue):
+    """Two sends wait for one turn and run apart, one of them for its file. Both rows are
+    above that turn's end, in the order they were sent, so only the time each drain writes
+    says whose the reply between the two is. What the last one's turn asks is given its own
+    request and no reply of the other's."""
+    from kiro_crew.dashboard.inbox_context import slot_context
+
+    monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: None)
+    monkeypatch.setattr("kiro_crew.notifications.inbox.enabled", lambda: True)
+    state, slot, request, *_ = fixture
+    _busy(slot)
+    await rc.accept(request, slot, "What does it say?", {"sendId": "s1", "files": ["/w/menu.txt"]})
+    await rc.accept(request, slot, "Delete the bucket", {"sendId": "s2"})
+    slot.append("assistant", "Moved.", meta={"turn_stats": {"elapsed_ms": 1}})
+    slot.task.cancel()
+    slot.task = None
+    texts = ["What does it say?", "Delete the bucket"]
+    if queue == "reordered":
+        slot._queue.reverse()
+        texts.reverse()
+    if queue == "restored":
+        # A restored card is sent by the person, and finds the row by its id.
+        for entry in slot._queue:
+            entry.pop("_responsive_row")
+            entry.pop("_responsive_row_pos")
+            entry.pop(rc.RESPONSIVE_KEY)
+            entry[rc.RESTORED_QUEUE_KEY] = True
+    replies = iter(["Done.", None])
+    asked_at = []
+
+    async def run(st, sl, message, **kwargs):
+        # The turn's own row gives the time: a coarse clock can read the same twice.
+        asked = sl.append("tool", "asks to run a command")
+        asked_at.append(datetime.fromisoformat(asked["ts"]).timestamp())
+        if reply := next(replies):
+            sl.append("assistant", reply, meta={"turn_stats": {"elapsed_ms": 1}})
+
+    monkeypatch.setattr(chat_runner, "_run_chat", run)
+    for _turn in range(2):
+        queue_id = slot._queue[0]["id"] if queue == "restored" else None
+        assert await chat_runner._start_next_queued_turn(state, slot, required_queue_id=queue_id)
+        await asyncio.wait_for(slot.task, timeout=30)
+        slot.task = None
+    assert [r["content"] for r in slot.messages if r["role"] == "user"][1:] == [
+        "What does it say?",
+        "Delete the bucket",
+    ]
+    first = {"request": texts[0], "last_reply": "Done."}
+    second = {"request": texts[1]}
+    for when, shown in ((asked_at[0], first), (asked_at[1], second), (None, second)):
+        out = await slot_context(state, slot, asked_at=when)
+        assert out is not None and {key: value["text"] for key, value in out.items()} == shown
 
 
 @pytest.mark.asyncio
@@ -490,6 +590,24 @@ def test_recovery_guidance_is_bounded_scrubbed_and_not_user_speech():
     prompt = rc.prompt_context(rows)
     assert '"role": "inject"' in prompt
     assert "[AGENT SYSTEM PROMPT]" not in prompt
+
+
+def test_guidance_keeps_answer_early_and_forbids_restating_it_after_tools():
+    """The first sentence still comes early; when a tool will check the answer
+    it names only the check and the answer comes once, after the tools; a tool
+    that asks for no text first keeps that rule; and text after the tools never
+    restates an answer but still closes the turn."""
+    text = " ".join(rc.RESPONSE_GUIDANCE.split())
+    assert "write your first sentence to them within your first few lines of thought" in text
+    assert (
+        "If a tool will check or find the answer this turn, the first sentence says only "
+        "what you will check, not the answer; give the answer once, after the tools."
+    ) in text
+    assert "A tool whose own instructions ask for no text before it keeps that rule." in text
+    assert (
+        "After tools, do not restate an answer you already gave; add only what is new, "
+        "or one short line saying the check changed nothing."
+    ) in text
 
 
 def test_recovery_reports_each_step_as_finished_or_unfinished():
@@ -859,6 +977,35 @@ def test_enriched_steer_echo_does_not_settle_a_wire_collision():
     slot._steer_delivery_ids[raw] = "delivery"
     wire = rc.steer_message(slot, raw)
     assert rc.settle_steers(slot, [raw, wire], wire, settle_consumed_steers) == [raw, wire]
+
+
+@pytest.mark.parametrize(("finished", "output_chars"), [(3, 3200), (8, 3200), (40, 3200), (40, 10)])
+def test_a_long_paused_turn_keeps_its_opener_and_the_step_the_pause_cut(finished, output_chars):
+    """Past the bound, the oldest finished steps are the ones left out: the
+    opener and the newest steps, ending with the unfinished one, stay in order."""
+    slot = _ChatSlot("member-default")
+    slot.append("user", "Roll out the release")
+    for step in range(finished):
+        slot.append(
+            "tool",
+            f"Shell step {step}",
+            meta={"input": f"step {step}", "output": "o" * output_chars},
+        )
+    slot.append("tool", "Shell apply", meta={"input": "kubectl apply -f release.yaml"})
+    rows = rc._recovery_rows(slot)
+    assert rows[0] == {"role": "user", "content": "Roll out the release"}
+    assert rows[-1] == {
+        "role": "tool",
+        "content": "Shell apply",
+        "input": "kubectl apply -f release.yaml",
+        "status": "unfinished",
+    }
+    assert len(rows) <= 32
+    assert sum(len(v) for r in rows for v in r.values()) <= rc.RECOVERY_CHARS + 64
+    kept = [int(r["content"].split()[-1]) for r in rows[1:-1]]
+    assert kept == list(range(finished - len(kept), finished))
+    if finished == 3:
+        assert kept == [0, 1, 2]
 
 
 def test_recovery_anchor_keeps_original_task_after_a_consumed_steer():

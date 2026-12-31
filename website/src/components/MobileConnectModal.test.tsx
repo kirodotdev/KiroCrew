@@ -15,7 +15,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { Provider } from 'react-redux'
@@ -27,11 +27,17 @@ const mocks = vi.hoisted(() => ({
   tailnetMobile: vi.fn(),
   tailnetMobileQr: vi.fn(),
   mobileLoginLink: vi.fn(),
+  mobileLinkStatus: vi.fn(),
   sharedCrewCapabilities: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mocks }))
+vi.mock('../utils/errorReport', async importOriginal => {
+  const mod = await importOriginal<typeof import('../utils/errorReport')>()
+  return { ...mod, sendErrorToChat: vi.fn(() => true) }
+})
 
 import MobileConnectModal from './MobileConnectModal'
+import { attachReport, sendErrorToChat } from '../utils/errorReport'
 import {
   registerMobileConnectRenderer,
   BUILTIN_MOBILE_CONNECT_KINDS,
@@ -55,6 +61,8 @@ beforeEach(() => {
   mocks.tailnetMobile.mockReset()
   mocks.tailnetMobileQr.mockReset()
   mocks.mobileLoginLink.mockReset()
+  mocks.mobileLinkStatus.mockReset()
+  mocks.mobileLinkStatus.mockResolvedValue({ redeemed: false })
   mocks.tailnetMobile.mockResolvedValue({ step: 'ready' })
   mocks.sharedCrewCapabilities.mockReset()
   mocks.sharedCrewCapabilities.mockResolvedValue(null)
@@ -332,6 +340,119 @@ describe('MobileConnectModal', () => {
   })
 })
 
+describe('MobileConnectModal — closes once the phone has signed in', () => {
+  // Real timers: the dialog asks the gateway every LINK_STATUS_POLL_MS, so each
+  // case waits out a poll or two.
+  const POLL_WAIT = { timeout: 6000 }
+
+  it('closes by itself when the gateway says the QR code was used', async () => {
+    mocks.tailnetMobileQr.mockResolvedValue({
+      url: 'https://ts/?token=qr-live', image: 'data:image/png;base64,x',
+      ttl_secs: 3600, link_window_secs: 300,
+    })
+    mocks.mobileLinkStatus
+      .mockResolvedValueOnce({ redeemed: false })
+      .mockResolvedValue({ redeemed: true })
+    const onClose = vi.fn()
+    mount(['tailnet_qr'], onClose)
+    fireEvent.click(await screen.findByText('Show QR code'))
+    await screen.findByAltText('QR code for mobile access')
+    expect(onClose).not.toHaveBeenCalled()
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), POLL_WAIT)
+    // The token rides the request body, and only the minted link's token.
+    expect(mocks.mobileLinkStatus).toHaveBeenCalledWith('qr-live')
+  }, 15000)
+
+  it('says so when it cannot find out whether the QR code was used, until a read succeeds', async () => {
+    mocks.tailnetMobileQr.mockResolvedValue({
+      url: 'https://ts/?token=qr-live', image: 'data:image/png;base64,x',
+      ttl_secs: 3600, link_window_secs: 300,
+    })
+    mocks.mobileLinkStatus
+      .mockRejectedValueOnce(Object.assign(new Error('HTTP 500'), { status: 500 }))
+      .mockResolvedValue({ redeemed: false })
+    const onClose = vi.fn()
+    mount(['tailnet_qr'], onClose)
+    fireEvent.click(await screen.findByText('Show QR code'))
+
+    const notice = await screen.findByTestId('mobile-connect-qr-status-error')
+    expect(notice).toHaveTextContent('Could not check whether your phone has signed in.')
+    // The code is still there to scan, and the dialog did not close on a failure.
+    expect(screen.getByAltText('QR code for mobile access')).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+
+    await waitFor(() => expect(screen.queryByTestId('mobile-connect-qr-status-error')).toBeNull(), POLL_WAIT)
+  }, 15000)
+
+  it('says so when it cannot find out whether the sign-in link was used', async () => {
+    mocks.mobileLoginLink.mockResolvedValue({ url: 'https://h/?token=once', expires_in: 900 })
+    mocks.mobileLinkStatus.mockRejectedValue(Object.assign(new Error('HTTP 500'), { status: 500 }))
+    const onClose = vi.fn()
+    mount(['login_link'], onClose)
+    fireEvent.click(await screen.findByText('Create sign-in link'))
+
+    expect(await screen.findByTestId('mobile-connect-link-status-error')).toHaveTextContent(
+      'Could not check whether your phone has signed in.',
+    )
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('hands the failed read\'s own report to the agent, a transport rejection included', async () => {
+    mocks.mobileLoginLink.mockResolvedValue({ url: 'https://h/?token=once', expires_in: 900 })
+    // A dropped connection: the journal's message match skips transport
+    // rejections, so only the report the transport pinned carries the endpoint.
+    mocks.mobileLinkStatus.mockRejectedValue(
+      attachReport(new TypeError('Failed to fetch'), {
+        id: 'link-status-report', at: 1, source: 'api', message: 'Failed to fetch',
+        endpoint: '/api/mobile/link-status', method: 'POST',
+      }),
+    )
+    vi.mocked(sendErrorToChat).mockClear()
+    mount(['login_link'])
+    fireEvent.click(await screen.findByText('Create sign-in link'))
+
+    const notice = await screen.findByTestId('mobile-connect-link-status-error')
+    fireEvent.click(within(notice).getByRole('button', { name: 'Ask the agent' }))
+    expect(sendErrorToChat).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(sendErrorToChat).mock.calls[0][0]).toContain('/api/mobile/link-status')
+  })
+
+  it('says nothing when the gateway answers that the link is not this session\'s', async () => {
+    mocks.mobileLoginLink.mockResolvedValue({ url: 'https://h/?token=once', expires_in: 900 })
+    mocks.mobileLinkStatus.mockRejectedValue(Object.assign(new Error('HTTP 404'), { status: 404 }))
+    mount(['login_link'])
+    fireEvent.click(await screen.findByText('Create sign-in link'))
+
+    await waitFor(() => expect(mocks.mobileLinkStatus).toHaveBeenCalled())
+    expect(screen.queryByTestId('mobile-connect-link-status-error')).toBeNull()
+  })
+
+  it('closes by itself when the gateway says the sign-in link was used', async () => {
+    mocks.mobileLoginLink.mockResolvedValue({ url: 'https://ext/?token=once', expires_in: 300 })
+    mocks.mobileLinkStatus.mockResolvedValue({ redeemed: true })
+    const onClose = vi.fn()
+    mount(['login_link'], onClose)
+    fireEvent.click(screen.getByText('Create sign-in link'))
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), POLL_WAIT)
+    expect(mocks.mobileLinkStatus).toHaveBeenCalledWith('once')
+  }, 15000)
+
+  it('asks nothing before a code exists, and stays open while the code is unused', async () => {
+    mocks.mobileLoginLink.mockResolvedValue({ url: 'https://ext/?token=once', expires_in: 300 })
+    mocks.mobileLinkStatus.mockResolvedValue({ redeemed: false })
+    const onClose = vi.fn()
+    mount(['login_link'], onClose)
+    expect(mocks.mobileLinkStatus).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('Create sign-in link'))
+
+    await waitFor(() => expect(mocks.mobileLinkStatus).toHaveBeenCalled(), POLL_WAIT)
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByDisplayValue('https://ext/?token=once')).toBeInTheDocument()
+  }, 15000)
+})
+
 describe('MobileConnectModal — edition renderer seam', () => {
   // Registered once for the file: the registry is a module singleton read at
   // render (registration is a composition-time act, not per-test state), and
@@ -428,11 +549,10 @@ describe('MobileConnectModal — paints above the chat chrome, below the takeove
   // shell's stacking context — beats on the tie, keeping nav rows clickable
   // while the dialog is open; and a pointer-events-none DIALOG LAYER above all
   // of that chrome. The dialog layer must ALSO stay below the shell's z-[100]
-  // full-screen takeovers (`UpdateModal.tsx`'s "Installing update…" surface and
-  // friends): this component renders inside the App shell's `relative z-[1]`
-  // root — NOT on document.body where Modal.tsx portals — so a z-[100] here
-  // ties with the DOM-earlier takeovers and wins on document order, keeping a
-  // live QR on screen over the very surface meant to hide everything. jsdom
+  // layer (the shortcuts dialog, a sibling inside the same root): this
+  // component renders inside the App shell's `relative z-[1]` root — NOT on
+  // document.body where Modal.tsx portals — so a z-[100] here would tie with
+  // that layer and win on document order. jsdom
   // does no painting, so this compares the layers the sources declare, which
   // is the property paint order follows.
   const readSource = (...parts: string[]) =>
@@ -474,25 +594,16 @@ describe('MobileConnectModal — paints above the chat chrome, below the takeove
     expect(dialogLayerZ()).toBeGreaterThan(Math.max(...chrome))
   })
 
-  it('the dialog layer sits below the full-screen takeovers, which must hide a live QR', () => {
+  it('the dialog layer sits below the shell z-[100] layer', () => {
     mount(['login_link'])
-    // UpdateModal's full-screen takeover (the "Installing update…" /
-    // install-failed surface) — the overlay that must cover everything,
-    // including an open panel. It is the HIGHEST `fixed inset-0 z-[N]` overlay
-    // UpdateModal declares: since #15776 that component ALSO renders a
-    // dismissible "update ready" dialog in the chat-chrome band (z-[65], the
-    // same layer as this one), so the takeover is specifically the top overlay,
-    // not every one. The dialog renders in the same shell stacking context
-    // DOM-later, so a tie or more would paint the panel — and its live QR/link —
-    // over the takeover and cover the install-failed card's "Back to dashboard"
-    // button.
+    // The shortcuts dialog is the App-root sibling at the shell's z-[100]
+    // layer; a tie would paint whichever mounted later on top.
     const overlays = [
-      ...readSource('components', 'UpdateModal.tsx')
+      ...readSource('components', 'ShortcutsModal.tsx')
         .matchAll(/fixed inset-0 z-\[(\d+)\]/g),
     ].map(m => Number(m[1]))
-    expect(overlays.length).toBeGreaterThan(0)
-    const takeover = Math.max(...overlays)
-    expect(dialogLayerZ()).toBeLessThan(takeover)
+    expect(overlays).toContain(100)
+    expect(dialogLayerZ()).toBeLessThan(100)
   })
 
   it('clicks outside the panel pass through the dialog layer to what is underneath', () => {

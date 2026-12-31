@@ -80,9 +80,7 @@ def deep_array(levels: int) -> list[Any]:
     return outer
 
 
-# -------------------------------------------------------------------------- #
 # the type rule, which lives in two places on purpose
-# -------------------------------------------------------------------------- #
 
 
 #: One table, both implementations. Each row is ``(declared, value, holds)``.
@@ -129,9 +127,7 @@ class TestTheTypeRule:
             assert dashboard_agentic.type_holds(declared, sample) is True
 
 
-# -------------------------------------------------------------------------- #
 # part 6: what a write may say, and what a refusal teaches
-# -------------------------------------------------------------------------- #
 
 
 class TestTheAgenticWrite:
@@ -465,9 +461,7 @@ class TestTheCorrectionEntry:
         assert produced <= classified, sorted(produced - classified)
 
 
-# -------------------------------------------------------------------------- #
 # part 2: the two folds
-# -------------------------------------------------------------------------- #
 
 
 class TestTheAgenticFold:
@@ -721,9 +715,7 @@ class TestTheMistakeBookFold:
         assert REFUSED in eager._WAKE_TYPES
 
 
-# -------------------------------------------------------------------------- #
 # part 3: the data channel
-# -------------------------------------------------------------------------- #
 
 
 class TestTheFoldScope:
@@ -971,9 +963,19 @@ class TestTheFeed:
         assert made.read(manifest()).missing == ["open_items", "risk_note", "entries"]
 
 
-# -------------------------------------------------------------------------- #
 # the seam to the registry
-# -------------------------------------------------------------------------- #
+
+
+def _registry_stand_in(monkeypatch: pytest.MonkeyPatch, store: Any) -> None:
+    """Put *store* in place of the dashboard registry for one test.
+
+    Through the shared installer, which patches both spellings and imports the dashboard
+    handler before the stand-in goes in: a handler first imported under a stand-in keeps
+    it after the test.
+    """
+    from agent_panel_routes_helpers import install_registry_stand_in
+
+    install_registry_stand_in(monkeypatch, store)
 
 
 class TestTheInstanceSeam:
@@ -1005,12 +1007,7 @@ class TestTheInstanceSeam:
     ) -> None:
         handlers = self.handler()
         store = SimpleNamespace(read=lambda slug: self.record(), STATE_LIVE="live")
-        monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
-        # The package attribute too: once the real registry module is imported,
-        # ``from kiro_crew.dashboard_templates import instance`` reads it, not sys.modules.
-        import kiro_crew.dashboard_templates as _templates_pkg
-
-        monkeypatch.setattr(_templates_pkg, "instance", store, raising=False)
+        _registry_stand_in(monkeypatch, store)
         resolved = handlers.read_instance("atlas", "atlas")
         assert resolved is not None
         assert resolved.instance_version == 4
@@ -1026,12 +1023,7 @@ class TestTheInstanceSeam:
         ``error`` is the state in which the stored copy does not parse."""
         handlers = self.handler()
         store = SimpleNamespace(read=lambda slug: self.record(state=state), STATE_LIVE="live")
-        monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
-        # The package attribute too: once the real registry module is imported,
-        # ``from kiro_crew.dashboard_templates import instance`` reads it, not sys.modules.
-        import kiro_crew.dashboard_templates as _templates_pkg
-
-        monkeypatch.setattr(_templates_pkg, "instance", store, raising=False)
+        _registry_stand_in(monkeypatch, store)
         assert handlers.read_instance("atlas", "atlas") is None
 
     def test_a_stale_record_still_resolves_because_its_own_manifest_parses(
@@ -1050,10 +1042,7 @@ class TestTheInstanceSeam:
         store = SimpleNamespace(
             read=lambda slug: self.record(state="stale"), STATE_LIVE="live", STATE_STALE="stale"
         )
-        monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
-        import kiro_crew.dashboard_templates as _templates_pkg
-
-        monkeypatch.setattr(_templates_pkg, "instance", store, raising=False)
+        _registry_stand_in(monkeypatch, store)
         resolved = handlers.read_instance("atlas", "atlas")
         assert resolved is not None, "a stale copy was refused, so its fields are unwritable"
         assert set(resolved.manifest.fields) == set(MANIFEST_RAW["fields"])
@@ -1068,12 +1057,7 @@ class TestTheInstanceSeam:
             read=lambda slug: self.record(manifest={"id": "", "fields": {}}),
             STATE_LIVE="live",
         )
-        monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
-        # The package attribute too: once the real registry module is imported,
-        # ``from kiro_crew.dashboard_templates import instance`` reads it, not sys.modules.
-        import kiro_crew.dashboard_templates as _templates_pkg
-
-        monkeypatch.setattr(_templates_pkg, "instance", store, raising=False)
+        _registry_stand_in(monkeypatch, store)
         assert handlers.read_instance("atlas", "atlas") is None
 
     def test_a_store_that_raises_resolves_to_none_rather_than_a_500(
@@ -1085,12 +1069,7 @@ class TestTheInstanceSeam:
             raise RuntimeError("record unreadable")
 
         store = SimpleNamespace(read=_boom, STATE_LIVE="live")
-        monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
-        # The package attribute too: once the real registry module is imported,
-        # ``from kiro_crew.dashboard_templates import instance`` reads it, not sys.modules.
-        import kiro_crew.dashboard_templates as _templates_pkg
-
-        monkeypatch.setattr(_templates_pkg, "instance", store, raising=False)
+        _registry_stand_in(monkeypatch, store)
         assert handlers.read_instance("atlas", "atlas") is None
 
     def test_the_narrowed_view_carries_no_html_and_no_state(self) -> None:
@@ -1134,10 +1113,7 @@ class TestThePackageSeam:
             STATE_EMPTY="empty",
             STATE_ERROR="error",
         )
-        monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", fake)
-        import kiro_crew.dashboard_templates as _templates_pkg
-
-        monkeypatch.setattr(_templates_pkg, "instance", fake, raising=False)
+        _registry_stand_in(monkeypatch, fake)
         # FORCE the template path. These cases are about the instance store's own
         # resolution, so the package path is stubbed to the one state that falls
         # through to it rather than left to whatever the fixture's artifacts hold.
@@ -1411,11 +1387,8 @@ class TestTheRealPackagePath:
             # population whose composite answer is ``empty``: the instance store stands
             # behind the package path for that one state, so a case about the package
             # path's own ``empty`` has to take the template out of the way to see it.
-            from kiro_crew import dashboard_templates
-
-            monkeypatch.setattr(
-                dashboard_templates,
-                "instance",
+            _registry_stand_in(
+                monkeypatch,
                 SimpleNamespace(
                     STATE_EMPTY="empty",
                     STATE_LIVE="live",
@@ -1423,7 +1396,6 @@ class TestTheRealPackagePath:
                     read=lambda _slug: SimpleNamespace(state="empty", state_reason=""),
                     default_instance=lambda _slug: None,
                 ),
-                raising=False,
             )
 
         # The shape a parsed package really has, because the reader now takes the field

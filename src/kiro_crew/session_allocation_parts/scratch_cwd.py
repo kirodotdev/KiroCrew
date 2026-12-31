@@ -65,6 +65,7 @@ def _stored_cwd_is_hidden_scratch(
                 crew_backend=(
                     crewmate_backend_pin(cfg, session_key) if backend_override is None else None
                 ),
+                required_pick=None,
             )
             if harness_sandbox_mode(backend, mode, cfg.agent.harness_sandbox) == "off":
                 return False
@@ -79,6 +80,29 @@ def _stored_cwd_is_hidden_scratch(
 
 #: ``startup_notice`` token for a start that left a hidden scratch cwd behind.
 HIDDEN_SCRATCH_CWD_NOTICE = "hidden_scratch_cwd_skipped"
+
+
+def _note_moved_scratch(session_key: str, previous: Path | None, provider: Any) -> None:
+    """Queue the ``[SCRATCH MOVED]`` note when a resume started outside *previous*.
+
+    *previous* is the directory the chat was bound to before this start; the
+    provider's ``work_scratch_dir`` is the one it has now. Never raises: the note
+    is advice, and the start it follows has succeeded.
+    """
+    if previous is None:
+        return
+    try:
+        current = getattr(provider, "work_scratch_dir", None)
+        if not isinstance(current, Path) or current == previous:
+            return
+        from kiro_crew import agent_scratch
+        from kiro_crew.context_assembly import scratch_moved
+
+        scratch_moved.note_moved(session_key, previous, current, agent_scratch.rescue_dir())
+    except Exception:  # noqa: BLE001 - advice must never fail a start
+        import logging
+
+        logging.getLogger(__name__).debug("could not note a moved scratch tree", exc_info=True)
 
 
 def _note_skipped_hidden_cwd(provider: Any, skipped_cwd: str) -> None:

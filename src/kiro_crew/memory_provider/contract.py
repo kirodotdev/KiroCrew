@@ -163,6 +163,8 @@ class ProviderError(Exception):
     """A provider call that did not produce an answer Crew can use."""
 
     code = "unavailable"
+    #: True when ``error_from_wire`` cut the provider's message to ``MAX_REASON``.
+    truncated = False
 
     def __init__(self, message: str = "", *, retry_after_secs: float | None = None) -> None:
         super().__init__(message or self.code)
@@ -232,7 +234,9 @@ def error_from_wire(error: object) -> ProviderError:
         if isinstance(retry, (int, float)) and not isinstance(retry, bool) and 0 <= retry <= 3600
         else None
     )
-    return cls(text, retry_after_secs=retry_after)
+    exc = cls(text, retry_after_secs=retry_after)
+    exc.truncated = isinstance(message, str) and len(message) > MAX_REASON
+    return exc
 
 
 @dataclass(frozen=True)
@@ -275,7 +279,7 @@ def bench_scope(run_id: str, unit_id: str) -> ProviderScope:
     Both parts are plain ids, so no store a live session uses can be named this way.
     """
     for part, label in ((run_id, "run id"), (unit_id, "unit id")):
-        if not isinstance(part, str) or not _BENCH_PART.match(part) or part in (".", ".."):
+        if not isinstance(part, str) or not _BENCH_PART.fullmatch(part) or part in (".", ".."):
             raise ValueError(f"{label} must be 1 to 64 letters, digits, '.', '_' or '-'")
     return ProviderScope(
         store_id=f"{BENCH_STORE_PREFIX}{run_id}/{unit_id}",
@@ -1013,7 +1017,7 @@ def _meta(value: object) -> dict[str, str]:
             raise ProviderInvalidResponse("meta pairs must be strings")
         if len(item) > MAX_META_VALUE:
             raise ProviderInvalidResponse(
-                f"meta {key!r} is longer than {MAX_META_VALUE} characters"
+                f"a meta value is longer than {MAX_META_VALUE} characters"
             )
         out[key] = item
     return out

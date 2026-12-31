@@ -25,6 +25,7 @@
 
 import { compareText } from '../i18n/format'
 import { FONT_PROBE_TEXT, MONO_FONT_CANDIDATES } from './monoFontCandidates'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Generic families a candidate is compared against.
@@ -264,3 +265,4 @@ export async function queryLocalFonts(
 export function __resetFontProbe(): void {
   sharedContext = undefined
 }
+registerModuleStateReset(__resetFontProbe)

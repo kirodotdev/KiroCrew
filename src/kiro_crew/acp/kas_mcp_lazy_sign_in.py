@@ -12,8 +12,8 @@ Each function here whose first parameter is ``self`` takes an ``AcpRuntime``.
 
 Instance fields written: ``_mcp_lazy_sign_in_flows``.
 
-Instance fields read: ``_announced_children``, ``_fold_mcp_frame``, ``_mcp_reports``,
-``_mcp_sign_in``, ``_session_queues``, ``session_tenancy``.
+Instance fields read: ``_announced_children``, ``_fold_mcp_frame``, ``_mcp_consent_hooks``,
+``_mcp_reports``, ``_mcp_sign_in``, ``_session_queues``, ``session_tenancy``.
 """
 
 from __future__ import annotations
@@ -51,8 +51,9 @@ _FAILED_SIGN_IN = "sign-in did not finish"
 #: ``success`` and the link's ``oauthFlowId``; it names no session.
 METHOD_KAS_MCP_OAUTH_COMPLETED = "_kiro/mcp/oauthCompleted"
 
-#: Set on a consent frame whose link replaces the one its session was shown for the
-#: same flow; the session handle then passes it on (``_accept_oauth_request``).
+#: Set on a mid-session consent frame whose link replaces any its session was
+#: shown for that server, so the session handle passes it on past its per-server
+#: dedupe (``_accept_oauth_request``); see ``deliver_mid_session_consent``.
 REPLACES_LINK = "replacesLink"
 
 
@@ -170,11 +171,14 @@ def _slot_session(self: AcpRuntime, server_name: str) -> str:
 async def deliver_mid_session_consent(self: AcpRuntime, params: dict[str, Any], url: str) -> str:
     """Hand a mid-session sign-in's link to the one session holding its server.
 
-    Returns the refusal, or ``""`` once the link is on that session's queue or is a
-    repeat of the link already shown for the same flow. A new link for a known flow
-    is delivered marked :data:`REPLACES_LINK`: the engine made a new code verifier
-    for it, so only the newest link can finish the sign-in, and the chat retires the
-    older one when it draws this one. While an explicit sign-in of the same server
+    Returns the refusal, or ``""`` once the link is on that session's queue (or
+    drawn by its consent hook while no turn reads it) or is a repeat of the link
+    already shown for the same flow while that flow is open. Every other link is
+    delivered marked :data:`REPLACES_LINK`, except a new flow's link while this
+    session's explicit sign-in of the server holds the slot: a new link for a known
+    flow has a new code verifier, so only the newest link can finish the sign-in,
+    and a new flow's link may follow an end the handle has not read; the chat
+    retires the older link when it draws this one. While an explicit sign-in of the same server
     holds the slot for a session other than the holder, the link is refused.
     """
     server_name: str = params["serverName"]
@@ -213,15 +217,40 @@ async def deliver_mid_session_consent(self: AcpRuntime, params: dict[str, Any], 
         "serverName": server_name,
         "oauthUrl": url,
     }
-    if known is not None and known.queue is queue:
-        # The handle shows one link per server until the sign-in ends; this one
-        # replaces the link it showed, so it must not be dropped as a repeat.
+    # The handle shows one link per server until it reads the sign-in's end. A
+    # new link for a known flow replaces the one it showed; a new flow's link
+    # follows an end the handle may not have read yet (no turn ran since). Either
+    # way only this link can finish the sign-in, so neither is dropped as a
+    # repeat. While this session's explicit sign-in of the server holds the slot,
+    # a new flow's link keeps the handle's rule: it keeps whichever link came first.
+    if known is not None or _slot_session(self, server_name) != session_id:
         consent_params[REPLACES_LINK] = True
     consent = JsonRpcMessage(method=METHOD_MCP_OAUTH_REQUEST, params=consent_params)
     # Made here, so the reader never saw it: folded as the reader folds one.
     self._fold_mcp_frame(session_id, consent)
-    await queue.put(consent)
+    # A view's call can start this sign-in while no turn reads the queue: the
+    # session's consent hook draws the link then, as it does an explicit one's.
+    await offer_consent(self, session_id, queue, consent)
     return ""
+
+
+async def offer_consent(
+    self: AcpRuntime, session_id: str, queue: asyncio.Queue[Any], consent: JsonRpcMessage
+) -> None:
+    """Offer *consent* to the session's consent hook, and queue it when the hook did not take it.
+
+    The hook (``set_mcp_consent_hook``) draws a link while no turn reads the
+    session; a turn reads it off the queue otherwise.
+    """
+    hook = self._mcp_consent_hooks.get(session_id)
+    delivered = False
+    if hook is not None:
+        try:
+            delivered = hook(consent) is True
+        except Exception:  # noqa: BLE001 -- a display hook never breaks the runtime
+            logger.warning("MCP consent hook failed; the link is queued", exc_info=True)
+    if not delivered:
+        await queue.put(consent)
 
 
 async def settle_mid_session_sign_in(self: AcpRuntime, params: Any) -> None:

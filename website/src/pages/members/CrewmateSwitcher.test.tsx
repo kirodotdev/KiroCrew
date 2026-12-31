@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
+import { render, screen, fireEvent, within, waitFor, act } from '@testing-library/react'
+import { HOVER_CLOSE_MS, HOVER_OPEN_MS } from '../../hooks/useHoverIntent'
 import type { MemberRosterRow } from '../../api/client'
 import type { MemberSignals } from './rosterFilter'
 import { installInitialResizeObserver } from '../../test/initialResizeObserver'
@@ -25,7 +26,18 @@ vi.mock('./CrewmateImportDialog', () => ({
   default: () => <div data-testid="import-dialog-stub" />,
 }))
 
-import CrewmateSwitcher, { CrewmateUnreadColumn } from './CrewmateSwitcher'
+// The bot messaging rows read the gateway's config through React Query; their own
+// view covers them, and bot messaging is off here.
+vi.mock('./botMessaging/BotMessagingRosterChannels', () => ({ SwitcherChannelRows: () => null, RosterChannelRows: () => null }))
+// No channel is open here; the real hook asks the owner check, which needs a QueryClient.
+vi.mock('./botMessaging/useBotMessaging', async (orig) => ({ ...(await orig<typeof import('./botMessaging/useBotMessaging')>()), useOpenChannel: () => null }))
+// A guide view the tests can set: null is "no guide on this tab".
+const guideState = vi.hoisted(() => ({ view: null as unknown }))
+vi.mock('../../guide/GuideContext', async (orig) => ({
+  ...(await orig<typeof import('../../guide/GuideContext')>()),
+  useGuide: () => (guideState.view ? { view: guideState.view } : null),
+}))
+import CrewmateSwitcher, { CrewmateUnreadColumn, unreadOthers } from './CrewmateSwitcher'
 
 const row = (name: string, overrides: Partial<MemberRosterRow> = {}): MemberRosterRow => ({
   name, slug: name.toLowerCase().replace(/\s+/g, '-'), bound: true, slot_key: `member-${name}`, running: false,
@@ -108,10 +120,16 @@ describe('CrewmateSwitcher closed chip', () => {
 })
 
 describe('CrewmateSwitcher roster action', () => {
+  // With `onShowRoster` a click opens the roster, so the list opens from the keyboard.
+  const openByKey = async () => {
+    fireEvent.keyDown(chip(), { key: 'ArrowDown' })
+    return await screen.findByTestId('crewmate-switcher-list')
+  }
+
   it('offers to show the full roster and closes the list on pick', async () => {
     const onShowRoster = vi.fn()
     render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={onShowRoster} />)
-    const list = await open()
+    const list = await openByKey()
     const action = within(list).getByTestId('crewmate-switcher-roster')
     expect(action).toHaveTextContent('Show the full roster')
     fireEvent.click(action)
@@ -124,6 +142,106 @@ describe('CrewmateSwitcher roster action', () => {
     setup()
     const list = await open()
     expect(within(list).queryByTestId('crewmate-switcher-roster')).toBeNull()
+  })
+
+  it('a click on the chip opens the roster, not the list (issue #56353)', async () => {
+    const onShowRoster = vi.fn()
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={onShowRoster} />)
+    fireEvent.click(chip())
+    expect(onShowRoster).toHaveBeenCalledTimes(1)
+    await act(async () => {})
+    expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull()
+  })
+
+  it('hovering the chip shows the list without taking focus; leaving closes it', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
+    fireEvent.mouseEnter(chip())
+    await act(async () => { vi.advanceTimersByTime(HOVER_OPEN_MS) })
+    const list = screen.getByTestId('crewmate-switcher-list')
+    expect(options(list).length).toBeGreaterThan(0)
+    expect(screen.getByTestId('crewmate-switcher-search')).not.toHaveFocus()
+    fireEvent.mouseLeave(chip())
+    await act(async () => { vi.advanceTimersByTime(HOVER_CLOSE_MS) })
+    expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull()
+  })
+
+  it('tabbing onto the chip shows the list without moving focus', async () => {
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
+    chip().focus()
+    fireEvent.keyUp(chip(), { key: 'Tab' })
+    expect(await screen.findByTestId('crewmate-switcher-list')).toBeInTheDocument()
+    expect(chip()).toHaveFocus()
+  })
+
+  it('ArrowDown moves focus into a list that Tab already showed', async () => {
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
+    chip().focus()
+    fireEvent.keyUp(chip(), { key: 'Tab' })
+    await screen.findByTestId('crewmate-switcher-list')
+    expect(chip()).toHaveFocus()
+    fireEvent.keyDown(chip(), { key: 'ArrowDown' })
+    await waitFor(() => expect(screen.getByTestId('crewmate-switcher-search')).toHaveFocus())
+  })
+
+  it('a click with no list up does not stop a later list handing focus back on Escape', async () => {
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
+    fireEvent.click(chip())
+    await openByKey()
+    await waitFor(() => expect(screen.getByTestId('crewmate-switcher-search')).toHaveFocus())
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher-search'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull())
+    await waitFor(() => expect(chip()).toHaveFocus())
+  })
+
+  it('while a guide step waits for this list, a click opens the list, not the roster', async () => {
+    guideState.view = { ownedHere: true, step: { complete: { kind: 'reach', targets: [], scope: 'menu:members.switcher' } } }
+    onTestFinished(() => { guideState.view = null })
+    const onShowRoster = vi.fn()
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={onShowRoster} />)
+    fireEvent.click(chip())
+    expect(await screen.findByTestId('crewmate-switcher-list')).toBeInTheDocument()
+    expect(onShowRoster).not.toHaveBeenCalled()
+  })
+
+  it('during that guide step, hover shows nothing: only the press opens the list', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers(); guideState.view = null })
+    guideState.view = { ownedHere: true, step: { complete: { kind: 'reach', targets: [], scope: 'menu:members.switcher' } } }
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
+    fireEvent.mouseEnter(chip())
+    await act(async () => { vi.advanceTimersByTime(HOVER_OPEN_MS) })
+    expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull()
+    fireEvent.click(chip())
+    await act(async () => { vi.advanceTimersByTime(HOVER_CLOSE_MS) })
+    expect(screen.getByTestId('crewmate-switcher-list')).toBeInTheDocument()
+  })
+
+  it('without a roster to open, a press on a Tab-shown list holds it and focuses its search', async () => {
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} />)
+    chip().focus()
+    fireEvent.keyUp(chip(), { key: 'Tab' })
+    await screen.findByTestId('crewmate-switcher-list')
+    fireEvent.click(chip())
+    await waitFor(() => expect(screen.getByTestId('crewmate-switcher-search')).toHaveFocus())
+    expect(screen.getByTestId('crewmate-switcher-list')).toBeInTheDocument()
+  })
+
+  it('opening the roster from the chip forgets the search typed in the list', async () => {
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
+    await openByKey()
+    fireEvent.change(screen.getByTestId('crewmate-switcher-search'), { target: { value: 'zzz' } })
+    fireEvent.click(chip())
+    await waitFor(() => expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull())
+    await openByKey()
+    expect(screen.getByTestId('crewmate-switcher-search')).toHaveValue('')
+  })
+
+  it('ArrowDown opens the list with focus in its search', async () => {
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
+    await openByKey()
+    await waitFor(() => expect(screen.getByTestId('crewmate-switcher-search')).toHaveFocus())
   })
 })
 
@@ -346,6 +464,24 @@ describe('CrewmateSwitcher live signals', () => {
     expect(marks).toEqual(['crewmate-switcher-row-needs-you-dot', 'crewmate-switcher-row-unread-dot'])
   })
 
+  it('a read row keeps the unread dot’s box, so the preview width does not change when the dot comes and goes', async () => {
+    // jsdom has no layout, so this pins the structure: a read row holds an
+    // empty, hidden box with the dot's size classes in the dot's place.
+    setup({ signals: signalsBy({ fixer: { unread: true } }) })
+    const list = await open()
+    const [, , radar, fixer] = options(list)
+    const space = within(radar).getByTestId('crewmate-switcher-row-unread-space')
+    expect(space).toHaveAttribute('aria-hidden', 'true')
+    expect(space).toBeEmptyDOMElement()
+    const dot = within(fixer).getByTestId('crewmate-switcher-row-unread-dot')
+    for (const cls of ['w-2', 'h-2', 'shrink-0']) {
+      expect(space).toHaveClass(cls)
+      expect(dot).toHaveClass(cls)
+    }
+    expect(within(fixer).queryByTestId('crewmate-switcher-row-unread-space')).toBeNull()
+    expect(radar).not.toHaveAccessibleName(/Unread/)
+  })
+
   it('a mate with a goal carries the named goal mark on its name line; on watch is spoken, not written', async () => {
     setup({ signals: signalsBy({ oncall: { goal: true, patrolling: true }, fixer: { goal: true } }) })
     const list = await open()
@@ -491,6 +627,18 @@ describe('CrewmateSwitcher list scroll cue', () => {
 })
 
 describe('CrewmateUnreadColumn', () => {
+  it('unreadOthers lists the rows the unread column draws', () => {
+    const signals = signalsBy({ scribe: { unread: true }, fixer: { unread: true }, oncall: { unread: true } })
+    const rows = unreadOthers(MEMBERS, 'scribe', signals)
+    expect(rows.map((m) => m.name)).toEqual(['oncall', 'fixer'])
+    render(<CrewmateUnreadColumn members={MEMBERS} activeName="scribe" onPick={vi.fn()} onMore={vi.fn()} signals={signals} />)
+    expect(screen.getByTestId('crewmate-switcher-unread-column')).toHaveAttribute('data-count', String(rows.length))
+  })
+
+  it('unreadOthers lists nothing when no signals are given', () => {
+    expect(unreadOthers(MEMBERS, 'scribe')).toEqual([])
+  })
+
   const pills = () => screen.queryAllByTestId('crewmate-switcher-unread-pill')
   const column = (props: Partial<Parameters<typeof CrewmateUnreadColumn>[0]> = {}) => {
     const onPick = vi.fn()

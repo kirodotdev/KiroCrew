@@ -147,8 +147,10 @@ describe('fr spacing (style/fr.md §1)', () => {
         // URI schemes are literals too: the colon in `skill://` is not French
         // punctuation and must stay byte-for-byte usable by the reader. So is an
         // AWS IAM action (`transcribe:StartStreamTranscription`), which the reader
-        // pastes into a policy.
-        const withoutUris = value.replace(/\b[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*/g, '')
+        // pastes into a policy. So is the read filter's redaction tag
+        // (`[REDACTED: credential]`), which the reader sees on screen verbatim.
+        const withoutTags = value.replace(/\[REDACTED: [a-z_ -]+\]/g, '')
+        const withoutUris = withoutTags.replace(/\b[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*/g, '')
         const withoutDrivePaths = withoutUris.replace(/\b[A-Za-z]:[\\/]\S*/g, '')
         const withoutIamActions = withoutDrivePaths.replace(
           /\b[a-z][a-z0-9-]*:[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+\b/g,

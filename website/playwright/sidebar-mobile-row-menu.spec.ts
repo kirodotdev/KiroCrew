@@ -187,10 +187,14 @@ test.describe('Phone session rows keep their menu clear', () => {
       await toggle.tap()
       await expect(toggle).toHaveAttribute('aria-expanded', 'true')
       await expect(page.locator(`[data-folder-row="${nested.id}"]`)).toBeVisible({ timeout: 15000 })
-      // The drawer slides in; measure only once the lane sits fully on screen.
-      await expect.poll(() => page.evaluate(() =>
-        document.querySelector('[data-testid="tree-view-lane"]')?.getBoundingClientRect().left ?? -1),
-      { message: 'the session list drawer finishes opening' }).toBeGreaterThanOrEqual(0)
+      // The drawer slides in on a compositor animation, and the nav rail beside
+      // the lane puts the lane on screen before the slide ends. Measure only once
+      // that animation has finished, with every row at rest.
+      await expect.poll(() => page.evaluate(() => {
+        const lane = document.querySelector('[data-testid="tree-view-lane"]')
+        const drawer = lane?.closest('.mobile-sessions-overlay')
+        return !!drawer && drawer.getAnimations().length === 0 && lane!.getBoundingClientRect().left >= 0
+      }), { message: 'the session list drawer finishes opening' }).toBe(true)
 
       for (const { key, where } of rows) {
         const row = page.locator(`[data-slot-key="${key}"] [data-session-row]`).first()

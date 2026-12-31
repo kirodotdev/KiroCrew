@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+from own_thread_patch_helpers import patch_on_this_thread
 
 from kiro_crew import platform_compat
 from kiro_crew.session_pid import (
@@ -82,7 +83,7 @@ class TestKillPidTree:
         """pid <= 0 is catastrophic — must return immediately."""
         from kiro_crew.session_pid import _kill_pid_tree
 
-        with patch("os.kill") as mock_kill:
+        with patch_on_this_thread("os.kill") as mock_kill:
             assert _kill_pid_tree(0) == (0, False)
             assert _kill_pid_tree(-1) == (0, False)
             mock_kill.assert_not_called()
@@ -214,7 +215,7 @@ class TestSweepPidEntries:
         """pid <= 0 is catastrophic for os.kill — must be pruned immediately."""
         from kiro_crew.session_pid import _sweep_pid_entries
 
-        with patch("os.kill") as mock_kill:
+        with patch_on_this_thread("os.kill") as mock_kill:
             killed, dead, _ = _sweep_pid_entries(
                 ["0", "-1", "1:0", "0:100", "1:-1"],
                 should_skip_tagged=lambda gw, p: False,
@@ -823,6 +824,27 @@ class _ModuleClock:
         return getattr(time, name)
 
 
+_STUB_PID = 424242
+
+
+def _stub_real_proc_stat(monkeypatch: pytest.MonkeyPatch, *, start_secs: float) -> None:
+    """Answer ``read_proc_stat`` on the real ``/proc`` for ``_STUB_PID`` only.
+
+    The production branch for the default root runs, without depending on the
+    host having a procfs at all.
+    """
+    hz = os.sysconf("SC_CLK_TCK")
+
+    def fake_read_proc_stat(
+        pid: int, *, proc_root: Path | None = None
+    ) -> platform_compat.ProcStat | None:
+        if pid != _STUB_PID or proc_root != Path("/proc"):
+            return None
+        return platform_compat.ProcStat(start_ticks=int(start_secs * hz))
+
+    monkeypatch.setattr(platform_compat, "read_proc_stat", fake_read_proc_stat)
+
+
 class TestPidAgeSeconds:
     """Tests for _pid_age_seconds using a fake proc_root."""
 
@@ -838,7 +860,7 @@ class TestPidAgeSeconds:
         age_desired = 30.0
         starttime_ticks = int((uptime_seconds - age_desired) * clk_tck)
 
-        # Create fake /proc/<pid>/stat
+        # Fake /proc/42/stat
         proc_dir = tmp_path / "42"
         proc_dir.mkdir()
         # comm with spaces and parens: "(kiro cli (v2))"
@@ -894,6 +916,54 @@ class TestPidAgeSeconds:
         # No /proc/<pid>/stat file exists
         age = _pid_age_seconds(99999, proc_root=str(tmp_path))
         assert age is None
+
+    @_linux_only
+    def test_real_proc_without_uptime_is_dated_on_the_boot_clock(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A procfs with no ``uptime`` (``subset=pid``) still yields an age.
+
+        An unknown age reads as too young, so without one the orphan sweep
+        would reap nothing.
+        """
+        from kiro_crew.session_pid import _pid_age_seconds, _pid_in_spawn_grace
+
+        real_read_text = Path.read_text
+
+        def read_text_without_uptime(self: Path, *args: object, **kwargs: object) -> str:
+            if str(self) == "/proc/uptime":
+                raise FileNotFoundError(2, "No such file or directory", str(self))
+            return real_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(Path, "read_text", read_text_without_uptime)
+        _stub_real_proc_stat(monkeypatch, start_secs=1000.0)
+        monkeypatch.setattr("kiro_crew.platform_compat_runtime.boottime_now", lambda: 1500.0)
+
+        age = _pid_age_seconds(_STUB_PID)
+
+        assert age == pytest.approx(500.0)
+        assert _pid_in_spawn_grace(_STUB_PID) is False
+
+    @_linux_only
+    def test_unknown_age_logs_one_warning(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """An age that cannot be dated logs one WARNING, not one per pid per pass."""
+        from kiro_crew.session_pid import _pid_age_seconds
+
+        _stub_real_proc_stat(monkeypatch, start_secs=1000.0)
+        monkeypatch.setattr("kiro_crew.platform_compat_runtime.boottime_now", lambda: None)
+
+        with caplog.at_level("WARNING", logger="kiro_crew.session_pid"):
+            assert _pid_age_seconds(_STUB_PID) is None
+            assert _pid_age_seconds(_STUB_PID) is None
+
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.session_pid" and "pid age unknown" in r.getMessage()
+        ]
+        assert len(warnings) == 1
 
     @_linux_only
     def test_comm_with_spaces_and_parens(self, tmp_path: Path) -> None:

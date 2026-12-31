@@ -75,10 +75,10 @@ def prepared(monkeypatch) -> list[str]:
     return started
 
 
-def test_the_key_defaults_on_and_reads_off():
-    assert KiroCrewConfig().dashboard.warm_task_brief is True
-    _write_dashboard({"warm_task_brief": False})
-    assert KiroCrewConfig.load().dashboard.warm_task_brief is False
+def test_the_key_defaults_off_and_reads_on():
+    assert KiroCrewConfig().dashboard.warm_task_brief is False
+    _write_dashboard({"warm_task_brief": True})
+    assert KiroCrewConfig.load().dashboard.warm_task_brief is True
 
 
 @pytest.mark.asyncio
@@ -109,8 +109,19 @@ async def test_turned_off_leaving_a_thread_still_cancels_its_unshown_brief(prepa
 
 
 @pytest.mark.asyncio
-async def test_with_the_key_absent_a_qualifying_return_still_schedules(prepared):
+async def test_with_the_key_absent_a_qualifying_return_schedules_no_brief(prepared):
     _boot_with({})
+    state, slot = _away_thread()
+
+    warm_task_brief.handle_focus_frame(state, 1, slot.key)
+
+    assert state._warm_task_brief_tasks == {}
+    assert prepared == []
+
+
+@pytest.mark.asyncio
+async def test_turned_on_a_qualifying_return_schedules(prepared):
+    _boot_with({"warm_task_brief": True})
     state, slot = _away_thread()
 
     warm_task_brief.handle_focus_frame(state, 1, slot.key)

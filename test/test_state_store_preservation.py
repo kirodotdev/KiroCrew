@@ -29,9 +29,7 @@ def cfg(tmp_path, monkeypatch):
     return tmp_path
 
 
-# --------------------------------------------------------------------------- #
 # chat_pins
-# --------------------------------------------------------------------------- #
 class TestChatPinsPreservation:
     def _fresh(self):
         st = DashboardState.__new__(DashboardState)
@@ -121,7 +119,7 @@ class TestChatPinsPreservation:
     def test_oversized_records_are_dropped_and_preserved(self, cfg):
         """A hand-edited pin exceeding the create-time length caps must not be
         served: it is dropped from the active list and preserved verbatim in
-        ``_unparsed`` (mirrors api_chat_pins_create's ingress caps)."""
+        ``_unparsed_chat_pin_entries`` (mirrors api_chat_pins_create's ingress caps)."""
         from kiro_crew.dashboard.chat_pins import (
             _MAX_MESSAGE_TS_CHARS,
             _MAX_MID_CHARS,
@@ -176,9 +174,7 @@ class TestChatPinsPreservation:
         assert "good1" in [p["id"] for p in st._chat_pins]
 
 
-# --------------------------------------------------------------------------- #
 # tags — the boot-erasure case
-# --------------------------------------------------------------------------- #
 class TestTagsPreservation:
     def _fresh(self):
         st = DashboardState.__new__(DashboardState)
@@ -272,9 +268,7 @@ class TestTagsPreservation:
         assert st._unparsed_tag_entries == []
 
 
-# --------------------------------------------------------------------------- #
 # tag_boards (sidebar columns)
-# --------------------------------------------------------------------------- #
 class TestTagBoardsPreservation:
     def _fresh(self):
         st = DashboardState.__new__(DashboardState)
@@ -340,9 +334,7 @@ class TestTagBoardsPreservation:
         assert [c["id"] for c in on_disk] == ["c1"]
 
 
-# --------------------------------------------------------------------------- #
 # Shared helpers — the partition/append mechanics all four stores share
-# --------------------------------------------------------------------------- #
 class TestPartitionPreserving:
     """Direct coverage of the extracted ``_partition_preserving`` helper.
 

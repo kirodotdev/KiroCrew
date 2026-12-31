@@ -5,6 +5,8 @@ import { useMutation } from '@tanstack/react-query'
 
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { setPendingInput } from '../../store/chatSlice'
+import { joinDraft, keepInComposer } from '../../utils/composerRestore'
+import { loadDrafts } from '../../utils/chatDrafts'
 import { createChatForView, reportCreateFailure, showCreatedChat } from '../../lib/createdChatView'
 import { useMayLeaveForNavigation, useIsCurrentUrl, useAskingNavigate } from '../NavigationLeaveGuard'
 
@@ -25,7 +27,7 @@ import { useMayLeaveForNavigation, useIsCurrentUrl, useAskingNavigate } from '..
  * filesystem path from user input. Concretely, the only thing this module ever
  * does with a skill / prompt name is splice it into a plain token string
  * (`$<name>` / `@<fullName>`) and hand that string to the existing chat-submit
- * path via `setPendingInput` (insert into the current composer) or
+ * path via `keepInComposer` (join it to the current composer's draft) or
  * `createSlot` + `setPendingInput` (seed a new session's composer). Resolution
  * then happens server-side on submit, exactly as it does for the inline
  * `$` / `@` pickers:
@@ -80,7 +82,7 @@ export function resolveInvokableEnter(
 export interface PaletteActions {
   /** Whether a chat session is currently active. */
   hasActiveChat: boolean
-  /** Insert a token into the active composer (`setPendingInput`). */
+  /** Join a token to the active chat's draft (`keepInComposer`). */
   insertToken: (token: string) => void
   /** Open a new session and seed its composer with the token. */
   newSessionWithToken: (token: string) => void
@@ -117,9 +119,17 @@ export function usePaletteActions(): PaletteActions {
     onError: (err: unknown) => reportCreateFailure(dispatch, err),
   })
 
+  // Joins the token to what the composer already holds (or the chat's stored
+  // draft); a `pendingInput` seed would replace the unsent text. `@prompt` and
+  // `@knowledge` work only at the start of a message, so they go in front of the
+  // draft; `$skill` works anywhere and goes after it. When the browser refuses
+  // the draft write, the seed carries the unsent text with the token.
   const insertToken = useCallback((token: string) => {
-    dispatch(setPendingInput(token))
-  }, [dispatch])
+    const slot = store.getState().chat.activeSlot
+    if (!slot) { dispatch(setPendingInput(token)); return }
+    const place = token.startsWith('@') ? 'first' : 'after'
+    if (keepInComposer(slot, token, place) === 'lost') dispatch(setPendingInput(joinDraft(place, loadDrafts()[slot], token)))
+  }, [dispatch, store])
 
   const newSessionWithToken = useCallback((token: string) => {
     doCreateSlot(undefined, {
@@ -141,11 +151,13 @@ export function usePaletteActions(): PaletteActions {
     navigate: (route: string) => {
       // A jump to where we already are unmounts nothing, so it must not ask.
       const asked = !isCurrentUrl(route)
-      if (asked && !mayLeave()) return false
       // `leaveGranted` (the guide's `enter` and the rail's `NavItem` write the
       // same mark): the guards were asked in this step, so a page that stays
       // mounted through the jump and acts on it must not ask again.
-      navigate(route, asked ? { state: { leaveGranted: true } } : undefined)
+      const go = () => navigate(route, asked ? { state: { leaveGranted: true } } : undefined)
+      // A confirmed discard in the page's own dialog finishes the jump.
+      if (asked && !mayLeave(go)) return false
+      go()
       return true
     },
   }), [hasActiveChat, insertToken, newSessionWithToken, navigate, mayLeave, isCurrentUrl])

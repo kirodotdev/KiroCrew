@@ -35,11 +35,14 @@ from kiro_crew.instances.ssm_token_mint import (
     NOT_INSTALLED_REASON,
     USER_UNKNOWN_REASON,
     _send_over_ssm,
+    not_installed_reason,
 )
 from kiro_crew.instances.token_mint import (
     REMOTE_BIN_CANDIDATES,
     _build_ssh_argv,
+    communicate_capped,
     custom_remote_bin,
+    left_off_plugin_message,
     refused_plugin_message,
     spawn_one_shot_ssh,
     ssh_spawn_argv_env,
@@ -209,9 +212,12 @@ def _status_curl(port: str) -> str:
     """The ``curl`` of :func:`_remote_status_probe_command` for a *port* the remote shell reads.
 
     *port* is an int's digits, or a shell variable the caller's snippet set to digits.
+    ``--noproxy '*'`` for the reason ``loopback_http`` turns proxies off: ``curl`` reads
+    the remote's ``http_proxy``, and ``no_proxy=localhost`` does not cover ``127.0.0.1``,
+    so the probe would grade the proxy's answer instead of the remote gateway's.
     """
     return (
-        f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 5 "
+        f"curl --noproxy '*' -s -o /dev/null -w '%{{http_code}}' --max-time 5 "
         f"http://{_LOOPBACK}:{port}/api/status"
     )
 
@@ -307,7 +313,7 @@ async def _run_ok(argv: list[str], timeout: float) -> tuple[bool, str]:
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        _, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        _, stderr_b = await asyncio.wait_for(communicate_capped(proc), timeout=timeout)
     except asyncio.TimeoutError:
         await kill_and_reap(proc)
         return False, ""
@@ -317,7 +323,7 @@ async def _run_ok(argv: list[str], timeout: float) -> tuple[bool, str]:
         await kill_and_reap(proc)
         raise
     if proc.returncode == 255:
-        return False, stderr_b.decode("utf-8", "replace")
+        return False, stderr_b.joined().decode("utf-8", "replace")
     return proc.returncode == 0, ""
 
 
@@ -336,7 +342,7 @@ async def _run_stdout(argv: list[str], timeout: float) -> str | None:
         stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        stdout_b, _ = await asyncio.wait_for(communicate_capped(proc), timeout=timeout)
     except asyncio.TimeoutError:
         await kill_and_reap(proc)
         return None
@@ -345,7 +351,7 @@ async def _run_stdout(argv: list[str], timeout: float) -> str | None:
         raise
     if proc.returncode != 0:
         return None
-    return stdout_b.decode("utf-8", "replace")
+    return stdout_b.joined().decode("utf-8", "replace")
 
 
 async def diagnose_instance(
@@ -388,6 +394,15 @@ async def diagnose_instance(
             reason += (
                 " If this host's ssh config runs session-manager-plugin in a ProxyCommand,"
                 f" this is the cause: {refused}"
+            )
+            return DiagnosisResult(SSH_UNREACHABLE, reason, probes)
+        left_off = await asyncio.to_thread(left_off_plugin_message)
+        if left_off:
+            # Installed but left off ssh's PATH. A ProxyCommand that names the plugin by
+            # its full path still finds it, so this is only a possible cause too.
+            reason += (
+                " If this host's ssh config runs session-manager-plugin by name in a"
+                f" ProxyCommand, the gateway's folder check is the cause. {left_off}"
             )
         return DiagnosisResult(SSH_UNREACHABLE, reason, probes)
 
@@ -568,7 +583,7 @@ async def _probe_remote_dashboard_ssm(
     # Without a custom remote_bin the mint runs a run-marker's launcher before the
     # candidates, and only a gateway that ran writes a marker, so one means installed.
     if not launcher and not (marked and custom_remote_bin(remote_bin) is None):
-        return REMOTE_NOT_INSTALLED, _SSM_REASONS[REMOTE_NOT_INSTALLED].format(user=run_as)
+        return REMOTE_NOT_INSTALLED, not_installed_reason(run_as, ssm_target, profile, region)
     return down
 
 

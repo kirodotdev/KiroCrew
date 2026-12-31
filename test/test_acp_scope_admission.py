@@ -59,6 +59,14 @@ _OUT = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kirocrew.serv
 _IN = "0::/user.slice/user-1000.slice/user@1000.service/agents.slice/{unit}\n"
 
 
+@pytest.fixture(autouse=True)
+def _manager_up(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """An exit at admission reads the user manager; keep that read off the host."""
+    from kiro_crew.acp import user_manager_exit
+
+    _floor_monkeypatch.setattr(user_manager_exit, "manager_state", lambda: "running")
+
+
 def _sleeper(clock: ManualClock) -> Any:
     """The wait's pause: advance the manual clock, then yield to the loop once."""
 
@@ -115,9 +123,7 @@ def _uninitialized_runtime(**kwargs: Any) -> tuple[AcpRuntime, MagicMock]:
     return rt, proc
 
 
-# --------------------------------------------------------------------------- #
 # The stage's budget for initialize, and the spawn that runs it.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -251,10 +257,8 @@ async def test_a_real_spawn_outside_its_scope_is_not_admitted(
     assert process is not None and process.returncode is not None, "the process was not reaped"
 
 
-# --------------------------------------------------------------------------- #
 # An exit during the admission wait is a death that names the stage, and only
 # what the reads saw.
-# --------------------------------------------------------------------------- #
 
 
 def _reaped_with(proc: MagicMock, code: int) -> Any:
@@ -393,9 +397,7 @@ async def test_a_runtime_marked_dead_ends_the_wait_as_an_exit(
     assert "reads=0" in str(raised.value)
 
 
-# --------------------------------------------------------------------------- #
 # The wait itself.
-# --------------------------------------------------------------------------- #
 
 
 async def _wait(reader: Any, clock: ManualClock, *, exited: Any = lambda: False, bound_s=1.0):
@@ -513,9 +515,7 @@ def test_the_production_reader_finds_this_process_outside_a_runtime_scope() -> N
     assert scope_admission.in_scope(scope_admission.read_proc_cgroup(os.getpid()), _UNIT) is False
 
 
-# --------------------------------------------------------------------------- #
 # Budgets, logs and error types.
-# --------------------------------------------------------------------------- #
 
 
 def test_admission_leaves_initialize_its_reserve() -> None:

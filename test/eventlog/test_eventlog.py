@@ -17,9 +17,7 @@ from kiro_crew.eventlog.service import MemberEventLogService
 from kiro_crew.projection import ProjectionRegistry
 
 
-# ---------------------------------------------------------------------------
 # MemberLog
-# ---------------------------------------------------------------------------
 def _log(tmp_path, slug="alice"):
     return MemberLog(slug)
 
@@ -174,9 +172,7 @@ def test_history_newest_first_and_before(tmp_path):
     assert [e["seq"] for e in h2] == [2, 1]
 
 
-# ---------------------------------------------------------------------------
 # Projections
-# ---------------------------------------------------------------------------
 def _registry():
     reg = ProjectionRegistry()
     for u in all_units():
@@ -276,9 +272,7 @@ def test_disposer_removes_unit():
     assert types.PROJ_DRIVING not in reg.snapshot("alice")["values"]
 
 
-# ---------------------------------------------------------------------------
 # Service
-# ---------------------------------------------------------------------------
 def test_service_ensure_append_snapshot(tmp_path, monkeypatch):
     import kiro_crew.members as members
 
@@ -854,9 +848,7 @@ class TestEnsureCostsAStatOnARepeat:
         assert types.MEMBER_BINDING in etypes, etypes
 
 
-# ---------------------------------------------------------------------------
 # MemberLog: publishing the header, and the failures a real filesystem hands back
-# ---------------------------------------------------------------------------
 def test_create_is_a_no_op_when_another_writer_published_first(tmp_path, monkeypatch):
     """Two spawns can call ``create`` for the same member at once.
 
@@ -1219,10 +1211,16 @@ class TestEveryHardExitDrainsTheMemberEventLog:
         emitter is drained at these same points for the same reason, so the check is
         that this log is not the one left out.
         """
+        import inspect
         from pathlib import Path
 
         import kiro_crew.slack.gateway as gateway_module
+        from kiro_crew.pre_exec_stops import drain_queued_writes
 
+        # An exit may drain through the helper the in-place restart shares.
+        assert "eventlog_hooks.drain_for_shutdown" in inspect.getsource(
+            drain_queued_writes
+        ), "the shared drain skips the member event log"
         slack_dir = Path(gateway_module.__file__).resolve().parent
         exits = [
             (path.read_text(encoding="utf-8").splitlines(), i)
@@ -1237,7 +1235,7 @@ class TestEveryHardExitDrainsTheMemberEventLog:
         for lines, index in exits:
             window = "\n".join(lines[max(0, index - 40) : index])
             assert (
-                "eventlog_hooks.drain_for_shutdown" in window
+                "eventlog_hooks.drain_for_shutdown" in window or "drain_queued_writes(" in window
             ), f"the hard exit at line {index + 1} does not drain the member event log"
 
 

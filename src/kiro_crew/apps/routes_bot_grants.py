@@ -14,6 +14,7 @@ from aiohttp import web
 
 from kiro_crew.apps.bot_grant_store import MAX_BOT_GRANTS
 from kiro_crew.apps.bot_grants import app_granted_bots, set_app_granted_bots
+from kiro_crew.apps.routes_lifecycle import _get_app_or_refuse, _record_damaged_refusal
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.apps.routes")
@@ -26,6 +27,7 @@ def _not_installed(name: str) -> web.Response:
 
 
 def _view(name: str) -> dict[str, object]:
+    from kiro_crew.apps.crew_api_grant import bots_it_made
     from kiro_crew.apps.manager import _read_approved_grants, get_app_manifest
     from kiro_crew.apps.manifest_sections import BOT_GRANT_FAMILY
 
@@ -37,6 +39,8 @@ def _view(name: str) -> dict[str, object]:
     approved = (_read_approved_grants(name) or {}).get(BOT_GRANT_FAMILY, [])
     return {
         "bots": list(app_granted_bots(name)),
+        # Names, not ids: the Bots its Crew API grant may use with no tick.
+        "appCreatedBots": bots_it_made(name),
         "declaredScopes": declared,
         "scopes": sorted(s for s in declared if s in approved),
     }
@@ -54,9 +58,7 @@ async def handle_bot_grants(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     if not write:
-        from kiro_crew.apps.manager import get_app
-
-        if not await asyncio.to_thread(get_app, name):
+        if not await _get_app_or_refuse(name):
             return _not_installed(name)
         return web.json_response(await asyncio.to_thread(_view, name))
     try:
@@ -77,11 +79,13 @@ async def handle_bot_grants(request: web.Request) -> web.Response:
             status=400,
         )
     from kiro_crew import bot_chat_app_tools
-    from kiro_crew.apps.manager import app_lifecycle_lock
+    from kiro_crew.apps.manager import InstalledRecordShapeError, app_lifecycle_lock
 
     try:
         async with app_lifecycle_lock(name):
             stored = await asyncio.to_thread(set_app_granted_bots, name, bots)
+    except InstalledRecordShapeError as exc:
+        raise _record_damaged_refusal(name, exc) from None
     except (OSError, ValueError):
         logger.warning("could not save an app's ticked Bots", exc_info=True)
         return web.json_response(
@@ -98,6 +102,10 @@ async def handle_bot_grants(request: web.Request) -> web.Response:
         outcome="success",
         resources=f"name={name!r} bots={len(stored)}",
     )
+    # A background Crew API turn with a Bot just unticked ends now, not at its lease.
+    from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+
+    await stop_ended_grant_turns_after(request.app.get("state"), "app Bot access", request)
     return web.json_response(await asyncio.to_thread(_view, name))
 
 

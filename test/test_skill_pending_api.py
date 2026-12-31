@@ -9,11 +9,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from path_identity import same_path
 
 from kiro_crew import pinned_fs
 from kiro_crew import skills as skills_mod
 from kiro_crew.dashboard.handlers import prompts as H
 from kiro_crew.skills import AutoSkillProvenance, PendingApprovalRefused, SkillsLoader
+from kiro_crew.testing.links import make_dir_link
 
 _OMITTED = object()
 
@@ -808,7 +810,6 @@ async def test_pending_list_verdict_caps_tree_depth(loader):
     assert "script_validation" not in entry or entry["script_validation"] is None
 
 
-# ---------------------------------------------------------------------------
 # Parity property: the badge's predict-the-refusal contract.
 #
 # The list verdict exists to predict what the approve path will refuse. The
@@ -827,7 +828,6 @@ async def test_pending_list_verdict_caps_tree_depth(loader):
 # neither exercised by a mutation here nor explicitly classified as not
 # predictable from a poll. A new refusal class therefore cannot ship an
 # under-predicting badge silently — it fails until someone classifies it.
-# ---------------------------------------------------------------------------
 
 
 def _predicts(reason):
@@ -862,12 +862,10 @@ def _mutate_scripts_regular_file(pdir, tmp_path):
 
 @_predicts("invalid_layout")
 def _mutate_symlinked_scripts_dir(pdir, tmp_path):
-    import os
-
     outside = tmp_path / "outside-scripts"
     outside.mkdir()
     (outside / "x.py").write_text("x = 1\n", encoding="utf-8")
-    os.symlink(str(outside), str(pdir / "scripts"))
+    make_dir_link(pdir / "scripts", outside)
 
 
 @_predicts("script_validation_failed")
@@ -1564,7 +1562,7 @@ async def test_the_review_is_reported_done_only_once_the_queued_candidate_is_gon
     real_rmtree = skills_review.shutil.rmtree
 
     def _rmtree(path, *a, **k):
-        if Path(path) == queued and not queue_removable:
+        if same_path(path, queued) and not queue_removable:
             return None  # a held file lock: ignore_errors swallows the failure
         return real_rmtree(path, *a, **k)
 

@@ -23,6 +23,7 @@ from kiro_crew import shell_audit_log
 from kiro_crew.shell_audit_log import (
     _WINDOWS_AUDIT_HOOK_SOURCE,
     platform_spec_hooks,
+    previous_platform_spec_hooks,
     windows_audit_hook_command,
 )
 from kiro_crew.testing.wait import default_timeout
@@ -136,8 +137,14 @@ def test_windows_form_runs_under_cmd(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("synced", [True, False], ids=["synced_spec", "unsynced_posix_spec"])
-async def test_windows_hooks_page_tags_the_audit_hook_bundled(tmp_path: Path, synced: bool) -> None:
+@pytest.mark.parametrize(
+    "spec_form",
+    ["synced", "unsynced_posix", "previous_windows"],
+    ids=["synced_spec", "unsynced_posix_spec", "previous_windows_spec"],
+)
+async def test_windows_hooks_page_tags_the_audit_hook_bundled(
+    tmp_path: Path, spec_form: str
+) -> None:
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
 
@@ -146,8 +153,13 @@ async def test_windows_hooks_page_tags_the_audit_hook_bundled(tmp_path: Path, sy
     agents = tmp_path / "agents"
     agents.mkdir()
     with patch.object(shell_audit_log.platform_compat, "IS_WINDOWS", True):
-        # An unsynced spec predates the swap and still holds the shipped POSIX command.
-        spec_hooks = platform_spec_hooks(_bundled_hooks()) if synced else _bundled_hooks()
+        # An unsynced spec predates the swap and still holds the shipped POSIX
+        # command; a previous-version spec holds the Windows form that version built.
+        spec_hooks = {
+            "synced": platform_spec_hooks,
+            "unsynced_posix": lambda hooks: hooks,
+            "previous_windows": previous_platform_spec_hooks,
+        }[spec_form](_bundled_hooks())
         (agents / "kirocrew.json").write_text(json.dumps({"hooks": spec_hooks}))
         app = web.Application()
         app.router.add_get("/api/kiro-hooks", api_kiro_hooks)

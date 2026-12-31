@@ -15,9 +15,10 @@ module's approval:
     single-use grant naming the app and the resolved directory.
 
 ``POST /api/terminal/external-grant``
-    The desktop shell's main process redeems a grant. Machine-only: loopback plus
+    The desktop shell's main process redeems a grant. Machine-only: loopback, or the
+    gateway's own unix socket for a process of this user that is no app backend's, plus
     a verified ``X-Internal-Secret``, the channel the native browser panel drains
-    on. A grant is honoured once, within :data:`GRANT_TTL_SECS`, and only while the
+    on. The agent socket redeems nothing. A grant is honoured once, within :data:`GRANT_TTL_SECS`, and only while the
     picked app is still the one it names.
 
 The renderer only ever holds the opaque grant, so neither the binary nor any argv
@@ -33,15 +34,18 @@ import logging
 import os
 import secrets
 import threading
-import time
 
 from aiohttp import web
 
+from kiro_crew import platform_compat
 from kiro_crew.config.sections import EXTERNAL_TERMINAL_APPS
+from kiro_crew.dashboard.agent_ipc import request_on_agent_socket
 from kiro_crew.dashboard.handlers import terminal
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-from kiro_crew.dashboard.origin import is_direct_local_request
+from kiro_crew.dashboard.origin import is_direct_local_request, request_is_unix_socket
+from kiro_crew.dashboard.token_auth_sessionless import _caller_placement
 from kiro_crew.dashboard.urls import is_loopback
+from kiro_crew.internal_caller_pool import internal_caller_executor
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +66,7 @@ GRANT_TTL_SECS = 30.0
 #: Outstanding grants kept at most; the oldest is dropped past this.
 _MAX_GRANTS = 16
 
-# grant -> (app id, resolved directory, monotonic expiry). Guarded by a thread
+# grant -> (app id, resolved directory, deadline-clock expiry). Guarded by a thread
 # lock because the directory check runs off the event loop.
 _grants: dict[str, tuple[str, str, float]] = {}
 _grants_lock = threading.Lock()
@@ -95,7 +99,7 @@ def resolve_directory(cwd: object) -> str | None:
 
 def _mint_grant(app: str, cwd: str) -> str:
     grant = secrets.token_urlsafe(32)
-    now = time.monotonic()
+    now = platform_compat.deadline_now()
     with _grants_lock:
         for key in [k for k, (_a, _c, exp) in _grants.items() if exp <= now]:
             del _grants[key]
@@ -111,7 +115,7 @@ def _take_grant(grant: str) -> tuple[str, str] | None:
     if entry is None:
         return None
     app, cwd, expiry = entry
-    if expiry <= time.monotonic():
+    if expiry <= platform_compat.deadline_now():
         return None
     return app, cwd
 
@@ -189,18 +193,30 @@ async def api_terminal_external_grant(request: web.Request) -> web.Response:
     """POST /api/terminal/external-grant — the desktop shell redeems a grant.
 
     Body: ``{"grant": "…"}``. Answers ``{"app": "<id>", "cwd": "<realpath>"}``
-    once per grant. Refused without a verified internal secret on loopback, for
-    an unknown, spent or expired grant, and when the picked app has changed or
-    been cleared since the grant was minted. Every outcome is audited, naming the
-    refusal code or the app and never the directory.
+    once per grant. Refused without a verified internal secret on loopback or the
+    gateway's own unix socket, on that socket for an app backend's process and one that
+    cannot be identified or is another user's, whatever session it names, for an
+    unknown, spent or expired grant, and when the picked app has changed or been cleared
+    since the grant was minted. Every outcome is audited, naming the refusal code or the
+    app and never the directory.
     """
 
     def refuse(status: int, code: str, error: str) -> web.Response:
         _audit(request, "terminal.external.redeem", "denied", code)
         return web.json_response({"error": error, "code": code}, status=status)
 
-    if request.get("internal_auth") is not True or not is_loopback(request.remote or ""):
+    local = is_loopback(request.remote or "") or request_is_unix_socket(request)
+    # The agent socket admits a call on a capability, never on the internal secret.
+    if request.get("internal_auth") is not True or not local or request_on_agent_socket(request):
         return refuse(403, "internal_secret_required", "forbidden")
+    if request_is_unix_socket(request):
+        # An app's name, or None for a process of another user or one that cannot be told
+        # from an app's. The middleware asks this only of a call that names no session.
+        placement = await asyncio.get_running_loop().run_in_executor(
+            internal_caller_executor(), _caller_placement, request
+        )
+        if not isinstance(placement, bool):
+            return refuse(403, "external_terminal_caller_refused", "forbidden")
     try:
         body = await request.json()
     except (ValueError, UnicodeDecodeError):

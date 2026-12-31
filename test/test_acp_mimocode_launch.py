@@ -118,11 +118,11 @@ class _MimoCodeLaunchRig:
             _record(name, list(argv), kwargs)
             return [*self.SANDBOX, *argv], self.LAUNCHERS[name]
 
-        def _verify(session, backend, argv, config_content):
+        def _verify(session, backend, argv, config_content, disable_project_config=True):
             _record("verify", list(argv), json.loads(config_content))
             if readback_stdout is None:
                 return routing
-            return real_verify(session, backend, argv, config_content)
+            return real_verify(session, backend, argv, config_content, disable_project_config)
 
         def _run(argv, **kwargs):
             if "--version" in argv:

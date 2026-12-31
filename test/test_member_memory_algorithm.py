@@ -12,9 +12,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from member_memory_helpers import declare_v2_store
+from named_cases_helpers import named_cases
 
 from kiro_crew import memory_edit, memory_stores, memory_v2
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.consolidation_fact_age import SAID_RULE
 from kiro_crew.history_consolidation import HistoryConsolidator
 from kiro_crew.vector_memory import VectorMemoryStore, open_member_database
 from kiro_crew.vector_memory_constants import _MAX_EPISODIC_RETIRED_PER_WRITE
@@ -188,7 +190,8 @@ async def test_v2_consolidation_instructions_do_not_change_v1_prompt(stores):
         await writer._consolidate("session", include_history=False)
         prompts.append(writer._call_llm.call_args.args[0])
     assert "To DELETE a stale/invalidated key" in prompts[0]
-    assert '"delete": false}. Rules:' in prompts[0]
+    assert f"{SAID_RULE}Rules:" in prompts[0]
+    assert '"said"' not in prompts[1]
     assert "record_revision" not in prompts[0]
     assert "correction_quote" not in prompts[0]
     assert "require owner review" not in prompts[0]
@@ -276,6 +279,15 @@ def test_function_words_do_not_admit_unrelated_rows(stores):
     assert (
         v2.search_episodic(query_text="What is the database region?", relevance_filter=True) == []
     )
+
+
+def test_conversational_words_are_not_evidence() -> None:
+    """ "one", "he" and "ok" carry no topic, so they never count as a match."""
+    assert memory_v2.terms("Is it OK if he can build one release?") == {"build", "release"}
+
+
+def test_go_stays_a_term_because_it_names_a_language() -> None:
+    assert memory_v2.terms("Go build cache") == {"go", "build", "cache"}
 
 
 def test_tag_filter_runs_before_top_k(stores):
@@ -420,6 +432,49 @@ def test_supersession_requires_a_current_literal_assertion(text, expected):
 )
 def test_supersession_does_not_match_a_value_that_only_shares_a_prefix(text, expected):
     assert memory_v2.superseded_value_is_asserted(text, "env.python", "3.11") is expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'Example: "First line. pref.color: red."',
+        "He wrote “Done. pref.color: red.” in the doc",
+        "例：「完了。pref.color: red。」",
+        "例：『完了。pref.color: red。』",
+        'Example: "पहला वाक्य। pref.color: red।"',
+        '"Done. pref.color: red." is an example',
+        'Example:\n"Done.\npref.color: red."',
+        'He said "she wrote “a. b.” today. pref.color: red."',
+    ],
+)
+def test_supersession_reads_a_quoted_example_as_one_clause(text):
+    # The second sentence of a quotation is someone else's words, not an assertion.
+    assert memory_v2.superseded_value_is_asserted(text, "pref.color", "red") is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'Done. pref.color: red. He said "ok. fine."',
+        'He said "ok. fine.". pref.color: red.',
+        "I don't know. pref.color: red.",
+        "Bob's note. pref.color: red.",
+        'A line\n"x"\npref.color: red',
+        # An opening quote that never closes is not a quotation.
+        'He said "wait. pref.color: red.',
+        "He said “wait. pref.color: red.",
+        "「待って。pref.color: red。",
+        "Stray ” closer. pref.color: red.",
+        # As in "An update was recorded. pref.color = red.", the assertion opens a clause.
+        *named_cases(
+            "test_supersession_reads_the_clause_after_a_danda_or_an_urdu_full_stop",
+            "text",
+            ["पहले यह था। pref.color: red", "پہلے یہ تھا۔ pref.color: red"],
+        ),
+    ],
+)
+def test_supersession_outside_a_closed_quotation_splits_as_before(text):
+    assert memory_v2.superseded_value_is_asserted(text, "pref.color", "red") is True
 
 
 def test_v2_retirement_is_bounded_and_recoverable(stores):
@@ -593,7 +648,8 @@ def test_explicit_seed_is_independent_traceable_and_never_overwrites(stores):
         v2.seed_item_if_absent(
             source, source_store="default", source_id="project.database", kind="fact"
         )["outcome"]
-        == "existing"
+        # The target holds its own value under the key: kept, never overwritten.
+        == "kept_own"
     )
     assert json.loads(v2.get_semantic("project.database")["value_json"]) == "SQLite"
     assert json.loads(v1.get_semantic("project.database")["value_json"]) == "PostgreSQL"

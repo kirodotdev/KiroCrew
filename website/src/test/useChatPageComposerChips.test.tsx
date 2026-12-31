@@ -205,12 +205,42 @@ describe('a picked level the serving model does not offer (#42115)', () => {
   })
 })
 
+describe('the level Default runs when the harness chose it (#61350)', () => {
+  function withHarnessDefault(opts: Opts) {
+    return {
+      ...opts,
+      provider: { ...(opts.provider as object), capabilities: { reasoningEffort: true } } as never,
+      selectionCapabilities: {
+        known: true, effort_supported: true, effort_levels: ['default', 'low', 'medium', 'high'],
+        effort_harness_default: 'low',
+      } as never,
+    }
+  }
+
+  it('is the default the composer names and the switch keeps, with none in Settings', async () => {
+    apiMock.kirocrewConfig.mockResolvedValue({ agent: { reasoning_effort: '' } })
+    const { opts, hook } = harness()
+    hook.rerender(withHarnessDefault(opts))
+    await waitFor(() => expect(opts.queryClient.getQueryState(['kirocrewConfig'])?.status).toBe('success'))
+    expect(hook.result.current.defaultEffort).toBe('low')
+    expect(hook.result.current.effectiveEffort).toBe('low')
+  })
+
+  it('gives way to the Default Reasoning Effort set in Settings (#35068)', async () => {
+    apiMock.kirocrewConfig.mockResolvedValue({ agent: { reasoning_effort: 'high' } })
+    const { opts, hook } = harness()
+    hook.rerender(withHarnessDefault(opts))
+    await waitFor(() => expect(hook.result.current.defaultEffort).toBe('high'))
+    expect(hook.result.current.effectiveEffort).toBe('high')
+  })
+})
+
 describe('the inherited model a slot shows', () => {
   it('asks for the owning app, so an app session names its own model setting', async () => {
     const { opts, hook } = harness()
     const provider = opts.provider as unknown as { resolveModel: ReturnType<typeof vi.fn> }
     hook.rerender({ ...opts, currentSlot: { key: 'slot-b', agent: '', app: 'demo-app' } as ChatSlot })
-    await waitFor(() => expect(provider.resolveModel).toHaveBeenCalledWith('default', 'demo-app'))
+    await waitFor(() => expect(provider.resolveModel).toHaveBeenCalledWith('default', 'demo-app', undefined))
   })
 
   it('names the model the engine promoted, and keeps the agent\'s model for the pin row', async () => {
@@ -242,6 +272,13 @@ describe('the inherited model a slot shows', () => {
     const { opts, hook } = harness()
     const provider = opts.provider as unknown as { resolveModel: ReturnType<typeof vi.fn> }
     hook.rerender({ ...opts, currentSlot: { key: 'slot-c', agent: 'builder' } as ChatSlot })
-    await waitFor(() => expect(provider.resolveModel).toHaveBeenCalledWith('builder', undefined))
+    await waitFor(() => expect(provider.resolveModel).toHaveBeenCalledWith('builder', undefined, undefined))
+  })
+
+  it('asks in the namespace the slot was stamped in, as its turn resolves the name', async () => {
+    const { opts, hook } = harness()
+    const provider = opts.provider as unknown as { resolveModel: ReturnType<typeof vi.fn> }
+    hook.rerender({ ...opts, currentSlot: { key: 'slot-t', agent: 'builder', agent_kind: 'template' } as ChatSlot })
+    await waitFor(() => expect(provider.resolveModel).toHaveBeenCalledWith('builder', undefined, 'template'))
   })
 })

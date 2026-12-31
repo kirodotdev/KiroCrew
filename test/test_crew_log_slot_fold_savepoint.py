@@ -159,9 +159,7 @@ def _stored_state(payload: dict[str, Any]) -> dict[str, Any]:
     return json.loads(encoded) if isinstance(encoded, str) else state
 
 
-# --------------------------------------------------------------------------- #
 # the replay is gone
-# --------------------------------------------------------------------------- #
 
 
 def test_a_resumed_read_parses_nothing_below_the_savepoint(_cheap_writes):
@@ -459,9 +457,7 @@ def test_a_slot_below_the_write_threshold_leaves_no_savepoint():
     assert value == _cold((FIRST,))
 
 
-# --------------------------------------------------------------------------- #
 # resumed equals cold on every shape a continuation refuses
-# --------------------------------------------------------------------------- #
 
 
 # Every helper below edits a crew log IN BYTES, and that is a platform requirement
@@ -640,9 +636,7 @@ def test_a_savepoint_is_not_read_across_slots(_cheap_writes):
     assert parsed == 6
 
 
-# --------------------------------------------------------------------------- #
 # a restart after a rollover resumes from an older unit's savepoint
-# --------------------------------------------------------------------------- #
 
 THIRD = "acp-sp-third"
 
@@ -804,9 +798,7 @@ def test_sealing_a_slot_with_no_warm_cell_folds_and_writes_nothing():
     assert not _savepoint_path(FIRST).exists()
 
 
-# --------------------------------------------------------------------------- #
 # what the file is, and is not
-# --------------------------------------------------------------------------- #
 
 
 def test_the_slot_savepoint_does_not_share_a_file_with_a_session_fold(_cheap_writes):

@@ -275,11 +275,11 @@ async def test_token_and_revoke_posts_go_through_the_configured_proxy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """On a proxy-only network the OAuth exchange and the revoke must not dial directly."""
-    from urllib import request as urllib_request
+    from kiro_crew import http_proxy
 
     proxy = "http://proxy.invalid:3128"
-    monkeypatch.setattr(urllib_request, "getproxies", lambda: {"https": proxy})
-    monkeypatch.setattr(urllib_request, "proxy_bypass", lambda _host: False)
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {"https": proxy})
+    monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass", lambda _host: False)
     monkeypatch.setattr(oauth, "read_access_token", lambda: "acc")
     monkeypatch.setattr(oauth, "_client_credentials", lambda: ("cid", "sec"))
     posts = _patch_session(monkeypatch, _FakeResp(200, {"access_token": "a"}))

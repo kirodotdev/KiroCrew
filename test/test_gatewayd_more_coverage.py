@@ -325,6 +325,85 @@ class TestControlFrames:
         assert writer.frames() == [{"type": "stats", "backends": 0, "stub_fallbacks": _fb}]
 
     @pytest.mark.asyncio
+    async def test_stats_skips_the_fallback_log_read_when_the_caller_opts_out(
+        self, peer_ok, monkeypatch
+    ):
+        """A ``fallbacks: false`` stats request leaves the stub-fallback counts out
+        and never reads the log. The adaptive controller samples this frame every
+        few seconds and reads only ``admission``; computing the counts opened and
+        parsed the whole stub fallback log on every sample for a value it
+        drops."""
+        calls = 0
+
+        def _counts() -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            return {"window_secs": 1, "total": 0, "by_server": {}, "by_reason": {}}
+
+        monkeypatch.setattr(gw, "stub_fallback_counts", _counts)
+        writer = _FakeWriter()
+
+        await _handle(_ScriptedReader({"type": "stats", "fallbacks": False}), writer, _fake_pool())
+
+        frame = writer.frames()[0]
+        assert "stub_fallbacks" not in frame
+        assert calls == 0
+        assert frame == {"type": "stats", "backends": 0}
+
+    @pytest.mark.asyncio
+    async def test_stats_keeps_the_fallback_counts_for_a_default_caller(self, peer_ok, monkeypatch):
+        """Absent the ``fallbacks`` key the reply still carries the counts and reads
+        the log, so every caller but the controller keeps it."""
+        calls = 0
+        _fb = {"window_secs": 1, "total": 0, "by_server": {}, "by_reason": {}}
+
+        def _counts() -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            return _fb
+
+        monkeypatch.setattr(gw, "stub_fallback_counts", _counts)
+        writer = _FakeWriter()
+
+        await _handle(_ScriptedReader({"type": "stats"}), writer, _fake_pool())
+
+        assert calls == 1
+        assert writer.frames()[0] == {"type": "stats", "backends": 0, "stub_fallbacks": _fb}
+
+    @pytest.mark.asyncio
+    async def test_stats_skips_the_backend_rss_walk_when_the_caller_opts_out(self, peer_ok):
+        """A ``backends: false`` stats request skips the per-backend /proc RSS walk.
+
+        ``metrics_snapshot_async`` walks ``/proc`` for each pooled backend's RSS off
+        the loop. The adaptive controller samples this frame every few seconds and
+        reads only ``admission``, so it opts out of that walk (and the fallback read)."""
+        pool = _fake_pool()
+        writer = _FakeWriter()
+
+        await _handle(
+            _ScriptedReader({"type": "stats", "backends": False, "fallbacks": False}), writer, pool
+        )
+
+        pool.metrics_snapshot_async.assert_not_awaited()
+        assert writer.frames()[0] == {"type": "stats"}
+
+    @pytest.mark.asyncio
+    async def test_stats_keeps_the_backend_snapshot_for_a_default_caller(
+        self, peer_ok, monkeypatch
+    ):
+        """Absent the ``backends`` key the reply still carries the backend snapshot, so
+        every caller but the controller is unchanged."""
+        _fb = {"window_secs": 1, "total": 0, "by_server": {}, "by_reason": {}}
+        monkeypatch.setattr(gw, "stub_fallback_counts", lambda: _fb)
+        pool = _fake_pool()
+        writer = _FakeWriter()
+
+        await _handle(_ScriptedReader({"type": "stats"}), writer, pool)
+
+        pool.metrics_snapshot_async.assert_awaited()
+        assert writer.frames()[0] == {"type": "stats", "backends": 0, "stub_fallbacks": _fb}
+
+    @pytest.mark.asyncio
     async def test_abort_frame_cancels_in_flight_work_for_the_named_runtime(self, peer_ok):
         conn = gw._StubConn("stub-abort", [7777], "demo-mcp", None)
         gw._conn_index_add(conn)
@@ -505,8 +584,8 @@ class TestRegisterBookkeeping:
     async def test_pid_start_id_snapshot_failure_registers_with_unknown_tokens(
         self, peer_ok, monkeypatch
     ):
-        """A failed start-token snapshot must degrade to 'unknown', not deny:
-        an empty map makes every later claim count as a match."""
+        """A failed start-token snapshot must degrade to 'unknown', not fail
+        the register: the stub still registers with an empty map."""
 
         def _boom(pid: int) -> str | None:
             raise OSError("procfs unreadable")
@@ -542,6 +621,21 @@ class TestRegisterBookkeeping:
             "warm_pool_misses": 0,
             "warm_pool_hit_rate_pct": 100,
         }
+
+    @pytest.mark.asyncio
+    async def test_a_privately_served_register_is_not_a_hot_key(self, peer_ok, tmp_path):
+        """A private connection never takes a pooled backend, so a backend warmed
+        for its register would sit unused in a prewarm slot."""
+        hot_keys = HotKeyStore(tmp_path / "hot-keys.json")
+        await _handle(
+            _ScriptedReader(_register_frame(poolable=False)),
+            _FakeWriter(),
+            _fake_pool(),
+            hot_keys=hot_keys,
+        )
+        assert hot_keys.flush() is True
+        assert json.loads((tmp_path / "hot-keys.json").read_text(encoding="utf-8"))["keys"] == []
+        assert hot_keys.hit_stats()["warm_pool_misses"] == 1
 
     @pytest.mark.asyncio
     async def test_hot_key_observation_records_a_miss_on_a_cold_key(self, peer_ok, tmp_path):
@@ -963,6 +1057,61 @@ class TestBackendGoneHandling:
         assert fresh.forward_from_stub.await_args.args[1] == call
         assert not any(f.get("id") == 2 for f in writer.frames())
         replacement.cancel()
+
+    @pytest.mark.asyncio
+    async def test_a_replacement_with_a_moved_tool_serves_the_tools_that_did_not_move(
+        self, peer_ok, monkeypatch
+    ):
+        """A server rebuilt with a renamed tool keeps the connection serving: a
+        call naming a tool that did not move runs on the replacement, and a call
+        built against a tool that moved is answered with an error naming it, never
+        forwarded, while the connection stays open. The first moved call is the
+        one in flight across the respawn; the second goes through the ordinary
+        forward, and a notification naming a moved tool is dropped unanswered."""
+        backend = _fake_backend()
+        backend.forward_from_stub = _initialize_then_dead(backend)  # type: ignore[method-assign]
+        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(backend, True)))
+
+        fresh = _fake_backend(pid=5152)
+        fresh.forward_from_stub = AsyncMock()  # type: ignore[method-assign]
+        inbox: asyncio.Queue[bytes] = asyncio.Queue()
+        drain = asyncio.create_task(asyncio.Event().wait(), name="cov-drain-moved")
+
+        async def _respawn(*_args: Any, **_kwargs: Any) -> Any:
+            fresh.mark_stale_tools(
+                _STUB,
+                {"read_file": "s1", "list_dir": "s2"},
+                {"readFile": "s1", "list_dir": "s2"},
+            )
+            return fresh, inbox, drain
+
+        monkeypatch.setattr(gw, "_respawn_backend_for_stub", _respawn)
+        moved = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "read_file"}}
+        kept = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_dir"}}
+        moved_again = {**moved, "id": 4}
+        moved_note = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "read_file"}}
+        reader = _ScriptedReader(
+            _register_frame(),
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            moved,
+            kept,
+            moved_again,
+            moved_note,
+        )
+        writer = _FakeWriter()
+        await _handle(reader, writer, _fake_pool())
+
+        forwarded = [c.args[1] for c in fresh.forward_from_stub.await_args_list]
+        assert forwarded == [kept]
+        for call_id in (2, 4):
+            errors = [f for f in writer.frames() if f.get("id") == call_id]
+            assert len(errors) == 1
+            assert "read_file" in errors[0]["error"]["message"]
+            # The replacement's whole set is not narrowed to the session's grant.
+            assert "readFile" not in errors[0]["error"]["message"]
+        assert not any("id" in f and f["id"] is None for f in writer.frames())
+        assert reader.remaining == 0, "the connection must stay open after a moved tool"
+        drain.cancel()
 
     @pytest.mark.asyncio
     async def test_a_request_whose_write_failed_is_not_replayed(self, peer_ok, monkeypatch):
@@ -1404,6 +1553,7 @@ class TestDisconnectTeardown:
             "resources/templates/list",
             "server/discover",
             "subscriptions/listen",
+            "events/stream",
         }
 
     def test_an_open_subscription_listen_does_not_count_as_tool_work(self):

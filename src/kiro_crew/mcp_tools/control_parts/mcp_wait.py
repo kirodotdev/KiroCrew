@@ -2,9 +2,12 @@
 
 A server that is still connecting when a turn needs it is not in the model's tool
 list yet. The turn's prompt says so (``context_assembly/mcp_servers.py``) and points here: the
-model tells the user the tool is still starting, calls this once, and the call
+model calls this once, before it says anything about the server, and the call
 returns the moment the server has connected, so the turn can load the tool and
-finish the task without spending a model round trip per look.
+finish the task without spending a model round trip per look. What the model
+does and says afterwards is this call's answer, and only that: the prompt adds
+one thing, that a server which has connected is not described as having been
+starting.
 
 The answer is the calling session's own MCP report, read by the gateway
 (``agent_sdk.mcp_problems.mcp_server_state``) on the keepalive route every parked
@@ -84,13 +87,15 @@ _SETTLED_TEXT = {
 }
 #: No report names the server. That is not proof it is absent: some hosts report
 #: none of their servers, and a name may be misspelt. So the text sends the model
-#: to its tool list and never says the server is missing.
+#: to its tool list and never says the server is missing. A host that loads tools
+#: on demand lists none of them until loaded, hence the load step (in both texts).
 _UNKNOWN_TEXT = (
     "Kiro Crew has no report of an MCP server named {server} in this session{hint}. "
     "That does not mean it is missing: {why}. Check your tool list: if the server's "
-    "tools are there, use them. If the name was misspelt, call this again with the "
-    "right one. Otherwise tell the user you cannot see that server in this session. "
-    "Do not say it does not exist."
+    "tools are there, use them; if your tool list lacks them, load them as the "
+    "[TOOL NAMES] block says first. If the name was misspelt, call this again with "
+    "the right one. Otherwise tell the user you cannot see that server in this "
+    "session. Do not say it does not exist."
 )
 #: Why no report names the server: the host may report none, or (the second) Kiro
 #: Crew kept some of its reports out at its bound and says how many.
@@ -100,14 +105,18 @@ _UNKNOWN_LEFT_OUT = (
     "{count} of its reports were left out, and this server may be one of them"
 )
 _TIMED_OUT_TEXT = (
-    "MCP server {server} is still not ready after {secs:g} s. Tell the user so "
-    "plainly, do what you can of the task without it, and say they can ask again "
-    "in a moment. Do not call this again in this turn."
+    "MCP server {server} is still not ready after {secs:g} s. It may be slow, or "
+    "wait its turn behind other servers that do not answer: a few start at a time. "
+    "Tell the user so plainly, say that the MCP page shows which servers fail and "
+    "can switch them off, do what you can of the task without it, and say they can "
+    "ask again in a moment. Do not call this again in this turn."
 )
 _UNREADABLE_TEXT = (
     "Kiro Crew could not read this session's MCP servers{why}. Check your tool "
-    "list: if the server's tools are there, use them; if not, tell the user the "
-    "server is not ready yet and that they can ask again in a moment."
+    "list: if the server's tools are there, use them; if your tool list lacks "
+    "them, load them as the [TOOL NAMES] block says first; if they are still not "
+    "there, tell the user the server is not ready yet and that they can ask again "
+    "in a moment."
 )
 
 

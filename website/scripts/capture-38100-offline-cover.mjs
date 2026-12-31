@@ -13,7 +13,7 @@
  * - `viewer-refused-control`: the same window closed 4410 (the host turned
  *   access off), a real refusal: the red top-bar notice is unchanged.
  * - `host-offline`: a plain browser tab on 127.0.0.1 whose socket drops with no
- *   code (the gateway stopped). The "gateway isn't running on this machine" view covers
+ *   code (the gateway stopped). The "can't reach the gateway" view covers
  *   the panels; the top bar keeps "Gateway offline — reconnecting".
  * - `unavailable-card`: the desktop app's existing notice page
  *   (electron/relay-crew-notice.html) with the text relay-crew-notice.js gives
@@ -115,7 +115,7 @@ try {
     close: undefined,
     settledOn: '[data-testid="host-offline"]',
     expect: async page => {
-      check('host: calm view', await visibleText(page, '[data-testid="host-offline"] p'), "The gateway isn't running on this machine.")
+      check('host: calm view', await visibleText(page, '[data-testid="host-offline"] p'), "Can't reach the gateway.")
       check('host: top bar keeps its notice', await visibleText(page, '[data-testid="topbar-offline-notice"]'), 'Gateway offline — reconnecting')
       check('host: panels inert', await page.locator('#main-content').getAttribute('inert'), '')
     },

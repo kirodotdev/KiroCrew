@@ -10,12 +10,20 @@ import pytest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.messaging import TurnDriver
+from kiro_crew.messaging.approval import INPUT_HIDDEN
 from kiro_crew.teams.approvals import TeamsApprovalDecider
 from kiro_crew.teams.client import TeamsSendError
 from kiro_crew.teams.commands import HELP_TEXT, parse_command
 from kiro_crew.teams.renderer import TeamsRenderer, _strip_options
 from kiro_crew.teams.transport import TEAMS_CAPABILITIES
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
+
+
+def _block_text(block: dict) -> str:
+    """A body block's text, whether a ``TextBlock`` or a one-run ``RichTextBlock``."""
+    if block["type"] == "RichTextBlock":
+        return "".join(run["text"] for run in block["inlines"])
+    return block["text"]
 
 
 class _FakeClient:
@@ -173,6 +181,69 @@ class TestRenderer:
         assert client.sent == ["partial"]
 
 
+class TestApprovalCardArguments:
+    """The approval card shows the request's own arguments, as the tool gets them.
+
+    In a monospace ``TextRun``, which renders no markdown, between the purpose and
+    the auto-approve note. An input that cannot be shown exactly becomes the
+    notice, and a request with no input gets the card it always had.
+    """
+
+    @staticmethod
+    async def _body(tool_input: str) -> list[dict]:
+        client = _FakeClient()
+        decider = TeamsApprovalDecider(session_key="teams:s1")
+        r = TeamsRenderer(
+            client,
+            "conv-1",
+            "https://smba.trafficmanager.net/",
+            TEAMS_CAPABILITIES,
+            decider=decider,
+        )
+        try:
+            await r.on_prompt_choice(
+                [{"label": "yes"}],
+                "rq",
+                tool_title="email_send",
+                tool_purpose="Send the report",
+                tool_input=tool_input,
+            )
+        finally:
+            decider.discard_reservations()
+        (card,) = client.cards
+        return card["content"]["body"]
+
+    @pytest.mark.asyncio
+    async def test_the_arguments_are_shown_as_written(self) -> None:
+        args = '{"to": "ops@example.com",\n  "body": "**see**  [a](https://x.example/a)"}'
+        body = await self._body(args)
+        assert [_block_text(b) for b in body][:2] == ["Run `email_send`?", "Send the report"]
+        assert body[2] == {
+            "type": "RichTextBlock",
+            "inlines": [{"type": "TextRun", "text": args, "fontType": "Monospace"}],
+        }
+        assert body[3]["text"].startswith("Auto-approve:")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "args",
+        ["rm \u202e-rf x", f"echo {SAMPLE_SLACK_BOT_TOKEN[:4]}**{SAMPLE_SLACK_BOT_TOKEN[4:]}**"],
+        ids=["bidi-override", "split-token"],
+    )
+    async def test_an_input_that_cannot_be_shown_exactly_is_hidden(self, args: str) -> None:
+        body = await self._body(args)
+        assert body[2] == {"type": "TextBlock", "text": INPUT_HIDDEN, "wrap": True}
+        assert all(b["type"] == "TextBlock" for b in body[2:])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("args", ["", " \n\t"])
+    async def test_no_input_leaves_the_card_unchanged(self, args: str) -> None:
+        body = await self._body(args)
+        # The model-authored title and purpose are plain runs; the scope note is ours.
+        assert [b["type"] for b in body] == ["RichTextBlock", "RichTextBlock", "TextBlock"]
+        assert [_block_text(b) for b in body][:2] == ["Run `email_send`?", "Send the report"]
+
+
 class _EditingClient:
     """Models the Connector contract: sends return an id, PUTs edit in place."""
 
@@ -180,6 +251,7 @@ class _EditingClient:
         self.typing: list[tuple[str, str]] = []
         self.sent: list[str] = []
         self.updates: list[tuple[str, str]] = []
+        self.cards: list[dict] = []
         self._can_edit = can_edit
         self._send_raises_after = send_raises_after
 
@@ -197,6 +269,10 @@ class _EditingClient:
             return False
         self.updates.append((activity_id, content))
         return True
+
+    async def send_card(self, conversation_id: str, card: dict, service_url: str) -> str:
+        self.cards.append(card)
+        return f"card-{len(self.cards)}"
 
 
 class TestProgressiveOutput:
@@ -218,16 +294,7 @@ class TestProgressiveOutput:
 
     @pytest.mark.asyncio
     async def test_a_chips_only_answer_settles_the_progress_message(self) -> None:
-        class _CardClient(_EditingClient):
-            def __init__(self) -> None:
-                super().__init__()
-                self.cards: list[dict] = []
-
-            async def send_card(self, conversation_id, card, service_url) -> str:
-                self.cards.append(card)
-                return f"card-{len(self.cards)}"
-
-        client = _CardClient()
+        client = _EditingClient()
         r = TeamsRenderer(client, "conv-1", "https://smba.trafficmanager.net/", TEAMS_CAPABILITIES)
         await r.on_turn_start()
         await r.on_tool_call("t1", "fs_read")

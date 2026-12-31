@@ -14,13 +14,16 @@ from aiohttp import web
 from kiro_crew.dashboard import (
     chat,
     chat_follow_default,
+    chat_history_prompts,
     chat_history_search,
     chat_threads,
+    decision_card_face,
     handlers,
     limit_continue,
     queue_edit_hold,
     session_export,
     session_transfer,
+    short_list,
 )
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.chat_steering import (
@@ -79,6 +82,13 @@ async def api_chat_slot_work_item_get(request: web.Request) -> web.Response:
     return await remote_work_item.api_chat_slot_work_item_get(request)
 
 
+async def api_chat_slot_pinned_memory(request: web.Request) -> web.Response:
+    """The side panel's pinned-memory read, imported on first use, never at boot."""
+    from kiro_crew.dashboard.handlers import pinned_memory_panel
+
+    return await pinned_memory_panel.api_chat_slot_pinned_memory(request)
+
+
 async def api_chat_work_items_pull(request: web.Request) -> web.Response:
     """Remote dispatch's batch read for one hub conductor, imported on first use."""
     from kiro_crew.dashboard.handlers import remote_work_items_pull
@@ -115,6 +125,7 @@ def register(app: web.Application) -> None:
     # Remote-dispatch preview: this crew's headroom for a conductor elsewhere.
     # Owner only; 404 while work_ledger.remote_dispatch is off.
     app.router.add_get("/api/chat/headroom", api_chat_headroom)
+    app.router.add_get("/api/chat/short-list", short_list.api_chat_short_list)
     app.router.add_get("/api/chat/slots", chat.api_chat_slots)
     app.router.add_post("/api/chat/slots", chat.api_chat_slot_create)
     app.router.add_post("/api/chat/slots/cleanup", chat.api_chat_slots_cleanup)
@@ -156,8 +167,22 @@ def register(app: web.Application) -> None:
     app.router.add_get(
         "/api/chat/slots/{slot}/history/counts", chat_history_search.api_chat_slot_history_counts
     )
+    # An answered decision card's long page, left out of every chat read above.
+    app.router.add_get(
+        "/api/chat/slots/{slot}/answered-card/{card_id}/page",
+        decision_card_face.api_chat_slot_answered_card_page,
+    )
+    app.router.add_get(
+        "/api/chat/slots/{slot}/card-picture/{name}", decision_card_face.api_chat_slot_card_picture
+    )
+    # The composer's ↑/↓ recall: the last sent prompts (``chat_history_prompts``).
+    app.router.add_get(
+        "/api/chat/slots/{slot}/history/prompts", chat_history_prompts.api_chat_slot_history_prompts
+    )
     # Remote dispatch (Feature Preview): a hub reads and steers the work item this
     # crew's slot was born bound to. 404 with the preview off.
+    # The side panel's Pinned memory item: this chat's pins, whole; writes nothing.
+    app.router.add_get("/api/chat/slots/{slot}/pinned-memory", api_chat_slot_pinned_memory)
     app.router.add_get("/api/chat/slots/{slot}/work-item", api_chat_slot_work_item_get)
     app.router.add_patch("/api/chat/slots/{slot}/work-item", api_chat_slot_work_item_patch)
     # The same read for every item one hub conductor holds here, in one call.
@@ -211,6 +236,7 @@ def register(app: web.Application) -> None:
 
     # Optimizer
     app.router.add_post("/api/optimizer/optimize", handlers.handle_optimize)
+    app.router.add_get("/api/optimizer/instructions", handlers.handle_optimizer_instructions)
     app.router.add_post("/api/chat/slots/{slot}/model", chat.api_chat_slot_model)
     app.router.add_get("/api/chat/slots/{slot}/autocompact", chat.api_chat_slot_autocompact)
     app.router.add_post("/api/chat/slots/{slot}/autocompact", chat.api_chat_slot_autocompact)

@@ -20,8 +20,13 @@ import sys as _sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import _facade_mirror, mcp_apps_render, session_directive  # noqa: F401
-from kiro_crew.acp import kas_memory
+from kiro_crew import (  # noqa: F401
+    _facade_mirror,
+    mcp_apps_render,
+    session_directive,
+    spawn_call_receipts,
+)
+from kiro_crew.acp import kas_mcp_apps, kas_memory  # noqa: F401
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback
 from kiro_crew.acp.harness_tool_names import (  # noqa: F401
@@ -34,6 +39,7 @@ from kiro_crew.acp.harness_tool_names import (  # noqa: F401
     start_event_tool_id,
 )
 from kiro_crew.acp.kas_permissions import CREW_ONLY_ENTRY_KEYS
+from kiro_crew.acp.tool_call_facts import facts_event, read_tool_call_facts  # noqa: F401
 from kiro_crew.acp.types import (  # noqa: F401
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
@@ -82,9 +88,11 @@ from kiro_crew.acp_backends import (  # noqa: F401
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_META_IDENTITY,
+    ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
 )
 from kiro_crew.agent_files import kas_wire_agent_id
 from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
+from kiro_crew.credit_math import add_credits  # noqa: F401 - re-exported for importers
 from kiro_crew.mcp_gateway.tool_surface import (  # noqa: F401
     mcp_identity_name,
     mcp_identity_unreadable,
@@ -93,6 +101,7 @@ from kiro_crew.metrics.tool_calls import (  # noqa: F401
     note_tool_call_started,
     record_tool_call_finished,
 )
+from kiro_crew.model_registry import ADVERTISED_MODEL_ID_MAX_CHARS
 from kiro_crew.platform.guest_paths import GuestPathParams  # noqa: F401
 from kiro_crew.platform.tool_names import KIRO_CLI_NAME_BY_KAS_TOOL  # noqa: F401
 from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS  # noqa: F401
@@ -102,6 +111,7 @@ from kiro_crew.session_environment import (  # noqa: F401
     WORKSPACE_DENY_ALIASES,
     WORKSPACE_TOOL_KINDS,
 )
+from kiro_crew.user_json import exceeds_nesting  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -141,8 +151,8 @@ def build_session_new_params(
     different backends, so they never both apply.
 
     ``kas_memory_mode`` states native memory with reflection off; ``""`` sends
-    no memory setting. While ``agent.orchestrator_memory`` is on, local KAS
-    sessions pass ``disabled`` unless recall is granted
+    no memory setting. Local KAS sessions pass ``disabled`` unless
+    ``agent.orchestrator_memory`` grants recall
     (:func:`~kiro_crew.acp.kas_memory.runtime_memory_mode`).
     """
     params: dict[str, Any] = {
@@ -202,7 +212,10 @@ def attach_kas_custom_agents(
     Crew's record of what it answers itself at the permission request, not a
     field the engine defines. The one that carries the mcp.json reads is applied
     first, against the ``mcpServers`` array already in *params*
-    (:func:`~kiro_crew.acp.kas_settings_mcp.finish_settings_mcp`).
+    (:func:`~kiro_crew.acp.kas_settings_mcp.finish_settings_mcp`). Each entry after
+    the first gets ``versionNegotiation`` ``legacy`` on a stdio server that names none
+    (:func:`~kiro_crew.acp.kas_subagent_targets.on_legacy_negotiation`), here and not in
+    the batch, whose declarations are compared byte for byte with the session agent's.
 
     ``memory_mode`` is the session's KAS memory mode: a session that may recall
     needs the memory tool named in each entry's ``tools`` allowlist, or the
@@ -211,21 +224,32 @@ def attach_kas_custom_agents(
     """
     if not agents:
         return
+    from kiro_crew.acp.kas_gate_only_asks import batch_limited_capabilities, with_gate_only_asks
     from kiro_crew.acp.kas_parent_limits import CREW_PARENT_LIMITS_KEY
     from kiro_crew.acp.kas_settings_mcp import finish_settings_mcp
+    from kiro_crew.acp.kas_subagent_targets import on_legacy_negotiation
 
     crew_only = CREW_ONLY_ENTRY_KEYS | {CREW_PARENT_LIMITS_KEY}
+    # A limit only the gate applies needs its call to come back as a request. Any
+    # entry's limits may judge any entry's call (a mode switch, a native sub-agent),
+    # so every entry asks for all of them (``kas_gate_only_asks``).
+    batch_limited = batch_limited_capabilities(agents)
 
     def wire_entry(entry: Any) -> Any:
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
             return entry
+        entry = with_gate_only_asks(entry, batch_limited)
         out = {k: v for k, v in finish_settings_mcp(entry).items() if k not in crew_only}
         out["id"] = kas_wire_agent_id(entry["id"])
         if "tools" in out:
             out["tools"] = kas_memory.mount_memory_tool(memory_mode, out["tools"])
         return out
 
-    _kiro_meta(params)["customAgents"] = [wire_entry(a) for a in agents]
+    wired = [wire_entry(a) for a in agents]
+    # Every entry after the first, the session's own agent, is a registered sub-agent.
+    _kiro_meta(params)["customAgents"] = wired[:1] + [
+        on_legacy_negotiation(a, alike=wired[0]) if isinstance(a, dict) else a for a in wired[1:]
+    ]
 
 
 def kas_crew_agent_id(agents: Any, mode_id: str) -> str:
@@ -554,16 +578,33 @@ def parse_metadata(params: dict[str, Any]) -> tuple[float | None, float]:
         # OverflowError: a JSON integer beyond float range — malformed telemetry
         # must degrade to "absent", never raise inside the turn dispatch path.
         pct_val = None
+    return pct_val, sum_credit_values(params.get("meteringUsage"))
+
+
+def sum_credit_values(metering: object) -> float:
+    """The credit total of one ``meteringUsage`` list, kept finite.
+
+    Each entry is read by :func:`parse_credit_value` and added in decimal
+    (:func:`add_credits`); an entry that would push the total past float range
+    (two ``1e308`` entries) is left out.
+    """
     credits = 0.0
-    metering = params.get("meteringUsage")
     if isinstance(metering, list):
         for entry in metering:
             if isinstance(entry, dict) and entry.get("unit") == "credit":
-                try:
-                    credits += float(entry.get("value", 0) or 0)
-                except (TypeError, ValueError, OverflowError):
-                    pass
-    return pct_val, credits
+                credits = add_credits(credits, parse_credit_value(entry.get("value")))
+    return credits
+
+
+def parse_credit_value(value: object) -> float:
+    """One ``meteringUsage`` credit entry's value, or 0.0 when it is not a finite non-negative number."""
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        credit = float(value or 0)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return credit if math.isfinite(credit) and credit >= 0 else 0.0
 
 
 def classify_notification(msg: JsonRpcMessage) -> str:
@@ -640,6 +681,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CLAUDE_COMPACTION_STARTED_MARKER,
         _CODEX_ADAPTER_NOTICE_PREFIXES,
         _CODEX_COMPACTION_META_KEY,
+        _CODEX_TURN_FAILED,
         _DRIFT_KEYS_MAX,
         _HELD_ASYNC_LAUNCH_TOOLS,
         _LAUNCH_SHAPED_WORDS,
@@ -649,9 +691,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         NATIVE_COMPACTION_STATES_MAX,
         BackgroundLaunchRecord,
         NativeCompactionStates,
+        TextNotice,
         _is_launch_shaped,
         _printable_launch_label,
         _service_error_detail,
+        codex_bare_turn_failure,
         is_unattributed_error_candidate,
         parse_background_launch,
         parse_claude_compaction_notice,
@@ -660,6 +704,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         prompt_is_adapter_command,
         unattributed_terminal_error,
         unrecognised_background_launch,
+        with_codex_status,
     )
     from kiro_crew.acp._dispatch_parts.permission_requests import (  # noqa: F401
         _DENY_BEHAVIORS,
@@ -670,6 +715,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _KAS_REMOTE_WRAPPER_SERVER,
         _LEGACY_OPTION_KIND,
         _PI_MCP_NAME_UNSAFE,
+        _POSIX_SCRIPT_FLAGS,
+        _POSIX_SHELLS,
         _POWERSHELL_WRAPPER_FLAGS,
         _SPEC_OPTION_KINDS,
         _WORKSPACE_PATH_ARGUMENTS,
@@ -682,11 +729,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         STRANDS_SIDE_READ_ONLY_REFUSAL,
         StrandsCallIdentity,
         _anchored_in_workspace,
+        _approved_script,
         _args_name_another_call,
         _envelope_mcp_owner,
         _is_cached_command,
         _is_kas_remote_builtin,
         _pi_connection_identity,
+        _posix_wrapped_script,
         _shell_words,
         _workspace_call_arguments,
         asks_allow_always,
@@ -799,19 +848,34 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         scoped_tool_cache_key,
     )
     from kiro_crew.acp._dispatch_parts.tool_result_events import (  # noqa: F401
+        _BASE64_DATA_URL_HEADER,
+        _BINARY_DATA_TYPES,
+        _DATA_URL_TOKEN,
         _INNER_ABSENT,
         _KNOWN_CONTENT_BLOCK_TYPES,
         _KNOWN_TOOL_CONTENT_TYPES,
         _MAX_SHAPE_DIAGNOSTIC,
         _MAX_SHAPE_KEYS,
+        _SPAWN_SUB_AGENTS_NAMES,
+        BINARY_DATA_OMITTED,
+        IMAGE_DATA_OMITTED,
         _build_tool_result_event,
+        _image_only_envelope,
         _mcp_content_text,
+        _mcp_result_text,
         _measure_tool_output,
+        _omitted_marker,
+        _output_parts,
         _rendered_key_names,
         _rendered_shape_type,
+        _scrub_binary_fields,
+        _scrub_string,
         _todo_payload,
+        _without_image_data,
         log_unrenderable_content,
+        note_spawn_call_receipt,
         parse_todo_snapshot,
+        settles_on_arrival,
         tool_call_content_text,
         unrenderable_content_shapes,
     )
@@ -824,8 +888,10 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import posixpath  # noqa: F401
     import re  # noqa: F401
     import shlex  # noqa: F401
+    import sys  # noqa: F401
     import unicodedata  # noqa: F401
     from collections.abc import (  # noqa: F401
+        Callable,
         Iterable,
         Iterator,
     )
@@ -843,6 +909,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from urllib.request import url2pathname  # noqa: F401
 
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SETTLED_TOOL_CALL  # noqa: F401
     from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP  # noqa: F401
     from kiro_crew.platform.tool_paths import _TARGET_PATH_MAX_NODES  # noqa: F401
 
@@ -932,6 +999,23 @@ def parse_usage_cost(update: dict[str, Any]) -> float | None:
     if amount is None or amount < 0:
         return None
     return float(amount)
+
+
+def parse_usage_model(update: dict[str, Any]) -> str | None:
+    """The model a ``usage_update``'s figures belong to: ``None`` when it says nothing of one,
+    ``""`` when what it says is no usable name, so a name read before it does not stand.
+
+    claude-agent-acp puts the model service's own ``message.model`` of the main
+    conversation's last answer in ``_meta["_claude/model"]``. No other harness sends it.
+    An over-long one is refused, not cut: a cut id names a different model, or none.
+    """
+    meta = update.get("_meta") if isinstance(update, dict) else None
+    if not isinstance(meta, dict) or "_claude/model" not in meta:
+        return None
+    model = meta["_claude/model"]
+    if not isinstance(model, str) or len(model) > ADVERTISED_MODEL_ID_MAX_CHARS:
+        return ""
+    return model.strip()
 
 
 def parse_prompt_token_usage(result: Any) -> tuple[int, int, int, int] | None:

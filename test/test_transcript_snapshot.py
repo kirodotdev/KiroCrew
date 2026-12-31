@@ -12,6 +12,7 @@ and each refusal is reached on the same call every run.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import io
 import json
 import logging
@@ -93,18 +94,29 @@ class _ReadHook:
         return None
 
 
-async def _on_loop(mutation: Callable[[], None]) -> None:
-    mutation()
+async def _on_loop(mutation: Callable[[], object]) -> None:
+    """Run *mutation* on the loop, and await what it returns when that is awaitable.
+
+    A flush handed to ``asyncio.to_thread``, the way the product flushes, then
+    runs in a worker thread and finishes before the read returns.
+    """
+    landed = mutation()
+    if inspect.isawaitable(landed):
+        await landed
 
 
-def _persisted_slot(state, name: str, contents: list[str]):
-    """A slot whose window is saved and clean, alternating user and assistant rows."""
+async def _persisted_slot(state, name: str, contents: list[str]):
+    """A slot whose window is saved and clean, alternating user and assistant rows.
+
+    The save runs off the event loop, as the product's saves do, so the
+    transcript rename keeps its Windows retry.
+    """
     slot = state.get_or_create_slot(name)
     for i, text in enumerate(contents):
         role = "user" if i % 2 == 0 else "assistant"
         slot.append(role, text, "msg msg-u" if role == "user" else "msg msg-a")
     slot.drain()
-    _save_slot_to_history(state, slot, force=True)
+    await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
     slot._dirty = False
     return slot
 
@@ -139,7 +151,7 @@ def _child(state, payload: dict) -> list[str]:
 class TestForkSnapshot:
     @pytest.mark.asyncio
     async def test_the_unpersisted_tail_is_merged_once(self, state, monkeypatch):
-        slot = _persisted_slot(state, "f-tail", ["u1", "a1"])
+        slot = await _persisted_slot(state, "f-tail", ["u1", "a1"])
         slot.append("user", "u2", "msg msg-u")
         hook = _ReadHook(
             monkeypatch,
@@ -158,7 +170,7 @@ class TestForkSnapshot:
     async def test_a_flush_landing_during_the_read_is_re_read_not_duplicated(
         self, state, monkeypatch
     ):
-        slot = _persisted_slot(state, "f-flush", ["u1", "a1"])
+        slot = await _persisted_slot(state, "f-flush", ["u1", "a1"])
         slot.append("user", "u2", "msg msg-u")
         hook = _ReadHook(
             monkeypatch,
@@ -166,7 +178,7 @@ class TestForkSnapshot:
             "read_messages_chained",
             asyncio.get_running_loop(),
         )
-        hook.on_call(1, lambda: state.flush_slot_now(slot))
+        hook.on_call(1, lambda: asyncio.to_thread(state.flush_slot_now, slot))
 
         status, payload = await _fork(state, "f-flush")
         assert (hook.calls, hook.on_loop) == (2, 0)
@@ -176,7 +188,7 @@ class TestForkSnapshot:
 
     @pytest.mark.asyncio
     async def test_a_message_landing_during_the_read_reaches_the_fork(self, state, monkeypatch):
-        _persisted_slot(state, "f-late", ["u1", "a1"])
+        await _persisted_slot(state, "f-late", ["u1", "a1"])
         slot = state._slots["f-late"]
         hook = _ReadHook(
             monkeypatch,
@@ -194,7 +206,7 @@ class TestForkSnapshot:
 
     @pytest.mark.asyncio
     async def test_a_frozen_prefix_move_during_the_read_forces_a_re_read(self, state, monkeypatch):
-        slot = _persisted_slot(state, "f-older", ["u1", "a1", "u2"])
+        slot = await _persisted_slot(state, "f-older", ["u1", "a1", "u2"])
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
@@ -216,7 +228,7 @@ class TestForkSnapshot:
     @pytest.mark.asyncio
     async def test_a_save_completing_during_the_read_is_re_read(self, state, monkeypatch):
         """Only ``_dirty`` moves: an in-place edit whose save lands under the read."""
-        slot = _persisted_slot(state, "f-edit", ["u1", "a1-old"])
+        slot = await _persisted_slot(state, "f-edit", ["u1", "a1-old"])
         slot.messages[1]["content"] = "a1-new"
         slot._dirty = True
         hook = _ReadHook(
@@ -225,7 +237,7 @@ class TestForkSnapshot:
             "read_messages_chained",
             asyncio.get_running_loop(),
         )
-        hook.on_call(1, lambda: state.flush_slot_now(slot))
+        hook.on_call(1, lambda: asyncio.to_thread(state.flush_slot_now, slot))
 
         status, payload = await _fork(state, "f-edit")
         assert (hook.calls, hook.on_loop) == (2, 0)
@@ -235,7 +247,7 @@ class TestForkSnapshot:
 
     @pytest.mark.asyncio
     async def test_a_pending_rewrite_is_saved_before_the_read(self, state, monkeypatch):
-        slot = _persisted_slot(state, "f-rewind", ["u1", "a1", "u2", "a2", "u3", "a3"])
+        slot = await _persisted_slot(state, "f-rewind", ["u1", "a1", "u2", "a2", "u3", "a3"])
         del slot.messages[4:]
         slot._resumed_count = 0
         slot._pending_rewrite = True
@@ -257,7 +269,7 @@ class TestForkSnapshot:
 
     @pytest.mark.asyncio
     async def test_a_rewind_landing_during_the_read_is_saved_then_re_read(self, state, monkeypatch):
-        slot = _persisted_slot(state, "f-midrewind", ["u1", "a1", "u2", "a2"])
+        slot = await _persisted_slot(state, "f-midrewind", ["u1", "a1", "u2", "a2"])
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
@@ -284,7 +296,7 @@ class TestForkSnapshot:
     async def test_a_pending_rewrite_of_a_deleted_session_refuses_the_fork(
         self, state, monkeypatch
     ):
-        slot = _persisted_slot(state, "f-gone", ["u1", "a1", "u2", "a2"])
+        slot = await _persisted_slot(state, "f-gone", ["u1", "a1", "u2", "a2"])
         assert state.conversation_log.delete_session("dashboard:f-gone") is True
         del slot.messages[2:]
         slot._pending_rewrite = True
@@ -307,7 +319,7 @@ class TestForkSnapshot:
 
     @pytest.mark.asyncio
     async def test_a_slot_that_never_settles_is_refused_after_the_budget(self, state, monkeypatch):
-        slot = _persisted_slot(state, "f-churn", ["u1", "a1"])
+        slot = await _persisted_slot(state, "f-churn", ["u1", "a1"])
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
@@ -330,7 +342,7 @@ class TestForkSnapshot:
         self, state, monkeypatch
     ):
         rows = [f"r{i}" for i in range(10)]
-        slot = _persisted_slot(state, "f-capped", rows)
+        slot = await _persisted_slot(state, "f-capped", rows)
         del slot.messages[:6]
         slot._resumed_count = len(slot.messages)
         slot.append("user", "new1", "msg msg-u")
@@ -355,7 +367,7 @@ class TestForkSnapshot:
     async def test_a_boundary_ahead_of_a_shrunken_window_is_flushed_then_re_read(
         self, state, monkeypatch
     ):
-        slot = _persisted_slot(state, "f-ahead", ["u1", "a1", "u2"])
+        slot = await _persisted_slot(state, "f-ahead", ["u1", "a1", "u2"])
         slot.append("assistant", "a2", "msg msg-a")
         slot._disk_window_len = len(slot.messages) + 1
         hook = _ReadHook(
@@ -383,12 +395,12 @@ def _bundle_contents(bundle) -> list[str]:
 class TestTransferSnapshot:
     @pytest.mark.asyncio
     async def test_a_dirty_slot_is_flushed_and_bundled_from_disk(self, state, monkeypatch):
-        slot = _persisted_slot(state, "t-dirty", ["u1", "a1"])
+        slot = await _persisted_slot(state, "t-dirty", ["u1", "a1"])
         slot.append("user", "u2", "msg msg-u")
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
 
@@ -400,11 +412,11 @@ class TestTransferSnapshot:
 
     @pytest.mark.asyncio
     async def test_a_message_landing_during_the_read_is_re_read(self, state, monkeypatch):
-        slot = _persisted_slot(state, "t-late", ["u1", "a1"])
+        slot = await _persisted_slot(state, "t-late", ["u1", "a1"])
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
         hook.on_call(1, lambda: slot.append("user", "late", "msg msg-u"))
@@ -416,17 +428,17 @@ class TestTransferSnapshot:
 
     @pytest.mark.asyncio
     async def test_a_flush_landing_during_the_read_is_re_read(self, state, monkeypatch):
-        slot = _persisted_slot(state, "t-flush", ["u1", "a1"])
+        slot = await _persisted_slot(state, "t-flush", ["u1", "a1"])
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
 
-        def _append_and_flush() -> None:
+        async def _append_and_flush() -> None:
             slot.append("user", "late", "msg msg-u")
-            state.flush_slot_now(slot)
+            await asyncio.to_thread(state.flush_slot_now, slot)
 
         hook.on_call(1, _append_and_flush)
 
@@ -437,12 +449,12 @@ class TestTransferSnapshot:
 
     @pytest.mark.asyncio
     async def test_a_pending_rewrite_is_refused_before_any_read(self, state, monkeypatch):
-        slot = _persisted_slot(state, "t-rewind", ["u1", "a1"])
+        slot = await _persisted_slot(state, "t-rewind", ["u1", "a1"])
         slot._pending_rewrite = True
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
 
@@ -454,11 +466,11 @@ class TestTransferSnapshot:
 
     @pytest.mark.asyncio
     async def test_a_rewind_landing_during_the_read_is_refused(self, state, monkeypatch):
-        slot = _persisted_slot(state, "t-midrewind", ["u1", "a1"])
+        slot = await _persisted_slot(state, "t-midrewind", ["u1", "a1"])
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
 
@@ -475,12 +487,12 @@ class TestTransferSnapshot:
 
     @pytest.mark.asyncio
     async def test_a_boundary_ahead_of_the_window_is_refused(self, state, monkeypatch):
-        slot = _persisted_slot(state, "t-ahead", ["u1", "a1"])
+        slot = await _persisted_slot(state, "t-ahead", ["u1", "a1"])
         slot._disk_window_len = len(slot.messages) + 1
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
 
@@ -494,12 +506,12 @@ class TestTransferSnapshot:
 
     @pytest.mark.asyncio
     async def test_a_deleted_session_is_refused(self, state, monkeypatch):
-        slot = _persisted_slot(state, "t-gone", ["u1", "a1"])
+        slot = await _persisted_slot(state, "t-gone", ["u1", "a1"])
         assert state.conversation_log.delete_session("dashboard:t-gone") is True
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
 
@@ -513,13 +525,13 @@ class TestTransferSnapshot:
     async def test_a_dirty_slot_whose_session_was_deleted_is_refused_by_its_flush(
         self, state, monkeypatch
     ):
-        slot = _persisted_slot(state, "t-flushgone", ["u1", "a1"])
+        slot = await _persisted_slot(state, "t-flushgone", ["u1", "a1"])
         slot.append("user", "u2", "msg msg-u")
         assert state.conversation_log.delete_session("dashboard:t-flushgone") is True
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
 
@@ -531,11 +543,11 @@ class TestTransferSnapshot:
 
     @pytest.mark.asyncio
     async def test_a_delete_landing_during_the_read_is_refused(self, state, monkeypatch):
-        slot = _persisted_slot(state, "t-middelete", ["u1", "a1"])
+        slot = await _persisted_slot(state, "t-middelete", ["u1", "a1"])
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
         hook.on_call(1, lambda: state.conversation_log.delete_session("dashboard:t-middelete"))
@@ -548,11 +560,11 @@ class TestTransferSnapshot:
 
     @pytest.mark.asyncio
     async def test_a_slot_that_never_settles_is_refused_after_the_budget(self, state, monkeypatch):
-        slot = _persisted_slot(state, "t-churn", ["u1", "a1"])
+        slot = await _persisted_slot(state, "t-churn", ["u1", "a1"])
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
         hook.on_every_call(lambda n: slot.append("user", f"late-{n}", "msg msg-u"))
@@ -575,11 +587,11 @@ class TestTransferSnapshot:
         (sessions / f"{sid}.jsonl").write_text("{}\n", encoding="utf-8")
         monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro"))
         monkeypatch.setattr(state.sessions, "resumable_sid", lambda _key: sid)
-        slot = _persisted_slot(state, "t-layerb", ["u1", "a1"])
+        slot = await _persisted_slot(state, "t-layerb", ["u1", "a1"])
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
         hook.on_call(1, lambda: slot.append("user", "late", "msg msg-u"))
@@ -606,7 +618,7 @@ async def _page(state, name: str, limit: int = 50) -> dict:
 class TestPageSnapshot:
     @pytest.mark.asyncio
     async def test_a_page_pairs_disk_with_the_unflushed_window(self, state, monkeypatch):
-        slot = _persisted_slot(state, "p-tail", ["u1", "a1", "u2"])
+        slot = await _persisted_slot(state, "p-tail", ["u1", "a1", "u2"])
         slot.append("assistant", "a2", "msg msg-a")
         hook = _ReadHook(
             monkeypatch,
@@ -622,8 +634,8 @@ class TestPageSnapshot:
         assert (page["total"], page["has_more"]) == (4, False)
 
     @pytest.mark.asyncio
-    async def test_a_message_landing_during_the_read_recomposes_the_page(self, state, monkeypatch):
-        slot = _persisted_slot(state, "p-late", ["u1", "a1", "u2"])
+    async def test_a_message_landing_during_the_read_is_in_the_page(self, state, monkeypatch):
+        slot = await _persisted_slot(state, "p-late", ["u1", "a1", "u2"])
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
@@ -633,13 +645,34 @@ class TestPageSnapshot:
         hook.on_call(1, lambda: slot.append("assistant", "late", "msg msg-a"))
 
         page = await _page(state, "p-late")
-        assert (hook.calls, hook.on_loop) == (4, 0)
+        assert (hook.calls, hook.on_loop) == (2, 0)
 
         assert _contents(page["messages"]) == ["u1", "a1", "u2", "late"]
 
     @pytest.mark.asyncio
+    async def test_a_rewind_saved_during_the_read_leaves_its_rows_out(self, state, monkeypatch):
+        slot = await _persisted_slot(state, "p-rewind", ["u1", "a1", "u2", "a2"])
+        hook = _ReadHook(
+            monkeypatch,
+            state.conversation_log,
+            "read_messages_chained_page",
+            asyncio.get_running_loop(),
+        )
+
+        def _rewind() -> None:
+            slot.messages = slot.messages[:2]
+            slot._dirty = slot._pending_rewrite = True
+            _save_slot_to_history(state, slot, force=True)
+
+        hook.on_call(2, _rewind)
+
+        page = await _page(state, "p-rewind")
+        assert (hook.calls, hook.on_loop) == (4, 0)
+        assert _contents(page["messages"]) == ["u1", "a1"]
+
+    @pytest.mark.asyncio
     async def test_a_foreign_append_during_the_read_recomposes_the_page(self, state, monkeypatch):
-        _persisted_slot(state, "p-foreign", ["u1", "a1", "u2"])
+        await _persisted_slot(state, "p-foreign", ["u1", "a1", "u2"])
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
@@ -657,8 +690,13 @@ class TestPageSnapshot:
         assert _contents(page["messages"]) == ["u1", "a1", "u2", "foreign"]
 
     @pytest.mark.asyncio
-    async def test_a_slot_that_never_settles_is_served_by_the_full_reader(self, state, monkeypatch):
-        slot = _persisted_slot(state, "p-churn", ["u1", "a1", "u2"])
+    async def test_a_turn_adding_rows_during_every_read_costs_one_page(self, state, monkeypatch):
+        """A running turn moves the slot all the time; the page must not read the whole file."""
+        slot = await _persisted_slot(state, "p-churn", ["u1", "a1", "u2"])
+        whole = []
+        monkeypatch.setattr(
+            state.conversation_log, "read_messages_chained_full", lambda key: whole.append(key)
+        )
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
@@ -668,28 +706,46 @@ class TestPageSnapshot:
         hook.on_every_call(lambda n: slot.append("assistant", f"late-{n}", "msg msg-a"))
 
         page = await _page(state, "p-churn")
-        assert (hook.calls, hook.on_loop) == (8, 0)
 
-        assert _contents(page["messages"]) == [
-            "u1",
-            "a1",
-            "u2",
-            "late-1",
-            "late-2",
-            "late-3",
-            "late-4",
-            "late-5",
-            "late-6",
-            "late-7",
-            "late-8",
-        ]
+        assert (whole, hook.calls, hook.on_loop) == ([], 2, 0)
+        assert _contents(page["messages"]) == ["u1", "a1", "u2", "late-1", "late-2"]
+
+    @pytest.mark.asyncio
+    async def test_a_trim_during_every_read_is_served_by_the_full_reader(self, state, monkeypatch):
+        slot = await _persisted_slot(state, "p-trim", ["u1", "a1", "u2"])
+        hook = _ReadHook(
+            monkeypatch,
+            state.conversation_log,
+            "read_messages_chained_page",
+            asyncio.get_running_loop(),
+        )
+
+        def _trim_one(_n: int) -> None:
+            slot._disk_older_count += 1
+            slot._disk_older_durable_count += 1
+
+        hook.on_every_call(_trim_one)
+        whole = []
+        full = state.conversation_log.read_messages_chained_full
+
+        def _full(key):
+            whole.append(key)
+            slot._disk_older_count = slot._disk_older_durable_count = 0
+            return full(key)
+
+        monkeypatch.setattr(state.conversation_log, "read_messages_chained_full", _full)
+
+        page = await _page(state, "p-trim")
+
+        assert len(whole) == 1
+        assert _contents(page["messages"]) == ["u1", "a1", "u2"]
 
     @pytest.mark.asyncio
     async def test_a_read_failure_that_is_also_a_value_error_is_answered_not_retried(
         self, state, monkeypatch
     ):
         """``io.UnsupportedOperation`` is an OSError AND a ValueError: the 503 wins."""
-        _persisted_slot(state, "p-unsupported", ["u1", "a1"])
+        await _persisted_slot(state, "p-unsupported", ["u1", "a1"])
         log = state.conversation_log
         reads = []
 
@@ -711,7 +767,7 @@ class TestTheLogLines:
 
     @pytest.mark.asyncio
     async def test_a_spent_fork_attempt_logs_its_retry(self, state, monkeypatch, caplog):
-        slot = _persisted_slot(state, "l-fork", ["u1", "a1"])
+        slot = await _persisted_slot(state, "l-fork", ["u1", "a1"])
         hook = _ReadHook(
             monkeypatch, state.conversation_log, "read_messages_chained", asyncio.get_running_loop()
         )
@@ -730,11 +786,11 @@ class TestTheLogLines:
 
     @pytest.mark.asyncio
     async def test_a_spent_transfer_attempt_logs_its_retry(self, state, monkeypatch, caplog):
-        slot = _persisted_slot(state, "l-xfer", ["u1", "a1"])
+        slot = await _persisted_slot(state, "l-xfer", ["u1", "a1"])
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
         hook.on_call(1, lambda: slot.append("user", "late", "msg msg-u"))
@@ -774,11 +830,11 @@ class TestTheLogLines:
     async def test_a_deleted_session_logs_its_refusal(
         self, state, monkeypatch, caplog, during_read, line
     ):
-        slot = _persisted_slot(state, "l-gone", ["u1", "a1"])
+        slot = await _persisted_slot(state, "l-gone", ["u1", "a1"])
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
         if during_read:
@@ -800,7 +856,7 @@ class TestTheLogLines:
     async def test_a_page_whose_read_keeps_failing_warns_once_then_falls_back(
         self, state, monkeypatch, caplog
     ):
-        _persisted_slot(state, "l-page", ["u1", "a1"])
+        await _persisted_slot(state, "l-page", ["u1", "a1"])
 
         def _transient(*_args, **_kwargs):
             raise OSError("transient")
@@ -907,7 +963,7 @@ class TestTheObservation:
     async def test_a_save_landing_right_after_the_observation_is_re_read(
         self, state, monkeypatch, store
     ):
-        slot = _persisted_slot(state, f"o-{store}", ["u1", "a1"])
+        slot = await _persisted_slot(state, f"o-{store}", ["u1", "a1"])
         slot.append("user", "u2", "msg msg-u")
         real_observe = transcript_snapshot._observe
         observed: list[int] = []
@@ -940,8 +996,10 @@ class TestTheBudget:
     async def test_a_slot_that_never_settles_spends_every_attempt_then_refuses(
         self, state, purpose
     ):
-        slot = _persisted_slot(state, "i-churn", ["u1", "a1"])
-        reader = _Reader(*[_bump(slot, "generation")] * SNAPSHOT_ATTEMPTS)
+        slot = await _persisted_slot(state, "i-churn", ["u1", "a1"])
+        reader = _Reader(
+            *[_bump(slot, "older" if purpose is PAGE else "generation")] * SNAPSHOT_ATTEMPTS
+        )
 
         with pytest.raises(SnapshotUnstable) as raised:
             await read_consistent_transcript(
@@ -953,7 +1011,7 @@ class TestTheBudget:
 
     @pytest.mark.asyncio
     async def test_a_read_that_asks_to_go_again_spends_its_attempt(self, state):
-        slot = _persisted_slot(state, "i-again", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-again", ["u1", "a1"])
         asked = []
 
         async def _read(view):
@@ -974,13 +1032,13 @@ class TestTheWitness:
         [
             (FORK, {"boundary", "generation", "length", "older", "dirty"}),
             (TRANSFER, {"generation", "boundary", "length"}),
-            (PAGE, {"generation", "older", "durable_older"}),
+            (PAGE, {"older", "durable_older"}),
         ],
         ids=["fork", "transfer", "page"],
     )
     @pytest.mark.parametrize("field", _ALL_FIELDS)
     async def test_only_the_purposes_own_fields_must_hold_still(self, state, purpose, held, field):
-        slot = _persisted_slot(state, f"i-{field}", ["u1", "a1", "u2"])
+        slot = await _persisted_slot(state, f"i-{field}", ["u1", "a1", "u2"])
         # One row past the boundary, so a flush can advance it within the window.
         slot._disk_window_len = 2
         reader = _Reader(_bump(slot, field))
@@ -994,7 +1052,7 @@ class TestTheWitness:
 
     @pytest.mark.asyncio
     async def test_a_result_the_snapshot_will_not_return_is_discarded(self, state):
-        slot = _persisted_slot(state, "i-discard", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-discard", ["u1", "a1"])
         reader = _Reader(_bump(slot, "length"), result=object())
         discarded = []
 
@@ -1008,7 +1066,7 @@ class TestTheWitness:
 class TestTheTail:
     @pytest.mark.asyncio
     async def test_the_tail_is_the_window_past_the_persisted_boundary(self, state):
-        slot = _persisted_slot(state, "i-tail", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-tail", ["u1", "a1"])
         slot.append("user", "u2", "msg msg-u")
 
         snapshot = await read_consistent_transcript(
@@ -1022,7 +1080,7 @@ class TestTheTail:
     @pytest.mark.parametrize("purpose", [FORK, TRANSFER], ids=["fork", "transfer"])
     async def test_a_clean_window_past_the_boundary_is_still_owed(self, state, purpose):
         """The boundary alone decides: a flush that cleared ``_dirty`` owes the rest."""
-        slot = _persisted_slot(state, "i-clean-tail", ["u1", "a1", "u2"])
+        slot = await _persisted_slot(state, "i-clean-tail", ["u1", "a1", "u2"])
         slot._disk_window_len = 2
 
         snapshot = await read_consistent_transcript(
@@ -1033,7 +1091,7 @@ class TestTheTail:
 
     @pytest.mark.asyncio
     async def test_the_page_takes_no_tail(self, state):
-        slot = _persisted_slot(state, "i-notail", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-notail", ["u1", "a1"])
         slot.append("user", "u2", "msg msg-u")
 
         snapshot = await read_consistent_transcript(state, slot, PAGE, _Reader())
@@ -1042,7 +1100,7 @@ class TestTheTail:
 
     @pytest.mark.asyncio
     async def test_a_boundary_ahead_of_a_clean_window_has_nothing_owed(self, state):
-        slot = _persisted_slot(state, "i-clean-ahead", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-clean-ahead", ["u1", "a1"])
         slot._disk_window_len = 5
 
         snapshot = await read_consistent_transcript(
@@ -1053,7 +1111,7 @@ class TestTheTail:
 
     @pytest.mark.asyncio
     async def test_disk_longer_than_the_counters_is_a_capped_restore(self, state):
-        slot = _persisted_slot(state, "i-capped", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-capped", ["u1", "a1"])
         slot._resumed_count = 1
         slot.append("user", "u2", "msg msg-u")
         slot._disk_window_len = 9
@@ -1070,7 +1128,7 @@ class TestTheTail:
 
     @pytest.mark.asyncio
     async def test_counters_that_agree_with_disk_are_re_synced_then_re_read(self, state):
-        slot = _persisted_slot(state, "i-resync", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-resync", ["u1", "a1"])
         slot.append("user", "u2", "msg msg-u")
         slot._disk_window_len = 9
 
@@ -1095,7 +1153,7 @@ class TestTheTail:
 class TestAPendingRewrite:
     @pytest.mark.asyncio
     async def test_the_fork_saves_it_and_reads_after(self, state):
-        slot = _persisted_slot(state, "i-save", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-save", ["u1", "a1"])
         slot._pending_rewrite = True
 
         def _saved() -> None:
@@ -1113,7 +1171,7 @@ class TestAPendingRewrite:
     @pytest.mark.asyncio
     async def test_a_rewind_landing_inside_the_save_is_saved_again(self, state):
         """The save clears the flag it did not take; the generation is the witness."""
-        slot = _persisted_slot(state, "i-carry", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-carry", ["u1", "a1"])
         slot._pending_rewrite = True
 
         def _rewind_inside() -> None:
@@ -1133,7 +1191,7 @@ class TestAPendingRewrite:
 
     @pytest.mark.asyncio
     async def test_one_landing_during_the_fork_read_is_saved_on_the_next_attempt(self, state):
-        slot = _persisted_slot(state, "i-midsave", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-midsave", ["u1", "a1"])
 
         def _rewind() -> None:
             slot._pending_rewrite = True
@@ -1152,7 +1210,7 @@ class TestAPendingRewrite:
 
     @pytest.mark.asyncio
     async def test_the_transfer_refuses_it_before_and_after_the_read(self, state):
-        slot = _persisted_slot(state, "i-refuse", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-refuse", ["u1", "a1"])
         slot._pending_rewrite = True
         reader = _Reader()
 
@@ -1179,7 +1237,7 @@ class TestAPendingRewrite:
 
     @pytest.mark.asyncio
     async def test_the_page_reads_through_it(self, state):
-        slot = _persisted_slot(state, "i-through", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-through", ["u1", "a1"])
         slot._pending_rewrite = True
         slot._disk_window_len = 9
 
@@ -1191,7 +1249,7 @@ class TestAPendingRewrite:
 class TestTheTransferRules:
     @pytest.mark.asyncio
     async def test_a_dirty_slot_is_persisted_before_every_read(self, state):
-        slot = _persisted_slot(state, "i-flush", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-flush", ["u1", "a1"])
         slot.append("user", "u2", "msg msg-u")
 
         def _clean() -> None:
@@ -1206,7 +1264,7 @@ class TestTheTransferRules:
 
     @pytest.mark.asyncio
     async def test_an_edit_landing_inside_the_flush_spends_the_attempt(self, state):
-        slot = _persisted_slot(state, "i-reflush", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-reflush", ["u1", "a1"])
         slot.append("user", "u2", "msg msg-u")
         flushes = []
 
@@ -1224,7 +1282,7 @@ class TestTheTransferRules:
 
     @pytest.mark.asyncio
     async def test_a_rewind_landing_inside_the_flush_is_refused_before_the_read(self, state):
-        slot = _persisted_slot(state, "i-flushrewind", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-flushrewind", ["u1", "a1"])
         slot.append("user", "u2", "msg msg-u")
 
         async def _persist_while_a_rewind_lands() -> None:
@@ -1242,7 +1300,7 @@ class TestTheTransferRules:
 
     @pytest.mark.asyncio
     async def test_a_boundary_ahead_is_refused_before_any_read(self, state):
-        slot = _persisted_slot(state, "i-ahead", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-ahead", ["u1", "a1"])
         slot._disk_window_len = 9
         reader = _Reader()
 
@@ -1253,7 +1311,7 @@ class TestTheTransferRules:
 
     @pytest.mark.asyncio
     async def test_a_deleted_session_is_refused_before_and_after_the_read(self, state):
-        slot = _persisted_slot(state, "i-deleted", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-deleted", ["u1", "a1"])
         discarded = []
 
         def _delete() -> None:
@@ -1277,7 +1335,7 @@ class TestTheTransferRules:
 
     @pytest.mark.asyncio
     async def test_the_fork_and_the_page_leave_a_deleted_session_to_their_caller(self, state):
-        slot = _persisted_slot(state, "i-notprobed", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-notprobed", ["u1", "a1"])
         assert state.conversation_log.delete_session("dashboard:i-notprobed") is True
 
         for purpose in (FORK, PAGE):
@@ -1290,7 +1348,7 @@ class TestTheTransferRules:
 class TestTheCallables:
     @pytest.mark.asyncio
     async def test_what_a_callable_raises_reaches_the_caller_unchanged(self, state):
-        slot = _persisted_slot(state, "i-raise", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-raise", ["u1", "a1"])
         slot._pending_rewrite = True
 
         class _Refused(Exception):
@@ -1306,7 +1364,7 @@ class TestTheCallables:
 
     @pytest.mark.asyncio
     async def test_a_purpose_names_the_callables_it_needs(self, state):
-        slot = _persisted_slot(state, "i-needs", ["u1", "a1"])
+        slot = await _persisted_slot(state, "i-needs", ["u1", "a1"])
 
         with pytest.raises(TypeError, match="rewrite"):
             await read_consistent_transcript(state, slot, FORK, _Reader(), persist=_Saves())

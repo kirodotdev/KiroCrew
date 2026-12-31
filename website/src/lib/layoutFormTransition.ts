@@ -1,6 +1,7 @@
 import { flushSync } from 'react-dom'
 import { appPathname } from './basePath'
-import { openModalDialog } from '../guide/openModalDialog'
+import { modalDialogOpen } from '../guide/openModalDialog'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /**
  * Continuity across the phone/desktop form switch.
@@ -76,21 +77,6 @@ export function leadingEdge(root: HTMLElement = document.documentElement): 'left
   return dir === 'rtl' ? 'right' : 'left'
 }
 
-/** A modal dialog covers the page. Named view-transition snapshots paint above
- *  the root snapshot, and the dialog lives in the root one, so animating under
- *  it would draw the transcript and composer over the dialog for the length of
- *  the transition. `openModalDialog` is the shared ARIA test; a Radix dialog
- *  (`ui/dialog`) marks itself `role="dialog"` with `data-state="open"` instead,
- *  and a Radix popover, which renders the same pair inside its popper wrapper,
- *  is not modal. */
-function modalDialogOpen(): boolean {
-  if (openModalDialog()) return true
-  for (const el of document.querySelectorAll('[role="dialog"][data-state="open"]')) {
-    if (!el.closest('[data-radix-popper-content-wrapper]')) return true
-  }
-  return false
-}
-
 function prefersReducedMotion(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches === true
 }
@@ -124,6 +110,28 @@ function restoreFocus(prev: Element | null): void {
  *  `layout-morph.css` and plays the browser's default crossfade. */
 let morphGen = 0
 let clearMarks: (() => void) | null = null
+/** Animated switches whose update has not run yet. */
+let updatesPending = 0
+/** Bumped by the test reset, so a transition an earlier test started cannot count down this test's switches. */
+let resets = 0
+
+/** A form switch has started and its update has not run: the page still shows
+ *  the old form at the new viewport, so the panes are about to change width
+ *  again, and a width read now is not one the layout settles at. */
+export function layoutFormChangePending(): boolean {
+  return updatesPending > 0
+}
+
+/** Test seam: no transition in flight and no morph markers, as at load. */
+export function __resetLayoutFormTransitionForTests(): void {
+  clearMarks?.()
+  // Forward, never back to 0: a transition still settling from an earlier test
+  // must not match a generation this test starts.
+  morphGen += 1
+  updatesPending = 0
+  resets += 1
+}
+registerModuleStateReset(__resetLayoutFormTransitionForTests)
 
 export function runLayoutFormChange(apply: () => void, change: LayoutFormChange): void {
   if (!LIVE_CAUSES.has(change.cause) || document.visibilityState === 'hidden') { apply(); return }
@@ -136,6 +144,9 @@ export function runLayoutFormChange(apply: () => void, change: LayoutFormChange)
   }
 
   const start = (document as Document & { startViewTransition?: StartViewTransition }).startViewTransition
+  // Named view-transition snapshots paint above the root snapshot, and a
+  // dialog lives in the root one, so animating under an open dialog would draw
+  // the transcript and composer over it for the length of the transition.
   if (typeof start !== 'function' || prefersReducedMotion() || modalDialogOpen() || appPathname().startsWith('/embed/')) {
     update()
     return
@@ -160,14 +171,26 @@ export function runLayoutFormChange(apply: () => void, change: LayoutFormChange)
   }
   clearMarks = clear
   const cleanup = () => { if (gen === morphGen) clear() }
+  // Pending from here until the update runs, or until the transition settles
+  // should the engine never run it.
+  updatesPending++
+  let counted = false
+  const countedIn = resets
+  const done = () => {
+    if (counted) return
+    counted = true
+    if (countedIn === resets) updatesPending--
+  }
   let transition: ViewTransitionLike
   try {
-    transition = start.call(document, update)
+    transition = start.call(document, () => { done(); update() })
   } catch {
     // The API refused to start: switch at once, as without it.
     clear()
+    done()
     update()
     return
   }
+  transition.finished.then(done, done)
   transition.finished.then(cleanup, cleanup)
 }

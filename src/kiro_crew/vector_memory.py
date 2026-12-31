@@ -123,6 +123,7 @@ from kiro_crew.vector_memory_member import (  # noqa: F401
     read_member_database_identity,
 )
 from kiro_crew.vector_memory_runtime import bulk_ingest as _bulk_ingest
+from kiro_crew.vector_memory_runtime import consolidation_relevance as _consolidation_relevance
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache  # noqa: F401
 from kiro_crew.vector_memory_runtime import derived_state as _derived_state
 from kiro_crew.vector_memory_runtime import embedding as _embedding
@@ -137,6 +138,7 @@ from kiro_crew.vector_memory_runtime import migration as _migration
 from kiro_crew.vector_memory_runtime import recall as _recall
 from kiro_crew.vector_memory_runtime import retirement as _retirement
 from kiro_crew.vector_memory_runtime import semantic as _semantic
+from kiro_crew.vector_memory_runtime import semantic_insert as _semantic_insert
 from kiro_crew.vector_memory_runtime import (  # noqa: F401
     semantic_scoring_patch as _semantic_scoring_patch,
 )
@@ -341,9 +343,10 @@ def _semantic_scoring_max_bytes() -> int:
     try:
         # The standalone reader answers from the owner without loading the sub-agent
         # manager (about 1,000 modules), and follows a patch of the facade.
-        from kiro_crew.subagent_standalone import _available_memory_gb
+        from kiro_crew.subagent_standalone import _gateway_available_memory_gb
 
-        available_gb = _available_memory_gb()
+        # The set is held in this process, so its own cgroup bounds it.
+        available_gb = _gateway_available_memory_gb()
     except Exception:  # pragma: no cover - defensive; the probe must never raise here
         return floor
     if available_gb <= 0:  # unreadable probe -> fail safe to the floor
@@ -536,7 +539,12 @@ def _read_pooled(store: "VectorMemoryStore", sql: str, params: Sequence[object],
     held = getattr(lock, "held_by_current_thread", None)
     if held is None or held() or not store._readers.enabled:
         return _ON_SHARED_CONNECTION
-    if db.in_transaction and lock.acquire(blocking=False):
+    # Read ``in_transaction`` only under the lock. Since SQLite 3.54 it takes the
+    # connection's mutex while this thread holds the GIL, and a statement that calls
+    # a Python function (``memory_lower``) holds that mutex while it waits for the
+    # GIL. When another thread holds the lock, a locked section is running, so the
+    # read goes to the pool.
+    if lock.acquire(blocking=False):
         try:
             if db.in_transaction:
                 return _ON_SHARED_CONNECTION
@@ -609,6 +617,9 @@ class VectorMemoryStore:
         self._db: sqlite3.Connection | None = None
         # Whether _db's own close is kept from deleting the -wal (sqlite_wal.keep_wal_on_close).
         self._wal_kept_on_close = False
+        # The database path SQLite opened, and (st_dev, st_ino) of the -wal and -shm beside it;
+        # None when the file is not in WAL.
+        self._wal_files: tuple[str, tuple[tuple[int, int] | None, ...]] | None = None
         # POSIX permits replacing an open SQLite file. Private V2 stores hold a
         # shared lock outside the swappable store directory for the full
         # connection lifetime so startup restore can refuse rather than move a
@@ -717,6 +728,11 @@ class VectorMemoryStore:
         # connection swaps, which keeps two connections' tokens apart (see count_cache).
         self._count_cache: dict[str, tuple[object, object]] = {}
         self._count_cache_ignored = 0
+        # Rows a lesson tier change wrote, which only the fact-row token leaves out.
+        self._fact_rows_ignored = 0
+        # The single-flight fills running now, by entry name (see count_cache).
+        self._count_cache_fills: dict[str, _count_cache._Fill] = {}
+        self._count_cache_fill_guard = threading.Lock()
         self._connection_generation = 0
         # Retrieval tunables above are copies of the memory.* config, so a write to
         # config.json reaches them only through reconfigure(). Registered here (the
@@ -772,6 +788,7 @@ class VectorMemoryStore:
     embed_episodic = _episodic_write.embed_episodic
     write_episodic = _episodic_write.write_episodic
     write_episodic_outcome = _episodic_write.write_episodic_outcome
+    duplicate_episode_id = _episodic_write.duplicate_episode_id
     has_episodic_text = _episodic_write.has_episodic_text
     restore_episodic = _episodic_write.restore_episodic
     delete_episodic = _episodic_write.delete_episodic
@@ -783,11 +800,17 @@ class VectorMemoryStore:
     write_lesson = _lesson_write.write_lesson
     embed_lesson = _lesson_write.embed_lesson
     update_lesson_applies = _lesson_write.update_lesson_applies
+    update_lesson_trigger = _lesson_write.update_lesson_trigger
 
     # ── bound from vector_memory_runtime/bulk_ingest.py ──
     migrate_from_markdown = _bulk_ingest.migrate_from_markdown
     import_memory = _bulk_ingest.import_memory
     promote_episodic_patterns = _bulk_ingest.promote_episodic_patterns
+
+    # ── bound from vector_memory_runtime/consolidation_relevance.py ──
+    score_consolidation_rows = _consolidation_relevance.score_consolidation_rows
+    consolidation_rotation_cursor = _consolidation_relevance.consolidation_rotation_cursor
+    advance_consolidation_rotation = _consolidation_relevance.advance_consolidation_rotation
 
     # ── bound from vector_memory_lifecycle.py ──
     _secret_bearing_files = _lifecycle._secret_bearing_files
@@ -799,6 +822,7 @@ class VectorMemoryStore:
     _crew_stamps_missing = _lifecycle._crew_stamps_missing
     _stamp_crew_lineage = _lifecycle._stamp_crew_lineage
     close = _lifecycle.close
+    reopen_if_wal_unlinked = _lifecycle.reopen_if_wal_unlinked
     _release_store_use_lock = _lifecycle._release_store_use_lock
 
     # ── bound from vector_memory_member.py ──
@@ -820,6 +844,7 @@ class VectorMemoryStore:
     _require_facets = _inventory._require_facets
     list_by_facets = _inventory.list_by_facets
     count_by_facet = _inventory.count_by_facet
+    attach_export_facets = _inventory.attach_export_facets
     memory_stats = _inventory.memory_stats
 
     # ── bound from vector_memory_semantic_write.py ──
@@ -850,7 +875,9 @@ class VectorMemoryStore:
         prefixes = list(_BUILTIN_PREFIXES)
         extra = getattr(memory_cfg, "semantic_keys", None)
         if extra:
-            prefixes.extend(extra)
+            # A config load keeps an entry that is not a string for this reader
+            # to check, and a key is matched against strings only.
+            prefixes.extend(p for p in extra if isinstance(p, str))
         self._prefixes = prefixes
         # The resident episodic scoring set carries the decay rates it was built
         # with, so a rate change makes it stale even though no row moved.
@@ -1017,8 +1044,9 @@ class VectorMemoryStore:
         offset: int = 0,
         *,
         q: str = "",
-        after_key: str | None = None,
+        after_key: str | bytes | None = None,
         exclude_lessons: bool = False,
+        consolidation_columns: bool = False,
     ) -> list[dict]:
         """Get active semantic memory entries."""
         return _semantic.get_all_semantic(
@@ -1028,6 +1056,7 @@ class VectorMemoryStore:
             q=q,
             after_key=after_key,
             exclude_lessons=exclude_lessons,
+            consolidation_columns=consolidation_columns,
         )
 
     def _stamp_facets(self, item_id: str, facets: "memory_schema.MemoryFacets | None") -> None:
@@ -1061,6 +1090,7 @@ class VectorMemoryStore:
         retirement_embedding: list[float] | None = None,
         retirement_embedding_resolved: bool = False,
         retirement_value_json: str | None = None,
+        proposals: list[tuple[int, bool]] | None = None,
     ) -> tuple[SemanticRejectCode, str] | None:
         """Write a semantic memory entry with full validation pipeline."""
         return _semantic.write_value(
@@ -1080,6 +1110,7 @@ class VectorMemoryStore:
             retirement_embedding=retirement_embedding,
             retirement_embedding_resolved=retirement_embedding_resolved,
             retirement_value_json=retirement_value_json,
+            proposals=proposals,
         )
 
     def set_semantic_if_absent(
@@ -1090,9 +1121,24 @@ class VectorMemoryStore:
         source: str,
         *,
         facets: "memory_schema.MemoryFacets | None" = None,
+        metadata: dict | None = None,
+        before_commit: "Callable[[str], None] | None" = None,
+        revive_forgotten: bool = False,
+        after_commit: "list[Callable[[], None]] | None" = None,
     ) -> str:
         """Insert a semantic value without replacing a concurrent native write."""
-        return _semantic.insert_if_absent(self, key, value, confidence, source, facets=facets)
+        return _semantic_insert.insert_if_absent(
+            self,
+            key,
+            value,
+            confidence,
+            source,
+            facets=facets,
+            metadata=metadata,
+            before_commit=before_commit,
+            revive_forgotten=revive_forgotten,
+            after_commit=after_commit,
+        )
 
     def propose_semantic_delete(self, key: str, source: str) -> bool:
         """An inferred deletion is a review proposal, never owner authorization."""
@@ -1104,6 +1150,7 @@ class VectorMemoryStore:
         source: str,
         *,
         expect_value_json: str | None = None,
+        refuse_source: str | None = None,
         superseded_by: str | None = None,
         supersede_reason: str | None = None,
     ) -> bool:
@@ -1113,12 +1160,13 @@ class VectorMemoryStore:
             key,
             source,
             expect_value_json=expect_value_json,
+            refuse_source=refuse_source,
             superseded_by=superseded_by,
             supersede_reason=supersede_reason,
         )
 
-    def _retire_one_episodic(self, mem_id: str, text: str, superseded_by: str) -> None:
-        """Tombstone one episode as superseded, recording enough to undo it."""
+    def _retire_one_episodic(self, mem_id: str, text: str, superseded_by: str | None) -> None:
+        """Tombstone one episode as superseded, recording enough to undo it; the caller commits."""
         return _retirement.retire_one_episodic(self, mem_id, text, superseded_by)
 
     def _retire_stale_episodic(
@@ -1236,7 +1284,6 @@ class VectorMemoryStore:
 
     # ── Episodic CRUD ──
 
-    @timed("vector", "search")
     def _episodic_relevance_threshold(self, text: str, *, instructed: bool = False) -> float:
         """Minimum RAW cosine for a memory to be admitted as relevant context."""
         return _episodic_search.episodic_relevance_threshold(self, text, instructed=instructed)
@@ -1247,6 +1294,7 @@ class VectorMemoryStore:
         """Drop candidates below the length-aware raw-cosine relevance gate."""
         return _episodic_search.filter_by_relevance(self, candidates, instructed=instructed)
 
+    @timed("vector", "search")
     def search_episodic(
         self,
         query_embedding: list[float] | None = None,
@@ -1260,6 +1308,7 @@ class VectorMemoryStore:
         conversation_id: str = "",
         session_affinity: float = 0.0,
         recency_boost: float = 0.0,
+        above_cosine: float | None = None,
     ) -> list[dict]:
         """Search episodic memories by vector similarity with decay scoring."""
         return _episodic_search.search_episodic(
@@ -1274,6 +1323,7 @@ class VectorMemoryStore:
             conversation_id=conversation_id,
             session_affinity=session_affinity,
             recency_boost=recency_boost,
+            above_cosine=above_cosine,
         )
 
     def _search_episodic_v2(
@@ -1310,10 +1360,19 @@ class VectorMemoryStore:
         mmr: bool = True,
         tag_filter: list[str] | None = None,
         relevance_filter: bool = False,
+        *,
+        above_cosine: float | None = None,
     ) -> list[dict]:
         """Cosine similarity search using embeddings stored in SQLite."""
         return _episodic_search.sqlite_vector_search(
-            self, query_embedding, query_text, limit, mmr, tag_filter, relevance_filter
+            self,
+            query_embedding,
+            query_text,
+            limit,
+            mmr,
+            tag_filter,
+            relevance_filter,
+            above_cosine=above_cosine,
         )
 
     def _semantic_scoring_set(self) -> _SemanticScoringSet | None:
@@ -1339,10 +1398,20 @@ class VectorMemoryStore:
         now: datetime,
         *,
         instructed: bool = False,
+        above_cosine: float | None = None,
     ) -> list[dict]:
         """Score, filter and rank from the resident set; resolve winner bodies."""
         return _episodic_search.rank_from_scoring_set(
-            self, scoring, q, limit, mmr, tag_filter, relevance_filter, now, instructed=instructed
+            self,
+            scoring,
+            q,
+            limit,
+            mmr,
+            tag_filter,
+            relevance_filter,
+            now,
+            instructed=instructed,
+            above_cosine=above_cosine,
         )
 
     def _episodic_candidate(self, r: sqlite3.Row, cosine_sim: float, now: datetime) -> dict:
@@ -1421,10 +1490,13 @@ class VectorMemoryStore:
 
         V1: an access timestamp on episodic rows, debounced per row. V2: any
         ``memory_items`` ids, noted in the caller's ``memory_usage`` collection.
+        Neither inside ``memory_usage.untracked()``.
         """
-        if self.algorithm_version == "v2":
-            from kiro_crew import memory_usage
+        from kiro_crew import memory_usage
 
+        if memory_usage.is_untracked():
+            return None
+        if self.algorithm_version == "v2":
             memory_usage.note(self, mem_ids)
             return None
         return _episodic_search.touch_last_accessed(self, mem_ids)
@@ -1453,9 +1525,11 @@ class VectorMemoryStore:
         """Whether any active row decodes to RENDERABLE lesson data, ignoring scope."""
         return _lessons.has_any_lesson(self)
 
-    def get_lessons(self, limit: int | None = None, offset: int = 0) -> list[dict]:
-        """Return lesson.* entries ordered by most recently updated."""
-        return _lessons.get_lessons(self, limit, offset)
+    def get_lessons(
+        self, limit: int | None = None, offset: int = 0, *, after_key: str | None = None
+    ) -> list[dict]:
+        """Return lesson.* entries ordered by most recently updated, or by key after one."""
+        return _lessons.get_lessons(self, limit, offset, after_key=after_key)
 
     def count_lessons(self) -> int:
         """Return the number of live lessons without materializing them."""
@@ -1493,6 +1567,7 @@ class VectorMemoryStore:
         lesson_fold: str = "off",
         relevance_rule: str = "off",
         lesson_topic_index: str = "off",
+        exclude_keys: frozenset[str] = frozenset(),
     ) -> str:
         """Format lessons for prompt injection, most relevant first."""
         from kiro_crew import recall_pool as _recall_pool  # circular import at module level
@@ -1512,6 +1587,7 @@ class VectorMemoryStore:
                 lesson_fold,
                 relevance_rule,
                 lesson_topic_index,
+                exclude_keys,
             )
             pooled = _recall_pool.offload(self, "lessons", job_args)
             if pooled is not None:
@@ -1530,6 +1606,7 @@ class VectorMemoryStore:
             lesson_fold=lesson_fold,
             relevance_rule=relevance_rule,
             lesson_topic_index=lesson_topic_index,
+            exclude_keys=exclude_keys,
         )
 
     def turn_lessons(

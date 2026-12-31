@@ -1,5 +1,5 @@
-"""The Windows path budget: a payload file the previous version's uninstaller
-cannot move out of the way abandons the update, so the budget fails the build."""
+"""The Windows path budget: a payload file the installer cannot unpack beside an
+installed version stops the update, so the budget fails the build."""
 
 from __future__ import annotations
 
@@ -23,9 +23,10 @@ try:
 finally:
     sys.dont_write_bytecode = _PREVIOUS_DONT_WRITE_BYTECODE
 
-BUILD_WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
 INSTALLER_SCRIPT = ROOT / ".github" / "scripts" / "test-windows-installer.ps1"
 BUILD_DESKTOP = ROOT / "packaging" / "build-desktop.sh"
+TREE_STEPS = ROOT / "packaging" / "desktop-bytecode.sh"
+INSTALLER_SWITCH = ROOT / "website" / "electron" / "build" / "installer-switch.nsh"
 PREFIX = "resources\\backend-dist\\kirocrew-backend"
 
 
@@ -46,16 +47,21 @@ def _relative_of_length(length: int) -> str:
 
 
 def test_budget_arithmetic() -> None:
-    # 259 usable characters, minus C:\Users\<20-character profile>\AppData\Local\Temp
-    # (48), minus \nsaXXXX.tmp\old-install\ (25: NSIS's three-letter temp prefix,
-    # up to four hex digits and .tmp).
-    assert MODULE.TEMP_ALLOWANCE == 48
-    assert MODULE.MOVE_DIRECTORY == 25
-    assert MODULE.RELATIVE_PATH_BUDGET == 186
-    # A directory: 247 (CreateDirectoryW's 248 less the NUL, KIRO_MAX_MOVE_DIR),
-    # less the same 48 and 25.
+    # 259 usable characters, minus C:\Users\<32-character profile>\AppData\Local\
+    # Programs\KiroCrew Nightly (81), minus \.0\ (4).
+    assert MODULE.INSTALL_ROOT_ALLOWANCE == 81
+    assert MODULE.UNPACK_DIRECTORY == 4
+    assert MODULE.RELATIVE_PATH_BUDGET == 174
+    # A directory: 247 (CreateDirectoryW's 248 less the NUL), less the same 81 and 4.
     assert MODULE.MAX_USABLE_DIRECTORY == 247
-    assert MODULE.DIRECTORY_BUDGET == 174
+    assert MODULE.DIRECTORY_BUDGET == 162
+
+
+def test_the_installer_unpacks_only_where_the_budget_fits() -> None:
+    switch = INSTALLER_SWITCH.read_text(encoding="utf-8")
+    longest = re.search(r"^!define KIRO_MAX_ROOT (\d+)$", switch, re.M)
+    assert longest is not None
+    assert int(longest.group(1)) == MODULE.INSTALL_ROOT_ALLOWANCE
 
 
 def _directory_of_length(length: int) -> str:
@@ -89,7 +95,7 @@ def test_prune_caches_drops_a_cache_in_a_directory_over_the_directory_budget(
     tmp_path: Path,
 ) -> None:
     # The cache's own path is within the file budget; its directory is not, so
-    # the uninstaller cannot create it and the installer deletes the cache.
+    # the installer could not create it.
     cache_dir = _directory_of_length(MODULE.DIRECTORY_BUDGET + 1 - len("\\__pycache__"))
     cache = _file_at(tmp_path, cache_dir + "\\__pycache__\\m.pyc")
     source = _file_at(tmp_path, cache_dir + "\\m.py")
@@ -117,13 +123,13 @@ def test_a_path_over_the_budget_fails_and_is_named(
     _file_at(tmp_path, deep)
     assert MODULE.main(["--root", str(tmp_path), "--prefix", PREFIX]) == 1
     err = capsys.readouterr().err
-    assert "1 path(s) exceed the 186-character budget" in err
+    assert "1 path(s) exceed the 174-character budget" in err
     assert f"{MODULE.RELATIVE_PATH_BUDGET + 1}: {PREFIX}\\{deep}" in err
 
 
 def test_the_prefix_counts_toward_the_budget(tmp_path: Path) -> None:
     # Measured from the install root the same file is under budget; measured as
-    # the bundled backend it is over, because the prefix is part of the move.
+    # the bundled backend it is over, because the prefix is part of the path.
     relative = _relative_of_length(MODULE.RELATIVE_PATH_BUDGET + 1)
     _file_at(tmp_path, relative)
     assert MODULE.main(["--root", str(tmp_path)]) == 0
@@ -131,8 +137,7 @@ def test_the_prefix_counts_toward_the_budget(tmp_path: Path) -> None:
 
 
 def test_the_unpruned_test_bytecode_file_is_over_budget(tmp_path: Path) -> None:
-    # The deepest file an unpruned payload carries, which the previous version's
-    # uninstaller cannot move on the Windows runner: 201 characters below the
+    # The deepest file an unpruned payload carries: 201 characters below the
     # install root.
     deep = (
         "Lib\\site-packages\\kiro_crew\\apps\\builtins\\aws_control\\crew\\packaging\\tests\\"
@@ -147,12 +152,9 @@ def test_an_empty_root_fails(tmp_path: Path) -> None:
     assert MODULE.main(["--root", str(tmp_path)]) == 1
 
 
-# The cache from the field report, which the release build's precompile pass
-# wrote and 0.12.1 and 0.12.2 shipped: 201 characters below the install root.
-LARK_MODEL = ntpath.join(
-    "Lib", "site-packages", "lark_oapi", "api", "security_and_compliance", "v2", "model"
-)
-LARK_STEM = "p2_security_and_compliance_device_apply_record_device_apply_event_v2"
+# A cache 0.13.0 installs: 181 characters below the install root, its source 156.
+LARK_MODEL = ntpath.join("Lib", "site-packages", "lark_oapi", "api", "application", "v6", "model")
+LARK_STEM = "contacts_range_suggest_application_app_version_response_body"
 LARK_CACHE = ntpath.join(LARK_MODEL, "__pycache__", f"{LARK_STEM}.cpython-312.pyc")
 LARK_SOURCE = ntpath.join(LARK_MODEL, f"{LARK_STEM}.py")
 
@@ -160,7 +162,7 @@ LARK_SOURCE = ntpath.join(LARK_MODEL, f"{LARK_STEM}.py")
 def test_prune_caches_drops_an_over_budget_cache_and_keeps_its_source(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert len(ntpath.join(PREFIX, LARK_CACHE)) == 201
+    assert len(ntpath.join(PREFIX, LARK_CACHE)) == 181
     assert len(ntpath.join(PREFIX, LARK_SOURCE)) <= MODULE.RELATIVE_PATH_BUDGET
     deep_cache = _file_at(tmp_path, LARK_CACHE)
     source = _file_at(tmp_path, LARK_SOURCE)
@@ -172,7 +174,7 @@ def test_prune_caches_drops_an_over_budget_cache_and_keeps_its_source(
     assert MODULE.main(["--root", str(tmp_path), "--prefix", PREFIX, "--prune-caches"]) == 0
     assert not deep_cache.exists()
     assert source.exists() and shallow_cache.exists()
-    assert f"201: {PREFIX}\\{LARK_CACHE}" in capsys.readouterr().out
+    assert f"181: {PREFIX}\\{LARK_CACHE}" in capsys.readouterr().out
 
 
 def test_prune_caches_still_fails_on_any_other_over_budget_file(tmp_path: Path) -> None:
@@ -200,10 +202,15 @@ def test_is_bytecode_cache(relative: str, expected: bool) -> None:
     assert MODULE.is_bytecode_cache(relative) is expected
 
 
-def test_the_release_build_prunes_and_checks_after_precompiling() -> None:
-    release = BUILD_DESKTOP.read_text(encoding="utf-8")
-    start = release.index("build_backend_windows() {")
+def test_a_windows_tree_is_pruned_and_checked_after_precompiling() -> None:
+    """Without the prune pip's bytecode for every installed test tree ships, and those are
+    the deepest files. The release and build.yml's payload run this same function
+    (``test_pack_python_modules.py`` pins that)."""
+    release = TREE_STEPS.read_text(encoding="utf-8")
+    start = release.index("finish_windows_backend() {")
     release = release[start : release.index("\n}\n", start)]
+    for pruned in ("-name __pycache__ -prune", "\\( -name tests -o -name test \\)"):
+        assert release.index(pruned) < release.index("precompile_windows.py")
     check = release.index(
         'check_windows_path_budget.py" \\\n'
         "    --root \"$out\" --prefix 'resources\\backend-dist\\kirocrew-backend' --prune-caches"
@@ -228,40 +235,6 @@ def test_the_windows_kas_stage_is_trimmed_and_checked() -> None:
     assert stage.index("kas_notices.py") < windows < check
 
 
-def test_the_windows_jobs_run_the_gate() -> None:
-    workflow = BUILD_WORKFLOW.read_text(encoding="utf-8")
-    assert re.search(
-        r"packaging/check_windows_path_budget\.py --root \$out --prefix \"resources\\backend-dist\\kirocrew-backend\"",
-        workflow,
-    ), "the CI payload is not measured against the path budget"
+def test_the_installed_tree_is_measured_too() -> None:
     script = INSTALLER_SCRIPT.read_text(encoding="utf-8")
-    assert (
-        "check_windows_path_budget.py" in script
-    ), "the installed tree is not measured against the path budget"
-
-
-def test_the_ci_payload_is_pruned_like_the_release_payload() -> None:
-    """build.yml's assembly mirrors build_backend_windows's prune before precompiling.
-
-    Without it pip's bytecode for every installed test tree ships in the CI
-    payload, and those are its deepest files.
-    """
-
-    release = BUILD_DESKTOP.read_text(encoding="utf-8")
-    start = release.index("build_backend_windows() {")
-    release = release[start : release.index("\n}\n", start)]
-    assert "-name __pycache__ -prune" in release
-    assert "\\( -name tests -o -name test \\)" in release
-    removed = re.search(r"rm -rf (Lib/test .*?)\s*\\\n\s*2>/dev/null", release, re.S)
-    assert removed is not None
-    release_dirs = {p.replace("/", "\\") for p in re.split(r"[\s\\]+", removed.group(1)) if p}
-
-    workflow = BUILD_WORKFLOW.read_text(encoding="utf-8")
-    assert '-Filter "__pycache__"' in workflow
-    assert '$_.Name -eq "tests" -or $_.Name -eq "test"' in workflow
-    ci_dirs = set(re.findall(r'"((?:Lib|include|libs|tcl)[^"]*)"', workflow))
-    assert release_dirs <= ci_dirs, f"the CI prune misses {sorted(release_dirs - ci_dirs)}"
-    # Pruned before the precompile pass, or it would delete the shipped closure.
-    assert workflow.index('-Filter "__pycache__"') < workflow.index(
-        "precompile_windows.py --root $out"
-    )
+    assert "check_windows_path_budget.py" in script

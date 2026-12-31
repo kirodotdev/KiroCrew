@@ -18,6 +18,7 @@ from body_stream_helpers import attach_body
 from kiro_crew.dashboard.handlers import cron
 from kiro_crew.dashboard.handlers import cron_lesson_supersede as supersede
 from kiro_crew.history import ConversationLog
+from kiro_crew.lesson_events import LESSON_SOURCE_CONSOLIDATION, LESSON_SOURCE_USER
 from kiro_crew.lesson_validation import LESSON_APPLIES_ON_TOPIC
 from kiro_crew.mcp_tools import learn
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -43,7 +44,13 @@ async def test_the_saving_session_is_told_once_what_its_sweep_removed(next_call:
     vs.get_lessons.return_value = []
     vs.count_lessons.return_value = 0
     vs.find_contradiction_candidates.return_value = [
-        {"key": key, "rule": rule, "similarity": 0.6, "applies": LESSON_APPLIES_ON_TOPIC}
+        {
+            "key": key,
+            "rule": rule,
+            "similarity": 0.6,
+            "applies": LESSON_APPLIES_ON_TOPIC,
+            "source": LESSON_SOURCE_CONSOLIDATION,
+        }
         for key, rule in (("lesson.old", f"{_REMOVED} {_TOKEN}"), ("lesson.kept", _KEPT))
     ]
     # Both are called contradictory, but the row under ``lesson.kept`` changed while
@@ -118,6 +125,59 @@ async def test_the_saving_session_is_told_once_what_its_sweep_removed(next_call:
     assert _TOKEN not in told
     assert _KEPT not in told
     assert "REMOVED" not in render(await route("dashboard:ui", save=save))
+
+
+@pytest.mark.asyncio
+async def test_a_lesson_a_person_wrote_is_not_swept_and_no_notice_follows() -> None:
+    state = MagicMock()
+    state._background_tasks = set()
+    state.conversation_log = ConversationLog()
+    vs = MagicMock()
+    vs.algorithm_version = "v1"
+    vs.embed_lesson.return_value = [0.1] * 384
+    vs.write_lesson.return_value = LessonWriteResult(LessonWriteOutcome.INSERTED)
+    vs.get_lessons.return_value = []
+    vs.count_lessons.return_value = 0
+    vs.find_contradiction_candidates.return_value = [
+        {
+            "key": "lesson.old",
+            "rule": _REMOVED,
+            "similarity": 0.6,
+            "applies": LESSON_APPLIES_ON_TOPIC,
+            "source": LESSON_SOURCE_USER,
+        }
+    ]
+    vs.delete_semantic.return_value = True
+
+    async def route(save: bool) -> dict:
+        request = MagicMock()
+        request.app = {"state": state}
+        request.headers = {"X-Session-Key": "dashboard:ui"}
+        request.query = {}
+        request.get = {"internal_auth": True}.get
+        attach_body(request, {"rule": _CAUSE, "category": "knowledge"})
+        with (
+            patch.object(cron, "_get_memory", return_value=MagicMock(vector_store=vs)),
+            patch.object(cron, "_is_restricted_session", return_value=False),
+            patch.object(cron, "_blocks_reads_session", return_value=False),
+            patch.object(
+                cron, "resolve_lesson_memory_store", new=AsyncMock(return_value=(None, None))
+            ),
+            patch.object(cron, "_get_active_workspace", return_value="default"),
+            patch.object(
+                cron, "_classify_contradiction", new=AsyncMock(return_value="CONTRADICTORY")
+            ),
+            patch.object(cron, "_sel"),
+        ):
+            resp = await (cron.api_lessons_create if save else cron.api_lessons)(request)
+            for task in list(state._background_tasks):
+                await task
+        assert resp.status == 200
+        return json.loads(resp.text)
+
+    await route(save=True)
+    vs.delete_semantic.assert_not_called()
+    assert "swept" not in await route(save=False)
 
 
 def test_a_notice_the_cap_evicts_still_reaches_its_session_as_a_count(

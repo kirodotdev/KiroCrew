@@ -31,9 +31,11 @@ const CHAIN_TIMEOUT_MS = 5_000
 
 const SIGNED_OUT = { authenticated: false, provider: null, identity: null, transport: 'device' }
 
-function setup({ backend = 'kas', needs = true, moves = false, signedIn = false } = {}) {
+function setup({ backend = 'kas', needs = true, moves = false, signedIn = false, keyIgnored = false } = {}) {
   kirocrewConfig.mockResolvedValue({ agent: { acp_backend: backend } } as never)
-  kasBundleStatus.mockResolvedValue({ chat_needs_sign_in: needs, sign_in_moves_to_engine: moves } as never)
+  kasBundleStatus.mockResolvedValue(
+    { chat_needs_sign_in: needs, sign_in_moves_to_engine: moves, api_key_ignored: keyIgnored } as never,
+  )
   kasLoginStatus.mockResolvedValue(
     (signedIn ? { ...SIGNED_OUT, authenticated: true, provider: 'Google', identity: 'social' } : SIGNED_OUT) as never,
   )
@@ -60,12 +62,29 @@ describe('KiroSignInPrompt', () => {
     // Config -> engine status: the prompt's frame.
     expect(await screen.findByTestId('kiro-sign-in-prompt', {}, { timeout: CHAIN_TIMEOUT_MS })).toBeInTheDocument()
     expect(screen.getByTestId('kiro-sign-in-prompt')).toHaveTextContent('Sign in to Kiro Crew once')
+    // No KIRO_API_KEY set: nothing about a key.
+    expect(screen.queryByTestId('kiro-sign-in-prompt-api-key-ignored')).toBeNull()
     // One button; the four choices live in the shared dialog it opens.
     expect(screen.queryByText('Continue with Google')).toBeNull()
     fireEvent.click(screen.getByTestId('kiro-sign-in-open'))
     // Sign-in status (the dialog's flow) answers signed out: the choices show.
     expect(await screen.findByText('Continue with Google', {}, { timeout: CHAIN_TIMEOUT_MS })).toBeInTheDocument()
     expect(screen.getByTestId('kiro-sign-in-dialog')).toBeInTheDocument()
+  })
+
+  it('a KIRO_API_KEY the engine is started without: names the setting that signs in with it', async () => {
+    // The next chat runs on the built-in engine, nothing is stored here and
+    // agent.kas_api_key_sign_in is off: the dialog has no way to enter a key, so
+    // the strip says how to use the one that is set.
+    setup({ keyIgnored: true })
+    renderWithProviders(<KiroSignInPrompt />)
+    const hint = await screen.findByTestId('kiro-sign-in-prompt-api-key-ignored', {}, { timeout: CHAIN_TIMEOUT_MS })
+    expect(hint).toHaveTextContent(
+      'KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set agent.kas_api_key_sign_in to true and restart Kiro Crew.',
+    )
+    // The sign-in stays offered beside it.
+    expect(screen.getByTestId('kiro-sign-in-prompt')).toHaveTextContent('Sign in to Kiro Crew once')
+    expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
   })
 
   it("reporters' setup: shows nothing when a sign-in would only move chats to the built-in engine", async () => {

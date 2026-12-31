@@ -70,6 +70,29 @@ TOKEN = "t" * 64
 RUNTIME_PID, OTHER_RUNTIME_PID = unallocatable_pids(2)
 
 
+def _stub_entry(server: str, agent: str, work_dir: Path) -> dict[str, Any]:
+    """A rewritten stub entry that reaches gatewayd: marked, its flags in one envelope."""
+    from kiro_crew.mcp_gateway import STUB_MODULE
+    from kiro_crew.mcp_gateway.hashing import STUB_FLAGS_FLAG, encode_target_args
+    from kiro_crew.mcp_gateway.rewriter_launch import _WRAPPER_MARKER
+
+    flags = [
+        "--server",
+        server,
+        "--agent",
+        agent,
+        "--target-command",
+        "node",
+        "--work-dir",
+        str(work_dir),
+    ]
+    return {
+        _WRAPPER_MARKER: True,
+        "command": sys.executable,
+        "args": ["-m", STUB_MODULE, f"{STUB_FLAGS_FLAG}={encode_target_args(flags)}"],
+    }
+
+
 @pytest.fixture(autouse=True)
 def _clean_globals(_floor_monkeypatch, tmp_path):
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
@@ -376,10 +399,8 @@ async def test_a_holder_registered_by_the_gateway_keeps_the_resolved_agent(
 def test_stub_entry_agents_reads_every_stub_entry(tmp_path) -> None:
     """A marked kiro-agent-JSON entry and an ACP entry that runs the stub module
     both bind their ``--agent``; an unrelated server's own flags do not."""
-    from kiro_crew.mcp_gateway.rewriter_spec import _refusing_stub_entry
-
-    stub_x = _refusing_stub_entry(server_name="a", agent_name="x", work_dir=tmp_path)
-    stub_y = _refusing_stub_entry(server_name="b", agent_name="y", work_dir=tmp_path)
+    stub_x = _stub_entry("a", "x", tmp_path)
+    stub_y = _stub_entry("b", "y", tmp_path)
     params = {
         "mcpServers": [
             # ACP array element: the marker is dropped, the stub module stays.
@@ -434,12 +455,23 @@ async def test_every_claim_sends_the_binding_again(monkeypatch) -> None:
 
 def test_stub_entry_agents_reads_a_rewritten_stub_entry(tmp_path) -> None:
     """The rewriter packs ``--server`` / ``--agent`` into the stub-flags envelope."""
-    from kiro_crew.mcp_gateway.rewriter_spec import _refusing_stub_entry
-
-    entry = _refusing_stub_entry(server_name=SERVER, agent_name=OWN_AGENT, work_dir=tmp_path)
+    entry = _stub_entry(SERVER, OWN_AGENT, tmp_path)
     assert "--agent" not in entry["args"], "premise: the flags are inside the envelope"
     params = {"mcpServers": [{"name": SERVER, "command": entry["command"], "args": entry["args"]}]}
     assert claim_mod.stub_entry_agents(params) == frozenset({OWN_AGENT})
+
+
+def test_a_refusing_stub_binds_no_agent(tmp_path) -> None:
+    """A ``--refuse`` stub opens no connection to gatewayd, so no stub of it is
+    served an agent's env and gatewayd waits on none: it binds no agent."""
+    from kiro_crew.mcp_gateway.rewriter_spec import _refusing_stub_entry
+
+    refusing = _refusing_stub_entry(server_name="held", agent_name=OWN_AGENT, work_dir=tmp_path)
+    held = {"name": "held", "command": refusing["command"], "args": refusing["args"]}
+    assert claim_mod.stub_entry_agents({"mcpServers": [held]}) == frozenset()
+    live = _stub_entry(SERVER, OWN_AGENT, tmp_path)
+    served = {"name": SERVER, "command": live["command"], "args": live["args"]}
+    assert claim_mod.stub_entry_agents({"mcpServers": [held, served]}) == frozenset({OWN_AGENT})
 
 
 @pytest.mark.asyncio
@@ -450,7 +482,6 @@ async def test_the_binding_is_sent_before_the_request_that_starts_the_stubs(
     from types import SimpleNamespace
 
     from kiro_crew.acp import client_transport
-    from kiro_crew.mcp_gateway.rewriter_spec import _refusing_stub_entry
 
     order: list[str] = []
 
@@ -476,7 +507,7 @@ async def test_the_binding_is_sent_before_the_request_that_starts_the_stubs(
         _mcp_gateway_socket="/s",
         _next_req_id=_next_req_id,
     )
-    stub = _refusing_stub_entry(server_name="a", agent_name=OWN_AGENT, work_dir=tmp_path)
+    stub = _stub_entry("a", OWN_AGENT, tmp_path)
     params = {"mcpServers": [{"name": "a", "command": stub["command"], "args": stub["args"]}]}
     with pytest.raises(_Written):
         await client_transport._send_request(client, method, params)
@@ -693,6 +724,20 @@ def test_the_daemon_binding_table_drops_the_oldest_live_one_with_a_warning(
     assert "tok-b" not in warnings[0], "the bearer token itself is never logged"
 
 
+@pytest.mark.parametrize(
+    ("registered", "expected"),
+    [("gen-1", frozenset({OWN_AGENT})), ("gen-2", frozenset()), (None, frozenset())],
+)
+def test_a_tokened_agent_binding_needs_the_same_register_time_token(
+    registered: str | None, expected: frozenset[str]
+) -> None:
+    """A register-time token that could not be read cannot show the pid still
+    names the process the binding was made for, so it resolves no agents."""
+    gw._AGENT_BINDINGS.clear()
+    gw._bind_agents(TOKEN, frozenset({OWN_AGENT}), RUNTIME_PID, "gen-1")
+    assert gw._token_agents(TOKEN, [RUNTIME_PID], {RUNTIME_PID: registered}) == expected
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("reply", "expected"),
@@ -800,7 +845,6 @@ async def test_launch_mounted_stubs_are_bound_from_the_launch_roster(monkeypatch
     from types import SimpleNamespace
 
     from kiro_crew.acp import client_transport
-    from kiro_crew.mcp_gateway.rewriter_spec import _refusing_stub_entry
 
     sent: list[frozenset[str]] = []
 
@@ -809,7 +853,7 @@ async def test_launch_mounted_stubs_are_bound_from_the_launch_roster(monkeypatch
         return True
 
     monkeypatch.setattr(client_transport, "send_agent_binding", _bind)
-    entry = _refusing_stub_entry(server_name=SERVER, agent_name=OWN_AGENT, work_dir=tmp_path)
+    entry = _stub_entry(SERVER, OWN_AGENT, tmp_path)
     stub = {"name": SERVER, "command": entry["command"], "args": entry["args"]}
     client = SimpleNamespace(
         _process=SimpleNamespace(pid=RUNTIME_PID),
@@ -897,6 +941,10 @@ async def test_replay_resends_every_live_binding(monkeypatch) -> None:
         return True
 
     monkeypatch.setattr(claim_mod, "_send_agent_binding_inner", _inner)
+    # The runtime pids here name no process; each binding's start token was read.
+    monkeypatch.setattr(
+        claim_mod.platform_compat, "get_process_start_id", lambda pid: f"start-{pid}"
+    )
     claim_mod._BOUND_AGENTS.clear()
     assert await claim_mod.send_agent_binding("/s", RUNTIME_PID, TOKEN, frozenset({OWN_AGENT}))
     assert await claim_mod.send_agent_binding(
@@ -909,6 +957,69 @@ async def test_replay_resends_every_live_binding(monkeypatch) -> None:
     assert (RUNTIME_PID, TOKEN, frozenset({OWN_AGENT})) in sent
     assert (OTHER_RUNTIME_PID, "u" * 64, frozenset({OTHER_AGENT})) in sent
     assert await claim_mod.replay_agent_bindings(None) == 0
+
+
+def _replay_into_the_daemon(monkeypatch) -> None:
+    """Deliver each agent-binding frame the gateway sends to this process's daemon side."""
+    monkeypatch.setattr(gw, "SecurityEventLog", lambda: MagicMock())
+    monkeypatch.setattr(gw.socketsec, "get_peer_pid", lambda _w: os.getpid())
+
+    async def _inner(socket_path, pid, token, agents, pid_start_id, confined=False):
+        frame = claim_mod.build_agent_binding_frame(pid, token, agents, pid_start_id, confined)
+        reply = await gw._apply_agent_binding(frame, MagicMock())
+        return reply["type"] == "agent-bound"
+
+    monkeypatch.setattr(claim_mod, "_send_agent_binding_inner", _inner)
+
+
+@pytest.mark.asyncio
+async def test_a_replay_names_no_agents_for_a_binding_with_no_start_token(monkeypatch) -> None:
+    """Nothing ties its pid to the bound runtime, so a recycled pid would get the agents.
+
+    gatewayd takes a missing start token as a match. Replayed, the binding would
+    serve the agents' declared env to whatever process holds the pid number after
+    a daemon restart. A binding with a start token is still replayed, and the one
+    without stays cached for its session's next turn.
+    """
+    _replay_into_the_daemon(monkeypatch)
+    monkeypatch.setattr(claim_mod.platform_compat, "get_process_start_id", lambda _pid: None)
+    assert await claim_mod.send_agent_binding("/s", RUNTIME_PID, TOKEN, frozenset({OWN_AGENT}))
+    monkeypatch.setattr(claim_mod.platform_compat, "get_process_start_id", lambda _pid: "gen-1")
+    assert await claim_mod.send_agent_binding(
+        "/s", OTHER_RUNTIME_PID, "u" * 64, frozenset({OTHER_AGENT})
+    )
+    gw._AGENT_BINDINGS.clear()
+
+    assert await claim_mod.replay_agent_bindings("/s") == 1
+
+    recycled = gw._token_agents(TOKEN, [RUNTIME_PID], {RUNTIME_PID: "a-later-process"})
+    assert recycled == frozenset()
+    assert TOKEN not in gw._AGENT_BINDINGS
+    matching = gw._token_agents("u" * 64, [OTHER_RUNTIME_PID], {OTHER_RUNTIME_PID: "gen-1"})
+    assert matching == frozenset({OTHER_AGENT})
+    assert claim_mod._BOUND_AGENTS[TOKEN] == (RUNTIME_PID, None, frozenset({OWN_AGENT}))
+
+
+@pytest.mark.asyncio
+async def test_a_confined_binding_with_no_start_token_replays_only_its_fence(monkeypatch) -> None:
+    """The replay keeps a confined runtime fenced, and names none of its agents."""
+    from kiro_crew.mcp_gateway import runtime_confinement
+
+    _replay_into_the_daemon(monkeypatch)
+    monkeypatch.setattr(runtime_confinement, "runtime_confined", lambda _b, _m: True)
+    monkeypatch.setattr(claim_mod.platform_compat, "get_process_start_id", lambda _pid: None)
+    assert await claim_mod.send_agent_binding(
+        "/s", RUNTIME_PID, TOKEN, frozenset({OWN_AGENT}), acp_backend="kas", sandbox_mode="strict"
+    )
+    gw._AGENT_BINDINGS.clear()
+    gw._CONFINED_RUNTIMES.clear()
+    gw._CONFINED_TOKENS.clear()
+
+    assert await claim_mod.replay_agent_bindings("/s") == 1
+
+    assert gw._caller_confined(TOKEN)
+    assert gw._token_agents(TOKEN, [RUNTIME_PID], {RUNTIME_PID: "a-later-process"}) == frozenset()
+    assert claim_mod._BOUND_AGENTS[TOKEN] == (RUNTIME_PID, None, frozenset({OWN_AGENT}))
 
 
 @pytest.mark.asyncio

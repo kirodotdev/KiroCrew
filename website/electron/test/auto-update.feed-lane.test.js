@@ -135,20 +135,6 @@ test("a throwing preference reader falls back to consent, not to downloading", a
   assert.ok(states.some((s) => s.state === "found"), "discovery must still be surfaced");
 });
 
-test("notifyUpdateFound is told which mode was chosen", async () => {
-  const seen = [];
-  const { deps, emit } = makeDeps({ appVersion: "1.0.0" });
-  deps.getAutoDownloadPreference = () => true;
-  deps.notifyUpdateFound = (version, opts) => seen.push([version, opts]);
-  const u = initAutoUpdate(deps);
-  await u.check();
-  emit("update-available", { version: "1.1.0" });
-  // main.js branches its notification copy on this: telling the user to go to
-  // About and download, when the download is already running, is the one wrong
-  // thing the nudge can say.
-  assert.deepStrictEqual(seen, [["1.1.0", { autoDownload: true }]]);
-});
-
 test("getInfo reports the auto-download preference for the About toggle", () => {
   const { deps } = makeDeps({ appVersion: "1.0.0" });
   deps.getAutoDownloadPreference = () => true;
@@ -197,6 +183,27 @@ test("'update-downloaded' surfaces 'downloaded' and arms install-on-quit", () =>
   assert.strictEqual(s.notes, "notes");
   // UI-driven mode still installs on a natural quit if the user picks Later.
   assert.ok(appOnce.some((c) => c.ev === "before-quit"), "deferred install must be armed");
+});
+
+test("a downloaded build older than the running one on the same channel is not staged or armed", async () => {
+  // electron-updater downloads its LAST available offer, which can be an older
+  // build this lane refused or ignored (an abandoned check's late answer), not
+  // the version the download was asked for.
+  const { deps, calls, emit, states } = makeDeps({ appVersion: "0.17.0-rc.2" });
+  deps.getAutoDownloadPreference = () => true;
+  const lines = [];
+  deps.log = { info: (m) => lines.push(m), warn: () => {}, error: () => {} };
+  const u = initAutoUpdate(deps);
+  await u.check();
+  emit("update-available", { version: "0.17.0" });
+  assert.strictEqual(calls.downloadUpdate, 1);
+  emit("update-downloaded", { version: "0.16.0" });
+  assert.strictEqual(u.isReady(), false, "an older same-channel download must not be staged");
+  assert.strictEqual(u.pendingVersion(), null);
+  assert.ok(!states.some((s) => s.state === "downloaded"), "no 'downloaded' for a refused build");
+  assert.strictEqual(states.at(-1).state, "not-available");
+  await u.install();
+  assert.ok(!lines.some((l) => /armed 0\.16\.0/.test(l)), "an Install click must not arm it");
 });
 
 test("release-notes arrays ({version,note}[] feed shape) are flattened", () => {
@@ -396,42 +403,22 @@ test("updater 'error' clears the in-flight download so consent can retry", async
 
 
 // ---------------------------------------------------------------------------
-// Update nudge: 'found' fires notifyUpdateFound (discovery-only); up-to-date
-// and error paths never do. Once-per-version dedupe lives in main.js.
+// Updates are silent: discovery reaches the dashboard as a `found` state (the
+// badge) and raises no OS notification, whatever the auto-download mode.
 // ---------------------------------------------------------------------------
 
-test("found fires notifyUpdateFound with the discovered version", async () => {
-  const nudges = [];
-  const { deps, emit } = makeDeps({ appVersion: "1.0.0" });
-  deps.notifyUpdateFound = (v) => nudges.push(v);
-  const u = initAutoUpdate(deps);
-  await u.check();
-  emit("update-available", { version: "1.1.0" });
-  assert.deepStrictEqual(nudges, ["1.1.0"]);
-});
-
-test("up-to-date and failed checks never nudge", async () => {
-  const nudges = [];
-  const same = makeDeps({ appVersion: "1.0.0" });
-  same.deps.notifyUpdateFound = (v) => nudges.push(v);
-  const u1 = initAutoUpdate(same.deps);
-  await u1.check();
-  same.emit("update-not-available");
-  const err = makeDeps({ appVersion: "1.0.0" });
-  err.deps.notifyUpdateFound = (v) => nudges.push(v);
-  err.deps.autoUpdater.checkForUpdates = async () => { throw new Error("offline"); };
-  const u2 = initAutoUpdate(err.deps);
-  await u2.check();
-  assert.deepStrictEqual(nudges, []);
-});
-
-test("a throwing nudge callback does not break discovery ('found' still emitted)", async () => {
-  const { deps, emit, stateNames } = makeDeps({ appVersion: "1.0.0" });
-  deps.notifyUpdateFound = () => { throw new Error("boom"); };
-  const u = initAutoUpdate(deps);
-  await u.check();
-  emit("update-available", { version: "1.1.0" });
-  assert.ok(stateNames().includes("found"), `states: ${stateNames()}`);
+test("discovery emits found and raises no notification, in either mode", async () => {
+  for (const auto of [true, false]) {
+    const shown = [];
+    const { deps, emit, stateNames } = makeDeps({ appVersion: "1.0.0" });
+    deps.getAutoDownloadPreference = () => auto;
+    deps.Notification = function (options) { shown.push(options); return { show: () => {}, on: () => {} }; };
+    const u = initAutoUpdate(deps);
+    await u.check();
+    emit("update-available", { version: "1.1.0" });
+    assert.ok(stateNames().includes("found"), `auto=${auto}: the badge still hears about it`);
+    assert.deepStrictEqual(shown, [], `auto=${auto}: no OS notification`);
+  }
 });
 
 // ---------------------------------------------------------------------------

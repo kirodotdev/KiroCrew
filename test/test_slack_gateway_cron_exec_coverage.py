@@ -462,16 +462,26 @@ class TestVettingHoldsAtClaimTime:
     def test_the_message_arm_has_no_pool_queue_between_vet_and_dispatch(self):
         """Disposition for the third gate site, by measurement not assertion.
 
-        The gateway has four fire-time gate sites and two pool dispatches, both in the
-        command/script blocks, so neither LLM arm queues between vet and dispatch. A
-        dispatch added after the message gate fails this test.
+        The gateway has five fire-time gate sites and two pool dispatches, both in the
+        command/script blocks, so neither LLM arm queues between vet and dispatch. The
+        Crew API schedule arm in cron_fire.py gates as a message and runs its turn on the
+        loop (``crew_api_schedule_runs.fire``), with no pool dispatch. A dispatch added
+        after a message gate fails this test.
         """
         slack_dir = Path(gw.__file__).resolve().parent
         runtime = slack_dir / "gateway_runtime"
-        # The message arm runs on from its gate in cron_fire.py through cron_turn.py,
-        # cron_delivery.py and cron_failure.py, so those, then the facade, come last.
+        # The message arm runs on from its gate in cron_fire.py through cron_turn.py or
+        # cron_turn_sequence.py, cron_delivery.py and cron_failure.py, so those, then the
+        # facade, come last.
         message_path = [
-            runtime / f"{n}.py" for n in ("cron_fire", "cron_turn", "cron_delivery", "cron_failure")
+            runtime / f"{n}.py"
+            for n in (
+                "cron_fire",
+                "cron_turn",
+                "cron_turn_sequence",
+                "cron_delivery",
+                "cron_failure",
+            )
         ]
         source = "\n".join(
             path.read_text(encoding="utf-8")
@@ -483,7 +493,7 @@ class TestVettingHoldsAtClaimTime:
         )
         gate_sites = source.count("await _await_cron_fire_time_gate(")
         pool_sites = source.count("await run_in_cron_pool(")
-        assert gate_sites == 4, f"gate-site count changed ({gate_sites}); re-audit the sweep"
+        assert gate_sites == 5, f"gate-site count changed ({gate_sites}); re-audit the sweep"
         assert pool_sites == 2, f"pool-dispatch count changed ({pool_sites}); re-audit the sweep"
         message_gate = source.index('tool_name="cron_message_dispatch"')
         assert (

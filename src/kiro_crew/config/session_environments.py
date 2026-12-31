@@ -1,20 +1,19 @@
 """Validation for the persisted ``session_environments`` config section.
 
 Shared by the loader and the dashboard write gate so they cannot drift:
-Coder, Sprites, boxd and Kiro Cloud Sessions profiles, never credentials (a
+Coder, Sprites and boxd profiles, never credentials (a
 Sprites profile names the vault secret holding its token, never the token).
 ``validate_*`` raises naming the field; ``load_*`` twins drop only the invalid
-parts. No config-package imports.
+parts, and warn about each once per disk read of the config files (the loader runs
+them on every ``load()``). No config-package imports at module scope: the warn-once
+helper is imported where it is used, so the loader and the write gate share a leaf.
 """
 
 from __future__ import annotations
 
-import logging
 import re
 from typing import Any, Callable
 from urllib.parse import urlsplit
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 #: Most profiles one config may hold.
 MAX_PROFILES = 20
@@ -34,9 +33,12 @@ SECTION_OPTIONAL_KEYS: tuple[str, ...] = (
     "default_profile",
     "sprites_profiles",
     "boxd_profiles",
-    "kiro_cloud_profiles",
     "stop_on_shutdown",
 )
+#: Section keys of removed providers. A saved config or an older dashboard tab
+#: may still send one; it is accepted and discarded, never refused or stored.
+#: ``kiro_cloud_profiles``: Kiro Cloud Sessions, removed.
+RETIRED_SECTION_KEYS: tuple[str, ...] = ("kiro_cloud_profiles",)
 #: Days an archived session's stopped workspace is kept before it is deleted. Fixed,
 #: not a setting: a stopped workspace still holds its disk.
 ARCHIVED_RETENTION_DAYS = 7
@@ -61,8 +63,6 @@ PROVIDERS: tuple[tuple[str, str, str], ...] = (
     ("coder", "profiles", "Coder"),
     ("sprites", "sprites_profiles", "Sprites"),
     ("boxd", "boxd_profiles", "boxd"),
-    # No VM of Kiro Crew's own and no registry: KAS creates the sandbox.
-    ("kiro_cloud", "kiro_cloud_profiles", "Kiro Cloud Sessions"),
 )
 PROVIDER_IDS: tuple[str, ...] = tuple(p[0] for p in PROVIDERS)
 #: Each VM provider's session registry, relative to the data home. Kept here, not
@@ -116,7 +116,6 @@ def check_profile_ids_unique(raw: object) -> None:
             "profiles": coder,
             "sprites_profiles": load_sprites_profiles(raw),
             "boxd_profiles": load_boxd_profiles(raw),
-            "kiro_cloud_profiles": load_kiro_cloud_profiles(raw),
         }
     )
 
@@ -180,7 +179,9 @@ def load_stop_on_shutdown(raw: object) -> bool:
     try:
         return validate_stop_on_shutdown(raw["stop_on_shutdown"])
     except SessionEnvironmentsError as exc:
-        logger.warning("session_environments: %s; stopping them on shutdown", exc)
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+        _warn_agent_field_once("session_environments: %s; stopping them on shutdown", exc)
         return True
 
 
@@ -193,15 +194,52 @@ def validate_default_profile(value: object) -> str:
     return value
 
 
+def _retired_ids(raw: dict[str, Any]) -> set[str]:
+    """Profile ids under ``raw``'s retired keys, read without validation."""
+    return {
+        item["id"]
+        for key in RETIRED_SECTION_KEYS
+        if isinstance(raw.get(key), list)
+        for item in raw[key]
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    }
+
+
+def names_retired_profile(raw: object) -> bool:
+    """Whether ``raw``'s default names a profile of a retired list (:data:`RETIRED_SECTION_KEYS`)
+    that no active profile list also holds.
+
+    Such a default reads as "" (this machine). An active profile with that id
+    wins: then the default names it, however it was set.
+    """
+    if not isinstance(raw, dict):
+        return False
+    default = raw.get("default_profile")
+    if not isinstance(default, str) or default not in _retired_ids(raw):
+        return False
+    return default not in _kept_profile_ids(raw)
+
+
 def load_default_profile(raw: object) -> str:
-    """Lenient load: the saved id, or "" (this machine) when absent or invalid."""
+    """Lenient load: the saved id, or "" (this machine) when absent, invalid, or
+    naming no profile the loader keeps in any provider's list: one only a
+    retired list holds (:func:`names_retired_profile`), say, or one
+    ``kirocrew config set`` removed."""
     if not isinstance(raw, dict) or "default_profile" not in raw:
         return ""
     try:
-        return validate_default_profile(raw["default_profile"])
+        default = validate_default_profile(raw["default_profile"])
     except SessionEnvironmentsError as exc:
-        logger.warning("session_environments: %s; new sessions run on this machine", exc)
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+        _warn_agent_field_once("session_environments: %s; new sessions run on this machine", exc)
         return ""
+    if default and default not in _kept_profile_ids(raw):
+        # No profile to start on, so new chats run on this machine: show that.
+        # Shown as the default, the missing id would also go back in the next
+        # Settings save, which refuses it.
+        return ""
+    return default
 
 
 def validate_profile(value: object, index: int = 0, *, where: str = "") -> dict[str, Any]:
@@ -249,12 +287,17 @@ def validate_profiles(value: object) -> list[dict[str, Any]]:
 def validate_session_environments(value: object) -> dict[str, Any]:
     """The normalized whole section; both Coder keys required, other keys refused.
 
-    A profile id names one profile across every provider's list, because a
-    session's choice resolves by id.
+    A retired key (:data:`RETIRED_SECTION_KEYS`) is dropped from the result
+    without a check. A profile id names one profile across every provider's
+    list, because a session's choice resolves by id.
     """
     if not isinstance(value, dict):
         raise SessionEnvironmentsError("session_environments must be an object")
-    unknown = sorted(str(k) for k in value if k not in (*SECTION_KEYS, *SECTION_OPTIONAL_KEYS))
+    unknown = sorted(
+        str(k)
+        for k in value
+        if k not in (*SECTION_KEYS, *SECTION_OPTIONAL_KEYS, *RETIRED_SECTION_KEYS)
+    )
     if unknown:
         raise SessionEnvironmentsError(f"session_environments has unknown key(s): {unknown}")
     missing = [k for k in SECTION_KEYS if k not in value]
@@ -268,15 +311,20 @@ def validate_session_environments(value: object) -> dict[str, Any]:
         result["sprites_profiles"] = validate_sprites_profiles(value["sprites_profiles"])
     if "boxd_profiles" in value:
         result["boxd_profiles"] = validate_boxd_profiles(value["boxd_profiles"])
-    if "kiro_cloud_profiles" in value:
-        result["kiro_cloud_profiles"] = validate_kiro_cloud_profiles(value["kiro_cloud_profiles"])
     _refuse_shared_ids(result)
     if "default_profile" in value:
-        # Shape only. Which profile it names is judged on the merged section at
-        # write time: a save that omits sprites_profiles, boxd_profiles or
-        # kiro_cloud_profiles keeps the saved list, so its default may name a
-        # profile only that list holds.
-        result["default_profile"] = validate_default_profile(value["default_profile"])
+        # A default naming a profile of a retired list in this same value is
+        # what a tab from before the removal shows and echoes back, even beside
+        # an active profile it just gave that id: it means this machine.
+        default = value["default_profile"]
+        if isinstance(default, str) and default in _retired_ids(value):
+            result["default_profile"] = ""
+        else:
+            # Shape only. Which profile it names is judged on the merged section
+            # at write time: a save that omits sprites_profiles or boxd_profiles
+            # keeps the saved list, so its default may name a profile only that
+            # list holds.
+            result["default_profile"] = validate_default_profile(default)
     if "stop_on_shutdown" in value:
         result["stop_on_shutdown"] = validate_stop_on_shutdown(value["stop_on_shutdown"])
     return result
@@ -284,9 +332,11 @@ def validate_session_environments(value: object) -> dict[str, Any]:
 
 def load_session_environments(raw: object) -> tuple[str, list[dict[str, Any]]]:
     """Lenient ``(coder_url, profiles)``; each invalid part falls back with a warning."""
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if not isinstance(raw, dict):
         if raw is not None:
-            logger.warning("session_environments must be an object; using defaults")
+            _warn_agent_field_once("session_environments must be an object; using defaults")
         return "", []
 
     coder_url = ""
@@ -294,7 +344,7 @@ def load_session_environments(raw: object) -> tuple[str, list[dict[str, Any]]]:
         try:
             coder_url = validate_coder_url(raw["coder_url"])
         except SessionEnvironmentsError as exc:
-            logger.warning("session_environments: %s; ignoring it", exc)
+            _warn_agent_field_once("session_environments: %s; ignoring it", exc)
 
     return coder_url, _load_list(raw, "profiles", validate_profile)
 
@@ -412,15 +462,17 @@ def _load_list(
     """Lenient twin of :func:`_validate_list`: keep each valid entry, drop the rest."""
     if not isinstance(raw, dict):
         return []
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     items = raw.get(key, [])
     if not isinstance(items, list):
-        logger.warning("session_environments: %s must be a list; ignoring it", key)
+        _warn_agent_field_once("session_environments: %s must be a list; ignoring it", key)
         return []
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for index, item in enumerate(items):
         if len(out) >= MAX_PROFILES:
-            logger.warning(
+            _warn_agent_field_once(
                 "session_environments: more than %d %s; ignoring the rest", MAX_PROFILES, key
             )
             break
@@ -428,10 +480,10 @@ def _load_list(
             profile = validate(item, index)
         except SessionEnvironmentsError as exc:
             # The message names the field, never its value.
-            logger.warning("session_environments: %s; dropping that profile", exc)
+            _warn_agent_field_once("session_environments: %s; dropping that profile", exc)
             continue
         if profile["id"] in seen:
-            logger.warning(
+            _warn_agent_field_once(
                 "session_environments: %s[%d].id %r is a duplicate; dropping it",
                 key,
                 index,
@@ -441,6 +493,25 @@ def _load_list(
         seen.add(profile["id"])
         out.append(profile)
     return out
+
+
+#: Each :data:`PROFILE_LISTS` list's entry validator, one per key: a test holds
+#: the two together, so a provider added without one fails there, not in a load.
+_LIST_VALIDATORS: dict[str, Callable[[object, int], dict[str, Any]]] = {
+    "profiles": validate_profile,
+    "sprites_profiles": validate_sprites_profile,
+    "boxd_profiles": validate_boxd_profile,
+}
+
+
+def _kept_profile_ids(raw: dict[str, Any]) -> set[str]:
+    """Every profile id the loader keeps across all providers' lists. A load reads the
+    lists first, so their warnings here are ones the warn-once set already holds."""
+    return {
+        p["id"]
+        for key, _label in PROFILE_LISTS
+        for p in _load_list(raw, key, _LIST_VALIDATORS[key])
+    }
 
 
 def validate_sprites_profiles(value: object) -> list[dict[str, Any]]:
@@ -459,79 +530,3 @@ def validate_boxd_profiles(value: object) -> list[dict[str, Any]]:
 
 def load_boxd_profiles(raw: object) -> list[dict[str, Any]]:
     return _load_list(raw, "boxd_profiles", validate_boxd_profile)
-
-
-KIRO_CLOUD_PROFILE_KEYS: tuple[str, ...] = ("id", "name", "repositories")
-#: Most repositories one Kiro Cloud session opens.
-KIRO_CLOUD_REPOSITORIES_MAX = 10
-#: Characters a repository owner or name part may hold.
-_REPO_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
-#: Characters the first part (the owner, or a bare name) may start with.
-_REPO_FIRST_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
-#: Longest repository owner or name part.
-_REPO_PART_MAX = 100
-
-
-def parse_repository(value: object) -> tuple[str | None, str]:
-    """``(owner, name)`` for ``name`` or ``owner/name``, the forms kiro-cli's ``--repo`` takes.
-
-    ``owner`` is None for a bare name. The value is stripped first. Each part is
-    1 to 100 characters from ``_REPO_CHARS``, never ``.`` or ``..``, and the
-    first part starts with a letter or digit. Raises :class:`ValueError` for
-    anything else, a non-string included.
-    """
-    if not isinstance(value, str):
-        raise ValueError("a repository is a string")
-    parts = value.strip().split("/", 1)
-    for part in parts:
-        if not 1 <= len(part) <= _REPO_PART_MAX or not set(part) <= _REPO_CHARS:
-            raise ValueError("a repository part is 1 to 100 allowed characters")
-        if part in (".", ".."):
-            raise ValueError("a repository part is not a path step")
-    if parts[0][0] not in _REPO_FIRST_CHARS:
-        raise ValueError("a repository starts with a letter or digit")
-    if len(parts) == 1:
-        return None, parts[0]
-    return parts[0], parts[1]
-
-
-def validate_kiro_cloud_profile(value: object, index: int = 0) -> dict[str, Any]:
-    """Validate a saved Kiro Cloud Sessions profile. No KAS call, no credential.
-
-    The gateway's own Kiro sign-in authenticates. A profile names only the
-    repositories the cloud sandbox opens; an empty list opens an empty workspace.
-    """
-    where = f"kiro_cloud_profiles[{index}]"
-    raw = _exact_keys(value, where, KIRO_CLOUD_PROFILE_KEYS)
-    common = validate_profile(
-        {"id": raw["id"], "name": raw["name"], "template": "kiro-cloud", "workdir": "/"},
-        index,
-        where=where,
-    )
-    repositories = raw["repositories"]
-    if not isinstance(repositories, list) or len(repositories) > KIRO_CLOUD_REPOSITORIES_MAX:
-        raise SessionEnvironmentsError(
-            f"{where}.repositories must be a list of at most {KIRO_CLOUD_REPOSITORIES_MAX} entries"
-        )
-    repos: list[str] = []
-    for repo in repositories:
-        try:
-            owner, name = parse_repository(repo)
-        except ValueError:
-            raise SessionEnvironmentsError(
-                f"{where}.repositories entries must be a repository name or owner/name"
-            ) from None
-        canonical = name if owner is None else f"{owner}/{name}"
-        if canonical not in repos:
-            repos.append(canonical)
-    return {"id": common["id"], "name": common["name"], "repositories": repos}
-
-
-def validate_kiro_cloud_profiles(value: object) -> list[dict[str, Any]]:
-    """Strict atomic list validation for the Kiro Cloud configuration editor."""
-    return _validate_list(value, "kiro_cloud_profiles", validate_kiro_cloud_profile)
-
-
-def load_kiro_cloud_profiles(raw: object) -> list[dict[str, Any]]:
-    """Lenient load: keep each valid saved entry; drop invalid or duplicate ones."""
-    return _load_list(raw, "kiro_cloud_profiles", validate_kiro_cloud_profile)

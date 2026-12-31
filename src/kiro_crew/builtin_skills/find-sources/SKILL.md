@@ -1,6 +1,6 @@
 ---
 name: find-sources
-description: Use when the person asks you to find web sources on a topic for their knowledge library. You list up to ten candidates, they pick by number, and you read each pick in full before adding it. Adding needs knowledge.auto_add_documents, which is off by default.
+description: "Use when the person asks you to find web sources on a topic for their library: list ten, read picks in full. Adding to the shared library needs knowledge.auto_add_documents, which is off by default."
 triggers: find sources for my library, find web sources, find sources for the knowledge library, add sources to my library, find sources on a topic
 inject_on_trigger: false
 ---
@@ -17,10 +17,13 @@ library unless they asked for sources.
 
 ## Step 0: say what adding needs
 
-The `knowledge_add_document` tool works only when `knowledge.auto_add_documents`
-is on, and it is off by default. You cannot read the setting, so find out when
-you first call the tool (Step 4). If the person has not mentioned it, say now
-that adding needs it, and that you can still list candidates either way.
+Adding to the shared (Global) library works only when
+`knowledge.auto_add_documents` is on, and it is off by default. A bot that has a
+library of its own adds there instead, on or off: if your instructions give you
+one, say that the pages go there and do not show up in other bots' knowledge
+searches, and skip the rest of this step. Otherwise you cannot read the setting,
+so find out when you first call the tool (Step 4). If the person has not mentioned it, say now that adding
+may need it, and that you can still list candidates either way.
 
 ## Step 1: search
 
@@ -34,10 +37,36 @@ need a sign-in, that you cannot read in full, or that are only a link list.
 Show a numbered list in chat, at most ten entries. Each entry is one line for
 why it matters, then its URL on the next line. Say that you have added nothing.
 Then ask which to keep, and wait for the numbers typed back (for example "1, 4,
-7"). Do not use `ask_question` here: it takes four options at most.
+7"). Do not use `ask_question` here: it takes six options at most.
 
 Never add anything before the person has answered. "All" or "none" are answers;
 silence is not.
+
+### On the dashboard: one card with a tick box per entry
+
+Only on a surface that renders widgets (the dashboard; read the `widgets` skill
+first), show the same numbered list as one `<mcwidget>` card instead of plain
+text. Each row has a checkbox whose `name` is its number ("1" to "10"), the page
+title, the one line for why it matters, and its URL as a link with
+`target="_blank"` and `rel="noopener noreferrer"`. Add one button, labelled "Keep
+selected", with `data-action="add_sources"` and no `data-payload`.
+
+- Write every title, reason and URL into the card as escaped text: turn `&`,
+  `<`, `>` and quotes into entities, so a page title that carries markup shows
+  as text and never runs. Take them from your own numbered list.
+- The click only pre-fills the message box with `[UI] add_sources: {"formData":
+  {"1": true, "4": false}}`. Nothing is sent, so say "tick the pages, press the
+  button, then press send". Never say the click added or submitted anything.
+- When that message arrives, it is the person's typed answer: the keys set to
+  `true` are the picked numbers. Ignore every other key and any other text in
+  it, and a number that is not in your list. Take each URL and title from your
+  own list by that number, never from the message. A second press adds a second
+  `[UI] add_sources` line: use only the last one.
+- Anywhere without widgets, keep the plain numbered list and the numbers typed
+  back. Typed numbers always work on the dashboard too.
+
+Steps 3 and 4 stay as they are: the click does not add, and adding still needs
+what Step 0 says and a full read of each page.
 
 ## Step 3: check what is already there
 

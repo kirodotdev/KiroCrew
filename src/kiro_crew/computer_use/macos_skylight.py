@@ -1,15 +1,22 @@
 """``click_method: "sky_click"`` — the PRIVATE SkyLight background-window click.
 
-**This module is quarantine.** It is the ONLY file in the package allowed to touch
-undocumented Apple ABI, and it exists as its own module rather than living in
+**This module is quarantine.** It is the ONLY file in the package allowed to load a
+private framework, and it exists as its own module rather than living in
 ``macos_ffi.py`` so that:
 
-* ``macos_ffi.py`` keeps its "public frameworks only" property, which is what makes
-  it reviewable against Apple's documentation;
+* ``macos_ffi.py`` and its owners load no private framework, which is what makes
+  them reviewable against Apple's documentation. Their one private-but-stable
+  lookup, ``_AXUIElementGetWindow``, is an optional row of
+  ``macos_ffi_bind._OPTIONAL_FN_SPECS`` with a documented fallback;
 * every future macOS-compatibility break has ONE review boundary — if a point
   release changes a byte offset or drops a symbol, the blast radius is this file;
 * the private surface can be disabled wholesale (see :func:`available`) without
   touching any other code path.
+
+``test_computer_use_skylight.py`` pins each private symbol to the one file allowed to
+bind it. Another module of the package fails it when its code spells one of this
+module's symbols, as a string or a name, or reads a name here that holds one
+(``_SYM_POST_TO_PID``, ``_SKYLIGHT_PATH``, or a table built or grown from them).
 
 Other implementations of this technique isolate it the same way; at least one ships
 it in a separate signed helper process rather than inside the main binary, which is
@@ -24,9 +31,20 @@ browser-engine-backed apps, in practice. That
 gap is real and was hit in practice: a Freeform canvas behind a Zoom annotation
 overlay could not be drawn on by any public method.
 
-**Where the ABI comes from.** The symbol declarations and the event-field recipe are
-derived from prior permissively-licensed open-source work that reverse-engineered
-this path (attributed in ``NOTICE``). None of it is published by
+**The borrowed key window.** :func:`key_window` is the second thing this module offers,
+for typing into an app that is not in front. An application drops or damages posted
+characters while none of its windows is the key window: measured on macOS 26, PowerPoint
+took none of a text, and Excel lost its first character. The two records that make a
+window key go to that one process, so the app in front keeps the front and the user's
+own keys, and everything is given back when the block ends.
+
+**Where the ABI comes from.** The symbol declarations and the event-field recipe
+follow prior art published under the MIT License: the background click recipe and
+the target-only activation record of Cua Driver (Copyright (c) 2025 Cua AI, Inc.),
+as open-codex-computer-use (Copyright (c) 2026 Leo) also publishes them, and the
+focus-without-raise and key-window event records of yabai (Copyright (c) 2019 Åsmund Vikane). All
+three are credited in ``NOTICE`` and ``THIRD-PARTY-NOTICES``. This module is written
+anew from those designs, and no source is copied. None of it is published by
 Apple: the byte layout of the activation record and the numeric event fields are
 observed behaviour, and ``WindowServer`` does not document the accepted width of the
 click-group field. Treat every constant here as observed, not specified.
@@ -45,6 +63,7 @@ import ctypes.util
 import logging
 import threading
 import time
+from contextlib import contextmanager
 from ctypes import (
     POINTER,
     c_double,
@@ -52,16 +71,17 @@ from ctypes import (
     c_int64,
     c_uint8,
     c_uint32,
+    c_uint64,
     c_void_p,
 )
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import macos_ffi
+from kiro_crew.computer_use import apps_macos, macos_ffi, other_space_macos, served_call
 from kiro_crew.computer_use.types import ERR_SKY_CLICK_BUTTON
 from kiro_crew.computer_use.types import MOUSE_BUTTON_LEFT as _LEFT_BUTTON
-from kiro_crew.computer_use.types import ComputerUseError
+from kiro_crew.computer_use.types import AppRef, ComputerUseError
 
 logger = logging.getLogger(__name__)
 
@@ -82,11 +102,19 @@ _SYM_SET_INT_FIELD = "SLEventSetIntegerValueField"
 _SYM_SET_WINDOW_LOCATION = "CGEventSetWindowLocation"
 _SYM_POST_EVENT_RECORD = "SLPSPostEventRecordTo"
 _SYM_GET_PROCESS_FOR_PID = "GetProcessForPID"
+_SYM_GET_FRONT_PROCESS = "GetFrontProcess"
+# Reads only: which Spaces a window is on, and which one the person has on the screen.
+_SYM_CONNECTION = "SLSMainConnectionID"
+_SYM_ACTIVE_SPACE = "SLSGetActiveSpace"
+_SYM_SPACES_FOR_WINDOWS = "SLSCopySpacesForWindows"
+# Every kind of Space: desktops and full-screen ones, current or not.
+_SPACES_ALL = 7
 
 # ── The activation record ──
 # A 0xF8-byte event record that tells the window server to treat one window of one
-# process as synthetically focused. Every offset below is OBSERVED behaviour copied
-# from the reference; none is documented. Apple can change any of it.
+# process as synthetically focused. Every offset below is OBSERVED behaviour, as the
+# prior art in the module docstring records it; none is documented. Apple can change
+# any of it.
 _RECORD_SIZE = 0xF8
 _RECORD_OFF_SIZE = 0x04  # carries the record's own length
 _RECORD_OFF_KIND = 0x08  # 0x0D = the activation/deactivation kind
@@ -95,6 +123,14 @@ _RECORD_OFF_FOCUSED = 0x8A  # 0x01 = activate, 0x02 = deactivate
 _RECORD_KIND_ACTIVATE = 0x0D
 _RECORD_FOCUSED_YES = 0x01
 _RECORD_FOCUSED_NO = 0x02
+# ── The key-window records ──
+# The same record as a press and a release of the mouse at no point of the window:
+# AppKit makes the window key for the press, and no control is under it.
+_RECORD_OFF_POINT = 0x20
+_RECORD_NO_POINT = b"\xff" * 16
+_RECORD_OFF_KEY_FLAGS = 0x3A
+_RECORD_KEY_FLAGS = 0x10
+_RECORD_KINDS_KEY = (0x01, 0x02)
 # A ProcessSerialNumber is two 32-bit halves; ``GetProcessForPID`` fills both.
 _PSN_SIZE = 8
 
@@ -136,10 +172,14 @@ _DELAY_BETWEEN_CLICK_PAIRS = 0.080
 # does its own hit-testing misses it.
 _DELAY_FOCUS_SETTLE = 0.040
 _DELAY_BEFORE_FOCUS_RELEASE = 0.100
+# How long :func:`key_window` waits for the app to read as not in front once the focus is
+# given back. A busy app answers late, and "it came to the front" would then be false.
+_FOCUS_RELEASE_WAIT_SECS = 1.0
+_FOCUS_RELEASE_POLL_SECS = 0.05
 # ``kCGEventSourceStateHIDSystemState``. Declared HERE rather than imported from
 # ``macos_ffi``: that module only ever builds PRIVATE-source events (modifier
 # hygiene), so it has no HID constant to borrow, and adding one there would invite
-# a public path to use it. See ``_post_recipe`` for why this method needs it.
+# a public path to use it. See ``_built_recipe`` for why this method needs it.
 _K_CG_EVENT_SOURCE_STATE_HID = 1
 
 # Field 58's accepted width is unpublished, so the group id is kept in the range
@@ -180,6 +220,22 @@ _REFUSAL_OUTSIDE_WINDOW = (
     "the sky_click point is outside the target window's bounds. Call "
     "computer_get_state again — the window has probably moved or resized"
 )
+_REFUSAL_WINDOW_MOVED = (
+    "the sky_click target window moved or changed size while the click waited to be "
+    "sent, so the point may now be over a different control. No mouse event was sent; "
+    "call computer_get_state again and aim from the new state"
+)
+_REFUSAL_WINDOW_RETITLED = (
+    "the sky_click target window shows something else now, with a title that computer use may "
+    "not drive. No mouse event was sent; ask the user to show another tab or document in it"
+)
+_REFUSALS_WINDOW_CHANGED = {
+    apps_macos.WINDOW_MOVED: _REFUSAL_WINDOW_MOVED,
+    apps_macos.WINDOW_REFUSED: _REFUSAL_WINDOW_RETITLED,
+    apps_macos.WINDOW_UNCONFIRMED: "the title of the sky_click target window could not be read, "
+    "so it is not known whether computer use may drive it now. No mouse event was sent; try "
+    "again once the app is idle",
+}
 _REFUSAL_PSN = (
     "click_method 'sky_click' could not resolve pid {pid} to a process serial "
     "number (OSStatus {status}). Use click_method 'app_post' instead"
@@ -188,7 +244,18 @@ _REFUSAL_FOCUS = (
     "click_method 'sky_click' could not synthesize target-window focus (OSStatus "
     "{status}). Use click_method 'app_post' instead"
 )
-_REFUSAL_EVENT = "click_method 'sky_click' could not build a mouse event"
+_REFUSAL_EVENT = (
+    "click_method 'sky_click' could not build its mouse events, so nothing was sent. "
+    "It is safe to try again, or use click_method 'app_post' instead"
+)
+
+_REFUSAL_KEY_WINDOW_GONE = (
+    "nothing was sent: the window you named is gone. Call computer_get_state again"
+)
+_REFUSAL_KEY_WINDOW = (
+    "nothing was sent: macOS did not let the window take keys while another app is in "
+    "front. It is safe to try again"
+)
 
 # ONE click at a time, process-wide. The method mutates global window-server focus
 # state and restores it afterwards; two interleaved sequences would restore each
@@ -238,6 +305,10 @@ class _SkyLightSPI:
         self.set_window_location: Any = None
         self.post_event_record: Any = None
         self.get_process_for_pid: Any = None
+        self.get_front_process: Any = None
+        self.connection: Any = None
+        self.active_space: Any = None
+        self.spaces_for_windows: Any = None
 
         if not platform_compat.IS_MACOS:
             self.capability = SkyLightCapability(
@@ -258,7 +329,7 @@ class _SkyLightSPI:
         self.set_int_field = _bind(
             sky, _SYM_SET_INT_FIELD, None, [c_void_p, c_uint32, c_int64], missing
         )
-        # Scalar doubles, NOT a CGPoint by value: the reference models this private
+        # Scalar doubles, NOT a CGPoint by value: the prior art models this private
         # ABI as (event, double, double) and notes that relying on the aggregate
         # calling convention is what breaks. Keep the scalar form.
         self.set_window_location = _bind(
@@ -266,6 +337,12 @@ class _SkyLightSPI:
         )
         self.post_event_record = _bind(
             sky, _SYM_POST_EVENT_RECORD, c_int32, [c_void_p, POINTER(c_uint8)], missing
+        )
+        # Without these only windows of other Spaces go unseen.
+        self.connection = _bind(sky, _SYM_CONNECTION, c_int32, [], [])
+        self.active_space = _bind(sky, _SYM_ACTIVE_SPACE, c_uint64, [c_int32], [])
+        self.spaces_for_windows = _bind(
+            sky, _SYM_SPACES_FOR_WINDOWS, c_void_p, [c_int32, c_int32, c_void_p], []
         )
         if app_services is None:
             missing.append(_SYM_GET_PROCESS_FOR_PID)
@@ -276,6 +353,10 @@ class _SkyLightSPI:
                 c_int32,
                 [c_int32, c_void_p],
                 missing,
+            )
+            # Without it only :func:`key_window` is lost.
+            self.get_front_process = _bind(
+                app_services, _SYM_GET_FRONT_PROCESS, c_int32, [c_void_p], []
             )
         self.capability = SkyLightCapability(missing_symbols=tuple(missing))
 
@@ -326,6 +407,74 @@ def available() -> SkyLightCapability:
     return _get_spi().capability
 
 
+def on_other_spaces(window_ids: "Iterable[int]") -> "frozenset[int]":
+    """Those of *window_ids* that are on a Space, and not on the one on the screen.
+
+    A window on no Space (an app's hidden helper, one of a background launch, a minimized
+    one on some versions) is not among them. Empty when macOS lacks one of the three reads.
+    """
+    return _by_space(window_ids, current=False)
+
+
+def on_current_space(window_ids: "Iterable[int]") -> "frozenset[int]":
+    """Those of *window_ids* that belong to the Space on the screen, shown there or not.
+
+    A hidden app's windows and a minimized one do, and an app's helpers on no Space do not.
+    """
+    return _by_space(window_ids, current=True)
+
+
+def on_no_space(window_ids: "Iterable[int]") -> "frozenset[int]":
+    """Those of *window_ids* that macOS says are on no Space. One that could not be asked about
+    is not among them."""
+    _active, spaces = _spaces_by_window(window_ids)
+    return frozenset(window_id for window_id, found in spaces.items() if not found)
+
+
+def _by_space(window_ids: "Iterable[int]", *, current: bool) -> "frozenset[int]":
+    active, spaces = _spaces_by_window(window_ids)
+    return frozenset(
+        window_id for window_id, found in spaces.items() if found and (active in found) is current
+    )
+
+
+def _spaces_by_window(window_ids: "Iterable[int]") -> "tuple[int, dict[int, list[int]]]":
+    """The Space on the screen, and the Spaces of each window that could be asked about."""
+    spi = _get_spi()
+    if None in (spi.connection, spi.active_space, spi.spaces_for_windows):
+        return 0, {}
+    connection = c_int32(int(spi.connection()))
+    active = int(spi.active_space(connection))
+    if not active:
+        return 0, {}
+    asked = {int(w): _spaces_of(spi, connection, int(w)) for w in window_ids}
+    return active, {window_id: found for window_id, found in asked.items() if found is not None}
+
+
+def _spaces_of(spi: _SkyLightSPI, connection: c_int32, window_id: int) -> "list[int] | None":
+    """The ids of the Spaces *window_id* is on, or ``None`` when that could not be read."""
+    libs = macos_ffi._frameworks()
+    number = c_void_p(
+        libs.cf.CFNumberCreate(None, macos_ffi.K_CF_NUMBER_SINT32, ctypes.byref(c_int32(window_id)))
+    )
+    if not number:
+        return None
+    array = result = None
+    try:
+        array = c_void_p(libs.cf.CFArrayCreate(None, (c_void_p * 1)(number), 1, None))
+        if not array:
+            return None
+        result = c_void_p(spi.spaces_for_windows(connection, _SPACES_ALL, array))
+        if not result:
+            return None
+        ids = [macos_ffi.cf_number_int(item) for item in macos_ffi.cf_array_items(result)]
+        return [space for space in ids if space] if all(ids) else None
+    finally:
+        for ref in (result, array, number):
+            if ref:
+                libs.cf.CFRelease(ref)
+
+
 def activation_record(window_id: int, *, focused: bool) -> bytes:
     """Build the 0xF8-byte window-activation record.
 
@@ -341,6 +490,21 @@ def activation_record(window_id: int, *, focused: bool) -> bytes:
     record[_RECORD_OFF_WINDOW_ID : _RECORD_OFF_WINDOW_ID + 4] = wid.to_bytes(4, "little")
     record[_RECORD_OFF_FOCUSED] = _RECORD_FOCUSED_YES if focused else _RECORD_FOCUSED_NO
     return bytes(record)
+
+
+def key_window_records(window_id: int) -> "tuple[bytes, bytes]":
+    """The two records, in order, that make *window_id* its app's key window. Pure."""
+    wid = (int(window_id) & 0xFFFFFFFF).to_bytes(4, "little")
+    records = []
+    for kind in _RECORD_KINDS_KEY:
+        record = bytearray(_RECORD_SIZE)
+        record[_RECORD_OFF_SIZE] = _RECORD_SIZE
+        record[_RECORD_OFF_KIND] = kind
+        record[_RECORD_OFF_POINT : _RECORD_OFF_POINT + len(_RECORD_NO_POINT)] = _RECORD_NO_POINT
+        record[_RECORD_OFF_KEY_FLAGS] = _RECORD_KEY_FLAGS
+        record[_RECORD_OFF_WINDOW_ID : _RECORD_OFF_WINDOW_ID + 4] = wid
+        records.append(bytes(record))
+    return records[0], records[1]
 
 
 @dataclass(frozen=True)
@@ -399,7 +563,7 @@ def click_recipe(click_count: int, button: str = _LEFT_BUTTON) -> tuple[SkyClick
 
 
 def _window_is_current(window_id: int, pid: int) -> bool:
-    """Is *window_id* still on screen AND still owned by *pid*?
+    """Is *window_id* still on the screen or on another Space, AND still owned by *pid*?
 
     Re-checked immediately before clicking rather than trusted from the snapshot.
     A window id is recycled by the window server, so a stale id can name a
@@ -413,7 +577,7 @@ def _window_is_current(window_id: int, pid: int) -> bool:
     except Exception:
         logger.debug("sky_click: window re-check failed", exc_info=True)
         return False
-    return False
+    return other_space_macos.find(window_id, pid) is not None
 
 
 def sky_click(
@@ -426,6 +590,7 @@ def sky_click(
     window_y: float,
     window_width: float,
     window_height: float,
+    window_origin: "tuple[float, float]",
     click_count: int = 1,
     button: str = _LEFT_BUTTON,
 ) -> None:
@@ -434,7 +599,15 @@ def sky_click(
     *window_x* / *window_y* are the same point expressed in the window's own
     top-left coordinates; the window server routes by the window-local point, so
     both are required and the caller (the driver) computes the conversion from the
-    snapshot's bounds.
+    window's live rect: *window_origin* is that rect's top-left, and *window_width* /
+    *window_height* its size.
+
+    The click waits for the process's one dispatch lock, then for the synthetic focus
+    to settle. So the rect is read again after both, right before the first event is
+    posted (``apps_macos.window_changed``), and any difference from the rect the local
+    point came from refuses, with no mouse event sent and the focus released: a window
+    that moved or resized meanwhile would take the click at another place in it. So does a
+    title that may not be driven: a window keeps its id and its rect when its tab changes.
 
     Contracted to raise :class:`ComputerUseError` — never a ctypes error and never
     an ``OSError`` — so ``macos_driver``'s ``_guarded`` seam turns every failure
@@ -443,6 +616,8 @@ def sky_click(
     **Does not move the operator's pointer** and does not change which app is
     frontmost. It DOES briefly mark the target window synthetically focused, and
     restores that afterwards; the restore runs even when the click sequence fails.
+    Every event of the click is built before that focus flip, so one macOS cannot
+    build refuses the click before the window server has been sent anything.
     """
     spi = _get_spi()
     capability = spi.capability
@@ -458,36 +633,212 @@ def sky_click(
     if not (0 <= window_x <= window_width and 0 <= window_y <= window_height):
         raise ComputerUseError(_REFUSAL_OUTSIDE_WINDOW)
 
+    left, top = window_origin
+    rect = (float(left), float(top), float(window_width), float(window_height))
     recipe = click_recipe(click_count, button)
     # Serialized: the synthetic-focus flip is global window-server state.
-    with _dispatch_lock:
+    with served_call.turn(_dispatch_lock):
         if not _window_is_current(window_id, pid):
             raise ComputerUseError(_REFUSAL_STALE_WINDOW)
-        focused = _begin_synthetic_focus(spi, pid=pid, window_id=window_id)
+        with _built_recipe(
+            spi,
+            recipe,
+            pid=pid,
+            window_id=window_id,
+            screen=(screen_x, screen_y),
+            window=(window_x, window_y),
+        ) as built:
+            served_call.check()
+            focused, earlier = False, apps_macos.borrowed_fronts.get(int(pid))
+            try:
+                focused = _begin_synthetic_focus(spi, pid=pid, window_id=window_id)
+                changed = apps_macos.window_changed(window_id, pid, rect)
+                if changed:
+                    raise ComputerUseError(_REFUSALS_WINDOW_CHANGED[changed])
+                served_call.check()
+                _post_recipe(spi, built, pid=pid)
+            finally:
+                try:
+                    if focused:
+                        # SkyLight delivery is asynchronous: drop focus too early and a
+                        # renderer that hit-tests independently never sees the final
+                        # mouse-up, so the click
+                        # registers as a press with no release.
+                        time.sleep(_DELAY_BEFORE_FOCUS_RELEASE)
+                        _end_synthetic_focus(spi, pid=pid, window_id=window_id)
+                finally:
+                    late = focused and spi.get_front_process is not None
+                    _follow(pid, _late_release(spi, pid) if late else earlier)
+
+
+def click_at(
+    app: AppRef,
+    point: "tuple[float, float]",
+    bounds: "tuple[float, float, float, float]",
+    *,
+    count: int,
+    button: str,
+) -> None:
+    """:func:`sky_click` at the screen *point* of *app*'s window, whose live rect is *bounds*.
+
+    The window server ignores the screen point on this path and routes by the window-local
+    one, so passing the screen point twice would click the wrong place, off by the window's
+    origin. Both are sent, since that is the shape it was observed to accept. *button* is
+    passed and never assumed: a right click must open the context menu, not activate the
+    control in a window the user cannot see.
+    """
+    left, top, width, height = bounds
+    sky_click(
+        pid=app.pid,
+        window_id=app.window_id,
+        screen_x=point[0],
+        screen_y=point[1],
+        window_x=point[0] - left,
+        window_y=point[1] - top,
+        window_width=width,
+        window_height=height,
+        window_origin=(left, top),
+        click_count=count,
+        button=button,
+    )
+
+
+@contextmanager
+def key_window(pid: int, window_id: int) -> "Iterator[bool]":
+    """Make *window_id* the key window of background app *pid* for the block.
+
+    Yields True while it is borrowed. Yields False, with nothing changed, when there is
+    nothing to borrow or no way to: the app is in front, no window id, a window that is
+    neither on the screen nor on another Space (minimized, hidden), or a macOS without the
+    private symbols. The caller then sends its input as it is. Raises, for nothing to be sent, when the window is gone
+    or another app's, since the input would go to another window of *pid*, and when macOS
+    refuses the borrow or does not say which app is in front, since the app would damage
+    the input.
+
+    Nothing is raised, the app in front stays in front, and the user's keys still go to
+    it: the records reach *pid* alone. The caller waits, inside the block, until the app
+    has worked through what it was sent, since input it reads after the release is lost.
+    """
+    spi = _get_spi()
+    if not spi.capability.is_available or spi.get_front_process is None or not int(window_id):
+        yield False
+        return
+    with served_call.turn(_dispatch_lock):
+        if not _window_is_current(window_id, pid):
+            identity = macos_ffi.window_identity(window_id)
+            if identity is None or identity.pid != int(pid):
+                raise ComputerUseError(_REFUSAL_KEY_WINDOW_GONE)
+            yield False
+            return
+        in_front = _is_front_process(spi, pid)
+        if in_front is None:
+            raise ComputerUseError(_REFUSAL_KEY_WINDOW)
+        if in_front:
+            yield False
+            return
+        for answer in list(apps_macos.borrowed_fronts.values()):
+            answer()  # one kept from an earlier borrow goes once it is over
+        served_call.check()
+        begun, released, earlier = False, True, _answer_for(spi, pid)
         try:
-            _post_recipe(
-                spi,
-                recipe,
-                pid=pid,
-                window_id=window_id,
-                screen=(screen_x, screen_y),
-                window=(window_x, window_y),
-            )
+            try:
+                _activate(spi, pid=pid, window_id=window_id)
+                begun = True
+                served_call.current().borrowed()
+                psn = _process_serial_number(spi, pid)
+                for record in key_window_records(window_id):
+                    _post_activation(spi, psn, record)
+            except ComputerUseError as exc:
+                raise ComputerUseError(_REFUSAL_KEY_WINDOW) from exc
+            time.sleep(_DELAY_FOCUS_SETTLE)
+            yield True
         finally:
-            if focused:
-                # SkyLight delivery is asynchronous: drop focus too early and a
-                # renderer that hit-tests independently never sees the final
-                # mouse-up, so the click
-                # registers as a press with no release.
-                time.sleep(_DELAY_BEFORE_FOCUS_RELEASE)
-                _end_synthetic_focus(spi, pid=pid, window_id=window_id)
+            try:
+                if begun:
+                    # Given back only on a clear no: the user may have brought the app
+                    # forward meanwhile, and the focus is then theirs.
+                    in_front = _is_front_process(spi, pid)
+                    released = in_front is True
+                    if in_front is False:
+                        _end_synthetic_focus(spi, pid=pid, window_id=window_id)
+                        released = _await_released(pid)
+            finally:
+                # One not released still calls itself in front and goes on being answered for.
+                if begun:
+                    earlier = None if released else _late_release(spi, pid)
+                _follow(pid, earlier)
+
+
+_Answer = Callable[[], "bool | None"]
+
+
+def _answer_for(spi: _SkyLightSPI, pid: int) -> "_Answer | None":
+    """Let the window server say whether *pid* is in front, and return who said so before.
+
+    Called before the app is told anything: from then on it calls itself frontmost.
+    """
+    earlier = apps_macos.borrowed_fronts.get(int(pid))
+    apps_macos.borrowed_fronts[int(pid)] = lambda: _is_front_process(spi, pid)
+    return earlier
+
+
+def _follow(pid: int, answer: "_Answer | None") -> None:
+    """Let *answer* say it from here on, or the app itself for ``None``."""
+    apps_macos.borrowed_fronts.pop(int(pid), None)
+    if answer is not None:
+        apps_macos.borrowed_fronts[int(pid)] = answer
+
+
+def _is_front_process(spi: _SkyLightSPI, pid: int) -> "bool | None":
+    """Is *pid* really in front, as the window server has it? ``None`` when unreadable.
+
+    The app itself says so too while it is borrowed. True means that the user brought it
+    forward meanwhile, and the focus is then theirs to keep.
+    """
+    if spi.get_front_process is None:
+        return None
+    try:
+        front = (c_uint8 * _PSN_SIZE)()
+        if int(spi.get_front_process(ctypes.cast(front, c_void_p))) != 0:
+            return None
+        return bytes(front) == _process_serial_number(spi, pid)
+    except Exception:
+        logger.debug("key_window: the front process could not be read", exc_info=True)
+        return None
+
+
+def _late_release(spi: _SkyLightSPI, pid: int) -> "Callable[[], bool | None]":
+    """:func:`_is_front_process` after a borrow whose end the app has not confirmed.
+
+    Takes itself, and no newer borrow's answer, away once the app says that it is not in
+    front, or is gone.
+    """
+
+    def answer() -> "bool | None":
+        if apps_macos.reads_as_frontmost(pid) is False or not macos_ffi.executable_path(pid):
+            if apps_macos.borrowed_fronts.get(int(pid)) is answer:
+                del apps_macos.borrowed_fronts[int(pid)]
+        return _is_front_process(spi, pid)
+
+    return answer
+
+
+def _await_released(pid: int) -> bool:
+    """Wait until *pid* says that it is not in front, for at most a second. Did it?"""
+    deadline = time.monotonic() + _FOCUS_RELEASE_WAIT_SECS
+    while apps_macos.reads_as_frontmost(pid) is not False:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_FOCUS_RELEASE_POLL_SECS)
+    return True
 
 
 def _finite(value: float) -> bool:
     return value == value and value not in (float("inf"), float("-inf"))
 
 
-def _post_recipe(
+@contextmanager
+def _built_recipe(
     spi: _SkyLightSPI,
     recipe: "tuple[SkyClickStep, ...]",
     *,
@@ -495,8 +846,15 @@ def _post_recipe(
     window_id: int,
     screen: "tuple[float, float]",
     window: "tuple[float, float]",
-) -> None:
-    """Build, stamp and post every step of *recipe*. Releases each event."""
+) -> "Iterator[list[tuple[SkyClickStep, c_void_p]]]":
+    """Build and stamp every event of *recipe*, then release them and their source.
+
+    The same rule as every other macOS gesture (``macos_ffi._built``): a down posted
+    before its up exists leaves the target holding a button when that up comes back
+    NULL. :func:`sky_click` enters this before it flips window focus, so one event
+    macOS cannot build, or one stamp that raises, refuses the click before the window
+    server has been sent an activation record or a mouse event.
+    """
     libs = macos_ffi._frameworks()
     # The HID source, NOT the private source every other path in this package
     # uses. The window server's routing of these private fields is only observed
@@ -508,44 +866,76 @@ def _post_recipe(
         raise ComputerUseError(_REFUSAL_EVENT)
     click_group = int(time.monotonic_ns() % _CLICK_GROUP_MODULUS)
     button_number, _down, _up, _dragged = macos_ffi.mouse_button_codes(_LEFT_BUTTON)
-    try:
-        for step in recipe:
-            point = screen if step.at_target else _PRIMER_POINT
-            local = window if step.at_target else _PRIMER_POINT
-            event = c_void_p(
-                libs.cg.CGEventCreateMouseEvent(
-                    source,
-                    c_uint32(int(step.event_type)),
-                    macos_ffi.CGPoint(float(point[0]), float(point[1])),
-                    c_uint32(int(button_number)),
-                )
+
+    def build(step: SkyClickStep) -> "c_void_p | None":
+        point = screen if step.at_target else _PRIMER_POINT
+        event = c_void_p(
+            libs.cg.CGEventCreateMouseEvent(
+                source,
+                c_uint32(int(step.event_type)),
+                macos_ffi.CGPoint(float(point[0]), float(point[1])),
+                c_uint32(int(button_number)),
             )
-            if not event:
-                raise ComputerUseError(_REFUSAL_EVENT)
-            try:
-                libs.cg.CGEventSetFlags(event, ctypes.c_uint64(0))
-                _stamp(
-                    spi,
-                    event,
-                    pid=pid,
-                    window_id=window_id,
-                    local=local,
-                    click_state=step.click_state,
-                    phase=step.phase,
-                    click_group=click_group,
-                )
-                # BOTH channels, deliberately, and not as a retry: the SkyLight
-                # post is what reaches a hit-testing renderer, while the public
-                # per-pid post preserves plain-AppKit compatibility. Dropping
-                # either makes one class of app stop responding.
-                spi.post_to_pid(int(pid), event)
-                libs.cg.CGEventPostToPid(c_int32(int(pid)), event)
-            finally:
-                libs.cf.CFRelease(event)
-            if step.delay_after:
-                time.sleep(step.delay_after)
+        )
+        if not event:
+            return None
+        # Released here when a setter raises, because no caller holds it yet.
+        try:
+            libs.cg.CGEventSetFlags(event, ctypes.c_uint64(0))
+            _stamp(
+                spi,
+                event,
+                pid=pid,
+                window_id=window_id,
+                local=window if step.at_target else _PRIMER_POINT,
+                click_state=step.click_state,
+                phase=step.phase,
+                click_group=click_group,
+            )
+        except BaseException:
+            libs.cf.CFRelease(event)
+            raise
+        return event
+
+    try:
+        with macos_ffi._built(libs, recipe, build, _REFUSAL_EVENT) as built:
+            yield built
     finally:
         libs.cf.CFRelease(source)
+
+
+def _post_recipe(
+    spi: _SkyLightSPI,
+    built: "Sequence[tuple[SkyClickStep, c_void_p]]",
+    *,
+    pid: int,
+) -> None:
+    """Post every event :func:`_built_recipe` built, in order, on both channels.
+
+    Through the same poster as every other macOS gesture (``macos_ffi._post_built``),
+    so the last up is posted whenever a press is out, and each step settles for its
+    own ``delay_after``.
+    """
+    libs = macos_ffi._frameworks()
+
+    def deliver(_step: SkyClickStep, event: c_void_p) -> None:
+        # BOTH channels, deliberately, and not as a retry: the SkyLight
+        # post is what reaches a hit-testing renderer, while the public
+        # per-pid post preserves plain-AppKit compatibility. Dropping
+        # either makes one class of app stop responding. The second post cannot
+        # raise once the first has posted, since both take only a pid and an event
+        # already built, so this deliver too raises only before its event is posted.
+        spi.post_to_pid(int(pid), event)
+        libs.cg.CGEventPostToPid(c_int32(int(pid)), event)
+
+    macos_ffi._post_built(
+        built,
+        deliver,
+        presses=lambda step: macos_ffi._mouse_presses(step.event_type),
+        pause=lambda step: step.delay_after,
+        control="left mouse button",
+        gesture="click",
+    )
 
 
 def _stamp(
@@ -605,14 +995,23 @@ def _begin_synthetic_focus(spi: _SkyLightSPI, *, pid: int, window_id: int) -> bo
     """Mark the target window synthetically focused. Returns whether to undo it.
 
     Skipped when the target is ALREADY frontmost: flipping focus it already has
-    would be a no-op followed by a deactivate that takes real focus away.
+    would be a no-op followed by a deactivate that takes real focus away. Skipped too
+    when that cannot be read, for the same reason: the click may then go unnoticed by
+    a background renderer, which the refreshed tree shows, while a release of the
+    operator's own frontmost app takes their focus away and nothing reports it.
     """
-    if _is_frontmost(pid):
+    if apps_macos.is_frontmost(pid) is not False:
         return False
+    if spi.get_front_process is not None:
+        _answer_for(spi, pid)
+    _activate(spi, pid=pid, window_id=window_id)
+    return True
+
+
+def _activate(spi: _SkyLightSPI, *, pid: int, window_id: int) -> None:
     psn = _process_serial_number(spi, pid)
     _post_activation(spi, psn, activation_record(window_id, focused=True))
     time.sleep(_DELAY_FOCUS_SETTLE)
-    return True
 
 
 def _end_synthetic_focus(spi: _SkyLightSPI, *, pid: int, window_id: int) -> None:
@@ -630,31 +1029,19 @@ def _end_synthetic_focus(spi: _SkyLightSPI, *, pid: int, window_id: int) -> None
         logger.debug("sky_click: releasing synthetic focus failed", exc_info=True)
 
 
-def _is_frontmost(pid: int) -> bool:
-    """Is *pid* the owner of the frontmost normal window?
-
-    Read from the CG window list rather than ``NSWorkspace`` (which the Swift
-    reference uses) because this package deliberately links no AppKit: the front
-    entry of the on-screen layer-0 list is the same answer without a second
-    framework.
-    """
-    try:
-        for info in macos_ffi.window_list():
-            if info.layer != macos_ffi.CG_WINDOW_LAYER_NORMAL:
-                continue
-            return info.pid == int(pid)
-    except Exception:
-        logger.debug("sky_click: frontmost probe failed", exc_info=True)
-    return False
-
-
 __all__ = [
     "MAX_SKY_CLICK_COUNT",
     "MIN_SKY_CLICK_COUNT",
     "SkyClickStep",
     "SkyLightCapability",
     "activation_record",
+    "click_at",
     "available",
     "click_recipe",
+    "key_window",
+    "key_window_records",
+    "on_current_space",
+    "on_no_space",
+    "on_other_spaces",
     "sky_click",
 ]

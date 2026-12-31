@@ -14,6 +14,7 @@ tool-approval ladder + SEL audit) via the dispatcher -- no hand-rolled loop.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING
 
@@ -24,7 +25,7 @@ from kiro_crew.messaging.spawn_approval_delivery import (
     register_channel_delivery,
     unregister_channel_delivery,
 )
-from kiro_crew.telegram.client import TelegramAuthError, TelegramClient
+from kiro_crew.telegram.client import TelegramAuthError, TelegramClient, _resolve_proxy
 from kiro_crew.telegram.commands import bot_command_payload
 from kiro_crew.telegram.transport import TelegramTransport
 from kiro_crew.telegram.transport_dispatch import _CHANNEL, TelegramDispatcher
@@ -119,7 +120,12 @@ async def maybe_start_telegram(orch: "GatewayOrchestrator") -> "TelegramClient |
             subagent_manager=getattr(orch, "subagent_mgr", None),
             task_runner=getattr(orch, "task_runner", None),
         )
-        client = TelegramClient(token=bot_token, on_callback=dispatcher.on_callback)
+        client = TelegramClient(
+            token=bot_token,
+            on_callback=dispatcher.on_callback,
+            # Reading the OS proxy settings blocks, so it runs off the loop.
+            proxy=await asyncio.to_thread(_resolve_proxy) or "",
+        )
         transport = TelegramTransport(
             client,
             allowed_user_ids=allowed_ids,

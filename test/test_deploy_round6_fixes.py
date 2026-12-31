@@ -4,6 +4,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+import pytest
 from redaction_structured_cases import github_classic
 
 from kiro_crew.deploy import iam as iam_mod
@@ -120,16 +121,37 @@ def test_binary_file_with_sensitive_filename_still_blocked():
 # ── F3: OAC IAM account scoping ────────────────────────────────────────────
 
 
-def test_oac_deploy_policy_scoped_to_caller_account():
-    """Deploy policy OAC statement must use ${aws:PrincipalAccount}, not wildcard."""
-    doc = iam_mod.policy_document(tier="static")
-    oac_stmt = next(s for s in doc["Statement"] if s["Sid"] == "CloudFrontOACManage")
+_OWN_ACCOUNT = {"StringEquals": {"aws:ResourceAccount": "${aws:PrincipalAccount}"}}
 
-    # Resource must be account-scoped
-    resource = oac_stmt["Resource"]
-    assert "${aws:PrincipalAccount}" in resource, \
-        f"OAC Resource must use ${{aws:PrincipalAccount}}, got: {resource}"
-    assert "::*:" not in resource, "OAC Resource must NOT use account wildcard"
+
+@pytest.mark.parametrize(
+    "tier, sid",
+    [
+        ("static", "CloudFrontOACManage"),
+        ("fullstack", "BoundaryPreflightRead"),
+        ("fullstack", "ReaperOACCleanup"),
+    ],
+)
+def test_account_scoped_statements_stay_in_the_callers_account(tier, sid):
+    """An account-scoped statement only matches resources the caller's own account owns."""
+    doc = iam_mod.policy_document(tier=tier)
+    stmt = next(s for s in doc["Statement"] if s["Sid"] == sid)
+    assert stmt.get("Condition") == _OWN_ACCOUNT, f"{sid} must be tied to the caller's account"
+
+
+def test_no_resource_puts_a_policy_variable_before_the_resource_part():
+    """IAM refuses a policy variable before an ARN's fifth colon; no generated document has one."""
+    docs = [iam_mod.boundary_policy_document()] + [
+        iam_mod.policy_document(tier=tier, include_custom_domain=custom_domain)
+        for tier in ("static", "fullstack", "drive")
+        for custom_domain in (False, True)
+    ]
+    for doc in docs:
+        for stmt in doc["Statement"]:
+            resource = stmt["Resource"]
+            for arn in resource if isinstance(resource, list) else [resource]:
+                head = ":".join(arn.split(":")[:5])
+                assert "${" not in head, f"{stmt.get('Sid')}: {arn}"
 
 
 def test_oac_deploy_policy_no_update_delete():
@@ -166,8 +188,7 @@ def test_oac_reaper_has_update_delete_scoped():
     assert reaper_oac is not None, "ReaperOACCleanup statement missing in fullstack tier"
     assert "cloudfront:UpdateOriginAccessControl" in reaper_oac["Action"]
     assert "cloudfront:DeleteOriginAccessControl" in reaper_oac["Action"]
-    assert "${aws:PrincipalAccount}" in reaper_oac["Resource"]
-    assert "::*:" not in reaper_oac["Resource"]
+    assert reaper_oac.get("Condition") == _OWN_ACCOUNT
 
 
 def test_oac_not_in_static_tier_reaper():

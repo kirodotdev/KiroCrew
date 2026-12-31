@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -100,6 +100,7 @@ async def test_a_session_that_cannot_swap_falls_back_to_the_discard(tmp_path, at
     state.sessions.discard_conversation.assert_awaited_once_with(
         "dashboard:src",
         skip_if_busy=True,
+        refuse_if=ANY,
         teardown_reason="the edit could not reuse the chat's process",
     )
     _done(slot)
@@ -131,7 +132,9 @@ async def test_no_sub_agents_means_the_discard_as_before(tmp_path, attached):
 
     assert status == 200, body
     state.sessions.swap_conversation.assert_not_awaited()
-    state.sessions.discard_conversation.assert_awaited_once_with("dashboard:src", skip_if_busy=True)
+    state.sessions.discard_conversation.assert_awaited_once_with(
+        "dashboard:src", skip_if_busy=True, refuse_if=ANY
+    )
     _done(slot)
 
 

@@ -407,15 +407,16 @@ async def test_a_raise_in_the_delivery_tail_after_a_landed_turn_keeps_it_landed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sequence", [False, True], ids=["single", "sequence"])
 async def test_an_all_blocked_run_whose_delivery_then_fails_is_charged_once(
-    fire: _Fire,
+    fire: _Fire, sequence: bool
 ) -> None:
     def _refuse_every_call(kw: dict[str, Any]) -> None:
         kw["on_tool_gate"]("Running: @fs/write_file", False, True)
 
     fire.stream_hook = _refuse_every_call
     fire.gw.dashboard_state.notify = MagicMock(side_effect=RuntimeError("bell unavailable"))
-    job = _make_llm_job()
+    job = _sequence_job() if sequence else _make_llm_job()
 
     with pytest.raises(RuntimeError):
         await fire.fire(job)
@@ -854,7 +855,8 @@ async def test_one_retained_step_defers_the_whole_sequence_before_any_dispatch(
 
 
 @pytest.mark.asyncio
-async def test_a_failing_step_propagates_without_an_alert_or_a_charge(fire: _Fire) -> None:
+async def test_a_failing_step_propagates_after_one_alert_and_one_charge(fire: _Fire) -> None:
+    """The single-agent failure path, once the step's own finally has run."""
     boom = RuntimeError("step failed")
     fire.stream_hook = lambda _kw: (_ for _ in ()).throw(boom)
     job = _sequence_job()
@@ -863,9 +865,8 @@ async def test_a_failing_step_propagates_without_an_alert_or_a_charge(fire: _Fir
         await fire.fire(job)
 
     assert raised.value is boom
-    assert "alert" not in fire.names()
-    assert job.consecutive_failures == 0
-    assert fire.names()[-7:] == [
+    assert job.consecutive_failures == 1
+    assert fire.names()[-8:] == [
         "stream",
         "rearm",
         "rollback",
@@ -873,6 +874,7 @@ async def test_a_failing_step_propagates_without_an_alert_or_a_charge(fire: _Fir
         "pending?",
         "reset",
         "clear",
+        "alert",
     ]
 
 
@@ -965,6 +967,43 @@ async def test_a_sequence_superseded_after_an_earlier_step_ran_is_not_replayed(
     assert job.last_status == "error"
     assert "'beta'" in (job.last_error or "")
     assert job.consecutive_failures == failures
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sequence", [False, True], ids=["single", "sequence"])
+async def test_a_runtime_re_projection_reclaims_carries_the_jobs_waivers(
+    fire: _Fire, monkeypatch: pytest.MonkeyPatch, sequence: bool
+) -> None:
+    """The waiver follows the runtime the turn streams on, the reclaimed one."""
+    from kiro_crew.agent_sdk import spec_hooks
+    from kiro_crew.dashboard import cron_deny_allow
+
+    claims: dict[str, int] = {}
+
+    async def _get_or_create(key: str, **_kw: Any) -> tuple[Any, bool, bool]:
+        fire.calls.append("acquire")
+        claims[key] = claims.get(key, 0) + 1
+        # First a runtime a person's turn left on the key, then the fresh one.
+        runtime = MagicMock(name="left-by-a-person" if claims[key] == 1 else "reclaimed")
+        runtime.cwd = ""
+        return runtime, claims[key] > 1, False
+
+    async def _reclaims(
+        _sessions: Any, _key: str, _agent: str, _claimed: Any, claim: Any, *_a: Any, **_kw: Any
+    ) -> Any:
+        claimed, _entry = await claim()
+        return SimpleNamespace(claimed=claimed, reprojected=True, superseded=False)
+
+    seen: list[frozenset[str]] = []
+    fire.stream_hook = lambda kw: seen.append(kw["deny_waivers"])
+    fire.gw.sessions.get_or_create = AsyncMock(side_effect=_get_or_create)
+    monkeypatch.setattr(spec_hooks, "reproject_unattended_claim", _reclaims)
+    monkeypatch.setattr(cron_deny_allow, "run_waivers", lambda _view: frozenset({"rule-a"}))
+    monkeypatch.setattr(cron_deny_allow, "turn_waivers", lambda waivers, _view, _job: waivers)
+
+    await fire.fire(_sequence_job() if sequence else _make_llm_job())
+
+    assert seen and all(w == frozenset({"rule-a"}) for w in seen)
 
 
 # ── a key no session holds is retired with its run ──────────────────────────
@@ -1092,6 +1131,35 @@ async def test_a_failed_step_claim_retires_the_steps_key(fire: _Fire) -> None:
     fire.acquire_errors = [RuntimeError("agent process did not start")]
 
     with pytest.raises(RuntimeError):
+        await fire.fire(_sequence_job())
+
+    assert seen["register"] == ["cron:lj1:alpha"]
+    assert seen["clear"] == ["cron:lj1:alpha"]
+
+
+@pytest.mark.asyncio
+async def test_a_transient_error_at_a_steps_claim_keeps_its_key_through_the_backoff(
+    fire: _Fire,
+) -> None:
+    seen = _record_keys(fire)
+    fire.acquire_errors = [_Transient("throttled")]
+
+    await fire.fire(_sequence_job())
+
+    # Nothing retires the key before the re-run claims it again, so a Stop in the
+    # backoff ends the step's own key, not the job's.
+    names = fire.names()
+    assert "clear" not in names[: names.index("sleep")]
+    assert seen["register"][:2] == ["cron:lj1:alpha", "cron:lj1:alpha"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancellation_in_a_steps_claim_backoff_retires_its_key(fire: _Fire) -> None:
+    seen = _record_keys(fire)
+    fire.acquire_errors = [_Transient("throttled")]
+    fire.asyncio.raises = asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
         await fire.fire(_sequence_job())
 
     assert seen["register"] == ["cron:lj1:alpha"]

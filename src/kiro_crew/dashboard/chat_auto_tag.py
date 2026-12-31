@@ -35,6 +35,7 @@ from kiro_crew.dashboard.chat_tag_grants import capture_grants_snapshot, refresh
 from kiro_crew.dashboard.chat_tags import (
     _NAME_MAX,
     _bump_slot_tags_revision,
+    _tag_by_name,
     agent_tag_change_refusal,
     create_tag_definition,
     persist_tags_snapshot_unlocked,
@@ -98,7 +99,7 @@ _TOPIC_PROMPT_TEMPLATE = (
 # Filled into the ``{language}`` slot of ``_TOPIC_PROMPT_TEMPLATE`` when the
 # workspace has an explicit UI language. A tag is persisted and rendered beside
 # chrome in that language, so it follows the configured tag and not the language of
-# the message (``chat_title._TITLE_LANGUAGE_TEMPLATE``). ``NONE`` is the parser's
+# the message (``chat_title_prompt._TITLE_LANGUAGE_TEMPLATE``). ``NONE`` is the parser's
 # control word (``_parse_topic_tags`` drops it), so a translation of it would be
 # stored as a tag; the line keeps it literal.
 _LANGUAGE_TEMPLATE = (
@@ -386,19 +387,12 @@ async def _apply_tag_names(
         if room <= 0:
             return True
 
-        existing_by_lower: dict[str, dict] = {}
-        for t in state._tags:
-            name_lower = (t.get("name") or "").lower()
-            if name_lower and name_lower not in existing_by_lower:
-                existing_by_lower[name_lower] = t
-
         to_add: list[str] = []
         created: list[str] = []
         for name in names:
             if len(to_add) >= room:
                 break
-            lower = name.lower()
-            existing = existing_by_lower.get(lower)
+            existing = _tag_by_name(state, name)
             if existing:
                 # NEVER apply status/workflow tags. The grant check runs first so
                 # a model-chosen status tag is refused through the audited path.
@@ -412,7 +406,6 @@ async def _apply_tag_names(
                 new_tag = create_tag_definition(state, name, status=False)
                 tag_id = new_tag["id"]
                 created.append(tag_id)
-                existing_by_lower[lower] = new_tag
             # Idempotency: already tagged? skip
             if tag_id in current_tags or tag_id in to_add:
                 continue

@@ -24,6 +24,7 @@ const READERS: Record<string, string> = {
   'components/chat/crewmateBubbles.ts': 'message roles, not frames',
   'hooks/useWebSocket.ts': 'the frame router; stream frames arrive only for watched slots',
   'hooks/websocket/chatStream.ts': 'message roles, not frames',
+  'pages/chat/transcriptRenderers.tsx': 'message roles, not frames',
   // Spelled in parts: chatSlice.ownership.test.ts reads a literal store path
   // outside src/store as an import of an owner.
   [['store', 'chat', 'selectors.ts'].join('/')]: 'message roles, not frames',

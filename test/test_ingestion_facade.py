@@ -115,9 +115,7 @@ def _family() -> list:
     return [facade, *(importlib.import_module(name) for name in _index().owners)]
 
 
-# --------------------------------------------------------------------------- #
 # The mirror and the names it serves
-# --------------------------------------------------------------------------- #
 
 
 def test_the_facade_serves_a_mirror_over_every_sibling_owner() -> None:
@@ -167,9 +165,7 @@ def test_the_pipeline_and_its_helpers_stay_defined_in_the_facade() -> None:
         assert getattr(facade, name).__module__ == _FACADE, name
 
 
-# --------------------------------------------------------------------------- #
 # Patch reach
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
@@ -250,9 +246,7 @@ def test_a_facade_patch_of_the_pace_derivation_reaches_the_rebuild_owner() -> No
     )
 
 
-# --------------------------------------------------------------------------- #
 # Layering and logging
-# --------------------------------------------------------------------------- #
 
 
 def _resolved_imports(tree: ast.Module, module: str) -> set[str]:
@@ -324,9 +318,7 @@ def test_the_refusal_exception_keeps_the_facade_module() -> None:
         assert getattr(importlib.import_module(cls.__module__), cls.__qualname__) is cls
 
 
-# --------------------------------------------------------------------------- #
 # Type checkers
-# --------------------------------------------------------------------------- #
 
 
 def _served_imports(index: _facade_mirror.MirrorIndex) -> set[str]:
@@ -408,9 +400,7 @@ def test_the_type_checker_census_finds_a_dropped_name() -> None:
     assert "rebuild_embeddings" not in _owner_typing_names(pruned, index.owners)
 
 
-# --------------------------------------------------------------------------- #
 # Who imports an owner
-# --------------------------------------------------------------------------- #
 
 
 def _owner_importers(sources: Iterable[tuple[Path, str]], root: Path) -> set[str]:
@@ -449,9 +439,7 @@ def test_the_owner_import_scan_finds_an_outside_importer(tmp_path: Path) -> None
     }
 
 
-# --------------------------------------------------------------------------- #
 # Corpus-gate selection
-# --------------------------------------------------------------------------- #
 
 
 def test_the_test_tree_walk_reaches_this_file() -> None:

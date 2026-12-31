@@ -15,7 +15,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { cleanup, renderHook } from '@testing-library/react'
-import { sendTurn, SEND_ABORT_MS } from '../chat-core/transport/sendTurn'
+import { sendTurn, SEND_ABORT_MS, STEER_SEND_ABORT_MS } from '../chat-core/transport/sendTurn'
 import { api } from '../api/client'
 import { clearCrewSteerNotice, noteCrewSteerReceipt, useCrewSteerNotice } from '../lib/crewSteerNotice'
 
@@ -45,6 +45,30 @@ describe('sendTurn receipt contract', () => {
       message: 'hello', slot: 'member-radar', meta: { sendId: 's-fixed' },
       ...(responsive ? { responsive: true } : {}),
     })
+  })
+
+  it.each([undefined, 'software' as const])('only a send of text the person did not type carries launch_origin=%s on the wire', async (launchOrigin) => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { ok: true }))
+    await sendTurn({ message: 'hello', slot: 'chat-1', meta: { sendId: 's-fixed' }, launchOrigin })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/chat?ws=1')
+    expect(JSON.parse(init.body)).toEqual({
+      message: 'hello', slot: 'chat-1', meta: { sendId: 's-fixed' },
+      ...(launchOrigin ? { launch_origin: 'software' } : {}),
+    })
+  })
+
+  it('a launch keeps its race fields, steer and responsive flag beside launch_origin', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { ok: true }))
+    await sendTurn({
+      message: 'hello', slot: 'member-radar', steer: true, responsive: true, launchOrigin: 'software',
+      race: { baseRevision: 4, idempotencyKey: 'k-1' },
+    })
+    const [, init] = fetchMock.mock.calls[0]
+    expect(JSON.parse(init.body)).toEqual({
+      message: 'hello', slot: 'member-radar', steer: true, responsive: true, base_revision: 4, launch_origin: 'software',
+    })
+    expect(init.headers['Idempotency-Key']).toBe('k-1')
   })
 
   it('normalizes an immediate dispatch: the HTTP response IS the delivery receipt', async () => {
@@ -151,6 +175,35 @@ describe('sendTurn receipt contract', () => {
     await vi.advanceTimersByTimeAsync(1)
     await pending
     expect(settled).toBe(true)
+  })
+
+  // The gateway answers a person's steer only once its turn's prompt is in flight
+  // (`hold_until_prompt_in_flight`), which can be later than an ordinary send's
+  // deadline. Giving up first would hand the text back while the steer still lands.
+  it.each([true, 'auto' as const])('waits past the plain deadline for the answer to a steer=%s', async (steer) => {
+    vi.useFakeTimers()
+    fetchMock.mockImplementation((_url: string, init: RequestInit) =>
+      new Promise((resolve, reject) => {
+        const answer = setTimeout(() => resolve(jsonResponse(200, { ok: true, steered: true })), SEND_ABORT_MS + 5_000)
+        init.signal?.addEventListener('abort', () => { clearTimeout(answer); reject(new DOMException('aborted', 'AbortError')) })
+      }))
+    const pending = sendTurn({ message: 'also Bern', slot: 'chat-1', steer })
+    await vi.advanceTimersByTimeAsync(SEND_ABORT_MS + 5_000)
+    await expect(pending).resolves.toEqual({ status: 'dispatched', body: { ok: true, steered: true } })
+  })
+
+  it('gives up on a steer at STEER_SEND_ABORT_MS, not before', async () => {
+    vi.useFakeTimers()
+    let settled = false
+    fetchMock.mockImplementation((_url: string, init: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      }))
+    const pending = sendTurn({ message: 'also Bern', slot: 'chat-1', steer: true }).then((r) => { settled = true; return r })
+    await vi.advanceTimersByTimeAsync(STEER_SEND_ABORT_MS - 1)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(pending).resolves.toEqual({ status: 'response-late', body: {} })
   })
 
   it('carries slot and meta onto the wire and targets the streaming endpoint', async () => {

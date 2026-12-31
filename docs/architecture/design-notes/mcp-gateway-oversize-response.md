@@ -65,12 +65,46 @@ For responses that fit within the read limit but exceed the spill threshold:
    no sidecar.
 3. Write the **full text** of the result's text items, as plain UTF-8 separated by a blank line, to `<data home>/mcp_spill/<server>-<request_id>-<timestamp>.txt` (`KIROCREW_HOME`, default `~/.kiro/crew`). Plain text keeps the result's own lines, so the agent pages through it with its file read tool. The JSON-RPC line it once held was a single line only a shell could slice, and on Windows every such shell read raised an approval card.
 4. Truncate each text item to the first 16 KiB.
-5. Append a marker: `[KiroCrew: response truncated -- full <N> bytes at <path>, as plain text. Read a range of lines with your file read tool; do not load it whole.]`
+5. Append a marker: `[Kiro Crew: response truncated -- full <N> bytes at <path>, as plain text. Read a range of lines with your file read tool; do not load it whole.]`
 6. Forward the rewritten (smaller) response.
 
 Non-tool-result frames, errors, and small responses are **never** spilled.
 
 Any spill failure (disk full, permissions) → original forwarded unmodified.
+
+### One answer of Kiro Crew's own servers, by the engine that asked
+
+An engine can take less than the transport. KAS gives its model a tool result only while
+the text is under 30,000 UTF-16 units. From there on it saves the text to a file and
+passes on the first and last 500 characters, so a long answer costs at least one more
+call, and a model that does not make it goes on from two scraps.
+
+`kiro_crew.mcp_reply_limit` holds the rule for every server Kiro Crew runs through
+`run_mcp_stdio_loop`:
+
+1. The KAS harness (`KasHarness.session_mcp_servers`) puts `KIROCREW_TOOL_REPLY_LIMIT`
+   (`KAS_ANSWER_LIMIT`, 29,999) in the env of Kiro Crew's own local servers. No other
+   harness does, and no other server gets it. It reaches a sub-agent and a session on the
+   registry loopback site too, since their servers start from the same list.
+2. A server that runs for one session reads it from its environment. For a shared one the
+   session's stub writes it into each `tools/call` as `_meta["kirocrew.reply-limit"]`, and
+   `CallerContext.reply_limit` carries it to the call's threads. It is a size, never an
+   identity, and a value outside 2,000 to 100,000 is no limit.
+3. A tool that pages or trims cuts its answer to it (`reply_limit`, `page_limit`), so its own
+   cursor or note names the rest: `session_read_message`, `get_chat_session`, a page of a
+   Bot's memories, `crew_log_read`, `learn_list`, the work and session ledgers, a skill
+   read, `sessions_overview`, and `spawn_sub_agents`, whose members past the cut arrive as
+   ordinary completions. When its closing records alone pass the limit, every member does.
+   A ledger read or an `accept_eval` answer up to the limit is not trimmed. No gateway route names a size.
+4. Every other answer passes `fit_answer`, the dispatcher's last step. One over the limit is
+   saved and shortened by the same functions as Layer 2 (`spill.save_text`,
+   `spill.shortened`), with its last 1,500 characters kept too, where an answer says how to
+   go on. When the file cannot be written, the answer goes out whole, as it does with no
+   limit. A session of a remote workspace cannot open the file, on this path or the
+   engine's own; it gets the 29,999 characters instead of 1,000.
+
+A tool server that is not Kiro Crew's is left alone: the engine saves its long result
+whole, and how to ask it for less is that server's own.
 
 ### Layer 3: Inline-image budget (tool-result image blocks)
 
@@ -144,15 +178,16 @@ no brokered path renders resource blobs to the model today.
 
 ### Spill file format
 
-- **Directory:** `<data home>/mcp_spill/` (mode 0700; `KIROCREW_HOME`, default `~/.kiro/crew`)
+- **Directory:** `<data home>/mcp_spill/` (mode 0700; `KIROCREW_HOME`, default `~/.kiro/crew`), held open without following a link (`platform_compat.pinned_directory` on Windows) from before its permissions are set until the file is written or removed. A folder that cannot be held gets no file, and the response is forwarded unmodified
 - **Filename:** `<server>-<request_id>-<timestamp>.txt`
 - **Content:** The full text of the result's text items, plain UTF-8
-- **Cleanup:** Files older than 24h are deleted on gatewayd startup
+- **Cleanup:** Files older than 24h are deleted on gatewayd startup and hourly while it runs
+- **Copies from a server's temp folder:** a gateway-spawned server gets `TMPDIR` under `<data home>/run/t/<token>`, which the chat's file tools refuse. When a `tools/call` result names a file inside that backend's own temp folder, the gateway copies it here as `<server>-copy-<token>-<name>` and rewrites the path in the result, before the image budget and the spill step (`mcp_gateway/temp_result_copy.py`, on its own 2-worker `executors.temp_copy_executor` pool). Only a regular file with one link, reached without following a link, is copied; a named folder gets its plain files copied one level. One file copies up to 256 MiB, one folder reads up to 500 entries, and a copy keeps 1 GiB of the disk free; a copy that would cross a limit keeps the original path and adds one `[Kiro Crew: ...]` line saying why. Copied files go with the 24h file cleanup, and copied folders older than 24h are removed at the same times.
 
 ### Inline marker format
 
 ```
-[KiroCrew: response truncated -- full 1482937 bytes at /home/user/.kiro/crew/mcp_spill/example-mcp-gw-12345-7-1721200000.txt, as plain text. Read a range of lines with your file read tool; do not load it whole.]
+[Kiro Crew: response truncated -- full 1482937 bytes at /home/user/.kiro/crew/mcp_spill/example-mcp-gw-12345-7-1721200000.txt, as plain text. Read a range of lines with your file read tool; do not load it whole.]
 ```
 
 ## Troubleshooting

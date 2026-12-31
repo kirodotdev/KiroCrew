@@ -2,8 +2,8 @@ import { useContext, useEffect, useRef, useState, type KeyboardEvent, type React
 import { createPortal } from 'react-dom'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { fmtList, fmtPercent, joinSentences } from '../../i18n/format'
-import { Check, Cpu, Gauge, Layers, Loader2, Network, Puzzle, SendHorizontal, Shield, SlidersHorizontal, Sparkles, Users } from 'lucide-react'
+import { fmtList, fmtNumber, fmtPercent, joinSentences } from '../../i18n/format'
+import { Check, Cpu, Gauge, Layers, Loader2, Network, SendHorizontal, Shield, SlidersHorizontal, Sparkles, Users } from 'lucide-react'
 import { api, type MemberRosterRow } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
@@ -20,7 +20,12 @@ import { useGuideRevealScope } from '../../guide/GuideRevealScope'
 import { cn } from '../../lib/utils'
 import { ProfilePagePushContext } from './CrewProfilePanel'
 import { harnessManagedNoteBackend } from '../../components/chat-input/autoCompact'
+import { useToolUseConfirm } from '../../components/agentHarness/useToolUseConfirm'
 import { Row, RowGroup, RowStatic, type TONE } from './profileRow'
+import CrewStartersGroup from './CrewStartersGroup'
+import { botChannelsQueryKey } from './BotChannelsSection'
+import { usePreviewFlag } from '../../hooks/usePreviewFlag'
+import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, PREVIEW_WECOM_V2 } from '../../utils/previewFlags'
 
 /** The approval modes a crewmate's record may pin, in label order; YOLO is process-global. */
 const MODES = ['normal', 'trust_reads', 'trust'] as const
@@ -117,9 +122,15 @@ function withCurrent(options: string[], value: string): string[] {
  * notice shown, until the person goes back: a save can be refused (a stale
  * permission) and a page that popped would have carried that away.
  */
-export default function CrewProfileSettings({ member, slotKey, waiting = false }: {
+export default function CrewProfileSettings({ member, slotKey, waiting = false, onStartersDraftChange, openSetting, onSettingOpened }: {
   member: MemberRosterRow
   slotKey?: string | null
+  /** The starters box's unsaved draft and in-flight save, for the host's leave guards. */
+  onStartersDraftChange?: (dirty: boolean, busy: boolean) => void
+  /** Open the Settings page on this setting once, on mount (a refusal card's link). */
+  openSetting?: Setting
+  /** Called once `openSetting`'s picker is open, so the host can drop the ask and a later remount does not open it again. */
+  onSettingOpened?: () => void
   /** The crewmate has a thread the page has not confirmed yet (opening, or
    *  refused). A pick now would save the record but could not reach that
    *  thread, so the pickers wait. */
@@ -142,6 +153,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
   // the former for the card's exit slide, so the page does not blank mid-slide.
   const [page, setPage] = useState<Setting | null>(null)
   const [shown, setShown] = useState<Setting | null>(null)
+  const { accepts, toolUseDialog } = useToolUseConfirm()
   // The Settings page (the group) is open over the card.
   const [open, setOpen] = useState(false)
   const models = useAvailableModelsQuery({ enabled: true })
@@ -149,6 +161,21 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
     queryKey: ['agent-resolved-model', member.name],
     queryFn: () => api.agentResolvedModel(member.name),
   })
+  // A Bot connected to a chat app: the senders its owner listed follow this
+  // permission too, so its page says so. The Channels group's own read, shared.
+  const slackV2 = usePreviewFlag(PREVIEW_SLACK_V2)
+  const wecomV2 = usePreviewFlag(PREVIEW_WECOM_V2)
+  const mcpEvents = usePreviewFlag(PREVIEW_MCP_EVENTS)
+  const channelsOn = (slackV2 || wecomV2) && mcpEvents
+  const { data: channels } = useQuery({
+    queryKey: botChannelsQueryKey(member.slug, member.name),
+    queryFn: () => api.botChannels(member.slug, member.name),
+    enabled: channelsOn && !!member.slug,
+    retry: false,
+  })
+  const hasChannel = channelsOn && (channels?.connections.length ?? 0) > 0
+  // The hint is Slack's rule: only a Slack connection's senders follow this permission.
+  const hasSlack = hasChannel && !!channels?.connections.some((c) => c.channel_type === 'slack')
   // The crewmate's own harness can be another harness's member route: its model is
   // `harness_model`, not the configured backend's `model`.
   const resolved = served?.harness_model === undefined ? served : { ...served, model: served.harness_model }
@@ -176,7 +203,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
   // and nothing else invalidates this key.
   const { data: threadCompact, error: threadCompactError, refetch: refetchThreadCompact } = useQuery({
     queryKey: ['chat-slot-autocompact', slotKey],
-    queryFn: () => api.chatSlotAutocompact(slotKey as string),
+    queryFn: ({ signal }) => api.chatSlotAutocompact(slotKey as string, signal),
     enabled: !!slotKey,
     refetchOnMount: 'always',
   })
@@ -185,9 +212,17 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
   const harness = value('acp_backend')
   // A pin to a harness Bots cannot run on runs where the server says it lands
   // (KAS, or the floor when a policy denies KAS), so that harness's models are offered.
-  const modelHarness = resolved?.kas_pin_harnesses?.includes(harness)
+  const pinHarness = resolved?.kas_pin_harnesses?.includes(harness)
     ? (resolved.kas_pin_landing || 'kas')
     : harness
+  // An Inherited crewmate that does not follow the Settings harness (its workers
+  // need KAS, Bots cannot run on that harness, or the legacy member setting) runs
+  // on `inherited_harness`, already the harness it runs on, so that harness's
+  // models are offered. One that follows Settings keeps the install's list,
+  // which is that harness's.
+  const modelHarness = pinHarness || (
+    resolved?.inherited_source && resolved.inherited_source !== 'settings' ? (resolved.inherited_harness || '') : ''
+  )
   const harnessModels = useQuery({
     queryKey: ['available-models', 'harness', modelHarness],
     queryFn: () => api.harnessModels(modelHarness),
@@ -212,7 +247,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
     if (!names.some((n) => n !== 'auto')) return null
     return new Set(names.map(modelKey))
   }
-  const listedModels = (harness
+  const listedModels = (modelHarness
     ? (harnessModels.data || []).map((m) => m.model_name)
     : (models.data || []).map((m) => m.name)
   ).filter((n) => n && n !== INHERIT_MODEL)
@@ -251,23 +286,6 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
   // Show the state being requested while the write is in flight, so the switch does
   // not snap back before the roster row is updated.
   const displayCardSend = cardSendFlip.isPending ? (cardSendFlip.variables ?? cardSendOn) : cardSendOn
-
-  // Dynamic capabilities: a per-crewmate preview, off by default, stored on the
-  // crewmate's own record (`kiro_crew/crewmate_dynamic_capabilities.py`). On, the
-  // crewmate may find skills or tools for its worker and ask for them on a card.
-  const dynFlip = useMutation({
-    mutationFn: (want: boolean) => api.updateKirocrewAgent(member.name, { dynamic_capabilities: want }),
-    // The saved value lands in the roster cache, so `member` carries it; a later
-    // change from elsewhere (an applied card) reaches the switch the same way.
-    onSuccess: (_r, want) => {
-      queryClient.setQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY, (rows) =>
-        rows?.map((r) => (r.name === member.name ? { ...r, dynamic_capabilities: want } : r)))
-    },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY }),
-  })
-  const dynOn = dynFlip.isPending
-    ? (dynFlip.variables ?? false)
-    : member.dynamic_capabilities === true
 
   // Workers can conduct: the owner's switch on the Bot's own record, off by
   // default (`agents.<name>.worker_conducts`). On, each worker the Bot's thread
@@ -366,10 +384,20 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
       void queryClient.invalidateQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
       void queryClient.invalidateQueries({ queryKey: ['agent-resolved-model', member.name] })
       void queryClient.invalidateQueries({ queryKey: ['kirocrew-agents'] })
+      // The Channels group warns while this mode holds the Bot's Slack messages
+      // (`BotChannelsSection`'s `bot-channels` read), so it is asked again.
+      if (key === 'approval_mode') void queryClient.invalidateQueries({ queryKey: ['bot-channels'] })
       // The member's level is what its other sessions inherit, so every
       // session's effort answer is asked again, not only this thread's.
       if (key === 'model' || key === 'reasoning_effort') void queryClient.invalidateQueries({ queryKey: ['slot-selection-capabilities'] })
     }
+  }
+
+  // A harness that may run tools unasked is confirmed first, as in Settings > Agent
+  // Harness. Inherited is not asked: it was accepted when it became the default.
+  const choose = async (key: Setting, next: string) => {
+    if (key === 'acp_backend' && !await accepts({ harness: next, name: acpBackendName({ id: next }), bot: name })) return
+    await save(key, next)
   }
 
   const modeLabel = (m: string) => m === 'normal'
@@ -433,7 +461,12 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
     if (workerHarnesses && !workerHarnesses.includes(h)) return t('pages.membersPage.profile_harness_no_workers', { name })
     return undefined
   }
-  const workerCapLabel = (n: string) => (n === NO_WORKER_LIMIT ? t('pages.membersPage.profile_worker_cap_none') : n)
+  // Each number is a count in the reader's numerals, in the label only: the value
+  // saved stays the plain string. A stored value that is not a whole number reads
+  // as the record holds it.
+  const workerCapLabel = (n: string) => (n !== NO_WORKER_LIMIT
+    ? (/^\d+$/.test(n) ? fmtNumber(Number(n)) : n)
+    : t('pages.membersPage.profile_worker_cap_none'))
   const autocompact = value('autocompact_pct')
   // What Inherited leaves in force. On a harness that compacts on its own (KAS)
   // the global is not used, so the hint names the harness, as the chat
@@ -474,6 +507,9 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
             ? t('pages.membersPage.profile_mode_reads_desc', { name })
             : t('pages.membersPage.profile_mode_trust_desc', { name }),
       })),
+      caption: hasSlack
+        ? t('pages.membersPage.profile_permissions_channels_hint', { name, trust: modeLabel('trust') })
+        : undefined,
     },
     {
       key: 'acp_backend',
@@ -658,6 +694,17 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
     // The global the Inherited pick names may have moved since the card opened.
     if (key === 'autocompact_pct' && slotKey) void refetchThreadCompact()
   }
+  // A link that names a setting lands on its picker, not one push above it.
+  const openedFor = useRef<Setting | null>(null)
+  useEffect(() => {
+    if (!openSetting) { openedFor.current = null; return }
+    if (openedFor.current === openSetting) return
+    openedFor.current = openSetting
+    setOpen(true)
+    setPage(openSetting)
+    setShown(openSetting)
+    onSettingOpened?.()
+  }, [openSetting, onSettingOpened])
   const busy = saving || waiting || leaving
   // The Settings row's reading: the ceiling and what runs. Not the worker pick:
   // "Same as Kiro" beside Kiro's own name read as a riddle on the card.
@@ -682,7 +729,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
         testId="crew-profile-settings-autocompact-error"
       />
       <ErrorNotice
-        message={(harness ? harnessModels.isError : (models.error || models.isDegraded)) ? t('pages.chatSidebar.model_list_failed') : null}
+        message={(modelHarness ? harnessModels.isError : (models.error || models.isDegraded)) ? t('pages.chatSidebar.model_list_failed') : null}
         testId="crew-profile-settings-models-error"
       />
       {/* A harness option's own model list failed: its pick result is unknown,
@@ -773,7 +820,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
                   aria-disabled={busy || undefined}
                   tabIndex={tabStop ? 0 : -1}
                   onKeyDown={moveBetweenOptions}
-                  onClick={() => { if (!on && !busy) void save(p.key, o.value) }}
+                  onClick={() => { if (!on && !busy) void choose(p.key, o.value) }}
                   className={cn(
                     'flex items-center gap-3 w-full px-3.5 py-3 text-left border-t border-border first:border-t-0 transition-colors',
                     busy ? 'cursor-default' : 'hover:bg-bg-hover cursor-pointer',
@@ -863,42 +910,16 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
           : null}
         testId="crew-profile-dashboard-card-send-error"
       />
-      {/* Its own group, so its caption (what the preview lets the crewmate do)
-          sits under it. */}
-      <RowGroup caption={t('pages.membersPage.profile_dynamic_capabilities_hint', { name })}>
-        <RowStatic
-          icon={<Puzzle size={16} />}
-          tone="accent"
-          label={t('pages.membersPage.profile_dynamic_capabilities')}
-          sub={t('pages.membersPage.profile_dynamic_capabilities_switch', { name })}
-          testId="crew-profile-dynamic-capabilities"
-        >
-          <span
-            className="shrink-0 rounded-md bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-accent"
-            data-testid="crew-profile-dynamic-capabilities-preview"
-          >
-            {t('pages.membersPage.profile_preview_tag')}
-          </span>
-          <Toggle
-            checked={dynOn}
-            onChange={(v) => dynFlip.mutate(v)}
-            disabled={dynFlip.isPending}
-            label={t('pages.membersPage.profile_dynamic_capabilities_switch', { name })}
-          />
-        </RowStatic>
-      </RowGroup>
-      <ErrorNotice
-        message={dynFlip.isError ? t('pages.membersPage.profile_dynamic_capabilities_failed') : null}
-        testId="crew-profile-dynamic-capabilities-error"
-      />
+      <CrewStartersGroup member={member} name={name} onDraftChange={onStartersDraftChange} />
       {!page && notices}
     </section>
   )
 
   // Without a card to push onto (no provider) the group renders in place.
-  if (!push) return groupBody
+  if (!push) return <>{toolUseDialog}{groupBody}</>
   return (
     <>
+      {toolUseDialog}
       {/* The one row the Profile tab shows: a door reading the current picks.
           It is the guide's reveal control for the Settings page. */}
       <Row

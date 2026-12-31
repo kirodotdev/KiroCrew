@@ -95,7 +95,9 @@ class WorkerPrs:
             lookup = filled.get(row.item_id)
             if lookup is not None and lookup.status == "found" and lookup.pr is not None:
                 pr = lookup.pr
-                row = row.with_pr(pr.number, pr.url, pr.state, pr.ci, pr.checks)
+                row = row.with_pr(
+                    pr.number, pr.url, pr.state, pr.ci, pr.checks, ci_settled=pr.ci_settled
+                )
             elif row.pr_number:
                 # A number the worker reported that the forge could not confirm:
                 # shown, but without a link or CI that would claim more.

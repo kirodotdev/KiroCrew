@@ -1,11 +1,11 @@
 // SettingsSelect wraps Radix Select, which needs pointer APIs jsdom lacks; the
-// Display panel's View section renders one (Language), so the same lightweight
-// mock DisplayPanel.language.test.tsx uses stands in for it.
+// Display panel renders some (font family, terminal), so the same lightweight
+// mock GeneralSettings.language.test.tsx uses stands in for it.
 vi.mock('@radix-ui/react-select', async () => await import('./__mocks__/@radix-ui/react-select'))
 
 /**
  * The "Show Discover in the sidebar" Settings switch (Settings -> Display ->
- * View): it starts on, and turning it off puts Discover's nav id in the
+ * Sidebar, the `dock` rail item): it starts on, and turning it off puts Discover's nav id in the
  * sidebar hidden set the rails read (`mc-app-nav-hidden`); on takes it out
  * again and leaves the app pins in the set alone. The rail half (no Discover
  * row, the updates count on Library, /apps still opening) is in
@@ -52,10 +52,10 @@ afterEach(() => {
   localStorage.removeItem(APP_NAV_HIDDEN_KEY)
 })
 
-describe('Settings → Display → View: Show Discover in the sidebar', () => {
+describe('Settings → Display → Sidebar: Show Discover in the sidebar', () => {
   it('starts on and moves Discover in and out of the sidebar hidden set, keeping app pins', () => {
     localStorage.setItem(APP_NAV_HIDDEN_KEY, JSON.stringify(['app-secretary']))
-    renderWithProviders(<DisplayPanel />, { route: '/settings?tab=display&sub=view' })
+    renderWithProviders(<DisplayPanel />, { route: '/settings?tab=display&sub=dock' })
     const toggle = screen.getByRole('switch', { name: 'Show Discover in the sidebar' })
     expect(toggle).toHaveAttribute('aria-checked', 'true')
 

@@ -30,8 +30,12 @@ _DEFAULTS = Path(kas_harness.__file__).parents[2] / "config" / "defaults.json"
 _HELPER = "kirocrew-helper"
 _DASHBOARD = "dashboard:t1"
 _GATE_ONLY = (
-    "(Kiro Crew applies its shell or file-write limits, its blocked web addresses "
-    "and its preToolUse hooks"
+    "(Kiro Crew applies its shell or file-write limits and its blocked web addresses "
+    "only to the agent a chat runs"
+)
+_OWN_HOOKS = (
+    "'mine' of 'kirocrew' is not registered: kirocrew's turn is not known to run all of "
+    "its preToolUse hooks"
 )
 
 
@@ -184,6 +188,7 @@ async def test_each_kind_of_own_agent_is_registered_or_stays_refused(
 ):
     keys, registered = _KINDS[kind]
     caplog.set_level(logging.INFO, logger=engine.__name__)
+    caplog.set_level(logging.INFO, logger="kiro_crew.acp.kas_subagent_targets")
     _write(agents_dir, _default_spec())
     _write(agents_dir, _own("mine", **keys))
     setting("on")
@@ -196,7 +201,8 @@ async def test_each_kind_of_own_agent_is_registered_or_stays_refused(
     assert ("mine" in batch) is registered
     assert _refused(parent, "mine") is not registered
     # Why it is left out is logged; the chat's session-start notice does not list it.
-    assert (f"mine {_GATE_ONLY}" in caplog.text) is not registered
+    why = _OWN_HOOKS if kind == "own-pre-tool-use-hook" else f"mine {_GATE_ONLY}"
+    assert (why in caplog.text) is not registered
     assert "mine" not in (extras.withheld_credentials_notice or "")
 
 
@@ -334,6 +340,36 @@ async def test_only_the_first_agents_in_name_order_are_tried_and_the_rest_counte
 
 
 @pytest.mark.asyncio
+async def test_the_agents_past_the_first_are_denied_for_the_folder_count(
+    agents_dir, setting, monkeypatch
+):
+    """The default agent reads no pattern, so the security event's reason for the
+    agents past the first is the count of its own, not a pattern's."""
+    from types import SimpleNamespace
+
+    from kiro_crew.acp import kas_subagent_targets as targets
+
+    events: list[dict] = []
+    log = SimpleNamespace(log_api_access=lambda **kw: events.append(kw))
+    monkeypatch.setattr(targets, "sel", lambda: log)
+    _write(agents_dir, _default_spec())
+    names = [f"own-{i:02d}" for i in range(MAX_SUBAGENT_TARGETS + 2)]
+    for name in names:
+        _write(agents_dir, _own(name))
+    setting("on")
+
+    await _extras()
+
+    reasons: dict[str, str] = {}
+    for event in events:
+        reasons.update((event.get("metadata") or {}).get("reasons") or {})
+    why = f"only the first {MAX_SUBAGENT_TARGETS} own agents in name order are tried"
+    assert {n: reasons.get(n) for n in names[MAX_SUBAGENT_TARGETS:]} == dict.fromkeys(
+        names[MAX_SUBAGENT_TARGETS:], why
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_file_named_like_one_of_kiro_crews_own_agents_takes_no_place(agents_dir, setting):
     from kiro_crew.agent_files import OWNED_KIRO_AGENT_NAMES
 
@@ -434,6 +470,29 @@ async def test_a_registered_agent_asks_for_every_mcp_call(agents_dir, setting):
     )
     assert {"capability": "mcp", "effect": "ask"} in _rules(batch["own-server"])
     assert {"capability": "mcp", "effect": "ask"} not in _rules(batch["kirocrew"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared", [True, False], ids=["the-same-hook", "another-command"])
+async def test_an_own_agent_with_the_default_agents_own_hook_is_registered(
+    agents_dir, setting, shared
+):
+    """The turn fires the default agent's spec hooks on a sub-agent's calls too, so
+    an own agent whose every PreToolUse hook is one of them loses none."""
+    from kiro_crew.agent_sdk import spec_hooks
+
+    spec_hooks._cache.clear()
+    hook = {"matcher": "execute_bash", "command": "guard.sh"}
+    _write(agents_dir, _default_spec(hooks={"preToolUse": [hook]}))
+    theirs = hook if shared else {**hook, "command": "other.sh"}
+    _write(agents_dir, _own("mine", hooks={"preToolUse": [theirs]}))
+    setting("on")
+
+    batch = _by_id((await _extras()).custom_agents)
+
+    assert ("mine" in batch) is shared
+    assert _refused(batch["kirocrew"], "mine") is not shared
+    spec_hooks._cache.clear()
 
 
 @pytest.mark.asyncio

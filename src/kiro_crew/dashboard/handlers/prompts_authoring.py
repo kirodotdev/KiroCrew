@@ -21,6 +21,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import pinned_fs
+from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
 from kiro_crew.dashboard.handlers.prompts_caller_gates import (
     _deny_non_owner_prompt_write,
     _prompt_audit,
@@ -51,6 +52,7 @@ from kiro_crew.hooks import (
     verified_replace_file_nolink,
 )
 from kiro_crew.platform_compat import is_link_or_junction
+from kiro_crew.user_json import wide_bom_reason
 
 from ._shared import _read_session_key, string_field_error
 
@@ -108,7 +110,7 @@ async def api_prompt_detail(request: web.Request) -> web.Response:
         # Canonicalize and refuse a sensitive target FIRST, so that refusal keeps
         # its own coded 403 rather than being folded into the gate's single
         # deliberately-uninformative None below.
-        resolved = validate_file_path(p["path"])
+        resolved = validate_file_path(_share_as_drive(p["path"]))
         if resolved is None:
             return p, "", "blocked"
         # Read through the hardlink-rejecting gate rather than by name, the same
@@ -129,7 +131,7 @@ async def api_prompt_detail(request: web.Request) -> web.Response:
             return p, "", "error"
         try:
             data = safe_read_file_bytes_nolink(
-                resolved,
+                _share_as_drive(resolved),
                 within_root=read_root,
                 max_bytes=MAX_PROMPT_BYTES,
             )
@@ -682,7 +684,9 @@ async def _api_user_prompt_detail(request: web.Request, name: str, scope: str) -
         # that race on the coded 413 path instead of an unaudited 500.
         try:
             raw = safe_read_file_bytes_nolink(
-                str(target), within_root=str(target_dir), max_bytes=MAX_PROMPT_BYTES
+                _share_as_drive(str(target)),
+                within_root=str(target_dir),
+                max_bytes=MAX_PROMPT_BYTES,
             )
         except FileTooLargeError:
             return None, "", "too large", "", False, ""
@@ -705,6 +709,8 @@ async def _api_user_prompt_detail(request: web.Request, name: str, scope: str) -
             # for a redacted copy.
             lossy = True
             description = ""
+        # A UTF-16 or UTF-32 file names its re-save reason, as its listing row does.
+        description = wide_bom_reason(raw) or description
         return (
             raw.decode("utf-8", errors="replace"),
             # From the validated bytes, NOT by reopening the path: the gate
@@ -955,7 +961,7 @@ async def _api_prompt_write(request: web.Request) -> web.Response:
             # coded 400 before the executor was entered.
             assert base_hash is not None
             outcome = verified_replace_file_nolink(
-                str(target),
+                _share_as_drive(str(target)),
                 content,
                 base_hash,
                 within_root=str(target_dir),
@@ -1004,8 +1010,8 @@ async def _api_prompt_write(request: web.Request) -> web.Response:
             status=409,
         )
     if err == "busy":
-        # Every check passed, but another process held the prompt file open at
-        # the final rename (Windows refuses to replace an open file). Nothing
+        # Another process held the prompt file open (Windows refuses to replace
+        # an open file, and to open one held with no sharing at all). Nothing
         # was written, and the same save can succeed once that handle closes,
         # so this is a retryable 503, not the security refusal below.
         _refuse(op, "error", "prompt_busy", name=name, scope=scope)

@@ -178,6 +178,28 @@ describe('CrewScheduleList rows', () => {
     expect(screen.queryByTestId('crew-schedule-run-error')).toBeNull()
   })
 
+  it('does not report a run held by the usage limit as failed', () => {
+    setup([job({ id: 'h', name: 'held one', last_run_ts: NOW - 60, last_status: 'error', last_error: 'Usage limit reached', usage_limit_held: true })])
+    expect(rowByName('held one')).not.toHaveTextContent('failed')
+    expect(screen.queryByTestId('crew-schedule-run-error')).toBeNull()
+  })
+
+  it('does not report a run the user cancelled as failed', () => {
+    setup([job({ id: 'c', name: 'cancelled one', last_run_ts: NOW - 60, last_status: 'error', last_error: 'Cancelled by user after 4s' })])
+    expect(rowByName('cancelled one')).not.toHaveTextContent('failed')
+    expect(screen.queryByTestId('crew-schedule-run-error')).toBeNull()
+  })
+
+  it('names a run stopped at its time limit as timed out, not failed', () => {
+    setup([
+      job({ id: 't', name: 'hanger', enabled: false, user_paused: false, last_run_ts: NOW - 60, last_status: 'error', last_error: 'Timed out after 120s', consecutive_failures: 5 }),
+      job({ id: 'f', name: 'crasher', last_run_ts: NOW - 60, last_status: 'error', last_error: 'command failed (exit_code=1)' }),
+    ])
+    expect(rowByName('hanger')).toHaveTextContent('· timed out')
+    expect(rowByName('hanger')).not.toHaveTextContent('· failed')
+    expect(rowByName('crasher')).toHaveTextContent('· failed')
+  })
+
   it('shows the next run only for an enabled schedule with a future time', () => {
     setup([
       job({ id: 'soon', name: 'soon', next_run_ts: NOW + 90 * 60 }),
@@ -267,14 +289,6 @@ describe('CrewScheduleList states and doors', () => {
     render(<CrewScheduleList jobs={[]} loading={false} nowTs={NOW} onOpenAll={vi.fn()} onOpenJob={vi.fn()} onCreate={vi.fn()} selfWaking />)
     expect(screen.getByTestId('crew-schedule-empty')).toHaveTextContent('No schedules yet.')
     expect(screen.getByTestId('crew-schedule-empty')).not.toHaveTextContent(/Nothing wakes/)
-  })
-
-  it('points to the Goals tab, not "nothing wakes", while a goal check-in is on', () => {
-    // A check-in wakes the mate but is listed only on its Goals tab.
-    render(<CrewScheduleList jobs={[]} loading={false} nowTs={NOW} onOpenAll={vi.fn()} onOpenJob={vi.fn()} onCreate={vi.fn()} checkInsOn />)
-    const empty = screen.getByTestId('crew-schedule-empty')
-    expect(empty).toHaveTextContent('Goals tab')
-    expect(empty).not.toHaveTextContent(/Nothing wakes/)
   })
 
   it('says in words that nothing wakes the mate, with the create door still offered', () => {

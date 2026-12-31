@@ -30,9 +30,7 @@ from kiro_crew.apps.route_registry import (
 )
 from kiro_crew.apps.routes_kiro import register_kiro_call_routes
 
-# ---------------------------------------------------------------------------
 # Strategies
-# ---------------------------------------------------------------------------
 
 
 def _app_name() -> st.SearchStrategy[str]:
@@ -49,9 +47,7 @@ def _method() -> st.SearchStrategy[str]:
     return st.sampled_from(["GET", "POST", "PUT", "DELETE", "PATCH"])
 
 
-# ---------------------------------------------------------------------------
 # Property 1: Route prefix enforcement
-# ---------------------------------------------------------------------------
 
 
 class TestRoutePrefixEnforcement:
@@ -100,9 +96,7 @@ class TestRoutePrefixEnforcement:
         assert full_a != full_b
 
 
-# ---------------------------------------------------------------------------
 # Property 2: Route deregistration completeness
-# ---------------------------------------------------------------------------
 
 
 class TestRouteDeregistration:
@@ -155,9 +149,7 @@ class TestRouteDeregistration:
         assert registry.get_registered_apps() == ["other-app"]
 
 
-# ---------------------------------------------------------------------------
 # Path pattern matching tests
-# ---------------------------------------------------------------------------
 
 
 class TestPathPatternMatching:
@@ -193,9 +185,7 @@ class TestPathPatternMatching:
         assert not pattern.match("/items/foo/sub/")
 
 
-# ---------------------------------------------------------------------------
 # Handler exception boundary
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -289,9 +279,7 @@ class TestHandlerExceptionBoundary:
         assert [r["outcome"] for r in sel_rows] == ["ok"]
 
 
-# ---------------------------------------------------------------------------
 # A core route answering an app route first
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

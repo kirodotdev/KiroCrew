@@ -90,6 +90,13 @@ class TestRuntimeHopVerdict:
         block({**_CHAIN, "triggers": ["backend_not_installed"]})
         assert runtime_hop_verdict(_info(), _refusal("usage_limit"), shutting_down=False) is None
 
+    def test_a_required_run_never_hops(self, block):
+        """rfc-app-run-tool-enforcement.md: a run that requires a guarantee stays put."""
+        assert runtime_hop_verdict(_info(), _refusal("usage_limit"), shutting_down=False)
+        required = _info(require=("tools_allowlist",))
+        assert runtime_hop_verdict(required, _refusal("usage_limit"), shutting_down=False) is None
+        assert runtime_hop_verdict(required, _refusal("auth"), shutting_down=False) is None
+
     def test_the_last_member_does_not_hop(self, block):
         info = _info(backend="claude")
         assert runtime_hop_verdict(info, _refusal("usage_limit"), shutting_down=False) is None

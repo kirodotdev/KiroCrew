@@ -90,6 +90,13 @@ describe('safePaneUrl', () => {
   it('passes a query-less URL through untouched', () => {
     expect(safePaneUrl('http://localhost:5476/')).toBe('http://localhost:5476/')
   })
+
+  it('masks the relay capability in the path, which is the bearer secret', () => {
+    const out = safePaneUrl('https://hub.example:7777/instance-pane/s3cretCap_-x/chat?token=abc')
+    expect(out).toBe('https://hub.example:7777/instance-pane/<capability>/chat?token=<redacted>')
+    expect(out).not.toContain('s3cretCap')
+    expect(safePaneUrl('/instance-pane/s3cretCap')).toBe('/instance-pane/<capability>')
+  })
 })
 
 describe('frameDocumentState', () => {

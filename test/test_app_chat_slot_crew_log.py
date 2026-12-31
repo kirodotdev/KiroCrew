@@ -165,6 +165,30 @@ def test_the_entry_is_the_callers_data_as_it_stood_at_the_call():
     assert _raw()[0].data == {"labels": ["a"]}
 
 
+def test_a_credential_in_the_data_is_redacted_before_it_rests_in_the_log():
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    _unit()
+    token = github_classic(seed=34)
+    data = {"note": f"use {token}", "nested": {"items": [{"k": token}]}, token: 1, "n": 2}
+    done = _append(_State(_Slot()), data)
+    [entry] = _raw()
+    assert done.entry is not None and done.entry.data == entry.data
+    assert token not in repr(entry.data)
+    assert entry.data["n"] == 2 and set(entry.data) - {"note", "nested", "n"}
+    assert entry.data == crew_log_emit._safe_work_value(data)
+
+
+def test_data_nested_deeper_than_the_redaction_walk_is_refused():
+    _unit()
+    data: dict[str, Any] = {"n": 1}
+    for _ in range(40):
+        data = {"d": data}
+    with pytest.raises(ValueError, match="redacted"):
+        _append(_State(_Slot()), data)
+    assert _raw() == []
+
+
 @pytest.mark.parametrize(
     ("slot", "reason"),
     [
@@ -743,6 +767,10 @@ def test_a_counterless_cursor_is_proved_by_the_bytes_its_walk_read(monkeypatch):
         lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
         path.write_text("".join(lines[:-1]), encoding="utf-8")
         _append_own({"n": 9})
+        # The append adopts a counter (`store_cuts._adopt_cuts`), which would answer this
+        # read with a count and restart it. Dropped again so the walk's own digest, the
+        # proof this test is about, is the only evidence left.
+        (path.parent / crew_log_store._CUTS_FILE).unlink(missing_ok=True)
 
     def _cuts(self: CrewLog) -> Any:
         if seen["walked"] and not seen["cut"]:

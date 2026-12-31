@@ -30,9 +30,7 @@ from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log import projection as crew_log
 from kiro_crew.crew_log import store
 
-# --------------------------------------------------------------------------- #
 # record -> fold
-# --------------------------------------------------------------------------- #
 
 
 def test_record_then_fold_is_a_round_trip():
@@ -142,9 +140,7 @@ def test_a_field_set_to_empty_is_applied_rather_than_ignored():
     assert sl.read_state(SLOT)["goal"] == ""
 
 
-# --------------------------------------------------------------------------- #
 # the discipline
-# --------------------------------------------------------------------------- #
 
 
 def test_a_phase_without_an_event_is_refused_and_writes_nothing():
@@ -182,9 +178,7 @@ def test_an_unrecognized_event_kind_without_a_phase_degrades_to_note():
     assert sl.read_state(SLOT)["events"][-1]["kind"] == "note"
 
 
-# --------------------------------------------------------------------------- #
 # the slot join
-# --------------------------------------------------------------------------- #
 
 
 def test_a_slot_folds_across_every_unit_it_ran_under():
@@ -238,9 +232,7 @@ def test_the_slot_index_notices_a_unit_that_appears_after_a_read():
     assert store.session_units_for_slot(SLOT) == (SESSION, LATER_SESSION)
 
 
-# --------------------------------------------------------------------------- #
 # the record's shape
-# --------------------------------------------------------------------------- #
 
 
 def test_the_folded_record_carries_exactly_the_fields_the_document_carried():
@@ -278,7 +270,9 @@ def test_the_injected_snapshot_is_byte_identical_to_the_stored_document_s():
     )
 
     assert sl.render_snapshot(SLOT).splitlines() == [
-        "[work ledger — durable state for this session; authoritative over memory of prior cycles]",
+        f"[session ledger — what this session last recorded, saved {sl.read_state(SLOT)['last_progress_at']}; "
+        "the goal may be older. If you have a work ledger, work_ledger_read has the current goal, "
+        "if one is set]",
         "goal: ship it",
         "phase: implementing",
         "next: add the fold test",
@@ -312,9 +306,7 @@ def test_a_slot_that_recorded_nothing_reads_as_the_empty_record():
     assert sl.render_snapshot(SLOT) == ""
 
 
-# --------------------------------------------------------------------------- #
 # refusals
-# --------------------------------------------------------------------------- #
 
 
 def test_record_refuses_when_the_session_has_no_crew_log():
@@ -344,9 +336,7 @@ def test_record_refuses_an_empty_slot_key():
         sl.record("", session_id=SESSION, goal="g")
 
 
-# --------------------------------------------------------------------------- #
 # bounds and damage
-# --------------------------------------------------------------------------- #
 
 
 def test_the_fold_reclamps_a_field_the_writer_would_have_clamped():
@@ -452,9 +442,7 @@ def test_a_subagent_entry_does_not_stop_the_fold(caplog):
     assert "folding this slot's crew logs failed" not in caplog.text
 
 
-# --------------------------------------------------------------------------- #
 # the registry and the writer agree
-# --------------------------------------------------------------------------- #
 
 
 def test_the_writer_and_the_fold_name_the_same_entry_type():

@@ -5,7 +5,7 @@
  * every other field; the raw body survives on `ApiError.body`, and this is the
  * single place that reads the machine-readable markers back out of it. Every
  * surface that renders a provider-mutation failure (the Changes panel actions,
- * review threads, Code Review Sage publishing) routes through here so a coded
+ * review threads, the issue panel and list) routes through here so a coded
  * refusal reads the same everywhere instead of only on the surface that
  * happened to be fixed first.
  */
@@ -19,9 +19,8 @@ const SECRET_NAME_RE = /^BITBUCKET_SERVER_TOKEN(?:_(?:[0-9A-F]{2}){1,259})?$/
  * allowlisted host: `gh auth login --hostname <host>` or `glab auth login
  * --hostname <host>`, one host token and nothing after it. Every surface that
  * renders a `loginCommand` as copyable accepts it only through this check (the
- * PR-mutation envelope below and Issue Radar's coded error envelope in
- * `apps/issue-radar/apiTypes.ts`), so a provider-controlled body cannot
- * smuggle arbitrary text into the command. */
+ * PR-mutation envelope below), so a provider-controlled body cannot smuggle
+ * arbitrary text into the command. */
 export function isHostScopedLoginCommand(value: unknown): value is string {
   return typeof value === 'string' && /^(?:gh|glab) auth login --hostname \S+$/.test(value)
 }

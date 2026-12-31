@@ -16,6 +16,7 @@ run it, as on kiro-cli, and a spec that could not be read refuses every request.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.hooks import ScriptHookStore, permission_pre_tool_block
@@ -29,16 +30,47 @@ if TYPE_CHECKING:
 async def turn_spec(client: Any, agent_name: str) -> TurnSpecHooks:
     """The spec hooks a member's turn on *client* gates on.
 
-    The agent the live session runs wins over the member's configured one, as on a
-    channel bot's turn (:func:`kiro_crew.agent_sdk.spec_hooks.running_agent`). A
-    member that names none runs the agent its session started with.
+    The agent the live session runs wins over *agent_name*: the one its session was
+    started with, else *agent_name*, and a KAS mode switch over both
+    (:func:`kiro_crew.agent_sdk.spec_hooks.running_agent`). A Crew Bot member's
+    session runs its template, and a Slack thread's keeps its agent after a default
+    switch, so the name a turn resolves can be another agent's. When a turn names
+    an agent, a session started under a Crew Bot's own name reads the Bot's
+    template, unless the turn's spec read finds a spec of that name.
     """
     # Deferred, as in messaging.tool_hooks: the agent_sdk package reaches acp.client.
     from kiro_crew.agent_sdk import spec_hooks
     from kiro_crew.dashboard.handlers.usage import read_effective_agent
 
-    named = agent_name or read_effective_agent(client)
+    if agent_name:
+        named = await spec_agent(client, agent_name)
+    else:
+        named = read_effective_agent(client)
     return await spec_hooks.turn_spec_hooks(client, spec_hooks.running_agent(client, named))
+
+
+async def spec_agent(client: Any, agent_name: str) -> str:
+    """The agent whose spec hooks a turn on *client* reads, before a KAS mode switch.
+
+    The agent the live session was started with, else *agent_name*. A session
+    started under a Crew Bot's own name reads the Bot's template, unless the turn's
+    spec read finds a spec of that name. The caller applies
+    :func:`kiro_crew.agent_sdk.spec_hooks.running_agent` after it.
+    """
+    # Deferred: the agent_sdk package reaches acp.client, and the Slack module would
+    # join every importer's graph, the messaging package's included.
+    from kiro_crew.agent_sdk import agent_specs
+    from kiro_crew.dashboard.handlers.usage import read_effective_agent
+    from kiro_crew.slack.channel_crew import context_template
+
+    started: str | None = read_effective_agent(client)
+    if started:
+        template = await asyncio.to_thread(context_template, started)
+        if template != started and not await asyncio.to_thread(
+            agent_specs.turn_spec_declared, client, started
+        ):
+            started = template
+    return started or agent_name
 
 
 async def pre_tool_refusal(
@@ -59,7 +91,7 @@ async def pre_tool_refusal(
         # Deferred, as in messaging.tool_hooks: tool_permission imports llm_helpers.
         from kiro_crew.tool_permission import SPEC_HOOKS_UNREADABLE
 
-        return SPEC_HOOKS_UNREADABLE
+        return spec.unreadable_reason or SPEC_HOOKS_UNREADABLE
     if not spec.hooks:
         return None
     sid = getattr(client, "session_id", "")
@@ -84,8 +116,7 @@ class SessionSpecGate:
 
     The ``spec_hooks`` a ``stream_and_collect`` turn asks on each permission request,
     such as a sub-agent report in its parent's session or a plain Slack auto-nudge. Read on each
-    request as a native Slack turn reads it, for the agent the session runs, so a
-    mid-turn switch is followed. Only the PreToolUse gate; no other spec event fires.
+    request for the agent the session runs, so a mid-turn switch is followed. Only the PreToolUse gate; no other spec event fires.
     """
 
     def __init__(self, client: Any, session_key: str) -> None:

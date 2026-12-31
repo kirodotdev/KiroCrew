@@ -7,6 +7,7 @@ import { countDiffStats } from '../utils/diffLineCounts'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { pathBasename } from '../utils/pathBasename'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * A prose ```diff fence, COLLAPSED to a one-line chip by default.
@@ -54,6 +55,7 @@ export function resetExpandedDiffFences(): void {
   expandedDiffFences.clear()
   autoOpenedDiffFences.clear()
 }
+registerModuleStateReset(resetExpandedDiffFences)
 
 export default memo(function FoldableDiffBlock({ code, complete, onFileOpen, pathHint, foldKey, warning }: {
   code: string

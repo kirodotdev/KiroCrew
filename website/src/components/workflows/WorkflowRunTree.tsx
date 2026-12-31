@@ -78,12 +78,15 @@ export interface WorkflowRunTreeProps {
  *                       claim it did); an active run shows ok once every agent
  *                       finished ok, else running (agents in flight, or none
  *                       spawned yet).
+ *
+ * A row a retry of the same agent id cut (`stopped`) is skipped: the retry decides.
  */
 function phaseStatus(
-  agents: { ok?: boolean }[],
+  rows: { ok?: boolean; stopped?: boolean }[],
   runStatus: WorkflowRunTreeProps['status'],
   isLast: boolean,
 ): 'running' | 'ok' | 'failed' | 'stopped' {
+  const agents = rows.filter(a => !a.stopped)
   if (agents.some(a => a.ok === false)) return 'failed'
   if (!isLast) {
     // A later phase started → this one is done, unless the run ended with one of
@@ -196,7 +199,7 @@ const WorkflowRunTree = memo(function WorkflowRunTree({
             </button>
             {!isCollapsed && phase.agents.length > 0 && (
               <ul className="divide-y divide-border">
-                {phase.agents.map(a => {
+                {phase.agents.map((a, i) => {
                   const label = sliceCodePoints(sanitizeLlmOutput(a.label || a.agent_id), 0, 100)
                   const lastTool = a.last_tool ? sliceCodePoints(sanitizeLlmOutput(a.last_tool), 0, 60) : ''
                   const state = agentState(a, status)
@@ -226,13 +229,13 @@ const WorkflowRunTree = memo(function WorkflowRunTree({
                   // (`taskrunner:<i>`) does not.
                   if (runId === undefined || a.agent_id.charAt(0) !== 'a') {
                     return (
-                      <li key={a.agent_id} className="flex items-center gap-2 px-3 py-1.5 text-[12px]">
+                      <li key={`${a.agent_id}#${i}`} className="flex items-center gap-2 px-3 py-1.5 text-[12px]">
                         {row}
                       </li>
                     )
                   }
                   return (
-                    <li key={a.agent_id}>
+                    <li key={`${a.agent_id}#${i}`}>
                       <button
                         type="button"
                         onClick={() => toggleStep(a.agent_id)}

@@ -88,7 +88,7 @@ class TestUpdateCheckEndpoint:
         assert payload["update_available"] is True
         assert payload["minimum_version_enforced"] == "0.9.0"
         assert payload["update_required"] is True
-        assert "auto_update" in payload
+        assert "overnight_update" in payload
 
     @pytest.mark.asyncio
     async def test_carries_the_same_check_stamp_as_the_status_frame(self, monkeypatch):
@@ -640,7 +640,7 @@ class TestAutoUpdateToggle:
         monkeypatch.setattr(updates, "update_config_locked", _apply)
         # The writer above is a stand-in, so pin what a reload would now see.
         cfg = MagicMock()
-        cfg.auto_update = False
+        cfg.overnight_update = False
         monkeypatch.setattr(updates.KiroCrewConfig, "load", staticmethod(lambda: cfg))
 
         resp = await updates.api_update_auto(_request({"enabled": False}))
@@ -649,13 +649,13 @@ class TestAutoUpdateToggle:
         assert json.loads(resp.body.decode()) == {
             "ok": True,
             # The EFFECTIVE value, re-read after the write.
-            "auto_update": False,
+            "overnight_update": False,
             "requested": False,
             "overlay_override": False,
             "overlay_source": None,
             "overlay_policy": None,
         }
-        assert wrote == [{"agent": {"model": "x"}, "auto_update": False}]
+        assert wrote == [{"agent": {"model": "x"}, "overnight_update": False}]
 
     @pytest.mark.asyncio
     async def test_defaults_to_enabling_when_the_flag_is_omitted(self, monkeypatch):
@@ -669,7 +669,7 @@ class TestAutoUpdateToggle:
         resp = await updates.api_update_auto(_request({}))
 
         assert resp.status == 200
-        assert wrote == [{"auto_update": True}]
+        assert wrote == [{"overnight_update": True}]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("enabled", ["false", "true", 0, 1, None, [], {}])
@@ -697,7 +697,7 @@ class TestAutoUpdateToggle:
         from kiro_crew.config import loader
 
         local = tmp_path / "config.local.json"
-        local.write_text(json.dumps({"auto_update": True}), encoding="utf-8")
+        local.write_text(json.dumps({"overnight_update": True}), encoding="utf-8")
         monkeypatch.setattr(loader, "config_local_path", lambda: local)
         wrote: list[dict] = []
         monkeypatch.setattr(
@@ -721,7 +721,7 @@ class TestAutoUpdateToggle:
         """Read back after the merge, never echoed from the request."""
         monkeypatch.setattr(updates, "update_config_locked", lambda _p, *, mutate: mutate({}))
         cfg = MagicMock()
-        cfg.auto_update = True  # what a concurrent writer left, say
+        cfg.overnight_update = True  # what a concurrent writer left, say
         monkeypatch.setattr(updates.KiroCrewConfig, "load", staticmethod(lambda: cfg))
 
         resp = await updates.api_update_auto(_request({"enabled": False}))
@@ -730,7 +730,7 @@ class TestAutoUpdateToggle:
         assert resp.status == 200
         assert body == {
             "ok": True,
-            "auto_update": True,
+            "overnight_update": True,
             "requested": False,
             "overlay_override": False,
             "overlay_source": None,
@@ -762,8 +762,8 @@ class TestAutoUpdateToggle:
         [
             (None, False),
             ({"timezone": "UTC"}, False),
-            ({"auto_update": False}, True),
-            ({"auto_update": True}, True),
+            ({"overnight_update": False}, True),
+            ({"overnight_update": True}, True),
         ],
         ids=["no-overlay", "overlay-without-key", "pinned-off", "pinned-on"],
     )
@@ -790,12 +790,16 @@ class TestAutoUpdateToggle:
         resp = await updates.api_update_auto_pin(MagicMock())
 
         assert resp.status == 200
-        assert json.loads(resp.body.decode()) == {
+        body = json.loads(resp.body.decode())
+        assert {k: body[k] for k in ("overlay_override", "overlay_source", "overlay_policy")} == {
             "overlay_override": pinned,
             # No edition registered an owner, so a set key is the person's own entry.
             "overlay_source": "user" if pinned else None,
             "overlay_policy": None,
         }
+        # The desktop app's overnight cycle reads the switch and its zone here.
+        assert isinstance(body["overnight_update"], bool)
+        assert body["overnight_update_tz"] and body["overnight_update_next_at"]
         assert checks == []
         assert wrote == []
 
@@ -826,7 +830,7 @@ class TestAutoUpdateToggle:
         local.write_bytes(raw)
         monkeypatch.setattr(loader, "config_local_path", lambda: local)
 
-        assert loader.overlay_pins("auto_update") is False
+        assert loader.overlay_pins("overnight_update") is False
 
     def test_a_nested_key_is_found_by_path(self, monkeypatch, tmp_path):
         from kiro_crew.config import loader
@@ -837,7 +841,7 @@ class TestAutoUpdateToggle:
 
         assert loader.overlay_pins("telemetry", "enabled") is True
         assert loader.overlay_pins("telemetry", "beacon_enabled") is False
-        assert loader.overlay_pins("auto_update") is False
+        assert loader.overlay_pins("overnight_update") is False
 
 
 class TestChangelogCache:

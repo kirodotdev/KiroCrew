@@ -45,6 +45,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_KIRO,
     ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_PI,
     ACP_BACKENDS_KNOWN,
     ACP_BACKENDS_TOOL_TITLE_REFINEMENT,
 )
@@ -73,9 +74,9 @@ AGENT_CAPTURE = (
 )
 
 READ_CALL = "toolu_read_image_1"
-BASH_CALL = "toolu_bdrk_01Mw9MiRV5WXgq8QTBVVeos4"
-EDIT_CALL = "toolu_bdrk_01HWYpmjz4g6Ue1RzvLu75ux"
-FETCH_CALL = "toolu_bdrk_01FdGjtLYMJkBRQbNujG9vCv"
+BASH_CALL = "toolu_stub_002_0"
+EDIT_CALL = "toolu_stub_003_0"
+FETCH_CALL = "toolu_stub_005_0"
 AGENT_CALL = "toolu_0001"
 CHILD_CALL = "toolu_0002"
 
@@ -194,13 +195,14 @@ async def _events(frames: list[dict[str, Any]], backend: str) -> list[AcpEvent]:
 # ── 1. The set and the capability ───────────────────────────────────────────────
 
 
-def test_the_refinement_set_names_claude_alone() -> None:
-    assert ACP_BACKENDS_TOOL_TITLE_REFINEMENT == frozenset({ACP_BACKEND_CLAUDE})
+def test_the_refinement_set_names_claude_and_pi() -> None:
+    assert ACP_BACKENDS_TOOL_TITLE_REFINEMENT == frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_PI})
 
 
 @pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_KNOWN | {"some-harness-nobody-registered"}))
 def test_only_a_member_says_it_refines_tool_titles(backend: str) -> None:
-    assert capabilities_for(backend).refines_tool_call_titles is (backend == ACP_BACKEND_CLAUDE)
+    members = {ACP_BACKEND_CLAUDE, ACP_BACKEND_PI}
+    assert capabilities_for(backend).refines_tool_call_titles is (backend in members)
 
 
 # ── 2. Recorded claude frames through the real run loop ─────────────────────────
@@ -210,7 +212,7 @@ def test_only_a_member_says_it_refines_tool_titles(backend: str) -> None:
 async def test_an_auto_allowed_read_is_renamed_on_its_card_row() -> None:
     """The Read the adapter announces as "Read File" reads as the file it read."""
     info, fired = await _run(_frames(READ_FIXTURE, ACP_BACKEND_CLAUDE))
-    refined = "Read /work/website/public/icon-192.png"
+    refined = "Read website/public/icon-192.png"
     assert _card(fired) == [("Read File", READ_CALL, False), (refined, READ_CALL, True)]
     [call, refinement] = [extra for kind, extra in fired if kind == "subagent_tool"]
     # The refinement lists no new call: the count the call frame moved stays.
@@ -287,15 +289,21 @@ async def test_interleaved_calls_each_rename_their_own_row() -> None:
 @pytest.mark.asyncio
 async def test_an_agent_call_names_its_childs_task_on_the_card() -> None:
     """The Agent call announced as "Task" reads as the task it handed its child, once
-    however often the adapter repeats it; the child's own call is listed as the run's
-    calls are, and the child's roster and text draw nothing on the card."""
+    however often the adapter repeats it; the child's own call is listed, and its
+    result sent, as the run's calls are, and the child's roster and text draw nothing
+    on the card."""
     info, fired = await _run(_agent_frames())
     assert _card(fired) == [
         ("Task", AGENT_CALL, False),
         ("say pong", AGENT_CALL, True),
         ("SubagentHandback", CHILD_CALL, False),
     ]
-    assert {kind for kind, _ in fired} == {"subagent_spawn", "subagent_tool", "subagent_chunk"}
+    assert {kind for kind, _ in fired} == {
+        "subagent_spawn",
+        "subagent_tool",
+        "subagent_tool_result",
+        "subagent_chunk",
+    }
     assert info.last_tool == "SubagentHandback"
 
 

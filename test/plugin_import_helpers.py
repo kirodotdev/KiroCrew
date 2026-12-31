@@ -11,9 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-# ---------------------------------------------------------------------------
 # Fixtures / builders
-# ---------------------------------------------------------------------------
 
 
 def _write_json(path: Path, data: object) -> None:

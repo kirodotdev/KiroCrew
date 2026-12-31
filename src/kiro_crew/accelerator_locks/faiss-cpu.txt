@@ -1,0 +1,24 @@
+# The FAISS accelerator (faiss-cpu) the gateway installs on demand
+# (dashboard/handlers/memory_embeddings.py).
+# pip runs in the sandbox with --no-deps --require-hashes --only-binary :all:, so
+# only a wheel whose sha256 is listed here is installed and any other is refused.
+# Its dependencies (numpy, packaging) are core install requirements.
+# test_accelerator_locks.py checks the pins against extras.py and setup.cfg.
+# Regenerate: copy the sha256 of every wheel of the pinned version from the PyPI
+# JSON API (https://pypi.org/pypi/<name>/<version>/json).
+faiss-cpu==1.16.0 \
+    --hash=sha256:0adb10b125ceb17dc1e631f2a692ff0534b7db910aabab1b46ce77ec096b9e40 \
+    --hash=sha256:13a17fa40f26aad4e6e6d38b406210721b541398ce70091165af5b5c32e5c9ab \
+    --hash=sha256:556cc8f5f7781f08314ac4723403371cd561a182f974833263b11fa72ca97d4e \
+    --hash=sha256:5ecc19a6239477dd7d68a1a33259ac75337f5a2d4eea62b0fa9d7d611673a2ce \
+    --hash=sha256:67f5072c8cdaaa9950affd12b43e21bde5715bc788ec36831d135c4ecae2d035 \
+    --hash=sha256:6b9076b0015f95c9de632bbe291995a45541573b2aca7ae7a038c7a3732948e4 \
+    --hash=sha256:82bc1d6c3808f3ecfe1cf2c17aa8dbb861ec55aa725110b115ba180e70078ed1 \
+    --hash=sha256:876abdd551465c9a81c27eda6f42cbe76d17592acb582834e9ec53b763ff5724 \
+    --hash=sha256:b399cb0cb4fe443063b36522bcc4c86f3f91cbe159986c9d11a7b6a020106f13 \
+    --hash=sha256:b932c8407fea55b71f7d2ce2f90469c79680231c8ee4c52b319b1e156bc7807e \
+    --hash=sha256:c4a9073cff30759afc41c95300bb12a1cbfcd9ac955640331938468dc900a74d \
+    --hash=sha256:ced04bdc26ced1e7deb3957fd01442952efbf4414ec380c9ce1424a72e52b7f8 \
+    --hash=sha256:f4ba44201cbaa6612df1af35979aee6a972e9e75942f607f3cc90343646fb51a \
+    --hash=sha256:f9c355a466dd9fe0b1e7cc39c57d5d57380754e4facb74c62533b2e9b9b8ee82 \
+    --hash=sha256:fe430200c5b91eff67ebb9fe3958963d3ae7dfb341e3af7c1102ecf6ade4378e

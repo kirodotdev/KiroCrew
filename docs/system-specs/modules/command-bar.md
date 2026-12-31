@@ -213,7 +213,7 @@ that.
 
 `website/src/components/commandBar/rootIndex.ts` owns the row model.
 
-- `ROOT_GROUPS = ['attention', 'recent', 'commands', 'apps', 'settings']`, rendered in that
+- `ROOT_GROUPS = ['attention', 'recent', 'commands', 'apps', 'customize', 'settings']`, rendered in that
   order while the query is EMPTY. `attention` is normally absent and contains only live sessions
   whose status is a pill — an approval or answer the user owes, not merely running or unread
   work. On an empty query `rankRootRows` ends with a sort on `groupOrder`, so groups are
@@ -241,7 +241,10 @@ that.
   declares one, then seed a session).
 - App rows are derived from the installed-app list, so a newly installed app appears as a
   destination with no per-app work.
-- Ordinary rows render a right-aligned kind — Command, App, Setting or View. A contributed
+- `customize` rows are the tabs of the Customize page. They answer a typed name and are left off
+  the idle page. They never rank above an `attention` or `recent` row whose title holds the
+  typed text. Below it they keep the order of their own score, so the cap drops the weakest.
+- Ordinary rows render a right-aligned kind — Command, App, Customize, Setting or View. A contributed
   command prefixes that kind with its app label. While the query is EMPTY an `attention` or
   `recent` row renders no kind label — `attention` shows its live status pill instead and
   `recent` its running dot, because the session's state is more useful than a static "Session"
@@ -409,7 +412,8 @@ stale window.
   it would never turn off, so the cue lives on the active OPTION. The one state with no option
   to highlight is an empty scope (`rowCount === 0`), and there the field carries the ring
   instead — a keyboard user is never left with no cue.
-- Opening a session — an attention or recent row on the root, or a row of the sessions view —
+- Opening a session — New Session, Ask the agent, an app's command, an attention or recent row on
+  the root, or a row of the sessions view —
   leaves the caret in that session's composer once the bar has closed, the outcome a sidebar
   click has. The bar says so itself (`focusComposerForOpenedSession` /
   `focusComposerForResumedSession` in `composerFocus.ts`) rather than leaning on the composer's
@@ -423,6 +427,8 @@ stale window.
   unwinds and evicts, and the page would file that text under the evicted key. A rejected switch
   gets no focus from the bar: the selection unwinds to the origin, the pane notice explains the
   gesture, and the composer's own autofocus treats that key transition as it treats any other.
+  A session the bar has just made is the exception: it stays selected when its first read fails,
+  so the caret goes to its composer.
   A fulfilment the user has already moved past focuses nothing, as the `switchSlot.fulfilled`
   reducer ignores it. Two switches to the same key can overlap (a second gesture, or the chat
   page's mount-time `switchSlot(activeSlot)` when the bar was used from another page); when the
@@ -485,6 +491,7 @@ stale window.
 | the folders view's query key nests under `['chat-folders']` (`CommandBarOverlay.folders.test.tsx`) | a sidebar folder write leaves the bar listing folders that were renamed, moved or deleted |
 | the folders view offers a Bot's home only while the Sessions list draws it, and its key carries the listed sessions' folders (`CommandBarOverlay.folders.test.tsx`) | a pick reveals a folder with no row and lands on nothing |
 | that query holds its rows across that key part, and the selection follows its row, in either direction (`CommandBarOverlay.folders.test.tsx`) | a session entering or leaving the list blanks the view, or moves the reader's selection onto another folder |
+| Ask the agent and an app's command leave Split View, as New Session does (`CommandBarOverlay.test.tsx`, `CommandBarOverlay.contributedCommands.test.tsx`; the page: `ChatPage.reopenLeavesSplit.test.tsx`) | the text waits, or is already at work, in a new chat that is not on the screen |
 | in split view the caret goes only to the pane whose `data-pane-slot` is the opened key (`paletteOpenSessionFocusesPaneComposer.test.tsx`) | keystrokes land in a pane bound to a session the gesture did not open |
 | every `['apps']` reader goes through the one api call | a divergent shape silently poisons the shared cache |
 | no builtin declares both `ui.overlays` and `ui.entry` | origin downgrade on restart refuses its own slot |
@@ -653,7 +660,7 @@ to the server and matched by that name later, so a translated copy would fork a 
 folder the moment the reader switches language and strand every session already filed.
 That makes it a durable server-matched value rather than UI copy, so it is written as a
 literal and the module carries a scoped `i18next/no-literal-string: off` block in
-`eslint.i18n.config.js`, beside `wireValues.ts`'s for the same category — suppression
+`eslint.i18n.config.js`, beside the other protocol-value modules' blocks — suppression
 stays where this repository counts it. Assembling the name at runtime to keep the
 scanner from seeing it was tried first and is worse: it opens a third suppression
 channel nothing counts.
@@ -686,7 +693,7 @@ Both directions are one toggle: Settings, Display, View, "Use Command Bar", whic
 `dashboard.command_bar_enabled` through `PATCH /api/config/kirocrew`. The shell and the toggle
 read the same `['kirocrewConfig']` cache, so the gesture follows the switch at once with no
 reload. The recovery row at the bar's dead end opens that toggle, highlighted, through the
-settings registry entry (`display.use-command-bar`), so turning the bar off never needs the reader to
+settings registry entry (`general.use-command-bar`), so turning the bar off never needs the reader to
 know where the switch is. While the bar was an app this lived on its Library card, which
 `keepInLibrary` in `website/src/pages/apps/useAppsData.ts` kept listed while it was disabled.
 

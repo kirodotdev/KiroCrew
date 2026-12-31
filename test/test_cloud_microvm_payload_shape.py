@@ -31,10 +31,7 @@ from kiro_crew.cloud.microvm.payload import (
 _LANE = pathlib.Path(_payload_module.__file__)
 _GUEST = (
     _LANE.resolve().parents[2]
-    / "apps"
-    / "builtins"
-    / "aws_control"
-    / "crew"
+    / "crew_image"
     / "runtime"
     / "container"
     / "microvm"

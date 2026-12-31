@@ -8,12 +8,16 @@ import { containedSelectionRange } from '../utils/selectionContainment'
 import { selectionTouchesHostOnly } from '../utils/visibleText'
 import { codePassagePosition, plainCodeFenceAtRangeStart, shadowSelectionRange } from '../utils/pierreShadow'
 import { useImeGuard } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY } from '../hooks/useEscapeLayer'
+import { useEscapeLayerAfterHandlers } from '../hooks/useEscapeLayerAfterHandlers'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { measureAutoGrowTextarea } from '../hooks/useAutoGrowTextarea'
 import ErrorNotice from './ErrorNotice'
 import { CommentVoiceButton } from './CommentVoiceButton'
 import { spliceDictationText } from '../lib/dictationText'
 import { i18nT } from '../i18n/t'
 import { isEditableTarget } from '../utils/editableTarget'
+import { SUBMIT_COMMENTS_PRESS_EVENT } from './submitCommentsShortcut'
 
 /**
  * Opt-in annotation input for the toolbar. When a host passes one, selecting
@@ -439,6 +443,13 @@ interface SelectionToolbarProps {
    * row under `actions`, so the host's row never grows. Plain rows only.
    */
   appActions?: SelectionAction[]
+  /**
+   * Rank of the toolbar's Escape layer (#25202). Default: just under the chat
+   * composer. A host that is itself a full-screen dialog passes a rank just
+   * under `ESCAPE_PRIORITY.dialog`, and its own layer passes while the box is
+   * open, so the box closes ahead of anything left open under the dialog.
+   */
+  escapePriority?: number
 }
 
 /** Gap between the docked row and whatever it sits on (composer or screen edge). */
@@ -464,11 +475,11 @@ function dockAnchorRect(container: HTMLElement | null): DOMRect | null {
   return best
 }
 
-/** `env(safe-area-inset-bottom)` in px, read through a probe (JS cannot read env() directly). */
+/** The bottom safe-area inset (`--safe-area-bottom`) in px, read through a probe (JS cannot read env() directly). */
 function safeAreaBottomPx(): number {
   const probe = document.createElement('div')
   // Out of flow but never pinned to an edge: it only measures its own height.
-  probe.className = 'pointer-events-none invisible fixed h-[env(safe-area-inset-bottom,0px)]'
+  probe.className = 'pointer-events-none invisible fixed h-[var(--safe-area-bottom)]'
   document.body.appendChild(probe)
   const h = probe.getBoundingClientRect().height
   probe.remove()
@@ -477,7 +488,7 @@ function safeAreaBottomPx(): number {
 
 /** Generic floating toolbar that appears when user selects text within a container.
  *  Extensible — pass any actions (quote, copy, etc.) via the `actions` prop. */
-export default function SelectionToolbar({ containerRef, actions, externalSelection, composer, suspended: suspendedProp = false, externalOnly = false, dock: dockProp = false, codeSelection = false, copyOnSelect = false, appActions }: SelectionToolbarProps) {
+export default function SelectionToolbar({ containerRef, actions, externalSelection, composer, suspended: suspendedProp = false, externalOnly = false, dock: dockProp = false, codeSelection = false, copyOnSelect = false, appActions, escapePriority = ESCAPE_PRIORITY.composer - 1 }: SelectionToolbarProps) {
   // Behind a remote Crew the toolbar is hidden with its Crew (components/overlayRoot)
   // and suspends like a hidden tab, so a key aimed at the Crew in front cannot
   // reach it. The draft survives and returns with the Crew.
@@ -914,22 +925,15 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     }
 
     const onKeyUp = (e: KeyboardEvent) => {
-      // A hidden tab's toolbar owns no key: its composer may still be `visible`
-      // (a draft kept it open across the switch), and reacting to a global
-      // Escape from here would pop its discard prompt over the tab in front.
+      // A hidden tab's toolbar owns no key: its selection check must not run
+      // against the tab in front.
       if (suspendedRef.current) return
       // Keys typed INTO the composer are not selection gestures: a shifted
       // letter or Shift+Enter would otherwise re-run the check against the
-      // now-collapsed document selection and close the box mid-sentence. The
-      // composer owns Escape on its own root (see `ComposerBox`).
+      // now-collapsed document selection and close the box mid-sentence.
       if (toolbarRef.current && toolbarRef.current.contains(e.target as Node)) return
-      if (e.key === 'Escape') {
-        // With the composer open but focus elsewhere (a click-away that kept a
-        // draft), Escape takes the composer's own path: the discard prompt over
-        // a draft, the selection handed back — not a silent close.
-        if (composerRef.current && visibleRef.current) { void composerEscapeRef.current() } else setVisible(false)
-        return
-      }
+      // Escape is answered on keydown, through the Escape stack (see below).
+      if (e.key === 'Escape') return
       // Check selection on Shift+Arrow keys (keyboard selection)
       if (e.shiftKey) {
         triggeredByMouseRef.current = false
@@ -971,8 +975,9 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
       if (isEditableTarget(e)) return
       const target = e.target as HTMLElement | null
       // A control the user Tabbed to (Submit All, a tree row, a link in the
-      // preview) keeps its own Enter: only a bare document target is ours.
-      if (target && target.closest('button, a, summary, [role="button"], [role="link"], [role="treeitem"], [role="menuitem"], [role="tab"], [tabindex]')) return
+      // preview) keeps its own Enter: only a bare document target, or the
+      // document container itself, is ours.
+      if (target && target !== containerRef.current && target.closest('button, a, summary, [role="button"], [role="link"], [role="treeitem"], [role="menuitem"], [role="tab"], [tabindex]')) return
       if (suspendedRef.current) return
       e.preventDefault()
       input.focus()
@@ -1008,13 +1013,18 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     document.addEventListener('mouseup', onMouseUp)
     document.addEventListener('keyup', onKeyUp)
     document.addEventListener('keydown', onKeyDown)
+    // The submit chord has no pointer to land outside the box: an empty box
+    // closes for it as for a press on the submit button; a typed draft stays.
+    const onSubmitPress = () => { if (!suspendedRef.current && !composerDraftRef.current) setVisible(false) }
     document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener(SUBMIT_COMMENTS_PRESS_EVENT, onSubmitPress)
     document.addEventListener('selectionchange', onSelectionChange)
     return () => {
       document.removeEventListener('mouseup', onMouseUp)
       document.removeEventListener('keyup', onKeyUp)
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('mousedown', onMouseDown)
+      document.removeEventListener(SUBMIT_COMMENTS_PRESS_EVENT, onSubmitPress)
       document.removeEventListener('selectionchange', onSelectionChange)
       if (selectionChangeTimer) clearTimeout(selectionChangeTimer)
       // Cancel every deferred check still in flight. `checkSelection` depends
@@ -1286,6 +1296,35 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
   }, [containerRef, fireComposerClose, onComposerDraftChange])
 
   useEffect(() => { composerEscapeRef.current = handleComposerEscape }, [handleComposerEscape])
+
+  // An Escape from outside the box closes it, through the Escape stack (issue
+  // #25202). It used to be read on document keyup, after every keydown
+  // handler had run, so a press a dialog, menu or panel had already answered
+  // closed the toolbar too. Now it is answered once, on keydown, after the
+  // key handlers on the press's way (a field's own Escape), and only when
+  // none of them claimed it. It ranks just under the chat composer's layer:
+  // a press the composer owns (cancelling an optimize) is the composer's, and
+  // every flyout, sheet, menu and dialog answers first; the docked panel that
+  // holds the toolbar answers after it.
+  //
+  // With the composer open but focus elsewhere (a click-away that kept a
+  // draft), Escape takes the composer's own path: the discard prompt over a
+  // draft, the selection handed back, never a silent close. A hidden tab's
+  // toolbar holds no layer: its composer may still be `visible` (a draft kept
+  // it open across the switch), and its discard prompt would pop over the
+  // tab in front. Left alone: a press inside the composer (`ComposerBox` owns
+  // it) and one the IME owns. A press from a dialog in front (the discard
+  // prompt included) passes, so that dialog's own layer, or its own handler
+  // off the stack, answers it.
+  useEscapeLayerAfterHandlers(visible && !suspended, e => {
+    if (e.isComposing) return 'yield'
+    if (toolbarRef.current?.contains(e.target as Node)) return composerRef.current ? 'yield' : 'pass'
+    if (escapeFromAnotherDialog(e, containerRef.current?.closest('[role="dialog"]') ?? null)) return 'pass'
+    return 'act'
+  }, () => {
+    if (composerRef.current) void composerEscapeRef.current()
+    else setVisible(false)
+  }, { priority: escapePriority })
 
   // Cmd/Ctrl+C in an EMPTY input copies the document selection the box is
   // annotating. Focus stole that selection from the browser, so without this
@@ -1648,7 +1687,7 @@ export function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase
     // originate here.
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions
     <div
-      data-testid="selection-composer"
+      data-testid="selection-composer" data-comment-box=""
       data-layout={stacked ? 'stack' : 'row'}
       className={`rounded-lg bg-bg-elevated border border-border shadow-lg p-1.5 flex gap-1.5 ${stacked ? 'flex-col w-[calc(100vw-16px)]' : 'items-start flex-wrap w-[520px] max-w-[calc(100vw-16px)]'}`}
       onKeyDown={e => {

@@ -5,6 +5,7 @@ import { deepActiveElement } from '../utils/editableTarget'
 import { haptic } from '../lib/haptic'
 import { isModalLayer } from './modalLayer'
 import { pinchZoomed } from './useVisualViewport'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Finger-tracking open/close gesture for a mobile edge panel — the sessions
@@ -177,9 +178,10 @@ const CLICK_SWALLOW_MS = 350
  * protects the exit from snapping is the travel matching the width, not a softer
  * curve.
  */
-const SETTLE_EASE = [0.32, 0.72, 0, 1] as const
-/** Reveal: the panel is disclosing something, so it takes its time. */
-const SETTLE_IN_SECS = 0.42
+export const SETTLE_EASE = [0.32, 0.72, 0, 1] as const
+/** Reveal: the panel is disclosing something, so it takes its time. The memory
+ *  graph grows a clicked memory's lines on this reveal too (memoryGraph/linkGrow.ts). */
+export const SETTLE_IN_SECS = 0.42
 
 /**
  * The band a finger-released settle may land in.
@@ -281,6 +283,9 @@ function settleFor(to: number, distance?: number): { ease: Bezier; secs: number 
   return { ease, secs: Math.min(atReference, Math.max(GESTURE_SETTLE_MIN_SECS, scaled)) }
 }
 
+/** How a drawer opens or closes at a tap, for what else a phone opens at a tap (a decision card, `decisionCards/tray/pace.ts`). */
+export const tapSettle = (opens: boolean) => settleFor(opens ? 0 : -1)
+
 /**
  * The band a finger-released settle may land in.
  *
@@ -290,6 +295,7 @@ function settleFor(to: number, distance?: number): { ease: Bezier; secs: number 
 
 let safeLeftPx: number | null = null
 let safeLeftBound = false
+registerModuleStateReset(() => { safeLeftPx = null })
 
 /**
  * `env(safe-area-inset-left)` in px.
@@ -360,8 +366,10 @@ function initialSlope(e: Bezier): number {
  * A release carrying NO speed is the one case with nothing to continue: a
  * hold-then-lift starts from rest just as a tap does, so it takes the tap's own
  * curve and duration for that direction.
+ *
+ * Exported for the other thing a phone's finger throws sideways, a decision card (`decisionCards/tray/pace.ts`).
  */
-function gestureSettle(to: number, from: number, velocity: number): { ease: Bezier; secs: number } {
+export function gestureSettle(to: number, from: number, velocity: number): { ease: Bezier; secs: number } {
   const distance = Math.abs(to - from)
   // Only the component heading TOWARD the target carries continuity. A release
   // committed on DISTANCE while the finger was already moving back the other way

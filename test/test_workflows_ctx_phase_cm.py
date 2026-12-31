@@ -29,9 +29,7 @@ def _runner(**kw) -> WorkflowRunner:
     return WorkflowRunner(**kw)
 
 
-# --------------------------------------------------------------------------- #
 # Layer 1: ctx.phase() returns a context manager — runtime works
-# --------------------------------------------------------------------------- #
 
 SCRIPT_WITH_PHASE_CM = (
     'META = {"name": "phase-cm", "description": "tests with ctx.phase"}\n'
@@ -84,9 +82,7 @@ async def test_with_ctx_log_runs_successfully() -> None:
     assert res.result == "echo:work"
 
 
-# --------------------------------------------------------------------------- #
 # Layer 2: validation rejects invalid with-blocks
-# --------------------------------------------------------------------------- #
 
 
 def test_validate_rejects_with_ctx_agent() -> None:
@@ -154,9 +150,7 @@ def test_validate_allows_bare_ctx_phase() -> None:
     assert result.ok, f"unexpected errors: {result.errors}"
 
 
-# --------------------------------------------------------------------------- #
 # Layer 3: e2e smoke — author + run a hello-world workflow
-# --------------------------------------------------------------------------- #
 
 
 HELLO_WORLD_SCRIPT = (

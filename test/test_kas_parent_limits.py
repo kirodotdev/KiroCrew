@@ -28,7 +28,7 @@ from kiro_crew.acp.harness.kas import KasHarness
 from kiro_crew.acp.kas_parent_limits import CREW_PARENT_LIMITS_KEY
 from kiro_crew.acp.session_handle import AcpAgentUnavailable
 from kiro_crew.acp.types import AcpEvent
-from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
+from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, HookManager, HooksConfig, hook_gate_kwargs
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
@@ -420,7 +420,7 @@ async def test_an_app_agents_limits_come_from_the_file_its_session_is_bound_to(
     monkeypatch.setattr(
         agent_launch,
         "read_bound_app_spec",
-        lambda key, agent: bound if (key, agent) == ("dashboard:p", "app--agent") else None,
+        lambda key, agent, **_kw: bound if (key, agent) == ("dashboard:p", "app--agent") else None,
     )
     sessions["dashboard:p"] = "app--agent"
     kas_parent_limits.note_parent("subagent:c1", "dashboard:p")
@@ -611,7 +611,7 @@ async def test_a_held_run_never_takes_a_pooled_session(agents, sessions):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("parent", "backend"),
-    [("plain", ACP_BACKEND_KAS), ("limited", ACP_BACKEND_CLAUDE)],
+    [("plain", ACP_BACKEND_KAS), ("limited", ACP_BACKEND_CODEX)],
     ids=["no-limit", "another-harness"],
 )
 async def test_a_run_that_is_not_held_keeps_its_pool_decision(agents, sessions, parent, backend):

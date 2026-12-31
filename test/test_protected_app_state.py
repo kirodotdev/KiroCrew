@@ -7,8 +7,9 @@ tests drive the real install, enable, disable and uninstall paths and pin that:
 
 * a file the app writes in its own tree, or a rewrite of its ``installed.json``,
   approves nothing and does not turn a disabled app back on;
-* the one-time import carries each app's existing set over, keeps a legacy record's
-  "approve what is declared", and never reads the app tree again;
+* the one-time import carries each app's existing set over, but never an unattended
+  grant, keeps a legacy record's "approve what is declared", and never reads the app
+  tree again;
 * the owner's enable ends the disable, and an uninstall removes both records.
 """
 
@@ -21,9 +22,9 @@ import os
 import pytest
 
 from kiro_crew import member_records, sandbox_leaves
-from kiro_crew.apps import bot_grant_store
+from kiro_crew.apps import bot_grant_store, flag_grant, hosts_grant
 from kiro_crew.apps import manager as manager_mod
-from kiro_crew.apps import protected_app_state
+from kiro_crew.apps import protected_app_state, unattended_grant
 from kiro_crew.apps.manager import (
     APP_MANIFEST_FILENAME,
     APPROVED_GRANTS_FILENAME,
@@ -38,6 +39,7 @@ from kiro_crew.apps.manager import (
     uninstall_app,
     update_app,
 )
+from kiro_crew.testing.links import make_dir_link
 
 APP = "guarded-app"
 OLD_API = "/api/sessions"
@@ -161,6 +163,27 @@ def test_the_import_carries_an_existing_set_over_once(tmp_path, app_home):
     assert _granted() == [OLD_API]
 
 
+@pytest.mark.parametrize("grant", [unattended_grant, hosts_grant], ids=["unattended", "hosts"])
+def test_the_import_never_carries_an_owner_only_flag_grant(tmp_path, app_home, grant):
+    """No build wrote these families into an app's tree, so an entry found there was planted."""
+    family, entry = grant.GRANT_FAMILY, grant.GRANT_ENTRY
+    legacy = {"api": [OLD_API], "events": ["notification"], family: [entry]}
+    _legacy_home(tmp_path, stored=True, legacy=legacy)
+    # The app's own code can declare the flag in its installed manifest.
+    path = app_dir(APP) / APP_MANIFEST_FILENAME
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["permissions"][family] = True
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    # The file's other entries are still carried over: only the family is cleared.
+    assert _granted() == [OLD_API]
+    stored = json.loads(protected_app_state.grants_path(APP).read_text(encoding="utf-8"))
+    assert (stored["api"], stored["events"]) == ([OLD_API], ["notification"])
+    assert stored[family] == []
+    flag = unattended_grant.UNATTENDED if grant is unattended_grant else hosts_grant.HOSTS
+    assert flag.refusal(APP) == flag_grant.NOT_APPROVED
+
+
 def test_the_import_keeps_a_legacy_record_approving_what_it_declares(tmp_path, app_home):
     _legacy_home(tmp_path, stored=False, legacy=None)
     _declare([OLD_API, NEW_API])
@@ -272,7 +295,7 @@ def test_a_failed_uninstall_keeps_the_approvals_and_the_disable(tmp_path, app_ho
         data.rmdir()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    data.symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(data, elsewhere)
 
     assert not uninstall_app(APP, keep_data=True).ok
 
@@ -358,7 +381,7 @@ def test_a_disable_during_a_failed_uninstall_keeps_its_record(tmp_path, app_home
         data.rmdir()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    data.symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(data, elsewhere)
 
     reached = threading.Event()
     real_hold = manager_records.hold_app_record_lock

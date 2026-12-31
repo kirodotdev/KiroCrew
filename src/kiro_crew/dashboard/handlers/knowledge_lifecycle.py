@@ -8,7 +8,6 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from datetime import datetime
 
@@ -16,10 +15,16 @@ from aiohttp import web
 
 from kiro_crew.artifacts import get_default_store
 from kiro_crew.config import live
-from kiro_crew.config.loader import KiroCrewConfig, config_dir, read_config_text
+from kiro_crew.config.loader import (  # noqa: F401 - config_dir: served by the knowledge facade
+    KiroCrewConfig,
+    config_dir,
+)
 from kiro_crew.dashboard.handlers.knowledge_access import _task_registry
 from kiro_crew.dashboard.handlers.knowledge_agent_context import (
     add_agent_document_route,
+    agent_remove_source,
+    agent_scope,
+    agent_search,
     remote_search,
     search_for_context,
 )
@@ -58,7 +63,7 @@ from kiro_crew.dashboard.handlers.knowledge_sources import (
     retry_file,
     skip_file,
 )
-from kiro_crew.dashboard.handlers.knowledge_sync import sync_source
+from kiro_crew.dashboard.handlers.knowledge_sync import _reclaim_interrupted_syncs, sync_source
 from kiro_crew.knowledge.artifact_ingest import ArtifactKnowledgeSync
 from kiro_crew.knowledge.chunker import HeadingAwareChunker
 from kiro_crew.knowledge.connectors.base import BaseConnector
@@ -74,16 +79,22 @@ from kiro_crew.knowledge.watcher import KnowledgeWatcher
 logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
 
 
-def _create_embedder(app):
-    """Create embedder from Kiro Crew config. Returns None if disabled/unavailable."""
-    cfg_path = config_dir() / "config.json"
-    try:
-        cfg = json.loads(read_config_text(cfg_path)) if cfg_path.exists() else {}
-    except Exception:
-        cfg = {}
-    if not isinstance(cfg, dict):
-        cfg = {}
-    return create_embedder_from_config(cfg)
+def _create_embedder(knowledge):
+    """Build the embedder from the ``knowledge`` section of a loaded config.
+
+    The caller hands over the section it already holds, so both values are the
+    loader's reading (``config.local.json`` merged over ``config.json``) and no
+    file is read here. A value that is not positive keeps the built-in default
+    (``create_embedder_from_config``).
+    """
+    return create_embedder_from_config(
+        {
+            "knowledge": {
+                "embed_timeout_secs": knowledge.embed_timeout_secs,
+                "embed_content_budget": knowledge.embed_content_budget,
+            }
+        }
+    )
 
 
 async def _reclaim_interrupted_ingest_jobs(app: web.Application) -> None:
@@ -98,6 +109,35 @@ async def _reclaim_interrupted_ingest_jobs(app: web.Application) -> None:
     tasks = _task_registry(app, "_bg_tasks")
     tasks.add(task)
     task.add_done_callback(tasks.discard)
+
+
+async def _reclaim_interrupted_source_syncs(app: web.Application) -> None:
+    """Start the sweep of the sources a previous gateway left 'syncing'.
+
+    A startup hook that only schedules, like ``_reclaim_interrupted_ingest_jobs``:
+    the sweep runs as a tracked background task and startup does not wait for it.
+    It needs no boot cutoff: a claim this process takes meanwhile is named in
+    ``_LIVE_SYNC_CLAIMS`` and spared (``_reclaim_interrupted_syncs``).
+    """
+    task = asyncio.create_task(_run_sync_claim_reclaim(app))
+    tasks = _task_registry(app, "_bg_tasks")
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+
+
+async def _run_sync_claim_reclaim(app: web.Application) -> None:
+    """Move the sources a previous gateway left 'syncing' to 'error', off the loop.
+
+    A failure is logged and dropped: the rows keep answering 409 until a later
+    start's sweep moves them.
+    """
+    try:
+        moved = await asyncio.to_thread(_reclaim_interrupted_syncs, app["state"].knowledge_store)
+    except Exception:
+        logger.warning("could not reclaim interrupted knowledge source syncs", exc_info=True)
+        return
+    if moved:
+        logger.info("Moved %d knowledge source(s) left syncing to error", moved)
 
 
 async def _run_ingest_job_reclaim(app: web.Application) -> None:
@@ -205,9 +245,9 @@ async def _apply_knowledge_config(app: web.Application, change: object) -> None:
     others:
 
     * ``embed_timeout_secs`` / ``embed_content_budget`` -- rebuild the embedder
-      and swap it into both the app key and the pipeline. The embedder holds no
-      connection, so a swap is a plain object replacement; an embed already in
-      flight finishes against the old one.
+      from the new settings and swap it into both the app key and the pipeline.
+      The embedder holds no connection, so a swap is a plain object replacement;
+      an embed already in flight finishes against the old one.
     * ``auto_ingest_artifacts`` -- register or unregister the artifact listener,
       so the toggle takes effect on the next artifact write.
     * ``auto_ingest_artifact_kinds`` -- replace the kinds set on the live sync
@@ -217,7 +257,7 @@ async def _apply_knowledge_config(app: web.Application, change: object) -> None:
     touched = getattr(change, "touched")
     if touched("knowledge.embed_timeout_secs", "knowledge.embed_content_budget"):
         try:
-            embedder = await asyncio.to_thread(_create_embedder, app)
+            embedder = _create_embedder(new.knowledge)
             app["knowledge_embedder"] = embedder
             pipeline = app.get("knowledge_pipeline")
             if pipeline is not None:
@@ -288,8 +328,10 @@ def setup_knowledge_routes(app: web.Application) -> None:
             config_pool_size_key="extraction_pool_size",
             # On KAS the pool runs each chunk on the gateway's background runtime.
             sessions=lambda: getattr(app["state"], "sessions", None),
+            # This pool's own harness pick (knowledge.extraction_backend).
+            backend_key="extraction_backend",
         )
-        embedder = _create_embedder(app)
+        embedder = _create_embedder(cfg.knowledge)
         pipeline = IngestionPipeline(
             store=store,
             extractor=EntityExtractor(pool=extraction_pool),
@@ -369,6 +411,7 @@ def setup_knowledge_routes(app: web.Application) -> None:
         # can fall under it.
         app["_knowledge_ingest_boot_ts"] = datetime.now().isoformat()
         app.on_startup.append(_reclaim_interrupted_ingest_jobs)
+        app.on_startup.append(_reclaim_interrupted_source_syncs)
         # Start source watcher (auto-watches local_file sources)
         app.on_startup.append(_start_watcher_async)
         # Start artifact ingest watcher (no-op unless auto-ingest is enabled)
@@ -414,6 +457,9 @@ def setup_knowledge_routes(app: web.Application) -> None:
     app.router.add_post("/api/knowledge/embedding/generate", batch_embed_items)
     app.router.add_get("/api/knowledge/search-for-context", search_for_context)
     app.router.add_post("/api/knowledge/remote-search", remote_search)
+    app.router.add_get("/api/knowledge/agent-scope", agent_scope)
+    app.router.add_post("/api/knowledge/agent-search", agent_search)
+    app.router.add_post("/api/knowledge/agent-remove-source", agent_remove_source)
 
     # Ask the artifact reconcile to stop before the pools it extracts through
     # shut down, so it starts no further artifact; aiohttp runs on_cleanup in

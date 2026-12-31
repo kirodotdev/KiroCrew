@@ -124,7 +124,12 @@ def test_a_subagent_row_reaches_no_recommendation(store):
     store(rows)
     d = usage_mod.cost_breakdown(7)
     assert d["advice"] == []
-    assert "subagent" not in json.dumps(d).lower()
+    # The one place the word may appear is the `credits_subagents` key itself,
+    # once beside the window total and once on each session row.
+    keys = 1 + len(d["conversations"])
+    dumped = json.dumps(d).lower()
+    assert dumped.count('"credits_subagents"') == keys
+    assert dumped.count("subagent") == keys
 
 
 def test_the_list_is_ordered_by_share_and_empty_for_a_window_with_no_spend(store):

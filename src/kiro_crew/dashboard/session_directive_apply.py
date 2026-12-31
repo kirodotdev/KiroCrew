@@ -49,6 +49,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew import _facade_mirror
+from kiro_crew.dashboard import refused_request
 from kiro_crew.dashboard.session_directive_apply_monitor import (
     _autonudge_stop,
     _monitor_start,
@@ -65,6 +66,7 @@ from kiro_crew.dashboard.session_directive_apply_outcome import (
     _STOP_DIRECTIVES,
     _USER_SURFACE_DIRECTIVES,
     ARM_REFUSAL_NOTICE_PREFIX,
+    PROJECT_FAILURE_NOTICE_PREFIX,
     REVISION_REFUSAL_NOTICE_PREFIX,
     STOP_OUTCOME_NOTICE_PREFIX,
     STOP_REFUSAL_NOTICE_PREFIX,
@@ -81,6 +83,7 @@ from kiro_crew.dashboard.session_directive_apply_slot import (
     _nothing_to_do,
     _refuse_unvouched_wake_reset,
     _reset_conversation,
+    _section_marker,
     _set_project,
     _suggest_followup,
 )
@@ -89,12 +92,13 @@ from kiro_crew.session_surface import has_dashboard_surface
 
 logger = logging.getLogger("kiro_crew.dashboard.session_directive_apply")
 
-# The notice wording for a loop directive that did not land, by its class: an arm, a
-# revision of the loop in place, or a stop. Every other directive has its own surface.
-_LOOP_FAILURE_NOTICE_PREFIXES = {
+# The notice wording for a directive that did not land, by its class: an arm, a revision
+# of the loop in place, a stop, or a project change. The others show only their tool row.
+_FAILURE_NOTICE_PREFIXES = {
     **{kind: ARM_REFUSAL_NOTICE_PREFIX for kind in _ARMING_DIRECTIVES},
     **{kind: REVISION_REFUSAL_NOTICE_PREFIX for kind in _REVISION_DIRECTIVES},
     **{kind: STOP_REFUSAL_NOTICE_PREFIX for kind in _STOP_DIRECTIVES},
+    "set_project": PROJECT_FAILURE_NOTICE_PREFIX,
 }
 
 
@@ -143,7 +147,7 @@ def refuse_user_origin_directive(session_key: str, kind: str) -> str:
 
 
 def person_only_directive_refuser(
-    session_key: str, refusals: list[str]
+    session_key: str, refusals: list[str], *, completed: set[str] | None = None
 ) -> Callable[[Any], Awaitable[None]]:
     """Return a ``stream_and_collect`` ``on_event`` that refuses person-only directives.
 
@@ -154,7 +158,9 @@ def person_only_directive_refuser(
     the way the dashboard's out-of-band claim names it
     (``directive_tool_from_call``), never from the result body, which a harness
     may reshape (KAS). Nothing is applied, so a forged title buys only a refusal
-    line. Every other directive is left unread.
+    line. Every other directive is left unread, except that each directive
+    tool the turn completes is added to *completed* when the caller passes one
+    (a cron turn reads ``nothing_to_do`` there to tell a quiet run).
     """
     from kiro_crew import session_directive
     from kiro_crew.agent_sdk.context import CONTEXT_EVENT_TOOL_RESULT
@@ -186,6 +192,8 @@ def person_only_directive_refuser(
         if event.tool_final:
             trusted_calls.discard(call_id)
             tool = call_tools.pop(call_id, "")
+            if tool and completed is not None:
+                completed.add(tool)
             if tool in USER_ORIGIN_DIRECTIVES:
                 refusals.append(refuse_user_origin_directive(session_key, tool))
 
@@ -248,6 +256,8 @@ async def apply_session_directive_outcome(
     producer_is_user_facing: bool = False,
     producer_is_self_wake: bool = False,
     producer_is_channel: bool = False,
+    producer_reply_optional: bool = False,
+    producer_reply_owed: bool = False,
     producer_wake_loop_id: str = "",
     producer_turn_actor: str = "",
 ) -> DirectiveOutcome:
@@ -258,7 +268,10 @@ async def apply_session_directive_outcome(
     ``slot`` is ``None`` for a channel (TurnDriver) caller — see the module
     docstring. ``producer_wake_loop_id`` names the loop whose delivered wake
     this turn is (set with ``producer_is_self_wake`` by ``_fire_dashboard_nudge``);
-    the arming gate reads that row to tell a live wake from a stale one."""
+    the arming gate reads that row to tell a live wake from a stale one.
+    ``producer_reply_optional`` says nobody is owed this turn's reply, and
+    ``producer_reply_owed`` that someone is whoever opened it (a Regenerate); only
+    the quiet end reads either."""
     if kind in _DASHBOARD_ONLY_DIRECTIVES and (
         slot is None or not has_dashboard_surface(session_key)
     ):
@@ -317,6 +330,7 @@ async def apply_session_directive_outcome(
             "nothing changed. To do it, send the request yourself in this chat.",
             prefix=USER_ORIGIN_REFUSAL_NOTICE_PREFIX,
             session_key=session_key,
+            why=refused_request.NO_PERSON_ASKED,
         )
         return DirectiveOutcome(reason)
     # SELF-ARM PROVENANCE: which turns count as "the session's own" for the
@@ -339,21 +353,22 @@ async def apply_session_directive_outcome(
     # ``_refuse_unvouched_wake_reset``.
     self_arm_ok = bool(producer_is_user_facing or producer_is_self_wake)
 
-    def surface_loop_failure(reason: str) -> None:
-        # A loop directive that did not land, refused or failed alike: the tool has
-        # already answered "requested", so this notice is the only report of it.
-        prefix = _LOOP_FAILURE_NOTICE_PREFIXES.get(kind)
+    def surface_failure(reason: str, why: str) -> None:
+        # A directive that did not land, refused or failed alike: the tool has already
+        # answered "requested", so this is the only report of it.
+        prefix = _FAILURE_NOTICE_PREFIXES.get(kind)
         if prefix is None:
             return
         _surface_arm_refusal(
             state,
             slot,
             kind,
-            reason,
+            reason.removeprefix("Error: "),
             prefix=prefix,
             session_key=session_key,
             producer_is_self_wake=producer_is_self_wake,
             producer_wake_loop_id=producer_wake_loop_id,
+            why=why,
         )
 
     try:
@@ -428,6 +443,8 @@ async def apply_session_directive_outcome(
             result = await _apply_chat_rename(
                 state, slot, session_key, args, producer_turn_actor=producer_turn_actor
             )
+        elif kind == "section_marker":
+            result = await _section_marker(slot, session_key, args)
         elif kind == "suggest_followup":
             result = await _suggest_followup(state, slot, args)
         elif kind == "nothing_to_do":
@@ -436,6 +453,8 @@ async def apply_session_directive_outcome(
                 producer_is_user_facing=producer_is_user_facing,
                 producer_is_self_wake=producer_is_self_wake,
                 producer_is_channel=producer_is_channel,
+                producer_reply_optional=producer_reply_optional,
+                producer_reply_owed=producer_reply_owed,
             )
         else:
             _audit(session_key, kind, "error")
@@ -453,13 +472,13 @@ async def apply_session_directive_outcome(
             kind,
             reason,
         )
-        surface_loop_failure(reason)
+        surface_failure(reason, refused_request.FOLDER_UNUSABLE if kind == "set_project" else "")
         return DirectiveOutcome(reason)
     except Exception as exc:  # never propagate into the turn loop
         logger.warning("apply_session_directive(%s) failed", kind, exc_info=True)
         _audit(session_key, kind, "error")
         error_text = f"Error applying {kind}: {exc}"
-        surface_loop_failure(error_text)
+        surface_failure(error_text, refused_request.PROJECT_ERROR if kind == "set_project" else "")
         return DirectiveOutcome(error_text)
     # Some appliers RETURN a readable failure instead of raising (an invalid
     # project dir, an absent loop, no attached client), so a blanket "success"
@@ -470,7 +489,7 @@ async def apply_session_directive_outcome(
     failed = outcome.text.startswith("Error:")
     _audit(session_key, kind, "error" if failed else "success")
     if failed:
-        surface_loop_failure(outcome.text)
+        surface_failure(outcome.text, getattr(outcome.text, "why", ""))
     elif kind in _STOP_DIRECTIVES:
         # The stop tool answered "requested" before this ran, so the applied
         # outcome, stopped or nothing to stop, is news to the agent too.
@@ -481,6 +500,8 @@ async def apply_session_directive_outcome(
             producer_is_self_wake=producer_is_self_wake,
             producer_wake_loop_id=producer_wake_loop_id,
         )
+    if not failed:
+        refused_request.forget(slot, kind)
     if not failed and kind in ("monitor_start", "monitor_watch"):
         # The "PR watch" milestone, once the loop is really armed: the MCP tool
         # already answered "requested" before this consumer could refuse it.
@@ -515,16 +536,22 @@ from typing import TYPE_CHECKING  # noqa: E402
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.session_directive_apply_monitor import (  # noqa: F401
+        _EVENTS_NOT_SET_UP,
         _STOP_NOT_APPLIED,
+        EVENTS_WATCH_EVENT,
+        EVENTS_WATCH_SERVER,
         _binding,
         _default_cycle_cap,
+        _gated_initial,
         _keeps_stopped_loop,
+        _monitor_watch_events,
         _no_loop_message,
         _StaleWakeStopGuard,
         _stop_resolved_loop,
         _structured_binding,
         _structured_monitor_update,
         _structured_stop_reason,
+        _typed_initial,
     )
     from kiro_crew.dashboard.session_directive_apply_outcome import (  # noqa: F401
         ARM_REFUSAL_NOTICE_KIND,
@@ -545,6 +572,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import (  # noqa: F401
+        validation,
+    )
     from kiro_crew.autonudge import (  # noqa: F401
         APPROVAL_STALL_REASON,
         AUTONUDGE_STOP_REASON,
@@ -567,6 +597,13 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.messaging.link import (  # noqa: F401
         is_channel_session_key,
+    )
+    from kiro_crew.security import (  # noqa: F401
+        redact_credentials,
+        redact_exfiltration_urls,
+    )
+    from kiro_crew.session_directive import (  # noqa: F401
+        SECTION_MARKER_ROLE,
     )
 
 # This module is the facade of directive application: every name is reached through it

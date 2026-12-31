@@ -68,7 +68,6 @@ _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS store_revision("
     " id INTEGER PRIMARY KEY CHECK (id = 1),"
     " n  INTEGER NOT NULL)",
-    "INSERT OR IGNORE INTO store_revision VALUES (1, 0)",
     *(
         f"CREATE TRIGGER IF NOT EXISTS {table}_{event.lower()}_revision AFTER {event} ON {table}"
         " BEGIN UPDATE store_revision SET n = n + 1 WHERE id = 1; END"
@@ -76,6 +75,10 @@ _SCHEMA = (
         for event in ("INSERT", "UPDATE", "DELETE")
     ),
 )
+
+#: The counter's one row, written only while it is missing. An insert takes the write
+#: lock even when the row is there, and an open must not wait for a running write.
+_SEED_REVISION = "INSERT OR IGNORE INTO store_revision VALUES (1, 0)"
 
 
 def _identity(st: os.stat_result) -> tuple[int, int, str, str]:
@@ -121,15 +124,20 @@ class SessionVectorStore:
         conn = sqlite3.connect(
             str(self._db_path), timeout=_CONNECT_TIMEOUT_SECS, isolation_level=None
         )
-        conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
-        enable_wal(conn, timeout_secs=_BUSY_TIMEOUT_MS / 1000)
-        # Freed pages are zeroed so a dropped chunk's text and vector do not stay
-        # readable in the file; drop() truncates the WAL for the same reason.
-        conn.execute("PRAGMA secure_delete=ON")
-        with self._schema_lock:
-            if not self._schema_ready:
-                self._init_schema(conn)
-                self._schema_ready = True
+        try:
+            conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
+            enable_wal(conn, timeout_secs=_BUSY_TIMEOUT_MS / 1000)
+            # Freed pages are zeroed so a dropped chunk's text and vector do not stay
+            # readable in the file; drop() truncates the WAL for the same reason.
+            conn.execute("PRAGMA secure_delete=ON")
+            with self._schema_lock:
+                if not self._schema_ready:
+                    self._init_schema(conn)
+                    self._schema_ready = True
+        except BaseException:
+            # Windows refuses to remove a damaged file while a handle on it is open.
+            conn.close()
+            raise
         self._local.conn = conn
         return conn
 
@@ -141,6 +149,8 @@ class SessionVectorStore:
             version = 0
         for statement in _SCHEMA:
             conn.execute(statement)
+        if conn.execute("SELECT 1 FROM store_revision WHERE id = 1").fetchone() is None:
+            conn.execute(_SEED_REVISION)
         if not version:
             conn.execute(f"PRAGMA user_version={_STORE_VERSION}")
 

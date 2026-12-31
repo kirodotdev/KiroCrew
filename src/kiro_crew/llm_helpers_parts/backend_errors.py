@@ -18,7 +18,7 @@ from typing import Any
 
 from kiro_crew.agent_sdk.drivers.acp import provider_error_client
 from kiro_crew.agent_sdk.drivers.acp_turn_vocab import AcpAuthRequired, AcpError, AcpPromptBusy
-from kiro_crew.credential_errors import is_credential_propagation_delay
+from kiro_crew.credential_errors import KIRO_REFUSED_TEXT, is_credential_propagation_delay
 from kiro_crew.platform.context import redact_via_context
 
 _PROMPT_BUSY_RETRIES = 2
@@ -120,6 +120,16 @@ _CONNECTION_MARKERS = (
 _PROVIDER_ANSWER_MARKERS = tuple(m for m in _TRANSIENT_MARKERS if m not in _CONNECTION_MARKERS)
 
 
+def _kas_gateway_worded(exc: BaseException) -> bool:
+    """Whether *exc* is a KAS model-gateway error that no text rule here may read.
+
+    ``AcpError.kas_gateway_error`` (``acp/kas_gateway_errors.py``): its text is KAS's
+    and the gateway's, so a phrase or status in it says nothing about this session.
+    """
+    error_type = getattr(exc, "kas_gateway_error", "")
+    return isinstance(error_type, str) and bool(error_type)
+
+
 def _is_transient_acp_error(msg: str) -> bool:
     """True iff an AcpError message looks like a retryable transient backend
     failure. Auth failures are explicitly excluded (they need re-auth, not retry)."""
@@ -170,7 +180,9 @@ def is_prompt_busy(exc: BaseException) -> bool:
     (replace the session, replay once), so the two surfaces agree on a wedge.
     """
     return isinstance(exc, AcpPromptBusy) or (
-        isinstance(exc, AcpError) and "already in progress" in str(exc)
+        isinstance(exc, AcpError)
+        and not _kas_gateway_worded(exc)
+        and "already in progress" in str(exc)
     )
 
 
@@ -200,7 +212,7 @@ def is_context_overflow_error(exc: BaseException) -> bool:
     The only consumer forces a ``_bg`` recycle, so a false positive costs one
     provider respawn.
     """
-    if not isinstance(exc, AcpError):
+    if not isinstance(exc, AcpError) or _kas_gateway_worded(exc):
         return False
     return getattr(exc, "context_overflow", False) is True or bool(
         _RE_CONTEXT_OVERFLOW_TEXT.search(str(exc))
@@ -269,7 +281,7 @@ def acp_error_is_session_not_found(exc: BaseException) -> bool:
     Scoped to ``AcpError`` so an unrelated exception that mentions a missing
     session (an HTTP 404 body, a dashboard lookup) never resets a chat.
     """
-    if not isinstance(exc, AcpError):
+    if not isinstance(exc, AcpError) or _kas_gateway_worded(exc):
         return False
     if "session not found" in str(exc).lower() or getattr(exc, "session_unknown", False) is True:
         return True
@@ -302,7 +314,7 @@ def acp_error_needs_sign_in(exc: BaseException) -> bool:
     """
     if isinstance(exc, AcpAuthRequired):
         return True
-    if not isinstance(exc, AcpError):
+    if not isinstance(exc, AcpError) or _kas_gateway_worded(exc):
         return False
     code = getattr(exc, "auth_error_code", "")
     # ``sign_in_needed`` is set on every harness; ``auth_required`` only on one that
@@ -325,6 +337,14 @@ _FRAME_DATA_TAIL_RE = re.compile(
 )
 
 
+def _signed_in_refusal(exc: BaseException | str) -> bool:
+    """Whether *exc* is a refusal under a valid sign-in: its tag, or its text when a
+    surface kept only that."""
+    if isinstance(exc, str):
+        return exc.startswith(KIRO_REFUSED_TEXT)
+    return getattr(exc, "signed_in_refused", False) is True
+
+
 def credential_give_up_text(exc: BaseException | str) -> str:
     """The dead end of a credential failure that the fresh process drew too.
 
@@ -338,15 +358,31 @@ def credential_give_up_text(exc: BaseException | str) -> str:
     spans on the original text and rewrites it once, so a value one pass would
     leave once the other had rewritten its surroundings is still removed. The
     frame's trailing ``data`` repr is dropped.
+
+    A refusal under a valid sign-in (``AcpError.signed_in_refused``) is its own text.
     """
+    if _signed_in_refusal(exc):
+        return str(exc)
+    return (
+        "The agent still could not load its cloud credentials after a restart. "
+        f"Fix them first. The provider said: {credential_give_up_detail(exc)}"
+    )
+
+
+def credential_give_up_detail(exc: BaseException | str) -> str:
+    """The provider's text that :func:`credential_give_up_text` quotes, redacted.
+
+    The text the harness sent before its error (``AcpError.harness_failure_text``)
+    when there was one, else the error's own message without the frame's
+    trailing ``data`` repr.
+    """
+    held = getattr(exc, "harness_failure_text", "")
+    if isinstance(held, str) and held:
+        return redact_via_context(held)
     detail, dropped = _FRAME_DATA_TAIL_RE.subn("", str(exc))
     if dropped:
         detail = detail.rstrip()
-    detail = redact_via_context(detail)
-    return (
-        "The agent still could not load its cloud credentials after a restart. "
-        f"Fix them first. The provider said: {detail}"
-    )
+    return redact_via_context(detail)
 
 
 #: Set by :func:`stream_and_collect` on an ``AcpError`` it propagates: True when a
@@ -365,6 +401,17 @@ SESSION_NOT_FOUND_RETRY_NOTICE = "⟳ The agent lost its session — reconnectin
 CREDENTIAL_RELOAD_RETRY_NOTICE = (
     "⟳ The agent could not load its cloud credentials — restarting it to load them again…"
 )
+#: The same one retry, after Kiro refused a valid sign-in and Crew renewed it.
+SIGN_IN_RENEWED_RETRY_NOTICE = "⟳ Kiro couldn't confirm your access. Trying once more…"
+
+
+def credential_retry_notice(exc: BaseException | str) -> str:
+    """The retry line for *exc*, or for its text."""
+    if _signed_in_refusal(exc):
+        return SIGN_IN_RENEWED_RETRY_NOTICE
+    return CREDENTIAL_RELOAD_RETRY_NOTICE
+
+
 #: The error a surface ends on when the one reconnect did not give it a usable session.
 SESSION_NOT_FOUND_GIVE_UP_TEXT = "Could not reconnect the agent's session."
 #: A session lost after the turn started working: replaced, but not replayed,

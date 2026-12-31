@@ -24,7 +24,7 @@ from collections.abc import Callable
 from functools import partial
 from typing import Any
 
-from kiro_crew.executors import governance_executor, maintenance_executor
+from kiro_crew.executors import governance_executor, identity_executor
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.governance_profiles import (
     HOST_SESSION_KEY,
@@ -152,7 +152,7 @@ async def publish_pid_tenants(sessions: Any, session_key: str) -> bool:
                 else partial(publish_session_pid, pid, session_key)
             )
             await asyncio.get_running_loop().run_in_executor(
-                maintenance_executor(), _write_if_newest, pid, seq, write
+                identity_executor(), _write_if_newest, pid, seq, write
             )
     except Exception:
         logger.debug("pid mapping publication failed for %s", session_key, exc_info=True)
@@ -164,7 +164,7 @@ async def publish_turn_identity(sessions: Any, session_key: str) -> None:
     """Publish this turn's identity mappings: the pid file AND the session token.
 
     Keyed by the session's kiro-cli host PID (via ``sessions.get_pid``) so the
-    gateway PID-walk resolves ``X-Session-Key``. Offloaded to the maintenance
+    gateway PID-walk resolves ``X-Session-Key``. Offloaded to the identity
     executor: publishing does a key read plus two ``atomic_write()``
     replacements — blocking filesystem work that must not run on the event
     loop. Fail-safe: a missing pid (session not yet spawned) or any filesystem
@@ -249,7 +249,7 @@ async def _publish_session_token(provider: Any, session_key: str) -> None:
     if not isinstance(token, str) or not token:
         return
     await asyncio.get_running_loop().run_in_executor(
-        maintenance_executor(), publish_session_token, token, session_key
+        identity_executor(), publish_session_token, token, session_key
     )
 
 

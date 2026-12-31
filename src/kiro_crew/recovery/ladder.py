@@ -7,7 +7,7 @@ layer   unit            trigger                                 cleanup deadline
 ======  ==============  ======================================  =================  =========  ===============
 L1      tool call       JSON-RPC error classed                  none               3          L2
                         ``recoverable_infra`` (``-32001``
-                        capacity, backend gone, queued timeout)
+                        capacity, queued timeout)
 L2      backend         ``BackendGone``, initialize timeout,    per-backend        2          L3
                         breaker OPEN                            shutdown budget
 L3      ACP runtime     ``AcpRuntimeDead``, stall past the      shutdown budget +  2          L4
@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import random
 import re
 import threading
@@ -126,8 +127,7 @@ LADDER: RecoveryPolicy = RecoveryPolicy(
         L1_TOOL_CALL: LayerPolicy(
             layer=L1_TOOL_CALL,
             trigger=(
-                "JSON-RPC error classed recoverable_infra: -32001 capacity, "
-                "backend gone, spawn-queue timeout"
+                "JSON-RPC error classed recoverable_infra: -32001 capacity, spawn-queue timeout"
             ),
             max_attempts=3,
             cleanup_deadline_secs=None,
@@ -199,20 +199,42 @@ class InfraError:
 _INFRA_TEXT_MAX_CHARS = 2000
 
 _CAPACITY_CODE_RE = re.compile(r"(?<![\d.])-32001(?![\d.])")
+#: The stub's own refusal text (``_serve_capacity_refusal``: "MCP gateway at
+#: capacity for <pool>: <reason>"). ``-32001`` is in JSON-RPC's server-defined
+#: range and has other senders, such as the MCP SDK's request timeout ("Request
+#: timed out") and a remote server's "Session not found", so the code alone does
+#: not say the gateway refused the call; the code beside this phrase does.
+_STUB_CAPACITY_MESSAGE_RE = re.compile(r"\bgateway at capacity\b", re.IGNORECASE)
 _CAPACITY_CLASS_RE = re.compile(r"""["']?class["']?\s*[:=]\s*["']?capacity\b""", re.IGNORECASE)
-_RETRY_AFTER_RE = re.compile(r"""retry_after_secs["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)""")
+_RETRY_AFTER_RE = re.compile(
+    r"""retry_after_secs["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"""
+)
 
 #: The gateway's own ``recoverable_infra`` markers. Closed set; each is the
-#: exact phrase the emitting site logs or serves, not a paraphrase.
+#: exact phrase the emitting site logs or serves, not a paraphrase. Each names a
+#: call that never reached its server. ``backend gone`` is not one: the server died
+#: while it ran the call, so a second call could act twice, and the model gets that
+#: error as an ordinary tool failure.
 _RECOVERABLE_INFRA_MARKERS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bBackendGone\b"),
-    re.compile(r"\bbackend (?:is )?gone\b", re.IGNORECASE),
     re.compile(r"\bSpawnGateTimeout\b"),
     re.compile(r"\bspawn[- ]queue (?:wait )?timed? ?out\b", re.IGNORECASE),
     re.compile(r"\bqueued timeout\b", re.IGNORECASE),
     re.compile(r"\bgateway daemon (?:is )?unavailable\b", re.IGNORECASE),
     re.compile(r"\breconnect budget exhausted\b", re.IGNORECASE),
 )
+
+
+def _retry_hint(raw: float | str) -> float | None:
+    """*raw* as seconds, or None when it is past float range or not finite.
+
+    A hint like ``1e999`` is no usable pause, and an ``inf`` would raise later
+    where the retry prompt rounds it to whole seconds.
+    """
+    try:
+        value = float(raw)
+    except OverflowError:  # an int past float range
+        return None
+    return value if math.isfinite(value) else None
 
 
 def _classify_error_object(err: Mapping[str, Any]) -> InfraError | None:
@@ -224,9 +246,11 @@ def _classify_error_object(err: Mapping[str, Any]) -> InfraError | None:
         klass = data.get("class")
         raw = data.get("retry_after_secs")
         if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw >= 0:
-            retry_after = float(raw)
+            retry_after = _retry_hint(raw)
     message = str(err.get("message") or "")
-    if code == JSONRPC_CAPACITY_CODE or klass == CLASS_CAPACITY:
+    if klass == CLASS_CAPACITY or (
+        code == JSONRPC_CAPACITY_CODE and _STUB_CAPACITY_MESSAGE_RE.search(message)
+    ):
         return InfraError(
             CLASS_CAPACITY,
             retry_after_secs=retry_after,
@@ -274,8 +298,10 @@ def classify_infra_error(payload: Any) -> InfraError | None:
             if found is not None:
                 return found
     m = _RETRY_AFTER_RE.search(text)
-    retry_after = float(m.group(1)) if m else None
-    if _CAPACITY_CODE_RE.search(text) or _CAPACITY_CLASS_RE.search(text):
+    retry_after = _retry_hint(m.group(1)) if m else None
+    if _CAPACITY_CLASS_RE.search(text) or (
+        _CAPACITY_CODE_RE.search(text) and _STUB_CAPACITY_MESSAGE_RE.search(text)
+    ):
         return InfraError(
             CLASS_CAPACITY,
             retry_after_secs=retry_after,

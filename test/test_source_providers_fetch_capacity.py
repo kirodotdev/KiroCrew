@@ -15,6 +15,7 @@ from source_providers_helpers import _ISSUE_URL, _app, _rollup_reply
 from kiro_crew.dashboard.handlers import source_providers as source
 from kiro_crew.dashboard.source_providers import cache as cache_source
 from kiro_crew.dashboard.source_providers import github as github_source
+from kiro_crew.dashboard.source_providers.cache import _CacheEntry
 from kiro_crew.testing.wait import await_until, finished
 
 
@@ -22,7 +23,7 @@ from kiro_crew.testing.wait import await_until, finished
 async def test_fetch_github_checks_uses_one_call_without_rewriting_cache(monkeypatch) -> None:
     url = "https://github.com/acme/repo/pull/12"
     source._CACHE.clear()
-    source._CACHE[url] = (1.0, 21, {"provider": "github", "checks": []})
+    source._CACHE[url] = _CacheEntry(1.0, 21, {"provider": "github", "checks": []})
     cached = source._CACHE[url]
     run = AsyncMock(
         return_value=_rollup_reply(

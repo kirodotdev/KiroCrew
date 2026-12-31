@@ -46,7 +46,7 @@ _OWNER_PREFIX = "kiro_crew.apps.routes_"
 
 #: Every module-level name ``apps/routes.py`` bound before the split.
 _BASE_MODULE_NAMES = frozenset("""
-    Any BUILTIN_NAMES ConfigReadError CronStoreBusy CronStoreUnreadable
+    Any ConfigReadError CronStoreBusy CronStoreUnreadable
     DEPLOY_WEB_PROVIDER_ID Dependencies KiroCrewConfig PRINCIPAL_AGENT_TOOL
     PRINCIPAL_APP_TOKEN PRINCIPAL_NONE PRINCIPAL_OWNER_SESSION PROXY_PRINCIPAL_HEADER Path
     PinnedPathRefusal PlatformConfig RegistrationResult _ALLOWED_EXTENSIONS
@@ -247,9 +247,7 @@ def test_the_type_checker_census_finds_a_dropped_name() -> None:
     assert "collect_publish_providers" not in _typing_names(pruned)
 
 
-# --------------------------------------------------------------------------- #
 # Who imports an owner
-# --------------------------------------------------------------------------- #
 
 
 def _owner_importers(sources: Iterable[tuple[Path, str]], root: Path) -> set[str]:

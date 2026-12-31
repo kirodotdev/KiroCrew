@@ -20,6 +20,7 @@
  */
 
 import { createProjectPathMemory } from './treeExpansionMemory'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 const dismissals = createProjectPathMemory('mc-files-tree-unreadable-dismissed')
 
@@ -39,3 +40,4 @@ export function recallDismissedUnreadable(projectDir: string): readonly string[]
 export function __resetTreeUnreadableDismissalsForTests(): void {
   dismissals.__resetForTests()
 }
+registerModuleStateReset(__resetTreeUnreadableDismissalsForTests)

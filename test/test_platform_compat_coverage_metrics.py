@@ -33,9 +33,7 @@ pytestmark = [
 ]
 
 
-# ---------------------------------------------------------------------------
 # Resource / system metrics
-# ---------------------------------------------------------------------------
 
 
 def _fake_resource(monkeypatch: pytest.MonkeyPatch, **members: Any) -> None:

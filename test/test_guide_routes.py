@@ -278,7 +278,7 @@ def test_actions_route_lists_the_catalog_for_a_live_tab_only():
 
     assert _run(go, state) == (
         200,
-        ["settings.show", "crewmate.create", "mcp.open_add", "ui.show", "ui.find"],
+        ["settings.show", "crewmate.create", "mcp.open_add", "ui.show", "ui.find", "app.show"],
         403,
     )
 
@@ -835,7 +835,8 @@ def test_no_tool_takes_a_session_slot_or_tab():
     enum = tools["guide_start"]["inputSchema"]["properties"]["actions"]["items"]["properties"][
         "id"
     ]["enum"]
-    assert enum == list(guide_catalog.ACTIONS)
+    # The actions an agent is shown (``app.show`` waits for the dashboard's side).
+    assert enum == [a["id"] for a in guide_catalog.list_actions()]
     assert "autoApprove" not in json.dumps(tools)
 
 

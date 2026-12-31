@@ -6,6 +6,7 @@ No network: the index fetch, the catalog fetch and the external load are fakes.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
 import time
@@ -170,6 +171,44 @@ class TestIndexFailureMemory:
 
         assert result["failed"] == ["labs"]
         assert labs.fetch.await_count == 1
+
+
+class TestRefreshFetchesRegistriesSideBySide:
+    @pytest.mark.asyncio
+    async def test_a_slow_registry_does_not_hold_the_next_one_back(self, cache_dir, monkeypatch):
+        """The first registry's fetch waits for the second's to START.
+
+        Fetched one after the other, the first would hang until its ceiling,
+        because the second fetch starts only after the first returns; the
+        ceiling only names that hang.
+        """
+        slow = SimpleNamespace(
+            name="slow", repo="https://git.example.com/slow/apps.git", branch="main", trust="index"
+        )
+        quick = SimpleNamespace(
+            name="quick",
+            repo="https://git.example.com/quick/apps.git",
+            branch="main",
+            trust="index",
+        )
+        second_started = asyncio.Event()
+
+        async def _fetch(repo, _branch):
+            if repo == slow.repo:
+                await asyncio.wait_for(second_started.wait(), timeout=60)
+            else:
+                second_started.set()
+            return [{"name": "an-app", "repo": "https://git.example.com/x"}]
+
+        monkeypatch.setattr(registry, "_effective_registries", lambda: [slow, quick])
+        monkeypatch.setattr(registry, "_fetch_external_registry_index", _fetch)
+        monkeypatch.setattr(registry, "list_registry", AsyncMock(return_value=[]))
+
+        result = await refresh_registries()
+
+        assert result["ok"] is True
+        assert result["refreshed"] == ["slow", "quick"]
+        assert [r["name"] for r in result["results"]] == ["slow", "quick"]
 
 
 class TestCatalogInventoryReadRunsBesideExternalLoad:

@@ -394,6 +394,18 @@ async def test_apply_runs_off_thread_with_state_dependencies(monkeypatch) -> Non
                     "item_hash": "b" * 64,
                     "outcome": "deduplicated",
                 },
+                {
+                    "source_id": "claude_code",
+                    "category_id": "instructions",
+                    "item_hash": "c" * 64,
+                    "outcome": "accepted",
+                },
+                {
+                    "source_id": "codex",
+                    "category_id": "instructions",
+                    "item_hash": "d" * 64,
+                    "outcome": "rejected",
+                },
             ],
         }
 
@@ -425,6 +437,7 @@ async def test_apply_runs_off_thread_with_state_dependencies(monkeypatch) -> Non
             # unresolvable — the UI must not offer a retry that cannot help.
             "resolvable_conflicts": 0,
         },
+        "came_over": {"skills": 1, "instructions": ["claude_code"]},
     }
     assert received == {
         "selection": [
@@ -444,7 +457,12 @@ async def test_apply_runs_off_thread_with_state_dependencies(monkeypatch) -> Non
     item_events = [
         event for event in audit.events if event["operation"] == "onboarding.import.item"
     ]
-    assert [event["outcome"] for event in item_events] == ["accepted", "deduplicated"]
+    assert [event["outcome"] for event in item_events] == [
+        "accepted",
+        "deduplicated",
+        "accepted",
+        "rejected",
+    ]
     assert item_events[0]["resources"] == f"claude_code:skills:{'a' * 64}"
     assert audit.events[-1]["outcome"] == "completed"
 
@@ -745,6 +763,15 @@ async def test_state_names_an_unreadable_config(monkeypatch, tmp_path) -> None:
     config.write_bytes(original)
     monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: config)
     monkeypatch.setattr(module, "_sel", lambda: audit)
+    from kiro_crew.dashboard.handlers.agents import _get_config_lock
+
+    rung: list[bool] = []
+
+    async def _ring(_state: object) -> bool:
+        rung.append(_get_config_lock().locked())
+        return True
+
+    monkeypatch.setattr("kiro_crew.notifications.config_syntax_note.ring_for_refused_save", _ring)
 
     async with TestClient(TestServer(_make_app(module))) as client:
         response = await client.put(
@@ -756,6 +783,8 @@ async def test_state_names_an_unreadable_config(monkeypatch, tmp_path) -> None:
 
     assert response.status == 500
     assert response_body == {"error": "request failed", "code": "config_unreadable"}
+    # The page links the config.json note: rung once, after the lock is released.
+    assert rung == [False]
     assert audit.events[-1]["error"] == "config_unreadable"
     # Fail closed: the unreadable file is left exactly as it was.
     assert config.read_bytes() == original

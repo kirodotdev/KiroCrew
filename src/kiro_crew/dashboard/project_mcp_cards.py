@@ -21,6 +21,16 @@ _REASONS = {
     "changed": "Held back: its command changed since you allowed it here.",
     "settings": "Held back: its settings changed since you allowed it here.",
 }
+#: Follows the reason in the chat of a Bot's worker on Claude Code, which runs with
+#: ``strictMcpConfig`` and so reads no ``.mcp.json``, whatever is allowed.
+#: It names Abilities in few words on purpose: a card's reason only points to the two ways
+#: there are. Add abilities copies the agent's other abilities too, and its preview lists
+#: each of them, and any directions it replaces, before the person confirms.
+_WORKER_NOTE = (
+    " Allowing it loads nothing in this chat: a bot's worker doesn't use this file. "
+    "To give the worker a server, ask its bot, or copy another agent's servers "
+    "in the bot's Abilities."
+)
 #: How much of a server name too long for a card its notice shows.
 _NAME_SHOWN_CHARS = 40
 
@@ -43,9 +53,10 @@ async def offer_project_mcp_cards(
 
     *agent* is the agent the session runs, which can differ from the slot's own.
     """
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKENDS_SEED_LOCAL_SETTINGS
     from kiro_crew.agent_sdk.capabilities import UNKNOWN_BACKEND_CAPABILITIES, capabilities_of
     from kiro_crew.agent_sdk.spec_hooks import session_agent
+    from kiro_crew.members import is_crewmate_worker_session
 
     folder = getattr(client, "cwd", "") or getattr(slot, "project", "") or ""
     caps = capabilities_of(client)
@@ -58,9 +69,10 @@ async def offer_project_mcp_cards(
         if backend == ACP_BACKEND_KAS
         else {}
     )
-    await _offer(
-        state, slot, session_key, backend, session_agent(client, agent), folder, registered
-    )
+    runs = session_agent(client, agent)
+    strict = backend in ACP_BACKENDS_SEED_LOCAL_SETTINGS and is_crewmate_worker_session(session_key)
+    note = _WORKER_NOTE if strict else ""
+    await _offer(state, slot, session_key, backend, runs, folder, registered, note)
 
 
 async def offer_cards_for_refused_start(
@@ -75,6 +87,57 @@ async def offer_cards_for_refused_start(
     or no card shown), and the caller keeps *exc*.
     """
     from kiro_crew.agent_sdk.held_project_refusal import ClaudeHeldProjectServersUnroutable
+    from kiro_crew.agent_sdk.project_config_gate import ProjectConfigConsentRequired
+
+    # A held opencode / MiMo folder whose project config would RUN code refuses the start
+    # (ProjectConfigConsentRequired, wrapped as AcpError). The project-config card is only
+    # built after a successful claim, so surface it HERE for the refused start -- without
+    # it the owner has no Turn on and the folder can never run. Then word the refusal so
+    # the chat says to turn it on and resend.
+    consent = (
+        exc if isinstance(exc, ProjectConfigConsentRequired) else getattr(exc, "__cause__", None)
+    )
+    if isinstance(consent, ProjectConfigConsentRequired) and exc is not consent:
+        from kiro_crew.agent_sdk.project_config_gate import folder_hold
+        from kiro_crew.dashboard.harness_project_config_notice import _surface_for_folder
+
+        try:
+            await _surface_for_folder(state, slot, consent.work_dir, consent.backend)
+        except Exception:  # noqa: BLE001 - a card offer never fails the turn
+            logger.debug("could not surface the held project-config card", exc_info=True)
+        hold = None
+        try:
+            hold = await asyncio.to_thread(folder_hold, consent.work_dir, consent.backend)
+        except Exception:  # noqa: BLE001 - a card offer never fails the turn
+            logger.debug("could not read the held folder for the refusal wording", exc_info=True)
+        blocked = hold.blocked if hold is not None else ""
+        # Word the refusal from the HOLD, not from whether a card was surfaced THIS time: a
+        # repeat send dedups the card (it is already in the chat) but the Turn on is still
+        # there, so the right fix is still to click it. A folder that cannot be vouched for
+        # says WHY it cannot run instead of "turn it on"; a folder with no hold at all
+        # (nothing to show, e.g. too deep to check) gets the start-nearer wording.
+        if blocked:
+            msg = (
+                f"This folder's project config cannot be turned on: {blocked}. Fix it, then "
+                "start a new chat in this folder."
+            )
+        elif hold is not None:
+            msg = (
+                "This folder's project config includes plugins or tools that would run, so the "
+                "session is off. Turn it on from the project-config card above, then send your "
+                "message again."
+            )
+        else:
+            msg = (
+                "This folder's project config is off and cannot be shown here (the folder may "
+                "be too deep below the repo root). Start the chat nearer the repo root."
+            )
+        # Reuse the wrapping error's own class (client_start raises an AcpError FROM the
+        # refusal) so this dashboard module keeps the reason without importing the ACP
+        # layer (agent-sdk boundary): the error is surfaced to a chat audience, so it is
+        # user-worded and not transient.
+        factory: Any = type(exc)
+        return factory(msg, transient=False, user_worded=True)
 
     if not isinstance(exc, ClaudeHeldProjectServersUnroutable) or not exc.folder:
         return None
@@ -90,6 +153,7 @@ async def _offer(
     runs: str,
     folder: str,
     registered: dict[str, Any],
+    note: str = "",
 ) -> tuple[int, int]:
     """Raise the cards; return how many held servers have one in the chat, of how many."""
     from kiro_crew.agent_sdk.project_mcp_holds import (
@@ -140,7 +204,7 @@ async def _offer(
                 session_key,
                 kind=KIND_PROJECT_MCP_SERVER,
                 params=params,
-                reason=_reason(server),
+                reason=_reason(server) + note,
             )
             shown += 1
         except (CardError, CardCatalogError) as exc:

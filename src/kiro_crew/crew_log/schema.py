@@ -144,11 +144,6 @@ TYPE_OWNERSHIP: dict[str, frozenset[str]] = {
             # observation is made for it and lands in its own history; the producer
             # that made it is named on the entry, never inferred from prose.
             "object",
-            # The Issue Radar crew ledger. ``issue_radar_crew_record`` appends one
-            # ``radar/recorded`` entry per call into the crew's own session log and
-            # every reader folds those entries, which is what makes that ledger a
-            # projection of the crew log rather than a store of its own.
-            "radar",
             "write",
             # The conductor work board. Every work-ledger mutation appends one
             # ``work/recorded`` entry to the acting session's log and every board
@@ -518,7 +513,7 @@ class Ref:
     to_seq: int | None = None
 
     def __post_init__(self) -> None:
-        if self.unit not in KINDS:
+        if not isinstance(self.unit, str) or self.unit not in KINDS:
             raise CrewLogError(
                 f"ref unit must be one of {sorted(KINDS)}: {self.unit!r}",
                 code=CODE_BAD_REF,

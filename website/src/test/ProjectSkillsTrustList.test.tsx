@@ -54,6 +54,20 @@ describe('ProjectSkillsTrustList', () => {
     expect(screen.getByText('/home/user/repo-b')).toBeInTheDocument()
   })
 
+  it('shows a cut-off folder path in the tip on keyboard focus, never in a native title', async () => {
+    mockApi.skillTrust.mockResolvedValue({
+      grants: [{ path: '/home/user/repo-a', exists: true }],
+    })
+    render(<Harness />)
+    const line = await screen.findByText('/home/user/repo-a')
+    expect(line).toHaveAttribute('title', '')
+    expect(line).toHaveAttribute('tabindex', '0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('/home/user/repo-a')
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('keeps a grant visible after its folder is gone', async () => {
     // Hiding it would make the grant invisible AND un-revokable, and a folder
     // recreated at the same path would inherit the old consent.

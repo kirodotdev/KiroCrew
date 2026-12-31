@@ -84,9 +84,7 @@ async def _run_triage(agent_fn, **kwargs):
     )
 
 
-# --------------------------------------------------------------------------- #
 # 1. Every shipped file is a valid workflow on the host surface
-# --------------------------------------------------------------------------- #
 
 
 def test_every_shipped_builtin_validates_and_uses_only_wired_ports() -> None:
@@ -116,9 +114,7 @@ def test_builtin_scripts_are_declared_package_data() -> None:
         assert any(fnmatch.fnmatch(rel, g) for g in globs), rel
 
 
-# --------------------------------------------------------------------------- #
 # 2. ci-red-triage under the runner
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -289,9 +285,7 @@ async def test_ci_text_cannot_close_or_open_its_check_fence(monkeypatch) -> None
         assert prompt.index("<check>") < prompt.index("</check>")
 
 
-# --------------------------------------------------------------------------- #
 # 3. The library tier: listed, runnable, read-only, unshadowable
-# --------------------------------------------------------------------------- #
 
 
 def test_builtin_is_listed_and_reached_by_slug_and_id(tmp_path) -> None:
@@ -465,9 +459,7 @@ def test_a_malformed_builtin_is_skipped_and_the_rest_still_load(tmp_path, caplog
     assert "broken.py" in caplog.text and "binary.py" in caplog.text
 
 
-# --------------------------------------------------------------------------- #
 # Running by slug, and rerun replay
-# --------------------------------------------------------------------------- #
 
 
 class _FakeSessions:

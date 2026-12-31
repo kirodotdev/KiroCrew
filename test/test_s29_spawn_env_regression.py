@@ -74,9 +74,7 @@ AGENT_SOCKET_KEY = "SSH_AUTH_SOCK"
 MODEL_CREDENTIAL_KEYS = ("AWS_ACCESS_KEY_ID", "ANTHROPIC_API_KEY", "KIRO_API_KEY")
 
 
-# ---------------------------------------------------------------------------
 # F48 -- apps/routes_enable.py::handle_open_app
-# ---------------------------------------------------------------------------
 
 
 #: The two variables ``systemd-run --user`` finds the caller's session bus
@@ -266,9 +264,7 @@ async def test_open_command_scrub_does_not_mutate_the_gateway_env(tmp_path, monk
     assert os.environ[PROBE_KEY] == MARKER
 
 
-# ---------------------------------------------------------------------------
 # F53 -- knowledge/llm_pool.py::CCWorker._spawn
-# ---------------------------------------------------------------------------
 
 
 def _write_env_recording_stub(tmp_path):

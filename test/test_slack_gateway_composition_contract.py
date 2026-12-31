@@ -95,6 +95,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
     "admission": (
         ("_start_subagent_dispatch_after_memory_ready", "async method", "(self) -> 'None'"),
         ("_register_child_liveness", "method", "(self) -> 'None'"),
+        ("_register_session_key_probe", "method", "(self) -> 'None'"),
         (
             "_start_adaptive_controller",
             "method",
@@ -163,7 +164,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_badge_unready_channels",
             "method",
-            "(self, bootable: \"'tuple[ChannelDescriptor, ...]'\") -> 'None'",
+            "(self, bootable: \"'tuple[ChannelDescriptor, ...]'\") -> 'bool'",
         ),
     ),
     "cron_dispatch": (
@@ -205,7 +206,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_cron_stream_with_posttoken_resume",
             "async function",
-            "(client: 'Any', message: 'str', *, job_name: 'str', directive_refusals: 'list[str]', on_resume: 'Callable[[], None] | None' = None, **stream_kwargs: 'Any') -> 'tuple[str, float | None]'",
+            "(client: 'Any', message: 'str', *, job_name: 'str', directive_refusals: 'list[str]', directives_completed: 'set[str] | None' = None, mcp_servers_called: 'set[str] | None' = None, on_resume: 'Callable[[], None] | None' = None, live_tab: 'tuple[Any, str] | None' = None, **stream_kwargs: 'Any') -> 'tuple[str, float | None]'",
         ),
     ),
     "cron_verdict": (
@@ -252,7 +253,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_deliver_cron_to_channel",
             "async method",
             "(self, origin_key: 'str', text: 'str', *, actor_key: 'str',"
-            " pin: 'tuple[str, str] | None' = None) -> 'bool'",
+            " pin: 'tuple[str, str] | None' = None, markdown: 'bool' = False) -> 'bool'",
         ),
         ("_cron_job_is_silent", "method", "(self, parent_key: 'str') -> 'bool'"),
         ("_cron_dm_user", "method", "(self, job: 'CronJob') -> 'str'"),
@@ -278,6 +279,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async method",
             "(self, poll_secs: 'float' = 15.0, wait: 'Callable[[float], Awaitable[None]] | None' = None, *, pending: 'bool' = False, baseline: 'tuple[Any, Any, Any] | None' = None) -> 'None'",
         ),
+        ("_apply_mcp_declarations_now", "async method", "(self) -> 'bool'"),
         (
             "_init_mcp_gateway",
             "async method",
@@ -288,6 +290,17 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "method",
             "(self, manager: 'GatewayManager', approvals: 'LaunchApprovals', "
             "socket_path: 'Path', stubs: 'frozenset[str]', sharing: 'bool') -> 'None'",
+        ),
+        (
+            "_start_remote_only_subscriptions",
+            "method",
+            "(self, pending: 'frozenset[str]' = frozenset()) -> 'None'",
+        ),
+        (
+            "_start_resource_subscriptions",
+            "method",
+            "(self, socket_path: 'Callable[[], Path | None]', *, remote_only: 'bool' = False, "
+            "pending: 'frozenset[str] | set[str]' = frozenset()) -> 'None'",
         ),
         ("_mcp_gateway_start_retry_delay", "method", "(self, attempt: 'int') -> 'float'"),
         (
@@ -308,6 +321,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, target_env: 'dict[str, str]', *, force: 'bool' = False) -> 'dict[str, str]'",
         ),
         ("_refresh_mcp_resolutions", "async method", "(self) -> 'dict'"),
+        ("_stop_resource_subscriptions", "async method", "(self) -> 'None'"),
         ("_stop_mcp_broker", "async method", "(self) -> 'None'"),
         ("_stop_mcp_broker_for_exit", "async method", "(self) -> 'None'"),
         (
@@ -315,11 +329,17 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async method",
             "(self, register: 'Callable[[], Awaitable[bool]] | None' = None) -> 'dict'",
         ),
+        (
+            "_replace_mcp_targets",
+            "async method",
+            "(self, servers: 'Collection[str]' = ()) -> 'dict'",
+        ),
+        ("_lift_withheld_mcp_servers", "async method", "(self) -> 'None'"),
         ("_apply_mcp_gateway_enabled", "async method", "(self, enabled: 'bool') -> 'dict'"),
         (
             "_apply_mcp_stub",
             "async method",
-            "(self, *, launch_approved: 'bool' = False) -> 'dict'",
+            "(self, *, launch_approved: 'bool' = False, servers: 'Collection[str]' = ()) -> 'dict'",
         ),
         ("_wire_mcp_gateway_dashboard", "method", "(self) -> 'None'"),
     ),
@@ -390,6 +410,12 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async method",
             "(self, update_task: \"'asyncio.Task[None] | None'\") -> 'None'",
         ),
+        ("_unresumable_work", "method", "(self) -> 'int'"),
+        (
+            "_look_again_tonight",
+            "async method",
+            "(self, outcome: 'str', window_end: 'float') -> 'float | None'",
+        ),
         ("_run_update_checks", "async method", "(self) -> 'None'"),
         ("_check_for_updates", "async method", "(self) -> 'None'"),
         (
@@ -435,6 +461,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, loop: 'NudgeLoop', wake_message: 'str | None') -> 'bool'",
         ),
         ("_work_ledger_wake_text", "async method", "(self, loop: 'NudgeLoop') -> 'str'"),
+        (
+            "_work_ledger_needs_you",
+            "async method",
+            "(self, loop: 'NudgeLoop', wake_message: 'str | None' = None) -> 'str'",
+        ),
         (
             "_steer_work_ledger_wake",
             "async method",
@@ -510,12 +541,40 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, event: 'LLMEvent', _parent_session_key: 'str' = '') -> 'bool'",
         ),
     ),
-    "service_boot": (
+    "after_ready": (
+        ("_start_after_ready", "method", "(self) -> 'asyncio.Task[None]'"),
+        ("_start_announcement", "method", "(self) -> 'asyncio.Task[None]'"),
+        ("_announce_open_page", "method", "(self, port: 'int') -> 'None'"),
+        (
+            "_run_after_ready",
+            "async method",
+            "(self, step: 'Callable[[], Awaitable[None]]') -> 'None'",
+        ),
+        ("_announce_dashboard", "async method", "(self) -> 'None'"),
         (
             "_auto_open_dashboard",
             "async method",
             "(self, dashboard_url: 'str', *, print_link: 'bool') -> 'None'",
         ),
+    ),
+    "saved_chats_barrier": (
+        ("_wait_for_saved_chats", "async method", "(self) -> 'bool'"),
+        ("_release_orphan_notices_with_the_tabs", "method", "(self) -> 'None'"),
+        ("_start_behind_saved_chats", "method", "(self) -> 'None'"),
+    ),
+    "spec_boot": (
+        ("_begin_agent_specs", "async method", "(self) -> 'None'"),
+        (
+            "_install_agent_specs",
+            "async method",
+            "(self, rebuilt: 'asyncio.Future[Path]') -> 'None'",
+        ),
+        ("_follow_agent_specs", "method", "(self) -> 'None'"),
+        ("_settle_agent_specs", "async method", "(self) -> 'None'"),
+        ("_agent_specs_installed", "async method", "(self) -> 'None'"),
+        ("_agent_specs_ready", "async method", "(self) -> 'None'"),
+    ),
+    "service_boot": (
         ("_init_services", "async method", "(self) -> 'None'"),
         (
             "_notify_consolidation_abandoned",
@@ -529,6 +588,16 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_init_api_server", "async method", "(self) -> 'None'"),
         ("run", "async method", "(self) -> 'None'"),
         ("_PROFILE_PROJECTION_POLL_S", "value", "'float'"),
+    ),
+    "start_stop": (
+        ("run_until_stopped", "async method", "(self) -> 'None'"),
+        (
+            "_hold_starting_server",
+            "method",
+            "(self, runner: 'web.AppRunner', state: 'DashboardState', port: 'int') -> 'None'",
+        ),
+        ("_take_starting_server", "method", "(self) -> 'None'"),
+        ("_CUT_AGAIN_SECS", "value", "'float'"),
     ),
     "heartbeat_turns": (
         ("_init_heartbeat", "async method", "(self) -> 'None'"),
@@ -548,7 +617,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_deliver_channel_reply",
             "async method",
-            "(self, parent_key: 'str', text: 'str', *, resolved_link: 'tuple[ChannelLink, bool] | None' = None, caller: 'str' = 'subagent') -> 'bool'",
+            "(self, parent_key: 'str', text: 'str', *, resolved_link: 'tuple[ChannelLink, bool] | None' = None, caller: 'str' = 'subagent', markdown: 'bool' = False) -> 'bool'",
         ),
         ("_cron_outbound_thread", "method", "(self, parent_key: 'str') -> 'str | None'"),
         ("_persist_slot_title", "async method", "(self, slot: \"'_ChatSlot'\") -> 'None'"),
@@ -587,24 +656,16 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(live_work_dirs: 'list[str]') -> 'int'",
         ),
         (
-            "_run_signing_key_preflight_bounded",
-            "async function",
-            "(timeout: 'float | None' = None) -> 'None'",
-        ),
-        ("signing_key_preflight", "function", "() -> 'None'"),
-        ("_start_kas_cli_floor", "function", "(cfg: 'KiroCrewConfig') -> \"'asyncio.Task[None]'\""),
-        (
             "run_gateway",
             "async function",
-            "(cfg: 'KiroCrewConfig', *, no_dashboard: 'bool' = False, headless: 'bool' = False, no_crons: 'bool' = False, no_tunnel: 'bool' = False, no_open: 'bool' = False, port_override: 'str | None' = None, json_ready: 'bool' = False, approval_mode: 'str | None' = None, test_mode: 'bool' = False) -> 'None'",
+            "(cfg: 'KiroCrewConfig', *, no_dashboard: 'bool' = False, headless: 'bool' = False, no_crons: 'bool' = False, no_tunnel: 'bool' = False, no_open: 'bool' = False, port_override: 'str | None' = None, json_ready: 'bool' = False, approval_mode: 'str | None' = None, test_mode: 'bool' = False, after_ready: 'Sequence[Callable[[], Awaitable[None]]]' = (), listener: 'FirstStage | None' = None) -> 'None'",
         ),
-        ("BOOT_RESTART_HINT", "value", "'str'"),
-        ("_SIGNING_KEY_PREFLIGHT_TIMEOUT_SECS", "value", "'float'"),
     ),
     # The cron decomposition: _init_cron and the four failure-alert helpers keep their
     # BASE shapes; the other twelve are the phases cut out of _init_cron's closure.
     "cron_fire": (
         ("_init_cron", "async method", "(self, *, arm: 'bool' = True) -> 'None'"),
+        ("_reconcile_app_crons", "async method", "(self) -> 'None'"),
         ("_cron_capture", "async method", "(self, job: 'CronJob') -> '_CronCapture'"),
         ("_record_bound_script_failure", "async method", "(self, job: 'CronJob') -> 'None'"),
         (
@@ -637,6 +698,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_start_cron_after_memory_ready", "async method", "(self) -> 'None'"),
     ),
     "cron_exec": (
+        ("_cron_runs_in_flight", "method", "(self, job: 'CronJob') -> 'str'"),
         ("_cron_run_command", "async method", "(self, job: 'CronJob') -> 'str | None'"),
         (
             "_deliver_script_result",
@@ -649,28 +711,31 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_post_to_launch_channel",
             "async method",
             "(self, job: 'CronJob', message: 'str', launch_channel: 'str',"
-            " launch_thread: 'str') -> 'None'",
+            " launch_thread: 'str', *, failure_meta: 'dict[str, str | float | bool]',"
+            " waits_on_person: 'bool') -> 'None'",
         ),
         ("_cron_run_script", "async method", "(self, job: 'CronJob') -> 'str | None'"),
         ("_live_internal_secret", "method", "(self) -> 'str'"),
     ),
     "cron_turn": (
         (
-            "_cron_run_sequence",
-            "async method",
-            "(self, job: 'CronJob', cap: '_CronCapture') -> 'str | None'",
-        ),
-        (
             "_cron_run_single",
             "async method",
             "(self, job: 'CronJob', cap: '_CronCapture', *, retry: 'Callable[[CronJob], Awaitable[str | None]]') -> 'str | None'",
+        ),
+    ),
+    "cron_turn_sequence": (
+        (
+            "_cron_run_sequence",
+            "async method",
+            "(self, job: 'CronJob', cap: '_CronCapture') -> 'str | None'",
         ),
     ),
     "cron_delivery": (
         (
             "_deliver_cron_agent_result",
             "async method",
-            "(self, job: 'CronJob', session_key: 'str', client: 'LLMProvider', result_text: 'str', rh: 'str', _ctx_reading: 'Any', _turn_stats: 'dict[str, Any] | None', *, mcp_report: 'dict[str, Any] | None' = None) -> 'str'",
+            "(self, job: 'CronJob', session_key: 'str', client: 'LLMProvider', result_text: 'str', rh: 'str', _ctx_reading: 'Any', _turn_stats: 'dict[str, Any] | None', *, mcp_report: 'dict[str, Any] | None' = None, quiet_end: 'bool' = False) -> 'str'",
         ),
         ("_deliver_cron_reminder", "async method", "(self, job: 'CronJob') -> 'str'"),
         ("_CRON_MSG_LIMIT", "value", "'int'"),
@@ -680,13 +745,13 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_failure_alert_due",
             "function",
             "(job: 'CronJob', streak: 'int', *, denied: 'bool' = False,"
-            " auth_expiry: 'bool' = False) -> 'bool'",
+            " auth_expiry: 'bool' = False, uncounted: 'bool' = False) -> 'bool'",
         ),
         ("_log_held_alert", "function", "(job: 'CronJob') -> 'None'"),
         (
             "_failure_alert_is_duplicate",
             "method",
-            "(self, job: 'CronJob', failure_hash: 'str') -> 'bool'",
+            "(self, job: 'CronJob', failure_hash: 'str', *, slack: 'float' = 0.0) -> 'bool'",
         ),
         ("_slack_safe_fenced", "method", "(self, text: 'str') -> 'str'"),
         (
@@ -709,7 +774,9 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async method",
             "(self, job: 'CronJob', detail: 'str', *, denied: 'bool' = False, "
             "awaiting_sign_in: 'bool' = False, "
-            "exit_code: 'int | None' = None, pin: 'tuple[str, str] | None' = None) -> 'bool'",
+            "exit_code: 'int | None' = None, pin: 'tuple[str, str] | None' = None, "
+            "uncounted: 'bool' = False, changed_script: 'bool' = False, "
+            "once: 'bool' = False) -> 'bool'",
         ),
         (
             "_alert_cron_interrupted",
@@ -726,7 +793,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "__init__",
             "method",
-            "(self, cfg: 'KiroCrewConfig', *, no_dashboard: 'bool' = False, headless: 'bool' = False, no_crons: 'bool' = False, no_open: 'bool' = False, port_override: 'str | None' = None, json_ready: 'bool' = False, approval_mode: 'str | None' = None, test_mode: 'bool' = False, credentials: 'Mapping[str, str] | None' = None) -> 'None'",
+            "(self, cfg: 'KiroCrewConfig', *, no_dashboard: 'bool' = False, headless: 'bool' = False, no_crons: 'bool' = False, no_open: 'bool' = False, port_override: 'str | None' = None, json_ready: 'bool' = False, approval_mode: 'str | None' = None, test_mode: 'bool' = False, credentials: 'Mapping[str, str] | None' = None, listener: 'FirstStage | None' = None) -> 'None'",
         ),
     ),
     "subagent_wiring": (
@@ -1324,7 +1391,9 @@ def test_a_fresh_facade_import_loads_every_owner(tmp_path: Path) -> None:
 #: it, so each set is exact; a set changes in the commit that points the token's
 #: guards at its new home (``slack-gateway.md``, Composition).
 _GUARDED_TOKEN_HOMES: dict[str, frozenset[str]] = {
-    "persist_token_record": frozenset({"cron_turn", "gateway", "heartbeat_turns"}),
+    "persist_token_record": frozenset(
+        {"cron_turn", "cron_turn_sequence", "gateway", "heartbeat_turns"}
+    ),
     ".read_messages": frozenset({"nudge_wiring"}),
     "begin_turn": frozenset({"nudge_channel_fire"}),
     "os._exit": frozenset({"exit_path"}),
@@ -1342,11 +1411,18 @@ _GUARDED_TOKEN_HOMES: dict[str, frozenset[str]] = {
     "clear_marker": frozenset({"exit_path"}),
     "init_socket_mode": frozenset({"service_boot"}),
     "build_message": frozenset(
-        {"cron_fire", "cron_turn", "heartbeat_turns", "nudge_channel_fire", "subagent_injection"}
+        {
+            "cron_fire",
+            "cron_turn",
+            "cron_turn_sequence",
+            "heartbeat_turns",
+            "nudge_channel_fire",
+            "subagent_injection",
+        }
     ),
     "VectorMemoryStore": frozenset({"gateway", "service_boot"}),
     "configure_default_ladder": frozenset({"subagent_wiring"}),
-    "eventlog_hooks": frozenset({"exit_path", "nudge_wiring", "service_boot"}),
+    "eventlog_hooks": frozenset({"nudge_wiring", "service_boot"}),
     "autonudge_state": frozenset({"nudge_wiring"}),
     "_run_chat": frozenset(
         {

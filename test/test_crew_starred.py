@@ -14,6 +14,7 @@ three things that make it usable as a filter key:
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -202,7 +203,7 @@ class TestRosterExposesFilterKeys:
             open_key = members_mod.member_thread_session_alias(
                 members_mod.member_slug("opened", fake)
             )
-            state.conversation_log.set_title(open_key, "Opened")
+            await asyncio.to_thread(state.conversation_log.set_title, open_key, "Opened")
             async with TestClient(TestServer(_members_app(state))) as client:
                 body = await (await client.get("/api/members")).json()
         rows = {r["name"]: r for r in body["members"]}

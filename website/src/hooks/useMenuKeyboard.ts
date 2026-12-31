@@ -12,11 +12,10 @@ import { useLocalCrewHidden } from '../components/overlayRoot'
  * deliberately NOT handled here: every host already owns its own dismissal
  * (and what "close" means — restore focus, toggle state — differs per host).
  *
- * This is the extraction of `MenuBtn`'s roving-focus keydown logic
- * (DevFleetPageMenus.tsx, landed via #6226) so the sibling `role="menu"` surfaces
- * can honour the same contract without a per-surface re-spelling (#6231).
- * `MenuBtn` itself consumes `handleMenuKeydown` from its existing
- * document-level listener; popover-style hosts use the `useMenuKeyboard` hook.
+ * It is the one spelling of the roving-focus keydown logic (#6226), so every
+ * `role="menu"` surface honours the same contract without a per-surface
+ * re-spelling (#6231). A host with its own document-level listener calls
+ * `handleMenuKeydown` from it; popover-style hosts use the `useMenuKeyboard` hook.
  *
  * Not `useListboxKeyboard`: that hook closes on Tab (`closeToTrigger`), clamps
  * instead of wrapping (`els[i+1] ?? els[els.length-1]`), and scopes its IME
@@ -31,8 +30,7 @@ import { useLocalCrewHidden } from '../components/overlayRoot'
  * `role="menuitemcheckbox"`, native `<button>`s, or `Clickable`
  * (`role="button"`) — match all of them so a host's action rows are never
  * stranded outside the arrow/Tab cycle. Disabled rows (native `disabled` or
- * `aria-disabled`, the `Clickable` spelling) are skipped the same way
- * `MenuBtn` skips them.
+ * `aria-disabled`, the `Clickable` spelling) are skipped.
  */
 export function menuItemsOf(container: HTMLElement | null): HTMLElement[] {
   if (!container) return []

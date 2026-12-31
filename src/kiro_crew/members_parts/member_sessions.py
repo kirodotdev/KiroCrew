@@ -26,6 +26,7 @@ from kiro_crew.members_parts.member_space import (
 
 if TYPE_CHECKING:
     from kiro_crew.crewmate_harness import StartableCrewPin
+    from kiro_crew.required_harness import StartableRequiredPick
 
 # Logs under the facade's name, which operators and tests filter on.
 logger = logging.getLogger("kiro_crew.members")
@@ -233,10 +234,13 @@ def select_provider_backend(
     backend_override: str | None = None,
     *,
     crew_backend: StartableCrewPin | None = None,
+    required_pick: StartableRequiredPick | None = None,
 ) -> str:
     """The per-session half of the ONE backend-selection gate (H3/H13).
 
-    Precedence: the caller's explicit backend (``backend_override``: a
+    Precedence: a required run's confirmed pick (``required_pick``, from
+    ``required_harness.required_backend_pick``: the second pre-gate value, H3/H17),
+    returned as is with no refusal here; then the caller's explicit backend (``backend_override``: a
     sub-agent spawned with ``spawn_run(backend=...)``, or a dashboard session
     created with ``session_create(backend=...)``, read through
     :func:`session_backend_pick`), then the crewmate's own
@@ -272,6 +276,16 @@ def select_provider_backend(
     """
     from kiro_crew.acp_backends import resolve_selected_backend
 
+    if required_pick is not None:
+        # Confirmed before the gate, like a Bot's pin: never re-judged, never degraded.
+        logger.info(
+            "session %s: required run on acp_backend=%r (require=%s, route=%r)",
+            session_key,
+            required_pick.backend,
+            ",".join(required_pick.require),
+            required_pick.route,
+        )
+        return required_pick.backend
     if backend_override is not None:
         backend = resolve_selected_backend(backend_override)
         logger.info(

@@ -53,7 +53,6 @@ function telegramSpec(): BotChannelSpec {
     queryKey: 'telegram-config',
     namespace: 'telegram',
     logo: <TelegramLogo size={20} />,
-    description: i18nT('pages.settings.telegramPanel.description'),
     host: 'api.telegram.org',
     setupGuide: SETUP_GUIDE,
     guideBody: withMonoTokens(i18nT('pages.settings.telegramPanel.guide_body')),

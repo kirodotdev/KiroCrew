@@ -21,6 +21,7 @@ from kiro_crew.autonudge import (
     NudgeAdmissionRefused,
     binding_key_for,
 )
+from kiro_crew.autonudge import enabled as _autonudge_enabled
 from kiro_crew.autonudge import get_instance as _autonudge_get
 from kiro_crew.autonudge import (
     is_channel_key,
@@ -40,6 +41,7 @@ from kiro_crew.autonudge_authz import (  # noqa: F401 - re-exported
     authorize_and_update_nudge,
     loop_hosting_refusal,
     resolve_stop_sentinel,
+    slack_thread_hosting_refusal,
 )
 from kiro_crew.autonudge_service.model import SERVICE_SHUTTING_DOWN_MESSAGE
 from kiro_crew.autonudge_service.store_loader import ADDRESSING_FIELDS
@@ -49,7 +51,11 @@ from kiro_crew.dashboard.handlers.source_providers import (
     is_owner_dashboard_request,
     stale_owner_session_response,
 )
-from kiro_crew.dashboard.slot_ownership import deny_app_slot_session_access, slot_not_found
+from kiro_crew.dashboard.slot_ownership import (
+    deny_app_slot_session_access,
+    hold_for_chats,
+    slot_not_found,
+)
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.monitoring.limits import runtime_ceiling_secs, validate_runtime_secs
 from kiro_crew.monitoring.models import (
@@ -451,7 +457,16 @@ def _autonudge_loop_reading(loop: Any) -> dict[str, Any]:
         "watch": (
             None
             if watched is None
-            else _project_field("watch", {"kind": watched.kind, "target": watched.target})
+            else _project_field(
+                "watch",
+                {
+                    "kind": watched.kind,
+                    "target": watched.target,
+                    # What a re-arm is judged by (``_stopped_row_is_replaceable``).
+                    "outcome": None if watched.outcome is None else watched.outcome.value,
+                    "stopped_reason": watched.stopped_reason,
+                },
+            )
         ),
     }
 
@@ -721,6 +736,17 @@ async def api_monitor_contract(request: web.Request) -> web.Response:
     return web.json_response(monitor_frontend_contract())
 
 
+def _starting(svc: object) -> dict[str, bool]:
+    """``{"starting": True}`` while the service is on but has not loaded its store.
+
+    The gateway answers before ``AutoNudgeService.start`` publishes the service, and
+    an install with the service turned off has no service either. Only this field
+    tells the two apart, so a reader does not take "not loaded yet" for "nothing is
+    armed". Additive: the off answer and ``enabled`` stay as they were.
+    """
+    return {"starting": True} if svc is None and _autonudge_enabled() else {}
+
+
 async def api_autonudge_list(request: web.Request) -> web.Response:
     """GET /api/autonudge — list every loop, structured monitors included.
 
@@ -733,7 +759,7 @@ async def api_autonudge_list(request: web.Request) -> web.Response:
     """
     svc = _autonudge_get()
     if svc is None:
-        return web.json_response({"enabled": False, "loops": []})
+        return web.json_response({"enabled": False, "loops": [], **_starting(svc)})
     loops = [_serialize_for_legacy_reader(lp) for lp in svc.list_all()]
     return web.json_response({"enabled": True, "loops": loops})
 
@@ -749,7 +775,7 @@ async def api_autonudge_get(request: web.Request) -> web.Response:
     svc = _autonudge_get()
     slot_key = request.match_info["slot_key"]
     if svc is None:
-        return web.json_response({"enabled": False, "loop": None})
+        return web.json_response({"enabled": False, "loop": None, **_starting(svc)})
     loop = svc.get_by_slot(slot_key)
     return web.json_response(
         {
@@ -789,15 +815,20 @@ async def api_session_monitor_get(request: web.Request) -> web.Response:
         return web.json_response({"enabled": False, "monitor": None})
     # Why the authorizer will refuse ANY arm on this session, judged by its own
     # predicate on the live slot, so the arming tools can say so in band instead
-    # of acknowledging a request the turn boundary is certain to deny. Only a
-    # dashboard slot carries a memory mode; the key is added only when it
-    # refuses, so every other reading keeps its exact shape.
+    # of acknowledging a request the turn boundary is certain to deny. A
+    # dashboard slot carries a memory mode and a Slack thread a privacy mode; the
+    # key is added only when it refuses, so every other reading keeps its exact
+    # shape.
     hosting_refusal = ""
     if not is_channel_key(binding):
         slots = getattr(request.app.get("state"), "_slots", None)
         slot = slots.get(binding) if isinstance(slots, dict) else None
         if slot is not None:
             hosting_refusal = loop_hosting_refusal(slot)
+    else:
+        hosting_refusal = await slack_thread_hosting_refusal(
+            getattr(request.app.get("state"), "sessions", None), binding
+        )
 
     def _reading(payload: dict[str, Any]) -> web.Response:
         if hosting_refusal:
@@ -845,7 +876,7 @@ async def api_monitors_list(request: web.Request) -> web.Response:
         if svc is None
         else [_serialize_monitor(lp) for lp in svc.list_all() if is_structured_monitor_loop(lp)]
     )
-    return web.json_response({"enabled": svc is not None, "monitors": monitors})
+    return web.json_response({"enabled": svc is not None, "monitors": monitors, **_starting(svc)})
 
 
 async def api_monitor_slot_get(request: web.Request) -> web.Response:
@@ -869,6 +900,7 @@ async def api_monitor_slot_get(request: web.Request) -> web.Response:
             # the absolute maximum any install may configure; a form validated
             # against the contract alone can only fail as a post-submit 400.
             "max_runtime_ceiling_secs": runtime_ceiling_secs(),
+            **_starting(svc),
         }
     )
 
@@ -901,6 +933,8 @@ async def api_monitor_create(request: web.Request) -> web.Response:
             "structured monitoring is not supported for Webex sessions",
             "monitor_session_unsupported",
         )
+    if (held := await hold_for_chats(request, slot_key)) is not None:
+        return held
     loop, error, status = await authorize_and_add_nudge(
         svc=svc,
         state=request.app["state"],
@@ -1278,10 +1312,13 @@ async def api_autonudge_start(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": f"{exc.field}: {exc.message}", "code": "invalid_judge_spec"}, status=400
         )
+    named = body.get("session_key") or body.get("slot_key") or ""
+    if (held := await hold_for_chats(request, named)) is not None:
+        return held
     loop, error, status = await authorize_and_add_nudge(
         svc=svc,
         state=state,
-        slot_key=(body.get("session_key") or body.get("slot_key") or ""),
+        slot_key=named,
         message=(body.get("message") or ""),
         idle_secs=idle_secs,
         max_cycles=max_cycles,
@@ -1452,7 +1489,7 @@ async def api_autonudge_delete(request: web.Request) -> web.Response:
             return _monitor_error(
                 # The popover renders this verbatim, and every string it shows
                 # calls the thing a goal.
-                "this goal's state changed, so close and reopen this dialog",
+                "This goal changed after the dialog opened. Close it and open it again.",
                 "monitor_intent_mismatch",
                 status=409,
             )
@@ -1700,7 +1737,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
         await _audit("denied", existing.slot_key, "session_busy")
         return web.json_response(
             {
-                "error": "nudge not sent: the agent is still working, so try again when it finishes",
+                "error": "The agent is still working. Try again when it finishes.",
                 "code": "session_busy",
             },
             status=409,
@@ -1710,8 +1747,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
         # timer was re-armed, so the loop is exactly as the operator left it.
         return web.json_response(
             {
-                "error": "audit log unavailable: the nudge was NOT sent, "
-                "so fix the audit store and press again",
+                "error": ("The audit log is unavailable. Fix the audit store, then try again."),
                 "code": "audit_unavailable",
             },
             status=503,
@@ -1740,8 +1776,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
         await _audit("denied", existing.slot_key, "approval_hold_release_failed")
         return web.json_response(
             {
-                "error": "nudge not sent: the loop is paused for approval and could "
-                "not be resumed, so press again",
+                "error": ("The loop is paused for approval and could not be resumed. Try again."),
                 "code": "approval_hold_release_failed",
             },
             status=503,

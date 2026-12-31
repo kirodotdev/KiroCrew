@@ -653,7 +653,9 @@ describe('WatchlistPanel clear completed', () => {
 // ── Escape handling ────────────────────────────────────────────────────────
 
 describe('WatchlistPanel escape handling', () => {
-  const esc = () => fireEvent.keyDown(window, { key: 'Escape' })
+  // The panel answers Escape on the Escape stack's document capture listener
+  // (#25202), so the press is dispatched where a real one starts.
+  const esc = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
 
   it('closes the panel from list mode', async () => {
     const { onClose } = await mountWith([makeItem()])

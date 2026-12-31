@@ -10,7 +10,9 @@ change lands in the chat as one ``self`` row the user can undo through
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+import unicodedata
 from typing import Any
 
 import pytest
@@ -25,6 +27,7 @@ from kiro_crew.dashboard import chat_cards, mate_folders, member_self_changes
 from kiro_crew.dashboard.handlers import guide as guide_routes
 from kiro_crew.dashboard.handlers import member_self as self_routes
 from kiro_crew.dashboard.mate_welcome import NOTE_CONFIDENTIALITY, welcome_kickoff
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 ORDINARY = "scout"
 DEFAULT = "kirocrew"
@@ -166,6 +169,17 @@ def test_the_caller_renames_itself_and_only_itself(_events) -> None:
         {"display_name": ""},
         {"display_name": "Pebble"},
     )
+
+
+def test_a_rename_retitles_the_callers_open_thread_without_a_reopen() -> None:
+    _seed()
+    state = FakeState()
+    slot = _thread(state, ASSISTANT_MEMBER_NAME)
+    slot.title = "Bot"
+    status, body = _update(state, {"display_name": "Pebble"})
+    assert status == 200, body
+    assert slot.title == "Pebble"
+    assert state.titles == [(MATE_SLOT, "Pebble")]
 
 
 def test_an_old_thread_cannot_change_the_crewmate_that_replaced_it(_events) -> None:
@@ -318,6 +332,72 @@ def test_its_own_current_values_are_kept_without_a_write_or_a_row(_events) -> No
     assert "change_id" not in body
     assert _events == []
     assert _self_rows(slot) == []
+
+
+def _newer_emoji() -> str:
+    """An emoji this Python's Unicode table does not have yet: U+1FAE9 (Unicode 16.0) on
+    3.12 and 3.13, else the next code point of the emoji blocks the table leaves unassigned."""
+    codes = (*range(0x1FAE9, 0x1FB00), *range(0x1F000, 0x1FAE9))
+    return next(chr(cp) for cp in codes if unicodedata.category(chr(cp)) == "Cn")
+
+
+def test_a_newer_emoji_stays_and_the_tool_names_each_removed_control_or_joiner(
+    monkeypatch,
+) -> None:
+    """A name and a description keep an emoji newer than this Python's table, as a
+    conversation starter does. The tool's answer names each control, joiner or bidi
+    control taken out, though its argument pass drops most before the gateway sees them."""
+    emoji = _newer_emoji()
+    _seed()
+    state = FakeState()
+    _thread(state, ASSISTANT_MEMBER_NAME)
+    posted: list[dict] = []
+
+    def through_the_route(path: str, body: dict, session_key: str) -> dict:
+        assert (path, session_key) == ("/api/member/self/update", f"dashboard:{MATE_SLOT}")
+        posted.append(dict(body["fields"]))
+        return _update(state, body["fields"])[1]
+
+    monkeypatch.setattr(mcp_mate, "_strict_session_key", lambda: (f"dashboard:{MATE_SLOT}", ""))
+    monkeypatch.setattr(mcp_mate, "_post", through_the_route)
+    fields = {
+        "display_name": f"Sleepy\u2066 {emoji}",
+        "description": f"Helps me\x07 sleep {emoji}\u202e\u200d\x0b",
+    }
+    out = json.loads(mcp_mate._call_tool("update_self", fields))
+    assert posted == [
+        {"display_name": f"Sleepy {emoji}", "description": f"Helps me sleep {emoji}\u200d"}
+    ]
+    assert out["after"] == {
+        "display_name": f"Sleepy {emoji}",
+        "description": f"Helps me sleep {emoji}",
+    }
+    assert out["warnings"] == [
+        "the display name was kept without U+2066",
+        "the description was kept without U+0007, U+202E, U+200D, U+000B",
+    ]
+    assert _labels()[ASSISTANT_MEMBER_NAME] == f"Sleepy {emoji}"
+    assert _record(ASSISTANT_MEMBER_NAME).description == f"Helps me sleep {emoji}"
+    posted.clear()
+    again = json.loads(mcp_mate._call_tool("update_self", {"display_name": f"Sleepy {emoji}"}))
+    assert again["changed"] == [] and "warnings" not in again
+
+
+@pytest.mark.parametrize(
+    ("field", "code"), [("display_name", "invalid_name"), ("description", "invalid_description")]
+)
+def test_a_credential_a_kept_emoji_splits_is_still_refused(field: str, code: str, _events) -> None:
+    """The kept code point is taken out too before the credential check, as main took it
+    out before saving, so a token it splits is refused and never echoed."""
+    secret = github_classic(seed=52352)
+    raw = f"{secret[:12]}{_newer_emoji()}{secret[12:]}"
+    _seed()
+    state = FakeState()
+    _thread(state, ASSISTANT_MEMBER_NAME)
+    status, body = _update(state, {field: raw})
+    assert (status, body["code"]) == (400, code)
+    assert secret[12:] not in str(body)
+    assert _events == []
 
 
 # ── the description and the face ──
@@ -1036,10 +1116,28 @@ def test_the_memory_card_text_never_says_nothing_changes(monkeypatch) -> None:
         assert "nothing changes" not in text.lower()
 
 
-def test_every_member_tool_is_granted_and_schema_checked() -> None:
+@pytest.mark.parametrize("name", sorted(set(mcp_mate._PROPOSALS) - {"propose_memory_changes"}))
+def test_a_card_tool_tells_the_bot_to_say_what_it_proposed(name: str, monkeypatch) -> None:
+    """Banned UI copy: a bot repeats whatever its tool text tells it to say."""
+    from kiro_crew.mcp_mate_tool_list import _tool_definitions
+
+    tool = next(t for t in _tool_definitions() if t["name"] == name)
+    monkeypatch.setattr(mcp_mate, "_strict_session_key", lambda: ("dashboard:member-mate", ""))
+    monkeypatch.setattr(mcp_mate, "_post", lambda *_a, **_k: {"id": "c1", "status": "pending"})
+    out = mcp_mate._call_tool_inner(name, {})
+    assert "Say in one short line what you proposed" in out
+    assert "Reply with one short line saying what you proposed" in tool["description"]
+    for text in (tool["description"], out):
+        assert "nothing changes" not in text.lower()
+
+
+def test_every_member_tool_is_granted_and_schema_checked(monkeypatch) -> None:
+    from kiro_crew import edition_locks
     from kiro_crew.agent import _MATE_AUTO_GRANTS, _MATE_SERVER
     from kiro_crew.validation import MCP_MATE_SCHEMAS
 
+    # Every tool the server can list: the decision card tools need their preview on.
+    monkeypatch.setattr(edition_locks, "preview_on", lambda name, cfg=None: True)
     names = {t["name"] for t in mcp_mate._list_tools()}
     assert names == set(MCP_MATE_SCHEMAS)
     assert {g.removeprefix(f"@{_MATE_SERVER}/") for g in _MATE_AUTO_GRANTS} == names

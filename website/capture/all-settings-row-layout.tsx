@@ -29,7 +29,7 @@ document.documentElement.dataset.theme = theme
 document.documentElement.classList.toggle('dark', theme === 'dark')
 
 const APPS = [
-  'personal-shopper', 'design-critique', 'meeting-notes', 'travel-planner', 'code-review-sage',
+  'personal-shopper', 'design-critique', 'meeting-notes', 'travel-planner', 'habit-tracker',
   'expense-tracker', 'recipe-box', 'standup-bot', 'reading-list', 'spec-builder',
 ]
 

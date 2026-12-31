@@ -4,7 +4,7 @@
  * after the next hello once a reset cleared it). The hook-level path, through
  * a socket, is in `src/test/useWebSocket.foldWatch.test.ts`.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { createFoldWatch, watchedBoards } from './foldWatch'
 
@@ -42,6 +42,20 @@ describe('fold watch controller', () => {
     expect(watchedBoards(qc)).toEqual(['b'])
   })
 
+  it('lists a mounted Bot page by its thread slot, a memory-store thread included', () => {
+    const qc = new QueryClient()
+    const off = new QueryObserver(qc, {
+      queryKey: ['member-dashboard', 'scout', 'scout', 'en', 'live'],
+      queryFn: () => new Promise<never>(() => {}),
+    }).subscribe(() => {})
+    qc.getQueryCache().build(qc, { queryKey: ['member-dashboard', 'atlas', 'atlas', 'en', 'live'] }) // no observer
+    const slots = ['member-scout.memory-m1', 'member-scoutx', 'member-atlas', 'chat-1']
+    expect(watchedBoards(qc, slots)).toEqual(['member-scout.memory-m1'])
+    expect(watchedBoards(qc)).toEqual([])
+    off()
+    expect(watchedBoards(qc, slots)).toEqual([])
+  })
+
   it('sends nothing before the hello, then the set and each change', () => {
     const qc = new QueryClient()
     const sent: unknown[] = []
@@ -72,6 +86,21 @@ describe('fold watch controller', () => {
     expect(sent).toEqual([{ type: 'fold_watch', slots: ['a'] }])
     watch.onHello()
     expect(sent.at(-1)).toEqual({ type: 'fold_watch', slots: ['a', 'b'] })
+    watch.dispose()
+  })
+
+  it('does not walk the cache for an observer on another query', () => {
+    const qc = new QueryClient()
+    const sent: unknown[] = []
+    const watch = createFoldWatch(qc, (payload) => sent.push(payload))
+    watch.onHello()
+    const row = new QueryObserver(qc, { queryKey: ['instances'], queryFn: () => 1, enabled: false })
+    const getAll = vi.spyOn(qc.getQueryCache(), 'getAll')
+    row.subscribe(() => {})()
+    qc.getQueryCache().remove(row.getCurrentQuery())
+    expect(getAll).not.toHaveBeenCalled()
+    mountBoard(qc, 'a')
+    expect(sent.at(-1)).toEqual({ type: 'fold_watch', slots: ['a'] })
     watch.dispose()
   })
 

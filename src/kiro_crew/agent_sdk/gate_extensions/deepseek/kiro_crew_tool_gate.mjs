@@ -101,9 +101,17 @@ function approvalOwner(hook) {
   };
 }
 
+/**
+ * The root context: Cordis 4.2 holds it under the `Context.root` symbol and refuses
+ * a `root` property read on a plugin context, while earlier releases hold it as
+ * `root`. A symbol read never throws on either.
+ */
+const ROOT = Symbol.for("cordis.root");
+
 /** The complete approval route visible before any session is created. */
 function approvalRouting(ctx) {
-  const hooks = ctx.root?.events?._hooks?.[APPROVAL_EVENT];
+  const root = ctx[ROOT] ?? ctx.root;
+  const hooks = root?.events?._hooks?.[APPROVAL_EVENT];
   const policy = ctx.approval?.config?.policy;
   return {
     answerers: Array.isArray(hooks) ? hooks.map(approvalOwner) : null,
@@ -123,10 +131,33 @@ function approvalRouting(ctx) {
  * release that reorders the layers, or a plugin that rewrites the mode after
  * composition, is refused by Kiro Crew rather than trusted to precedence. A
  * per-agent `presentAs()` scope cannot exist yet at load and is not visible here.
+ *
+ * From dsh 0.2.2 the service has no `mode`: the presentation is the mounted
+ * executor, so the root one is read instead, and only a `NativeToolExecutor`
+ * reports `native`. Anything else is reported as `executor:<its class name>`, or
+ * null, and Kiro Crew refuses it.
+ *
+ * From dsh 0.3 the service has no executor either: the presentation is the root
+ * tool registry, and `selectRoot()` with no scope answers the registry the
+ * unscoped lookups go through. Only a `NativeToolRegistry` reports `native`;
+ * anything else is reported as `registry:<its class name>`, or null.
  */
 function toolsSnapshot(ctx) {
   const mode = ctx.tools?.defaultMode;
-  return { mode: typeof mode === "string" ? mode : null };
+  if (typeof mode === "string") return { mode };
+  try {
+    const tools = ctx.tools;
+    if (typeof tools?.selectExecutor === "function") {
+      const kind = tools.selectExecutor()?.constructor?.name;
+      if (kind === "NativeToolExecutor") return { mode: "native" };
+      return { mode: typeof kind === "string" ? `executor:${kind}` : null };
+    }
+    const kind = tools?.selectRoot?.()?.constructor?.name;
+    if (kind === "NativeToolRegistry") return { mode: "native" };
+    return { mode: typeof kind === "string" ? `registry:${kind}` : null };
+  } catch {
+    return { mode: null };
+  }
 }
 
 /**

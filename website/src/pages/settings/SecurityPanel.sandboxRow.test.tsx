@@ -30,12 +30,16 @@ import { i18nT } from '../../i18n/t'
 import { TAILNET_OFF, snapshot, posture, govNoPolicy } from '../../test/SecurityPanelTestUtils'
 import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { LINUX_SANDBOX_GUIDE_URL, OS_SANDBOX_DOC_URL } from '../../utils/docsLink'
+import { CATALOGS } from '../../i18n/catalogs'
+import { SUPPORTED_LANGUAGES } from '../../i18n/languages'
 import { SecurityPanel } from './SecurityPanel'
 
 const mocked = (fn: unknown) => fn as ReturnType<typeof vi.fn>
 const K = 'pages.settings.securityPanel'
 const OK_CLS = 'text-ok-text'
 const DANGER_CLS = 'text-danger-text'
+/** The pseudolocale is generated from English, so it says what English says. */
+const GENERATED = new Set(SUPPORTED_LANGUAGES.filter(l => l.devOnly).map(l => l.code))
 
 const state = (overrides: Partial<SandboxPosture>): SandboxPosture => ({
   state: 'enforced',
@@ -133,13 +137,25 @@ describe('SecurityPanel — Process Sandbox row', () => {
     expect(screen.getByTestId('sandbox-row-link')).toHaveAttribute('href', LINUX_SANDBOX_GUIDE_URL)
   })
 
-  it('a host that refuses the spawn reads unavailable, with the guide', async () => {
+  it('a host that refuses the spawn reads refused, with the guide', async () => {
     mocked(api.securityPosture).mockResolvedValue(posture({ sandbox: state({ state: 'refused' }) }))
     const row = await mountRow()
 
     expect(await badge(row, i18nT(`${K}.sandbox_unavailable`))).toHaveClass(DANGER_CLS)
     expect(screen.getByTestId('sandbox-row-note')).toHaveTextContent(i18nT(`${K}.sandbox_refused_note`))
     expect(screen.getByTestId('sandbox-row-link')).toHaveAttribute('href', OS_SANDBOX_DOC_URL)
+  })
+
+  it('in every language the refused badge shares its word with neither the read failure nor not enforced', () => {
+    const clashes: string[] = []
+    for (const lang of Object.keys(CATALOGS).filter(code => !GENERATED.has(code))) {
+      const settings = (CATALOGS[lang].translation.pages as Record<string, Record<string, Record<string, unknown>>>).settings
+      const word = (value: unknown) => String(value).toLocaleLowerCase(lang)
+      const refused = word(settings.securityPanel.sandbox_unavailable)
+      if (refused === word(settings.postureDisclosure.unavailable)) clashes.push(`${lang}: refused reads as the read failure`)
+      if (refused === word(settings.securityPanel.sandbox_unenforced)) clashes.push(`${lang}: refused reads as not enforced`)
+    }
+    expect(clashes).toEqual([])
   })
 
   it.each([

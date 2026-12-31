@@ -63,7 +63,8 @@ async function openProfileTab() {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  // Reset, not clear: one test's paused worker list would reach the next test.
+  vi.resetAllMocks()
   localStorage.clear()
   vi.mocked(api.viewerOwnerOk).mockReset()
 })
@@ -111,5 +112,23 @@ describe('MembersPage — Make a copy door', () => {
     fail(Object.assign(new Error('unavailable'), { status: 503 }))
     await screen.findByTestId('member-thread-owner-check-error', undefined, { timeout: THREAD_OPEN_TIMEOUT_MS })
     expect(screen.queryByTestId('crew-profile-copy')).toBeNull()
+  })
+})
+
+describe('MembersPage — the Profile card face edits the avatar', () => {
+  it('makes the face the owner’s door to the avatar builder', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
+    await openProfileTab()
+    const door = await screen.findByTestId('crew-profile-face-edit')
+    expect(door).toHaveAccessibleName('Edit avatar')
+    expect(within(door).getByTestId('crew-profile-face')).toBeInTheDocument()
+  })
+
+  it('leaves a teammate the face as a picture', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    await openProfileTab()
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-copy')).toBeNull())
+    expect(screen.queryByTestId('crew-profile-face-edit')).toBeNull()
+    expect(screen.getByTestId('crew-profile-face')).toBeInTheDocument()
   })
 })

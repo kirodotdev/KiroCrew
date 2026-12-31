@@ -7,7 +7,10 @@ requests were merged. Nothing here runs git or calls a provider. Every figure
 is read from text the gateway already holds. A tool row's command is the
 ``command`` argument the call was made with, or its title when it has none, and
 a program in it is named the way Windows runs it, so ``git.exe``, ``Git`` and a
-full path to ``git.exe`` are ``git``:
+full path to ``git.exe`` are ``git``. A command that is only the shell line that
+ran a script, ``<shell> -c|-lc <script>`` for ``sh``, ``bash`` or ``zsh`` (codex
+records ``/bin/zsh -lc '...'``), is read as that script when the script is quoted
+so that the shell passes it on as written:
 
 * a **commit** is counted when a shell tool row ran ``git commit`` and git's own
   summary line (``[branch abc1234] subject``) is in that row's output, with the
@@ -48,7 +51,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import Any, NamedTuple
 
 from aiohttp import web
 
@@ -69,6 +72,7 @@ from kiro_crew.program_name import windows_program_name
 from kiro_crew.security import shell_commands as _shell_commands
 from kiro_crew.security import shell_normalizer as _shell
 from kiro_crew.tool_call_title import parse_tool_args
+from kiro_crew.tool_row_prefix import strip_tool_row_lead
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +119,21 @@ _PREVIEW_LONG = ("dry-run", "short", "porcelain", "long", "null")
 _PREVIEW_LETTER = "z"
 _HEX = frozenset("0123456789abcdef")
 _DIGITS = frozenset("0123456789")
+# The shell line a script runs through, ``<shell> -c|-lc <script>``: codex records a
+# call's command as that line (``/bin/zsh -lc '...'``) when it reads the script as
+# several actions, and some of its releases for every call.
+_SCRIPT_SHELLS = frozenset({"sh", "bash", "zsh"})
+_SCRIPT_FLAGS = frozenset({"-c", "-lc"})
+# What a shell expands or unescapes inside double quotes.
+_DOUBLE_QUOTED_LIVE = frozenset("$`\\")
+# The advice git prints under a `` Committer:`` line when it guessed who commits
+# shows a ``git config --global`` command and ends with the command below, and
+# git's translations keep both as they are. That advice is 10 or 11 lines in
+# English and 9 to 12 in git 2.47.3's translations; a commit whose advice runs
+# past the bound counts no lines.
+_IDENT_ADVICE_SETS = ("git", "config", "--global")
+_IDENT_ADVICE_END = "git commit --amend --reset-author"
+_IDENT_ADVICE_LINES = 16
 _INSERTED = ("insertion(+)", "insertions(+)")
 _DELETED = ("deletion(-)", "deletions(-)")
 
@@ -136,9 +155,18 @@ _MEMO_CHAIN_MAX = 64
 # outcome is held while the response is built, so this bounds the locks a poll
 # takes; a response over it sends no outcome rather than hold an unbounded set.
 _PUBLICATION_HOLD_MAX = 256
-# Transcript key -> (file mtime, when it was read, its events, every transcript the
-# chained read covered).
-_memo: OrderedDict[str, tuple[float, float, tuple[Event, ...], tuple[str, ...]]] = OrderedDict()
+
+
+class _MemoEntry(NamedTuple):
+    mtime: float
+    read_at: float
+    events: tuple[Event, ...]
+    #: Every transcript the chained read covered.
+    chain: tuple[str, ...]
+
+
+# Transcript key -> what one read of it found.
+_memo: OrderedDict[str, _MemoEntry] = OrderedDict()
 _memo_lock = threading.Lock()
 
 
@@ -146,17 +174,20 @@ def _command_of(row: dict, meta: dict) -> str | None:
     """What a tool row ran: the ``command`` argument of the call, else its title.
 
     A long shell title can arrive cut short, which hides an ``--amend`` or what
-    follows the commit; the call's own arguments hold the whole command.
+    follows the commit; the call's own arguments hold the whole command. The title
+    is the row's text after its ``Tool:`` lead.
     """
     args = parse_tool_args(meta.get("input"))
     command = args.get("command") if args else None
     if isinstance(command, str) and command.strip():
         return command
     title = row.get("content")
-    return title if isinstance(title, str) else None
+    return strip_tool_row_lead(title) if isinstance(title, str) else None
 
 
-def _split_commands(command: str) -> tuple[list[tuple[list[str], str]], bool]:
+def _split_commands(
+    command: str, *, unwrap: bool = True
+) -> tuple[list[tuple[list[str], str]], bool]:
     """*command* as its simple commands: each one's words and the separator after it.
 
     Read by the shared shell reader, :func:`security.shell_commands.read_commands`,
@@ -165,7 +196,8 @@ def _split_commands(command: str) -> tuple[list[tuple[list[str], str]], bool]:
     target are not words, and a here-document body is data. A command with no words
     (a newline after an operator, the ``&`` of ``|&``) is passed over, and a ``;`` or
     newline ending the last command joins nothing. The flag is False when a quote is
-    left open, as in a title cut short.
+    left open, as in a title cut short. A command that is only the shell line that
+    ran a script is read as that script (:func:`_script_of`), one level deep.
     """
     text = _shell._fold_line_continuations(command) if "\\\n" in command else command
     read = _shell_commands.read_commands(text, nested=False, heredocs=True)
@@ -177,7 +209,41 @@ def _split_commands(command: str) -> tuple[list[tuple[list[str], str]], bool]:
     if commands and commands[-1][1] in (";", "\n"):
         commands[-1] = (commands[-1][0], "")
     tail = read[-1].steps
-    return commands, not tail or tail[-1].state == 0
+    complete = not tail or tail[-1].state == 0
+    script = _script_of(text, read, commands) if unwrap and complete else None
+    if script is not None:
+        return _split_commands(script, unwrap=False)
+    return commands, complete
+
+
+def _script_of(
+    text: str,
+    read: list[_shell_commands.ShellCommand],
+    commands: list[tuple[list[str], str]],
+) -> str | None:
+    """The script of a command that is only ``<shell> -c|-lc <script>``, else None.
+
+    The third word is read only when it is made of quoted chunks the shell passes
+    on as written: single-quoted ones, and double-quoted ones holding no ``$``,
+    backtick or backslash. Their text, joined, is then the script the shell ran.
+    Any other word, such as one with ``$(...)``, ``$'...'`` or an unquoted part, is
+    not read as a script, so the line counts what it counts as it is.
+    """
+    if len(commands) != 1 or commands[0][1] or len(commands[0][0]) != 3:
+        return None
+    shell, flag, _ = commands[0][0]
+    if windows_program_name(shell) not in _SCRIPT_SHELLS or flag not in _SCRIPT_FLAGS:
+        return None
+    (argv,) = [cmd.argv for cmd in read if cmd.argv]
+    if len(argv) != 3:
+        return None
+    word, script = text[argv[2].start : argv[2].end], ""
+    while word:
+        end = word.find(word[0], 1) if word[0] in "'\"" else -1
+        if end < 0 or word[0] == '"' and not _DOUBLE_QUOTED_LIVE.isdisjoint(word[1:end]):
+            return None
+        script, word = script + word[1:end], word[end + 1 :]
+    return script
 
 
 def _is_program(word: str, name: str) -> bool:
@@ -264,15 +330,43 @@ def _stats_after(output: str, start: int, stop: int) -> tuple[int, int]:
     """Lines added and removed, read from git's statistics line alone.
 
     It follows the summary line, after any `` Author:`` and `` Date:`` lines git
-    prints there, so neither the subject nor a later command's output is read.
+    prints there and any `` Committer:`` line with its advice, so the subject is
+    never read. An empty commit prints no statistics line, so a later command's
+    statistics line printed in its place is read as the commit's.
     """
     chunk = output[start : min(stop, start + _COMMIT_CHUNK_CHARS)]
-    for line in chunk.split("\n", 3)[:3]:
+    lines = chunk.split("\n")
+    for k, line in enumerate(lines[:3]):
         stats = _stats_of(line.rstrip())
         if stats is not None:
             return stats
+        if line.startswith(" Committer:"):
+            return _stats_below_committer(lines[k + 1 :])
         if not line.startswith((" Author:", " Date:")):
             break
+    return 0, 0
+
+
+def _stats_below_committer(lines: list[str]) -> tuple[int, int]:
+    """Lines added and removed, from the statistics line below `` Committer:``.
+
+    git prints `` Committer:`` when it guessed who commits. The statistics line is
+    the next line or, when git printed its advice there, the line after the blank
+    line that follows the advice's last line. That last line must be among the
+    first ``_IDENT_ADVICE_LINES`` lines, below a ``git config --global`` command.
+    """
+    stats = _stats_of(lines[0].rstrip()) if lines else None
+    if stats is not None:
+        return stats
+    advice = [line.strip() for line in lines[:_IDENT_ADVICE_LINES]]
+    if _IDENT_ADVICE_END not in advice:
+        return 0, 0
+    end = advice.index(_IDENT_ADVICE_END)
+    if not any(tuple(line.split()[:3]) == _IDENT_ADVICE_SETS for line in advice[:end]):
+        return 0, 0
+    blank_and_stats = lines[end + 1 : end + 3]
+    if len(blank_and_stats) == 2 and not blank_and_stats[0].strip():
+        return _stats_of(blank_and_stats[1].rstrip()) or (0, 0)
     return 0, 0
 
 
@@ -409,15 +503,15 @@ def _events_of(
     if stamp is not None:
         with _memo_lock:
             hit = _memo.get(key)
-            if hit is not None and (hit[0] == stamp or read_at - hit[1] < _REREAD_SECS):
+            if hit is not None and (hit.mtime == stamp or read_at - hit.read_at < _REREAD_SECS):
                 _memo.move_to_end(key)
             else:
                 hit = None
     if hit is not None:
-        if withheld is not None and any(withheld(k) for k in hit[3] if k != key):
+        if withheld is not None and any(withheld(k) for k in hit.chain if k != key):
             _forget(key)
             return (), ()
-        return hit[2], hit[3]
+        return hit.events, hit.chain
     try:
         rows, chain = read_rows(key)
     except TranscriptWithheld:
@@ -432,7 +526,7 @@ def _events_of(
             if len(events) > _MEMO_EVENTS_MAX or len(covered) > _MEMO_CHAIN_MAX:
                 _memo.pop(key, None)
                 return events, covered
-            _memo[key] = (stamp, read_at, events, covered)
+            _memo[key] = _MemoEntry(mtime=stamp, read_at=read_at, events=events, chain=covered)
             _memo.move_to_end(key)
             while len(_memo) > _MEMO_MAX or _memo_events() > _MEMO_EVENTS_TOTAL:
                 _memo.popitem(last=False)
@@ -446,7 +540,7 @@ def _forget(key: str) -> None:
 
 def _memo_events() -> int:
     """Events the memo holds across its entries; the caller holds ``_memo_lock``."""
-    return sum(len(entry[2]) for entry in _memo.values())
+    return sum(len(entry.events) for entry in _memo.values())
 
 
 def fold_outcome(

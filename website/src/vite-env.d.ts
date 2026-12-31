@@ -9,6 +9,14 @@ declare const __UI_AUTO_BUILD_DIGEST__: string | undefined
 // KIROCREW_EDITION_DIR is set. Imported once by src/extensions.ts.
 declare module 'virtual:kirocrew-edition' {}
 
+// Resolved by `enCatalogSplitPlugin` (scripts/lib/enCatalogSplit.mjs): the English
+// keys a build leaves out of the first load, or an empty catalog outside a build.
+// Loaded by src/i18n/enRest.ts and, whole, by src/i18n/catalogs.ts.
+declare module 'virtual:kirocrew-en-rest' {
+  const rest: Record<string, unknown>
+  export default rest
+}
+
 // Resolved by the `editionLanguagesPlugin` in vite.config.ts: an empty list in
 // the stock build, or the edition's `languages.ts` when KIROCREW_EDITION_DIR is
 // set. Imported by src/utils/highlightLanguages.ts (main thread and workers).

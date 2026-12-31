@@ -71,6 +71,7 @@ import io
 import pathlib
 import tokenize
 
+import pytest
 from source_corpus import parsed_candidates, src_root, untraced
 
 # module name -> attribute names that block when run on the loop AND have no
@@ -263,9 +264,8 @@ def collect_repo_violations() -> list[tuple[str, int, str]]:
     return out
 
 
-# --------------------------------------------------------------------------- #
 # The gate                                                                     #
-# --------------------------------------------------------------------------- #
+@pytest.mark.xdist_group(name="tree_scan_test_no_blocking_call_on_loop")
 def test_no_blocking_call_on_event_loop() -> None:
     violations = collect_repo_violations()
     if violations:
@@ -286,9 +286,7 @@ def test_no_blocking_call_on_event_loop() -> None:
         )
 
 
-# --------------------------------------------------------------------------- #
 # Meta-tests: prove the gate detects/allows the right things                   #
-# --------------------------------------------------------------------------- #
 def test_flags_inline_subprocess_run() -> None:
     src = "import subprocess\nasync def f():\n    subprocess.run(['x'])\n"
     assert [v[2] for v in find_violations(src)] == ["subprocess.run"]

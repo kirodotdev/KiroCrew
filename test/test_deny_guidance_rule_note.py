@@ -15,6 +15,7 @@ import dataclasses
 import re
 
 import pytest
+from denied_builtins_on import ALL_ON
 
 from kiro_crew import deny_guidance as dg
 from kiro_crew import security
@@ -82,8 +83,12 @@ def _mint_rule(note: str = _NOTE, **overrides: str) -> DeniedCommandRule:
 
 
 def _refusal(command: str = _MINT_COMMAND) -> str:
-    """The refusal the gate produces for *command* on the composed edition."""
-    effective = resolve_effective_denied_regexes(HooksConfig.from_dict({}))
+    """The refusal the gate produces for *command* on the composed edition.
+
+    The owner turned the edition's rule on: like a built-in, it ships off.
+    """
+    state = {"enabled_ids": [_MINT_ID, *ALL_ON]}
+    effective = resolve_effective_denied_regexes(HooksConfig.from_dict({"denied_commands": state}))
     reason = security.is_denied(command, denied_regexes=effective)
     assert reason, f"the composed rule did not refuse {command!r}"
     return reason
@@ -145,10 +150,18 @@ def test_the_credential_tool_hint_still_follows_the_class(compose) -> None:
     assert dg.remediation_for(_refusal(), _MINT_TITLE, credential_tool_hint=hint) == _NOTE
 
 
+#: Built-in rows whose category prose would leave out an allowed route.
+_NOTED_BUILT_INS = {"self-protection-grants-approve-argv"}
+
+
 def test_no_built_in_rule_carries_a_note_or_changes_its_guidance(compose) -> None:
     compose()
     assert security.BUILTIN_DENIED_RULES
     for rule in security.BUILTIN_DENIED_RULES:
+        if rule.id in _NOTED_BUILT_INS:
+            reason = security._deny_reason(rule.pattern, None)
+            assert rule.note and dg.remediation_for(reason) == rule.note, rule.id
+            continue
         assert rule.note == "", rule.id
         reason = security._deny_reason(rule.pattern, None)
         expected = dg.REMEDIATION.get(dg.classify_deny(reason), "")

@@ -15,8 +15,15 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp import web
+from session_helpers import (  # noqa: F401 -- the fixture is requested by name
+    _mock_provider_factory,
+    cfg_fixture,
+)
 
+from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard.handlers import _reset_all_sessions
+from kiro_crew.session import SessionManager
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 
 class _FakeSession:
@@ -67,7 +74,7 @@ class _FakeSessionManager:
         self.start_pool_called_at = asyncio.get_event_loop().time()
 
 
-def _make_request(sessions: _FakeSessionManager) -> tuple[web.Request, MagicMock]:
+def _make_request(sessions: object) -> tuple[web.Request, MagicMock]:
     """Build a minimal ``web.Request`` with ``state`` in app context."""
     broadcasts: list[tuple[str, dict]] = []
     state = MagicMock()
@@ -314,3 +321,34 @@ class TestResetAllSessionsWaitsForRunningTurns:
 
         assert sessions.reload_kwargs == {"defer_busy": True}
         assert sessions.drain_kwargs == {"keep_busy": True}
+
+
+class TestResetCountsEverySessionItRestarts:
+    """The reset's answer counts every session it restarts, as a real manager reloads them."""
+
+    @pytest.mark.asyncio
+    async def test_idle_sessions_count_beside_a_deferred_busy_one(self, cfg) -> None:
+        """The reload retires both idle sessions at once and resets the busy one when its
+        turn ends, so the answer is three."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        try:
+            for key in ("idle-1", "idle-2"):
+                await mgr.get_or_create(key)
+                mgr.release(key)
+            await mgr.get_or_create("busy")  # held, as a running turn holds it
+            request, state = _make_request(mgr)
+            with (
+                patch.object(KiroCrewConfig, "load", return_value=cfg),
+                patch.object(cfg, "create_provider_factory", return_value=_mock_provider_factory()),
+            ):
+                count = await _reset_all_sessions(request)
+                for task in list(state._background_tasks):
+                    await task
+                assert not mgr.has_session("idle-1") and not mgr.has_session("idle-2")
+                assert mgr.has_session("busy")
+                mgr.release("busy")
+                await async_wait_until(lambda: not mgr.has_session("busy"))
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
+
+        assert count == 3

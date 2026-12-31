@@ -93,6 +93,29 @@ Channel turns are refused. Those non-user dashboard turns can still use the
 read tools. (Amended 2026-10-13: in a crewmate's own thread, its own goal,
 milestones and check-ins cards are admitted from any turn; see
 [rfc-crewmate-goals.md](rfc-crewmate-goals.md) § 3.5.)
+(Amended 2026-12-10, accepted by a maintainer in
+[#50334](https://github.com/kirodotdev/KiroCrew/pull/50334#issuecomment-7576669774): any turn in the
+person's dashboard session may start a guide, because a guide does nothing
+until the person presses Start. An installed app's own session may start only
+`ui.show` and `ui.find` guides; an `app.show` guide is checked and then refused
+with 409 `app_show_not_available`. Cards and `guide.observe` keep the rule
+above. A turn the person did not send cannot replace or cancel a guide the
+person started (409 `guide_in_progress`).)
+(Amended 2026-12-10, accepted by maintainer @buluoray in
+[#50689](https://github.com/kirodotdev/KiroCrew/pull/50689):
+an installed app's own session may also start an `app.show` guide for its own
+app, and the person's own dashboard session may start one for any enabled app,
+checked against that app's declared targets.)
+(Amended 2026-12-22 for [#57252](https://github.com/kirodotdev/KiroCrew/issues/57252);
+accepted by maintainer buluoray on 2026-12-28, after looking at the guide pictures
+in [#57294](https://github.com/kirodotdev/KiroCrew/pull/57294): an installed app's
+page may show its own steps on its own marked controls, with no agent and no gateway
+call. The app may also draw the outline and the step with its own components, for its
+own steps and for an agent's `app.show` on its page, and those components are handed
+the step's Next and Close. Kiro Crew draws both by default, and always draws which app
+the guide is from and a Close button. That the person starts a page's guide is a
+documented rule for the app, not a check: an app's page can already draw anything on
+the dashboard.)
 
 **Where the rules live.** The safety rules live in each tool's description and
 in the server's `next` hints, not in an agent prompt. They hold for every

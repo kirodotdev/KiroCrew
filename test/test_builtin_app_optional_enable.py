@@ -28,9 +28,7 @@ from kiro_crew.apps.manager import (
 from kiro_crew.apps.manifest import app_name_error
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 
-# ---------------------------------------------------------------------------
 # Fixtures
-# ---------------------------------------------------------------------------
 
 
 def _ship_builtin(monkeypatch, root, name, **manifest_extra):
@@ -137,9 +135,7 @@ def _no_disk_discovery(monkeypatch):
     monkeypatch.setattr(mgr, "discover_builtin_apps", lambda: [])
 
 
-# ---------------------------------------------------------------------------
 # Strategies
-# ---------------------------------------------------------------------------
 
 # Generate app names the admission contract actually accepts. The kebab-case
 # grammar alone still reaches Windows reserved device stems (``aux``, ``con``,
@@ -183,9 +179,7 @@ def test_strategy_cannot_sample_an_inadmissible_app_name() -> None:
     assert app_name_error("aux-tools") is None, "ordinary names stay in the domain"
 
 
-# ---------------------------------------------------------------------------
 # Property 1: First-time registration respects defaultEnabled
-# ---------------------------------------------------------------------------
 
 
 class TestProperty1FirstTimeRegistration:
@@ -249,9 +243,7 @@ class TestProperty1FirstTimeRegistration:
         assert meta.enabled is True
 
 
-# ---------------------------------------------------------------------------
 # Property 2: Re-registration preserves user state
-# ---------------------------------------------------------------------------
 
 
 class TestProperty2ReRegistrationPreservesState:
@@ -306,9 +298,7 @@ class TestProperty2ReRegistrationPreservesState:
         assert meta.displayName == app_def["displayName"]
 
 
-# ---------------------------------------------------------------------------
 # Property 3: All builtin apps have lifecycle=locked
-# ---------------------------------------------------------------------------
 
 
 class TestProperty3LifecycleLocked:
@@ -352,9 +342,7 @@ class TestProperty3LifecycleLocked:
         assert "locked" in result.error.lower()
 
 
-# ---------------------------------------------------------------------------
 # Property 8: Invalid definitions are skipped without affecting others
-# ---------------------------------------------------------------------------
 
 
 class TestProperty8InvalidDefinitionsSkipped:
@@ -416,9 +404,7 @@ class TestProperty8InvalidDefinitionsSkipped:
         assert count == 0
 
 
-# ---------------------------------------------------------------------------
 # Validation function unit tests
-# ---------------------------------------------------------------------------
 
 
 class TestValidateBuiltinApp:
@@ -682,9 +668,7 @@ class TestValidateBuiltinApp:
         assert meta.enabled is True
 
 
-# ---------------------------------------------------------------------------
 # Property 6: Enable/disable round-trip persists state
-# ---------------------------------------------------------------------------
 
 
 class TestProperty6EnableDisableRoundTrip:
@@ -823,9 +807,7 @@ class TestProperty6EnableDisableRoundTrip:
             assert meta.enabled is True
 
 
-# ---------------------------------------------------------------------------
 # Property 7: API returns complete manifest for all builtins
-# ---------------------------------------------------------------------------
 
 
 class TestProperty7APIReturnsCompleteManifest:
@@ -902,9 +884,7 @@ class TestProperty7APIReturnsCompleteManifest:
         assert manifest["ui"]["pages"][0]["label"] == "Hidden"
 
 
-# ---------------------------------------------------------------------------
 # Default-on backfill: reaching installs that registered before the exemption
-# ---------------------------------------------------------------------------
 
 
 def _register_builtin_disabled(monkeypatch, tmp_path, name, *, backfilled: bool):

@@ -5,7 +5,8 @@ A label is an entry in ``kiro_crew.dashboard.route_access.ROUTES``. The baseline
 arrived. A route added without a label is in neither, and fails here.
 
 The live router is the one ``test_dashboard_route_table.py`` reads. A route an installed
-app registers at run time is not in it.
+app registers at run time is not in it, and neither is an app window route, which the
+gateway adds for each ``/app-windows/<app>/<name>.html`` file a frontend build holds.
 
 The routes named in the unit tests below are invented.
 """
@@ -78,8 +79,13 @@ async def test_every_registered_route_is_labelled_or_baselined(
     """Checked against one live router: ``_dashboard`` runs a full startup per use."""
     from test_dashboard_server_startup_coverage import _dashboard
 
+    from kiro_crew.dashboard import server
+
     # Development mode registers a route a default startup does not.
     monkeypatch.delenv("KIROCREW_DEV_MODE", raising=False)
+    # A local frontend build adds one route per app window file it holds. Those routes
+    # come from the files on disk, not from the code this table labels.
+    monkeypatch.setattr(server, "_DIST_DIR", tmp_path / "no-dist")
     async with _dashboard(tmp_path, monkeypatch) as (runner, _state, _spies):
         registered = {
             (route.method, route.resource.canonical)
@@ -88,7 +94,8 @@ async def test_every_registered_route_is_labelled_or_baselined(
         }
     live = _without_implied_head(registered)
 
-    missing = _unlabelled(live, set(_read_baseline()), route_access.ROUTES)
+    labels = route_access.ROUTES
+    missing = _unlabelled(live, set(_read_baseline()), labels)
     assert missing == [], (
         "routes with no entry in kiro_crew.dashboard.route_access.ROUTES "
         "(add one; the baseline only shrinks, see "
@@ -97,10 +104,27 @@ async def test_every_registered_route_is_labelled_or_baselined(
     )
 
     # A label whose key matches no route labels nothing: a typo, or a route that moved.
-    orphans = sorted(set(route_access.ROUTES) - live, key=_order)
+    orphans = sorted(set(labels) - live, key=_order)
     assert orphans == [], "ROUTES entries that name no registered route:\n" + "\n".join(
         f"{method} {path}" for method, path in orphans
     )
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "action", "tier"),
+    [
+        (
+            "POST",
+            "/v1/crew/approvals/{approval_id}/decision",
+            "crew_api.approvals.embed_decide",
+            route_access.PREVIEW,
+        ),
+        ("GET", "/embed/approval", "crew_api.embed.approval.resolve", route_access.PREVIEW),
+        ("GET", "/embed/sign-in", "crew_api.embed.sign_in_page", route_access.PREVIEW),
+    ],
+)
+def test_embed_labels_match_the_contract_and_record_writes(method, path, action, tier) -> None:
+    assert route_access.ROUTES[(method, path)] == RouteAccess(action, tier)
 
 
 def test_a_new_route_without_a_label_or_a_baseline_row_is_reported() -> None:

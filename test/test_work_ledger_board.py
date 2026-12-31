@@ -18,6 +18,7 @@ import asyncio
 import json
 import logging
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
@@ -484,6 +485,35 @@ async def test_an_accepted_item_whose_worker_works_on_it_again_is_running():
     assert body["items"][0]["alive"] == "running"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closed", [3, 12])
+async def test_a_closed_item_with_an_idle_worker_costs_no_binding_read(monkeypatch, closed):
+    """Only a running worker's binding decides a row, so an idle one's is never read.
+
+    The board is polled while it is on screen and a ledger keeps every closed item,
+    so a read per closed item would grow with every item the conductor finished.
+    """
+    slots = {}
+    for index in range(closed):
+        worker = f"chat-9-old{index}"
+        item_id = _item(title=f"old {index}")
+        _bind(item_id, worker)
+        _accept(item_id)
+        slots[worker] = _slot()
+    reads: list[str] = []
+    real = wl.read_binding
+
+    def counted(worker_slot_key, **kwargs):
+        reads.append(worker_slot_key)
+        return real(worker_slot_key, **kwargs)
+
+    monkeypatch.setattr(wl, "read_binding", counted)
+    body, _ = await _call(_state(slots), CONDUCTOR)
+
+    assert {row["alive"] for row in body["items"]} == {"idle"}
+    assert reads == [], f"{len(reads)} binding reads for {closed} closed items with idle workers"
+
+
 # ── terminal and orphaned ─────────────────────────────────────────────────
 
 
@@ -648,6 +678,20 @@ async def test_stop_does_not_escalate_because_a_browser_retries(_stop_calls):
     item_id = _orphaned_item()
     await _act(_state({WORKER: _slot(running=True)}), CONDUCTOR, item_id, "stop")
     assert _stop_calls[0]["escalate"] is False
+
+
+@pytest.mark.parametrize("answer", [{"ok": True}, {"ok": False}, {"ok": True, "compacting": True}])
+@pytest.mark.asyncio
+async def test_a_stop_that_took_is_not_continued_by_resume_all(monkeypatch, answer):
+    from kiro_crew import crew_pause
+
+    worker = _slot(running=True)
+    worker._turn_generation = 3
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_handlers.stop_slot_turn", AsyncMock(return_value=answer)
+    )
+    await _act(_state({WORKER: worker}), CONDUCTOR, _orphaned_item(), "stop")
+    assert crew_pause.stop_pressed(worker) is (answer == {"ok": True})
 
 
 @pytest.fixture

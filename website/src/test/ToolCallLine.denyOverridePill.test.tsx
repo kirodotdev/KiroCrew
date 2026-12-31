@@ -32,7 +32,7 @@ function renderPill(perm: ChatMessage) {
   const store = createTestStore({
     chat: { activeSlot: 'A', messages: [toolMsg, perm], toolLog: [logEntry], slotRunning: true } as unknown as ChatState,
   })
-  renderWithProviders(<ToolCallLine message={toolMsg} running />, { store })
+  renderWithProviders(<ToolCallLine message={toolMsg} />, { store })
 }
 
 describe('ToolCallLine under a security-rule override card', () => {
@@ -46,5 +46,12 @@ describe('ToolCallLine under a security-rule override card', () => {
     renderPill(permission({}))
     // The pill's own label, not the "Waiting for approval" tag an ordinary card shows.
     expect(screen.queryByText(/^Waiting for approval: /)).not.toBeInTheDocument()
+  })
+
+  it('stands still in the warn tone while its card waits, and shimmers only while it runs', () => {
+    renderPill(permission({}))
+    const label = screen.getByTestId('tool-pill-label').className
+    expect(label).toContain('text-warn-text')
+    expect(label).not.toContain('bg-clip-text')
   })
 })

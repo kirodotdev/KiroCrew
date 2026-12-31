@@ -60,11 +60,12 @@ exception would cost the session over a diagnostic.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import re
+from collections.abc import Callable, Iterable, Mapping
 from fnmatch import fnmatchcase
 from typing import Any
 
-from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE
 
 #: The ``tools`` entry that grants every DEFINED MCP server. It defines none, so
 #: it is neither a ref nor a satisfier here. Only the bare ``*``: this repo's own
@@ -210,6 +211,22 @@ def wire_server_names(servers: Any) -> list[str]:
     return out
 
 
+#: How a backend's mirror spells a spec server's name on the wire, where that is not
+#: the name as written. codex-acp registers every element under its name with each
+#: whitespace character replaced by ``_``, so ``providers.mirrors.codex.codex_name``
+#: sends it that way; the spec's ``@my server`` ref then names the wire's
+#: ``my_server``. Spelled here rather than imported: the mirror imports the ACP
+#: layer, which this module must not (a test pins the two rules equal).
+_WIRE_SPELLING: dict[str, Callable[[str], str]] = {
+    ACP_BACKEND_CODEX: lambda name: re.sub(r"\s", "_", name),
+}
+
+
+def _as_sent(name: str) -> str:
+    """The wire spelling on a backend that registers a server under its own name."""
+    return name
+
+
 def _spec_server_names(spec: Any) -> set[str]:
     """Server names an agent spec DEFINES, whatever the projection later does."""
     servers = spec.get("mcpServers") if isinstance(spec, Mapping) else None
@@ -237,7 +254,9 @@ def unresolved_server_refs(
     spec's own servers do.
 
     Returned in the ``@name`` spelling the spec used, sorted, so two readings of
-    one spec produce the same line. Empty is the healthy answer.
+    one spec produce the same line. Empty is the healthy answer. On a backend whose
+    mirror respells names on the wire (codex folds whitespace to ``_``), a ref and
+    the names that satisfy it are compared under that spelling.
 
     ``disabledTools`` deliberately changes nothing here, and saying so is the
     point: it turns individual TOOLS off within a server that is still mounted,
@@ -258,10 +277,13 @@ def unresolved_server_refs(
         # spec opts in to reach these hosts off the wire as well.
         satisfied |= _spec_server_names(spec)
         satisfied.update(name for name in mcp_json if isinstance(name, str))
+    # The ref keeps the spec's spelling in the answer; only the match uses the wire's.
+    spell = _WIRE_SPELLING.get(backend, _as_sent)
+    on_wire = {spell(name) for name in satisfied}
     return sorted(
         f"{_MCP_PREFIX}{name}"
         for name in refs
-        if name not in satisfied and name not in RESERVED_TOOL_NAMESPACES
+        if spell(name) not in on_wire and name not in RESERVED_TOOL_NAMESPACES
     )
 
 

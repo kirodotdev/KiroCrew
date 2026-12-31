@@ -27,6 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from kiro_crew.kiro_cps_hosts import is_govcloud_arn
 from kiro_crew.relay_client.lease import (
     TOKEN_TYPE_EXTERNAL_IDP,
     LeaseCredentialError,
@@ -95,9 +96,31 @@ async def read_lease_sign_in(
     profile_arn = token.profile_arn or ""
     if not profile_arn.strip():
         raise LeaseSignInCannotHost("the Crew's Kiro sign-in names no Kiro profile")
+    if is_govcloud_arn(profile_arn.strip()):
+        raise LeaseSignInCannotHost("the relay has no GovCloud Region")
     bearer = (token.access_token or "").strip()
     if not bearer or not all(33 <= ord(ch) < 127 for ch in bearer):
         raise LeaseCredentialError("the Kiro sign-in's token must be one line of printable ASCII")
     # As the relay viewer does: the header follows the sign-in's auth method.
     token_type = TOKEN_TYPE_EXTERNAL_IDP if token.auth_method == "external_idp" else None
     return LeaseSignIn(bearer=bearer, token_type=token_type, profile_arn=profile_arn.strip())
+
+
+def stored_sign_in_can_host() -> bool:
+    """Whether the stored sign-in could own a personal Crew. BLOCKING.
+
+    A plain read of the sign-in vault for a caller with no running relay (the
+    terminal's status): no refresh and no request. So a sign-in whose refresh
+    would be refused still reads as able. An entry the vault cannot open reads
+    as no sign-in, as it does for the lease; a read that raises reads as able.
+    """
+    from kiro_crew.auth.bridge import default_token_store
+
+    try:
+        token = default_token_store().resolve()
+    except Exception:  # noqa: BLE001 - a status read must not fail on the vault
+        return True
+    if token is None or token.identity not in PERSONAL_OWNER_IDENTITIES:
+        return False
+    profile_arn = (token.profile_arn or "").strip()
+    return bool(profile_arn) and not is_govcloud_arn(profile_arn)

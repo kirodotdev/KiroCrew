@@ -20,6 +20,7 @@ whoever seeded it decides whether to seed again.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -44,6 +45,7 @@ def seed_slot_approval(
     *,
     caller: str,
     sel: Callable[[], Any] = _default_sel,
+    owner_set: bool = False,
 ) -> bool:
     """Put *slot* (and every slot sharing its session) on *mode*.
 
@@ -51,6 +53,11 @@ def seed_slot_approval(
     :data:`SEEDABLE_MODES`, or a slot that already holds any trust, is left
     exactly as it is. *caller* names the seeder in the SEL record; *sel* is the
     SEL accessor (a caller whose tests patch its own passes that).
+
+    *owner_set* is True only for the machine owner's own start mode on a plain
+    dashboard chat (``chat_default_mode``): the owner chose that Trust, so it marks
+    ``_trust_owner_set`` as the owner's own press does. A crewmate Profile or a code
+    channel's configured mode leaves it False.
     """
     from kiro_crew.approval_mode_policy import clamp_session_mode
 
@@ -67,6 +74,7 @@ def seed_slot_approval(
         if effective_session_key(sharing) == key:
             if mode == "trust":
                 sharing._trust = True
+                sharing._trust_owner_set = owner_set
             else:
                 sharing._trust_reads = True
             # The seeder (a crewmate's Profile, a code channel's configured mode)
@@ -153,19 +161,75 @@ def tighten_slot_approval(
 def sync_session_policy(state: Any, slot: Any) -> None:
     """Store *slot*'s session approval policy from what its sharing slots now hold.
 
-    The value a turn's admission writes for its own session
-    (``tool_approval._persistable_session_policy``): ``"auto"`` while a slot on the
-    session holds a trust or a live YOLO grant reaches it, else ``""``. A no-op
-    until the session exists; the runner assigns the policy when it creates one.
+    :func:`_held_policy`'s value. A no-op until the session exists; the runner assigns
+    the policy when it creates one.
     """
     sessions = getattr(state, "sessions", None)
     if sessions is None:
         return
-    from kiro_crew.dashboard.chat_runner import _persistable_session_policy
     from kiro_crew.dashboard.chat_utils import effective_session_key
 
     key = effective_session_key(slot)
-    sharing = [s for s in list(state._slots.values()) if effective_session_key(s) == key]
+    sessions.set_approval_policy(key, _held_policy(state, _slots_on(state, key)))
+
+
+def _slots_on(state: Any, session_key: str) -> list[Any]:
+    """The open slots whose turns run on *session_key*."""
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    slots = list((getattr(state, "_slots", None) or {}).values())
+    return [slot for slot in slots if effective_session_key(slot) == session_key]
+
+
+def _held_policy(state: Any, sharing: list[Any]) -> str:
+    """The approval policy the slots *sharing* one session give it.
+
+    The value a turn's admission writes for its own session
+    (``tool_approval._persistable_session_policy``): ``"auto"`` while a slot on the
+    session holds a trust or a YOLO grant reaches it (live, or a chat's own one a
+    ceiling install only masks), else ``""``.
+    """
+    from kiro_crew.dashboard.chat_runner import _persistable_session_policy
+    from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
+
     yolo = state.is_yolo_active()
-    auto = any(_persistable_session_policy(s, yolo and state.yolo_reaches(s)) for s in sharing)
-    sessions.set_approval_policy(key, "auto" if auto else "")
+    # A chat's own YOLO a ceiling install only masks still counts: as in
+    # ``sync_session_policies``, a "" here would stamp a revocation the unmask never
+    # clears, and every reader refuses the "auto" until the grant reads live again.
+    auto = any(
+        _persistable_session_policy(
+            s, (yolo and state.yolo_reaches(s)) or chat_yolo_reaches(s, held=True)
+        )
+        for s in sharing
+    )
+    return "auto" if auto else ""
+
+
+async def open_chat_policy(state: Any, session_key: str) -> str | None:
+    """The approval policy of an open dashboard chat, whether or not its session is live.
+
+    A chat keeps its approval mode on its slot while its session is gone (after a
+    restart, or before its first turn), so this answers what the chat's next turn would
+    store: a Bot's session that has had no turn since the restart takes its Profile's
+    mode first, as that turn would give it. ``None`` when *session_key* names no dashboard
+    chat, or none that is open.
+    """
+    if not session_key.startswith("dashboard:"):
+        return None
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.dashboard.crewmate_approval import seed_new_worker
+    from kiro_crew.dashboard.deny_override import live_dashboard_state
+    from kiro_crew.execution_context import read_session_execution
+
+    state = live_dashboard_state(state)
+    for slot in _slots_on(state, session_key):
+        if getattr(slot, "_member_approval_seeded", True):
+            continue
+        try:
+            execution = await asyncio.to_thread(read_session_execution, slot_history_key(slot))
+            await seed_new_worker(state, slot, execution)
+        except Exception:
+            # No Profile mode could be read: the chat stays on what it holds, and asks.
+            logger.warning("Could not read the Bot behind %s", slot.key, exc_info=True)
+    sharing = _slots_on(state, session_key)
+    return _held_policy(state, sharing) if sharing else None

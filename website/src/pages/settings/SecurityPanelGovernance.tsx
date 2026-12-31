@@ -13,6 +13,7 @@ import {
 import { Badge } from '../../components/ui'
 import { SettingsSection, SettingsCard } from '../../components/settings'
 import InfoTip from '../../components/InfoTip'
+import TruncatedText from '../../components/TruncatedText'
 import {
   api, type GovernanceDistributionData, type GovernancePolicyData, type GovernanceScope,
   type GovernanceScopeDetail,
@@ -53,6 +54,7 @@ export const SCOPE_LABEL_KEY: Record<string, string> = {
   'capabilities.script_hooks': 'pages.settings.securityPanel.gov_scope_script_hooks',
   'capabilities.theme_persona': 'pages.settings.securityPanel.gov_scope_theme_persona',
   'capabilities.theme_install': 'pages.settings.securityPanel.gov_scope_theme_install',
+  'capabilities.bot_self_apply': 'pages.settings.securityPanel.gov_scope_bot_self_apply',
   // Named "Anonymous telemetry", not the leaf's bare "Telemetry": this scope
   // governs ONLY the outbound anonymous heartbeat. The unrelated
   // `telemetry.enabled` config field is local-only OTEL collection, and a row
@@ -267,8 +269,8 @@ function GovernanceRow({ row }: { row: GovernanceScope }) {
           <>
             {/* min-w-0 + truncate so a long posture value shrinks/ellipsizes on
                 narrow (mobile) widths rather than overflowing; the full value
-                stays available via the title tooltip. */}
-            <span className="text-[12px] text-text-strong text-right truncate" title={label}>{label}</span>
+                shows in the tip. */}
+            <TruncatedText full={label} className="text-[12px] text-text-strong text-right" />
             <InfoTip text={i18nT(tipKey)} />
           </>
         ) : (

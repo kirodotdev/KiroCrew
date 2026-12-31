@@ -2,7 +2,7 @@
 
 Each handler is judged once per caller kind, and three things are compared with
 the table below: the status, the whole error body, and the operation name the
-refusal is audited under.
+refusal is audited under, beside the app claim that names an app token's app.
 
 Two gates are in play. ``require_owner_dashboard_request`` admits the owner and
 refuses everyone else. ``require_owner_for_dashboard_caller`` (the task-runner
@@ -29,7 +29,7 @@ from aiohttp.test_utils import make_mocked_request
 from kiro_crew.apps import routes_bot_grants
 from kiro_crew.connected_computers import remote_routes
 from kiro_crew.dashboard import handlers_system, slack_shared_access
-from kiro_crew.dashboard.handlers import guide, knowledge
+from kiro_crew.dashboard.handlers import guide, knowledge, redaction
 from kiro_crew.dashboard.handlers import source_providers as source
 from kiro_crew.dashboard.handlers import taskrunner, wakatime
 
@@ -112,11 +112,20 @@ _ROUTES: list[tuple[Handler, str, str, str]] = [
     (slack_shared_access.api_shared_access_put, "PUT", "owner", "slack.shared_access.switch"),
     (slack_shared_access.api_shared_access_add, "POST", "owner", "slack.shared_access.add"),
     (slack_shared_access.api_shared_access_remove, "DELETE", "owner", "slack.shared_access.remove"),
+    (
+        slack_shared_access.api_shared_access_person,
+        "PUT",
+        "owner",
+        "slack.shared_access.set_person",
+    ),
     (remote_routes.api_devices, "GET", "owner", "connected_computers.devices"),
     (remote_routes.api_device_revoke, "POST", "owner", "connected_computers.revoke"),
     (remote_routes.api_device_remove, "POST", "owner", "connected_computers.remove"),
     (routes_bot_grants.handle_bot_grants, "GET", "owner", "apps.bot_grants.read"),
     (routes_bot_grants.handle_bot_grants, "PUT", "owner", "apps.bot_grants.write"),
+    (redaction.api_redaction_allowed_hosts, "GET", "owner", "redaction.allowed_hosts.list"),
+    (redaction.api_redaction_allow_host, "POST", "owner", "redaction.allowed_hosts.add"),
+    (redaction.api_redaction_revoke_host, "DELETE", "owner", "redaction.allowed_hosts.revoke"),
     (taskrunner.api_taskrunner_start, "POST", "dashboard_caller", "taskrunner.start"),
     (taskrunner.api_taskrunner_cancel, "POST", "dashboard_caller", "taskrunner.cancel"),
     (taskrunner.api_taskrunner_pause, "POST", "dashboard_caller", "taskrunner.pause"),
@@ -273,4 +282,5 @@ async def test_each_route_judges_each_caller_as_the_table_says(
         outcome="denied",
         source="dashboard",
         resources="non_owner_block",
+        app=request.get("app") or "",
     )

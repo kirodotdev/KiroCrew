@@ -29,6 +29,7 @@ from kiro_crew.shared_crew.contracts import (
     Transport,
     principal_id_for,
 )
+from kiro_crew.testing.wait import async_wait_until
 
 _SLOT = "typing-slot"
 
@@ -141,3 +142,150 @@ async def test_alice_typing_reaches_bobs_socket(ws_state):
         )
         await bob.close()
         await alice.close()
+
+
+@pytest.mark.asyncio
+async def test_a_kept_draft_holds_until_cleared_or_the_socket_closes(ws_state):
+    from kiro_crew.dashboard import draft_hold
+    from kiro_crew.dashboard.ws import api_ws
+
+    app = _make_app(ws_state)
+    app.middlewares.insert(0, token_auth.token_auth_middleware())
+    app.middlewares.insert(1, _as_person)
+    app["allowed_origins"] = set()
+    app.router.add_get("/api/ws", api_ws)
+
+    def drafting() -> bool:
+        return draft_hold.owner_drafting(ws_state, _SLOT)
+
+    async with TestClient(TestServer(app)) as client:
+        origin = str(client.make_url("/")).rstrip("/")
+        app["allowed_origins"].add(origin)
+        client.session.headers["Origin"] = origin
+        params = {"token": token_auth.generate_token("local-app"), "as": "alice"}
+        alice = await client.ws_connect("/api/ws", params=params)
+        await asyncio.wait_for(alice.receive_json(), timeout=30)
+        frame = {"type": "shared_crew.kept_draft", "session_key": _SLOT}
+
+        await alice.send_json({**frame, "draft": "open"})
+        await async_wait_until(drafting)
+        await alice.send_json({**frame, "draft": "empty"})
+        await async_wait_until(lambda: not drafting())
+
+        await alice.send_json({**frame, "draft": "open"})
+        await async_wait_until(drafting)
+        await alice.close()
+        await async_wait_until(lambda: not drafting())
+
+
+@pytest.mark.asyncio
+async def test_a_kept_draft_resent_before_boot_restore_holds_once_the_slot_is_back(ws_state):
+    from kiro_crew.dashboard import draft_hold
+    from kiro_crew.dashboard.ws import api_ws
+
+    app = _make_app(ws_state)
+    app.middlewares.insert(0, token_auth.token_auth_middleware())
+    app.middlewares.insert(1, _as_person)
+    app["allowed_origins"] = set()
+    app.router.add_get("/api/ws", api_ws)
+    ws_state.get_or_create_slot("marker-slot", origin=SlotOrigin.USER)
+    restored = ws_state._slots.pop(_SLOT)
+
+    async with TestClient(TestServer(app)) as client:
+        origin = str(client.make_url("/")).rstrip("/")
+        app["allowed_origins"].add(origin)
+        client.session.headers["Origin"] = origin
+        params = {"token": token_auth.generate_token("local-app"), "as": "alice"}
+        alice = await client.ws_connect("/api/ws", params=params)
+        await asyncio.wait_for(alice.receive_json(), timeout=30)
+        for key in (_SLOT, "marker-slot"):
+            await alice.send_json(
+                {"type": "shared_crew.kept_draft", "session_key": key, "draft": "open"}
+            )
+        # One socket's frames apply in order, so the first one has been handled.
+        await async_wait_until(lambda: draft_hold.owner_drafting(ws_state, "marker-slot"))
+        assert not draft_hold.owner_drafting(ws_state, _SLOT)
+        ws_state._slots[_SLOT] = restored
+        assert draft_hold.owner_drafting(ws_state, _SLOT)
+        await alice.close()
+
+
+@pytest.mark.asyncio
+async def test_a_kept_draft_over_the_cap_is_answered_to_that_socket(ws_state):
+    from kiro_crew.dashboard.ws import api_ws
+    from kiro_crew.shared_crew.presence import MAX_KEPT_DRAFTS
+
+    app = _make_app(ws_state)
+    app.middlewares.insert(0, token_auth.token_auth_middleware())
+    app.middlewares.insert(1, _as_person)
+    app["allowed_origins"] = set()
+    app.router.add_get("/api/ws", api_ws)
+
+    async with TestClient(TestServer(app)) as client:
+        origin = str(client.make_url("/")).rstrip("/")
+        app["allowed_origins"].add(origin)
+        client.session.headers["Origin"] = origin
+        params = {"token": token_auth.generate_token("local-app"), "as": "alice"}
+        alice = await client.ws_connect("/api/ws", params=params)
+        await asyncio.wait_for(alice.receive_json(), timeout=30)
+        for n in range(MAX_KEPT_DRAFTS + 1):
+            await alice.send_json(
+                {"type": "shared_crew.kept_draft", "session_key": f"k{n}", "draft": "open"}
+            )
+
+        async def _refusal() -> dict:
+            while True:
+                msg = await alice.receive_json()
+                if msg.get("type") == "shared_crew.kept_draft_refused":
+                    return msg
+
+        msg = await asyncio.wait_for(_refusal(), timeout=30)
+        assert msg["data"] == {
+            "type": "shared_crew.kept_draft_refused",
+            "session_key": f"k{MAX_KEPT_DRAFTS}",
+            "reason": "registry_full",
+        }
+        await alice.close()
+
+
+@web.middleware
+async def _not_dashboard_user(request: web.Request, handler):
+    if request.query.get("app_socket"):
+        request["is_dashboard_user"] = False
+    return await handler(request)
+
+
+@pytest.mark.asyncio
+async def test_a_kept_draft_from_a_non_dashboard_socket_is_refused_and_audited(
+    ws_state, monkeypatch
+):
+    from kiro_crew.dashboard import draft_hold
+    from kiro_crew.dashboard import ws as dashboard_ws
+
+    denied: list[tuple] = []
+    monkeypatch.setattr(dashboard_ws, "_audit_deny", lambda *a: denied.append(a))
+    app = _make_app(ws_state)
+    app.middlewares.insert(0, token_auth.token_auth_middleware())
+    app.middlewares.insert(1, _as_person)
+    app.middlewares.insert(2, _not_dashboard_user)
+    app["allowed_origins"] = set()
+    app.router.add_get("/api/ws", dashboard_ws.api_ws)
+
+    async with TestClient(TestServer(app)) as client:
+        origin = str(client.make_url("/")).rstrip("/")
+        app["allowed_origins"].add(origin)
+        client.session.headers["Origin"] = origin
+        params = {
+            "token": token_auth.generate_token("local-app"),
+            "as": "alice",
+            "app_socket": "1",
+        }
+        sock = await client.ws_connect("/api/ws", params=params)
+        await asyncio.wait_for(sock.receive_json(), timeout=30)
+        await sock.send_json(
+            {"type": "shared_crew.kept_draft", "session_key": _SLOT, "draft": "open"}
+        )
+        await async_wait_until(lambda: bool(denied))
+        assert denied == [("<unknown>", "kept_draft", "not_dashboard_user")]
+        assert not draft_hold.owner_drafting(ws_state, _SLOT)
+        await sock.close()

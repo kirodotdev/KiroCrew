@@ -812,7 +812,7 @@ describe('New mate dialog', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('crewmate-create-error')
-    expect(notice).toHaveTextContent("Some Kiro Crew files in /srv/crew-data belong to root, so Kiro Crew can't read them.")
+    expect(notice).toHaveTextContent("Some Kiro Crew files in /srv/crew-data belong to root, and Kiro Crew can't read them.")
     expect(notice).not.toHaveTextContent('Details')
     const help = screen.getByTestId('crewmate-create-data-home-help')
     expect(help).toHaveTextContent('Stop running it as root')
@@ -820,6 +820,22 @@ describe('New mate dialog', () => {
     expect(help.querySelector('code')).toBeNull()
     // Editing the name clears the notice and its help together.
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar2' } })
+    expect(screen.queryByTestId('crewmate-create-data-home-help')).toBeNull()
+  })
+
+  it('a data home on a read-only disk says so and blames no account', async () => {
+    ;(api.createKirocrewAgent as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new ApiError(409, 'read-only', JSON.stringify({
+        error: 'read-only', code: 'data_home_read_only', home: '/srv/crew-data', owner: '', help_url: HELP,
+      })),
+    )
+    await renderPage([row()])
+    expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-oncall')
+    await openDialog()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
+    fireEvent.click(screen.getByTestId('crewmate-create-submit'))
+    const notice = await screen.findByTestId('crewmate-create-error')
+    expect(notice).toHaveTextContent("The disk that holds /srv/crew-data is read-only, so Kiro Crew can't save anything.")
     expect(screen.queryByTestId('crewmate-create-data-home-help')).toBeNull()
   })
 
@@ -1017,6 +1033,8 @@ describe('New mate dialog', () => {
     const membersMock = api.members as ReturnType<typeof vi.fn>
     await renderPage([row()])
     expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-oncall')
+    // The count line's Pause bots… menu is there for the owner while the count is known.
+    expect(await screen.findByTestId('bots-pause-menu')).toBeInTheDocument()
     await openDialog()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     // The create lands; the re-read that follows rejects. react-query keeps
@@ -1029,6 +1047,9 @@ describe('New mate dialog', () => {
     // The retry names the one step it repeats — never a second "Create".
     expect(screen.getByTestId('member-post-create-retry')).toHaveTextContent('Refresh the list')
     expect(screen.queryByTestId('member-gone-notice')).toBeNull()
+    // The count line reads a dash, and with it goes the menu: the listed Bots are unknown.
+    expect(screen.getByTestId('member-count')).toHaveTextContent('\u2014')
+    expect(screen.queryByTestId('bots-pause-menu')).toBeNull()
     expect(screen.queryByTestId('member-gone-roster-notice')).toBeNull()
     // oncall's arrival open is the only thread POST; radar's never happened.
     expect(api.memberThread).not.toHaveBeenCalledWith('radar')
@@ -1043,6 +1064,7 @@ describe('New mate dialog', () => {
     await waitFor(() => expect(api.memberThread).toHaveBeenCalledWith('radar'))
     await waitFor(() => expect(api.memberGreet).toHaveBeenCalledWith('radar'), PANE_READY)
     expect(screen.queryByTestId('member-post-create-error')).toBeNull()
+    expect(screen.getByTestId('bots-pause-menu')).toBeInTheDocument()
   })
 
   it('the roster retry is a list re-read, not a greeting resend: its label reads the list, and a click sends no create and no message', async () => {

@@ -7,13 +7,14 @@
  * renders its avatars inside a `map`, where a hook cannot go. One component per
  * row is the only shape that gives each row its own observation.
  */
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 
 import CrewAvatar, { packAvatarFrom } from './CrewAvatar'
 import { soundsFrom } from '../lib/crewAvatarState'
 import { BUILTIN_PACK_ID } from '../lib/appearancePacks/library'
 import { useCrewAvatarState } from '../hooks/useCrewAvatarState'
 import { usePackDetail } from '../hooks/usePackDetail'
+import type { AvatarFaceState } from '../lib/crewAvatarState'
 import type { WorkingIntensity } from '../lib/kiroGhostAvatar'
 
 export interface CrewStateAvatarProps {
@@ -33,6 +34,10 @@ export interface CrewStateAvatarProps {
   working?: WorkingIntensity
   onImageError?: () => void
   className?: string
+  /** Drawn after the face from the state it is showing, so a mark on the
+   *  avatar (`CrewStatusDot`) reads the same observation as the face rather
+   *  than a second one that could disagree or chime twice. */
+  overlay?: (state: AvatarFaceState) => ReactNode
 }
 
 export default function CrewStateAvatar({
@@ -44,6 +49,7 @@ export default function CrewStateAvatar({
   working = 'subtle',
   onImageError,
   className,
+  overlay,
 }: CrewStateAvatarProps) {
   // Ghost-only, and `soundsFrom` is what enforces that: a picture is silent by
   // design, and a pack carries its own audio files rather than a preset name.
@@ -85,14 +91,17 @@ export default function CrewStateAvatar({
     packPending,
   })
   return (
-    <CrewAvatar
-      seed={seed}
-      avatar={avatar}
-      size={size}
-      state={state}
-      working={working}
-      onImageError={onImageError}
-      className={className}
-    />
+    <>
+      <CrewAvatar
+        seed={seed}
+        avatar={avatar}
+        size={size}
+        state={state}
+        working={working}
+        onImageError={onImageError}
+        className={className}
+      />
+      {overlay?.(state)}
+    </>
   )
 }

@@ -476,10 +476,9 @@ describe('ChatEmbed send receipt policy', () => {
     expect(input().value).toBe('continue')
   })
 
-  it("#21686: another slot's rows never prove a host send made to the first slot", async () => {
-    // The embed can be re-propped to another slot without remounting, and the
-    // notice and the restored text go with it. A same-text row in the new
-    // slot says nothing about the send.
+  it("#21686: another slot's rows never prove or show a host send made to the first slot", async () => {
+    // The restored text and notice stay with slot-1. A same-text row in the
+    // new slot says nothing about the send.
     mockGet.mockResolvedValue({ messages: [], running: false, title: '' })
     const onSend = vi.fn().mockRejectedValue(new Error('offline'))
     let view!: ReturnType<typeof renderEmbed>
@@ -493,6 +492,11 @@ describe('ChatEmbed send receipt policy', () => {
       view.rerender(React.createElement(QueryClientProvider, { client: queryClient }, <ChatEmbed slotKey="slot-2" onSend={onSend} />))
     })
     await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
+    expect(noticeRows()).toHaveLength(0)
+    expect(input().value).toBe('')
+    await act(async () => {
+      view.rerender(React.createElement(QueryClientProvider, { client: queryClient }, <ChatEmbed slotKey="slot-1" onSend={onSend} />))
+    })
     expect(noticeRows()).toHaveLength(1)
     expect(input().value).toBe('yes')
   })

@@ -17,8 +17,10 @@ every surface inherits it.
 
 from __future__ import annotations
 
+import codecs
 import importlib
 import json
+import logging
 import re
 from pathlib import Path
 
@@ -44,6 +46,7 @@ from kiro_crew.quick_prompts import (
     reserved_user_prompts,
     user_quick_prompt,
     user_quick_prompt_menu,
+    wide_encoded_user_prompts,
 )
 from kiro_crew.skills import SkillsLoader
 
@@ -330,6 +333,90 @@ class TestUserQuickPrompts:
         (prompts_dir / "fork.md").write_bytes(b"\xef\xbb\xbf" + _opted_in("Mine.").encode("utf-8"))
 
         assert [p.name for p in reserved_user_prompts()] == ["fork.md"]
+
+    @staticmethod
+    def _write_wide(prompts_dir):
+        text = _opted_in("Please review {arg}.", "demo")
+        crlf = text.replace("\n", "\r\n")
+        (prompts_dir / "le.md").write_bytes(codecs.BOM_UTF16_LE + crlf.encode("utf-16-le"))
+        (prompts_dir / "be.md").write_bytes(codecs.BOM_UTF16_BE + text.encode("utf-16-be"))
+        (prompts_dir / "nomark.md").write_bytes(text.encode("utf-16-le"))
+
+    def test_a_utf16_prompt_is_named_by_doctor_and_still_not_a_command(self, prompts_dir, capsys):
+        from kiro_crew.doctor_checks import features
+
+        self._write_wide(prompts_dir)
+        (prompts_dir / "ok.md").write_bytes(b"\xef\xbb\xbf" + _opted_in("Fine.").encode())
+        # A UTF-8 re-save would not make any of these a slash command.
+        wide = codecs.BOM_UTF16_LE
+        plain = "---\ndescription: x\n---\nReview.\n"
+        (prompts_dir / "notes.md").write_bytes(wide + plain.encode("utf-16-le"))
+        (prompts_dir / "help.md").write_bytes(wide + _opted_in("Mine.").encode("utf-16-le"))
+
+        assert [(p.name, r) for p, r in wide_encoded_user_prompts()] == [
+            ("be.md", "it is saved as UTF-16; re-save it as UTF-8"),
+            ("le.md", "it is saved as UTF-16; re-save it as UTF-8"),
+            ("nomark.md", "it is saved as UTF-16; re-save it as UTF-8"),
+        ]
+        assert expand_quick_prompt("/le x") is None
+        assert [row["name"] for row in user_quick_prompt_menu()] == ["/ok"]
+
+        features._doctor_saved_prompts()
+
+        out = capsys.readouterr().out
+        assert "Saved prompts" in out
+        for name in ("le", "be", "nomark"):
+            assert (
+                f"~/.kiro/prompts/{name}.md never runs as /{name}: "
+                "it is saved as UTF-16; re-save it as UTF-8"
+            ) in out
+        for name in ("ok.md", "notes.md", "help.md"):
+            assert name not in out
+
+    @pytest.mark.parametrize("loaded_as", ["same file", "missing", "separate file"])
+    def test_a_mixed_case_utf16_prompt_is_named_only_when_the_loader_opens_it(
+        self, prompts_dir, monkeypatch, loaded_as
+    ):
+        # The loader opens ``deploy.md``. What that name finds is pinned here,
+        # not read from the host's filesystem: ``Deploy.md`` itself (a
+        # case-insensitive filesystem), nothing (a case-sensitive one), or a
+        # separate prompt of its own.
+        from kiro_crew import quick_prompts
+
+        wide = codecs.BOM_UTF16_LE + _opted_in("Ship {arg}.").encode("utf-16-le")
+        (prompts_dir / "Deploy.md").write_bytes(wide)
+        (prompts_dir / "other.md").write_text("Other.\n", encoding="utf-8")
+        real_lstat = quick_prompts.os.lstat
+        target = {"same file": "Deploy.md", "separate file": "other.md"}.get(loaded_as)
+
+        def fake_lstat(path, *args, **kwargs):
+            if Path(path).name == "deploy.md":
+                if target is None:
+                    raise FileNotFoundError(path)
+                return real_lstat(prompts_dir / target)
+            return real_lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(quick_prompts.os, "lstat", fake_lstat)
+
+        expected = [("Deploy.md", "it is saved as UTF-16; re-save it as UTF-8")]
+        found = [(p.name, r) for p, r in wide_encoded_user_prompts()]
+        assert found == (expected if loaded_as == "same file" else [])
+
+    def test_a_utf16_prompt_is_logged_once_per_file(self, prompts_dir, caplog):
+        self._write_wide(prompts_dir)
+        (prompts_dir / "ok.md").write_text(_opted_in("Fine."), encoding="utf-8")
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.quick_prompts"):
+            for _ in range(3):
+                user_quick_prompt_menu()
+            expand_quick_prompt("/le x")
+
+        lines = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.quick_prompts"]
+        assert sorted(lines) == [
+            f"saved prompt ~/.kiro/prompts/{name}.md is not read as a slash command: "
+            "it is saved as UTF-16; re-save it as UTF-8"
+            for name in ("be", "le", "nomark")
+        ]
 
     def test_a_reserved_name_is_never_a_user_prompt(self, prompts_dir):
         for name in ("help", "new", "review", "plain"):

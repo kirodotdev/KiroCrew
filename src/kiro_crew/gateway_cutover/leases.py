@@ -184,8 +184,10 @@ async def confirm_removal_lease(path: str) -> bool:
 class LeaseOutcome:
     """What a lease holder's ``removal_lease`` yields: granted, or refused with its cause.
 
-    ``refusal`` is ``"busy"`` when the gateway answered and declined (a cutover is
-    staged or in flight; removal leases do not exclude one another) and ``"unavailable"``
+    ``refusal`` is ``"busy"`` when the gateway answered and declined (a cutover is in
+    flight or has committed, a restart of the gateway is claimed or pending, a start
+    from that checkout is running, or the gateway holds as many leases as it allows;
+    removal leases do not exclude one another) and ``"unavailable"``
     when the gateway could not be reached at all. The two have opposite remedies —
     wait, versus check the gateway — so callers word them separately. Truthy iff
     granted, so a caller that only needs the flag can test it directly.

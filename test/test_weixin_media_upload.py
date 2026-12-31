@@ -234,7 +234,8 @@ class TestCdnUpload:
         self, monkeypatch: pytest.MonkeyPatch, bypassed: bool, expected: str | None
     ) -> None:
         """On a proxy-only host the CDN is unreachable directly; a bypassed host stays direct."""
-        monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": _PROXY})
+        # The resolver reads the OS settings through its own seam, not getproxies().
+        monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", lambda: {"https": _PROXY})
         monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: bypassed)
         client, session = self._upload(200, {"x-encrypted-param": "dl"})
 

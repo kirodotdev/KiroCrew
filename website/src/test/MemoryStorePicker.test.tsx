@@ -219,7 +219,7 @@ describe('memory store picker — the listing', () => {
 
     fireEvent.click(picker)
     const options = (await screen.findAllByRole('option')).map(o => o.textContent)
-    expect(options).toEqual([`${i18nT('memoryPage.global_memory')} ${i18nT('memoryPage.global_users')}`, CREW_STORE, UNREAD_STORE])
+    expect(options).toEqual([i18nT('memoryPage.global_memory'), CREW_STORE, UNREAD_STORE])
   })
 
   it('names the V2 owner while re-reading every card under the selected store', async () => {
@@ -239,7 +239,7 @@ describe('memory store picker — the listing', () => {
     await waitFor(() => expect(api.memoryBackups).toHaveBeenCalledWith(undefined))
     vi.clearAllMocks()
 
-    await pickStore(picker, `finance-reviewer ${i18nT('memoryPage.bot_users', { name: 'finance-reviewer' })}`)
+    await pickStore(picker, 'finance-reviewer')
     await waitFor(() => expect(screen.getByRole('combobox', { name: PICKER_LABEL })).toHaveAttribute('title', 'finance-reviewer'))
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Profile' }), { button: 0, ctrlKey: false })
 
@@ -291,6 +291,18 @@ describe('memory store picker — the listing', () => {
     await waitFor(() => expect(api.memoryPreferences).toHaveBeenCalledWith(undefined))
     expect(api.memoryPreferences).not.toHaveBeenCalledWith(expect.any(String))
     expect(api.memoryBackups).not.toHaveBeenCalledWith(expect.any(String))
+  })
+
+  it.each([
+    { reason: 'zzq-damaged-row', shown: 'This database could not be opened. Nothing is shown from another store.', hidden: /^No database yet/ },
+    { reason: undefined, shown: /^No database yet/, hidden: 'This database could not be opened. Nothing is shown from another store.' },
+  ])('tells a store that could not be read from one never written: $reason', async ({ reason, shown, hidden }) => {
+    api.memoryStores.mockResolvedValue({ stores: [{ ...STORES[0], exists: false, unavailable_reason: reason }], active: 'default' })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    expect(await screen.findByText(shown)).toBeInTheDocument()
+    expect(screen.queryByText(hidden)).toBeNull()
+    // The error's own words stay out of this notice.
+    expect(screen.queryByText(/zzq-damaged-row/)).toBeNull()
   })
 })
 

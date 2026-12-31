@@ -23,10 +23,12 @@
  * how an approval reaches the OS) and `hooks/websocket/turnCompletion.ts`
  * (chat finished).
  */
+import { sliceCodePoints } from '../utils/codePoints'
 import { isEmbeddedPane } from './embedded'
 import { parseLoopbackOriginPort } from './tunnelOrigin'
-import { appPathname } from './basePath'
+import { appPathname, isRelayedPane } from './basePath'
 import { isElectron } from './electron'
+import { relayedHostOrigin } from './relayHubOrigin'
 
 export const NATIVE_NOTIFY_TYPE = 'mc-native-notify'
 export const NATIVE_NOTIFY_VERSION = 1
@@ -49,6 +51,18 @@ export interface NativeNotifyOptions {
    * the push banner's destination. Not relayed.
    */
   data?: { url?: string }
+  /**
+   * Names the banner for `closeNativeNotifications`, so it can be taken down
+   * once what it announces is settled (a decided approval). Only a banner made
+   * with the constructor (the desktop app, a browser without a service worker)
+   * can be. Not relayed.
+   */
+  closeKey?: string
+  /**
+   * Which post under `closeKey` this banner is (a permission row's `mid`), for
+   * a subject that a later post can take over. Not relayed.
+   */
+  closeVersion?: string
 }
 
 /** Wire shape a pane posts to its parent. */
@@ -78,6 +92,9 @@ export interface NativeNotifyEnvelope {
  */
 export function relayTargetOrigin(): string | null {
   if (!isEmbeddedPane()) return null
+  // A relayed pane has no referrer (the relay sends no-referrer) and a hub that
+  // is not on loopback: it posts back to the origin the hub's own model came from.
+  if (isRelayedPane()) return relayedHostOrigin()
   try {
     if (appPathname().startsWith('/embed/')) return null
     if (!document.referrer) return null
@@ -118,9 +135,9 @@ export function postNativeNotification(title: string, options: NativeNotifyOptio
       const envelope: NativeNotifyEnvelope = {
         type: NATIVE_NOTIFY_TYPE,
         v: NATIVE_NOTIFY_VERSION,
-        title: String(title).slice(0, NATIVE_NOTIFY_MAX_TITLE),
-        body: String(options.body ?? '').slice(0, NATIVE_NOTIFY_MAX_BODY),
-        tag: String(options.tag ?? '').slice(0, NATIVE_NOTIFY_MAX_TAG),
+        title: sliceCodePoints(String(title), 0, NATIVE_NOTIFY_MAX_TITLE),
+        body: sliceCodePoints(String(options.body ?? ''), 0, NATIVE_NOTIFY_MAX_BODY),
+        tag: sliceCodePoints(String(options.tag ?? ''), 0, NATIVE_NOTIFY_MAX_TAG),
         silent,
       }
       window.parent?.postMessage(envelope, target)
@@ -130,7 +147,52 @@ export function postNativeNotification(title: string, options: NativeNotifyOptio
     return
   }
   if (typeof Notification === 'undefined') return
-  deliverNativeNotification(title, { ...options, silent })
+  const { closeKey, closeVersion, ...shown } = options
+  deliverNativeNotification(title, { ...shown, silent }, closeKey, closeVersion)
+}
+
+// Constructor-made banners by `closeKey`, each with its `closeVersion`. A
+// banner leaves when it closes, by `closeNativeNotifications`, a click or the OS.
+const openBanners = new Map<string, Map<Notification, string | undefined>>()
+
+/** Stop tracking banners a new one with the same *tag* replaced: the OS already
+ *  took them down without a `close` event, and closing one could take down
+ *  the banner that replaced it. */
+function forgetReplacedBanners(tag: string): void {
+  for (const [closeKey, banners] of openBanners) {
+    for (const banner of banners.keys()) if (banner.tag === tag) banners.delete(banner)
+    if (banners.size === 0) openBanners.delete(closeKey)
+  }
+}
+
+function keepBanner(banner: Notification, closeKey: string, closeVersion: string | undefined): void {
+  const banners = openBanners.get(closeKey) ?? new Map<Notification, string | undefined>()
+  openBanners.set(closeKey, banners.set(banner, closeVersion))
+  banner.addEventListener('close', () => {
+    banners.delete(banner)
+    if (banners.size === 0 && openBanners.get(closeKey) === banners) openBanners.delete(closeKey)
+  })
+}
+
+/**
+ * Close the banners posted under *closeKey*, so a settled subject (a decided
+ * approval) does not stay in the OS notification list. Given a *closeVersion*,
+ * a banner posted with a different one stays: a later post took the subject
+ * over (a new request under a retired card's id). Never throws.
+ */
+export function closeNativeNotifications(closeKey: string, closeVersion?: string): void {
+  const banners = openBanners.get(closeKey)
+  if (!banners) return
+  for (const [banner, bannerVersion] of banners) {
+    if (closeVersion && bannerVersion && closeVersion !== bannerVersion) continue
+    banners.delete(banner)
+    try {
+      banner.close()
+    } catch {
+      /* already gone */
+    }
+  }
+  if (banners.size === 0 && openBanners.get(closeKey) === banners) openBanners.delete(closeKey)
 }
 
 /**
@@ -148,10 +210,12 @@ export function postNativeNotification(title: string, options: NativeNotifyOptio
  * errors: an uncaught throw on the WebSocket message path kills the rest of the
  * handler, and an unsupported platform is not the caller's problem.
  */
-function deliverNativeNotification(title: string, options: NotificationOptions): void {
+function deliverNativeNotification(title: string, options: NotificationOptions, closeKey?: string, closeVersion?: string): void {
   const withConstructor = () => {
     try {
-      new Notification(title, options)
+      const banner = new Notification(title, options)
+      if (options.tag) forgetReplacedBanners(options.tag)
+      if (closeKey) keepBanner(banner, closeKey, closeVersion)
     } catch {
       /* unsupported platform */
     }
@@ -188,9 +252,9 @@ export function parseNativeNotifyEnvelope(data: unknown): NativeNotifyEnvelope |
   return {
     type: NATIVE_NOTIFY_TYPE,
     v: NATIVE_NOTIFY_VERSION,
-    title: d.title.slice(0, NATIVE_NOTIFY_MAX_TITLE),
-    body: d.body.slice(0, NATIVE_NOTIFY_MAX_BODY),
-    tag: d.tag.slice(0, NATIVE_NOTIFY_MAX_TAG),
+    title: sliceCodePoints(d.title, 0, NATIVE_NOTIFY_MAX_TITLE),
+    body: sliceCodePoints(d.body, 0, NATIVE_NOTIFY_MAX_BODY),
+    tag: sliceCodePoints(d.tag, 0, NATIVE_NOTIFY_MAX_TAG),
     silent: d.silent,
   }
 }

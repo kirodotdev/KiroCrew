@@ -18,6 +18,8 @@ export interface PublicPrincipal {
   id: string
   kind: PrincipalKind
   display: DisplaySnapshot
+  /** Only on a message row's author stamp (`author_stamp`); the edit rule reads it. */
+  provider?: string
 }
 
 export type AttributionAvailability = 'recorded' | 'legacy_missing' | 'unattributed'

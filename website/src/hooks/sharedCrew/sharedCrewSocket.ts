@@ -7,13 +7,16 @@
  * frame, can never move an item backwards or show it twice. On every (re)open the
  * HTTP reads are invalidated and refetched (the typing lease among them, so a
  * reconnecting tab learns who is typing), and the next frames are authoritative.
- * Nothing here ever resubmits a send.
+ * Nothing here ever resubmits a send. The client frames are activity and kept
+ * drafts; the gateway forgets a socket's kept drafts when it closes, so each
+ * (re)open sends them again.
  */
 import type { QueryClient } from '@tanstack/react-query'
 import { noteSendRevision, sendStateQueryKey } from '../../api/sendRace'
-import type { Activity, MemoryChange, SendState, SharedCrewActivityFrame, SharedCrewServerFrame, TypingLease } from '../../api/sharedCrew'
+import type { Activity, MemoryChange, SendState, SharedCrewActivityFrame, SharedCrewKeptDraftFrame, SharedCrewServerFrame, TypingLease } from '../../api/sharedCrew'
 import { requestRefresh } from '../../lib/pollRule'
 import { SHARED_CREW_MODE_KEY, mergeDecision, mergeWork, type DecisionsResponse, type PresenceResponse, type WorkListResponse } from '../../api/sharedCrewUi'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 export const sharedCrewKeys = {
   all: ['shared-crew'] as const,
@@ -33,6 +36,8 @@ export const sharedCrewKeys = {
 /** The People read's id in `lib/pollRule` and the shortest gap between its pushed re-reads. */
 export const PEOPLE_POLL_ID = 'shared-crew:people'
 export const PEOPLE_REFRESH_MS = 2_000
+/** Work starting or ending moves the running counts a queued send shows. */
+export const CAPACITY_POLL_ID = 'shared-crew:capacity'
 
 /** How many recent memory changes the cache keeps, newest first. */
 export const MEMORY_CHANGES_KEPT = 20
@@ -69,6 +74,7 @@ export function applySharedCrewFrame(queryClient: QueryClient, data: unknown): v
       const work = frame.work
       if (!work?.work_id) return
       requestRefresh(queryClient, PEOPLE_POLL_ID, sharedCrewKeys.people, PEOPLE_REFRESH_MS)
+      requestRefresh(queryClient, CAPACITY_POLL_ID, sharedCrewKeys.capacity, PEOPLE_REFRESH_MS)
       // The chat reads its work list by tab key; the record names its session.
       const keys = new Set([work.session_key, frame.slot_key].filter((k): k is string => !!k))
       for (const key of keys) {
@@ -108,6 +114,9 @@ export function applySharedCrewFrame(queryClient: QueryClient, data: unknown): v
     case 'shared_crew.people':
       requestRefresh(queryClient, PEOPLE_POLL_ID, sharedCrewKeys.people, PEOPLE_REFRESH_MS)
       return
+    case 'shared_crew.kept_draft_refused':
+      if (frame.session_key) noteKeptDraftRefused(frame.session_key)
+      return
     case 'shared_crew.memory_change': {
       const change = frame.change
       if (!change || typeof change.new !== 'string') return
@@ -132,9 +141,12 @@ export function typingLeaseOf(raw: TypingLease): TypingLease {
   }
 }
 
-/** A (re)opened socket: read server truth again; frames after this are current. */
+/** A (re)opened socket: read server truth again; frames after this are current.
+ *  The new connection holds no kept draft yet, so this tab's are sent again. */
 export function onSharedCrewSocketOpen(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: sharedCrewKeys.all }, { cancelRefetch: false })
+  if (refusedKeptDrafts.size) { refusedKeptDrafts.clear(); notifyRefusals() }
+  for (const sessionKey of keptDrafts.keys()) sendKeptDraft(sessionKey, true)
 }
 
 type Sender = (payload: object) => void
@@ -144,15 +156,99 @@ let sender: Sender | null = null
 export function setSharedCrewSender(next: Sender | null): void {
   sender = next
 }
+registerModuleStateReset(() => setSharedCrewSender(null))
+
+/** Sessions this tab keeps a draft in, each with the holders that keep it. */
+const keptDrafts = new Map<string, Set<object>>()
+/** Held sessions the gateway refused because it was full: not held there yet. */
+const refusedKeptDrafts = new Set<string>()
+/** Each holder's handler for a refusal of a session it holds. */
+const refusalHandlers = new Map<object, (sessionKey: string) => void>()
+registerModuleStateReset(() => { keptDrafts.clear(); refusedKeptDrafts.clear(); refusalHandlers.clear() })
+
+/** Called with each session *holder* holds that the gateway refuses; `null` stops it. */
+export function onKeptDraftRefused(holder: object, handler: ((sessionKey: string) => void) | null): void {
+  if (handler) refusalHandlers.set(holder, handler)
+  else refusalHandlers.delete(holder)
+}
+
+const refusalWatchers = new Set<() => void>()
+const notifyRefusals = () => { for (const watch of refusalWatchers) watch() }
+
+/** Watch which held sessions stand refused (`useSyncExternalStore`). */
+export function watchKeptDraftRefusals(watch: () => void): () => void {
+  refusalWatchers.add(watch)
+  return () => { refusalWatchers.delete(watch) }
+}
+
+/** Whether the gateway refused this tab's last hold of *sessionKey* and it is not asked again yet. */
+export function keptDraftRefused(sessionKey: string): boolean {
+  return refusedKeptDrafts.has(sessionKey)
+}
+
+/** The gateway refused a kept draft: send it again once this tab frees room. */
+function noteKeptDraftRefused(sessionKey: string): void {
+  const holders = keptDrafts.get(sessionKey)
+  if (!holders) return
+  refusedKeptDrafts.add(sessionKey)
+  notifyRefusals()
+  for (const holder of holders) refusalHandlers.get(holder)?.(sessionKey)
+}
+
+function retryRefusedKeptDrafts(): void {
+  if (!refusedKeptDrafts.size) return
+  for (const sessionKey of [...refusedKeptDrafts]) {
+    refusedKeptDrafts.delete(sessionKey)
+    sendKeptDraft(sessionKey, true)
+  }
+  notifyRefusals()
+}
+
+function sendKeptDraft(sessionKey: string, open: boolean): void {
+  const frame: SharedCrewKeptDraftFrame = { type: 'shared_crew.kept_draft', session_key: sessionKey, draft: open ? 'open' : 'empty' }
+  sender?.(frame)
+}
+
+/**
+ * Hold (*open*) or release *holder*'s kept draft in one session. The session
+ * reads as drafting while any holder keeps it, with no idle lapse, so only the
+ * first hold and the last release send a frame. Carries no draft text.
+ */
+export function keepDraft(holder: object, sessionKey: string, open: boolean): void {
+  if (!sessionKey) return
+  const holders = keptDrafts.get(sessionKey)
+  if (open) {
+    if (holders) {
+      holders.add(holder)
+      // A refused session is not held yet, so a new report asks again.
+      if (refusedKeptDrafts.delete(sessionKey)) { sendKeptDraft(sessionKey, true); notifyRefusals() }
+      return
+    }
+    keptDrafts.set(sessionKey, new Set([holder]))
+    sendKeptDraft(sessionKey, true)
+    return
+  }
+  if (!holders?.delete(holder) || holders.size) return
+  keptDrafts.delete(sessionKey)
+  sendKeptDraft(sessionKey, false)
+  if (refusedKeptDrafts.delete(sessionKey)) notifyRefusals()
+  else retryRefusedKeptDrafts()
+}
+
+/** Release every kept draft *holder* holds (its page went away). */
+export function releaseKeptDrafts(holder: object): void {
+  for (const sessionKey of [...keptDrafts.keys()]) keepDraft(holder, sessionKey, false)
+}
 
 /**
  * Report this tab's activity in one session. The frame names no principal and
  * carries no text: the server stamps the connection's verified actor.
  */
-export function sendActivity(sessionKey: string, activity: Activity, { draftEmpty = false }: { draftEmpty?: boolean } = {}): boolean {
+export function sendActivity(sessionKey: string, activity: Activity, { draftEmpty = false, draftOpen = false }: { draftEmpty?: boolean; draftOpen?: boolean } = {}): boolean {
   if (!sender || !sessionKey) return false
   const frame: SharedCrewActivityFrame = { type: 'shared_crew.activity', session_key: sessionKey, activity }
   if (draftEmpty) frame.draft = 'empty'
+  else if (draftOpen) frame.draft = 'open'
   sender(frame)
   return true
 }

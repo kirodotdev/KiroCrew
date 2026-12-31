@@ -122,7 +122,10 @@ def _reset_thread_board():
     one left over would keep the next test's board from moving. The canvas of a
     channel's Conductor work (``board.canvas``) is keyed by channel: a pointer, a
     refusal or a section left over would make the next test edit an old canvas, or
-    none. Looked up in
+    none. The board package's crew-log subscription (``board._bus``) is taken on the
+    event loop of whichever test first prepared a workspace or read a board: left
+    over, its loop is closed and ``board.subscribe()`` returns early on it, so the
+    next test that subscribes is told of no ledger write. Looked up in
     ``sys.modules`` so a run that never imported them pays nothing.
     """
 
@@ -137,6 +140,11 @@ def _reset_thread_board():
         canvas = sys.modules.get("kiro_crew.slack.code_channels.board.canvas")
         if canvas is not None:
             canvas.reset_for_tests()
+        board = sys.modules.get("kiro_crew.slack.code_channels.board")
+        subscription = getattr(board, "_bus", None)
+        if subscription is not None and subscription["dispose"] is not None:
+            subscription["dispose"]()
+            subscription["dispose"] = subscription["loop"] = None
 
     clear()
     try:
@@ -165,6 +173,29 @@ def _no_board_host_name_lookup(_floor_monkeypatch) -> None:
         lambda: ("suite-host.invalid", "suite-host"),
         raising=True,
     )
+
+
+@per_test_guard
+def _reset_board_short_home_memo():
+    """Forget the board scrubber's 8.3 short spellings of the home.
+
+    ``board.model._SHORT_HOME_MEMO`` keeps ``GetShortPathNameW``'s last answer for the
+    home, keyed by its long spellings. Tests reuse homes and stub the lookup, so an
+    answer one test left would be read by the next. Looked up in ``sys.modules`` so a
+    run that never imported the board pays nothing.
+    """
+
+    def clear() -> None:
+        module = sys.modules.get("kiro_crew.slack.code_channels.board.model")
+        memo = getattr(module, "_SHORT_HOME_MEMO", None)
+        if memo is not None:
+            memo.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
 
 
 @per_test_guard
@@ -235,6 +266,31 @@ def _reset_thread_openers():
 
 
 @per_test_guard
+def _reset_permission_cards():
+    """Forget who opened which turn and every waiting permission card.
+
+    ``kiro_crew.slack.permission_cards`` keeps three process-global records, and its
+    ``reset()`` clears all of them: ``_openers`` (the owner's Slack message that
+    opened a session's running turn), ``_waiting`` (the cards waiting for a press)
+    and ``_posted_by_turn`` (how many cards a turn has posted). The Slack doors fill
+    the first on every routed message, and tests reuse session keys, so each starts
+    with none. Looked up in ``sys.modules`` so a run that never imported it pays
+    nothing.
+    """
+
+    def clear() -> None:
+        module = sys.modules.get("kiro_crew.slack.permission_cards")
+        if module is not None:
+            module.reset()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_channel_handler_locks(_floor_monkeypatch):
     """A channel's claim lock binds to the loop that first contends it; each test has its own."""
     from kiro_crew.slack import channel_handler
@@ -256,6 +312,8 @@ def _enterprise_bypass(_floor_monkeypatch) -> None:
     _floor_monkeypatch.setattr("kiro_crew.slack.enterprise._validated_team_id", "TTEST")
     _floor_monkeypatch.setattr("kiro_crew.slack.enterprise._validated_enterprise_id", "ETEST")
     _floor_monkeypatch.setattr("kiro_crew.slack.enterprise._allowed_team_ids", {"TTEST"})
+    # No Slack connection is up until a test's own connect says so.
+    _floor_monkeypatch.setattr("kiro_crew.slack.enterprise._workspace_connected", False)
 
 
 @per_test_guard

@@ -19,13 +19,16 @@ import asyncio
 import os
 import re
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from chat_test_helpers import _make_state
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
+from kiro_crew.dashboard.channel_slots import reconcile_channel_slots
 from kiro_crew.messaging import auto_title
 from kiro_crew.messaging.driver import strip_steering_markers
+from kiro_crew.telegram.dispatch.turn_engine import _persist_turn
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import finished
 
@@ -75,6 +78,29 @@ class _Provider:
 
     async def reject_tool(self, request_id):
         self.rejected.append(request_id)
+
+
+class _BilledOnCloseProvider(_Provider):
+    """A title stream that never ends on its own; its backend bills the prompt as
+    it ends, which only the session handle's close of the cut turn makes happen."""
+
+    def __init__(self, late_credits: float) -> None:
+        super().__init__()
+        self.last_prompt_stats = SimpleNamespace(credits=0.0)
+        self._late_credits = late_credits
+        self._open = False
+
+    async def stream(self, message, timeout=120.0):
+        self.prompts.append(message)
+        self.last_prompt_stats = SimpleNamespace(credits=0.0)
+        self._open = True
+        await asyncio.Event().wait()
+        yield _ev(EVENT_COMPLETE)  # pragma: no cover - the budget cuts the wait above
+
+    async def close_abandoned_turn(self) -> None:
+        if self._open:
+            self._open = False
+            self.last_prompt_stats.credits += self._late_credits
 
 
 class _Sessions:
@@ -290,18 +316,20 @@ class TestManualTitleWins:
 
     @pytest.mark.asyncio
     async def test_a_title_from_before_a_restart_is_not_overwritten(self, audits):
-        """The PERSISTED guard, which is the one that survives a restart.
+        """The PERSISTED guard, which is the one another process cannot get past.
 
         After a restart the claim tracker is empty, so the in-process guard above
-        is blind and the claim is taken again. The record itself still carries the
-        name, and ``update_metadata_if``'s guard refuses under the lock.
+        is blind and the claim is taken again. A name already on the record at the
+        pin spends no turn (``test_auto_title_named_record_no_turn.py``); this one
+        lands from another process while the turn streams, so only
+        ``update_metadata_if``'s guard, under the lock, can refuse it.
 
         Mutation: write with an unguarded ``set_title``/``update_metadata`` (or
-        ignore the returned ``applied``) — red, because a manual title made in an
-        earlier process is silently replaced, on the transcript AND on the
+        ignore the returned ``applied``) — red, because a manual title made in
+        another process is silently replaced, on the transcript AND on the
         channel.
         """
-        log = _Log({"title": "Quarterly review"})
+        log = _Log(becomes={"created_at": _Log.STAMP, "title": "Quarterly review"})
         renamed: list[str] = []
         assert auto_title.try_claim(_KEY) is True  # ← the restart: no memory of it
         title = await _call(
@@ -779,10 +807,13 @@ class TestDeletedDuringTheTurn:
         claim: releasing it spends another naming turn on a conversation that
         does not need one.
 
+        The name lands after the pin, so the turn runs and the write is refused.
+
         Mutation: release the claim unconditionally on refusal -- red.
         """
         assert auto_title.try_claim(_KEY) is True
-        log = _Log({"title": "Chosen by hand", "created_at": "2026-09-20T05:00:00.100000+00:00"})
+        stamp = "2026-09-20T05:00:00.100000+00:00"
+        log = _Log({"created_at": stamp}, becomes={"title": "Chosen by hand", "created_at": stamp})
         title = await _call(_Sessions(_title_provider()), log, _KEY, "u", "a", source="telegram")
         assert title == ""
         assert log.meta["title"] == "Chosen by hand"  # untouched
@@ -901,13 +932,32 @@ class TestTurn:
         seen: dict = {}
         real = auto_title.background_turn
 
-        def _spy(sessions, *, task, agent=None):
+        def _spy(sessions, *, task, **kwargs):
             seen["task"] = task
-            return real(sessions, task=task, agent=agent)
+            return real(sessions, task=task, **kwargs)
 
         monkeypatch.setattr(auto_title, "background_turn", _spy)
         await _call(_Sessions(_title_provider()), None, _KEY, "u", "a", source="telegram")
         assert seen["task"] == "telegram_auto_title"
+
+    @pytest.mark.asyncio
+    async def test_the_turn_ends_on_a_fresh_conversation(self, audits, monkeypatch):
+        """The title prompt is self-contained, so it must not ride the shared
+        background conversation: without the flag it resends that conversation's
+        earlier turns and leaves its own for the next caller.
+
+        Mutation: drop ``fresh_conversation=True`` -- red.
+        """
+        seen: dict = {}
+        real = auto_title.background_turn
+
+        def _spy(sessions, *, task, **kwargs):
+            seen.update(kwargs)
+            return real(sessions, task=task, **kwargs)
+
+        monkeypatch.setattr(auto_title, "background_turn", _spy)
+        await _call(_Sessions(_title_provider()), None, _KEY, "u", "a", source="telegram")
+        assert seen.get("fresh_conversation") is True
 
     @pytest.mark.asyncio
     async def test_the_prompt_is_bounded_on_both_sides(self, audits):
@@ -924,16 +974,18 @@ class TestTurn:
         assert "a" * (auto_title.TITLE_INPUT_CHARS + 1) not in prompt
 
     @pytest.mark.asyncio
-    async def test_a_skip_verdict_releases_the_claim(self, audits):
+    @pytest.mark.parametrize("verdict", ["SKIP", "“SKIP”"])
+    async def test_a_skip_verdict_releases_the_claim(self, audits, verdict):
         """Mutation: drop the ``release_claim`` on the SKIP branch — red.
 
         A conversation that was not nameable YET must be nameable at its next
-        exchange; keeping the claim leaves it on the fallback name forever.
+        exchange; keeping the claim leaves it on the fallback name forever. A
+        verdict in curly quotes is the same verdict, not a name.
         """
         auto_title.try_claim(_KEY)
         renamed: list[str] = []
         title = await _call(
-            _Sessions(_Provider([_ev(EVENT_TEXT_CHUNK, text="SKIP"), _ev(EVENT_COMPLETE)])),
+            _Sessions(_Provider([_ev(EVENT_TEXT_CHUNK, text=verdict), _ev(EVENT_COMPLETE)])),
             _Log(),
             _KEY,
             "hi",
@@ -982,6 +1034,28 @@ class TestTurn:
         assert title == ""
         assert "title" not in log.meta  # the abandoned turn wrote nothing
         assert auto_title.is_titled(_KEY) is False
+
+    @pytest.mark.asyncio
+    async def test_a_turn_cut_by_its_budget_is_billed_under_its_task(self, audits, monkeypatch):
+        """The cut turn's credits arrive only as its close ends it, after the budget."""
+        # The stream waits on an event nobody sets, so the budget always cuts it.
+        monkeypatch.setattr(
+            auto_title, "TITLE_TURN_TIMEOUT_SECS", 0.01  # flake-ok: the stream never ends
+        )
+        auto_title.try_claim(_KEY)
+        sessions = _Sessions(_BilledOnCloseProvider(late_credits=1.5))
+        with patch(
+            "kiro_crew.dashboard.handlers.usage.persist_token_record_async",
+            new_callable=AsyncMock,
+        ) as persist:
+            title = await _call(sessions, _Log(), _KEY, "u", "a", source="telegram")
+
+        assert title == ""
+        assert auto_title.is_titled(_KEY) is False
+        assert sessions.released == [sessions.acquired[0]]
+        assert persist.await_count == 1
+        assert persist.await_args.kwargs["surface"] == "bg:telegram_auto_title"
+        assert persist.await_args.args[2].credits == 1.5
 
     @pytest.mark.asyncio
     async def test_a_transcript_write_failure_still_renames_the_channel(self, audits):
@@ -1161,6 +1235,56 @@ class TestPromptIsolation:
 
 
 # ──────────────────────────────────────────────────────────────────────
+# The owner's title instructions
+# ──────────────────────────────────────────────────────────────────────
+class TestTitleInstructions:
+    """``dashboard.title_instructions`` names a channel conversation too."""
+
+    _STYLE = "Lead with the repo name, then a verb"
+
+    @staticmethod
+    def _use_config(monkeypatch, **dashboard):
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.sections import DashboardConfig
+
+        cfg = KiroCrewConfig(dashboard=DashboardConfig(**dashboard))
+        monkeypatch.setattr(KiroCrewConfig, "load", staticmethod(lambda: cfg))
+
+    @pytest.mark.asyncio
+    async def test_the_instructions_reach_the_naming_turn_before_the_skip_rule(
+        self, audits, monkeypatch
+    ):
+        """Mutation: build the prompt without ``_title_instructions()`` -- red."""
+        self._use_config(monkeypatch, title_instructions=self._STYLE)
+        provider = _title_provider()
+        await _call(_Sessions(provider), None, _KEY, "u", "a", source="telegram")
+        prompt = provider.prompts[0]
+        # The preamble names the tags too; the tagged user side opens on its own line.
+        instruction = prompt.split(f"\n<conv-{_token(prompt)}-user>")[0]
+        assert self._STYLE in instruction
+        assert instruction.index(self._STYLE) < instruction.index(auto_title.TITLE_SKIP_VERDICT)
+        assert auto_title._TITLE_REPLY_LIMITS in instruction
+        assert "3-6 words" not in prompt
+
+    @pytest.mark.asyncio
+    async def test_unset_instructions_keep_the_built_in_style(self, audits, monkeypatch):
+        self._use_config(monkeypatch)
+        provider = _title_provider()
+        await _call(_Sessions(provider), None, _KEY, "u", "a", source="telegram")
+        assert "3-6 words" in provider.prompts[0]
+        assert "Title style" not in provider.prompts[0]
+
+    def test_a_failed_config_read_names_in_the_built_in_style(self, monkeypatch):
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        def _broken_load():
+            raise OSError("config unreadable")
+
+        monkeypatch.setattr(KiroCrewConfig, "load", staticmethod(_broken_load))
+        assert auto_title._title_instructions() == ""
+
+
+# ──────────────────────────────────────────────────────────────────────
 # Prompt and title cleaning
 # ──────────────────────────────────────────────────────────────────────
 class TestCleaning:
@@ -1210,6 +1334,27 @@ class TestCleaning:
         """A CRLF reply stored ``Fix login bug"\\r``: the closing quote stayed
         because the ``\\r`` after it was not in the strip set. Mutation: drop
         ``\\r`` from the strip set -- red."""
+        assert auto_title.clean_title(raw) == expected
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("“Fix login bug”", "Fix login bug"),
+            ("‘Fix login bug’", "Fix login bug"),
+            ("「デプロイ手順」", "デプロイ手順"),
+            ("『デプロイ手順』", "デプロイ手順"),
+            ("《部署网关》", "部署网关"),
+            ("部署网关。", "部署网关"),
+            ("部署网关．", "部署网关"),
+            ("“SKIP”", ""),
+            ("「SKIP」", ""),
+        ],
+    )
+    def test_curly_and_cjk_wrapping_is_trimmed_like_the_dashboard_title(self, raw, expected):
+        """A zh/ja reply wraps its name in curly or corner quotes and ends it
+        with a full-width stop; the channel title trims the same set the
+        dashboard title does, so the quotes are not stored and a quoted SKIP is
+        the verdict. Mutation: strip only ``"'. \\t\\r`` -- red on every row."""
         assert auto_title.clean_title(raw) == expected
 
     @pytest.mark.parametrize(
@@ -1442,3 +1587,221 @@ class TestLock:
         assert inner2 is not inner1
         assert log1.meta["title"] == "Deploy the gateway"
         assert log2.meta["title"] == "Deploy the gateway"
+
+
+# ──────────────────────────────────────────────────────────────────────
+# A conversation the model cannot name costs few turns and stays nameable
+# ──────────────────────────────────────────────────────────────────────
+def _reply_provider(reply: str) -> _Provider:
+    return _Provider([_ev(EVENT_TEXT_CHUNK, text=reply), _ev(EVENT_COMPLETE)])
+
+
+#: User texts that name no topic and are no small talk, so each gets its naming turn.
+_VAGUE = "can you look at this"
+
+
+async def _exchange(sessions, log, text: str = _VAGUE) -> str | None:
+    """One exchange as a channel runs it: peek and claim, then the naming turn.
+
+    ``None`` when no naming turn starts.
+    """
+    if auto_title.is_titled(_KEY) or not auto_title.try_claim(_KEY):
+        return None
+    return await _call(sessions, log, _KEY, text, "Hello! What can I do?", source="telegram")
+
+
+class TestSmallTalk:
+    """An exchange whose user text states no topic is neither asked about nor counted."""
+
+    @pytest.mark.asyncio
+    async def test_small_talk_spends_no_turn_and_no_try(self, audits):
+        """Mutation: drop the small-talk check -- red: a turn and a count per greeting."""
+        provider = _reply_provider("SKIP")
+        sessions, log = _Sessions(provider), _Log()
+        for text in ("hi", "you there?", "one sec", "thanks!", "<@U0BOT> good morning", "你好"):
+            assert await _exchange(sessions, log, text) == ""
+            assert not auto_title.is_titled(_KEY), text
+        assert provider.prompts == []
+        assert _KEY not in auto_title._unnamed
+
+    @pytest.mark.asyncio
+    async def test_a_chat_that_opens_with_small_talk_is_named_at_its_topic(self, audits):
+        """Mutation: ask about and count every exchange -- red: the five tries go first."""
+        sessions, log = _Sessions(_reply_provider("SKIP")), _Log()
+        for text in ("hi", "you there?", "ok cool", "one sec", "thanks"):
+            assert await _exchange(sessions, log, text) == ""
+        titled = await _exchange(_Sessions(_title_provider()), log, "the nightly deploy fails")
+        assert titled == "Deploy the gateway"
+        assert log.meta["title"] == "Deploy the gateway"
+
+    @pytest.mark.asyncio
+    async def test_a_go_ahead_is_asked_about(self, audits):
+        """The reply to "ok" may be the work, so the exchange can name the chat."""
+        for text in ("ok", "yes", "go ahead"):
+            auto_title.reset()
+            assert await _exchange(_Sessions(_title_provider()), _Log(), text) == (
+                "Deploy the gateway"
+            ), text
+
+
+class TestGrowingGaps:
+    """The tries of a conversation the model cannot name come at growing gaps, for good."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reply", ["SKIP", "I cannot name this conversation yet."])
+    async def test_the_tries_back_off_and_never_end(self, audits, reply):
+        """Mutation: drop the due check -- red: a turn per exchange.
+        Mutation: stop after the eager tries -- red: no turn at 8, 16, 32 and 64."""
+        provider = _reply_provider(reply)
+        sessions, log = _Sessions(provider), _Log()
+        asked = []
+        for exchange in range(1, 71):
+            before = len(provider.prompts)
+            assert await _exchange(sessions, log) == ""
+            # The claim is not held past the exchange, so nothing else under the key waits on it.
+            assert not auto_title.is_titled(_KEY)
+            if len(provider.prompts) > before:
+                asked.append(exchange)
+        assert asked == [1, 2, 3, 4, 5, 8, 16, 32, 64]
+        assert "title" not in log.meta
+
+    @pytest.mark.asyncio
+    async def test_a_topic_after_the_eager_tries_is_named(self, audits):
+        """Mutation: stop after the eager tries -- red: the chat is never named."""
+        sessions, log = _Sessions(_reply_provider("SKIP")), _Log()
+        for _ in range(auto_title.TITLE_EAGER_TRIES):
+            assert await _exchange(sessions, log) == ""
+        named = [await _exchange(_Sessions(_title_provider()), log) for _ in range(3)]
+        assert named == ["", "", "Deploy the gateway"]
+        assert log.meta["title"] == "Deploy the gateway"
+        assert _KEY not in auto_title._unnamed
+
+    @pytest.mark.asyncio
+    async def test_a_failed_try_after_a_gap_is_asked_again_at_the_next_exchange(self, audits):
+        """A failure is no verdict: it must not cost the chat its next eight exchanges."""
+        sessions, log = _Sessions(_reply_provider("SKIP")), _Log()
+        for _ in range(7):
+            assert await _exchange(sessions, log) == ""
+        assert await _exchange(_Sessions(_Provider(raises=RuntimeError("hiccup"))), log) == ""
+        assert await _exchange(_Sessions(_title_provider()), log) == "Deploy the gateway"
+
+    @pytest.mark.asyncio
+    async def test_a_transient_failure_does_not_count(self, audits):
+        provider = _Provider(raises=RuntimeError("backend hiccup"))
+        sessions, log = _Sessions(provider), _Log()
+        for _ in range(auto_title.TITLE_EAGER_TRIES + 2):
+            assert await _exchange(sessions, log) == ""
+        assert not auto_title.is_titled(_KEY)
+        assert len(provider.prompts) == auto_title.TITLE_EAGER_TRIES + 2
+
+    @pytest.mark.asyncio
+    async def test_an_empty_reply_does_not_count(self, audits):
+        provider = _Provider([_ev(EVENT_COMPLETE)])
+        sessions, log = _Sessions(provider), _Log()
+        for _ in range(auto_title.TITLE_EAGER_TRIES + 2):
+            assert await _exchange(sessions, log) == ""
+        assert not auto_title.is_titled(_KEY)
+        assert len(provider.prompts) == auto_title.TITLE_EAGER_TRIES + 2
+
+    @pytest.mark.asyncio
+    async def test_a_name_within_the_eager_tries_lands_and_drops_the_count(self, audits):
+        sessions, log = _Sessions(_reply_provider("SKIP")), _Log()
+        for _ in range(auto_title.TITLE_EAGER_TRIES - 1):
+            assert await _exchange(sessions, log) == ""
+        assert not auto_title.is_titled(_KEY)
+        titled = await _exchange(_Sessions(_title_provider()), log)
+        assert titled == "Deploy the gateway"
+        assert log.meta["title"] == "Deploy the gateway"
+        assert _KEY not in auto_title._unnamed
+
+    @pytest.mark.asyncio
+    async def test_a_manual_rename_during_a_gap_still_wins(self, audits):
+        """A rename is the person's, and no naming turn overwrites it."""
+        provider = _reply_provider("SKIP")
+        sessions, log = _Sessions(provider), _Log()
+        for _ in range(auto_title.TITLE_EAGER_TRIES):
+            await _exchange(sessions, log)
+        auto_title.mark_titled(_KEY, auto_title.TITLE_KIND_MANUAL)
+        assert await _exchange(_Sessions(_title_provider()), log) is None
+        assert auto_title.titled_kind(_KEY) == auto_title.TITLE_KIND_MANUAL
+        assert "title" not in log.meta
+        assert len(provider.prompts) == auto_title.TITLE_EAGER_TRIES
+
+    @pytest.mark.asyncio
+    async def test_a_replacement_record_during_a_gap_is_named(self, audits):
+        """The conversation in a gap is deleted and its thread messaged again.
+
+        Mutation: keep the claim during a gap -- red: the replacement is never named
+        until a restart, because every channel peeks ``is_titled`` first.
+        """
+        sessions = _Sessions(_reply_provider("SKIP"))
+        original = _Log()
+        for _ in range(auto_title.TITLE_EAGER_TRIES + 1):
+            assert await _exchange(sessions, original) == ""
+        replacement = _Log({"created_at": "2026-09-21T06:00:00.000000+00:00"})
+        titled = await _exchange(_Sessions(_title_provider()), replacement)
+        assert titled == "Deploy the gateway"
+        assert replacement.meta["title"] == "Deploy the gateway"
+        assert "title" not in original.meta
+
+    @pytest.mark.asyncio
+    async def test_a_replacement_record_under_the_key_counts_afresh(self, audits):
+        """The session is deleted and its thread messaged again: a new record, the same key.
+
+        Mutation: count by key alone -- red: the replacement's first SKIP is the sixth
+        exchange without a name, so its second exchange falls in a gap and gets no turn.
+        """
+        sessions = _Sessions(_reply_provider("SKIP"))
+        original = _Log()
+        for _ in range(auto_title.TITLE_EAGER_TRIES):
+            assert await _exchange(sessions, original) == ""
+        replacement = _Log({"created_at": "2026-09-21T06:00:00.000000+00:00"})
+        assert await _exchange(sessions, replacement) == ""
+        assert auto_title._unnamed_count(_KEY, "2026-09-21T06:00:00.000000+00:00") == 1
+        titled = await _exchange(_Sessions(_title_provider()), replacement)
+        assert titled == "Deploy the gateway"
+        assert replacement.meta["title"] == "Deploy the gateway"
+
+    @pytest.mark.asyncio
+    async def test_a_record_that_is_gone_drops_the_count(self, audits):
+        sessions = _Sessions(_reply_provider("SKIP"))
+        for _ in range(auto_title.TITLE_EAGER_TRIES - 1):
+            assert await _exchange(sessions, _Log()) == ""
+        assert await _exchange(sessions, _Log(exists=False)) == ""
+        assert _KEY not in auto_title._unnamed
+        assert not auto_title.is_titled(_KEY)
+
+    @pytest.mark.asyncio
+    async def test_an_unnamed_telegram_chat_is_listed_by_its_first_message(self, audits, tmp_path):
+        """While a generated name may still come, Telegram stores no fallback name.
+
+        The write guard would take a stored one for a person's and refuse every later
+        name. So the History row and the dashboard tab read the first message instead,
+        before the gaps start and after.
+        """
+        state = _make_state(tmp_path)
+        state.sessions.channel_key_for_stem = lambda _stem: ""
+        log = state.conversation_log
+        dispatcher = SimpleNamespace(conv_log=log)
+        sessions = _Sessions(_reply_provider("SKIP"))
+        for exchange in range(auto_title.TITLE_EAGER_TRIES + 2):
+            text = _VAGUE if exchange else "hi"
+            _persist_turn(
+                dispatcher, _KEY, text, "Sure.", is_new=not exchange, auto_title_pending=True
+            )
+            assert await _exchange(sessions, log, text) == ""
+            assert [row["title"] for row in log.list_sessions()] == ["hi"]
+        assert "title" not in log.get_metadata(_KEY)
+        assert await reconcile_channel_slots(state, 0) == 1
+        assert [slot.display_title for slot in state._slots.values()] == ["hi"]
+
+    def test_reset_clears_the_count(self):
+        auto_title._note_unnamed(_KEY, _Log.STAMP)
+        auto_title.reset()
+        assert _KEY not in auto_title._unnamed
+
+    def test_the_count_is_bounded(self, monkeypatch):
+        monkeypatch.setattr(auto_title, "TITLE_LRU_MAX", 1)
+        auto_title._note_unnamed("a", _Log.STAMP)
+        auto_title._note_unnamed("b", _Log.STAMP)
+        assert list(auto_title._unnamed) == ["b"]

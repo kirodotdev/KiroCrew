@@ -26,10 +26,8 @@ SHA = "a" * 64
 COMP_SHA = "b" * 64
 
 
-# ---------------------------------------------------------------------------
 # CBOR codec: RFC 8949 Appendix A vectors, so the fake server below is not
 # checked only against the codec it uses.
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -73,9 +71,7 @@ def test_cbor_decode_refuses_trailing_bytes_and_truncation() -> None:
         cbor_decode(bytes.fromhex("6449"))
 
 
-# ---------------------------------------------------------------------------
 # Fake listing server
-# ---------------------------------------------------------------------------
 
 
 def _perms(**over: Any) -> dict[str, Any]:
@@ -187,9 +183,7 @@ def _plan(*nodes: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     return 200, {"nodes": list(nodes), "permissionsUnion": _perms(), "planDigest": "d" * 64}
 
 
-# ---------------------------------------------------------------------------
 # GetInstallPlan -> ResolvedApp
-# ---------------------------------------------------------------------------
 
 
 def test_resolve_install_posts_rpcv2cbor_and_maps_the_requested_node(server: FakeServer) -> None:
@@ -288,28 +282,50 @@ def test_resolve_install_refuses_a_plan_with_no_requested_node(server: FakeServe
     assert err.value.code == "market_resolve_invalid"
 
 
-def test_api_refusal_names_the_server_code(server: FakeServer) -> None:
-    server.replies["GetInstallPlan"] = (
-        409,
-        {"message": "version is not scanned yet", "code": "scan_pending"},
-    )
+@pytest.mark.parametrize(
+    ("status", "reply", "code", "needles"),
+    [
+        pytest.param(
+            409,
+            {"message": "version is not scanned yet", "code": "scan_pending"},
+            "market_api_refused",
+            ("scan_pending", "409"),
+            id="api_refusal_names_the_server_code",
+        ),
+        pytest.param(
+            401,
+            {"__type": "kiro.space#Unauthorized", "code": "Unauthorized"},
+            "market_signed_out",
+            ("answered 401", "Unauthorized"),
+            id="a_401_is_a_sign_out",
+        ),
+        # The store also answers 403 "Forbidden" for a business rule, so a 403
+        # never means the person is signed out.
+        pytest.param(
+            403,
+            {"__type": "kiro.space#Forbidden", "message": "denied", "code": "Forbidden"},
+            "market_api_refused",
+            ("403", "Forbidden"),
+            id="a_forbidden_403_is_a_refusal_not_a_sign_out",
+        ),
+        pytest.param(
+            403,
+            {"message": "you do not publish this listing", "code": "not_publisher"},
+            "market_api_refused",
+            ("403", "not_publisher"),
+            id="a_business_403_is_a_refusal",
+        ),
+    ],
+)
+def test_an_api_error_reply(
+    server: FakeServer, status: int, reply: dict, code: str, needles: tuple
+) -> None:
+    server.replies["GetInstallPlan"] = (status, reply)
     with pytest.raises(MarketInstallError) as err:
         _client(server).resolve_install(REF, None)
-    assert err.value.code == "market_api_refused"
-    assert "scan_pending" in err.value.message
-    assert "409" in err.value.message
-
-
-def test_a_401_is_a_sign_out(server: FakeServer) -> None:
-    server.replies["GetInstallPlan"] = (
-        401,
-        {"__type": "kiro.space#Unauthorized", "code": "Unauthorized"},
-    )
-    with pytest.raises(MarketInstallError) as err:
-        _client(server).resolve_install(REF, None)
-    assert err.value.code == "market_signed_out"
-    assert "answered 401" in err.value.message
-    assert "Unauthorized" in err.value.message
+    assert err.value.code == code
+    for needle in needles:
+        assert needle in err.value.message
 
 
 def test_a_401_that_is_not_cbor_is_still_a_sign_out(server: FakeServer) -> None:
@@ -327,35 +343,7 @@ def test_a_403_that_is_not_cbor_stays_invalid(server: FakeServer) -> None:
     assert err.value.code == "market_api_invalid"
 
 
-def test_a_forbidden_403_is_a_refusal_not_a_sign_out(server: FakeServer) -> None:
-    # The store also answers 403 "Forbidden" for a business rule, so a 403
-    # never means the person is signed out.
-    server.replies["GetInstallPlan"] = (
-        403,
-        {"__type": "kiro.space#Forbidden", "message": "denied", "code": "Forbidden"},
-    )
-    with pytest.raises(MarketInstallError) as err:
-        _client(server).resolve_install(REF, None)
-    assert err.value.code == "market_api_refused"
-    assert "403" in err.value.message
-    assert "Forbidden" in err.value.message
-
-
-def test_a_business_403_is_a_refusal(server: FakeServer) -> None:
-    server.replies["GetInstallPlan"] = (
-        403,
-        {"message": "you do not publish this listing", "code": "not_publisher"},
-    )
-    with pytest.raises(MarketInstallError) as err:
-        _client(server).resolve_install(REF, None)
-    assert err.value.code == "market_api_refused"
-    assert "403" in err.value.message
-    assert "not_publisher" in err.value.message
-
-
-# ---------------------------------------------------------------------------
 # GetListingDownload -> ListingDownload, and the signed-URL fetch
-# ---------------------------------------------------------------------------
 
 
 def _download_reply(**over: Any) -> tuple[int, dict[str, Any]]:
@@ -429,10 +417,8 @@ def test_oversized_api_answer_is_refused(
     assert err.value.code == "market_api_invalid"
 
 
-# ---------------------------------------------------------------------------
 # Until GetInstallPlan names crons, MCP servers and agents, an app that has
 # any is refused with a message naming each one (fail closed).
-# ---------------------------------------------------------------------------
 
 
 def test_app_with_crons_mcp_servers_or_agents_is_refused_while_the_api_lacks_them(

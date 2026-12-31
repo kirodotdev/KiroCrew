@@ -28,6 +28,7 @@ import pytest
 
 from kiro_crew import artifacts as art_mod
 from kiro_crew import publish_provider, publish_sync
+from kiro_crew.apps import own_artifacts_routes
 from kiro_crew.artifacts import (
     ArtifactFolderStore,
     ArtifactNotFoundError,
@@ -433,7 +434,8 @@ def test_every_destroy_door_removes_the_directory_off_the_loop() -> None:
     def collapsed(fn) -> str:
         return " ".join(inspect.getsource(fn).split())
 
-    single = collapsed(art_handlers.api_artifact_delete)
+    # The library route and an app's delete of its own artifact both run this one delete.
+    single = collapsed(art_handlers.delete_artifact)
     assert "_run_off_loop( lambda: get_default_store().delete(" in single, (
         "the single-artifact delete runs the recursive removal on the event loop; a "
         "versioned artifact on slow storage then stalls every session's turn"
@@ -641,8 +643,8 @@ async def test_the_guard_table_does_not_grow_with_request_volume(stores, patch_r
 
     # The guard is still TAKEN for a well-formed slug -- dropping the entry afterwards is
     # not the same as never holding it, and only the second of those reopens the window.
-    assert "publication_guard" in inspect.getsource(art_handlers.api_artifact_delete)
-    assert "slug_is_well_formed" in inspect.getsource(art_handlers.api_artifact_delete), (
+    assert "publication_guard" in inspect.getsource(art_handlers.delete_artifact)
+    assert "slug_is_well_formed" in inspect.getsource(art_handlers.delete_artifact), (
         "the delete route guards only slugs the store resolved again, so an artifact "
         "created inside its window is unguarded"
     )
@@ -738,13 +740,28 @@ def test_every_door_that_destroys_an_artifact_is_accounted_for() -> None:
     the answer that holds today rather than fixed alongside the other two.
     """
     guarded = {
-        "api_artifact_delete": art_handlers.api_artifact_delete,
+        "delete_artifact": art_handlers.delete_artifact,
         "api_artifact_folder_delete": art_handlers.api_artifact_folder_delete,
     }
     for name, fn in guarded.items():
         assert "publication_guard" in inspect.getsource(
             fn
         ), f"{name} destroys an artifact without holding the publication guard"
+    # The single-artifact doors reach the destroy only through that guarded delete: the
+    # library route, and an app's delete of an artifact it created.
+    single_doors = {
+        "api_artifact_delete": (art_handlers.api_artifact_delete, "delete_artifact("),
+        "handle_own_artifact_delete": (
+            own_artifacts_routes.handle_own_artifact_delete,
+            "handlers.delete_artifact(",
+        ),
+    }
+    for name, (fn, call) in single_doors.items():
+        source = inspect.getsource(fn)
+        assert call in source, f"{name} no longer destroys through delete_artifact"
+        assert (
+            "get_default_store().delete(" not in source
+        ), f"{name} destroys an artifact itself, outside the guarded delete"
 
     assert "publication_guard" not in inspect.getsource(art_handlers.api_artifact_settle_blank), (
         "the blank-shell settle now takes the guard -- the pin is stale and this residual "

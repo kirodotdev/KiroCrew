@@ -20,6 +20,7 @@ import { useSyncExternalStore } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { queryClient as appQueryClient } from './queryClient'
 import type { AcceptedSend, SendRaceConflictBody, SendState } from './sharedCrew'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 const revisions = new Map<string, number>()
 
@@ -113,3 +114,4 @@ export function resetSendRaceForTests(): void {
   notices.clear()
   emit()
 }
+registerModuleStateReset(resetSendRaceForTests)

@@ -25,6 +25,7 @@ from dashboard_owner_helpers import as_owner
 
 from kiro_crew.cron import CronJob, CronService
 from kiro_crew.cron_service import fields
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.cron_inject import (
     chat_folder_exists,
@@ -158,13 +159,14 @@ class TestPersistence:
         svc = CronService(base_dir=tmp_path)
         svc.add_job("brief", "Write it.", every_secs=3600, chat_folder_id=FOLDER)
 
-        record = json.loads((tmp_path / "crons.json").read_text())["jobs"][0]
+        record = json.loads((tmp_path / _CRONS_FILE).read_text())["jobs"][0]
         assert record["chat_folder_id"] == FOLDER
         assert record["folder_id"] == ""
 
     def test_an_absent_key_reads_as_not_filed(self, tmp_path) -> None:
         """A store written before the field existed keeps working."""
-        (tmp_path / "crons.json").write_text(
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(
             json.dumps(
                 {
                     "jobs": [
@@ -275,7 +277,7 @@ class TestPersistence:
         sink: dict[str, str] = {}
         svc.update_job(job.id, chat_folder_id=OTHER_FOLDER, chat_folder_transition_out=sink)
 
-        record = json.loads((tmp_path / "crons.json").read_text())["jobs"][0]
+        record = json.loads((tmp_path / _CRONS_FILE).read_text())["jobs"][0]
         assert "chat_folder_was" not in record
         assert "chat_folder_transition_out" not in record
 
@@ -299,10 +301,12 @@ class TestPersistence:
 
     def test_the_refusal_names_the_way_to_a_tab(self) -> None:
         """Shown verbatim under the form's Save button: it must not claim only a
-        persistent job can be filed, and it names every next step."""
+        persistent job can be filed, and it names every next step by the form's
+        label, with the field the CLI and the tools take."""
         message = fields._CHAT_FOLDER_NEEDS_PERSISTENT
-        assert "new chat" in message and "new_chat_per_run on" in message
-        assert "Clear the chat folder" in message and "keep the session" in message
+        assert 'turn on "Start each run in a new chat" (new_chat_per_run)' in message
+        assert "Clear the chat folder" in message
+        assert 'turn off "Fresh session each run" (persistent_session true)' in message
 
     def test_a_new_chat_per_run_job_is_created_with_its_folder(self, tmp_path) -> None:
         """Each run mints its own tab, and a minted tab is filed in the job's folder."""

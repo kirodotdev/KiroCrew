@@ -35,15 +35,17 @@ import ErrorNotice from '../components/ErrorNotice'
 import StatusNotice from '../components/StatusNotice'
 import { i18nT } from '../i18n/t'
 import { AcceptedBodyUnreadable, ApiError } from '../api/apiError'
-import { answerFailureKey, answerRestoredNotice, answersAsText } from '../utils/questionAnswers'
+import { answerFailureKey, answerRestoredNotice, answersAsText, type DraftAnswers } from '../utils/questionAnswers'
 import { answeredByIntermediary } from '../utils/sendDelivery'
-import type { AppApi } from './scopedApi'
+import type { ChatQuestionSource } from '../chat-core/transport/chatTransport'
+import type { QuestionCardBrief, QuestionOptionBrief, QuestionRecommendation } from '../types/questionBrief'
 
-interface EmbedQuestion {
+interface EmbedQuestion extends QuestionRecommendation {
   question: string
   header?: string
-  options: { label: string; description?: string }[]
+  options: ({ label: string; description?: string } & QuestionOptionBrief)[]
   multiSelect?: boolean
+  choicesOnly?: boolean
 }
 
 /** One entry of `GET /api/chat/slots/{slot}/question`.
@@ -58,6 +60,8 @@ export interface EmbedPendingQuestion {
   native?: boolean
   slot: string
   questions: EmbedQuestion[]
+  /** The asker's decision brief, when it sent one. */
+  brief?: QuestionCardBrief
   ts?: number
 }
 
@@ -74,7 +78,6 @@ const isNative = (c: { ask_id?: string; native?: boolean } | null | undefined): 
 export const EMBED_QUESTION_POLL_RUNNING_MS = 1500
 export const EMBED_QUESTION_POLL_IDLE_MS = 10_000
 
-export const embedQuestionPath = (slot: string) => `/api/chat/slots/${encodeURIComponent(slot)}/question`
 const queryKey = (slot: string) => ['app-sdk-embed-question', slot]
 
 /** A refusal that will not change by asking again: no grant, no API permission.
@@ -97,11 +100,11 @@ export interface EmbedQuestionState {
 }
 
 /** The slot's pending blocking card, polled. Also drives the embed's follow-up chips. */
-export function useEmbedPendingQuestion(api: AppApi, slot: string, running: boolean): EmbedQuestionState {
+export function useEmbedPendingQuestion(questions: ChatQuestionSource, slot: string, running: boolean): EmbedQuestionState {
   const { data, status, error } = useQuery({
     queryKey: queryKey(slot),
     queryFn: async () => {
-      const res = await api.get<{ pending?: Partial<EmbedPendingQuestion>[] }>(embedQuestionPath(slot))
+      const res = await questions.read(slot) as { pending?: Partial<EmbedPendingQuestion>[] } | null | undefined
       const rows = Array.isArray(res?.pending) ? res.pending : []
       // Keep a blocking card (a non-empty `ask_id`) and a native mid-turn card
       // (a non-empty `card_id` + `native: true`, no `ask_id`); both must carry
@@ -130,7 +133,8 @@ export function useEmbedPendingQuestion(api: AppApi, slot: string, running: bool
 }
 
 interface EmbedQuestionCardProps {
-  api: AppApi
+  /** The slot's question routes (`ChatTransport.questions`). */
+  questions: ChatQuestionSource
   slot: string
   /** The card to show, or null. Mounted either way, so a notice about where an
    *  answer went outlives the card it was for. */
@@ -142,7 +146,7 @@ interface EmbedQuestionCardProps {
   onRestore: (slot: string, text: string, notice: string) => boolean
 }
 
-export default function EmbedQuestionCard({ api, slot, pending, loadFailed, onRestore }: EmbedQuestionCardProps) {
+export default function EmbedQuestionCard({ questions, slot, pending, loadFailed, onRestore }: EmbedQuestionCardProps) {
   const queryClient = useQueryClient()
   const identity = cardIdentity(pending)
   const [busyFor, setBusyFor] = useState<string | null>(null)
@@ -155,7 +159,7 @@ export default function EmbedQuestionCard({ api, slot, pending, loadFailed, onRe
   const [restored, setRestored] = useState<{ message: string; failed: boolean } | null>(null)
   // The answers typed into each card, kept outside QuestionCard so they survive
   // a remount and can be handed back when the card retires unsubmitted.
-  const drafts = useRef(new Map<string, Record<string, string>>())
+  const drafts = useRef(new Map<string, DraftAnswers>())
   // Asks whose answer POST is out. Their outcome, not a poll, decides what
   // happens to the typed answer: a poll can retire the card first (the server
   // resolves the ask before it replies), and every poll hands QuestionCard a
@@ -187,7 +191,6 @@ export default function EmbedQuestionCard({ api, slot, pending, loadFailed, onRe
   }, [pending])
 
   const busy = busyFor === identity
-  const base = embedQuestionPath(slot)
 
   const settle = (id: string) => {
     drafts.current.delete(id)
@@ -222,7 +225,7 @@ export default function EmbedQuestionCard({ api, slot, pending, loadFailed, onRe
   )
   if (!pending || settled.has(identity)) return sideNotices
 
-  const answer = (answers: Record<string, string> | undefined) => {
+  const answer = (answers: DraftAnswers | undefined) => {
     // A native mid-turn card steers its answer into the running turn; a blocking
     // ask resolves its wait through /answer. The branch is the only difference —
     // drafts, in-flight tracking and settling are keyed by the same identity.
@@ -234,7 +237,7 @@ export default function EmbedQuestionCard({ api, slot, pending, loadFailed, onRe
     setRestored(null)
     setBusyFor(askId)
     setFailure(null)
-    api.post(`${base}/answer`, answers ? { ask_id: askId, answers } : { ask_id: askId, dismissed: true })
+    questions.post(slot, 'answer', answers ? { ask_id: askId, answers } : { ask_id: askId, dismissed: true })
       .then(() => { inFlight.current.delete(askId); settle(askId) })
       .catch((err) => {
         inFlight.current.delete(askId)
@@ -244,7 +247,7 @@ export default function EmbedQuestionCard({ api, slot, pending, loadFailed, onRe
         // auth proxy's login page): then nothing was delivered, and the answer
         // takes the failure path below.
         // (The same provenance rule the chat send path applies, utils/sendDelivery.)
-        if (err instanceof AcceptedBodyUnreadable && !(err.response && answeredByIntermediary(err.response, `${base}/answer`))) {
+        if (err instanceof AcceptedBodyUnreadable && !(err.response && answeredByIntermediary(err.response, questions.path(slot, 'answer')))) {
           settle(askId)
           return
         }
@@ -282,7 +285,7 @@ export default function EmbedQuestionCard({ api, slot, pending, loadFailed, onRe
   // A native mid-turn card: its answer must reach the RUNNING turn waiting on it.
   // `answers` undefined is a Dismiss, which retires the card's status
   // (`/dismiss`); otherwise the answer text steers into the turn (`/steer`).
-  const steerNative = (answers: Record<string, string> | undefined) => {
+  const steerNative = (answers: DraftAnswers | undefined) => {
     const cardId = cardIdentity(pending)
     if (busy) return
     const text = answers ? answersAsText(answers) : ''
@@ -295,7 +298,7 @@ export default function EmbedQuestionCard({ api, slot, pending, loadFailed, onRe
     setFailure(null)
     // Dismiss: retire the card's needs_input status; the agent reads nothing.
     if (!answers) {
-      api.post(`${base}/dismiss`, { card_id: cardId })
+      questions.post(slot, 'dismiss', { card_id: cardId })
         .then(() => { inFlight.current.delete(cardId); settle(cardId) })
         .catch((err) => {
           inFlight.current.delete(cardId)
@@ -305,7 +308,7 @@ export default function EmbedQuestionCard({ api, slot, pending, loadFailed, onRe
           // settling would hide a card the next poll still returns. Same
           // provenance rule the answer/steer paths apply (utils/sendDelivery).
           if (err instanceof AcceptedBodyUnreadable) {
-            if (err.response && answeredByIntermediary(err.response, `${base}/dismiss`)) {
+            if (err.response && answeredByIntermediary(err.response, questions.path(slot, 'dismiss'))) {
               setFailure({ id: cardId, message: i18nT(answerFailureKey(err)) })
             } else {
               settle(cardId)
@@ -323,7 +326,7 @@ export default function EmbedQuestionCard({ api, slot, pending, loadFailed, onRe
     // checks slot ownership; it replies `steered` when it landed, or
     // `unavailable` when no turn is running (the turn ended before Submit) so the
     // answer is handed back to the composer rather than dropped.
-    api.post<{ ok?: boolean; steered?: boolean; unavailable?: boolean }>(`${base}/steer`, { card_id: cardId, message: text })
+    questions.post<{ ok?: boolean; steered?: boolean; unavailable?: boolean }>(slot, 'steer', { card_id: cardId, message: text })
       .then((res) => {
         inFlight.current.delete(cardId)
         if (res && res.steered) { settle(cardId); return }

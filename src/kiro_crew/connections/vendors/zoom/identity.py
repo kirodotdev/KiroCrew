@@ -106,7 +106,7 @@ def series_id_for_instances(meeting_id: str) -> str:
             "occurrence UUID (value needs UUID double-encoding)"
         )
     normalized = meeting_id.replace(" ", "").replace("-", "")
-    if not (normalized.isdigit() and normalized):
+    if not normalized.isdigit():
         raise ValueError(
             "instances list is keyed by the series numeric id, not an "
             f"occurrence UUID: {meeting_id!r} is not a numeric meeting id"

@@ -168,6 +168,7 @@ class TestLessonsRouteDrawsTheRow:
         slot: Any = None,
         key: str | None = None,
         store: str = "",
+        extra: dict[str, Any] | None = None,
     ) -> tuple[Any, MagicMock]:
         """With ``slot``, the real ``record_lesson_saved`` draws into that slot."""
         from kiro_crew.dashboard.handlers import cron
@@ -183,7 +184,7 @@ class TestLessonsRouteDrawsTheRow:
         request.headers = {"X-Session-Key": session_key}
         flags = {"internal_auth": True} if internal else {}
         request.get = lambda key, default=None: flags.get(key, default)
-        attach_body(request, {"rule": "always use pnpm", "category": "knowledge"})
+        attach_body(request, {"rule": "always use pnpm", "category": "knowledge", **(extra or {})})
         vs = MagicMock()
         vs.embed_lesson.return_value = None
         vs.write_lesson.return_value = LessonWriteResult(outcome, key=key)
@@ -239,6 +240,47 @@ class TestLessonsRouteDrawsTheRow:
             assert row["store"] == store
         else:
             assert "store" not in row
+
+    async def test_a_new_lesson_a_pin_follows_draws_no_lesson_row(self) -> None:
+        slot = _ChatSlot(SLOT)
+        resp, _ = await self._post(
+            LessonWriteOutcome.INSERTED,
+            slot=slot,
+            key="lesson.0123456789ab",
+            extra={"pin_follows": True},
+        )
+        assert resp.status == 200
+        assert _lesson_rows(slot) == []
+
+    @pytest.mark.parametrize(
+        "outcome, key",
+        [
+            # No key: the tool cannot pin it, so nothing else draws a row.
+            (LessonWriteOutcome.INSERTED, None),
+            # Merged into a stored lesson, which this chat may already pin.
+            (LessonWriteOutcome.ENRICHED, "lesson.0123456789ab"),
+        ],
+    )
+    async def test_a_save_no_pin_row_follows_keeps_its_lesson_row(self, outcome, key) -> None:
+        slot = _ChatSlot(SLOT)
+        resp, _ = await self._post(outcome, slot=slot, key=key, extra={"pin_follows": True})
+        assert resp.status == 200
+        assert len(_lesson_rows(slot)) == 1
+
+    @pytest.mark.parametrize("pin, rows", [("pinned", 0), ("already_pinned", 1), ("", 1)])
+    async def test_a_lesson_a_person_taught_draws_one_row(self, monkeypatch, pin, rows) -> None:
+        from kiro_crew.dashboard.handlers import cron_lesson_autopin
+
+        async def _maybe(*a, **k):
+            return pin
+
+        monkeypatch.setattr(cron_lesson_autopin, "maybe_pin", _maybe)
+        slot = _ChatSlot(SLOT)
+        resp, _ = await self._post(
+            LessonWriteOutcome.INSERTED, slot=slot, key="lesson.0123456789ab"
+        )
+        assert resp.status == 200
+        assert len(_lesson_rows(slot)) == rows
 
     async def test_the_memory_tab_add_draws_nothing(self) -> None:
         slot = _ChatSlot(SLOT)

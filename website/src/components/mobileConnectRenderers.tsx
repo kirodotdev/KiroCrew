@@ -41,6 +41,7 @@
  */
 import type { ComponentType } from 'react'
 import { reportSeamCollision } from '../apps/seamCollision'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Method kinds the core draws itself, in `MobileConnectModal`.
@@ -66,6 +67,17 @@ export interface MobileConnectRenderer {
 }
 
 const RENDERERS = new Map<string, MobileConnectRenderer>()
+
+/** The renderers registered when the modules loaded: what the first reset sees,
+ *  since a test file imports every module before its first test. */
+let loadedRenderers: Map<string, MobileConnectRenderer> | null = null
+/** Test seam: back to the renderers registered at load, dropping any a test added. */
+function __resetMobileConnectRenderersForTests(): void {
+  loadedRenderers ??= new Map(RENDERERS)
+  RENDERERS.clear()
+  for (const [kind, renderer] of loadedRenderers) RENDERERS.set(kind, renderer)
+}
+registerModuleStateReset(__resetMobileConnectRenderersForTests)
 
 const isBuiltin = (kind: string): boolean =>
   (BUILTIN_MOBILE_CONNECT_KINDS as readonly string[]).includes(kind)

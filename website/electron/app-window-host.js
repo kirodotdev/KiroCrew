@@ -51,9 +51,11 @@
  * latched hidden (app-window-error-latch.js) until a later tick whose probe the
  * gateway answered reloads it. A probe that cannot be answered leaves every
  * window and shortcut exactly as it is, so a gateway restart does not flicker.
+ * A host that serves nothing leaves ticks out (idle-ticks.js).
  */
 
 const { createAppWindowErrorLatch } = require("./app-window-error-latch");
+const { createIdleTicks } = require("./idle-ticks");
 const { linkTokenIsStale } = require("./link-token-age");
 const { openLocalImage, revealLocalFile } = require("./app-local-files");
 const {
@@ -68,8 +70,10 @@ const {
   isAppListBody,
   keyPressChords,
   pressedChord,
+  APP_LIST_PATH,
 } = require("./app-window-host-rules");
 const { boundShortcuts, createMachinePrefs } = require("./app-window-prefs");
+const { appWindowRoute } = require("./app-window-route");
 const { WORK_AREA_MARGIN, placeBesideAnchor } = require("./app-window-placement");
 const { SPAN_CHANNELS, createDisplayMemory, createSpans, spanKey } = require("./app-window-span");
 const { APP_VIEW_PATH, reportShortcutOpen } = require("./app-window-telemetry");
@@ -104,6 +108,10 @@ const USER_INPUT_TYPES = new Set(["mouseDown", "rawKeyDown"]);
 /** How long a resolved remote target is reused before core is asked again. */
 const TARGET_REUSE_MS = 60_000;
 const MAX_PATH_LEN = 4096;
+// On every Space and over full-screen apps. Without skipTransformProcessType, Electron
+// makes a macOS app an accessory here: its Dock tile goes and an active app gives up
+// activation. A `type: "panel"` window (windowOptions) alone stays over full screen.
+const ON_EVERY_SPACE = Object.freeze({ visibleOnFullScreen: true, skipTransformProcessType: true });
 
 const CHANNELS = Object.freeze({
   ready: "app-window:ready",
@@ -124,6 +132,7 @@ const CHANNELS = Object.freeze({
   drag: SPAN_CHANNELS.drag,
   showSession: "app-window:show-session",
   openExternal: "app-window:open-external",
+  openRoute: "app-window:open-route",
   revealFile: "app-window:reveal-file",
   openImage: "app-window:open-image",
   listGateways: "app-window:list-gateways",
@@ -185,7 +194,9 @@ function pointInRegions(regions, x, y) {
  *   backendUrl: string,
  *   fetchGatewayAuth?: () => Promise<{value: string, viaCookie?: boolean}>,
  *   cookieHeader?: (backendUrl: string, value: string) => string,
+ *   portShared?: (backendUrl: string) => boolean,
  *   fetchImpl?: typeof fetch,
+ *   cookieFetchImpl?: typeof fetch | null,
  *   preloadPath: string,
  *   log?: (line: string) => void,
  *   platform?: string,
@@ -194,12 +205,16 @@ function pointInRegions(regions, x, y) {
  *   displayMemoryPath?: string,
  *   showDashboardSession?: (slotKey: string, crewId: string) => boolean,
  *   openExternal?: (url: string) => void,
+ *   openDashboardRoute?: (route: string) => boolean,
  *   timers?: {setInterval?: Function, clearInterval?: Function, setTimeout?: Function, clearTimeout?: Function},
  *   registerCaptureSurface?: (wc: object, url: string) => boolean,
  *   localFiles?: {fs: object, path: object, shell: object, openPathHardened: Function},
  *   gatewayStore?: {get: (key: string) => unknown, set: (key: string, value: unknown) => void},
  *   prefsStore?: {get: (key: string) => unknown, set: (key: string, value: unknown) => void},
- * }} deps
+ *   userActive?: () => boolean,
+ *   overlayContentProtection?: boolean,
+ * }} deps `userActive` is true while one of the shell's windows is focused.
+ *   `cookieFetchImpl` sends what carries a borrowed session cookie (gateway-request.js).
  */
 function createAppWindowHost(deps) {
   const { electron, preloadPath } = deps;
@@ -208,7 +223,9 @@ function createAppWindowHost(deps) {
   const log = typeof deps.log === "function" ? deps.log : () => {};
   const platform = deps.platform || process.platform;
   const now = deps.now || Date.now;
+  const idleTicks = createIdleTicks(deps.userActive || (() => false));
   const fetchImpl = deps.fetchImpl || globalThis.fetch;
+  const fetchAs = (auth) => (auth.viaCookie && deps.cookieFetchImpl) || fetchImpl;
   const reservations = deps.reservations || shellShortcutReservations;
   const timers = deps.timers || {};
   const registerCaptureSurface = deps.registerCaptureSurface
@@ -217,6 +234,16 @@ function createAppWindowHost(deps) {
   const machinePrefs = createMachinePrefs(deps.prefsStore || memoryStore());
   const gateways = createGatewayResolver({ fetchHost: (p, init) => fetchHost(p, init), fetchImpl, now });
   let stopWatchingReservations = null;
+  /** What the declarations said this run: a refused or left-out block is read every tick. */
+  const saidOfDeclarations = new Set();
+  const logOnce = (line) => {
+    if (saidOfDeclarations.has(line)) return;
+    saidOfDeclarations.add(line);
+    log(line);
+  };
+  // Whether overlays are hidden from screen capture: the desktop app's pet
+  // content-protection setting (pet-content-protection.js), on unless false.
+  let overlayContentProtection = deps.overlayContentProtection !== false;
   const backendOrigin = (() => {
     try {
       return new URL(backendUrl).origin;
@@ -303,6 +330,8 @@ function createAppWindowHost(deps) {
 
   /** The URL and headers that carry *auth* to this shell's gateway, or null. */
   function withAuth(path, auth) {
+    // A shared `localhost` port gets no credential, cached or not.
+    if (deps.portShared && deps.portShared(backendUrl)) return null;
     let url = `${backendUrl}${path}`;
     const headers = {};
     if (auth.viaCookie) {
@@ -322,7 +351,7 @@ function createAppWindowHost(deps) {
     const req = auth.value ? withAuth(path, auth) : null;
     if (!req) return null;
     try {
-      const res = await fetchImpl(req.url, {
+      const res = await fetchAs(auth)(req.url, {
         method,
         headers: req.headers,
         redirect: "manual",
@@ -345,18 +374,19 @@ function createAppWindowHost(deps) {
     if (!backendOrigin || targetOf(app).instanceId !== SELF_GATEWAY) return;
     const request = async () => {
       const auth = await authFor(false);
-      return auth.value ? withAuth(APP_VIEW_PATH, auth) : null;
+      const req = auth.value ? withAuth(APP_VIEW_PATH, auth) : null;
+      return req && { ...req, fetchImpl: fetchAs(auth) };
     };
-    reportShortcutOpen({ app, fetchImpl, request, timeoutMs: PROBE_TIMEOUT_MS });
+    reportShortcutOpen({ app, request, timeoutMs: PROBE_TIMEOUT_MS });
   }
 
   /** @returns {Promise<{state: "ok"|"unauthorized"|"unknown", body?: unknown}>} */
   async function probe(auth) {
     if (!backendOrigin || typeof fetchImpl !== "function") return { state: "unknown" };
-    const req = withAuth("/api/apps", auth);
+    const req = withAuth(APP_LIST_PATH, auth);
     if (!req) return { state: "unknown" };
     try {
-      const res = await fetchImpl(req.url, {
+      const res = await fetchAs(auth)(req.url, {
         headers: req.headers,
         redirect: "manual",
         signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
@@ -687,9 +717,10 @@ function createAppWindowHost(deps) {
       // flips skipTaskbar. Elsewhere the overlay never takes focus by default.
       if (platform !== "win32") win.setFocusable(false);
       setIgnore(rec, true);
-      // Not in the user's screenshots, recordings or screen shares.
-      win.setContentProtection(true);
-      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      // Not in the user's screenshots, recordings or screen shares, unless the
+      // user turned that off: some macOS display setups do not draw such a window.
+      win.setContentProtection(overlayContentProtection);
+      win.setVisibleOnAllWorkspaces(true, ON_EVERY_SPACE);
       // Above a full-screen app and ordinary always-on-top windows on macOS, where
       // the default "floating" level sits beneath them.
       if (platform === "darwin") win.setAlwaysOnTop(true, "screen-saver");
@@ -697,7 +728,7 @@ function createAppWindowHost(deps) {
       win.setAlwaysOnTop(true, "floating");
       // A panel opened beside a box belongs to it, and the box (an avatar on an
       // overlay) is on every workspace.
-      if (placement) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      if (placement) win.setVisibleOnAllWorkspaces(true, ON_EVERY_SPACE);
     } else {
       win.setContentProtection(true);
     }
@@ -808,31 +839,19 @@ function createAppWindowHost(deps) {
     spans.closeAll();
   }
 
-  /** macOS demotes an app showing a window shaped like an overlay to a Dock-less accessory. */
-  function keepHostInDock() {
-    if (platform !== "darwin" || !electron.app) return;
-    try {
-      electron.app.setActivationPolicy?.("regular");
-      electron.app.dock?.show?.();
-    } catch {
-      /* already regular */
-    }
-  }
-
   /** A user asked for a panel that is already open: bring it forward, beside its anchor. */
   function bringForward(rec, anchor) {
     if (rec.decl.kind !== "panel") return;
     if (anchor) {
       const placed = anchoredPanel(rec.decl, anchor);
       rec.win.setBounds(placed.bounds);
-      if (!rec.placement) rec.win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      if (!rec.placement) rec.win.setVisibleOnAllWorkspaces(true, ON_EVERY_SPACE);
       rec.placement = { side: placed.side };
     }
     rec.focus = true;
     if (!rec.ready) return;
     rec.win.show();
     rec.win.focus();
-    keepHostInDock();
     if (anchor) sendTo(rec, CHANNELS.placed, rec.placement);
     announceOpen(rec.app, rec.id, true);
   }
@@ -840,7 +859,6 @@ function createAppWindowHost(deps) {
   function reveal(rec) {
     if (rec.decl.kind === "overlay") {
       if (!rec.win.isVisible()) rec.win.showInactive();
-      keepHostInDock();
     } else if (rec.decl.kind === "panel") {
       if (rec.focus) {
         rec.win.show();
@@ -848,7 +866,6 @@ function createAppWindowHost(deps) {
       } else {
         rec.win.showInactive();
       }
-      keepHostInDock();
       if (rec.placement) sendTo(rec, CHANNELS.placed, rec.placement);
     }
     // Which of the app's other windows are open, for a page that just loaded.
@@ -1281,6 +1298,7 @@ function createAppWindowHost(deps) {
     return reconcileOnce();
   }
 
+  /** @returns {Promise<boolean|undefined>} true once the probe and every crew it asked answered, and were applied */
   async function reconcileTick() {
     try {
       let auth = await authFor(false);
@@ -1290,20 +1308,32 @@ function createAppWindowHost(deps) {
         auth = await authFor(true);
         if (!auth.value) return;
         result = await probe(auth);
-        if (result.state === "unauthorized") cachedAuth = { value: "", viaCookie: false };
+        if (result.state === "unauthorized") {
+          cachedAuth = { value: "", viaCookie: false };
+          logOnce("app-window-host: the gateway refused this app's sign-in (401 or 403); no app window opens until it accepts it");
+        }
       }
       // Re-checked after the awaits: a suspend that landed mid-probe wins.
       if (suspended || !started || result.state !== "ok") return;
       target(auth);
-      const listed = desktopDeclarations(result.body, log, { platform, disabledToo: true });
+      const listed = desktopDeclarations(result.body, logOnce, { platform, disabledToo: true });
       const untold = await resolveTargets(listed);
       if (suspended || !started) return;
       const { served, holding } = servedDeclarations(listed, untold);
       apply(served, holding);
       await Promise.all([...pendingLoads]);
+      return untold.size === 0;
     } catch (err) {
       log(`app-window-host: reconcile failed: ${err && err.message}`);
     }
+  }
+
+  /** A tick, then whether it could change nothing: answered, with nothing served or due to open or reopen. */
+  async function settleTick() {
+    const answered = await reconcileOnce();
+    const opening = [...declarations.values()].some((d) => d.windows.some((w) => w.openOnEnable));
+    idleTicks.record(Boolean(answered) && !suspended && !opening && records.size === 0 && liveShortcuts.size === 0
+      && targets.size === 0 && respawnDue.size === 0);
   }
 
   // ── Page messages ──────────────────────────────────────────────────────────
@@ -1438,6 +1468,19 @@ function createAppWindowHost(deps) {
       }
       if (deps.openExternal) deps.openExternal(parsed.href);
     },
+    [CHANNELS.openRoute]: (event, raw) => {
+      const rec = actingSender(event);
+      if (!rec || suspended || !deps.openDashboardRoute) return;
+      // The dashboard shows this computer's gateway. A crew's page means the crew's
+      // own settings and sessions, which that address does not reach.
+      if (rec.target.instanceId !== SELF_GATEWAY) {
+        log(`app-window-host: ${rec.app}: a dashboard link of a window another crew serves was not opened`);
+        return;
+      }
+      const { route, refused } = appWindowRoute(raw, backendUrl);
+      if (!route) log(`app-window-host: ${rec.app}: refused a dashboard link: ${refused}`);
+      else if (!deps.openDashboardRoute(route)) log(`app-window-host: ${rec.app}: no dashboard window could take a link`);
+    },
     [CHANNELS.revealFile]: (event, filePath) => {
       const rec = holding(event, "localFiles");
       if (rec && isPathArg(filePath)) revealLocalFile(localFileDeps(), filePath);
@@ -1547,9 +1590,11 @@ function createAppWindowHost(deps) {
     // Synchronous: a shell owner reserving a chord an app holds gets it back
     // before its own register() runs.
     stopWatchingReservations = reservations.onChange(() => syncShortcuts());
-    timer = setInterval(() => void reconcileOnce(), TICK_MS);
+    timer = setInterval(() => {
+      if (!idleTicks.skip()) void settleTick();
+    }, TICK_MS);
     timer.unref?.();
-    return reconcileOnce();
+    return settleTick();
   }
 
   function stop() {
@@ -1576,6 +1621,7 @@ function createAppWindowHost(deps) {
     targets.clear();
     cachedAuth = { value: "", viaCookie: false };
     emptyAuthAt = 0;
+    idleTicks.record(false);
   }
 
   /** Close everything for an update install, keeping the loop and handlers for a resume. */
@@ -1589,7 +1635,15 @@ function createAppWindowHost(deps) {
   function resume() {
     if (!suspended) return Promise.resolve();
     suspended = false;
-    return reconcileOnce();
+    return settleTick();
+  }
+
+  /** Apply the content-protection setting to the open overlays and every later one. */
+  function setOverlayContentProtection(on) {
+    overlayContentProtection = on !== false;
+    for (const rec of records.values()) {
+      if (rec.decl.kind === "overlay" && isLive(rec)) rec.win.setContentProtection(overlayContentProtection);
+    }
   }
 
   return {
@@ -1598,6 +1652,7 @@ function createAppWindowHost(deps) {
     suspend,
     resume,
     reconcileOnce,
+    setOverlayContentProtection,
     // Exported for tests: they drive the poll and inspect state directly.
     _pollHitRegionsOnce: pollHitRegionsOnce,
     _records: records,

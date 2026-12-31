@@ -29,6 +29,7 @@
 
 import { forwardFrontier, isTrapEntry, navigationArrivalType, routerEntry } from './routeHistoryPosition'
 import { safeGetSessionItem, safeSetSessionItem } from '../utils/safeStorage'
+import { registerModuleStateReset } from './moduleStateReset'
 
 const LABELS_KEY = 'mc-route-history-labels'
 
@@ -141,6 +142,7 @@ export function routeHistoryMenuEntries(direction: -1 | 1, limit = ROUTE_HISTORY
 export function _simulateLabelsReloadForTest(): void {
   labels = load()
 }
+registerModuleStateReset(_simulateLabelsReloadForTest)
 
 /** Test-only: reset module state between cases. */
 export function _resetRouteHistoryLabelsForTest(): void {

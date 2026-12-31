@@ -70,6 +70,7 @@ import {
 } from '../lib/avatarPoses'
 import './crewIconMotion.css'
 import PackAvatar from './appearancePacks/PackAvatar'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Kiro's own ghost, built on the shipped mark. See `lib/kiroGhostAvatar.ts`. */
 const STYLE = kiroGhost
@@ -311,6 +312,13 @@ const CACHE = new Map<string, string>()
  * silently change every other crew card drawn from the same seed.
  */
 const SEEDED_TRAITS = new Map<string, KiroGhostTraits>()
+
+/** Test seam: no image or traits drawn yet, as at load. */
+function __resetAvatarCachesForTests(): void {
+  CACHE.clear()
+  SEEDED_TRAITS.clear()
+}
+registerModuleStateReset(__resetAvatarCachesForTests)
 
 export interface CrewAvatarProps {
   /** Crew name — the identity of the image when no override is pinned. */

@@ -144,6 +144,30 @@ async def test_end_turn_is_success():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("idle_secs", [None, 95.0])
+async def test_end_turn_keeps_watchdog_provenance(idle_secs):
+    def factory(*args, **kwargs):
+        async def events():
+            yield _text("Work in progress")
+            event = _complete(STOP_REASON_END_TURN)
+            event.stale_idle_secs = idle_secs
+            yield event
+
+        return events()
+
+    mgr = _manager(_mock_sessions(factory))
+    info = await _spawn_and_wait(mgr)
+    assert info.stale_idle_secs == idle_secs
+    # Persisted beside result_complete, so a restart's orphan notice keeps it.
+    from kiro_crew.subagent_persistence import read_state
+
+    assert (read_state(info.id) or {}).get("stale_idle_secs") == idle_secs
+    assert info.stop_reason == STOP_REASON_END_TURN
+    assert info.outcome == "completed"
+    assert info.error == ""
+
+
+@pytest.mark.asyncio
 async def test_tool_stall_is_never_recorded_as_success(monkeypatch: pytest.MonkeyPatch):
     """SPEC-ADDENDUM §8/§10: EVENT_COMPLETE + `error: tool stall` ≠ success.
 
@@ -728,8 +752,9 @@ async def test_a_failed_result_write_records_no_flag_and_the_run_completes(
 class _DeadlineOnDemand:
     """The run's deadline, fired by the test rather than by the clock.
 
-    Stands in for ``asyncio.wait_for`` on the one call carrying the run's budget: on firing
-    the run is cancelled and ``TimeoutError`` raised. Every other ``wait_for`` passes through.
+    Stands in for ``asyncio.timeout`` on the one block carrying the run's budget: on firing
+    the block's deadline is moved to now, so the run is cancelled and ``TimeoutError``
+    raised. Every other ``timeout`` passes through.
     """
 
     _BUDGET = 86_400.0
@@ -737,32 +762,29 @@ class _DeadlineOnDemand:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, mgr: SubagentManager) -> None:
         self.fire = asyncio.Event()
         self.timed_out = False
+        self._armed: list[asyncio.Task] = []
         mgr._default_timeout = self._BUDGET
-        real = asyncio.wait_for
+        real = asyncio.timeout
 
-        async def _wait_for(aw, timeout=None, **kw):
-            if timeout != self._BUDGET:
-                return await real(aw, timeout, **kw)
-            inner = asyncio.ensure_future(aw)
-            firing = asyncio.ensure_future(self.fire.wait())
-            try:
-                await asyncio.wait({inner, firing}, return_when=asyncio.FIRST_COMPLETED)
-            except asyncio.CancelledError:
-                inner.cancel()
-                await asyncio.wait({inner})
-                raise
-            finally:
-                firing.cancel()
-            if inner.done():
-                return inner.result()
-            inner.cancel()
-            try:
-                return await inner
-            except asyncio.CancelledError as exc:
+        def _timeout(delay):
+            if delay != self._BUDGET:
+                return real(delay)
+            block = real(None)
+
+            async def _fire_when_asked() -> None:
+                await self.fire.wait()
+                try:
+                    block.reschedule(asyncio.get_running_loop().time())
+                except RuntimeError:  # the block already ended
+                    return
                 self.timed_out = True
-                raise asyncio.TimeoutError from exc
 
-        monkeypatch.setattr(asyncio, "wait_for", _wait_for)
+            self._armed.append(asyncio.ensure_future(_fire_when_asked()))
+            return block
+
+        monkeypatch.setattr(
+            asyncio, "timeout", _timeout
+        )  # flake-ok: fired by the test, not a clock
 
 
 @pytest.mark.asyncio
@@ -1148,6 +1170,15 @@ def test_a_truncated_finished_answer_under_a_reap_points_at_its_transcript(user_
     assert "finished its answer" in report.detail
 
 
+def _stopped_on_disk(info: SubagentInfo) -> None:
+    """The next start reads the run as stopped by the person, not as lost to the restart."""
+    import kiro_crew.subagent_persistence as sp
+
+    tombstone = sp.read_tombstone(info.id) or {}
+    assert (tombstone.get("cause"), tombstone.get("outcome")) == ("user_stop", "stopped")
+    assert info.id not in {orphan["id"] for orphan in sp.list_orphans()}
+
+
 @pytest.mark.asyncio
 async def test_a_user_stop_no_reap_has_reached_yet_records_the_neutral_stop():
     """``cancel()`` stamps ``user_stopped`` synchronously and only then awaits
@@ -1207,6 +1238,7 @@ async def test_a_user_stop_no_reap_has_reached_yet_records_the_neutral_stop():
     assert (sp.read_state(info.id) or {}).get("result_complete") is False
     sessions.record_success.assert_not_called()
     stats.return_value.inc_subagent_completed.assert_not_called()
+    _stopped_on_disk(info)
 
 
 @pytest.mark.asyncio
@@ -1750,6 +1782,7 @@ async def test_user_stop_keeps_the_neutral_record_contract():
     assert info.stop_class == STOP_CLASS_CANCELLED
     assert info.partial is True
     assert mgr._sessions.record_success.call_count == 0
+    _stopped_on_disk(info)
 
 
 @pytest.mark.asyncio

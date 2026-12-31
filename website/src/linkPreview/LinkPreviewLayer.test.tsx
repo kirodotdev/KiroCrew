@@ -714,6 +714,28 @@ describe('LinkPreviewLayer: the card runs in a sandboxed frame', () => {
     expect(document.querySelector('[data-testid="link-preview-failed"]')).not.toBeNull()
   })
 
+  it('with the app list unreadable, a tap on a chat link stays a click: no failure card, and no new read', async () => {
+    listApps.mockRejectedValue(new Error('HTTP 500'))
+    const mod = await import('./LinkPreviewLayer')
+    mod.setLinkPreviewMintForTest(mint)
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(createElement(QueryClientProvider, { client: qc }, createElement(mod.default)))
+    await waitFor(() => expect(listApps).toHaveBeenCalledTimes(1))
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    const a = link()
+    const touch = { pointerType: 'touch', isPrimary: true }
+    fireEvent.pointerOver(a, touch)
+    fireEvent.pointerDown(a, touch)
+    // Held past the hover delay: a finger's press is not a hover.
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(document.querySelector('[data-testid="link-preview-failed"]')).toBeNull()
+    fireEvent.pointerUp(a, touch)
+    fireEvent.pointerOut(a, touch)
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(document.querySelector('[data-testid="link-preview-failed"]')).toBeNull()
+    expect(listApps).toHaveBeenCalledTimes(1)
+  })
+
   it('disabling the app hides and disposes its card and removes the frame', async () => {
     const { qc } = await mount()
     const { el, sent } = await hoverReady(link())

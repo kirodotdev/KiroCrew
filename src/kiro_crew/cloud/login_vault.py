@@ -203,10 +203,9 @@ def login_launch(*, log_path: str, identity_provider: str = "", idp_region: str 
     One shape for every target: Builder ID is the flagless default, an Identity
     Center target adds ``--provider idc`` with its start URL and region. The verb
     takes its answers from flags, prompts for nothing and prints the verification
-    URL + code itself, so no pseudo-terminal driver is needed -- the kiro-cli
-    branch's IdC pty dance has no counterpart here. Each value is shell-quoted
-    because it flows from a CLI argument into a script run on the instance. The
-    kiro-cli ``--license`` has no vault equivalent: the identity decides the tier.
+    URL + code itself. Each value is shell-quoted because it flows from a CLI
+    argument into a script run on the instance. No license flag, as on the kiro-cli
+    branch: the identity decides the tier.
     """
     flags = ""
     if identity_provider:

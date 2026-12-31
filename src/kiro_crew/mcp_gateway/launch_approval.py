@@ -156,7 +156,7 @@ def approvals_path(home: str | os.PathLike[str] | None = None) -> Path:
     if home is not None:
         return Path(home) / APPROVALS_LEAF
     env_home = os.environ.get("KIROCREW_HOME")
-    return (Path(env_home) if env_home else config_dir()) / APPROVALS_LEAF
+    return (Path(env_home).expanduser() if env_home else config_dir()) / APPROVALS_LEAF
 
 
 def target_stem(name: str) -> str:
@@ -708,6 +708,12 @@ class LaunchApprovals:
         """Whether *command_hash* participates in an approved pair."""
         prefix = f"{command_hash}:"
         return any(pair.startswith(prefix) for pair in self.approved_pairs.get(stem, ()))
+
+    def admits_only_without_env(self, stem: str, command_hash: str) -> bool:
+        """Whether *command_hash* is approved, and in every approved pair with no env."""
+        prefix = f"{command_hash}:"
+        pairs = {p for p in self.approved_pairs.get(stem, ()) if p.startswith(prefix)}
+        return pairs == {launch_pair(command_hash, env_fingerprint({}))}
 
     def saw_command(self, stem: str, command_hash: str) -> bool:
         """Whether this pass recorded a launch of *command_hash* for *stem*."""
@@ -1297,7 +1303,7 @@ def _document(approvals: LaunchApprovals, refused: Mapping[str, Mapping[str, Any
 def _write(path: Path, text: str) -> None:
     # Deferred: ``atomic_write`` and ``owner_only_files`` pull in platform
     # helpers this leaf does not need at import time.
-    from kiro_crew.atomic_write import atomic_write
+    from kiro_crew.atomic_write import atomic_write, fsync_dir
     from kiro_crew.owner_only_files import mkdirs_owner_only
 
     # The store's directory is born ``0700``, whatever the process umask: a bare
@@ -1308,7 +1314,8 @@ def _write(path: Path, text: str) -> None:
     # sandbox precreates it ``0700`` on a Linux spawn; this is the first writer
     # on a host that has not spawned yet, and it must not depend on that order.
     mkdirs_owner_only(path.parent)
-    atomic_write(path, text, mode=0o600)
+    atomic_write(path, text, mode=0o600, fsync=True)
+    fsync_dir(path.parent)
 
 
 def _approved_displays(
@@ -1959,3 +1966,21 @@ def launch_approved(server_name: str, command_hash: str, derived_env_hash: str) 
     """gatewayd check for one exact command/effective-environment pair."""
     approvals = load_approvals()
     return approvals.admits_launch(target_stem(server_name), command_hash, derived_env_hash)
+
+
+def edited_launch_has_no_env(
+    server_name: str,
+    command_hash: str,
+    registered_env_hash: str,
+    approvals: LaunchApprovals | None = None,
+) -> bool:
+    """Whether a launch found for a chat that registered another one starts without an env.
+
+    True only when the chat registered no env and *command_hash* is approved with none,
+    in every approved pair: a pair with an env can be this chat's own agent's. An
+    approval left from an earlier env counts too, which costs one new session.
+    """
+    if registered_env_hash != env_fingerprint({}):
+        return False
+    approvals = load_approvals() if approvals is None else approvals
+    return approvals.admits_only_without_env(target_stem(server_name), command_hash)

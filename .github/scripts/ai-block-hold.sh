@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The AI review hold: before ci.yml's heavy jobs start, read the verdict the two
 # blocking line reviewers have ALREADY published for this head, and hold the
-# heavy jobs when one of them is a BLOCK. Invoked from the `ai-block-hold` job
-# in .github/workflows/ci.yml with:
+# heavy jobs when one of them is a BLOCK. Invoked from the hold steps of the
+# `lint-gate` job in .github/workflows/ci.yml with:
 #
 #   GH_TOKEN REPO SHA MODE
 #
 # MODE is the repository variable CI_AI_BLOCK_HOLD: `shadow` reads and reports
-# what it would do and always releases; `enforce` holds. The job does not start
+# what it would do and always releases; `enforce` holds. The hold steps skip
 # on any other value, and this script releases on any other value too.
 #
 # ## What counts as a published BLOCK
@@ -53,7 +53,7 @@ SHA="${SHA:-}"
 
 # The check names the same-repository lanes publish (claude-review.yml and
 # codex-review.yml `name:`), and the words both gate steps print on a BLOCK.
-LANES=("Opus 5.5 Review" "GPT 6.1 Review")
+LANES=("Opus 5.5 Review" "GPT 6.2 Review")
 BLOCK_PHRASE="review flagged a blocking issue on"
 
 summary() { printf '%s\n' "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
@@ -132,7 +132,7 @@ if [ -z "$blocked" ]; then
   exit 0
 fi
 
-way_out="Fix the finding and push. If the lane turns green for this head instead (its re-run passes, or a repository writer records \`/ai-review override\`), re-run this job with 'Re-run failed jobs' and the heavy jobs start."
+way_out="Fix the finding, and in the same push what the job 'Related tests of a held head' of this run reports. If the lane turns green for this head instead (its re-run passes, or a repository writer records \`/ai-review override\`), wait for this run to end or cancel it, then choose 'Re-run failed jobs' and the heavy jobs start."
 
 if [ "$MODE" = "shadow" ]; then
   echo "::notice title=AI Review Hold (shadow)::$blocked published BLOCK for $SHA before the heavy jobs started. Shadow mode: the heavy jobs are released; with CI_AI_BLOCK_HOLD=enforce they would be held."
@@ -148,7 +148,7 @@ echo "hold=true" >> "${GITHUB_OUTPUT:-/dev/null}"
 echo "::error title=Heavy jobs held::$blocked published BLOCK for $SHA, so the test shards, e2e and builds did not start. $way_out"
 summary "### AI Review Hold: heavy jobs held"
 summary ""
-summary "$blocked published BLOCK for this head, so the test shards, e2e and builds did not start. This head has no test verdict."
+summary "$blocked published BLOCK for this head, so the test shards, e2e and builds did not start. This head has no test verdict: the job 'Related tests of a held head' runs a sample only."
 summary ""
 summary "$way_out"
 summary ""

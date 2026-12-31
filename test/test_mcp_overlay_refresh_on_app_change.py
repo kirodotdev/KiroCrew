@@ -498,7 +498,12 @@ async def test_a_refresh_waiting_on_a_broker_restart_reads_the_restarted_state(h
 @pytest.mark.asyncio
 async def test_the_sharing_toggle_restarts_the_broker_under_the_refresh_lock(monkeypatch) -> None:
     orch = GatewayOrchestrator.__new__(GatewayOrchestrator)
-    orch._cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(stub_servers=["srv"]))
+    # Both files read whole, as ``live.load_last_valid`` checks.
+    orch._cfg = SimpleNamespace(
+        mcp_gateway=SimpleNamespace(stub_servers=["srv"]),
+        _base_unreadable=False,
+        _overlay_unreadable=False,
+    )
     orch._mcp_stub_servers_started = frozenset({"srv"})
     orch._mcp_gateway_manager = object()
     orch._mcp_overlay_refresh_lock = None
@@ -587,7 +592,9 @@ async def test_a_bot_save_adding_a_routed_server_refreshes_or_says_to_restart(
         "kiro_crew.dashboard.crewmate_worker_reload.schedule_reload_workers", lambda *_a: None
     )
     app = web.Application()
-    app["state"] = SimpleNamespace(push_refresh=lambda *_a: None, sessions=None)
+    app["state"] = SimpleNamespace(
+        push_refresh=lambda *_a: None, sessions=None, _agent_folder_signatures={}
+    )
     app[route._SERVICE] = CapabilityService()
     url = "/api/agents/scout/capabilities"
     app.router.add_get(url.replace("scout", "{name}"), route.api_member_capabilities)
@@ -688,7 +695,7 @@ async def test_add_abilities_routes_a_copied_gateway_server_or_says_to_restart(
         lambda _state, member: reloads.append(member),
     )
     app = web.Application()
-    app["state"] = SimpleNamespace(push_refresh=lambda *_a: None)
+    app["state"] = SimpleNamespace(push_refresh=lambda *_a: None, _agent_folder_signatures={})
     app.router.add_post("/k/{name}/preview", route.api_member_worker_kit)
     app.router.add_put("/k/{name}", route.api_member_worker_kit)
 

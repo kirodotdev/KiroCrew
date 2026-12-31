@@ -667,6 +667,9 @@ def test_the_kas_projection_reads_nothing_after_the_gate(tmp_path, monkeypatch):
     from kiro_crew.acp.harness import harness_for
     from kiro_crew.acp.types import ACP_BACKEND_KAS
 
+    # The projection reads the Kiro home's skills, so the developer's own must not be
+    # what it finds there.
+    monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
     monkeypatch.setattr(agent, "kiro_agents_dir_path", lambda: tmp_path)
     monkeypatch.setattr(agent_state, "config_dir", lambda: tmp_path)
     (tmp_path / AGENT_FILENAME).write_text(json.dumps(_DEFAULT_SPEC_ON_DISK), encoding="utf-8")
@@ -681,7 +684,7 @@ def test_the_kas_projection_reads_nothing_after_the_gate(tmp_path, monkeypatch):
     monkeypatch.setattr(
         kas_agents_mod,
         "load_agent_spec",
-        lambda _dir, _agent: reads.append(_agent) or {"name": _agent},
+        lambda _dir, _agent, **_kw: reads.append(_agent) or {"name": _agent},
     )
 
     projected: list[dict] = []

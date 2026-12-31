@@ -54,12 +54,17 @@ footprint ends. So no reading tells a chat that is large by design from one its
 first turn made large; both are held at the size taken and stopped at twice it.
 That is the limit of this rule: a runtime whose first reading is already over
 the ceiling is held at its second, however late that one comes.
+
+An idle reading can still come seconds after a turn ended, while the harness
+holds that turn's memory. ``reading_settling`` leaves such a reading for the
+next tick, records nothing for it, and bounds the wait at
+``RSS_SETTLE_HARD_FACTOR`` times the ceiling.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from typing import NamedTuple, Protocol
 
@@ -83,6 +88,18 @@ RSS_REBOUND_HOLD_AFTER = 3
 #: fixed multiple of the ceiling would sit below a footprint over twice it, so
 #: the hold would never take and the loop would go on.
 RSS_REBOUND_HOLD_GROWTH_FACTOR = 2
+
+#: How long after a turn releases its session the tree still holds that turn's
+#: memory. An agent harness keeps what a turn allocated until it next collects,
+#: so a chat's tree reads hundreds of MiB over its idle size for a while after
+#: the turn ends (a Node harness, measured on Linux: 200 to 330 MiB over, for up
+#: to 30 s). A reading over the ceiling this soon after a turn is left for the
+#: next tick, unless it is past ``RSS_SETTLE_HARD_FACTOR`` times the ceiling.
+RSS_SETTLE_SECS = 60.0
+
+#: A reading inside ``RSS_SETTLE_SECS`` is still judged once it passes this
+#: multiple of the ceiling, so a session that keeps getting turns stays bounded.
+RSS_SETTLE_HARD_FACTOR = 2
 
 
 class RssRecycle(NamedTuple):
@@ -160,6 +177,43 @@ def prune_rss_records(state: RssRecords, now: float, live_pids: Collection[int])
     footprints = state.rss_footprints
     for pid in [pid for pid in footprints if pid not in live_pids]:
         del footprints[pid]
+
+
+def last_release_by_pid(releases: Iterable[tuple[int, float]]) -> dict[int, float]:
+    """The newest turn release per runtime pid, from ``(pid, last_used)`` pairs.
+
+    A runtime's tree holds the memory of whichever of its sessions ran the last
+    turn, so a shared runtime settles from its co-tenants' newest release: judging
+    each session by its own would recycle a quiet co-tenant for another's turn.
+    """
+    newest: dict[int, float] = {}
+    for pid, released in releases:
+        newest[pid] = max(released, newest.get(pid, released))
+    return newest
+
+
+def reading_settling(
+    key: str, quiet_secs: float, rss: int, ceiling: int, logger: logging.Logger
+) -> bool:
+    """Whether *key*'s reading, *quiet_secs* after its runtime's last turn, waits a tick.
+
+    True for a tree over *ceiling* but not past ``RSS_SETTLE_HARD_FACTOR`` times it,
+    read less than ``RSS_SETTLE_SECS`` after a turn released a session on that
+    runtime (``last_release_by_pid``): that reading is the turn's memory, not the
+    runtime's idle size. Nothing is recorded for it, so the next tick judges the
+    session as if this one had not read it.
+    """
+    if quiet_secs >= RSS_SETTLE_SECS or not ceiling < rss <= ceiling * RSS_SETTLE_HARD_FACTOR:
+        return False
+    logger.debug(
+        "RSS recycle: session %s tree rss=%dMB exceeds %dMB %.0fs after its last turn "
+        "ended; it is read again on the next tick",
+        key,
+        rss,
+        ceiling,
+        quiet_secs,
+    )
+    return True
 
 
 def judge_rss_reading(

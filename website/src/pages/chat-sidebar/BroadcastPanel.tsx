@@ -6,6 +6,8 @@
  *  session gets a plain send, so the server's hold behind live sub-agents and
  *  queued messages still applies. The row label says which, so the count on
  *  the Send button can be reconciled with what each session will do. */
+import { offlineProps } from '../../utils/offline'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { useMemo, useState } from 'react'
 import { useAppSelector } from '../../store'
 import { withLiveLastTs } from '../../store/slotLastTs'
@@ -15,6 +17,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
 import SimpleSelect from '../../components/SimpleSelect'
 import { sendTurn } from '../../chat-core/transport/sendTurn'
+import { announceSentIn } from '../../hooks/useTranscriptAnnouncement'
 import { i18nT } from '../../i18n/t'
 import { fmtRelative, joinSentences } from '../../i18n/format'
 import {
@@ -105,6 +108,7 @@ export default function BroadcastPanel({ slots: rowSlots, folders, tags, agents,
   tags: readonly ChatTag[]
   onClose: () => void
 }) {
+  const paneOnline = usePaneOnline()
   // The "active within" filter and the row times read message recency, which
   // the sidebar's rows do not carry while a turn streams.
   const lastTsOverlay = useAppSelector(s => s.dashboard.slotLastTs)
@@ -183,7 +187,7 @@ export default function BroadcastPanel({ slots: rowSlots, folders, tags, agents,
   const folderName = (id?: string) => (id ? folders.find(f => f.id === id)?.name : undefined)
 
   const send = async () => {
-    if (!text || chosen.length === 0 || sending) return
+    if (!text || chosen.length === 0 || sending || !paneOnline) return
     setSending(true)
     setError('')
     setSentCount(0)
@@ -192,6 +196,8 @@ export default function BroadcastPanel({ slots: rowSlots, folders, tags, agents,
     setResults(prev => ({ ...prev, ...Object.fromEntries(batch.map(k => [k, 'sending' as const])) }))
     const outcome: Record<string, RowResult> = {}
     await runPool(batch, SEND_CONCURRENCY, async (slot) => {
+      // Spoken at the send in each transcript showing that chat, as the composer's own send is.
+      announceSentIn(slot, text)
       const receipt = await sendTurn({ message: text, slot, ...(steers.get(slot) ? { steer: true } : {}) })
       // Only an explicit refusal is safe to retry. A late, unreadable or
       // dropped-connection receipt may have reached the server, which
@@ -422,6 +428,8 @@ export default function BroadcastPanel({ slots: rowSlots, folders, tags, agents,
           data-testid="broadcast-send"
           className="text-[12px] px-3 py-1"
           disabled={!text || chosen.length === 0 || sending}
+          // Held offline; the draft and the choices stay as they are.
+          {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.send')))}
           onClick={() => { void send() }}
         >
           {/* After a send, what is left to press are the refused rows, so the

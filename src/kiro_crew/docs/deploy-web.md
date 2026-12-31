@@ -31,8 +31,9 @@ Artifact Deploy shells out to the `aws` CLI **from the gateway process**, so the
 to be configured on the machine running the Kiro Crew gateway, not on your laptop if the gateway
 runs somewhere else. Running `aws configure sso` on a different machine has no effect.
 
-Deploy needs a POSIX shell. On Windows every deploy endpoint returns an error asking you to run
-the gateway under WSL.
+Deploy needs a POSIX shell. On native Windows the deploy page shows a banner asking you to run
+the gateway under WSL, and deploy, verify, pending confirm, the config save and the profile
+routes refuse with HTTP 403 `cloud_deployment_denied` and an error that says the same.
 
 ### 1.2 AWS CLI v2 is required for SSO
 
@@ -326,6 +327,6 @@ nothing running in the box can re-open a route.
 | Blank or missing remote preview on an app card | The deployed site's headers do not allow framing from localhost. The card falls back to a status panel with a plain link; re-deploying a base-stack site applies the current template. |
 | App card still says "Not deployed" after a deploy | A dashboard deploy of an artifact writes the public URL, distribution, profile, region and lifecycle back to the card itself. Only a raw script deploy from a terminal, or a deploy of a local directory, leaves the card alone; ask the agent to record the public URL and lifecycle status on the artifact. |
 | A deploy is refused with a message and a **Details** toggle | The message says what failed; **Details** holds the field and stack names, and a runnable fix command when there is one. `reaper_required` offers **Deploy as permanent** (a new acknowledgment at no TTL) or the install command; `webapp_root_unavailable` turns the card's button into **Deploy via agent**. |
-| "The deploy stopped partway" (`deploy_interrupted`) | It is not known whether anything was published. Check the Deployments list first; the entry is back in Pending confirmations to retry. |
+| "The deploy stopped partway" (`deploy_interrupted`) | The deploy may have published something. Check the Deployments list first; the entry is back in Pending confirmations to retry. |
 | A new deployment is missing from the Deployments list | The list is read from AWS resource tags, which take a minute or two to show a new site. |
 | Two base stacks, or duplicate buckets and distributions, in one account | A pre-rename install left a parallel set of stacks. Follow `~/.kiro/crew/skills/artifact-deploy/MIGRATION.md` to move live sites over and remove the old set. |

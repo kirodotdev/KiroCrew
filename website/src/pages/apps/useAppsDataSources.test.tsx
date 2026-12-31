@@ -191,3 +191,24 @@ describe('useAppsData sources rail', () => {
     }
   })
 })
+
+describe('useAppsData offline listing flags', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    listApps.mockResolvedValue([])
+    listRegistries.mockResolvedValue({ registries: [] })
+  })
+
+  it.each([
+    [{ catalogUnavailable: true }, true, false],
+    [{ catalogUnavailable: true, catalogFetchSkipped: true }, true, true],
+    [{ catalogUnavailable: false, catalogFetchSkipped: false }, false, false],
+    [{ catalogUnavailable: 'yes', catalogFetchSkipped: 1 }, false, false],
+  ])('reads %j as unavailable=%s, skipped=%s', async (flags, unavailable, skipped) => {
+    listRegistry.mockResolvedValue({ apps: [regApp('alpha', 'team')], ...flags })
+    const { result } = renderSources()
+    await waitFor(() => expect(result.current.browseApps).toHaveLength(1))
+    expect(result.current.catalogUnavailable).toBe(unavailable)
+    expect(result.current.catalogFetchSkipped).toBe(skipped)
+  })
+})

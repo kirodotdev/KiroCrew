@@ -31,9 +31,7 @@ class _CapturingRecorder:
         self.histograms.append((name, value, unit, dict(attrs or {})))
 
 
-# ---------------------------------------------------------------------------
 # kirocrew.mcp.warm_pool.acquire — prewarm.HotKeyStore.record_outcome
-# ---------------------------------------------------------------------------
 
 
 class TestWarmPoolAcquireCounter:
@@ -70,9 +68,7 @@ class TestWarmPoolAcquireCounter:
         assert [attrs["result"] for _, attrs in rec.counters] == ["hit", "miss", "hit"]
 
 
-# ---------------------------------------------------------------------------
 # kirocrew.mcp.backend.acquire.duration — gatewayd._emit_backend_acquire_metric
-# ---------------------------------------------------------------------------
 
 
 class TestBackendAcquireMetric:
@@ -99,9 +95,7 @@ class TestBackendAcquireMetric:
         ]
 
 
-# ---------------------------------------------------------------------------
 # kirocrew.mcp.lazy_load.{count,duration} — gatewayd._emit_lazy_load_metrics
-# ---------------------------------------------------------------------------
 
 
 class TestLazyLoadMetrics:

@@ -39,7 +39,7 @@ def _is_valid_capability_package(name: str) -> bool:
         return False
     if ".." in name:  # reject path traversal even if it matches the charset
         return False
-    return bool(_VALID_CAPABILITY_PACKAGE_RE.match(name))
+    return bool(_VALID_CAPABILITY_PACKAGE_RE.fullmatch(name))
 
 
 def _audit_capability(operation: str, outcome: str, resource: str) -> None:
@@ -92,12 +92,15 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
     server_id = server_id.strip() if isinstance(server_id, str) else ""
     if not server_id:
         return web.json_response({"error": "server_id required"}, status=400)
-    # Ownership BEFORE the first mutation: the package manager runs ahead of
-    # the spec write, so a refusal reached only at the write leaves the
-    # package installed while the spec still declares none of it.
+    # Check ownership and both registries before installing the package.
+    # A refusal during spec sync would leave the package installed.
     from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402 circular: mcp imports agents
         _agent_home_not_owned,
+        _global_mcp_json,
+        _kirocrew_mcp_json,
+        _load_json_or_empty,
     )
+    from kiro_crew.mcp_file_save import HalfSaved
 
     not_owned = await asyncio.to_thread(_agent_home_not_owned, server_id)
     if not_owned is not None:
@@ -106,20 +109,27 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
     if not mgr.available():
         return web.json_response({"error": _CAPABILITY_UNAVAILABLE}, status=503)
     try:
-        res = await mgr.install_mcp(server_id)
+        from kiro_crew.apps.dependencies import install_for_person
+
+        await asyncio.to_thread(_load_json_or_empty, _global_mcp_json())
+        await asyncio.to_thread(_load_json_or_empty, _kirocrew_mcp_json())
+        res = await install_for_person(mgr, "mcp", server_id)
         if not res.ok:
             return web.json_response({"error": (res.message or "install failed")[:500]}, status=500)
         from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402 circular: mcp imports agents
+            _get_mcp_lock,
+            _mark_live_sessions,
+            _offload_config_write,
             _sync_mcp_to_agent,
         )
 
-        async with _get_config_lock():
+        async with _get_mcp_lock(), _get_config_lock():
             # Off the loop: _sync_mcp_to_agent acquires bridges' synchronous
             # _mcp_lock and does a full RMW of kirocrew.json. If a concurrent app
             # registration holds that lock, a direct call would block the gateway
             # loop until it releases. Every other caller offloads — match it.
             try:
-                await asyncio.to_thread(_sync_mcp_to_agent, server_id, True)
+                await _offload_config_write(_sync_mcp_to_agent, server_id, True)
             except SharedAgentHomeRefused:
                 # Reached only when ownership flipped DURING the package call
                 # above: the preflight ran before it. Answered as the refusal it
@@ -129,9 +139,14 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
                 )
 
                 return _agent_home_not_owned_response(server_id)
+        _mark_live_sessions(request)
         state: DashboardState = request.app["state"]
-        state.push_refresh("agents")
+        from kiro_crew.dashboard import agent_folders
+
+        await agent_folders.announce_written(state)
         return web.json_response({"ok": True, "server_id": server_id})
+    except HalfSaved:
+        raise
     except Exception as exc:
         return _err500(exc)
 
@@ -176,12 +191,15 @@ async def api_capability_mcp_uninstall(request: web.Request) -> web.Response:
     if not mgr.available():
         return web.json_response({"error": _CAPABILITY_UNAVAILABLE}, status=503)
     try:
-        res = await mgr.uninstall_mcp(server_id)
+        from kiro_crew.apps.dependencies import uninstall_for_person
+
+        res = await uninstall_for_person(mgr, "mcp", server_id)
         if not res.ok:
             return web.json_response(
                 {"error": (res.message or "uninstall failed")[:500]}, status=500
             )
         from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402 circular: mcp imports agents
+            _mark_live_sessions,
             _sync_mcp_to_agent,
         )
 
@@ -199,8 +217,11 @@ async def api_capability_mcp_uninstall(request: web.Request) -> web.Response:
                 )
 
                 return _agent_home_not_owned_response(server_id)
+        _mark_live_sessions(request)
         state: DashboardState = request.app["state"]
-        state.push_refresh("agents")
+        from kiro_crew.dashboard import agent_folders
+
+        await agent_folders.announce_written(state)
         return web.json_response({"ok": True, "server_id": server_id})
     except Exception as exc:
         return _err500(exc)
@@ -241,7 +262,9 @@ async def api_capability_skills_install(request: web.Request) -> web.Response:
     if not mgr.available():
         return web.json_response({"error": _CAPABILITY_UNAVAILABLE}, status=503)
     try:
-        res = await mgr.install_skill(package)
+        from kiro_crew.apps.dependencies import install_for_person
+
+        res = await install_for_person(mgr, "skills", package)
         if not res.ok:
             return web.json_response({"error": (res.message or "install failed")[:500]}, status=500)
         # Regenerate agent config to pick up new skill paths, and REPORT whether
@@ -253,7 +276,9 @@ async def api_capability_skills_install(request: web.Request) -> web.Response:
         # installed but the agent spec may still carry the previous skill paths.
         spec_rewritten = await asyncio.to_thread(rebuild_agent_spec, "skill install")
         state: DashboardState = request.app["state"]
-        state.push_refresh("agents")
+        from kiro_crew.dashboard import agent_folders
+
+        await agent_folders.announce_written(state)
         return web.json_response(
             {"ok": True, "package": package, "agent_spec_rewritten": spec_rewritten}
         )
@@ -280,7 +305,9 @@ async def api_capability_skills_uninstall(request: web.Request) -> web.Response:
     if not mgr.available():
         return web.json_response({"error": _CAPABILITY_UNAVAILABLE}, status=503)
     try:
-        res = await mgr.uninstall_skill(package)
+        from kiro_crew.apps.dependencies import uninstall_for_person
+
+        res = await uninstall_for_person(mgr, "skills", package)
         if not res.ok:
             return web.json_response(
                 {"error": (res.message or "uninstall failed")[:500]}, status=500
@@ -291,7 +318,9 @@ async def api_capability_skills_uninstall(request: web.Request) -> web.Response:
         # the package was removed but the agent spec may still mount it.
         spec_rewritten = await asyncio.to_thread(rebuild_agent_spec, "skill uninstall")
         state: DashboardState = request.app["state"]
-        state.push_refresh("agents")
+        from kiro_crew.dashboard import agent_folders
+
+        await agent_folders.announce_written(state)
         return web.json_response(
             {"ok": True, "package": package, "agent_spec_rewritten": spec_rewritten}
         )
@@ -368,7 +397,9 @@ async def _mutate_agent_package(request: web.Request, *, install: bool) -> web.R
         # when the shared-home guard declined to rewrite the generated spec.
         clear_list_agents_cache()
         state: DashboardState = request.app["state"]
-        state.push_refresh("agents")
+        from kiro_crew.dashboard import agent_folders
+
+        await agent_folders.announce_written(state)
         _audit_capability(f"capability_agent_{verb}", "ok", package)
         return web.json_response(
             {"ok": True, "package": package, "agent_spec_rewritten": spec_rewritten}
@@ -427,7 +458,9 @@ async def api_capability_plugins_sync(request: web.Request) -> web.Response:
             message = _redact_external(res.message or "sync failed")[:500]
             return web.json_response({"error": message}, status=500)
         state: DashboardState = request.app["state"]
-        state.push_refresh("agents")
+        from kiro_crew.dashboard import agent_folders
+
+        await agent_folders.announce_written(state)
         _audit_capability("capability_plugins_sync", "ok", "*")
         # Redacted AND length-bounded on the success path too: this message names
         # what was reconciled and can carry edition subprocess output, so it gets

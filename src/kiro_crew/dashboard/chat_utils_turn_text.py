@@ -3,7 +3,9 @@
 Promise-only closers (a turn that says it will act and then stops), unfinished-progress
 claims, deferred follow-up promises (a turn that says it will report back later), and
 tool-call markup that leaked into the reply text, each judged with quoted
-code stripped first.
+code stripped first; and a provider-only weighted-token banner at the head of the reply,
+recognized by its exact grammar and kept visible whenever the evidence the turn can see
+could make it an echo.
 
 Served through :mod:`kiro_crew.dashboard.chat_utils`, which callers and tests import and
 patch; this module never imports it.
@@ -12,10 +14,19 @@ patch; this module never imports it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 from kiro_crew.messaging.renderer import split_options_trailer
 from kiro_crew.messaging.split import FENCE_CLOSE, FENCE_OPEN, iter_fence_lines
+from kiro_crew.sentence_marks import (
+    LATIN_SENTENCE_ENDS,
+    SPACED_SENTENCE_ENDS,
+    SPACELESS_SENTENCE_ENDS,
+)
 from kiro_crew.widget_parse import parse_widgets
+
+#: Every sentence mark, for the character classes below.
+_MARKS = re.escape(LATIN_SENTENCE_ENDS) + SPACED_SENTENCE_ENDS + SPACELESS_SENTENCE_ENDS
 
 # High-confidence "I will do it right now" endings. Kept deliberately NARROW: a
 # broad natural-language detector risks false positives, duplicate writes, and
@@ -33,14 +44,17 @@ from kiro_crew.widget_parse import parse_widgets
 # `i'm going to` form is accepted.
 _PROMISE_NOW_RE = re.compile(
     r"\b(?:i(?:'|’)?ll|i\s+will|let\s+me|i(?:'|’)?m\s+going\s+to)\b"
-    r"[^.!?\n]*?"
+    rf"[^{_MARKS}\n]*?"
     r"\b(?:now|right\s+away|right\s+now|immediately)\b"
-    r"[^.!?\n]*[.!?]?\s*$",
+    rf"[^{_MARKS}\n]*[{_MARKS}]?\s*$",
     re.IGNORECASE,
 )
 # A trailing sentence that is ONLY a promise (no colon-introduced content, no
 # code fence, no list) — it confirms the promise is terminal, not a preamble.
-_PROMISE_HAS_FOLLOWING_CONTENT_RE = re.compile(r":\s*\S|```|\n\s*[-*\d]")
+# The list arm reads only the blanks on the marker's own line: a list marker
+# after a run of blank lines also follows the last newline of that run, so the
+# answer is the one ``\n\s*`` gave, without rescanning the run from each newline.
+_PROMISE_HAS_FOLLOWING_CONTENT_RE = re.compile(r":\s*\S|```|\n[^\S\n]*[-*\d]")
 # Permission-seeking / no-action closers that a naive immediacy match misfires
 # on. These are the OPPOSITE of a promise-to-act: the
 # turn is correctly yielding to the user or explicitly declining to act. If any
@@ -127,7 +141,7 @@ _NEGATED_PROMISE_RE = re.compile(
     r"\b(?:not\s+going\s+to|never\s+going\s+to|won(?:'|’)?t|will\s+not"
     r"|i(?:'|’)?ll\s+not|can(?:'|’)?t|cannot|not\s+able\s+to|unable\s+to"
     r"|do(?:es)?n(?:'|’)?t|do(?:es)?\s+not|no\s+longer)\b"
-    r"[^.!?\n]*?"
+    rf"[^{_MARKS}\n]*?"
     r"\b(?:now|right\s+away|right\s+now|immediately)\b",
     re.IGNORECASE,
 )
@@ -139,7 +153,7 @@ _NEGATED_PROMISE_RE = re.compile(
 # terminal promise, leaving the promise-only turn unrecovered (an
 # asymmetric-scope false negative). Splitting on sentence + newline boundaries
 # keeps the reject-bias but only where the promise can actually be.
-_SENTENCE_BOUNDARY_RE = re.compile(r"[.!?\n]+")
+_SENTENCE_BOUNDARY_RE = re.compile(rf"[{_MARKS}\n]+")
 
 # A status update can be accurate while a turn is streaming and become false as
 # soon as that turn returns control. This detector is deliberately notice-only:
@@ -152,7 +166,7 @@ _SENTENCE_BOUNDARY_RE = re.compile(r"[.!?\n]+")
 # "I am running on <host>" / "as <user>" says where the agent runs, not that work
 # continues, so ``running`` followed by on/as/under/inside/within is not a claim.
 _UNFINISHED_PROGRESS_RE = re.compile(
-    r"(?:^|[.!?\n]\s*)(?P<claim>(?:next[,:]?\s+)?"
+    rf"(?:^|[{_MARKS}\n]\s*)(?P<claim>(?:next[,:]?\s+)?"
     r"(?:"
     r"(?:i(?:'|’)?m|i\s+am)\s+(?:still\s+)?"
     r"(?:continuing\s+(?:with|to)|proceeding\s+(?:with|to)|working\s+(?:on|through)"
@@ -163,6 +177,40 @@ _UNFINISHED_PROGRESS_RE = re.compile(
     r"))",
     re.IGNORECASE,
 )
+
+
+def _ascii_digits(text: str) -> bool:
+    """Whether ``text`` is non-empty and made only of the digits 0-9."""
+    return bool(text) and all("0" <= char <= "9" for char in text)
+
+
+def _has_lead_in_colon(text: str) -> bool:
+    """Whether ``text`` has a colon that introduces content after it.
+
+    A colon inside a clock time with two-digit minutes ("15:00"), a
+    ``localhost`` port ("localhost:8080") or a URL scheme ("http://x") is not a
+    lead-in. Any other colon with content after it is, as before
+    ("summary:3 passed", "report:/tmp/x", "step 2:3").
+    """
+    content_end = len(text.rstrip())
+    for index, char in enumerate(text):
+        if index + 1 >= content_end:
+            break
+        if char != ":":
+            continue
+        before = text[index - 1 : index]
+        after = text[index + 1 : index + 4]
+        if before.isalpha() and after[:2] == "//" and after[2:3].strip():
+            continue
+        if _ascii_digits(before) and len(after) >= 2 and _ascii_digits(after[:2]):
+            if not _ascii_digits(after[2:3]):
+                continue
+        if _ascii_digits(after[:1]) and text[max(index - 9, 0) : index].lower() == "localhost":
+            edge = text[index - 10 : index - 9] if index >= 10 else ""
+            if not (edge.isalnum() or edge in ("-", "_")):
+                continue
+        return True
+    return False
 
 
 def _terminal_sentence(text: str) -> str:
@@ -189,7 +237,7 @@ def has_unfinished_progress_claim(final_segment_text: str) -> bool:
     if match is None:
         return False
     claim = terminal[match.start("claim") :]
-    return not bool(re.search(r":\s*\S", claim))
+    return not _has_lead_in_colon(claim)
 
 
 # A DEFERRED follow-up promise: the turn says the agent will come back later
@@ -245,6 +293,7 @@ WAKE_ARMING_TOOLS: frozenset[str] = frozenset(
         "cron_resume",
         "cron_trigger",
         "register_hook",
+        "webhook_connection",
         "spawn_run",
         "spawn_continue",
         "workflow_run",
@@ -291,7 +340,7 @@ def has_deferred_followup_promise(final_segment_text: str) -> bool:
             continue
         # A colon after the promise introduces what it promised, delivered in
         # the same reply ("I'll give you a summary: the build passed").
-        if re.search(r":\s*\S", sentence[match.start() :]):
+        if _has_lead_in_colon(sentence[match.start() :]):
             continue
         return True
     return False
@@ -346,6 +395,8 @@ def is_promise_only_terminal(final_segment_text: str) -> bool:
          sentence), so ``I'll explain now: <the explanation>`` does NOT match;
       3. no colon-introduced content, code fence, or list follows — those mean
          the "promise" was actually a lead-in to delivered content.
+    A final sentence longer than 2,000 characters is never a promise, which
+    keeps the cost linear in the length of the text.
     Returns False on empty/whitespace so a genuinely empty turn stays on the
     dedicated empty-response path."""
     text = (final_segment_text or "").strip()
@@ -354,6 +405,14 @@ def is_promise_only_terminal(final_segment_text: str) -> bool:
     # The three reject gates are scoped to the terminal sentence (where a matched
     # promise must live), NOT the whole segment — see `_SENTENCE_BOUNDARY_RE`.
     terminal = _terminal_sentence(text)
+    # A promise to act is one sentence, so a final sentence longer than 2,000
+    # characters is never read as one. The gates below rescan a sentence from
+    # each of its openers: without a bound their cost grows with the square of
+    # its length, on the event loop, at every turn end. At 2,000 characters that
+    # is about 20 ms. A false reject lands the turn normally, the side
+    # ``_NEGATED_PROMISE_RE`` already calls safe.
+    if len(terminal) > 2000:
+        return False
     # Gate 0: a permission-seeking or explicit-no-action closer is the OPPOSITE of
     # a promise-to-act, even when it contains an immediacy word ("let me know what
     # you'd like to do next", "I'll leave that as-is for now"). Reject up front so
@@ -378,7 +437,47 @@ def is_promise_only_terminal(final_segment_text: str) -> bool:
     if _PROMISE_HAS_FOLLOWING_CONTENT_RE.search(text):
         return False
     # Gates 1 + 2: an immediate-action commitment that is the terminal sentence.
-    return bool(_PROMISE_NOW_RE.search(text))
+    # This is the answer ``_PROMISE_NOW_RE.search(text)`` gives, without that
+    # search: over a whole text it rescans a line from each opener on it, and the
+    # rest of the line from each immediacy word after each opener. A match runs
+    # to the end of the text; it holds no mark but a last one, and a newline only
+    # in the blanks between two words of its opener or of "right now" / "right
+    # away". So the pattern is asked about the terminal sentence and the few
+    # words above it that such a match can use.
+    # The terminal sentence ends where the text does, but for blanks and one
+    # last mark. A newline in those blanks, or a second mark, leaves no match.
+    last = len(text) - bool(_SENTENCE_BOUNDARY_RE.match(text, len(text) - 1))
+    end = len(text[:last].rstrip())
+    if not end or _SENTENCE_BOUNDARY_RE.search(text, end - 1, last):
+        return False
+    start = end - len(terminal)
+    head = text[:start].rstrip()
+    # Each ``(body, line)`` is a text that ends in its last sentence, and where
+    # that sentence's line starts in it.
+    spans = [(text[:end], start)]
+    # "right" closes the line above and "now" or "away" opens the terminal
+    # sentence: the promise then ends where "right" stands, so that line is read
+    # with "immediately" in its place (one word, so it pairs with no "right" one
+    # more line up). The pattern itself is asked, so its words stay in one place.
+    if _PROMISE_NOW_RE.fullmatch(f"ill {head[-6:]}\n{terminal[:5]}"):
+        split = head[:-5] + "immediately"
+        # That line starts after the last mark or newline above "right". The
+        # greedy ``.*`` jumps to the end and steps back to it, so this reads the
+        # line only, not the text above it.
+        above = re.match(rf"(?s).*[{_MARKS}\n]", head)
+        spans.append((split, above.end() if above else 0))
+    for body, line in spans:
+        # An opener may start above the sentence: its first word ("I", "let",
+        # "I'm") closes the line above, or "going" does and "I'm" stands before
+        # that. Nothing else above is read, so a whole promise above the sentence
+        # ("I'll ... right", then "now" below) is not taken for one that ends here.
+        lead = body[:line].rstrip()
+        reach = max(len(lead) - 5, 0)
+        if lead[-2:].lower() == "ng":
+            reach = max(len(lead[:reach].rstrip()) - 3, 0)
+        if _PROMISE_NOW_RE.search(body, reach):
+            return True
+    return False
 
 
 # Fenced code blocks (``` or ~~~, any length ≥3) and inline code spans (a
@@ -754,3 +853,251 @@ def should_notice_compaction_dropped_leak(
     if stop_reason != end_turn_reason:
         return False
     return prompt_depth == 0
+
+
+# Some model backends occasionally emit their private context-budget reminder as
+# answer text at the end of a long turn. Keep recognition deliberately exact and
+# suppression conservative: ordinary discussion of tokens and quoted/code text
+# survives without provenance. A capacity request the session's own human wrote
+# fails open regardless of request verb or turn kind; typed provider recovery is
+# host-minted provenance.
+# The prefix is recognized at a line break, at end of input, or glued directly to
+# an uppercase letter: the observed provider shapes are a banner-only message and
+# a banner fused to the reply's first word with no separator. A lowercase
+# continuation (``leftover``), punctuation before glued text, and quoted or
+# mid-text mentions are not recognized. Recognition proves only the shape; who
+# authored the bytes is decided by ``classify_provider_budget_banner``.
+# No regex: the banner is the fixed text ``You have <count> weighted tokens left``,
+# compared exactly around one numeric field.
+_PROVIDER_BUDGET_BANNER_HEAD = "You have "
+_PROVIDER_BUDGET_BANNER_TAIL = " weighted tokens left"
+_ASCII_DIGITS = frozenset("0123456789")
+#: The topic words of a model-capacity or token-budget request, compared as whole
+#: words (a two-word entry as two words with one space between). Any text from
+#: the session's own human that names one of them fails open: the banner stays
+#: visible on that turn. A list of question shapes cannot be complete ("how many
+#: tokens are left", "I can still use", "have I got left", "the number of
+#: tokens", "whether I have any tokens left" are a few of the forms a person
+#: uses), and the two mistakes are not symmetric: failing open on a turn that
+#: mentions tokens shows a leaked banner once, which is what every such turn
+#: showed without suppression, while a missed wording deletes an answer the
+#: person asked for. So no verb, subject or question shape is required, and a
+#: message about an API token or a project budget fails open too.
+_PROVIDER_BUDGET_TOPIC_PHRASES = frozenset(
+    {
+        "token",
+        "tokens",
+        "budget",
+        "budgets",
+        "capacity",
+        "quota",
+        "quotas",
+        "allowance",
+        "allowances",
+        "context window",
+        "context windows",
+    }
+)
+
+
+def _is_word_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def _skip_blanks(text: str, pos: int) -> int:
+    while pos < len(text) and text[pos] in " \t":
+        pos += 1
+    return pos
+
+
+def _is_banner_count(field: str) -> bool:
+    """A plain ASCII count (``8154``) or one grouped by commas in threes (``8,154``)."""
+    groups = field.split(",")
+    if not all(group and set(group) <= _ASCII_DIGITS for group in groups):
+        return False
+    return len(groups) == 1 or (len(groups[0]) <= 3 and all(len(g) == 3 for g in groups[1:]))
+
+
+def _banner_end(text: str, pos: int) -> int | None:
+    """Where a banner whose fixed text ends at ``pos`` stops, or None if it is not one.
+
+    It stops before an ASCII uppercase letter glued to it (left in place), or
+    after an optional ``.``/``!``, blanks and either the end of the text or one
+    or more line breaks and the blanks after them.
+    """
+    if pos < len(text) and "A" <= text[pos] <= "Z":
+        return pos
+    if pos < len(text) and text[pos] in ".!":
+        pos += 1
+    pos = _skip_blanks(text, pos)
+    if pos == len(text):
+        return pos
+    after = pos
+    while True:
+        if text.startswith("\r\n", after):
+            after += 2
+        elif text.startswith("\n", after):
+            after += 1
+        else:
+            break
+    return None if after == pos else _skip_blanks(text, after)
+
+
+def strip_provider_budget_banner(text: str) -> tuple[str, bool]:
+    """Remove one leading provider-only weighted-token banner.
+
+    Returns ``(clean_text, removed)``. A leading-only rule is intentional: the
+    provider artifact arrives before answer prose, while the same words later in
+    an answer can be legitimate user-facing discussion. The fixed parts are
+    compared exactly and the count field must be ASCII digits.
+    """
+    source = text or ""
+    start = _skip_blanks(source, 0)
+    if not source.startswith(_PROVIDER_BUDGET_BANNER_HEAD, start):
+        return text, False
+    field_start = start + len(_PROVIDER_BUDGET_BANNER_HEAD)
+    field_end = field_start
+    while field_end < len(source) and (
+        source[field_end] in _ASCII_DIGITS or source[field_end] == ","
+    ):
+        field_end += 1
+    if not _is_banner_count(source[field_start:field_end]):
+        return text, False
+    if not source.startswith(_PROVIDER_BUDGET_BANNER_TAIL, field_end):
+        return text, False
+    end = _banner_end(source, field_end + len(_PROVIDER_BUDGET_BANNER_TAIL))
+    if end is None:
+        return text, False
+    return source[end:], True
+
+
+def mentions_provider_budget(message: str) -> bool:
+    """Return whether the asker's text names tokens, a budget, capacity or a quota.
+
+    Any such mention fails open, with no verb, subject or question shape
+    required: a leaked banner then stays visible on that turn, which is what
+    every such turn shows without suppression, while a missed wording would
+    delete an answer the person asked for. Whitespace is folded before the
+    search so a wrapped or double-spaced message reads the same. Fixed
+    synthetic provider-recovery text never consults this gate.
+    """
+    # Lower-case one character at a time, keeping any character whose lower case
+    # is longer (``İ``), so word boundaries stay where the message has them.
+    folded = "".join(
+        low if len(low := ch.lower()) == 1 else ch for ch in " ".join((message or "").split())
+    )
+    return any(_names_word(folded, phrase) for phrase in _PROVIDER_BUDGET_TOPIC_PHRASES)
+
+
+def _names_word(text: str, phrase: str) -> bool:
+    """Whether ``phrase`` occurs in ``text`` with no word character on either side."""
+    start = text.find(phrase)
+    while start != -1:
+        end = start + len(phrase)
+        if (start == 0 or not _is_word_char(text[start - 1])) and (
+            end == len(text) or not _is_word_char(text[end])
+        ):
+            return True
+        start = text.find(phrase, start + 1)
+    return False
+
+
+def classify_provider_budget_banner(
+    text: str,
+    user_authority: str,
+    *,
+    is_provider_recovery: bool,
+    is_transient_recovery: bool,
+    prior_visible_output: bool,
+    tool_results: Iterable[str] = (),
+    authority_overflowed: bool = False,
+) -> tuple[str, bool]:
+    """Classify one exact leading banner using artifact-specific provenance.
+
+    ``bool`` means the matched prefix is provider metadata. The checks that keep
+    the text visible run before either strip, so they hold on every turn kind:
+    a typed transient retry may legitimately repeat the original answer, a
+    mention of tokens, a budget, capacity or a quota in ``user_authority`` keeps
+    the bytes, and the banner's count, matched as the banner wrote it (the exact
+    run of digits and any commas, a plain substring match -- not regrouped,
+    recased, reworded or translated), in ``user_authority`` itself or in a tool
+    result in ``tool_results`` is evidence the reply repeats text the turn can
+    see. A count in neither is the provider's own
+    figure. When the size bound drops a consumed steer
+    (``authority_overflowed``), the authority cannot prove those keep signals
+    absent -- the dropped text may carry the capacity request or the count -- so
+    the bytes stay visible, exactly as a named topic keeps them. The
+    caller passes as ``user_authority`` the turn's own payload
+    unless it is runner- or app-authored (a payload another session or a
+    scheduled job injected is read like typed text), plus each consumed steer
+    the session's human typed, never a recovery's own continuation text, and as
+    ``tool_results`` the text of every tool result delivered to the model this
+    turn.
+
+    Only then do the strips apply. Typed provider recovery has host-minted
+    ownership and removes the prefix. For an ordinary turn, grammar alone cannot
+    prove authorship: a leading prefix before semantic answer text remains
+    byte-for-byte visible, and a banner-only tail is stripped only after the
+    turn already delivered visible model output. Nothing stripped is deleted:
+    the caller demotes it to a muted notice row
+    (``turn_settle._append_provider_budget_notice``), so no completeness check
+    is needed and a regenerated answer, or an echo whose prompt uses wording
+    this classifier has never seen, loses nothing — it shows as a notice when
+    the keep signals above do not fire.
+    """
+    stripped, matched = strip_provider_budget_banner(text)
+    if not matched:
+        return text, False
+    if is_transient_recovery or mentions_provider_budget(user_authority):
+        return text, False
+    if authority_overflowed:
+        # The size bound on ``user_authority`` dropped a consumed steer, so a
+        # capacity request or the banner's count that steer carried is missing
+        # from it for a reason the text cannot show. A bound bounds only what it
+        # retains: reading a truncated authority as proof the keep signals are
+        # absent would let the bound erase an answer the person asked for. Fail
+        # open and keep the bytes visible, exactly as a named topic does.
+        return text, False
+    # The echo evidence is the banner's count, taken as the banner wrote it.
+    # The human's own words this turn, or a tool result delivered this turn,
+    # that contains that exact run of digits is what a reply in the banner's
+    # shape may be echoing or repeating. A different number, or none, is no
+    # evidence. Nothing stripped is deleted -- the caller demotes it to a
+    # muted notice row -- so a plain match of the count as written is
+    # enough: an echo that regroups or rescripts the digits shows as a notice.
+    banner_prefix = text[: len(text) - len(stripped)]
+    count = "".join(ch for ch in banner_prefix if ch in _ASCII_DIGITS or ch == ",")
+    if count and (count in user_authority or any(count in result for result in tool_results)):
+        return text, False
+    if is_provider_recovery:
+        return stripped, True
+    if prior_visible_output and not stripped:
+        return stripped, True
+    return text, False
+
+
+#: The size bound on ``user_authority``: what the session's own human wrote this
+#: turn (the prompt and every consumed steer). A steer's admission records are
+#: released when it settles, so this copy is the only one left and needs its own
+#: bound. Past it a text is not joined on.
+TURN_EVIDENCE_MAX_CHARS = 1_000_000
+
+
+def extend_user_authority(authority: str, texts: Iterable[str]) -> tuple[str, bool]:
+    """Join *texts* onto *authority* (one per line) while its size bound holds.
+
+    Returns the authority built so far and whether the bound stopped a text from
+    joining. A dropped text is not in the returned authority, so a keep signal it
+    carried -- a capacity request, or the banner's count -- is missing from the
+    authority for a reason the authority itself cannot show. The caller records
+    that overflow on the turn so the banner classifier fails open instead of
+    reading the truncated authority as proof the signal was never there.
+    """
+    for text in texts:
+        if not text:
+            continue
+        joined = f"{authority}\n{text}"
+        if len(joined) > TURN_EVIDENCE_MAX_CHARS:
+            return authority, True
+        authority = joined
+    return authority, False

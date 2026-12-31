@@ -8,10 +8,11 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 from kiro_crew.dashboard.server import _apply_startup_yolo
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.hooks import TOOL_DENY, HookManager
+from kiro_crew.hooks import TOOL_DENY
 from kiro_crew.safety_override import SafetyOverride, reset_singleton, safety_override
 
 
@@ -53,7 +54,7 @@ def test_declared_yolo_does_not_expire() -> None:
     # Drive time past every deadline that would end it.
     base = time.monotonic()
     with patch(
-        "kiro_crew.safety_override.time.monotonic",
+        "kiro_crew.platform_compat.deadline_now",
         return_value=base + SafetyOverride._MAX_TTL + 3600,
     ):
         assert so.is_active() is True, "declared YOLO must not expire"
@@ -76,8 +77,9 @@ def test_startup_seeds_the_adhoc_ttl_even_when_yolo_is_off() -> None:
     cfg = MagicMock()
     cfg.agent.dangerously_skip_permissions = False
     cfg.agent.yolo_duration = "1h"
-    with patch("kiro_crew.safety_override.sel"), patch(
-        "kiro_crew.config.loader.KiroCrewConfig.load", return_value=cfg
+    with (
+        patch("kiro_crew.safety_override.sel"),
+        patch("kiro_crew.config.loader.KiroCrewConfig.load", return_value=cfg),
     ):
         _apply_startup_yolo(state, _cfg(yolo=False, duration="1h"))
 
@@ -211,11 +213,11 @@ def test_gateway_approval_yolo_is_refused_when_its_audit_fails() -> None:
 
 def test_gateway_approval_yolo_expires_at_the_time_cap(monkeypatch) -> None:
     """``yolo_max_seconds`` turns the flag's grant into a timed one that lapses."""
-    from kiro_crew import safety_override_grant
+    from kiro_crew import platform_compat
     from kiro_crew.testing.clock import ManualClock
 
     clock = ManualClock()
-    clock.install(monkeypatch, safety_override_grant)
+    monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
     with patch("kiro_crew.safety_override.yolo_ttl_cap", return_value=60):
         state = _launch("yolo")
     assert safety_override().is_permanent is False
@@ -250,7 +252,9 @@ def test_gateway_approval_yolo_keeps_the_tool_gate_floors(title) -> None:
     """The flag's grant never lifts the deny list or the protected-path gate."""
     assert _launch("yolo").is_yolo_active() is True
 
-    assert HookManager().on_tool_call(title, session_key="cli_chat").action == TOOL_DENY
+    assert (
+        manager_with_builtins_on().on_tool_call(title, session_key="cli_chat").action == TOOL_DENY
+    )
 
 
 def test_apply_startup_yolo_noop_when_config_false() -> None:

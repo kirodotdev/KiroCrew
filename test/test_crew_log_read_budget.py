@@ -260,7 +260,6 @@ _CHILD_ONLY_FUNCTIONS: "dict[str, frozenset[str]]" = {
 #: Today's callers, per file. Lower a number when a caller moves to ``cold=False`` or a
 #: child process; never raise one or add a file.
 PINNED_COLD_FOLD_CALLERS: "dict[str, int]" = {
-    "apps/builtins/issue_radar/backend/crew_store_log.py": 1,
     # ``_prime_joined``: the cold group's cells built from one shared walk (``_fold_slot_cold``).
     "crew_log/projection_slot_share.py": 1,
     # The background prime: its own cold read, and the shared prime of the cells queued

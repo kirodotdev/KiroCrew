@@ -93,12 +93,16 @@ vi.mock('../hooks/useAgents', () => {
 })
 vi.mock('../hooks/useFilteredDropdown', () => ({ useFilteredDropdown: () => ({ filtered: [], query: '', setQuery: vi.fn(), selectedIndex: 0, setSelectedIndex: vi.fn(), onKeyDown: vi.fn() }) }))
 vi.mock('../hooks/useVoiceInput', () => ({ useVoiceInput: () => ({ recording: false, transcribing: false, toggle: vi.fn() }), voiceInputSupported: false }))
-vi.mock('../api/client', () => ({
+vi.mock('../api/client', () => { let mints = 0; return {
   api: new Proxy({}, {
-    get: (_t, prop: string) => vi.fn().mockResolvedValue(prop === 'chatSlotDetail' ? { messages: [], has_more: false, total: 0 } : {}),
+    get: (_t, prop: string) => {
+      // The MCP app's document is minted to a single-use URL, a new one each time.
+      if (prop === 'sandboxDocUrl') return vi.fn(async () => ({ url: `/sandbox-doc/d${++mints}/t` }))
+      return vi.fn().mockResolvedValue(prop === 'chatSlotDetail' ? { messages: [], has_more: false, total: 0 } : {})
+    },
   }),
   fileReadUrl: (p: string) => p,
-}))
+} })
 
 /** The phone form's query reads the live width, as a browser's does. */
 Object.defineProperty(window, 'matchMedia', {
@@ -183,6 +187,11 @@ async function appFrameLoadedSince(since: number): Promise<HTMLIFrameElement> {
 /** Whether the host answers the first thing an MCP app asks, `ui/initialize`,
  *  sent from the document in `frame`. */
 function hostAnswersInitialize(frame: HTMLIFrameElement): boolean {
+  // The app's frame loads its document by URL, and happy-dom here loads no
+  // frame page, so the frame has no window of its own: it is given one.
+  if (!frame.contentWindow) {
+    Object.defineProperty(frame, 'contentWindow', { configurable: true, value: { postMessage: () => {} } })
+  }
   const app = frame.contentWindow!
   const replies = vi.spyOn(app, 'postMessage')
   const ask = new MessageEvent('message', { data: { jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: {} } })

@@ -1,10 +1,11 @@
 import { act, renderHook } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { ChatMessage } from '../types'
 import type { DisplayItem } from '../pages/chat/types'
 import { pinCandidateKey, usePinnedPrompt } from '../pages/chat/usePinnedPrompt'
 import { DEFAULT_PINNED_CARD_H, PINNED_BYLINE_H } from '../utils/pinnedPrompt'
+import { HEIGHT_REST_MS } from '../utils/afterQuiet'
 import { beginPanelSlide, markSlideSettling } from '../utils/panelSlide'
 
 /**
@@ -637,6 +638,37 @@ describe('usePinnedPrompt leaves a tall bubble in place, then pins it at rest', 
     expect(h.result.current.pinned).toMatchObject({ idx: 2, stripUncovered: false })
   })
 
+  it('flags the pinned mark above the strip once it is under the card', () => {
+    const h = renderPin()
+    const g = mountGeometry(5)
+    // UserMessage renders the pinned mark between the bubble and the strip.
+    // The mark (124..144) is wholly under the card's resting bottom (164) while
+    // the strip (144..170) still shows 6px below it: the host re-shows the
+    // strip alone, so the covered mark is not a Tab stop under the card.
+    setRect(g.rows[2], -250, 420)
+    const { root, bubble, strip } = mountUserRow(g.rows[2])
+    const mark = document.createElement('button')
+    mark.setAttribute('data-message-pinned-mark', '')
+    root.insertBefore(mark, strip)
+    setRect(bubble, -246, 366)
+    setRect(mark, 124, 20)
+    setRect(strip, 144, 26)
+    setRect(g.rows[3], 170, 40)
+    setRect(g.rows[4], 900, 40)
+    setRect(g.card, 104, 60)
+    wire(h, g)
+    expect(h.result.current.pinned?.liveH, 'the card rests').toBeUndefined()
+    expect(h.result.current.pinned).toMatchObject({ idx: 2, stripUncovered: true, markCovered: true })
+    // 30px back up, the mark (154..174) shows 10px below the card again.
+    setRect(g.rows[2], -220, 420)
+    setRect(bubble, -216, 366)
+    setRect(mark, 154, 20)
+    setRect(strip, 174, 26)
+    setRect(g.rows[3], 200, 40)
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(h.result.current.pinned).toMatchObject({ idx: 2, stripUncovered: true, markCovered: false })
+  })
+
   it('measures only the row\'s own strip and editing marker, never nodes inside the bubble', () => {
     const h = renderPin()
     const g = mountGeometry(5)
@@ -973,10 +1005,49 @@ describe('usePinnedPrompt caps the card at the transcript floor', () => {
     // The pane shrinks (a window resize, a dock growing a status bar). The
     // same-message path of nextPinnedPromptState must carry the new ceiling, or
     // the card keeps the old one until a different prompt pins.
-    setRect(g.scroller, 0, 400)
+    // At once when the card reaches the new ceiling.
+    setRect(g.scroller, 0, 150)
     act(() => { h.result.current.updatePinnedPrompt() })
-    expect(h.result.current.pinned).toMatchObject({ idx: 2, maxH: 296 })
+    expect(h.result.current.pinned).toMatchObject({ idx: 2, maxH: 46 })
   })
+
+  it('renders once for a pane that opens over some frames while the card ends clear of both ceilings', () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const h = renderPin()
+    const g = mountGeometry(5)
+    mountTallFold(g)
+    wire(h, g)
+    const before = h.result.current.pinned
+    for (const height of [450, 500, 600]) {
+      setRect(g.scroller, 0, height)
+      act(() => { h.result.current.updatePinnedPrompt() })
+      expect(h.result.current.pinned).toBe(before)
+      act(() => { vi.advanceTimersByTime(16) })
+    }
+    act(() => { vi.advanceTimersByTime(HEIGHT_REST_MS) })
+    expect(h.result.current.pinned).toMatchObject({ idx: 2, maxH: 496 })
+    // A ceiling still waiting goes with the conversation it was for.
+    setRect(g.scroller, 0, 500)
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(vi.getTimerCount()).toBe(1)
+    h.result.current.displayItemsRef.current = []
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+/** A page hidden with `display: none` lays everything out at 0 and tells the
+ *  observers so. Read as rows, that folds the card to nothing until it is shown. */
+it('holds the pinned card while the page is hidden', () => {
+  const h = renderPin()
+  const g = mountGeometry(5)
+  wire(h, g)
+  const shown = h.result.current.pinned
+  expect(shown).toMatchObject({ idx: 2 })
+  for (const el of [g.scroller, g.fold, g.card, ...g.rows]) setRect(el, 0, 0)
+  act(() => { h.result.current.updatePinnedPrompt() })
+  expect(h.result.current.pinned).toEqual(shown)
 })
 
 /**
@@ -1067,13 +1138,13 @@ describe('usePinnedPrompt publishes the transcript top inset for sticky code hea
     expect(h.result.current.pinned?.bannerH).toBe(60)
     // Fold 100px below the scroller's top; the card's settled 60px sits between
     // the band's 4px paddings, so the mask ends 168px down.
-    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('168px')
+    expect(g.scroller.dataset.transcriptTopInset).toBe('168px')
     act(() => {
       h.result.current.pinEnabledRef.current = false
       h.result.current.updatePinnedPrompt()
     })
     expect(h.result.current.pinned).toBeNull()
-    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('100px')
+    expect(g.scroller.dataset.transcriptTopInset).toBe('100px')
   })
 
   it('follows an expanded card down, so its mask never covers a stuck header', () => {
@@ -1086,7 +1157,48 @@ describe('usePinnedPrompt publishes the transcript top inset for sticky code hea
     setRect(g.card, 104, 200)
     act(() => { h.result.current.updatePinnedPrompt() })
     expect(h.result.current.pinned?.bannerH).toBe(60)
-    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('308px')
+    expect(g.scroller.dataset.transcriptTopInset).toBe('308px')
+  })
+
+  it('rises with a card the next prompt is pushing up, so no gap opens under it', () => {
+    // The push moves the card and shrinks the band's mask from the bottom by
+    // the same amount, so the stop line has to come up with it.
+    const h = renderPin()
+    const g = mountGeometry(5)
+    setRect(g.card, 104, 60)
+    wire(h, g)
+    // The next prompt's top is 40px below the fold, inside the card's 64px
+    // travel, so it pushes the card 24px up.
+    setRect(g.rows[4], 140, 40)
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(h.result.current.pinned?.idx).toBe(2)
+    expect(h.result.current.pinned?.push).toBe(24)
+    expect(g.scroller.dataset.transcriptTopInset).toBe('144px')
+  })
+
+  it('writes the property on the code headers that stick in the scroller, never on the scroller', () => {
+    // On the scroller the property was inherited by every mounted row, so each
+    // write while the pinned prompt moved restyled all of them mid-scroll. The
+    // scroller carries the value as an attribute no selector reads; only the
+    // headers CodeBlock marked as sticking in it carry the property.
+    const h = renderPin()
+    const g = mountGeometry(5)
+    const stuck = document.createElement('div')
+    stuck.setAttribute('data-transcript-sticky-header', '')
+    const nested = document.createElement('div')
+    g.rows[1].append(stuck, nested)
+    setRect(g.card, 104, 60)
+    const styleBefore = g.scroller.getAttribute('style')
+    wire(h, g)
+    expect(stuck.style.getPropertyValue('--mc-transcript-top-inset')).toBe('168px')
+    expect(nested.style.getPropertyValue('--mc-transcript-top-inset')).toBe('')
+    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('')
+    expect(g.scroller.getAttribute('style')).toBe(styleBefore)
+    // The card expanding moves the line; the header follows in the same call.
+    setRect(g.card, 104, 200)
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(stuck.style.getPropertyValue('--mc-transcript-top-inset')).toBe('308px')
+    expect(g.scroller.getAttribute('style')).toBe(styleBefore)
   })
 
   it('writes it on a scroller that mounts while nothing is pinned', () => {
@@ -1102,6 +1214,6 @@ describe('usePinnedPrompt publishes the transcript top inset for sticky code hea
       h.result.current.updatePinnedPrompt()
     })
     expect(h.result.current.pinned).toBeNull()
-    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('100px')
+    expect(g.scroller.dataset.transcriptTopInset).toBe('100px')
   })
 })

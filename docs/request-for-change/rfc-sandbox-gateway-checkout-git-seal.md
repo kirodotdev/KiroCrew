@@ -46,7 +46,7 @@ The host-side callers are fixed on main:
 | [#24822](https://github.com/kirodotdev/KiroCrew/pull/24822) | The same protections on the other host-side callers |
 
 Dev Fleet's git also runs with `_GIT_ENV_NEUTRALIZERS`
-(`apps/builtins/dev_fleet/runtime.py`). Those guards protect the gateway's known git calls. They do not protect a
+(`backend/runtime.py` in Dev Fleet's own repository). Those guards protect the gateway's known git calls. They do not protect a
 future gateway git call that forgets them, and they do not protect the person
 who runs `git commit` in the same checkout from a terminal: that git runs an
 agent-planted hook. #24812 is the second layer: the agent cannot write those

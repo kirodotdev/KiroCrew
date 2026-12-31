@@ -7,9 +7,10 @@ for mutually trusted gateways; ``_thread_follow_admits`` (with
 message; ``_dm_single_session_enabled`` says whether a 1:1 DM runs as one flat session
 and ``_dm_stop_flat_key`` which key a Stop there addresses;
 and ``_handle_message_deleted`` cancels a deleted message's queued or in-flight turn. The
-listener's ``_background_tasks`` set and ``_maybe_prompt_owner`` live here too. The Slack
-SDK's WebSocket logger is quietened where its client class lives,
-:mod:`kiro_crew.slack.socket_mode_proxy`.
+listener's ``_background_tasks`` set, ``_maybe_prompt_owner`` and
+``_wire_slack_code_capability_probe``, which re-reads the install's capabilities on each
+socket connect, live here too. The Slack SDK's WebSocket logger is quietened where its
+client class lives, :mod:`kiro_crew.slack.socket_mode_proxy`.
 
 Split out of ``kiro_crew.slack.events``, which stays the import path and the patch
 target: every name here is reached as ``kiro_crew.slack.events.<name>``, and a patch
@@ -25,7 +26,7 @@ import re
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.config.loader import ACTIVATION_REVIEW
+from kiro_crew.config.loader import ACTIVATION_REVIEW, KiroCrewConfig
 from kiro_crew.messaging.link import canonical_key
 from kiro_crew.sel import sel
 from kiro_crew.session import unlink_queued_temp_paths
@@ -36,6 +37,10 @@ from kiro_crew.slack.shared_access import prime_shared_user
 from kiro_crew.slack.transport_dispatch import flat_dm_session_key
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from slack_sdk.web.async_client import AsyncWebClient
+
     from kiro_crew.slack.gateway import GatewayOrchestrator
 
 logger = logging.getLogger("kiro_crew.slack.events")
@@ -104,22 +109,65 @@ class TrustedBotTurnLedger:
     def __init__(self, maxlen: int = _MAX_SEEN):
         self._d: OrderedDict[str, int] = OrderedDict()
         self._maxlen = maxlen
+        #: Notices reserved or sent for each paused thread; never larger than ``_d``.
+        self._told: dict[str, set[str]] = {}
 
     def count(self, key: str) -> int:
         return self._d.get(key, 0)
 
     def increment(self, key: str) -> None:
+        self._told.pop(key, None)
         self._d[key] = self._d.pop(key, 0) + 1
         if len(self._d) > self._maxlen:
-            self._d.popitem(last=False)
+            evicted, _ = self._d.popitem(last=False)
+            self._told.pop(evicted, None)
 
     def reset(self, key: str) -> None:
         self._d.pop(key, None)
+        self._told.pop(key, None)
+
+    def first_refusal(self, key: str, what: str) -> Callable[[], None] | None:
+        """Reserve notice *what* ("note", "line") for *key*'s current pause.
+
+        Answers None when *key* is not counted or that notice is already reserved,
+        so people are told once per hit, never once per dropped post. Otherwise it
+        answers a callable that releases the reservation after a failed send, so the
+        next refusal tries again. An admitted turn or a reset clears every mark."""
+        if key not in self._d:
+            return None
+        marks = self._told.setdefault(key, set())
+        if what in marks:
+            return None
+        marks.add(what)
+        # An in-flight send can fail after reset. Only unmark its own pause.
+        return lambda: marks.discard(what)
 
 
 #: Process-wide ledger: one gateway process serves one socket-mode connection,
 #: and _route_message runs on its single event loop.
 _trusted_bot_turns = TrustedBotTurnLedger()
+
+
+async def _post_turn_limit_notice(
+    orch: GatewayOrchestrator, channel: str, thread_ts: str, limit: int
+) -> None:
+    """Post one line in a thread that refused a trusted bot at the limit, once per
+    pause; a failed post is tried again on the next refusal, and after one lands later
+    refusals post nothing, so a bot that answers the line cannot feed a loop."""
+    if not orch.slack:
+        return
+    unmark = _trusted_bot_turns.first_refusal(f"{channel}:{thread_ts}", "line")
+    if unmark is None:
+        return
+    try:
+        text = (
+            f"Bot posts are paused here: {limit} bot posts in a row reached the limit. "
+            "Reply here and mention me to start the count again."
+        )
+        await orch.slack.post_message(channel, text, thread_ts)
+    except Exception:
+        unmark()
+        logger.warning("Failed to post the bot turn limit notice", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -246,6 +294,28 @@ def _addressed_to_someone_else(text: str, self_uid: str) -> bool:
     return self_uid not in _USER_MENTION_RE.findall(leading.group(0))
 
 
+def _unaddressed_reply(
+    text: str, *, channel: str, thread_ts: str | None, msg_ts: str, is_mention: bool
+) -> bool:
+    """True for a thread reply that names this bot nowhere: people may be talking to each other.
+
+    The linked route lets a Conductor thread's agent judge such a message and stay
+    silent. Never a thread's first message, a message in a DM (all of them are for
+    the bot), an ``app_mention`` copy or a message a code channel directs here
+    (*is_mention*), or a plain copy that mentions this bot anywhere. False when the
+    bot's own id is unknown, so callers keep answering.
+    """
+    self_uid = validated_self_user_id()
+    return bool(
+        self_uid
+        and thread_ts
+        and thread_ts != msg_ts
+        and not is_mention
+        and not channel.startswith("D")
+        and self_uid not in _USER_MENTION_RE.findall(text or "")
+    )
+
+
 def _thread_follow_admits(
     orch: GatewayOrchestrator,
     *,
@@ -326,4 +396,64 @@ def _without_leading_mention(text: str, is_mention: bool) -> str:
         end = text.find(">")
         if end != -1:
             return text[end + 1 :].lstrip()
+    return text
+
+
+def _wire_slack_code_capability_probe(
+    orch: GatewayOrchestrator, web_client: AsyncWebClient
+) -> None:
+    """Re-read the install's Slack Code capability on every socket (re)connect.
+
+    Slack sends ``{"type": "hello"}`` each time a Socket Mode connection opens,
+    so a message listener that answers it covers the first connect and every
+    reconnect. The probe runs as its own task: the listener must not hold the
+    socket's receive loop for an HTTP round trip.
+    """
+    from kiro_crew.slack import features, scope_probe
+
+    state = orch.dashboard_state
+    features.set_capability_notifier(
+        scope_probe.capability_notifier(state.notify if state is not None else None)
+    )
+    tasks: set[asyncio.Task[None]] = set()
+
+    async def _on_message(_client: Any, message: dict, _raw: Any = None) -> None:
+        if not isinstance(message, dict) or message.get("type") != "hello":
+            return
+
+        async def _probe() -> None:
+            # Live config, read off the loop: the toggles hot-apply, so the
+            # workspace-feature probe (and any notification it raises) runs only
+            # while Code channels is on.
+            try:
+                cfg = await asyncio.to_thread(KiroCrewConfig.load)
+                wanted = features.code_channels_toggle(cfg)
+            except Exception:
+                wanted = False
+            await scope_probe.refresh_capabilities(web_client, probe_code_channels=wanted)
+
+        task = asyncio.create_task(_probe())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    listeners = getattr(orch._socket_client, "message_listeners", None)
+    if isinstance(listeners, list):
+        listeners.append(_on_message)
+
+
+def _past_own_mention(text: str, is_mention: bool) -> str:
+    """*text* of a plain ``message`` copy past a leading mention of this bot alone.
+
+    Slack delivers a message that mentions the bot twice, as ``app_mention`` and
+    as a plain ``message``, and the route admits whichever copy arrives first. The
+    plain copy still opens with ``<@BOTID>``, so the ``!stop`` and ``!restart``
+    intercepts read it through this to see the same command from either copy. An
+    ``app_mention`` copy, already past its first mention, is left as it is, and so
+    is a plain copy whose leading mentions name anyone else or whose bot id is
+    unknown.
+    """
+    leading = None if is_mention else _LEADING_MENTIONS_RE.match(text)
+    # An unknown id (``""``) never equals a matched one, so it strips nothing.
+    if leading and _USER_MENTION_RE.findall(leading.group(0)) == [validated_self_user_id()]:
+        return text[leading.end() :]
     return text

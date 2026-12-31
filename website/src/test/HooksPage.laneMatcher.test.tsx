@@ -19,6 +19,8 @@ vi.mock('../api/client', () => ({
   api: new Proxy({} as Record<string, unknown>, {
     get: (_t, prop: string) => {
       if (prop === 'hooks') return vi.fn(async () => ({ hooks: [] }))
+      // The Bots roster the page names bots from.
+      if (prop === 'members') return vi.fn(async () => ({ members: [] }))
       if (prop === 'createHook') return createHook
       if (prop === 'chatTags') return () => chatTags()
       return vi.fn().mockResolvedValue({})

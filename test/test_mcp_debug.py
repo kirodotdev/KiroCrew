@@ -806,10 +806,27 @@ class TestTheRouteAuthorizationMatrix:
         (unit_dir / "notes.txt").write_text("ignored")
         monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
 
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
         names = mod._systemd_drop_ins()
         assert any(n.endswith("10-override.conf") for n in names)
         assert not any(n.endswith("notes.txt") for n in names)
         assert not any("SECRET" in n for n in names)
+
+    def test_the_make_live_drop_in_is_listed_where_the_cutover_writes_it(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """The cutover writes under ``$XDG_CONFIG_HOME/systemd/user`` beside whichever
+        live unit the host has, so the debug route must look in that same place."""
+        from kiro_crew.dashboard.handlers import debug as mod
+
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+        monkeypatch.setattr(mod, "_SYSTEM_UNIT_ROOT", tmp_path / "system")
+        drop_in = tmp_path / "cfg" / "systemd" / "user" / "kirocrew-gateway.service.d"
+        drop_in.mkdir(parents=True)
+        (drop_in / "make-live.conf").write_text("[Service]\n")
+
+        assert mod._systemd_drop_ins() == ["kirocrew-gateway.service.d/make-live.conf"]
 
     def test_a_continued_subagent_is_not_dropped_from_the_parent_scope(self) -> None:
         """A subagent's real session key is its ``conversation_key`` when it has one,
@@ -1097,6 +1114,64 @@ class TestTheRouteAuthorizationMatrix:
         finally:
             mod._sel_files = original  # type: ignore[assignment]
         assert got["refusals"] == []
+
+    def test_a_batch_guard_refusal_is_listed_once_with_its_reason(self) -> None:
+        """The guard's own row names the session and keeps its reason in its metadata;
+        the consumer's row for the same refusal carries none. The refusal is listed
+        once, from the guard's row, as a retryable ``batch_guard`` refusal."""
+        import json
+        import tempfile
+
+        from kiro_crew.acp.batch_guard import (
+            AUDIT_MECHANISM,
+            AUDIT_SOURCE,
+            OUTCOME_REJECTED_BATCH_GUARD,
+        )
+        from kiro_crew.dashboard.handlers import debug as mod
+
+        reason = (
+            "Blocked by the batch guard: this write-class call cites `1f69e7c13c1b`, which "
+            "no call had returned when it was sent. Nothing ran."
+        )
+
+        def row(source: str, metadata: dict[str, str]) -> str:
+            return json.dumps(
+                {
+                    "event_type": "tool_invocation",
+                    "source": source,
+                    "operation": "Edit site.css",
+                    "outcome": OUTCOME_REJECTED_BATCH_GUARD,
+                    "caller_identity": self.OWNER,
+                    "timestamp": "2026-01-01T00:00:00Z",
+                    "metadata": metadata,
+                }
+            )
+
+        cause = {"mechanism": AUDIT_MECHANISM, "cause": "batch_read_write"}
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._sel_log(
+                tmp, [row(AUDIT_SOURCE, {"reason": reason, **cause}), row("dashboard", cause)]
+            )
+            original = mod._sel_files
+            mod._sel_files = lambda: [log]  # type: ignore[assignment]
+            try:
+                got = mod._read_refusals(keys={self.OWNER}, since_ts=None, limit=50)
+            finally:
+                mod._sel_files = original  # type: ignore[assignment]
+
+        assert len(got["refusals"]) == 1, got["refusals"]
+        entry = got["refusals"][0]
+        assert entry["session"] == self.OWNER
+        assert entry["class"] == "batch_guard"
+        assert entry["retryable"] is True
+        assert "1f69e7c13c1b" in entry["reason"]
+        assert "NOT a policy refusal" in entry["action"]
+        # The reader's literals are the guard's own labels.
+        assert (mod.GUARD_SOURCE, mod.GUARD_OUTCOME, mod.GUARD_MECHANISM) == (
+            AUDIT_SOURCE,
+            OUTCOME_REJECTED_BATCH_GUARD,
+            AUDIT_MECHANISM,
+        )
 
     def test_the_remaining_refusal_classes_are_each_reachable(self) -> None:
         from kiro_crew.dashboard.handlers.debug import _classify_refusal

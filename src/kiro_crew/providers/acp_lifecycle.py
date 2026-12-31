@@ -12,7 +12,7 @@ Instance fields written: ``_disposable_work_dir``, ``_effort_per_model``,
 ``_start_effort_applied``, ``_work_dir_claim_probe``.
 
 Instance fields read: ``_client``, ``_configured_model``, ``essential_delivery``,
-``member_context``, ``memory_mode``.
+``member_context``, ``memory_mode``, ``owning_app``.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncContextManager
+from typing import TYPE_CHECKING, Any, AsyncContextManager, cast
 
 from kiro_crew.acp.client import DEFAULT_MODEL, AcpClient
 from kiro_crew.acp.types import METHOD_SESSION_DELETE
@@ -33,6 +33,7 @@ from kiro_crew.agent_sdk.backends import (
 from kiro_crew.agent_sdk.claude_transcripts import delete_claude_session_files
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files, spawn_env_overrides
 from kiro_crew.agent_sdk.opencode_transcripts import delete_opencode_session_rows
+from kiro_crew.apps.starting_servers import wait_for_starting_app_servers
 from kiro_crew.config.paths import kiro_sessions_dir
 from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 from kiro_crew.providers.acp_model_effort import launch_effort_level
@@ -84,6 +85,9 @@ async def start(self: AcpProvider) -> None:
     if self.memory_mode != "persistent":
         self._client._resume_session_id = ""
     self.essential_delivery.invalidate()
+    # Before the first step that reads the MCP config or an agent file: a starting app's
+    # server is written to both.
+    await wait_for_starting_app_servers()
     if self._disposable_work_dir:
         # The ONE place the directory's provenance is written: before any
         # writer puts a file in it, on every (re)start, idempotent. The
@@ -128,6 +132,9 @@ async def start(self: AcpProvider) -> None:
 
             raise AcpRuntimeError(REMOTE_NEEDS_KAS)
         self._client.member_context = self.member_context
+        # The app the gate judges this session's calls under, for the profile a claude
+        # session's envelope asks (``acp.claude_spawn_asks``).
+        cast(Any, self._client)._governance_app = self.owning_app
         if self._client.backend in ACP_BACKENDS_EFFORT_AT_LAUNCH:
             # The launch reads it (``--effort``); a change relaunches.
             self._client._launch_effort = launch_effort_level(self)
@@ -151,6 +158,26 @@ async def start(self: AcpProvider) -> None:
         await self._apply_initial_effort()
 
 
+async def restart(self: AcpProvider) -> None:
+    """Replace the process of a session on its own ``AcpClient``, and so its conversation.
+
+    For a caller whose ``new_conversation`` raised. Nobody continues the old conversation,
+    so its record is deleted, as ``shutdown`` deletes one.
+    """
+    replaced = self.session_id
+    if replaced and (self.is_pi_backend or self.is_goose_backend):
+        await _delete_harness_session(self._client, replaced)
+    # ``ensure_ready`` ends a process marked stalled before it starts another. The new one
+    # would load a session id kept for a reload (``acp/disposed_session.py``).
+    self._client._stdin_stalled = True
+    self._client._resume_session_id = ""
+    try:
+        await self.start()
+    finally:
+        if self.session_id != replaced:
+            await self.cleanup_session(replaced)
+
+
 async def shutdown(self: AcpProvider) -> None:
     session_id = self.session_id
     inner = getattr(self, "_client", None)
@@ -172,10 +199,10 @@ async def shutdown(self: AcpProvider) -> None:
             finally:
                 try:
                     if self.is_kas_backend:
-                        # The ``_client.shutdown()`` above already ended a non-persistent
-                        # session with ``_kiro/session/delete`` (the handle's ``destroy``),
-                        # so a second delete would only leave a ``released_sessions``
-                        # entry for a record the engine does not hold.
+                        # The ``_client.shutdown()`` above already deleted a non-persistent
+                        # session's record or left its delete to ``released_sessions``
+                        # (``AcpSessionProvider._shutdown_session``), so a second delete
+                        # would only send the same verb again.
                         pass
                     elif self.memory_mode != "persistent" and session_id:
                         await self.cleanup_session(session_id)
@@ -186,6 +213,11 @@ async def shutdown(self: AcpProvider) -> None:
                         await self._reclaim_work_dir()
         raised = False
     finally:
+        # A required run's mark ends with this provider, the holder ``get_or_create``
+        # marked its start with (``required_harness.session_start_mark``).
+        from kiro_crew import required_harness
+
+        required_harness.release_picks_held_by(self)
         try:
             _settle_shutdown_confirmation(self, inner, session_id, raised=raised, held=held)
         except Exception:  # noqa: BLE001 - never mask the shutdown's own outcome

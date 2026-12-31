@@ -31,9 +31,7 @@ from kiro_crew.platform.governance import (
 )
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Capability omission — the settled contract
-# ──────────────────────────────────────────────────────────────────────────
 def _capability_scopes() -> list[str]:
     return [name for name, spec in SCOPE_CATALOG.items() if spec.kind == CAPABILITY]
 

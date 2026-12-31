@@ -12,7 +12,7 @@ read-back child of its own.
 Every session gets a goose home of its own (:func:`build_session_goose_root`, a
 Side Chat session's :func:`build_side_goose_root`), so goose's own
 ``permission.yaml`` cannot run a tool without asking Crew first and its
-``delegate`` sub-agent, which asks for nothing, is not served.
+``delegate`` sub-agent, whose calls name no tool, is not served.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ import yaml  # type: ignore[import-untyped]
 
 from kiro_crew import acp_tool_gate
 from kiro_crew.acp import launch as launch_mod
-from kiro_crew.acp.harness._common import MembershipHarness
+from kiro_crew.acp.harness._common import MembershipHarness, array_server_names
 from kiro_crew.acp.harness.base import (
     NotificationAliases,
     ProcessAdapter,
@@ -85,15 +85,16 @@ _SESSION_ROOT_DIRNAME = "goose-session-root"
 # Config-directory entries a Crew-built home does not link. ``permission.yaml`` is
 # goose's per-tool pre-approval store: in its ``approve`` mode a tool listed under
 # ``user.always_allow`` runs without a permission request, so Crew's gate never sees
-# it (measured on goose 1.50.1). ``config.yaml`` is written instead, with its
+# it (measured on goose 1.61.1). ``config.yaml`` is written instead, with its
 # ``extensions`` block replaced, so no user extension starts.
 _ROOT_UNLINKED = frozenset(
     {"permission.yaml", "permission.yaml.lock", "config.yaml", "config.yaml.lock"}
 )
 # goose's platform extensions a Crew-built home switches off. ``summon`` serves
-# ``delegate``, whose sub-agent runs its tool calls without sending a permission
-# request to the client (measured on goose 1.50.1: the ``delegate`` call itself
-# asked, the sub-agent's shell and write calls did not). ``extensionmanager`` can
+# ``delegate``, whose sub-agent's tool calls reach the client with no tool identity
+# (measured on goose 1.61.1: the ``delegate`` call itself asked; the sub-agent's shell
+# call asked on the parent's session under a call id no ``tool_call`` frame had
+# announced. On 1.50.1 the sub-agent's calls did not ask at all). ``extensionmanager`` can
 # switch an extension back on from inside the session. goose turns every other
 # platform extension on by default unless the config says ``enabled: false``.
 _DISABLED_PLATFORM_EXTENSIONS = ("summon", "extensionmanager")
@@ -305,7 +306,7 @@ class GooseLaunch(ProcessAdapter):
         :func:`build_session_goose_root`. FAIL CLOSED: a session with no scratch
         window, or on a host where no home can be built, is refused, never started
         on the user's own home, where ``permission.yaml`` can pre-approve a tool and
-        ``delegate`` runs a sub-agent that asks for nothing.
+        ``delegate`` runs a sub-agent whose calls name no tool.
         """
         self.apply_spawn_env(env)
         if self._session_scratch is None:
@@ -384,13 +385,13 @@ class _GooseSession:
     """What the shared runtime keeps per goose session.
 
     *placed* is the server names its last ``session/new`` or ``session/load`` put on
-    the array, ``None`` until one went out.
+    the array, in its order, ``None`` until one went out.
     """
 
     __slots__ = ("placed",)
 
     def __init__(self) -> None:
-        self.placed: frozenset[str] | None = None
+        self.placed: tuple[str, ...] | None = None
 
 
 class GooseHarness(MembershipHarness):
@@ -553,12 +554,12 @@ class GooseHarness(MembershipHarness):
         extension, which :meth:`permission_refusal` holds a trusted identity to.
         """
         if isinstance(state, _GooseSession):
-            state.placed = frozenset(
-                element["name"]
-                for element in mcp_servers
-                if isinstance(element, dict) and isinstance(element.get("name"), str)
-            )
+            state.placed = array_server_names(mcp_servers)
         return None
+
+    def placed_mcp_servers(self, state: Any) -> tuple[str, ...]:
+        """What :meth:`session_meta` recorded for this session."""
+        return (state.placed or ()) if isinstance(state, _GooseSession) else ()
 
     def permission_refusal(
         self, state: Any, event: Any, *, unclassified: bool
@@ -581,7 +582,7 @@ class GooseHarness(MembershipHarness):
         if unclassified_call_refused(event, frame_unclassified=unclassified):
             return REFUSAL_UNCLASSIFIED_CALL, "tool__unclassified"
         placed = getattr(state, "placed", None)
-        if placed is not None and foreign_server_refused(event, placed):
+        if placed is not None and foreign_server_refused(event, frozenset(placed)):
             tool = getattr(event, "tool_name", "") or "unknown"
             return REFUSAL_FOREIGN_SERVER, f"mcp__{event.mcp_server_name}__{tool}"
         return None
@@ -626,7 +627,9 @@ class GooseHarness(MembershipHarness):
         """None: goose asks Crew for no connection-level callback."""
         return ()
 
-    async def answer_request(self, method: str) -> dict[str, Any]:
+    async def answer_request(
+        self, method: str, *, rejected_digest: str | None = None
+    ) -> dict[str, Any]:
         """Never called: :attr:`host_answered_methods` is empty."""
         raise NotImplementedError(f"goose harness answers no inbound request, including {method!r}")
 

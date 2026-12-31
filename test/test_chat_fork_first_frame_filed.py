@@ -91,7 +91,7 @@ async def test_the_dashboard_fork_is_first_announced_filed_and_titled(
     tail_cfg = MagicMock()
     tail_cfg.dashboard.tail_fork_enabled = True
     monkeypatch.setattr("kiro_crew.dashboard.chat_fork.KiroCrewConfig.load", lambda: tail_cfg)
-    state, _parent = _seeded_state(tmp_path)
+    state, _parent = await asyncio.to_thread(_seeded_state, tmp_path)
     frames = _record_child_frames(state)
 
     async with TestClient(TestServer(_make_app(state))) as client:
@@ -139,7 +139,7 @@ async def test_a_trailing_timer_that_expires_during_the_bind_waits_for_the_block
     The bind runs on a worker thread, so the loop is free to fire that timer.
     It must not publish the half-built child; its push moves to the block's exit.
     """
-    state, _parent = _seeded_state(tmp_path)
+    state, _parent = await asyncio.to_thread(_seeded_state, tmp_path)
     frames = _record_child_frames(state)
     loop = asyncio.get_running_loop()
     fired = threading.Event()

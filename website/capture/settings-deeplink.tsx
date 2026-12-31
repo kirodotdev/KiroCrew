@@ -26,6 +26,7 @@ import { MemoryRouter } from 'react-router-dom'
 
 import { initI18n } from '../src/i18n'
 import { store } from '../src/store'
+import { api } from '../src/api/client'
 import { useSettingHighlight } from '../src/hooks/useSettingHighlight'
 import SttSettings from '../src/pages/settings/SttSettings'
 import '../src/index.css'
@@ -41,8 +42,8 @@ const entry = scene === 'deeplink'
   : '/settings/voice'
 
 // What the real `api.sttConfig()` / `api.sttStatus()` would answer, seeded
-// straight into the cache (staleTime Infinity) so the queryFns never fire and
-// the panel renders its rows on the first commit. Mirrors the test's fixture.
+// straight into the cache (staleTime Infinity) so the panel renders its rows on
+// the first commit. Mirrors the test's fixture.
 const sttConfig = {
   enabled: true,
   provider: 'local',
@@ -82,6 +83,8 @@ const qc = new QueryClient({
 })
 qc.setQueryData(['sttConfig'], sttConfig)
 qc.setQueryData(['sttStatus'], sttStatus)
+// The panel re-reads the status on every mount, whatever the staleTime.
+api.sttStatus = async () => sttStatus
 
 function Probe() {
   useSettingHighlight()

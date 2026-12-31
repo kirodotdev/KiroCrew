@@ -81,7 +81,8 @@ def _crew_home() -> Path:
     """
     home = os.environ.get("KIROCREW_HOME")
     if home:
-        return Path(home)
+        # os.path's, not Path's: it leaves the "~" in place where Path's raises.
+        return Path(os.path.expanduser(home))
     try:
         base = Path.home()
     except RuntimeError:
@@ -268,15 +269,59 @@ _KIROCREW_MCP_SUBCOMMANDS = frozenset(
 )
 
 
-def _pool_binary_identity(command: str, target_args: list[str]) -> tuple[str, str]:
+#: The suffixes of an argument the pool key reads as the server's own code. A
+#: script is folded into the key so an edit to it starts a new backend; any
+#: other file argument is left out, because a data file the server writes
+#: (``--db-path data.db``) would re-key the pool on every write, split the
+#: chats onto new backends and drop the hazard retreat recorded for the old
+#: key. A script with a suffix missing here keeps the command's own token.
+_SCRIPT_SUFFIXES = (
+    ".py",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".rb",
+    ".pl",
+    ".php",
+    ".lua",
+    ".jar",
+    ".sh",
+    ".ps1",
+)
+
+
+def _pool_binary_identity(
+    command: str, target_args: list[str], work_dir: str = ""
+) -> tuple[str, str]:
     """Return ``(pool version, argv-selected Crew generation)`` for one target.
 
     The second value is empty unless the target argv names a managed Crew
     subcommand. :func:`build_register_payload` separately validates ``--server``
     before putting that value on the wire; the pool version deliberately keeps
     its existing argv-based identity.
+
+    The pool version also covers the content of each argument that names a
+    script file (:data:`_SCRIPT_SUFFIXES`): ``python server.py`` and
+    ``node dist/index.js`` run the server's code from an argument, so the
+    interpreter's hash alone keeps an edited script on the key of the build it
+    replaced, and a new chat would attach to the backend still running the old
+    code. A relative argument is read against ``work_dir``, the directory the
+    backend runs in. A launch naming no script keeps the command's own token.
     """
     base = _binary_version(command)
+    # shortcut: only the named scripts are hashed, not what they import or load
+    # (a ``node_modules`` tree), the limit ``evaluate`` has; hash deeper if needed.
+    file_parts = []
+    for arg in target_args:
+        if not arg or arg.startswith("-") or not arg.lower().endswith(_SCRIPT_SUFFIXES):
+            continue
+        path = os.path.join(work_dir, arg)
+        if os.path.isfile(path):
+            file_parts.append(_binary_version(os.path.abspath(path)))
+    if file_parts:
+        joined = "\0".join([base, *file_parts])
+        base = hashlib.sha256(joined.encode("utf-8")).hexdigest()[:24]
     # Two ways a target runs Kiro Crew's own code: one of the reserved
     # subcommands, or the gateway interpreter pinned by ``apps/bridges_mcp.py``
     # with ``-m kiro_crew...`` / the deps_boot shim in argv
@@ -383,14 +428,21 @@ def _build_caller_block(channel_id: Optional[str]) -> dict[str, str]:
     }
 
 
-def build_register_payload(args: argparse.Namespace) -> dict:
-    """Compute every PoolKey field and assemble the Register frame.
+def _launch_fields(args: argparse.Namespace) -> tuple[dict[str, str], Optional[str]]:
+    """The Register fields that say WHAT *args* launches, and the stub code fingerprint.
 
-    The result is accepted verbatim by :meth:`PoolKey.from_register` —
-    callers do not post-process."""
-
+    Apart from :func:`build_register_payload` so an event holder can read the launch a
+    server has now (:mod:`kiro_crew.mcp_gateway.holder_launch`) from the one definition.
+    """
     target_args = _resolve_target_args(args)
-    binary_version, stub_code_fingerprint = _pool_binary_identity(args.target_command, target_args)
+    try:
+        work_dir = str(Path(args.work_dir).resolve())
+    except OSError:
+        work_dir = str(args.work_dir)
+
+    binary_version, stub_code_fingerprint = _pool_binary_identity(
+        args.target_command, target_args, work_dir
+    )
     # Prefer --env-json when present (commas/equals round-trip intact);
     # fall back to the legacy --env CSV for overlay files written by a
     # pre-JSON rewriter that may still be on disk during the transition.
@@ -400,14 +452,54 @@ def build_register_payload(args: argparse.Namespace) -> dict:
         env_pairs = _parse_env_json(args.env_json)
     else:
         env_pairs = _parse_env_csv(args.env)
+    return {
+        "command_args_hash": hash_command(args.target_command, target_args),
+        "effective_env_hash": hash_effective_env(
+            env_pairs, identity_keys=_resolve_pool_identity_env(args)
+        ),
+        "work_dir": work_dir,
+        "binary_version": binary_version,
+    }, stub_code_fingerprint
+
+
+def current_launch(args: argparse.Namespace) -> dict[str, str]:
+    """The :func:`_launch_fields` of *args* with the env its server declares now.
+
+    The rewriter keeps one env file for each server that declares an env and deletes it
+    with the last setting, so a missing file means no env. A server that declared none
+    when the stub started has the place of that file in ``later_env_file``.
+
+    Raises when the file is damaged. :func:`_launch_fields` reads that as no env at all,
+    which would name a launch nobody declared. Raises too when a stub that shares its
+    backend finds a first env with a ``secret://`` value: a shared backend can start
+    without that value, which only a new chat's stub avoids (it asks for its own).
+    """
+    path = args.env_file or args.later_env_file
+    if not path:
+        return _launch_fields(args)[0]
+    try:
+        env = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        path = ""
+    else:
+        if args.later_env_file and args.poolable:
+            # Not at module top: it brings the vault, which no cold start needs.
+            from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
+
+            if secret_reference_keys(env):
+                raise ValueError("the server's first env names a secret; a new chat can use it")
+    return _launch_fields(argparse.Namespace(**{**vars(args), "env_file": path}))[0]
+
+
+def build_register_payload(args: argparse.Namespace) -> dict:
+    """Compute every PoolKey field and assemble the Register frame.
+
+    The result is accepted verbatim by :meth:`PoolKey.from_register` —
+    callers do not post-process."""
+
+    launch, stub_code_fingerprint = _launch_fields(args)
     auto_approve = _parse_auto_approve(args.auto_approve)
     channel_id = _resolve_channel_id(args.channel_id)
-    identity_keys = _resolve_pool_identity_env(args)
-
-    try:
-        work_dir = str(Path(args.work_dir).resolve())
-    except OSError:
-        work_dir = str(args.work_dir)
 
     caller = _build_caller_block(channel_id)
     # Per-session token from the injected ACP entry's own env
@@ -441,10 +533,7 @@ def build_register_payload(args: argparse.Namespace) -> dict:
         #     which is the governance identity of that render's callbacks, so
         #     dropping it would have every app callback refused.
         "agent_name": args.agent,
-        "command_args_hash": hash_command(args.target_command, target_args),
-        "effective_env_hash": hash_effective_env(env_pairs, identity_keys=identity_keys),
-        "work_dir": work_dir,
-        "binary_version": binary_version,
+        **launch,
         # Not os.getuid(): that attribute does not exist on Windows, where an
         # AttributeError here would abort the Register frame and send every
         # session to per-session exec -- pooling would appear enabled and

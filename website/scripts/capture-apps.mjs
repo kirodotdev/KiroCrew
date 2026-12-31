@@ -73,7 +73,6 @@ const A = (name, displayName, author, description, tags, extra = {}) => ({
   installed: false, updateAvailable: false, ...extra,
 })
 const registryApps = [
-  A('code-review-sage', 'Code Review Sage', 'kirocrew', 'Self-evolving deep code reviewer for GitHub PRs with a prioritized focus report.', ['code-review', 'github'], { featured: 1, version: '3.2.0' }),
   A('oncall-radar', 'Oncall Radar', 'kirocrew', 'Oncall operations dashboard — track tickets, pipelines, risks, MCMs, shift handoffs and maintain runbooks.', ['oncall', 'tickets'], { featured: 2, version: '2.1.0' }),
   A('auto-research', 'Research Lab', 'kirocrew', 'Autonomous research campaigns powered by autonudge — pre-flight validation, live findings, stagnation detection.', ['research', 'autonudge'], { featured: 3, installed: true, enabled: true, version: '1.4.0' }),
   A('issue-radar', 'Issue Radar', 'kirocrew', 'An issue triage assistant that remembers. Browse, filter, and triage GitHub issues with AI-suggested labels.', ['github', 'issue-triage'], { _registry: REG }),
@@ -84,7 +83,6 @@ const registryApps = [
   A('workflows', 'Workflows', 'kirocrew', 'Author, run, and watch dynamic workflows — agent-authored Python scripts that orchestrate KiroCrew agents.', ['workflows', 'automation'], { installed: true, enabled: true }),
   A('code-reviewer', 'Code Reviewer', 'kirocrew', 'Review local git changes with a CRUX-like diff viewer, inline comments, and an IntelliJ-style Git panel.', ['code-review', 'git'], { _registry: REG }),
   A('writing-review', 'WritingReview', 'zezhexu', 'Multi-scanner writing review for documents. Upload a doc, supply audience and tone context, and get findings grouped by scanner.', ['writing', 'review'], { _registry: REG }),
-  A('auto-improvement', 'Auto-Improvement', 'zezhexu', 'Analyzes a target codebase, designs a calibrated metric, then runs keep-or-revert performance loops.', ['performance', 'code-quality'], { _registry: REG }),
 ]
 
 const I = (name, displayName, origin, over = {}) => {
@@ -104,13 +102,13 @@ const installedApps = [
   // A DISABLED builtin with no published catalog row -- the case this fixture
   // exists to show. It was listed in neither tab before, so Library carrying its
   // row with an Enable button is the whole visible delta.
-  I('aws-control', 'AWS Control', 'builtin', {
+  I('cloud-drive', 'Cloud Drive', 'builtin', {
     enabled: false,
     manifest: {
-      name: 'aws-control', version: '1.0.0', displayName: 'AWS Control', author: 'kirocrew',
+      name: 'cloud-drive', version: '1.0.0', displayName: 'Cloud Drive', author: 'kirocrew',
       description: 'Your cloud accounts, in plain language, with an S3-backed drive.',
       tags: ['aws', 'storage'],
-      ui: { pages: [{ route: '/aws-control', label: 'AWS Control', icon: 'Cloud' }] },
+      ui: { pages: [{ route: '/cloud-drive', label: 'Cloud Drive', icon: 'Cloud' }] },
     },
   }),
   // A HIDDEN disabled builtin, which stays withheld: `hidden` means the product
@@ -132,7 +130,6 @@ const installedApps = [
 
 // Apps that ship hero art (the rest exercise the gradient fallback).
 const HERO = {
-  'code-review-sage': ['#2e1f57', '#6d4aff', 'Code Review Sage'],
   'oncall-radar': ['#4a1420', '#f0564f', 'Oncall Radar'],
   'auto-research': ['#0c3742', '#22d3ee', 'Research Lab'],
   'issue-radar': ['#4a3410', '#f59e0b', 'Issue Radar'],

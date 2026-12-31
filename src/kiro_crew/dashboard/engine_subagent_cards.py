@@ -330,7 +330,11 @@ def child_tool_frame(info: dict[str, Any], tool_call_id: str, title: str) -> dic
         if len(seen) >= ENGINE_TOOL_CALLS_KEPT:
             del seen[next(iter(seen))]
     seen[key] = tool
-    info["last_tool"] = tool
+    # Only a new call or a rename of the newest one moves the card's newest call:
+    # a reconnect's replay sends this title and id as the timeline's last row.
+    if known is None or key == next(reversed(seen)):
+        info["last_tool"] = tool
+        info["last_tool_call_id"] = key
     frame: dict[str, Any] = {
         "tool": tool,
         "tool_call_id": key,

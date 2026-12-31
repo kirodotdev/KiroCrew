@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Layers, X } from 'lucide-react'
 import { api } from '../../api/client'
 import { Card, CardTitle, Btn, Badge, EmptyState } from '../../components/ui'
@@ -38,7 +38,7 @@ const KIND_LABELS: Record<string, string> = { fact: 'memoryV2.fact', directive: 
 const COUNT_AXES: readonly string[] = [...FACET_AXES, KIND_AXIS]
 
 /** Rows one carve page asks for. Matches the route's own default page size. */
-const CARVE_PAGE = 50
+export const CARVE_PAGE = 50
 
 /** Longest remembered text rendered inline, so one long episode cannot push the
  *  facet columns off the card. */
@@ -81,20 +81,29 @@ export default function MemoryCarveCard({ store }: { store: string }) {
     enabled: !unsupported && !stores.isPending,
   })
 
-  const entries = useQuery({
+  // The clicked count bounds the list: a full last page alone cannot tell a group
+  // of exactly one page from a longer one, since the route answers no total.
+  const groupSize = filter && filter.axis === countBy ? counts.data?.counts?.[filter.value] : undefined
+  const entries = useInfiniteQuery({
     queryKey: ['memory-carve', store, 'entries', filter?.axis ?? '', filter?.value ?? ''],
-    queryFn: () => api.memoryCarve({
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api.memoryCarve({
       store: store || undefined,
       ...(filter && filter.axis === KIND_AXIS ? { kind: filter.value } : {}),
       ...(filter && filter.axis !== KIND_AXIS ? { facets: { [filter.axis]: filter.value } } : {}),
       limit: CARVE_PAGE,
+      ...(pageParam ? { offset: pageParam } : {}),
     }),
+    getNextPageParam: (last, pages) => {
+      const read = pages.length * CARVE_PAGE
+      return (last.entries?.length ?? 0) === CARVE_PAGE && (groupSize === undefined || read < groupSize) ? read : undefined
+    },
     retry: memoryQueryRetry,
     enabled: filter !== null && !unsupported,
   })
 
   const countRows = Object.entries(counts.data?.counts ?? {})
-  const entryRows = entries.data?.entries ?? []
+  const entryRows = entries.data?.pages.flatMap(page => page.entries ?? []) ?? []
 
   return (
     <Card>
@@ -156,7 +165,8 @@ export default function MemoryCarveCard({ store }: { store: string }) {
             <div className="mt-3">
               <MemoryScopeNotice error={entries.error} />
               {entries.isPending && <p role="status" className="text-[13px] text-muted">{i18nT('pages.overview.memoryTab.loading')}</p>}
-              {!entries.error && !entries.isPending && (
+              {/* Keyed on data, not on `error`: a failed next page keeps the pages already read. */}
+              {entries.data && (
                 entryRows.length === 0 ? (
                   <EmptyState
                     icon={<Layers className="lucide-inline" />}
@@ -211,6 +221,7 @@ export default function MemoryCarveCard({ store }: { store: string }) {
                       </tbody>
                     </table>
                   </div>
+                  {entries.hasNextPage && <Btn className="mt-3 min-h-11 aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={entries.isFetchingNextPage || undefined} onClick={() => { if (!entries.isFetchingNextPage) void entries.fetchNextPage() }}>{i18nT('memoryV2.show_more')}</Btn>}
                 </>
               )}
             </div>

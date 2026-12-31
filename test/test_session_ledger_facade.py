@@ -97,9 +97,7 @@ def _tree(module: ModuleType) -> ast.Module:
     return ast.parse(_source(module))
 
 
-# --------------------------------------------------------------------------- #
 # The patch scan and its reach
-# --------------------------------------------------------------------------- #
 
 
 @functools.lru_cache(maxsize=1)
@@ -214,9 +212,7 @@ def test_a_facade_patch_of_a_layout_bound_reaches_the_control_owner_reading_it()
     assert layout._MAX_ORDERED_UNITS == control._MAX_ORDERED_UNITS != 3
 
 
-# --------------------------------------------------------------------------- #
 # The owners, what the facade binds and serves
-# --------------------------------------------------------------------------- #
 
 
 def test_the_mirror_indexes_exactly_the_owners_with_no_exclusion_and_no_forward() -> None:
@@ -317,9 +313,7 @@ def test_every_served_name_type_checks_through_the_facade() -> None:
     assert sorted(set(_index().exports) - _statically_bound(_tree(session_ledger))) == []
 
 
-# --------------------------------------------------------------------------- #
 # The logger, the errors and the import inventory
-# --------------------------------------------------------------------------- #
 
 
 def test_the_family_logs_under_the_facade_name() -> None:

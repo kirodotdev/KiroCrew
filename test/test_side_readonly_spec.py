@@ -34,6 +34,12 @@ def _pin_spec_permissions_cli(monkeypatch, which):
     """
     version = {"accepts": _ACCEPTS, "refuses": _REFUSES, "unknown": None}[which]
     monkeypatch.setattr("kiro_crew.kiro_cli.installed_kiro_cli_version", lambda: version)
+    # The gate's reader is Kiro Crew's own engine (``auto_approve._spec_permissions_accepted``),
+    # so the engine's verdict follows *which*.
+    monkeypatch.setattr(
+        "kiro_crew.agent_materialization.auto_approve._bundled_engine_accepts_permissions",
+        lambda: which == "accepts",
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -257,7 +263,7 @@ def test_denied_read_paths_land_on_every_read_tool_and_keep_the_base_denies():
 def test_credential_denied_paths_come_from_the_claude_side_source(monkeypatch):
     """One list for both side chats: the claude deny rules' own targets."""
     monkeypatch.setattr(
-        "kiro_crew.security.sandbox_credential_targets", lambda: ("/h/.ssh", "/h/.aws")
+        "kiro_crew.security.credential_rule_targets", lambda: ("/h/.ssh", "/h/.aws"), raising=False
     )
     assert srs.credential_denied_paths() == ("/h/.ssh", "/h/.ssh/**", "/h/.aws", "/h/.aws/**")
 

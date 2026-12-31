@@ -98,3 +98,26 @@ def trusted_agents_withheld(
         ):
             out.append(f"{tool}.trustedAgents")
     return out
+
+
+def refuses_agent(entry: dict[str, Any], name: str) -> bool:
+    """Whether projected *entry* denies its sub-agent tool starting agent *name*.
+
+    A ``deny`` whose capability KAS expands to ``subagent``
+    (``kas_permissions.META_CAPABILITY_EXPANSION``: ``subagent``, ``builtin``,
+    ``all``) and whose ``match`` covers *name* while its ``exclude`` does not, both
+    read as KAS compiles them (``kas_skill_scope.rule_covers``: ``*`` is any run,
+    every other character is itself, an absent or
+    empty ``match`` is every name). KAS resolves the most restrictive matching
+    rule, so one such deny decides.
+    """
+    from kiro_crew.acp.kas_skill_scope import rule_covers
+
+    held = entry.get("permissions")
+    rules = held.get("rules") if isinstance(held, dict) else None
+    for rule in rules if isinstance(rules, list) else ():
+        if not isinstance(rule, dict) or rule.get("effect") != "deny":
+            continue
+        if rule_covers(rule, "subagent", name):
+            return True
+    return False

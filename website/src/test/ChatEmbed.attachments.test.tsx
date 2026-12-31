@@ -124,6 +124,33 @@ describe('ChatEmbed attachments with the upload grant', () => {
     expect(screen.getByRole('button', { name: 'Queue message' })).toBeInTheDocument()
   })
 
+  it('holds Send in the Stop slot while a pasted image uploads during a turn', async () => {
+    // The image is staged only once its upload lands; a press in that gap
+    // must not stop the running turn instead of sending the image.
+    let settle!: (response: Response) => void
+    mockRaw.mockReturnValueOnce(new Promise<Response>(resolve => { settle = resolve }))
+    mockGet.mockResolvedValue({ messages: [{ role: 'user', content: 'hi', ts: 1 }], running: true, title: '' })
+    await act(async () => { mount(GRANTED) })
+    expect(await screen.findByTestId('stop-button-armed')).toBeInTheDocument()
+    fireEvent.paste(screen.getByLabelText('Chat message'), { clipboardData: { files: [png()], types: ['Files'] } })
+    await waitFor(() => expect(mockRaw).toHaveBeenCalledTimes(1))
+    expect(screen.queryByTestId('stop-button-armed')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
+    await act(async () => settle(new Response(JSON.stringify({ paths: ['/up/shot.png'] }))))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Queue message' })).not.toBeDisabled())
+    expect(screen.queryByTestId('stop-button-armed')).toBeNull()
+  })
+
+  it('gives the slot back to Stop when a pasted upload fails during a turn', async () => {
+    mockRaw.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'too big' }), { status: 413 }))
+    mockGet.mockResolvedValue({ messages: [{ role: 'user', content: 'hi', ts: 1 }], running: true, title: '' })
+    await act(async () => { mount(GRANTED) })
+    expect(await screen.findByTestId('stop-button-armed')).toBeInTheDocument()
+    fireEvent.paste(screen.getByLabelText('Chat message'), { clipboardData: { files: [png()], types: ['Files'] } })
+    await waitFor(() => expect(mockRaw).toHaveBeenCalledTimes(1))
+    expect(await screen.findByTestId('stop-button-armed')).toBeInTheDocument()
+  })
+
   it('leaves a plain-text paste to the textarea', async () => {
     await act(async () => { mount(GRANTED) })
     const box = screen.getByLabelText('Chat message')
@@ -169,6 +196,16 @@ describe('ChatEmbed attachments with the upload grant', () => {
     expect(chat[1].meta).toEqual({ files: ['/up/spec.pdf'], sendId: expect.any(String) })
     expect(chat[1].message).toContain('[attached_file 1]')
     expect(chat[1].message).toContain('review this')
+  })
+
+  // The decision tray does not come up over a box with a draft in it (`decisionCards/tray/composerUse`).
+  it('marks its box as holding a draft with only a file in it', async () => {
+    uploadReturns(['/up/spec.pdf'])
+    await act(async () => { mount(GRANTED) })
+    const marked = () => screen.getByLabelText('Chat message').closest('[data-composer-draft]') !== null
+    expect(marked()).toBe(false)
+    fireEvent.change(screen.getByTestId('chat-embed-file-input'), { target: { files: [pdf()] } })
+    await waitFor(() => expect(marked()).toBe(true))
   })
 
   it('keeps the staged files when the send fails', async () => {
@@ -311,7 +348,7 @@ describe('ChatEmbed attachments with the upload grant', () => {
     mockRaw.mockRejectedValueOnce(Object.assign(new Error('API 413'), { status: 413, body: '{"error":"file too large"}' }))
     await act(async () => { mount(GRANTED) })
     fireEvent.paste(screen.getByLabelText('Chat message'), { clipboardData: { files: [pdf()], types: ['Files'] } })
-    expect(await screen.findByTestId('chat-embed-attach-notice')).toHaveTextContent('Upload failed: file too large')
+    expect(await screen.findByTestId('chat-embed-attach-notice')).toHaveTextContent('Upload failed. file too large')
   })
 })
 

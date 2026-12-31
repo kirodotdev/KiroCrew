@@ -49,9 +49,7 @@ from kiro_crew.metrics.recorder import MetricsRecorder
 from kiro_crew.metrics.schema import validate_name
 from kiro_crew.testing.module_table import patched_sys_modules
 
-# --------------------------------------------------------------------------- #
 # helpers
-# --------------------------------------------------------------------------- #
 
 
 class _CapturingRecorder:
@@ -116,14 +114,14 @@ def _points(reader, name):
 
 
 class _FakeWriter:
-    """The one shape the backlog reader touches: ``.stats().buffered``."""
+    """The one shape the backlog reader touches: ``.stats().buffered`` and ``.claimed``."""
 
-    def __init__(self, *, buffered=0) -> None:
+    def __init__(self, *, buffered=0, claimed=0) -> None:
         from kiro_crew.crew_log.writer import WriterStats
 
         self._stats = WriterStats(
             buffered=buffered,
-            claimed=0,
+            claimed=claimed,
             peak_buffered=buffered,
             dropped=0,
             overflowed=0,
@@ -139,9 +137,7 @@ def _install_writer(writer):
     return patch("kiro_crew.crew_log.emit_runtime._writer_instance", writer)
 
 
-# --------------------------------------------------------------------------- #
 # Closed enums and bucket edges
-# --------------------------------------------------------------------------- #
 
 
 class TestVocabulary:
@@ -181,9 +177,7 @@ class TestVocabulary:
         assert _named(rec, clh.COUNTER_SAVEPOINT_WRITE)[-1]["attrs"]["kind"] == "other"
 
 
-# --------------------------------------------------------------------------- #
 # savepoint.write, through its production call sites
-# --------------------------------------------------------------------------- #
 
 
 class TestSavepointWriteAtTheCallSite:
@@ -409,9 +403,7 @@ class TestTheCallSitesAreWired:
             assert in_finally, f"{holder.name}: the counter is not in a finally"
 
 
-# --------------------------------------------------------------------------- #
 # bus.subscriber_error, through its production call sites
-# --------------------------------------------------------------------------- #
 
 
 class TestBusSubscriberError:
@@ -484,9 +476,7 @@ class TestBusSubscriberError:
         assert "RuntimeError: subscriber" in logged[0]
 
 
-# --------------------------------------------------------------------------- #
 # The gauges: live state, absent rather than zero
-# --------------------------------------------------------------------------- #
 
 
 class TestGauges:
@@ -526,6 +516,10 @@ class TestGauges:
             points = _collect()[clh.GAUGE_WRITER_BUFFERED]
         assert [p.value for p in points] == [7]
 
+    def test_the_buffered_gauge_counts_a_claimed_batch(self):
+        with _install_writer(_FakeWriter(buffered=3, claimed=4)):
+            assert clh.read_writer_buffered() == 7
+
     def test_no_writer_is_absent_rather_than_zero(self):
         with _install_writer(None):
             assert clh.read_writer_buffered() is None
@@ -550,9 +544,7 @@ class TestGauges:
         assert clh.GAUGE_WRITER_BUFFERED not in collected
 
 
-# --------------------------------------------------------------------------- #
 # Nothing a collection does reaches the crew log's write path or imports it
-# --------------------------------------------------------------------------- #
 
 
 class TestNoReaderEverImportsTheCrewLog:
@@ -862,9 +854,7 @@ class TestOmissionsAreDeliberate:
         assert "`kirocrew.crew_log.fold.lag`" not in table
 
 
-# --------------------------------------------------------------------------- #
 # Consent
-# --------------------------------------------------------------------------- #
 
 
 class TestTelemetryOff:
@@ -896,9 +886,7 @@ class TestTelemetryOff:
         assert "register_crew_log_health_instruments" in source
 
 
-# --------------------------------------------------------------------------- #
 # Provider wiring
-# --------------------------------------------------------------------------- #
 
 
 class _ExplodingMeter:

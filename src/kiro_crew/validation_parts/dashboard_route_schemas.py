@@ -9,6 +9,7 @@ module never imports that facade.
 
 from __future__ import annotations
 
+import os
 import re
 
 from kiro_crew.platform_compat_links import names_a_verbatim_only_file
@@ -117,6 +118,10 @@ HOOK_CREATE_SCHEMA = ToolSchema(
         # ``ScriptHook.from_dict`` still defaults an absent value to True, so a
         # hook on a live event is unaffected.
         FieldSpec("enabled", bool),
+        # Where the hook fires (``kiro_crew.hook_scope``). No default, so an
+        # edit that leaves them out keeps the stored scope.
+        FieldSpec("scope_bot", str, max_len=128),
+        FieldSpec("scope_folder", str, max_len=4096),
     ],
     custom_validator=_validate_hook_create,
 )
@@ -134,6 +139,8 @@ HOOK_UPDATE_SCHEMA = ToolSchema(
         FieldSpec("skills", list, item_type=str, item_max_len=100),
         FieldSpec("timeout", int, min_val=1, max_val=300),
         FieldSpec("enabled", bool),
+        FieldSpec("scope_bot", str, max_len=128),
+        FieldSpec("scope_folder", str, max_len=4096),
     ],
     custom_validator=_validate_hook_update,
 )
@@ -150,7 +157,8 @@ HOOK_UPDATE_SCHEMA = ToolSchema(
 #: One pattern rather than a ``sys.platform`` branch: a drive letter and a UNC
 #: root have no meaning on POSIX, so accepting those shapes there grants
 #: nothing, and a single pattern cannot drift
-#: between platforms the way two would. This is a *syntax* gate only -- the
+#: between platforms the way two would. The one host-dependent part is ``:`` in
+#: a POSIX path's body, below. This is a *syntax* gate only -- the
 #: security boundary is downstream, where ``hooks.validate_file_path``
 #: canonicalizes through ``realpath`` (resolving ``..`` and following symlinks)
 #: and refuses the resolved target via ``is_sensitive_path``.
@@ -180,8 +188,15 @@ HOOK_UPDATE_SCHEMA = ToolSchema(
 #: The extended-length drive form (``\\?\C:\x``) is its own prefix, so its drive
 #: colon is not read as a stream colon in the body; ``realpath`` returns that
 #: spelling for long paths, and the screen downstream folds it to ``C:\x``.
+#:
+#: One exception is host-dependent. On a POSIX host ``:`` is an ordinary name
+#: character with no stream meaning, and tools put ISO timestamps in folder
+#: names (``2026-12-27T22:18:05Z_run/log.jsonl``), so a ``/`` or ``~`` path may
+#: carry ``:`` in its body there. A drive, ``\\?\`` or UNC path, and every path on
+#: a Windows host, keeps the stream rule.
 _FS_PATH_PATTERN = re.compile(
-    r"^(?:[~/]|\\\\\?\\[A-Za-z]:\\|[A-Za-z]:[\\/]|\\\\)[^\x00-\x1f\x7f-\x9f:]+$"
+    (r"^(?:[~/][^\x00-\x1f\x7f-\x9f]+|" if os.name != "nt" else r"^(?:[~/][^\x00-\x1f\x7f-\x9f:]+|")
+    + r"(?:\\\\\?\\[A-Za-z]:\\|[A-Za-z]:[\\/]|\\\\)[^\x00-\x1f\x7f-\x9f:]+)$"
 )
 
 
@@ -211,6 +226,9 @@ FILE_WRITE_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("path", str, required=True, max_len=4096, pattern=_FS_PATH_PATTERN),
         FieldSpec("content", str, required=True, max_len=512000),
+        # The text the editor read or last saved; a save is refused when the
+        # file does not hold it. Optional: a request without it overwrites.
+        FieldSpec("expected", str, required=False, max_len=512000),
     ],
     raw_validator=_refuse_verbatim_only_path,
 )

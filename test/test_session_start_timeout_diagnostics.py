@@ -241,6 +241,20 @@ async def test_an_empty_session_id_is_one_failed_start_sample(monkeypatch):
     assert samples == [{"ok": True, "attributable_timeout": False}]
 
 
+@pytest.mark.asyncio
+async def test_a_timed_out_start_carries_its_sample_id(monkeypatch):
+    """The run that owned the start keeps this id, so the adaptive controller can
+    count the run's failure while starting once with the start."""
+    monkeypatch.setattr("kiro_crew.acp.runtime._record_session_start", lambda t0, **kw: 7)
+    rt = _runtime()
+    _timeout(rt)
+
+    with pytest.raises(AcpRequestTimeout) as caught:
+        await rt.create_session(mcp_servers=_roster("alpha"))
+
+    assert caught.value.start_sample == 7
+
+
 def test_request_timeout_is_still_catchable_as_a_runtime_error():
     """Callers keying on AcpRuntimeError must keep catching timeouts."""
     assert issubclass(AcpRequestTimeout, AcpRuntimeError)

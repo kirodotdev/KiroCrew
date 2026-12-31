@@ -74,6 +74,15 @@ def first_crewmate_was_created() -> bool:
     return isinstance(record, dict) and record.get("created") is True
 
 
+def first_crewmate_pending() -> bool:
+    """Whether the next rebuild may still create the first crewmate.
+
+    False on every install past its first start, where the marker stands. Creating it
+    writes ``config.json`` and opens a private memory store. One ``stat``.
+    """
+    return not _marker(FIRST_CREWMATE_MARKER).exists()
+
+
 def create_first_crewmate_once() -> None:
     """Create the first crewmate once, bound to the ordinary crewmate template.
 
@@ -95,6 +104,7 @@ def create_first_crewmate_once() -> None:
     implicit default member.
     """
     from kiro_crew.config.loader import config_local_path, update_config_locked
+    from kiro_crew.members import _keys_folding_to
 
     if _marker(FIRST_CREWMATE_MARKER).exists():
         return
@@ -114,9 +124,12 @@ def create_first_crewmate_once() -> None:
         rows = data.get("agents")
         if (
             (overlay_rows is not None and not isinstance(overlay_rows, dict))
-            or (isinstance(overlay_rows, dict) and ASSISTANT_MEMBER_NAME in overlay_rows)
+            or (
+                isinstance(overlay_rows, dict)
+                and _keys_folding_to(ASSISTANT_MEMBER_NAME, overlay_rows)
+            )
             or (rows is not None and not isinstance(rows, dict))
-            or (isinstance(rows, dict) and ASSISTANT_MEMBER_NAME in rows)
+            or (isinstance(rows, dict) and _keys_folding_to(ASSISTANT_MEMBER_NAME, rows))
             or (not rows and overlay_rows)
         ):
             _mark(FIRST_CREWMATE_MARKER)
@@ -160,6 +173,7 @@ def _create_private(template: str) -> bool:
         provision_member_workspace,
         retire_unpublished_workspace,
     )
+    from kiro_crew.members import _keys_folding_to
     from kiro_crew.memory_stores import (
         persist_member_config,
         provision_member_memory,
@@ -172,7 +186,7 @@ def _create_private(template: str) -> bool:
     except Exception:
         agent_mod.logger.warning("The first Bot was not created", exc_info=True)
         return False
-    if ASSISTANT_MEMBER_NAME in config.agents:
+    if _keys_folding_to(ASSISTANT_MEMBER_NAME, config.agents):
         _mark(FIRST_CREWMATE_MARKER)
         return False
     # Its own workspace from the start, like its own store: the first crewmate is

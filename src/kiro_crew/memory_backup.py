@@ -329,8 +329,13 @@ def list_backups(db_path: Path, *, stamped_only: bool = False) -> list[Path]:
     return [path for _, _, path in keyed]
 
 
-def prune_backups(db_path: Path, keep: int = DEFAULT_KEEP, *, now: datetime | None = None) -> int:
+def prune_backups(
+    db_path: Path, keep: int | None = DEFAULT_KEEP, *, now: datetime | None = None
+) -> int:
     """Delete all but the *keep* newest backups of *db_path*. Returns how many went.
+
+    ``keep`` None (:func:`configured_keep` could not know the count) deletes no
+    backup; the staging files of ended runs are still reclaimed.
 
     ``keep`` below 1 is treated as 1. Retention exists to bound disk, and a policy that
     can empty the directory turns the feature into a scheduled deletion — the opposite
@@ -340,12 +345,14 @@ def prune_backups(db_path: Path, keep: int = DEFAULT_KEEP, *, now: datetime | No
     ``keep`` slot. Sorting first by name, it would otherwise outrank and evict the
     copy just taken, and the pass would count a backup that is already deleted.
     """
-    keep = max(1, keep)
     now = now or datetime.now(timezone.utc)
     out_dir = backup_dir_for(db_path)
     # Member V2 stages ZIP snapshots under their own lifecycle; only V1 stages here.
     if not member_memory_backup.is_member_store(db_path) and out_dir.is_dir():
         _prune_orphaned_stages(db_path, out_dir)
+    if keep is None:
+        return 0
+    keep = max(1, keep)
     current = [b for b in list_backups(db_path, stamped_only=True) if not _stamped_after(b, now)]
     victims = current[keep:]
     removed = 0
@@ -525,12 +532,38 @@ def _stores_to_back_up() -> list[Path]:
     return paths
 
 
+def configured_keep(cfg: object | None = None) -> int | None:
+    """``memory.backup_keep`` from *cfg* (loaded here when None), or None when unknown.
+
+    None when ``config.json`` or ``config.local.json`` did not read or parse and *cfg* holds
+    the defaults (:func:`kiro_crew.config.unparsed.read_as_defaults`), or when the load
+    here raises: the owner may keep more than the default, so
+    :func:`back_up_all_stores` takes its copies and prunes nothing until the file is
+    fixed.
+    """
+    # Deferred, as this module's other config.loader import is: config loads when a pass runs.
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.unparsed import read_as_defaults
+
+    if cfg is None:
+        try:
+            cfg = KiroCrewConfig.load()
+        except Exception:
+            logger.warning("memory backup: config unreadable, pruning nothing", exc_info=True)
+            return None
+    if read_as_defaults(cfg):
+        logger.info("memory backup: a config file does not read or parse, pruning nothing")
+        return None
+    return int(cfg.memory.backup_keep)  # type: ignore[attr-defined]
+
+
 def back_up_all_stores(
-    keep: int = DEFAULT_KEEP,
+    keep: int | None = DEFAULT_KEEP,
     *,
     now: datetime | None = None,
     should_stop: Callable[[], bool] | None = None,
     force: bool = False,
+    only: Path | None = None,
 ) -> dict[str, int]:
     """Back up and prune every active store: the default, named V1 and active V2.
 
@@ -547,18 +580,24 @@ def back_up_all_stores(
     :data:`MIN_BACKUP_INTERVAL_HOURS`. The interval exists to stop a restart loop
     collapsing the retention window on a TIMER; a caller about to rewrite the install
     needs a copy of the store as it is now, not one from up to a day ago.
+
+    ``only`` is one store's file, resolved by the caller, and the pass covers that store
+    alone, so its counts answer for that store and no other.
+
+    ``keep`` None takes the copies and deletes no backup (:func:`configured_keep`).
     """
     from kiro_crew.memory_startup import require_memory_prepared, require_memory_ready
 
     require_memory_prepared()
     result = {"backed_up": 0, "skipped": 0, "pruned": 0, "failed": 0}
     stamp = now or datetime.now(timezone.utc)
-    stores = _stores_to_back_up()
+    stores = _stores_to_back_up() if only is None else [only]
     # An active name the resolve-then-confirm could not turn into a path is a store this
     # pass did NOT copy, and the loop below never sees it. Counted here so ONE number
     # answers "did every active store get a copy": a caller that needs all-or-nothing
     # otherwise has to infer the omission from the backup directory.
-    result["failed"] = max(0, len(active_store_names()) - len(stores))
+    if only is None:
+        result["failed"] = max(0, len(active_store_names()) - len(stores))
     for path in stores:
         if should_stop is not None and should_stop():
             break

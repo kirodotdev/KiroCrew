@@ -36,6 +36,12 @@ SLOT = "member-big-board"
 #: JSON, past the 2 MiB cap, while each entry stays under the 64 KB entry ceiling.
 BIG_ITEMS = 40
 ACCEPTANCE_CHARS = 60_000
+#: Russian text is two bytes a letter as UTF-8 and six once the kernel store escapes it:
+#: 50 items of 9,000 characters are under half the cap as UTF-8 and past the whole cap
+#: escaped, while each entry stays under the entry ceiling.
+RUSSIAN = "Проверить, что сборка проходит на чистой машине и тесты зелёные. "
+RUSSIAN_ITEMS = 50
+RUSSIAN_CHARS = 9_000
 
 
 @pytest.fixture(autouse=True)
@@ -169,3 +175,28 @@ def test_a_restart_after_an_agent_switch_reads_nothing_from_the_old_unit(
     units = _slot_units_for_fold(SLOT, "work")
     assert units[-1] == new
     assert state == crew_log.fold_slot_checkpoint("work", units, slot=SLOT).state
+
+
+def test_a_board_in_a_two_byte_script_keeps_its_savepoint(_floor_monkeypatch):
+    """A state under half the cap as UTF-8 that escapes past the whole cap is stored
+    compressed, so the kernel store keeps the file and a restart reads only the tail."""
+    _floor_monkeypatch.setattr(savepoints, "MIN_ADVANCE_ENTRIES", 2)
+    unit = "russian"
+    _open(unit)
+    for n in range(RUSSIAN_ITEMS):
+        note = (f"{n}. " + RUSSIAN * (RUSSIAN_CHARS // len(RUSSIAN) + 1))[:RUSSIAN_CHARS]
+        _work(unit, f"item-{n}", acceptance={"spec": note})
+    _read()
+    state = crew_log.fold_slot_checkpoint("work", (unit,), slot=SLOT).state
+    encoded = json.dumps(state, ensure_ascii=False)
+    utf8, escaped = len(encoded.encode()), len(json.dumps(encoded))
+    assert utf8 <= slot_state_codec.COMPRESS_ABOVE_BYTES and escaped > MAX_PAYLOAD_BYTES, (
+        utf8,
+        escaped,
+    )
+
+    assert _payload(unit) is not None, "the kernel store kept the savepoint"
+    read, restarted = _restart_reads()
+
+    assert read.get(unit, 0) <= 2, read
+    assert restarted == state

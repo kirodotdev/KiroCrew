@@ -60,11 +60,12 @@ class _Session:
             request_id="rq1",
             title=title,
             tool_name=tool_name,
+            mcp_identity_trusted=True,
             tool_input=json.dumps(params),
         )
         yield LLMEvent(kind=EVENT_COMPLETE)
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.steered.append(message)
         return True
 

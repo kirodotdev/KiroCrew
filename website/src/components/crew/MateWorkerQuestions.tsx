@@ -3,6 +3,7 @@ import { MessageCircleQuestion } from 'lucide-react'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { appendSlotMessage, pendingQuestionFor } from '../../store/chatSlice'
 import { sendTurn } from '../../chat-core/transport/sendTurn'
+import { announceSentIn } from '../../hooks/useTranscriptAnnouncement'
 import { i18nT } from '../../i18n/t'
 import { mateRootOf } from '../../lib/crewMode'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
@@ -106,6 +107,8 @@ function MateWorkerQuestion({ worker, onTrouble }: { worker: ChatSlot; onTrouble
     const running = !!state.dashboard.slots.find(s => s.key === worker.key)?.running
     // A native card is raised inside a running turn that waits for it: the
     // answer steers into that turn, as the session's own chat does.
+    // Spoken at the send in a transcript showing that session, as its own chat's answer is.
+    announceSentIn(worker.key, text)
     void sendTurn({ slot: worker.key, message: text, ...(native && running ? { steer: true } : {}) })
       .then(receipt => {
         if (receipt.status === 'dispatched' || receipt.status === 'queued') return

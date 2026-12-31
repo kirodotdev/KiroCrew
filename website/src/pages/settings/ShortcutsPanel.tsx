@@ -1,5 +1,5 @@
 import { IS_MAC } from '../../hooks/useKeyboardShortcuts'
-import { SHORTCUT_GROUPS, ShortcutGroupRows, KeyCapSequence, GlobalHotkeyRow, GlobalHotkeyNotice, PANEL_TOGGLE_LABEL_KEY, groupShortcuts, shortcutGroupLabel, shortcutsHelpText, useShortcutPrefs } from '../../components/ShortcutsModal'
+import { SHORTCUT_GROUPS, ShortcutGroupRows, GlobalHotkeyRow, GlobalHotkeyNotice, PANEL_TOGGLE_LABEL_KEY, groupShortcuts, shortcutGroupLabel, shortcutsHelpText, useShortcutPrefs } from '../../components/ShortcutsModal'
 import { SettingsSection, SettingsCard, SettingsToggle, SettingsButtonGroup } from '../../components/settings'
 import { useQuickSearchShortcut } from '../../hooks/useQuickSearchShortcut'
 import { usePanelToggleShortcuts } from '../../hooks/usePanelToggleShortcuts'
@@ -7,38 +7,19 @@ import { canRecordGlobalHotkey, useGlobalHotkey, useGlobalHotkeyRecorder } from 
 import { chordReachable, formatChordKeys, type QuickSearchMode } from '../../lib/quickSearchShortcut'
 import { formatAcceleratorKeys, type GlobalHotkeyInfo } from '../../lib/globalHotkey'
 import { useKeyboardLayout } from '../../hooks/useNavShortcutHint'
+import { useSplitChordWorks } from '../../hooks/splitChord'
 import { PANEL_TOGGLE_IDS, PANEL_TOGGLES_SKIPPING_SHELL, TERMINAL_FOCUS_PANEL_TOGGLE_IDS, TERMINAL_PANEL_TOGGLE_IDS } from '../../lib/panelToggleShortcuts'
 import { useTerminalEnabled } from '../../utils/terminalRegistry'
+import { reportForError } from '../../utils/errorReport'
 import { Btn } from '../../components/ui'
+import InfoTip from '../../components/InfoTip'
 import ErrorNotice from '../../components/ErrorNotice'
+import { ShortcutRecordButton } from '../../components/ShortcutRecordButton'
+import { useDesktopAgentOffered } from '../../hooks/useDesktopAgent'
+import { DesktopAgentShortcutRow } from '../desktop-agent/DesktopAgentShortcutRow'
 
 import { i18nT } from '../../i18n/t'
-/**
- * The button every shortcut editor here records with: the bound chord's caps,
- * or the record prompt when nothing is bound and while recording (then with a
- * pulsing dot). Clicking starts recording, or cancels it while recording.
- */
-function RecordButton({ recording, caps, onClick }: { recording: boolean; caps: string[]; onClick: () => void }) {
-  return (
-    <Btn
-      onClick={onClick}
-      aria-label={i18nT('pages.settings.shortcutsPanel.record_prompt')}
-      className={recording ? 'border-accent text-accent' : ''}
-    >
-      {recording ? (
-        <span className="flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full bg-accent animate-pulse" aria-hidden="true" />
-          {i18nT('pages.settings.shortcutsPanel.record_prompt')}
-        </span>
-      ) : caps.length > 0 ? (
-        <span className="flex items-center gap-1"><KeyCapSequence caps={caps} plus /></span>
-      ) : (
-        i18nT('pages.settings.shortcutsPanel.record_prompt')
-      )}
-    </Btn>
-  )
-}
-
+import { useSubmitCommentsChordTaken } from '../../components/submitCommentsShortcut'
 /**
  * Editor for the Search Everywhere activation shortcut. A preset picker
  * (double-Shift / ⌘K·Ctrl+K / custom) backed by {@link useQuickSearchShortcut},
@@ -67,8 +48,8 @@ function SearchEverywhereConfig() {
       />
       {activeMode === 'custom' && (
         <div className="flex items-center gap-2 flex-wrap">
-          <RecordButton recording={recording} caps={customCaps} onClick={recording ? cancelRecording : startRecording} />
-          <span className="text-[12px] text-muted">{i18nT('pages.settings.shortcutsPanel.custom_hint')}</span>
+          <ShortcutRecordButton recording={recording} caps={customCaps} onClick={recording ? cancelRecording : startRecording} />
+          <InfoTip text={i18nT('pages.settings.shortcutsPanel.custom_hint')} placement="top" />
         </div>
       )}
     </>
@@ -99,7 +80,7 @@ function PanelToggleConfig() {
                   i18n render gate never sees them joined into one string. */}
               <div className="text-[13px] text-text">{i18nT(PANEL_TOGGLE_LABEL_KEY[id])}</div>
               <span className="flex items-center gap-2">
-                <RecordButton recording={recording} caps={caps} onClick={recording ? cancelRecording : () => startRecording(id)} />
+                <ShortcutRecordButton recording={recording} caps={caps} onClick={recording ? cancelRecording : () => startRecording(id)} />
                 {chord && !recording && (
                   <Btn onClick={() => clear(id)} aria-label={i18nT('pages.settings.shortcutsPanel.clear_shortcut')}>
                     {i18nT('pages.settings.shortcutsPanel.clear_shortcut')}
@@ -124,7 +105,6 @@ function PanelToggleConfig() {
           </div>
         )
       })}
-      <div className="text-[12px] text-muted">{i18nT('pages.settings.shortcutsPanel.custom_hint')}</div>
     </>
   )
 }
@@ -154,13 +134,17 @@ function SummonHotkeyConfig({ hotkey }: { hotkey: GlobalHotkeyInfo }) {
       <div>
       <div className="flex items-center justify-between gap-2">
         {/* Block elements for the label and the tag: separate catalog units, as in PanelToggleConfig. */}
-        <div className="text-[13px] text-text">{i18nT('components.shortcutsModal.show_or_focus_the_kiro_crew_window')}</div>
+        {/* The tip sits with the label, apart from Record and Clear: a row holds two controls at most. */}
+        <div className="flex items-center gap-1.5 text-[13px] text-text">
+          {i18nT('components.shortcutsModal.show_or_focus_the_kiro_crew_window')}
+          <InfoTip text={i18nT(recording ? 'pages.settings.shortcutsPanel.custom_hint' : 'components.shortcutsModal.global_hotkey_hint_record')} placement="top" />
+        </div>
         <span className="flex items-center gap-2">
           {/* The shell holds this chord, so "Enable shortcuts" above does not turn it off. */}
           {accelerator && !recording && (
             <div className="text-muted text-[10px] uppercase tracking-wider">{i18nT('components.shortcutsModal.always_works')}</div>
           )}
-          <RecordButton recording={recording} caps={formatAcceleratorKeys(accelerator, IS_MAC)} onClick={recording ? cancelRecording : startRecording} />
+          <ShortcutRecordButton recording={recording} caps={formatAcceleratorKeys(accelerator, IS_MAC)} onClick={recording ? cancelRecording : startRecording} />
           {/* `requested` too: a chord that could not be bound is still stored, and Clear is how to drop it. */}
           {(accelerator || requested) && !recording && (
             <Btn onClick={clear} aria-label={i18nT('pages.settings.shortcutsPanel.clear_shortcut')}>
@@ -174,7 +158,6 @@ function SummonHotkeyConfig({ hotkey }: { hotkey: GlobalHotkeyInfo }) {
         <ErrorNotice variant="inline" message={i18nT('components.shortcutsModal.global_hotkey_save_failed')} askAgent testId="global-hotkey-save-error" className="pt-1" />
       )}
       </div>
-      <div className="text-[12px] text-muted">{i18nT(recording ? 'pages.settings.shortcutsPanel.custom_hint' : 'components.shortcutsModal.global_hotkey_hint_record')}</div>
     </>
   )
 }
@@ -187,9 +170,12 @@ function SummonHotkeyConfig({ hotkey }: { hotkey: GlobalHotkeyInfo }) {
  * discoverable, permanent home in Settings.
  */
 export function ShortcutsPanel() {
+  useSubmitCommentsChordTaken() // `groupShortcuts` leaves that row out while the chord is taken; follow it
   useKeyboardLayout()
   const { enabled, macCtrl, toggle, toggleMacCtrl, saveError } = useShortcutPrefs()
   const globalHotkey = useGlobalHotkey()
+  const desktopAgentOffered = useDesktopAgentOffered()
+  const { works: splitWorks, unread: splitUnread, query: splitQuery, error: splitError } = useSplitChordWorks()
 
   return (
     <div>
@@ -197,7 +183,7 @@ export function ShortcutsPanel() {
       <SettingsCard>
         <SettingsToggle
           label={i18nT('pages.settings.shortcutsPanel.enable_shortcuts')}
-          description={i18nT('pages.settings.shortcutsPanel.turn_keyboard_shortcuts_on_or_off_globally', { chord: shortcutsHelpText() })}
+          hint={i18nT('pages.settings.shortcutsPanel.turn_keyboard_shortcuts_on_or_off_globally', { chord: shortcutsHelpText() })}
           checked={enabled}
           onChange={toggle}
         />
@@ -209,12 +195,16 @@ export function ShortcutsPanel() {
             onChange={toggleMacCtrl}
           />
         )}
+        {splitUnread && (
+          <ErrorNotice impact="partial" message={i18nT('components.shortcutsModal.split_view_read_failed')} report={reportForError(splitError)} read askAgent testId="split-view-read-error"
+            actions={<Btn type="button" busy={splitQuery.isFetching} onClick={() => { void splitQuery.refetch() }}>{i18nT('components.mobileConnect.try_again')}</Btn>} />
+        )}
         {saveError && (
           <ErrorNotice variant="inline" message={saveError} askAgent testId="shortcut-pref-save-error" className="pb-2" />
         )}
       </SettingsCard>
       {SHORTCUT_GROUPS.map((group, gi) => {
-        const entries = groupShortcuts(group, macCtrl)
+        const entries = groupShortcuts(group, macCtrl, { splitViewEnabled: splitWorks })
         if (entries.length === 0) return null
         return (
           <div key={group}>
@@ -233,15 +223,17 @@ export function ShortcutsPanel() {
       <SettingsCard index={SHORTCUT_GROUPS.length + 1}>
         <SearchEverywhereConfig />
       </SettingsCard>
-      <SettingsSection title={i18nT('pages.settings.shortcutsPanel.panel_toggles')} />
+      <SettingsSection title={i18nT('pages.settings.shortcutsPanel.panel_toggles')} hint={i18nT('pages.settings.shortcutsPanel.custom_hint')} />
       <SettingsCard index={SHORTCUT_GROUPS.length + 2}>
         <PanelToggleConfig />
       </SettingsCard>
-      {globalHotkey && (
+      {(globalHotkey || desktopAgentOffered) && (
         <div>
           <SettingsSection title={i18nT('components.shortcutsModal.desktop_app')} />
           <SettingsCard>
-            <SummonHotkeyConfig hotkey={globalHotkey} />
+            {globalHotkey && <SummonHotkeyConfig hotkey={globalHotkey} />}
+            {/* The desktop agent's own shortcut, held by the app like the summon hotkey. */}
+            {desktopAgentOffered && <DesktopAgentShortcutRow label={i18nT('desktopAgent.ask')} handoff />}
           </SettingsCard>
         </div>
       )}

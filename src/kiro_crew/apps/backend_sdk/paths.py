@@ -1,9 +1,10 @@
 """Sensitive-path checks: the gate every gateway file surface asks first.
 
-Both answer from the gateway's own sensitive-location list (credential homes, the
+Each answers from the gateway's own sensitive-location list (credential homes, the
 governance ceiling under the data home, any ``KIROCREW_HOME`` re-anchoring), with
-its symlink and case-fold hardening. A ``True`` means refuse: never read, write,
-stage or sweep the path.
+its symlink and case-fold hardening. A ``True`` from the read gates means refuse: never
+read, write, stage or sweep the path; a ``True`` from :func:`is_sensitive_write_path`
+means never write it.
 """
 
 from __future__ import annotations
@@ -35,6 +36,19 @@ def is_sensitive_path(path: str) -> bool:
     boolean refuses fail-closed.
     """
     return bool(security.is_sensitive_path(path))
+
+
+def is_sensitive_write_path(path: str) -> bool:
+    """Whether *path* must not be written, though it may be readable (seam level 60).
+
+    The decision is ``kiro_crew.security.is_sensitive_write_path``'s, the gate the
+    agent's file-edit tool asks: everything :func:`is_sensitive_path` refuses, plus
+    the runtime config files that stay readable but are never written by tooling
+    (the data home's ``config.json`` and the other write-protected rows). Ask it
+    before you create or overwrite a file whose path came from outside your app. A
+    ``True`` means refuse the write.
+    """
+    return bool(security.is_sensitive_write_path(path))
 
 
 def contains_sensitive_path(directory: str) -> bool:

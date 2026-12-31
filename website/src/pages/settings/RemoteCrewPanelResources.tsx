@@ -13,10 +13,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
+import { saveFailureText } from '../../api/apiError'
 import { Btn } from '../../components/ui'
 import { SettingsStepper } from '../../components/settings'
 import ErrorNotice from '../../components/ErrorNotice'
 import { paneOriginFor } from '../../lib/paneCache'
+import { pollWhileVisible } from '../../lib/pollWhileVisible'
 import { useAppSelector } from '../../store'
 import { WARM_SET_CAP_AUTO_CEILING } from '../../utils/remoteCrew'
 import { i18nT } from '../../i18n/t'
@@ -44,7 +46,8 @@ export function WarmCapSetting() {
   })
   // Until the stored value is read, the stepper would show a guess, so it stays off.
   const unread = data === undefined
-  // The raw failure text, kept verbatim for ErrorNotice's journal match.
+  // The raw failure text, kept verbatim for ErrorNotice's journal match, unless
+  // saveFailureText has its own sentence for it (an unreadable config.json).
   const [error, setError] = useState<string | null>(null)
   const save = useMutation({
     mutationFn: (value: number) => api.patchConfig(CAP_KEY, value),
@@ -55,7 +58,7 @@ export function WarmCapSetting() {
       qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
       qc.invalidateQueries({ queryKey: ['instances'] }),
     ]),
-    onError: (e) => { setError(e instanceof Error ? e.message : '') },
+    onError: (e) => { setError(saveFailureText(e, e instanceof Error ? e.message : '')) },
   })
   const stored = save.isPending && typeof save.variables === 'number' ? save.variables : storedCap(data)
   const auto = stored === 0
@@ -86,7 +89,8 @@ export function WarmCapSetting() {
         onDecrement={() => put(shown - 1)}
         decrementDisabled={shown <= WARM_CAP_MIN}
         disabled={save.isPending || unread}
-        configKey={CAP_KEY}
+        // A literal: the settings registry reads only literal props.
+        configKey="instances.warm_set_cap"
       />
       {readError && (
         // No hand-off: this sits in Settings → Remote Crew, whose Add Crew
@@ -149,8 +153,8 @@ export function RemoteCrewUsageRow() {
       )
     }
     read()
-    const timer = setInterval(read, USAGE_POLL_MS)
-    return () => { live = false; clearInterval(timer) }
+    const stop = pollWhileVisible(read, USAGE_POLL_MS)
+    return () => { live = false; stop() }
   }, [bridge, origins])
   if (typeof bridge !== 'function') return null
   return (

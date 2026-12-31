@@ -7,11 +7,13 @@
  * on "Confirm Before Closing Session", and it said nothing about an unsent
  * draft. A user could not tell what they were agreeing to.
  */
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect } from 'vitest'
 import { isValidElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { closeBusyReasons } from '../lib/closeBusyGate'
 import { closeConfirmPrompt } from '../lib/closeConfirmPrompt'
+import { queryClient } from '../api/queryClient'
+import { backgroundTasksKey } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { i18nT } from '../i18n/t'
 import { createTestStore } from './helpers'
 import type { RootState } from '../store'
@@ -47,6 +49,11 @@ const MONITOR = {
 }
 
 const t = (k: string) => i18nT(`hooks.useSessionActions.close_confirm.${k}`)
+
+/** The chat's cached background task list, one record per status given. */
+const cacheTasks = (...statuses: string[]) => queryClient.setQueryData(backgroundTasksKey(KEY), {
+  slot: KEY, enabled: true, tasks: statuses.map((status, i) => ({ id: `t${i}`, backend: 'kas', status })),
+})
 
 const decode = (html: string) => html
   .replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
@@ -87,6 +94,9 @@ describe('closeBusyReasons', () => {
     // Each live-work signal the sidebar's Working lane reads must still ask.
     expect(closeBusyReasons(stateWith({ running: true }), KEY)).toEqual(['turn'])
     expect(closeBusyReasons(stateWith({ subagents_running: true }), KEY)).toEqual(['subagents'])
+    // A cron run's or a nested child only the tab's panel draws is not the
+    // tab's own (close retires its own key's children), so it does not ask.
+    expect(closeBusyReasons(stateWith({ subagents_running_routed: true }), KEY)).toEqual([])
     expect(closeBusyReasons(stateWith({ queue_depth: 1 }), KEY)).toEqual(['queue'])
     // workflowActive: a running dynamic workflow linked to this session.
     expect(closeBusyReasons(stateWith({}, {
@@ -218,5 +228,39 @@ describe('closeConfirmPrompt in a shared Crew', () => {
   it('the reason resolves to authored English with the name filled in', () => {
     expect(i18nT('hooks.useSessionActions.close_confirm.reason_other_starter', { name: 'Sam' }))
       .toBe('Sam started this chat. Closing it closes it for everyone in this Crew.')
+  })
+})
+
+describe('running background tasks', () => {
+  afterEach(() => { queryClient.removeQueries({ queryKey: backgroundTasksKey(KEY) }) })
+  const line = (count: number) => i18nT('hooks.useSessionActions.close_confirm.reason_background_tasks', { count })
+
+  it('names them in a question the setting asks, never as "Nothing is running"', () => {
+    cacheTasks('running', 'running', 'completed')
+    const prompt = promptText(stateWith({}), KEY, { settingOn: true })
+    expect(prompt).toContain('It has 2 background tasks running. Closing stops them.')
+    expect(prompt).not.toContain('Nothing is running in it.')
+  })
+
+  it('names them beside other live work and in a conductor close', () => {
+    cacheTasks('running')
+    expect(promptText(stateWith({ running: true }), KEY, { settingOn: false })).toContain(line(1))
+    expect(promptText(stateWith({}), KEY, { settingOn: false }, 2)).toContain(line(1))
+  })
+
+  it('raises no question of its own', () => {
+    cacheTasks('running')
+    expect(promptText(stateWith({}), KEY, { settingOn: false })).toBeNull()
+  })
+
+  it("does not say a close stops them in a tab of a channel's session, which runs on", () => {
+    cacheTasks('running')
+    const slot = { running: true, linked_session_key: 'slack:C1:1.2' }
+    expect(promptText(stateWith(slot), KEY, { settingOn: true })).not.toContain(line(1))
+  })
+
+  it('says nothing when none runs', () => {
+    cacheTasks('completed', 'cancelled')
+    expect(promptText(stateWith({}), KEY, { settingOn: true })).toContain('Nothing is running in it.')
   })
 })

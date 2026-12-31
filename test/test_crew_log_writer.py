@@ -49,9 +49,7 @@ LOGGER = "kiro_crew.crew_log.writer"
 _BACKLOG = 8
 
 
-# --------------------------------------------------------------------------- #
 # Harness
-# --------------------------------------------------------------------------- #
 
 
 class _Clock:
@@ -244,9 +242,7 @@ def _messages(caplog, needle: str) -> list[str]:
     return [r.getMessage() for r in caplog.records if needle in r.getMessage()]
 
 
-# --------------------------------------------------------------------------- #
 # The schedule
-# --------------------------------------------------------------------------- #
 
 
 def test_the_retry_schedule_doubles_from_its_floor_to_its_ceiling():
@@ -264,9 +260,7 @@ def test_the_retry_schedule_doubles_from_its_floor_to_its_ceiling():
     assert spent < shutdown_budget
 
 
-# --------------------------------------------------------------------------- #
 # The inline path and the buffer
-# --------------------------------------------------------------------------- #
 
 
 def test_an_append_with_nothing_owed_is_written_before_submit_returns(units, clock):
@@ -369,9 +363,7 @@ def test_one_units_backoff_does_not_hold_another_units_entries(units, clock):
     assert units.steps(UNIT) == []
 
 
-# --------------------------------------------------------------------------- #
 # The attempt budget, and loss admitted before appending resumes
-# --------------------------------------------------------------------------- #
 
 
 def test_a_spent_attempt_budget_drops_the_batch_and_its_marker_is_written(units, clock, caplog):
@@ -512,9 +504,7 @@ def test_stats_count_a_marker_owed_from_the_map_and_from_a_retained_job(units, c
     assert writer.loss_markers_owed() == 1, "debt riding in a retained marker was not counted"
 
 
-# --------------------------------------------------------------------------- #
 # A refusal is dropped, never retried
-# --------------------------------------------------------------------------- #
 
 
 def test_a_refused_entry_is_dropped_at_once_and_the_pass_continues_past_it(units, clock):
@@ -578,9 +568,7 @@ def test_parked_debt_keeps_no_retry_from_a_marker_that_failed_first(units, clock
     assert (report.drained, report.loss_markers_owed) == (True, 1), "parked debt held the drain"
 
 
-# --------------------------------------------------------------------------- #
 # The memory ceilings count overflow and hand the job back
-# --------------------------------------------------------------------------- #
 
 
 def test_the_count_ceiling_rejects_at_the_tail_and_runs_none_of_the_jobs_hooks(
@@ -721,9 +709,7 @@ def test_crossing_the_high_water_mark_is_reported_once_and_sheds_nothing(units, 
     assert writer.stats().dropped == 0
 
 
-# --------------------------------------------------------------------------- #
 # Hooks
-# --------------------------------------------------------------------------- #
 
 
 def test_after_runs_once_when_the_append_lands_and_not_while_it_is_retried(units, clock):
@@ -856,9 +842,7 @@ def test_a_growth_listener_that_raises_is_reported_and_the_drain_continues(units
     assert _messages(caplog, "growth listener")
 
 
-# --------------------------------------------------------------------------- #
 # A write that stalls is named by a producer
-# --------------------------------------------------------------------------- #
 
 
 def test_a_write_stuck_past_the_threshold_is_named_once_by_a_producer(units, clock, caplog):
@@ -889,9 +873,7 @@ def test_a_write_stuck_past_the_threshold_is_named_once_by_a_producer(units, clo
     assert writer.flush()
 
 
-# --------------------------------------------------------------------------- #
 # owes()
-# --------------------------------------------------------------------------- #
 
 
 def test_a_unit_owes_while_anything_of_its_is_queued_retained_or_unadmitted(units, clock):
@@ -946,9 +928,7 @@ def test_a_pass_that_stops_early_releases_what_it_never_reached(units, clock):
     assert not writer.owes(UNIT), "a claim on entries the first pass never reached leaked"
 
 
-# --------------------------------------------------------------------------- #
 # The shutdown drain
-# --------------------------------------------------------------------------- #
 
 
 def test_shutdown_writes_what_is_buffered(units, clock):
@@ -1250,9 +1230,7 @@ def test_claimed_bytes_still_count_toward_the_ceiling(units, pool):
     assert writer.flush(timeout=20.0)
 
 
-# --------------------------------------------------------------------------- #
 # close()
-# --------------------------------------------------------------------------- #
 
 
 def test_close_waits_its_bound_then_discards_what_could_not_land(units, clock):
@@ -1311,9 +1289,7 @@ def test_the_counters_never_scan_the_backlog(units, clock, monkeypatch):
     assert writer.loss_markers_owed() == 1 and scans["n"] == 1
 
 
-# --------------------------------------------------------------------------- #
 # Leases survive a failure raised inside another
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("code", [errno.ENOSPC, errno.EIO], ids=["ENOSPC", "EIO"])
@@ -1361,9 +1337,7 @@ def test_a_write_error_raised_while_handling_another_holds_no_lease(units, clock
     assert all(r.exc_info is None for r in records), "a record carried the exception"
 
 
-# --------------------------------------------------------------------------- #
 # WarningBudget
-# --------------------------------------------------------------------------- #
 
 
 def _budget(clock: _Clock, **kw: Any) -> WarningBudget:

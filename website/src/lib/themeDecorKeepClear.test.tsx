@@ -29,6 +29,27 @@ describe('decorClipPath', () => {
     expect(decorClipPath([{ top: 10, left: 10, bottom: 10, right: 50 }], 400, 600)).toBeUndefined()
     expect(decorClipPath([], 400, 600)).toBeUndefined()
   })
+
+  it('traces a rounded hole with arcs, so art behind a rounded composer shows no square notch', () => {
+    expect(decorClipPath([{ top: 776, left: 573, bottom: 864, right: 1357, radii: [16, 16, 16, 16] }], 1440, 900)).toBe(
+      'path(evenodd, "M 0 0 H 1440 V 900 H 0 Z '
+      + 'M 589 776 H 1341 A 16 16 0 0 1 1357 792 V 848 A 16 16 0 0 1 1341 864 '
+      + 'H 589 A 16 16 0 0 1 573 848 V 792 A 16 16 0 0 1 589 776 Z")',
+    )
+  })
+
+  it('keeps square holes a polygon, and a rounded hole\'s square corners plain', () => {
+    expect(decorClipPath([{ top: 10, left: 10, bottom: 50, right: 90, radii: [0, 0, 0, 0] }], 100, 100)).toMatch(/^polygon\(evenodd,/)
+    expect(decorClipPath([{ top: 10, left: 10, bottom: 50, right: 90, radii: [8, 0, 0, 0] }], 100, 100)).toBe(
+      'path(evenodd, "M 0 0 H 100 V 100 H 0 Z M 18 10 H 90 V 50 H 10 V 18 A 8 8 0 0 1 18 10 Z")',
+    )
+  })
+
+  it('scales overlapping radii down together, as CSS draws a capsule', () => {
+    expect(decorClipPath([{ top: 0, left: 0, bottom: 44, right: 200, radii: [9999, 9999, 9999, 9999] }], 300, 100)).toContain(
+      'M 22 0 H 178 A 22 22 0 0 1 200 22 V 22 A 22 22 0 0 1 178 44 H 22 A 22 22 0 0 1 0 22 V 22 A 22 22 0 0 1 22 0 Z',
+    )
+  })
 })
 
 function Probe({ slot }: { slot: HTMLElement }) {
@@ -62,6 +83,18 @@ describe('useThemeDecorKeepClear', () => {
     await waitFor(() => expect(slot.style.clipPath).not.toBe(''))
     overlay.remove()
     await waitFor(() => expect(slot.style.clipPath).toBe(''))
+  })
+
+  it('cuts the composer\'s hole with its drawn corner radius', async () => {
+    const slot = document.createElement('div')
+    slot.appendChild(document.createElement('div'))
+    const composer = document.createElement('div')
+    composer.setAttribute(GUIDE_KEEP_CLEAR_ATTR, '')
+    composer.style.borderRadius = '16px'
+    composer.getBoundingClientRect = () => rect(400, 50, 590, 1000)
+    document.body.append(slot, composer)
+    render(<Probe slot={slot} />)
+    await waitFor(() => expect(slot.style.clipPath).toContain('M 66 400 H 984 A 16 16 0 0 1 1000 416'))
   })
 
   it('observes each marked box once, so an idle page stops measuring', async () => {

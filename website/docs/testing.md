@@ -8,14 +8,15 @@ you changed.
 |---|---|---|---|
 | Unit and integration | vitest | `happy-dom`, network mocked by MSW | `integration/**/*.test.{ts,tsx}`, `src/**/*.test.{ts,tsx}` |
 | Browser end-to-end | Playwright | real Chromium against a real gateway | `playwright/*.spec.ts` |
-| Desktop shell | node:test | Node, no DOM | `electron/test/`, `electron/mochi/test/`, `electron/crew-companion/test/` |
+| Desktop shell | node:test | Node, no DOM | `electron/test/`, `electron/mochi/test/` |
 | Component stories | Storybook | real Chromium, no gateway, every shipped theme | `src/**/*.stories.tsx`, config in `.storybook/` |
 
 ## Commands
 
 ```bash
-npm run test              # test:website + test:electron (a jscpd pretest runs first)
-npm run test:website      # vitest run --coverage
+npx vitest run <files>    # the specs you name: what to run while you work
+npm run test              # CI's job: the full website suite + test:electron, jscpd first
+npm run test:website      # CI's job: vitest run --coverage over every spec
 npm run test:integration  # vitest run integration/   (the MSW suite only)
 npm run test:watch        # vitest, watch mode
 npm run test:electron     # the Electron node:test suite
@@ -27,11 +28,18 @@ npm run build-storybook   # static build into storybook-static/ (gitignored)
 npx tsc -p tsconfig.app.json   # the real type check
 ```
 
+The full suite takes tens of CPU minutes and gigabytes of memory, so CI runs it. The
+[gate before you commit](../../AGENTS.md#the-gate-before-you-commit) runs the specs related
+to your diff, the type check, eslint and the bundle budgets.
+
 One trap worth knowing before you trust a green run:
 
 - **`npm test` is wider than it looks.** It runs the Electron suite as well as the
   website suite, and the `pretest` hook runs a jscpd duplication check first, so
   `npm test` can fail on copy-paste before a single test executes.
+- **One vitest spec needs Python.** `src/test/releasesFixtures.feedNotes.test.ts`
+  runs `scripts/feed_release_notes.py`, so `python3` (or `PYTHON=<interpreter>`)
+  must be on PATH.
 
 ## Choosing a layer
 
@@ -171,8 +179,12 @@ gateway-free. Four scenarios replay seeded websocket traffic into a 222-session
 sidebar for 30 s each: `idle`, `s1x1` and `s1x5` (1 or 5 background slots running
 agentic turns) and `s2` (the open chat streams a long answer). For each one it
 reports React commits, component renders, store dispatches and `useAppSelector`
-calls, the median of 3 runs, and fails when a median is more than 15% over its
-budget in `perf-budgets.json`.
+calls over 3 runs, and fails when one is more than 15% over its budget in
+`perf-budgets.json`. Commits and renders are checked on the lowest run, since
+timing can split one commit into two and a single extra commit high in the tree
+re-renders hundreds of components; dispatches and selector calls on the median.
+A run with more commits than the lowest prints which commit roots and
+components the extra ones came from.
 
 Counts, not milliseconds, are gated: a scenario sends the same frames every run,
 so a count moves when render behaviour does. A PR that adds renders on purpose
@@ -196,10 +208,9 @@ runner the budgets were measured on, and uploads the JSON report as the
 Take new budgets from that report's per-run
 counts, not from a local run. Commits and renders depend on the host: a slower
 one batches more frames per commit and counts fewer, a faster one counts more.
-So the kirocrew-prepare-pr gate floor, which runs the benchmark when the diff
-touches the same inputs, passes `--fail-on dispatches,selectorCalls`. Those two
-follow the frames sent, so they mean the same on any host; commits and renders
-are printed as report only. A counter listed in a scenario's
+So the pre-push gate leaves the benchmark to CI. To compare two local runs, pass
+`--fail-on dispatches,selectorCalls`: those two follow the frames sent, so they mean the
+same on any host, and commits and renders are printed as report only. A counter listed in a scenario's
 `report` array varies between runs on the runner by more than the tolerance; it
 is printed but never fails the job. Today that is `s1x5` selector calls, which
 follow how the five streams' frames batch into dispatches, and `s2` dispatches and
@@ -360,6 +371,31 @@ Object.defineProperty(scroller, 'scrollTop', {
 fireEvent.scroll(scroller)
 ```
 
+**A click is not a render.** A control backed by an external store
+(`useRowDisclosure` and anything else built on `useSyncExternalStore`) subscribes in
+a passive effect. When the row arrived through a poll or a `waitFor`, that effect may
+still be pending as the test clicks: the store takes the value, nothing is listening
+yet, and the DOM catches up only once the subscription runs. A synchronous `getBy*`
+straight after the click reads the old DOM:
+
+```tsx
+// WRONG: the card committed during `waitFor`, so its store subscription can still
+// be pending; under load the toggle's value is stored but not yet rendered.
+fireEvent.click(screen.getByTestId('skill-load-card-toggle'))
+fireEvent.click(screen.getByRole('button', { name: 'alpha' }))
+
+// RIGHT: wait for the element the click is meant to reveal.
+fireEvent.click(screen.getByTestId('skill-load-card-toggle'))
+fireEvent.click(await screen.findByRole('button', { name: 'alpha' }))
+```
+
+The WRONG shape in `ChatEmbed.cardArtifactOpen.test.tsx` passed alone and failed
+70 of 144 runs with 24 copies of the file on 24 workers; the RIGHT one passed 144
+of 144 on the same load. On an 8-core Linux host the WRONG shape failed 61 of 96
+runs and the RIGHT one 0 of 96. `ChatPane.cardArtifactOpen.test.tsx` drives the same
+card and awaits the same way. Rule: after a click, find the element it reveals with `await findBy*`, never
+a synchronous `getBy*`.
+
 **Reproduce before you fix.** Both examples above were confirmed by *forcing* the
 race locally — an `await new Promise(r => setTimeout(r, 400))` before the assertion,
 or a `mockImplementation` that resolves on a timer — which turns a CI-only flake
@@ -467,6 +503,16 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   `integration/setup.ts` mocks that hook to a no-op for every file; its own spec
   `vi.unmock`s it and sizes each box by hand. A new check of that kind gets the
   same treatment in setup, not a mock per file.
+- **Module state starts fresh in every test.** A module that keeps state at module
+  level (a cache, a queue, a latch) exports a `__reset…ForTests` seam and registers it
+  with `registerModuleStateReset` from `src/lib/moduleStateReset.ts` when it loads.
+  `integration/setup.ts` runs every registered reset before each test, so a test that
+  needs such state sets it up in its own `beforeEach` or body, never in `beforeAll`.
+  `src/lib/moduleStateReset.test.ts` fails when a seam in `src/` is not registered; a
+  seam that undoes what the module sets up at load is listed there instead, and only
+  the tests that need it call it. A request whose answer writes module state is wrapped
+  in `settleInThisTest` before anything is chained on it, so an answer that arrives
+  after the next test's reset settles nothing.
 - **No absolute time budget under `--coverage`.** Instrumentation multiplies every
   executed line, so `expect(elapsed).toBeLessThan(N)` measures the instrumentation and
   the host. Assert the work (calls, items, frames) instead.
@@ -482,7 +528,9 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   - Before fixing a spec that passed only on a retry, read its `Received` value and
     name who wrote it. It is usually the page, after the action: a replace navigation
     from a stale render, a read applied after the spec's API write, or a real layout
-    miss. A longer wait or a looser assertion hides those. Worked cases are in
+    miss. A longer wait or a looser assertion hides those. When Received is nothing
+    at all on the first assertion after `goto`, check whether the route was still
+    loading its lazy chunks; then wait for the first request only that route sends. Worked cases are in
     `docs/system-specs/common/testing-conventions.md` § A Playwright spec that passed
     only on a retry.
   - A spec that changes a slot after `goto('/chat')` and then asserts the page shows

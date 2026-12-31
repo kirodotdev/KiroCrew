@@ -62,6 +62,8 @@ interface ChatPaneChromeProps {
   ownsSessionTabs: boolean
   selectSessionTab: (key: string) => void
   sessionTabs: SessionTabsApi
+  /** A closed session opens over the pane, so no tab is the one it shows. */
+  sessionOpening: boolean
   setSidError: Dispatch<SetStateAction<string>>
   setSidMatches: Dispatch<SetStateAction<{ name: string; opened: ShortNameMatch; others: ShortNameMatch[]; } | null>>
   sidError: string
@@ -83,7 +85,7 @@ interface ChatPaneChromeProps {
 export default function ChatPaneChrome({
   embedded, activeSlot, connected, dispatch, isMobile, navigate, provider, setVoiceRecoverySlot, switchSlotGone, retryOpen, titleInTopbar, undeletableHistory, unresumableResume, crewWindow, messages,
   slotRunning, splitMode, selectionCapabilitiesQ, actionError, setActionError, setUploadError, setUploadHint, snipFrame, uploadError, uploadHint, handleSnipCancel, handleSnipComplete, closeSessionTab,
-  openShortNameMatch, resumeSidClosed, ownsSessionTabs, selectSessionTab, sessionTabs, setSidError, setSidMatches, sidError, sidMatches, splitFeatureEnabled, chipDefault, dismissPinStatus, pinError, pinStatus,
+  openShortNameMatch, resumeSidClosed, ownsSessionTabs, selectSessionTab, sessionTabs, sessionOpening, setSidError, setSidMatches, sidError, sidMatches, splitFeatureEnabled, chipDefault, dismissPinStatus, pinError, pinStatus,
   inlineSidePanelShowing, openSidebar, sidebarOpen, COLLAPSED_SESSION_TABS_INSET,
 }: ChatPaneChromeProps) {
   // The cover is drawn while the window's chunk loads and after it failed to
@@ -196,16 +198,16 @@ export default function ChatPaneChrome({
         // renders nothing (fewer than two tabs), so the divider it owns
         // appears only when the strip does.
         <div
-          className="empty:hidden border-b border-border transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)]"
+          className={`empty:hidden border-b border-border transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] pr-rail-offset-0 ${isMobile ? 'pl-rail-offset-0' : ''}`}
           style={{
             WebkitAppRegion: 'no-drag',
-            paddingLeft: !sidebarOpen && !isMobile ? COLLAPSED_SESSION_TABS_INSET : 0,
+            paddingLeft: !sidebarOpen && !isMobile ? COLLAPSED_SESSION_TABS_INSET : undefined,
           } as React.CSSProperties}
         >
           <SessionTabStrip
             tabs={sessionTabs.tabs}
             pinned={sessionTabs.pinned}
-            activeKey={activeSlot}
+            activeKey={sessionOpening ? null : activeSlot}
             cue={sessionTabs.cue}
             connected={connected}
             onSelect={selectSessionTab}

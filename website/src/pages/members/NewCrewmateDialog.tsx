@@ -54,6 +54,7 @@
  * nothing while closed, and the form state below is reset on every open so a
  * dismissed draft does not reappear.
  */
+import { sliceCodePoints } from '../../utils/codePoints'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, Pencil } from 'lucide-react'
@@ -65,7 +66,7 @@ import CrewAvatar, { type CrewAvatarOverride } from '../../components/CrewAvatar
 import { lookSeed, defaultLookFor } from '../../lib/avatarPoses'
 import CrewAvatarBuilder from '../../components/CrewAvatarBuilder'
 import ErrorNotice from '../../components/ErrorNotice'
-import { DataHomeOwnerHelp, dataHomeOwnerMessage } from '../../components/DataHomeOwnerNotice'
+import { DataHomeOwnerHelp, dataHomeOwnerMessage, dataHomeReadOnlyMessage } from '../../components/DataHomeOwnerNotice'
 import SimpleSelect from '../../components/SimpleSelect'
 import { InstantTip, useInstantTip } from '../../components/InstantTip'
 import { Btn, Input } from '../../components/ui'
@@ -80,6 +81,7 @@ import { parseErrorCode } from '../../utils/errorReport'
 import { useAvailableModelsQuery } from '../../hooks/useAvailableModels'
 import { useGuideRequestHeaders, useGuideSaveLifecycle } from '../../guide/GuideContext'
 import { GUIDE_ANCHORS } from '../../guide/guideActions'
+import { guideAnchor, maybe } from '../../uiLocations/targetRegistry'
 import {
   Field,
   INHERIT_MODEL,
@@ -257,6 +259,8 @@ const CREATE_STORAGE_CODES = new Set([
 ])
 /** The create refusal for a data home another account owns (409). */
 const DATA_HOME_NOT_OWNED = 'data_home_not_owned'
+/** The disk those files are on is read-only, so nothing can be saved. */
+const DATA_HOME_READ_ONLY = 'data_home_read_only'
 
 /** A string field of a JSON refusal body, or `''`. */
 function errorBodyField(body: string, field: string): string {
@@ -273,7 +277,7 @@ const CREATE_REASON_MAX = 200
 /** The server's reason as one short line, or `''` when it gave none. */
 function createFailureReason(reason: string | undefined): string {
   const line = (reason ?? '').replace(/\s+/g, ' ').trim()
-  return line.length > CREATE_REASON_MAX ? `${line.slice(0, CREATE_REASON_MAX - 1)}…` : line
+  return line.length > CREATE_REASON_MAX ? `${sliceCodePoints(line, 0, CREATE_REASON_MAX - 1)}…` : line
 }
 
 /** What the page needs to open the new crewmate's chat and seed its greeting. */
@@ -712,6 +716,10 @@ export default function NewCrewmateDialog({
           setDataHomeHelpUrl(errorBodyField(e.body, 'help_url'))
           return
         }
+        if (code === DATA_HOME_READ_ONLY) {
+          fail(dataHomeReadOnlyMessage(errorBodyField(e.body, 'home')))
+          return
+        }
         if (code === 'invalid_model') {
           failWithReason(t('pages.membersPage.create_failed_model'), e.message)
           return
@@ -1091,7 +1099,7 @@ export default function NewCrewmateDialog({
             focus is in the nested dialog, so nothing here is focused. An
             empty name holds it the same way: pressing it still says why
             (`create_name_required`) instead of doing nothing. */}
-        <Btn primary type="submit" disabled={wsModalOpen} aria-disabled={busy || !name.trim() || undefined} aria-busy={busy || undefined} className="min-h-11 w-full justify-center sm:min-h-9 aria-disabled:bg-bg-hover aria-disabled:text-muted aria-disabled:border-transparent aria-disabled:shadow-none aria-disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-bg-hover aria-disabled:hover:shadow-none aria-disabled:active:scale-100" data-testid="crewmate-create-submit" data-guide-anchor={guided ? GUIDE_ANCHORS.crewmateCreate : undefined}>
+        <Btn primary type="submit" disabled={wsModalOpen} aria-disabled={busy || !name.trim() || undefined} aria-busy={busy || undefined} className="min-h-11 w-full justify-center sm:min-h-9 aria-disabled:bg-bg-hover aria-disabled:text-muted aria-disabled:border-transparent aria-disabled:shadow-none aria-disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-bg-hover aria-disabled:hover:shadow-none aria-disabled:active:scale-100" data-testid="crewmate-create-submit" {...maybe(guided && GUIDE_ANCHORS.crewmateCreate, guideAnchor)}>
           {busy ? t('pages.membersPage.create_submitting') : t('pages.membersPage.create_submit')}
         </Btn>
       </div>

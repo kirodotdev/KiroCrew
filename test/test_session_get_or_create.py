@@ -1030,8 +1030,13 @@ class TestGetOrCreatePoolClaim:
     """Test get_or_create claiming from warm pool."""
 
     @pytest.mark.asyncio
-    async def test_claims_from_pool_on_new_session(self, cfg):
+    async def test_claims_from_pool_on_new_session(self, cfg, monkeypatch):
+        from kiro_crew.acp import kas_background_jobs
         from kiro_crew.providers.acp import AcpProvider
+
+        # A KAS chat that gets background jobs cold-starts; this one pins the pool, so
+        # agent-started turns are off and the chat gets no jobs.
+        monkeypatch.setattr(kas_background_jobs, "started_turns_on", lambda cfg=None: False)
 
         cfg.session.pool_size = 1
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
@@ -1060,12 +1065,17 @@ class TestGetOrCreatePoolClaim:
         await mgr.close_all()
 
     @pytest.mark.asyncio
-    async def test_pool_claim_resets_stale_context_and_skips_compaction(self, cfg):
+    async def test_pool_claim_resets_stale_context_and_skips_compaction(self, cfg, monkeypatch):
         """End-to-end: a pooled provider carrying a previous session's
         context stats must not hand them to the claiming session. The claim
         path calls client.rekey(), whose reset makes the first turn-end
         check_context_usage read 0%/unknown instead of firing compaction on
         an empty conversation."""
+        from kiro_crew.acp import kas_background_jobs
+
+        # A KAS chat that gets background jobs cold-starts; this one pins the pool, so
+        # agent-started turns are off and the chat gets no jobs.
+        monkeypatch.setattr(kas_background_jobs, "started_turns_on", lambda cfg=None: False)
         from kiro_crew.acp.client import AcpClient
         from kiro_crew.providers.acp import AcpProvider
 
@@ -1548,6 +1558,7 @@ class TestRealClaimJoinsAnInFlightEagerStart:
             StartPriority.BACKGROUND,
             False,
             object(),
+            None,
         )
 
         real = asyncio.create_task(mgr.get_or_create(key, start_priority=StartPriority.FOREGROUND))
@@ -1556,6 +1567,71 @@ class TestRealClaimJoinsAnInFlightEagerStart:
         assert not queued.is_set()
         assert providers == [provider]
         assert is_new is True
+        mgr.release(key)
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_a_send_joins_the_eager_start_that_replaced_a_cancelled_one(self, cfg):
+        """An agent switch cancels the chat's eager start and starts another for the
+        new agent while the first is still unwinding. A message sent then must join
+        the new start, not wait out the old one's unwind and cold-start a third
+        process for the key."""
+        gate = asyncio.Event()
+        unwind = asyncio.Event()
+        providers: list = []
+        base = _mock_provider_factory()
+
+        def factory(session_key=None, agent=None, channel_id=None, **kwargs):
+            m = base(session_key, agent, channel_id, **kwargs)
+
+            async def _start():
+                try:
+                    await gate.wait()
+                except asyncio.CancelledError:
+                    # A start that is cancelled mid-handshake takes a while to
+                    # end what it began before the cancel reaches the caller.
+                    await unwind.wait()
+                    raise
+
+            m.start = _start
+            providers.append(m)
+            return m
+
+        mgr = SessionManager(cfg, provider_factory=factory)
+        key = "dashboard:join-replacement"
+
+        def _send_parked() -> bool:
+            if len(providers) >= 3:
+                return True
+            entry = mgr._allocation_state.speculative_starts.get(key)
+            return bool(entry is not None and getattr(entry[0], "_waiters", None))
+
+        with patch.object(SessionManager, "_dispatch_hard_kill"):
+            old = asyncio.create_task(mgr.get_or_create(key, speculative=True))
+            await async_wait_until(lambda: len(providers) == 1, describe=lambda: len(providers))
+            old.cancel()
+            new = asyncio.create_task(mgr.get_or_create(key, speculative=True))
+            await async_wait_until(lambda: len(providers) == 2, describe=lambda: len(providers))
+            send = asyncio.create_task(mgr.get_or_create(key))
+            await async_wait_until(_send_parked, describe=lambda: len(providers))
+
+            # The old start finishes unwinding while the new one is still starting.
+            unwind.set()
+            with pytest.raises(asyncio.CancelledError):
+                await await_until(old, what="cancelled eager start")
+            await async_wait_until(_send_parked, describe=lambda: len(providers))
+
+            gate.set()
+            new_provider, new_is_new, _ = await await_until(new, what="replacement eager start")
+            assert new_is_new is True
+            mgr.release(key)
+            send_provider, send_is_new, _ = await await_until(send, what="the send")
+
+        assert len(providers) == 2, "the send started a third process for the key"
+        assert send_provider is new_provider is providers[1]
+        assert send_is_new is True
+        assert mgr.count == 1
+        assert mgr._allocation_state.speculative_starts == {}
         mgr.release(key)
         await mgr.close_all()
 

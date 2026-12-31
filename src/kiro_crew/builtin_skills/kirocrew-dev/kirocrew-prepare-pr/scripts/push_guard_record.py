@@ -3,7 +3,8 @@
 It keeps the build record (one file per commit the guard made, under git's common
 directory), reads a branch's past tips and the paths another author published on it, and
 derives the paths HEAD changes that no record, publication or ``--`` path covers. New
-work on what counts as a path the guard may push goes here.
+work on what counts as a path the guard may push goes here. It also keeps the SAFE
+record (one file per commit a push check passed) that ``--verify-safe`` reads.
 
 Loaded by ``push_guard.py``, which rebinds every function defined here onto its own
 globals, so the code runs as if it were written there and a name a test replaces on
@@ -13,6 +14,7 @@ state, no class, and nothing its functions read at import time.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -24,14 +26,21 @@ if TYPE_CHECKING:
         _BUILT_MAX_AGE_S,
         _REFLOG_TIPS,
         _RESET_ENTRIES,
+        _SAFE_CLOCK_SKEW_S,
+        _SAFE_DIR,
+        _SAFE_MAX_AGE_S,
         _STAGED_LIST_MAX_AGE_S,
+        EXIT_REFUSED,
         Refused,
         _ask,
         _changed,
         _follow_renames,
+        _head_ref,
         _ident,
         _own_diff,
         _remote_ref,
+        _sha,
+        _top,
         _unlink,
         _write_git_file,
         err,
@@ -306,3 +315,151 @@ def _unrecorded(git_dir, ref, paths, commits, pinned=None, head=None, vouched=()
     if unknown and pinned and head:
         unknown -= _published(ref, pinned, head, tips)
     return sorted(unknown)
+
+
+def _safe_path(git_dir, sha):
+    return os.path.join(_common_dir(git_dir), _SAFE_DIR, sha + ".json")
+
+
+def _origin_urls():
+    """(origin's fetch URL, its push URLs), each as git resolves it.
+
+    ``get-url`` applies ``url.*.insteadOf``; ``get-url --push --all`` applies every
+    ``remote.origin.pushurl``, ``pushInsteadOf`` and ``insteadOf``. The base fetch reads
+    the first; a push that names ``origin`` writes to every one of the second.
+    """
+    rc, fetch, _ = run(["git", "remote", "get-url", "origin"])
+    rc_push, push, _ = run(["git", "remote", "get-url", "--push", "--all", "origin"])
+    return (fetch if rc == 0 else "", tuple(push.splitlines()) if rc_push == 0 else ())
+
+
+def _safe_context():
+    """(HEAD's commit, its branch, origin's fetch URL, origin's push URLs) for a record."""
+    return (_sha("HEAD"), _head_ref()) + _origin_urls()
+
+
+def record_safe(git_dir, checked):
+    """Record that a push check passed the ``checked`` context (``_safe_context``).
+
+    ``checked`` is read before the checks run. The record is written only when every
+    part still reads the same after them, and only when origin pushes exactly where it
+    fetches from: otherwise the checks describe another repository than the one a push
+    reaches. It holds the worktree, origin's fetch and push URLs, the branch, the commit
+    and the time, written whole and then moved into place. A record that cannot be read
+    or written leaves none, so ``--verify-safe`` refuses: the verdict and exit code
+    stand, and only a wrapper that requires the record is held back.
+    """
+    try:
+        if _safe_context() != checked:
+            err(
+                "WARNING: HEAD, its branch or origin changed during the checks; "
+                "no SAFE record was written."
+            )
+            return
+        head, branch, fetch, push = checked
+        if push != (fetch,):
+            err(
+                "WARNING: origin's fetch and push destinations differ; inspect "
+                "`git remote -v`; no SAFE record was written."
+            )
+            return
+        now = time.time()
+        record = {
+            "repo": os.path.realpath(_top()),
+            "origin": fetch,
+            "push_urls": list(push),
+            "branch": branch,
+            "head": head,
+            "time": now,
+            "time_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+        }
+    except Refused:
+        err("WARNING: git could not be read after the checks; no SAFE record was written.")
+        return
+    path = _safe_path(git_dir, head)
+    temp = "{}.{}.tmp".format(path, os.getpid())
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(temp, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        os.replace(temp, path)  # rename-ok: a lost write leaves no record, so a push is refused
+    except OSError as exc:
+        _unlink(temp)
+        err("WARNING: cannot write the SAFE record {}: {}".format(path, exc))
+        return
+    print("SAFE RECORD: {}".format(path))
+
+
+def _branch_sha(branch):
+    """The commit ``refs/heads/<branch>`` names, or "" when there is no such branch."""
+    rc, sha = _ask(
+        ["git", "rev-parse", "--verify", "--quiet", "refs/heads/{}^{{commit}}".format(branch)],
+        answers=(0, 1),
+    )
+    return sha if rc == 0 else ""
+
+
+def _safe_reject_reason(git_dir, branch, sha, now):
+    """Why no SAFE record vouches for commit ``sha`` on ``refs/heads/<branch>``, or ""."""
+    if not sha:
+        return "no local branch named {}".format(branch)
+    path = _safe_path(git_dir, sha)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+    except FileNotFoundError:
+        return "no push check passed {} ({}); run push_guard.py on it first".format(branch, sha)
+    except (OSError, ValueError) as exc:
+        return "cannot read the SAFE record {}: {}".format(path, exc)
+    if not isinstance(record, dict) or record.get("head") != sha:
+        return "the SAFE record {} does not name {}".format(path, sha)
+    if record.get("branch") != "refs/heads/" + branch:
+        return "the check passed {} on {}, not on refs/heads/{}".format(
+            sha, record.get("branch"), branch
+        )
+    repo = os.path.realpath(_top())
+    if record.get("repo") != repo:
+        return "the check passed in worktree {!r}, not this worktree {!r}".format(
+            record.get("repo"), repo
+        )
+    fetch, push = _origin_urls()
+    if push != (fetch,) or record.get("origin") != fetch or record.get("push_urls") != [fetch]:
+        return (
+            "origin no longer fetches from and pushes to the destination the check passed; "
+            "inspect `git remote -v`"
+        )
+    written = record.get("time")
+    if isinstance(written, bool) or not isinstance(written, (int, float)):
+        return "the SAFE record {} has no time".format(path)
+    # --no-show-signature: with log.showSignature set, git prints verification lines first.
+    out = _ask(["git", "log", "-1", "--no-show-signature", "--format=%ct", sha])[1]
+    try:
+        committed = int(out)
+    except ValueError:
+        return "cannot read the commit time of {} ({!r})".format(sha, out[:80])
+    if written < committed:
+        return "the SAFE record for {} is older than the commit itself".format(sha)
+    if written > now + _SAFE_CLOCK_SKEW_S:
+        return "the SAFE record for {} is dated in the future".format(sha)
+    if now - written > _SAFE_MAX_AGE_S:
+        return "the check passed {} {} minutes ago, over the {}-minute limit; run it again".format(
+            sha, int((now - written) // 60), _SAFE_MAX_AGE_S // 60
+        )
+    return ""
+
+
+def _verify_safe(git_dir, branch):
+    """0 when a fresh SAFE record vouches for the commit ``branch`` names, else EXIT_REFUSED.
+
+    On 0 the last stdout line is ``SAFE SHA: <sha>``. A wrapper pushes that exact commit
+    as ``<sha>:refs/heads/<branch>``, so a branch moved after this check cannot change
+    what is pushed.
+    """
+    sha = _branch_sha(branch)
+    reason = _safe_reject_reason(git_dir, branch, sha, time.time())
+    if reason:
+        err("REFUSED: " + reason)
+        return EXIT_REFUSED
+    print("STATUS: SAFE RECORD FOUND for {}".format(branch))
+    print("SAFE SHA: {}".format(sha))
+    return 0

@@ -41,6 +41,10 @@ class EmbeddingWork:
     cancelled: threading.Event = field(default_factory=threading.Event)
     priority: int = 2
     phases: list[tuple[str, float]] = field(default_factory=list)
+    #: Whether a row scan under this work stops once it expired (:func:`stop_if_abandoned`).
+    #: Only an owner whose caller discards a late answer sets it: a thread cannot be
+    #: cancelled, so without the stop an abandoned scan keeps its worker to the end.
+    stop_scans: bool = False
 
     def expired(self) -> bool:
         return self.cancelled.is_set() or time.monotonic() >= self.deadline
@@ -61,6 +65,32 @@ def enter_work_phase(phase: str) -> None:
     work = embedding_work.get()
     if work is not None and work.phases:
         work.phases.append((phase, time.monotonic()))
+
+
+class ScanAbandoned(Exception):
+    """A row scan stopped because the work it served expired and nobody waits for it.
+
+    Not a ``TimeoutError``: on 3.11+ that is an ``OSError``, which store-read handlers
+    catch as an unreadable store. ``executors.run_with_recall_deadline``, the one owner
+    that sets ``stop_scans``, turns it into its own timeout.
+    """
+
+
+#: A scan looks at its deadline once per this many rows: often enough to free its worker
+#: within milliseconds of the deadline, rarely enough to cost nothing measurable.
+SCAN_CHECK_ROWS = 256
+
+
+def stop_if_abandoned(scanned: int) -> None:
+    """Raise :class:`ScanAbandoned` when the caller's work stops scans and has expired.
+
+    *scanned* is the row a scan is on; only every :data:`SCAN_CHECK_ROWS`-th row checks.
+    """
+    if scanned % SCAN_CHECK_ROWS:
+        return
+    work = embedding_work.get()
+    if work is not None and work.stop_scans and work.expired():
+        raise ScanAbandoned("the caller's deadline passed during the scan")
 
 
 @contextmanager
@@ -430,6 +460,9 @@ def _embed_threads() -> int:
     ``os.cpu_count``: under a CPU-set restriction (``--cpuset-cpus``, ``taskset``)
     the latter reports the host's cores, so the cap below would compute from 64 on
     a 2-core allowance and answer four threads where two is the whole allowance.
+    The default policy below also caps that count by a cgroup ``cpu.max`` quota
+    (:func:`kiro_crew.session_start_sizing.quota_capped_cpus`), which sets no
+    mask: a 2-CPU ``docker --cpus`` limit on a 64-core host defaults to one thread.
 
     An operator value OTHER than the declared :data:`_DEFAULT_EMBED_THREADS` is
     honoured up to that count. Default policy caps the default one core BELOW it
@@ -448,11 +481,14 @@ def _embed_threads() -> int:
     :data:`_LARGE_HOST_MIN_CORES` or more (there it runs
     :data:`_LARGE_HOST_EMBED_THREADS`) -- any other number can.
     """
+    from kiro_crew.session_start_sizing import quota_capped_cpus
+
     raw = _read_memory_config().get("embedding_threads")
     cores = affinity_cpu_count()
     requested = raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
     if requested and requested != _DEFAULT_EMBED_THREADS:
         return max(1, min(requested, cores or _DEFAULT_EMBED_THREADS))
+    cores = quota_capped_cpus(cores)
     if cores is None:
         return _DEFAULT_EMBED_THREADS
     if cores >= _LARGE_HOST_MIN_CORES:

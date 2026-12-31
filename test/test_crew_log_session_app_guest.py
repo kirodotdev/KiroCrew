@@ -18,7 +18,7 @@ from kiro_crew import crew_log as lg
 from kiro_crew.crew_log import CrewLog, CrewLogError
 from kiro_crew.crew_log import projection as crew_log
 from kiro_crew.crew_log import read as crew_log_read
-from kiro_crew.crew_log.entry_types import SESSION_ENTRY_TYPES
+from kiro_crew.crew_log.entry_types import RETIRED_SESSION_ENTRY_TYPES, SESSION_ENTRY_TYPES
 from kiro_crew.crew_log.schema import (
     GuestAwareTypes,
     app_guest_type_and_src,
@@ -129,8 +129,8 @@ def test_the_session_vocabulary_knows_every_guest_type_and_lists_only_declared_o
     assert f"app:{APP}/recorded" in crew_log.KNOWN_TYPES
     assert "turn/started" in crew_log.KNOWN_TYPES
     assert "turn/noted" not in crew_log.KNOWN_TYPES
-    assert set(crew_log.KNOWN_TYPES) == set(SESSION_ENTRY_TYPES)
-    assert crew_log.KNOWN_TYPES == frozenset(SESSION_ENTRY_TYPES)
+    assert set(crew_log.KNOWN_TYPES) == set(SESSION_ENTRY_TYPES) | RETIRED_SESSION_ENTRY_TYPES
+    assert crew_log.KNOWN_TYPES == frozenset(SESSION_ENTRY_TYPES) | RETIRED_SESSION_ENTRY_TYPES
 
 
 def test_a_folding_read_yields_an_app_entry_instead_of_skipping_it():

@@ -73,29 +73,31 @@ class TestValidateAskUserQuestion:
         with pytest.raises(ValidationError, match="no valid questions"):
             validate_ask_user_question(inp)
 
-    def test_truncates_long_question(self):
+    @pytest.mark.parametrize(
+        ("field", "sent", "kept"),
+        [
+            pytest.param("question", 1000, 500, id="question"),
+            pytest.param("header", 100, 50, id="header"),
+        ],
+    )
+    def test_truncates_long(self, field, sent, kept):
         inp = self._valid_input()
-        inp["questions"][0]["question"] = "x" * 1000
+        inp["questions"][0][field] = "x" * sent
         result = validate_ask_user_question(inp)
-        assert len(result[0]["question"]) == 500
+        assert len(result[0][field]) == kept
 
-    def test_truncates_long_header(self):
+    @pytest.mark.parametrize(
+        ("field", "sent", "kept"),
+        [
+            pytest.param("label", 500, 200, id="label"),
+            pytest.param("description", 1000, 500, id="description"),
+        ],
+    )
+    def test_truncates_long_option(self, field, sent, kept):
         inp = self._valid_input()
-        inp["questions"][0]["header"] = "h" * 100
+        inp["questions"][0]["options"][0][field] = "x" * sent
         result = validate_ask_user_question(inp)
-        assert len(result[0]["header"]) == 50
-
-    def test_truncates_long_label(self):
-        inp = self._valid_input()
-        inp["questions"][0]["options"][0]["label"] = "L" * 500
-        result = validate_ask_user_question(inp)
-        assert len(result[0]["options"][0]["label"]) == 200
-
-    def test_truncates_long_description(self):
-        inp = self._valid_input()
-        inp["questions"][0]["options"][0]["description"] = "D" * 1000
-        result = validate_ask_user_question(inp)
-        assert len(result[0]["options"][0]["description"]) == 500
+        assert len(result[0]["options"][0][field]) == kept
 
     def test_max_4_questions(self):
         # Distinct texts: identical texts are rejected (see

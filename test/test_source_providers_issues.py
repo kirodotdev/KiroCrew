@@ -221,6 +221,12 @@ class TestSourceRefLabel:
         ref = source.parse_source_url("https://acme.atlassian.net/browse/PROJ-123")
         assert source.source_ref_label(ref) == "PROJ-123"
 
+    def test_linear_label_is_the_team_key_and_number(self) -> None:
+        """Linear numbers its issues per team, so ``ENG-3`` is the identifier and a
+        bare ``#3`` names a different issue in every other team of the workspace."""
+        ref = source.parse_source_url("https://linear.app/acme/issue/ENG-3/fix-the-login")
+        assert source.source_ref_label(ref) == "ENG-3"
+
     def test_unknown_provider_borrows_no_vendor_punctuation(self) -> None:
         """A provider this build does not know gets ``#``, the most widely shared
         convention -- never ``!``, which would assert it is GitLab. Constructed
@@ -512,6 +518,60 @@ async def test_fetch_github_issue_rejects_a_non_https_linked_change(monkeypatch)
     )
 
     assert data["linkedChanges"] == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_github_issue_reads_a_merged_linked_pull_request_as_merged(
+    monkeypatch,
+) -> None:
+    """A linked pull request that merged reads ``merged``, not ``closed``.
+
+    The timeline names the mentioning pull request as an issue object, whose
+    ``state`` is only ``open`` or ``closed``; a merge shows only in its
+    ``pull_request.merged_at``. A ``pull_request`` without that key keeps its
+    ``state``.
+    """
+
+    def _cross_ref(number: int, state: str, **pull_request: str | None) -> dict:
+        return {
+            "event": "cross-referenced",
+            "source": {
+                "issue": {
+                    "number": number,
+                    "title": f"Change {number}",
+                    "state": state,
+                    "html_url": f"https://github.com/acme/repo/pull/{number}",
+                    "pull_request": {"url": f"https://api.github.com/pulls/{number}"}
+                    | pull_request,
+                }
+            },
+        }
+
+    async def fake_run(*argv: str, **kwargs: int):
+        command = " ".join(argv)
+        if command.endswith("repos/acme/repo/issues/12"):
+            return {"title": "T", "state": "closed"}
+        if "/comments?" in command:
+            return []
+        return [
+            _cross_ref(34, "closed", merged_at="2026-07-03T10:00:00Z"),
+            _cross_ref(35, "closed", merged_at=None),
+            _cross_ref(36, "open", merged_at=None),
+            _cross_ref(37, "closed"),
+            _cross_ref(34, "closed", merged_at="2026-07-03T10:00:00Z"),
+        ]
+
+    monkeypatch.setattr(source, "_run_json", fake_run)
+    data = await source._fetch_github_issue(
+        source.parse_source_url("https://github.com/acme/repo/issues/12")
+    )
+
+    assert [(change["number"], change["state"]) for change in data["linkedChanges"]] == [
+        (34, "merged"),
+        (35, "closed"),
+        (36, "open"),
+        (37, "closed"),
+    ]
 
 
 @pytest.mark.asyncio

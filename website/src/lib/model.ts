@@ -94,8 +94,9 @@ export function displayModel(
   degraded = false,
   withheld: boolean | null | undefined = null,
   effective = '',
+  pinRow = '',
 ): string {
-  const shown = displayPinnedModel(pinned, models, degraded, withheld)
+  const shown = displayPinnedModel(pinned, models, degraded, withheld, pinRow)
   if (shown !== 'auto') return shown
   const inherited = normalizeModelKey(effective)
   if (!inherited || inherited === 'auto') return shown
@@ -115,7 +116,11 @@ function displayPinnedModel(
   models: { name: string }[],
   degraded: boolean,
   withheld: boolean | null | undefined,
+  pinRow = '',
 ): string {
+  // `pin_row`: the row the backend's own fold names for a pick stored in another
+  // spelling. While THIS list has that row, the pick reads exactly as that row.
+  if (pinRow && models.some(m => m.name === pinRow)) pinned = pinRow
   const key = normalizeModelKey(pinned)
   if (!key || key === 'auto') return 'auto'
   if (withheld === true) return 'auto'

@@ -13,6 +13,7 @@ from kiro_crew.cron import (
     CronSchedule,
     CronService,
 )
+from kiro_crew.dashboard import goal_reminder
 from kiro_crew.testing.wait import finished
 
 
@@ -38,6 +39,76 @@ class TestComputeJitterAtJobs:
     def test_at_job_returns_zero(self):
         job = _job(CronSchedule(kind="at", at_ts=1700000000.0))
         assert CronService._compute_jitter(job) == 0.0
+
+
+_REMINDER_SCHEDULES = {
+    "hourly cron": CronSchedule(kind="cron", cron_expr="0 * * * *"),
+    "daily cron": CronSchedule(kind="cron", cron_expr="15 9 * * *"),
+    "weekday cron": CronSchedule(kind="cron", cron_expr="15 9 * * 1-5"),
+    "weekly cron": CronSchedule(kind="cron", cron_expr="0 9 * * 1"),
+    "hourly every": CronSchedule(kind="every", every_secs=3600),
+    "daily every": CronSchedule(kind="every", every_secs=86400),
+    "weekly every": CronSchedule(kind="every", every_secs=604800),
+}
+
+
+def _top_of_band(job: CronJob) -> float:
+    """The jitter *job* draws when ``random.uniform`` returns the top of its band."""
+    with patch("kiro_crew.cron.random.uniform", side_effect=lambda _low, high: high):
+        return CronService._compute_jitter(job)
+
+
+class TestComputeJitterReminders:
+    """A ``notify_only`` reminder starts no agent turn, so jitter spreads no load for it."""
+
+    @pytest.mark.parametrize("name", sorted(_REMINDER_SCHEDULES))
+    def test_a_recurring_reminder_gets_no_jitter(self, name):
+        job = _job(_REMINDER_SCHEDULES[name])
+        job.notify_only = True
+        assert _top_of_band(job) == 0.0
+
+    @pytest.mark.parametrize("name", sorted(_REMINDER_SCHEDULES))
+    def test_an_agent_job_on_the_same_schedule_keeps_its_band(self, name):
+        assert _top_of_band(_job(_REMINDER_SCHEDULES[name])) > 0.0
+
+    def test_a_reminder_turned_into_an_agent_job_gets_jitter_again(self):
+        job = _job(_REMINDER_SCHEDULES["daily cron"])
+        job.notify_only = True
+        assert _top_of_band(job) == 0.0
+        job.notify_only = False
+        assert _top_of_band(job) == _JITTER_DAILY_MAX
+
+    def test_a_bots_daily_reminder_gets_no_jitter(self):
+        """Its page shows the time a person set. The weekly report shares that time, so it keeps its wait."""
+        job = _job(_REMINDER_SCHEDULES["daily cron"])
+        job.managed_by = goal_reminder.managed_key("mate", "daily")
+        assert _top_of_band(job) == 0.0
+        job.managed_by = goal_reminder.managed_key("mate", "weekly")
+        assert _top_of_band(job) == _JITTER_DAILY_MAX
+
+    @pytest.mark.asyncio
+    async def test_a_scheduled_reminder_run_is_delivered_without_a_wait(self, tmp_path):
+        import kiro_crew.cron as cron_mod
+
+        job = _job(_REMINDER_SCHEDULES["weekday cron"])
+        job.notify_only = True
+        svc = CronService(base_dir=tmp_path, on_job=AsyncMock())
+        waits: list[float] = []
+
+        async def wait_out(seconds: float) -> None:
+            waits.append(seconds)
+
+        with (
+            patch("kiro_crew.cron.random.uniform", side_effect=lambda _low, high: high),
+            patch.object(cron_mod, "_sleep_out_jitter", wait_out),
+        ):
+            await finished(
+                svc._run_job_isolated(job, svc._claim_run(job.id, "scheduled")),
+                "the scheduled reminder run",
+            )
+
+        assert waits == []
+        svc._on_job.assert_awaited_once_with(job)
 
 
 class TestComputeJitterEveryJobs:

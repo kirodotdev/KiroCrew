@@ -7,6 +7,7 @@
  * (every message badges) stays the default.
  */
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export const UNREAD_ON_ATTENTION_KEY = 'mc-unread-on-attention'
 
@@ -84,6 +85,7 @@ export function takeMemberThreadSpoke(slotKey: string): boolean {
 export function _resetMemberThreadTurnsForTest(): void {
   memberTurnsThatSpoke.clear()
 }
+registerModuleStateReset(_resetMemberThreadTurnsForTest)
 
 /** The server reserves the `member-` key prefix for member DM slots
  *  (`slot_registry.py` refuses any other mode under it), so the prefix alone

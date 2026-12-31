@@ -464,7 +464,7 @@ schedule configuration visible in the app UI and README.
 **A 5-minute schedule gets no jitter from the platform, so add your own.**
 `compute_jitter` (`src/kiro_crew/cron_service/schedule.py`; `cron.py` only
 aliases it as `_compute_jitter`) returns `0.0` for a `strict_schedule` job, a
-one-shot `at` job, `every` under 3600s, and any `cron_expr` whose minute field
+`notify_only` reminder, a one-shot `at` job, `every` under 3600s, and any `cron_expr` whose minute field
 expands (via croniter) to `*` or to more than one value, so ranges, lists and
 steps all count; only hourly schedules get spread (0 to 5 minutes) and daily
 ones (0 to 59).
@@ -719,7 +719,7 @@ copy.
 ## In-Process Backend for External Apps (CRITICAL — differs from builtins)
 
 External (installed) apps CAN ship a Python backend that runs inside the gateway
-process — but the contract DIFFERS from builtins (`issue_radar` etc.):
+process — but the contract DIFFERS from builtins (`apps/builtins/`):
 
 - Manifest: use ONLY `backend.hooks` (`"routes": "backend.routes:register_routes"`).
   Do NOT set the `backend.routes` base-path string — that field triggers the
@@ -816,7 +816,7 @@ grouping come for free and stay consistent with the main chat.
   bordered card, title strip and input-row border so the embed sits flush inside
   your own card, and `startAtBottom` to jump to the newest turn immediately and
   stay pinned there (released when the user scrolls up more than 40px, re-pinned
-  when they return). Do NOT reach for `!important` overrides on the embed's
+  when they return or send a message). Do NOT reach for `!important` overrides on the embed's
   Tailwind classes or hand-roll a scroll keeper: those couple you to host DOM
   internals the repo has never promised.
 - Permission cards render inside ChatEmbed and route Approve, Reject, and Trust
@@ -871,7 +871,9 @@ except WorkerSlotTimeout as exc:
   subagents the worker spawns do not inherit it. Either grant is withdrawn
   when the lease is released or after `trust_ttl_secs` (default 1h, at most
   24h), whichever is first. A grant whose audit cannot be written is not made:
-  check `lease.trust_granted`. A grant the slot already had is left alone.
+  check `lease.trust_granted`. A grant the slot already had is left alone,
+  except that a time-limited command grant ending sooner than the lease is
+  replaced for the lease and put back when it ends.
 - **Working directory.** `project` becomes the CLI process cwd, so commands
   are relative and readable and the worker inherits project-scoped steering
   files.
@@ -904,8 +906,8 @@ and use `position: absolute; inset: 0` for the overlay.
 
 Kiro Crew accepts no new built-in app: an app that proves out stays in its own
 repository and reaches users through the official catalog (see Publishing to App
-Store above). Never port it under `src/kiro_crew/apps/builtins/`, add it to
-`BUILTIN_NAMES`, or give it a page under `website/src/apps/`. A capability an app
+Store above). Never port it under `src/kiro_crew/apps/builtins/`
+or give it a page under `website/src/apps/`. A capability an app
 cannot get from outside core is an App Kit seam gap, fixed with a generic seam.
 Rule and seams: the "No built-in apps" section of the repository's `AGENTS.md`,
 the [decision](../../docs/decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md)

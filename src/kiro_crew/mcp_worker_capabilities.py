@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlencode
 
+from kiro_crew.mcp_dashboard_tool_list import listed
 from kiro_crew.mcp_tools.dashboard_client import DashboardError
 from kiro_crew.mcp_tools.table import Tool, ToolContext
 
@@ -95,38 +96,7 @@ def run_worker_capabilities(args: dict[str, Any], ctx: ToolContext) -> str:
 def worker_capabilities_tool() -> Tool:
     """The ``worker_capabilities`` row, a session-control read on the strict gate."""
     return Tool(
-        name=NAME,
-        description=(
-            "Check, BEFORE you dispatch or tell the user something is unavailable, "
-            "which MCP servers and skills the worker your next session_create or "
-            "work_dispatch would open has. No query: its server names. query (a "
-            "server, tool or skill name or keyword, e.g. 'slack'): yes or no for "
-            "its servers and tools with the matches, the skills it can load, any "
-            "this gateway has that the worker lacks, and how a missing skill is "
-            "added. Read-only."
-        ),
-        schema={
-            "type": "object",
-            "properties": {
-                "agent": {
-                    "type": "string",
-                    "description": (
-                        "The agent you will dispatch with, as you would pass it to "
-                        "session_create. Omitted, the answer is for what session_create "
-                        "with no agent opens: a Bot's chat or conducting worker gets "
-                        "its Bot's worker, any other caller its own agent."
-                    ),
-                },
-                "backend": {
-                    "type": "string",
-                    "description": "The worker's harness, as you would pass it to session_create.",
-                },
-                "query": {
-                    "type": "string",
-                    "description": "A server, tool or skill name or keyword to check for.",
-                },
-            },
-        },
+        **listed(NAME),
         run=run_worker_capabilities,
         identity="strict",
         routes=(f"GET {ROUTE}",),

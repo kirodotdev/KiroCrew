@@ -24,10 +24,16 @@ import {
   type AgentImportSource,
 } from '../api/client'
 import { parseErrorCode } from '../utils/errorReport'
+import { PREVIEW_FIRST_RUN_CARDS } from '../utils/previewFlags'
+import { apiErrorCode, CONFIG_UNREADABLE_CODE, configUnreadableSetupMessage, saveFailureText } from '../api/apiError'
+import { withOriginLink } from './withOriginLink'
 import { fmtList, fmtNumber } from '../i18n/format'
 import { useDocumentImeLatch } from '../hooks/useImeGuard'
+import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { useLocalCrewHidden } from './overlayRoot'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { Btn, SendBtn } from './ui'
 import ErrorNotice from './ErrorNotice'
 import AgentSpecNotRewrittenNotice, { agentSpecNotRewritten } from './AgentSpecNotRewrittenNotice'
@@ -154,14 +160,18 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
-/** The completed-flag write's failure, in the reader's language. One code gets
- *  its own sentence: `config_unreadable` is the gateway refusing to rewrite a
- *  config.json it cannot parse, which no retry clears and the user can fix. */
+/** The completed-flag write's failure, in the reader's language. A refusal the
+ *  gateway names by a code with a way forward (`config_unreadable`,
+ *  `file_pending_review`) says so and links the place to fix it; the footer's
+ *  "Close setup for now" stays the way out. */
 function completionErrorMessage(error: unknown): string {
-  if (error instanceof ApiError && parseErrorCode(error.body) === 'config_unreadable') {
-    return i18nT('components.agentImportFlow.config_unreadable_onboarding_state')
-  }
-  return errorMessage(error, i18nT('components.agentImportFlow.could_not_save_onboarding_state'))
+  // Only the done mark failed here: an import already run stays written, so
+  // "nothing was saved" would be false and send the person to import again.
+  if (apiErrorCode(error) === CONFIG_UNREADABLE_CODE) return configUnreadableSetupMessage()
+  return saveFailureText(
+    error,
+    errorMessage(error, i18nT('components.agentImportFlow.could_not_save_onboarding_state')),
+  )
 }
 
 // Animated "Importing…" label — cycles the trailing dots between ".", ".." and
@@ -188,6 +198,21 @@ export type AgentImportExit = 'done' | 'skip' | 'empty'
 /** The one rule for how the chapter ended: an import that ran wins over how it closed. */
 function importExit(imported: boolean, byItself: boolean): AgentImportExit {
   return imported ? 'done' : byItself ? 'empty' : 'skip'
+}
+
+/** Two runs of one import as one answer. The second sends the same picks: the first run's items come back as
+ *  old, or as imported where a provider replaces Crew's memory. What it settled more is what is new. */
+function addRun(before: AgentImportApplyResponse | null, run: AgentImportApplyResponse): AgentImportApplyResponse {
+  if (!before) return run
+  const { summary: past, came_over: then } = before
+  const { summary: last, came_over: now } = run
+  const more = Math.max(0, last.imported + last.deduplicated - past.imported - past.deduplicated)
+  const came = Math.min(last.imported, more)
+  return {
+    ...run,
+    summary: { ...last, imported: past.imported + came, deduplicated: past.deduplicated + more - came },
+    came_over: then && now && { skills: then.skills + now.skills, instructions: [...then.instructions, ...now.instructions] },
+  }
 }
 
 export default function AgentImportFlow({
@@ -229,6 +254,10 @@ export default function AgentImportFlow({
   // "Import another") still ends the chapter as done.
   const importedOnce = useRef(false)
   const exitOf = (byItself: boolean) => importExit(importedOnce.current, byItself)
+  // The first-run preview: the results step says in plain words what came over.
+  const plainWords = usePreviewFlag(PREVIEW_FIRST_RUN_CARDS)
+  // A run that failed may have brought items over, and no answer says which.
+  const runFailed = useRef(false)
   const [scanGeneration, setScanGeneration] = useState(0)
   const [selectedSources, setSelectedSources] = useState<Set<string>>(new Set())
   const [strategy, setStrategy] = useState<AgentImportConflictStrategy>('skip')
@@ -287,6 +316,7 @@ export default function AgentImportFlow({
     completionMutation.reset()
     skipAllMutation.reset()
     setFailedExit(null)
+    runFailed.current = false
     if (refresh) setScanGeneration(value => value + 1)
   }
 
@@ -314,8 +344,13 @@ export default function AgentImportFlow({
       ),
     onSuccess: (data) => {
       importedOnce.current = true
-      setLastApplied(data)
+      const run = runFailed.current ? { ...data, came_over: undefined } : data
+      setLastApplied(before => addRun(plainWords ? before : null, run))
       setStage(4)
+    },
+    onError: () => {
+      runFailed.current = true
+      setLastApplied(before => before && { ...before, came_over: undefined })
     },
   })
   const completionMutation = useMutation({
@@ -422,18 +457,21 @@ export default function AgentImportFlow({
   // (components/overlayRoot): Escape would skip first run unseen, and the Tab
   // trap would swallow Tab on the Crew in front.
   const crewHidden = useLocalCrewHidden()
+  // Escape means SKIP ALL, not "skip import": one keystroke abandons the whole
+  // of first run, exactly like the header control. It still cannot bypass the
+  // mandatory Privacy chapter — that is the host's job, and both exits route
+  // through it (see shell/boot/firstRun.tsx). It answers through the page-wide
+  // Escape stack (#25202), so one press skips and does not also close a flyout
+  // or menu left open under the chapter. An Escape that ends IME composition,
+  // or a press from inside another dialog in front, is not a skip.
+  useEscapeLayer(open, e => {
+    if (e.isComposing || escapeFromAnotherDialog(e, dialogRef.current)) return 'yield'
+    skipAll()
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
   useEffect(() => {
     if (!open || crewHidden) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        // Escape means SKIP ALL, not "skip import": one keystroke abandons the
-        // whole of first run, exactly like the header control. It still cannot
-        // bypass the mandatory Privacy chapter — that is the host's job, and
-        // both exits route through it (see shell/boot/firstRun.tsx).
-        skipAll()
-        return
-      }
       if (event.key !== 'Tab') return
       const focusable = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(
         'button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
@@ -458,9 +496,7 @@ export default function AgentImportFlow({
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-    // `skipAll` intentionally follows the current mutation state.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, crewHidden, completionMutation.isPending, applyMutation.isPending, skipAllMutation.isPending, imeLatch])
+  }, [open, crewHidden, dialogRef, imeLatch])
 
   if (!open) return null
 
@@ -533,6 +569,26 @@ export default function AgentImportFlow({
     </div>
   ) : null
   const hasSelection = applyPayload.sources.length > 0
+
+  // The lines under "Import complete". They speak of skills and instructions alone.
+  const resultLines = () => {
+    const came = lastApplied?.came_over
+    const picked = (category: string) => applyPayload.sources.filter(s => s.categories.includes(category)).map(s => s.id)
+    const asked = picked('instructions')
+    if (!plainWords || !came || picked('skills').length + asked.length === 0) {
+      // "Ready" would contradict the notice when the agent spec did not follow.
+      return agentSpecNotRewritten(lastApplied) ? '' : i18nT('components.agentImportFlow.your_selected_setup_is_ready_in_kiro_crew')
+    }
+    if (came.skills + came.instructions.length === 0) return i18nT('components.agentImportFlow.nothing_new_came_over')
+    const names = (ids: string[]) => fmtList(sources.filter(s => ids.includes(s.id)).map(s => s.name))
+    const from = names(came.instructions)
+    const notFrom = names(asked.filter(id => !came.instructions.includes(id)))
+    return [
+      came.skills > 0 ? i18nT('components.agentImportFlow.skills_came_over', { count: came.skills, n: fmtNumber(came.skills) }) : '',
+      from && i18nT('components.agentImportFlow.instructions_came_over', { tools: from }),
+      notFrom && i18nT('components.agentImportFlow.no_new_instructions', { tools: notFrom }),
+    ].join('\n')
+  }
 
   // Per-stage navigation buttons, rendered in the shared pinned footer bar
   // (right side). The footer's left side shows the stage indicator.
@@ -627,10 +683,8 @@ export default function AgentImportFlow({
       },
       4: {
         title: i18nT('components.agentImportFlow.import_complete'),
-        // "Ready" would contradict the notice when the agent spec did not follow.
-        description: agentSpecNotRewritten(applyMutation.data ?? lastApplied)
-          ? ''
-          : i18nT('components.agentImportFlow.your_selected_setup_is_ready_in_kiro_crew'),
+        // The preview's lines are in the body, which scrolls: several would push the counts out of a short window.
+        description: plainWords ? '' : resultLines(),
       },
     }
     const { title, description } = headings[stage]
@@ -677,7 +731,7 @@ export default function AgentImportFlow({
             message={errorMessage(scanQuery.error, i18nT('components.agentImportFlow.the_gateway_returned_an_unexpected_error'))}
             footer={completionMessage ? (
               <div data-testid="agent-import-completion-error">
-                <p className="mt-2">{completionMessage}</p>
+                <p className="mt-2">{withOriginLink(completionMessage)}</p>
                 {completionFooter}
               </div>
             ) : null}
@@ -982,11 +1036,15 @@ export default function AgentImportFlow({
       )
     }
 
-    const applied = applyMutation.data ?? lastApplied
     const resolving = applyMutation.isPending ? applyMutation.variables : undefined
-    const summary = applied?.summary
+    const summary = lastApplied?.summary
     return (
       <>
+        {plainWords && (
+          <div data-testid="agent-import-result-lines" className="mb-4 space-y-2 text-sm leading-relaxed text-muted empty:hidden">
+            {resultLines().split('\n').filter(Boolean).map(line => <p key={line}>{line}</p>)}
+          </div>
+        )}
         {/* No hand-off: it would unmount this modal, and with it the results of
             the import that landed (`lastApplied`) and the only place the
             remaining conflicts can be resolved (Keep both / Replace mine below).
@@ -1000,21 +1058,24 @@ export default function AgentImportFlow({
             message={errorMessage(applyMutation.error, i18nT('components.agentImportFlow.the_import_did_not_finish_please_try_again'))}
           />
         )}
-        <dl className="grid grid-cols-1 divide-y divide-border rounded-xl border border-border bg-bg sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+        <dl className="grid grid-cols-1 divide-y divide-border rounded-xl border border-border bg-bg sm:grid-cols-3 sm:divide-x sm:divide-y-0 [&>div]:flex [&>div]:flex-col [&>div]:justify-end">
           <div className="p-4 text-center">
-            <dt className="text-[13px] text-muted">{i18nT('components.agentImportFlow.imported')}</dt>
+            <dt className="text-[13px] text-muted">{plainWords ? i18nT('components.agentImportFlow.came_over') : i18nT('components.agentImportFlow.imported')}</dt>
             <dd className="mt-1 text-2xl font-semibold text-text-strong">{summary?.imported ?? 0}</dd>
           </div>
           <div className="p-4 text-center">
-            <dt className="text-[13px] text-muted">{i18nT('components.agentImportFlow.deduplicated')}</dt>
+            {/* "Already known" on purpose, also for a time zone or theme kept at another value:
+                the setting is known, though not the incoming value. The label names why items
+                were left alone, and this holds for every kind of item counted here. */}
+            <dt className="text-[13px] text-muted">{plainWords ? i18nT('components.agentImportFlow.not_new') : i18nT('components.agentImportFlow.deduplicated')}</dt>
             <dd className="mt-1 text-2xl font-semibold text-text-strong">{summary?.deduplicated ?? 0}</dd>
           </div>
           <div className="p-4 text-center">
-            <dt className="text-[13px] text-muted">{i18nT('components.agentImportFlow.skipped')}</dt>
+            <dt className="text-[13px] text-muted">{plainWords ? i18nT('components.agentImportFlow.not_brought_over') : i18nT('components.agentImportFlow.skipped')}</dt>
             <dd className="mt-1 text-2xl font-semibold text-text-strong">{summary?.skipped ?? 0}</dd>
           </div>
         </dl>
-        {agentSpecNotRewritten(applied) && <AgentSpecNotRewrittenNotice className="mt-4" />}
+        {agentSpecNotRewritten(lastApplied) && <AgentSpecNotRewrittenNotice className="mt-4" />}
         {!!summary?.resolvable_conflicts && (
           <div
             className="mt-5 rounded-lg border border-warn/30 bg-warn/10 p-3 text-sm"

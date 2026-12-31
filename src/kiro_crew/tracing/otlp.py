@@ -359,6 +359,7 @@ def build_exporter(dest: Destination) -> Any | None:
     headers = read_headers(dest)
     if headers is None:
         return None
+    from kiro_crew.metrics import otlp_session
     from kiro_crew.metrics import provider as metrics_provider
 
     if not metrics_provider.trace_destination_permitted(dest):
@@ -387,6 +388,7 @@ def build_exporter(dest: Destination) -> Any | None:
             headers=metrics_provider._OwnHeadersOnly(headers),
             timeout=EXPORT_TIMEOUT_SECS,
             session=session,
+            certificate_file=otlp_session.certificate_file("TRACES"),
         )
         metrics_provider.gate_trace_exporter(exporter, dest.endpoint)
     except Exception:

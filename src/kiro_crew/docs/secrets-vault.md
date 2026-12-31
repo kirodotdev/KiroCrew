@@ -43,8 +43,8 @@ website sign-in: username, password, the sites it belongs to) or a **Note**. The
 to paste, and lets you replace or delete the entry. **Used by** lists what
 reads the entry now: MCP servers (their `env`, or an owner-added server's
 sign-in), `.env` credential keys, scheduled jobs' approved grants, the
-`agent.deepseek_env`, `agent.strands_env` and `tunnel.relay_lease_credential`
-settings, Connections cards' sign-ins, the Bitbucket Server, Linear, Jev and
+`agent.deepseek_env`, `agent.strands_env`, `agent.strands_providers` and
+`tunnel.relay_lease_credential` settings, Connections cards' sign-ins, the Bitbucket Server, Linear, Jev and
 OpenTelemetry integrations, `kirocrew secrets authorize` approvals and Sprites
 profiles. **No use found** means none of those reads it, which is how you spot
 a likely stale entry; it is not proof, since a feature not on that list can
@@ -52,6 +52,16 @@ still read an entry by name. It never shows a stored
 value back to you: a login lists its username and websites, nothing else, so a
 screenshot of the panel leaks nothing. On a phone the list is the page and a
 row opens its pane.
+
+The add and edit forms also take an optional **Rotate by** date. The pane then
+shows "Rotate by" with that date, and once the date has passed, a **Rotation
+due** chip appears on the entry's row and in its pane, so a key you meant to
+replace does not go stale unnoticed. The date is written the way the dashboard
+writes dates in its language, and the chip appears when your local day turns
+over, without a reload. The date sits beside the encrypted value, never inside
+it, and it changes nothing about how the entry is used. Saving a new value
+without a date clears it. Nothing changes until you set one, so there is no
+setting for it.
 
 If a value fails to save, the form keeps what you typed rather than clearing it,
 so you do not have to fetch the credential again.

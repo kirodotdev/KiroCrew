@@ -13,6 +13,9 @@ other eager starts).
 from __future__ import annotations
 
 import asyncio
+import gc
+import threading
+import weakref
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -24,7 +27,7 @@ from session_helpers import (  # noqa: F401 -- the fixture is requested by name
 from kiro_crew.session import SessionManager, SpeculativeResumeRefused
 from kiro_crew.session_capabilities import CapabilityPreparation
 from kiro_crew.start_priority import StartPriority
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 
 def _saved_session_factory(tmp_path, monkeypatch, sid: str, gate, providers: list, entered: list):
@@ -257,6 +260,103 @@ async def test_a_superseded_crew_member_prefetch_records_no_capability_failure(
 
 
 @pytest.mark.asyncio
+async def test_a_crew_member_prefetch_whose_load_falls_back_records_no_failure(
+    cfg, tmp_path, monkeypatch
+):
+    """The harness can answer the load with a fresh session. The prefetch is refused then
+    and the next message starts the chat, so the member's status does not read ``failed``."""
+    prepared = CapabilityPreparation("mate", "mate-template", "rev-1")
+    monkeypatch.setattr(
+        "kiro_crew.session_capabilities.prepare_runtime", lambda *_a, **_k: prepared
+    )
+    monkeypatch.setattr("kiro_crew.session_capabilities.verify_saved", lambda *_a, **_k: None)
+    monkeypatch.setattr("kiro_crew.session_capabilities.loaded_stamp", lambda *_a, **_k: "s")
+    sid = "prior-sid-member-fallback"
+    gate = asyncio.Event()
+    gate.set()
+    entered: list = []
+    saved = _saved_session_factory(tmp_path, monkeypatch, sid, gate, [], entered)
+
+    def factory(*args, **kwargs):
+        m = saved(*args, **kwargs)
+        m.member_capabilities_supported = True
+        m.member_tool_limits_supported = True
+        m.process_instance = ""
+        m.client.set_resume_session_id = lambda _sid: None  # the load restores nothing
+        return m
+
+    mgr = SessionManager(cfg, provider_factory=factory)
+    key = "dashboard:member-fallback-prefetch"
+    mgr._session_map.set(key, sid)
+    prefetch = asyncio.create_task(
+        mgr.get_or_create(
+            key,
+            crew_agent="mate",
+            speculative=True,
+            speculative_resume=True,
+            start_priority=StartPriority.BACKGROUND,
+        )
+    )
+    with pytest.raises(SpeculativeResumeRefused):
+        await await_until(prefetch, what="the prefetch whose load fell back")
+    assert len(entered) == 1, "the agent started, and its load restored nothing"
+    assert mgr._allocation_state.capability_failures == {}
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at", ["start", "verification"])
+@pytest.mark.parametrize("speculative", [True, False], ids=["prefetch", "message"])
+async def test_a_cancelled_crew_member_prefetch_records_no_failure(
+    cfg, tmp_path, monkeypatch, speculative, at
+):
+    """The next click cancels a start ahead of a message. The agent did not fail, so the
+    member's status does not read ``failed``; a message's own cancelled start still does."""
+    prepared = CapabilityPreparation("mate", "mate-template", "rev-1")
+    verifying, over = threading.Event(), threading.Event()
+    entered: list = []
+
+    def _verify(*_args) -> None:
+        if entered:  # once more after the start, before the session is registered
+            verifying.set()
+            over.wait(FALLBACK_TIMEOUT_SECS)
+
+    monkeypatch.setattr(
+        "kiro_crew.session_capabilities.prepare_runtime", lambda *_a, **_k: prepared
+    )
+    monkeypatch.setattr("kiro_crew.session_capabilities.verify_saved", _verify)
+    monkeypatch.setattr("kiro_crew.session_capabilities.loaded_stamp", lambda *_a, **_k: "s")
+    sid = "prior-sid-member-cancelled"
+    gate = asyncio.Event()
+    if at == "verification":
+        gate.set()
+    saved = _saved_session_factory(tmp_path, monkeypatch, sid, gate, [], entered)
+
+    def factory(*args, **kwargs):
+        m = saved(*args, **kwargs)
+        m.member_capabilities_supported = True
+        m.member_tool_limits_supported = True
+        m.process_instance = ""
+        return m
+
+    mgr = SessionManager(cfg, provider_factory=factory)
+    key = "dashboard:member-cancelled-prefetch"
+    mgr._session_map.set(key, sid)
+    start = asyncio.create_task(
+        mgr.get_or_create(
+            key, crew_agent="mate", speculative=speculative, speculative_resume=speculative
+        )
+    )
+    await async_wait_until(lambda: bool(entered) if at == "start" else verifying.is_set())
+    start.cancel()
+    over.set()
+    with pytest.raises(asyncio.CancelledError):
+        await await_until(start, what="the cancelled start")
+    assert bool(mgr._allocation_state.capability_failures) is not speculative
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
 async def test_a_resume_prefetch_with_nothing_to_load_spends_no_start(cfg, tmp_path, monkeypatch):
     """The resumable hint is an in-memory membership read, so a prefetch can be armed
     for an entry whose transcript is gone; the allocation's lookup prunes it and leaves
@@ -380,4 +480,160 @@ async def test_the_allocation_tells_the_provider_whether_the_owner_came_back(
     # One process: the send joined the prefetch's session.
     assert providers == [claimed]
     mgr.release(key)
+    await mgr.close_all()
+
+
+class _FirstStartNeverReturns:
+    """A start gate on which the first ``start`` waits forever and every later one passes."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self._never = asyncio.Event()
+
+    async def wait(self) -> None:
+        self.calls += 1
+        if self.calls == 1:
+            await self._never.wait()
+
+
+async def _join_a_wedged_prefetch(cfg, tmp_path, monkeypatch, key: str):
+    """A manager whose resume prefetch of *key* is past its spawn door and never returns.
+
+    Returns ``(mgr, prefetch, send, providers, entered)``: the prefetch's task, a
+    person's FOREGROUND send of the same key, started once the prefetch is inside its
+    start, and the factory's two records of the providers it built and started.
+    """
+    sid = f"prior-sid-{key.rsplit(':', 1)[-1]}"
+    providers: list = []
+    entered: list = []
+    factory = _saved_session_factory(
+        tmp_path, monkeypatch, sid, _FirstStartNeverReturns(), providers, entered
+    )
+    mgr = SessionManager(cfg, provider_factory=factory)
+    mgr._session_map.set(key, sid)
+    prefetch = asyncio.create_task(
+        mgr.get_or_create(
+            key,
+            speculative=True,
+            speculative_resume=True,
+            start_priority=StartPriority.BACKGROUND,
+            focus_resume=True,
+        )
+    )
+    await async_wait_until(lambda: len(entered) == 1, describe=lambda: len(entered))
+    send = asyncio.create_task(mgr.get_or_create(key, start_priority=StartPriority.FOREGROUND))
+    await async_wait_until(
+        lambda: send.done() or _parked_on_the_prefetch(mgr, key), describe=lambda: len(providers)
+    )
+    return mgr, prefetch, send, providers, entered
+
+
+@pytest.mark.asyncio
+async def test_a_foreground_send_does_not_wait_forever_on_a_wedged_resume_prefetch(
+    cfg, tmp_path, monkeypatch
+):
+    """A resume prefetch past its spawn door whose start never returns must not hold a
+    person's send. The send waits at most ``agent.session_start_timeout_secs``, then
+    cancels the prefetch, whose start guard ends the provider it started, and loads the
+    saved session itself. Nothing of the prefetch stays behind: no announcement, no
+    reservation, no reference to its provider (which is what releases a per-process
+    resource keyed on that provider, such as an edition's credential broker). The next
+    message claims the live session instead of joining the same start again. Without the
+    bound, every message to the chat waits on that start until the turn time limit."""
+    # The prefetch never finishes, so the bound expires however long it is; 0 skips the wait.
+    monkeypatch.setattr(cfg.agent, "session_start_timeout_secs", 0)
+    key = "dashboard:wedged-resume-prefetch"
+    with patch.object(SessionManager, "_dispatch_hard_kill") as dispatch:
+        mgr, prefetch, send, providers, entered = await _join_a_wedged_prefetch(
+            cfg, tmp_path, monkeypatch, key
+        )
+        provider, is_new, resumed = await await_until(
+            send, what="the send joined to a wedged prefetch"
+        )
+        await asyncio.wait({prefetch}, timeout=10)
+
+    assert prefetch.cancelled(), "the wedged prefetch was not ended"
+    assert provider is providers[1], "the send did not start the session itself"
+    assert (is_new, resumed) == (True, True), "the send did not load the saved session"
+    dispatch.assert_called_once_with(providers[0])
+    state = mgr._allocation_state
+    assert state.speculative_starts == {}
+    assert state.superseded_speculative_starts == set()
+    assert state.spawning_reservations == set()
+    assert mgr._allocation_boundary()._allocation_reservations.get(key, set()) == set()
+    # Drop the test's own references: the allocation keeps none to the ended provider.
+    wedged = weakref.ref(providers.pop(0))
+    entered.clear()
+    dispatch.reset_mock()
+    del prefetch
+    gc.collect()
+    assert wedged() is None, "something still holds the cancelled prefetch's provider"
+
+    mgr.release(key)
+    again, _again_new, _again_resumed = await await_until(
+        asyncio.create_task(mgr.get_or_create(key, start_priority=StartPriority.FOREGROUND)),
+        what="the next send",
+    )
+    assert again is provider and providers == [provider]
+    mgr.release(key)
+    await mgr.close_all()
+
+
+class _EndsAsTheBoundExpires(asyncio.Event):
+    """A start event that is set at the moment the claim's bounded wait times out."""
+
+    async def wait(self) -> bool:
+        self.set()
+        raise TimeoutError
+
+
+@pytest.mark.asyncio
+async def test_a_prefetch_that_ends_as_the_bound_expires_is_left_alone(cfg):
+    """The prefetch can end between the bound's timeout and the claim handling it. Its
+    own cleanup has run by then, so the claim neither cancels it nor records its token
+    as superseded, which nothing would ever remove."""
+    started = _EndsAsTheBoundExpires()
+    mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+    prefetch = asyncio.create_task(asyncio.Event().wait())
+    token = object()
+    entry = (started, StartPriority.BACKGROUND, True, token, prefetch)
+    try:
+        await await_until(
+            asyncio.create_task(
+                mgr._allocation_boundary()._wait_for_joined_start(
+                    "dashboard:ends-at-the-bound", entry, StartPriority.FOREGROUND
+                )
+            ),
+            what="the bounded wait",
+        )
+        assert mgr._allocation_state.superseded_speculative_starts == set()
+        assert not prefetch.done(), "the claim cancelled a prefetch that had already ended"
+    finally:
+        prefetch.cancel()
+        await asyncio.wait({prefetch}, timeout=10)
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_the_bounded_wait_ends_only_the_waiting_send(
+    cfg, tmp_path, monkeypatch
+):
+    """A Stop of the person's turn while it waits on a prefetch cancels that wait, as it
+    did before the bound: the prefetch keeps starting and is not marked superseded."""
+    key = "dashboard:stopped-while-joined"
+    mgr, prefetch, send, providers, _entered = await _join_a_wedged_prefetch(
+        cfg, tmp_path, monkeypatch, key
+    )
+    assert _parked_on_the_prefetch(mgr, key)
+    send.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await await_until(send, what="the stopped send")
+
+    assert not prefetch.done(), "the Stop of the waiting send ended the prefetch"
+    assert mgr._allocation_state.superseded_speculative_starts == set()
+    assert len(providers) == 1
+    with patch.object(SessionManager, "_dispatch_hard_kill"):
+        prefetch.cancel()
+        await asyncio.wait({prefetch}, timeout=10)
+    assert mgr._allocation_state.speculative_starts == {}
     await mgr.close_all()

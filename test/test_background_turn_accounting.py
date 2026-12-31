@@ -73,6 +73,13 @@ class _Sessions:
         self.order.append("recycle")
 
 
+def _lite_start() -> dict:
+    """The keywords a ``kirocrew-lite`` background turn starts its session with."""
+    from kiro_crew.llm_helpers import background_session_model
+
+    return {"agent": "kirocrew-lite", "model": background_session_model()}
+
+
 class TestBackgroundTurnAccounting(unittest.IsolatedAsyncioTestCase):
     async def test_extraction_and_cheap_judge_use_separate_keys(self):
         from kiro_crew.history_consolidation import HistoryConsolidator
@@ -99,10 +106,7 @@ class TestBackgroundTurnAccounting(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await consolidator._dedupe_judge("judge"), "DUP")
         self.assertEqual(
             sessions.acquire_calls,
-            [
-                ("_consolidate", {"agent": "kirocrew-lite"}),
-                ("_bg", {"agent": "kirocrew-lite"}),
-            ],
+            [("_consolidate", _lite_start()), ("_bg", _lite_start())],
         )
         self.assertEqual(sessions.released_keys, ["_consolidate", "_bg"])
 
@@ -249,7 +253,7 @@ class TestBackgroundTurnAccounting(unittest.IsolatedAsyncioTestCase):
                 pass
 
         self.assertEqual(sessions.acquire_calls[0][1], {})
-        self.assertEqual(sessions.acquire_calls[1][1], {"agent": "kirocrew-lite"})
+        self.assertEqual(sessions.acquire_calls[1][1], _lite_start())
 
     async def test_dedicated_key_owns_its_session_and_recycle(self):
         sessions = _Sessions(_Client())
@@ -267,13 +271,133 @@ class TestBackgroundTurnAccounting(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(persist.await_args.kwargs["surface"], "bg:consolidation")
         self.assertEqual(
             sessions.acquire_calls,
-            [("_consolidate", {"agent": "kirocrew-lite"})],
+            [("_consolidate", _lite_start())],
         )
         self.assertEqual(sessions.released_keys, ["_consolidate"])
         self.assertEqual(
             sessions.recycle_calls,
             [{"session_key": "_consolidate", "agent": "kirocrew-lite"}],
         )
+
+
+class _CutClient(_Client):
+    """A turn-runner whose backend bills a prompt only as it ends.
+
+    ``cut()`` leaves the turn open, as a caller's timeout does. The session handle
+    declares ``close_abandoned_turn``; closing a cut turn delivers its late credits.
+    """
+
+    def __init__(self, late_credits: float = 0.0) -> None:
+        super().__init__()
+        self.late_credits = late_credits
+        self.cut_open = False
+        self.closes: list[bool] = []
+
+    def cut(self) -> None:
+        self.begin_turn(0.0)
+        self.cut_open = True
+
+    async def close_abandoned_turn(self) -> None:
+        self.closes.append(self.cut_open)
+        if self.cut_open:
+            self.cut_open = False
+            self.last_prompt_stats.credits += self.late_credits
+
+
+class _OrderedCutClient(_CutClient):
+    def __init__(self, sessions_order: list[str], late_credits: float) -> None:
+        super().__init__(late_credits)
+        self._order = sessions_order
+
+    async def close_abandoned_turn(self) -> None:
+        self._order.append("close")
+        await super().close_abandoned_turn()
+
+
+class TestATurnCutByItsTimeoutIsBilledOnce(unittest.IsolatedAsyncioTestCase):
+    async def _run_cut(
+        self, client: _CutClient, sessions: _Sessions | None = None
+    ) -> tuple[_Sessions, MagicMock]:
+        sessions = sessions or _Sessions(client)
+        with patch(_USAGE_TARGET) as persist:
+            with self.assertRaises(asyncio.TimeoutError, msg="the caller lost its timeout"):
+                async with background_turn(sessions, task="telegram_auto_title") as c:
+                    c.cut()
+                    raise asyncio.TimeoutError
+        return sessions, persist
+
+    async def test_late_credits_land_in_one_row_under_the_task(self):
+        client = _CutClient(late_credits=1.5)
+
+        sessions, persist = await self._run_cut(client)
+
+        self.assertEqual(client.closes, [True])
+        self.assertEqual(persist.await_count, 1)
+        self.assertEqual(persist.await_args.kwargs["surface"], "bg:telegram_auto_title")
+        self.assertEqual(persist.await_args.args[2].credits, 1.5)
+        self.assertEqual(sessions.released_keys, ["_bg"])
+
+    async def test_a_cut_turn_whose_close_reports_nothing_writes_no_row(self):
+        client = _CutClient(late_credits=0.0)
+
+        sessions, persist = await self._run_cut(client)
+
+        self.assertEqual(client.closes, [True])
+        persist.assert_not_awaited()
+        self.assertEqual(sessions.released_keys, ["_bg"])
+
+    async def test_a_turn_that_ends_in_time_is_recorded_once(self):
+        client = _CutClient(late_credits=1.5)
+        sessions = _Sessions(client)
+        with patch(_USAGE_TARGET) as persist:
+            async with background_turn(sessions, task="consolidation") as c:
+                c.begin_turn(3.5)
+
+        self.assertEqual(client.closes, [False])
+        self.assertEqual(persist.await_count, 1)
+        self.assertEqual(persist.await_args.args[2].credits, 3.5)
+
+    async def test_the_close_runs_before_the_session_is_released(self):
+        order: list[str] = []
+        client = _OrderedCutClient(order, late_credits=1.5)
+        sessions = _Sessions(client)
+        sessions.order = order
+
+        await self._run_cut(client, sessions)
+
+        self.assertEqual(order, ["close", "release", "recycle"])
+
+    async def test_a_double_without_the_declaration_is_not_closed(self):
+        """A ``MagicMock`` answers every attribute; only a declared close is called."""
+        client = MagicMock()
+        client.last_prompt_stats = _Stats(0.0)
+        sessions = _Sessions(client)  # type: ignore[arg-type]
+        with patch(_USAGE_TARGET) as persist:
+            async with background_turn(sessions, task="consolidation"):
+                pass
+
+        client.close_abandoned_turn.assert_not_called()
+        persist.assert_not_awaited()
+        self.assertEqual(sessions.released_keys, ["_bg"])
+
+    async def test_a_cancel_during_the_close_still_settles_the_turn(self):
+        """A second cancel arrives while the cut turn closes, after part of its bill."""
+
+        class _CancelledWhileClosing(_CutClient):
+            async def close_abandoned_turn(self) -> None:
+                await super().close_abandoned_turn()
+                raise asyncio.CancelledError
+
+        sessions = _Sessions(_CancelledWhileClosing(late_credits=1.5))
+        with patch(_USAGE_TARGET) as persist:
+            with self.assertRaises(asyncio.CancelledError):
+                async with background_turn(sessions, task="telegram_auto_title") as c:
+                    c.cut()
+                    raise asyncio.TimeoutError
+
+        self.assertEqual(persist.await_count, 1)
+        self.assertEqual(persist.await_args.args[2].credits, 1.5)
+        self.assertEqual(sessions.order, ["release", "recycle"])
 
 
 class TestBillingStatsReachThroughTheAdapter(unittest.TestCase):

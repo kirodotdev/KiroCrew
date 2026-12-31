@@ -195,11 +195,11 @@ async def test_a_regenerated_heartbeat_prompt_keeps_the_gateway_text_mark_of_its
     first, regenerated = runs
     assert marked is (case == "kept-heartbeat-prompt")
     # The regenerate takes the text as the person's only when the person wrote it.
-    assert regenerated["_directive_user_origin"] is persons_words
-    if not persons_words:
-        # The gateway's text, as on the turn's first run.
-        assert first.get("_directive_user_origin", False) is False
-        assert regenerated["_text_injected"] is True
+    assert regenerated.get("_text_injected", False) is not persons_words
+    # Every case's first run had no person's authority over session directives, the
+    # person's own card included (a restart handed it back), and neither has its regenerate.
+    assert first.get("_directive_user_origin", False) is False
+    assert regenerated["_directive_user_origin"] is False
     _, regenerated_prompt = _sent(client)
     assert _blocks(regenerated_prompt) == blocks
     assert shot.as_posix() in regenerated_prompt

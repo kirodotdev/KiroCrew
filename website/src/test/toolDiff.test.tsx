@@ -128,7 +128,7 @@ describe('ToolCallLine diff presentation', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    const { container, getByText } = renderWithProviders(<ToolCallLine message={editMsg()} running={false} />, { store })
+    const { container, getByText } = renderWithProviders(<ToolCallLine message={editMsg()} />, { store })
     // Folded by default: a multi-edit turn would otherwise stack a full patch
     // per file and push the answer off screen.
     expect(container.querySelector('.diff-block')).toBeNull()
@@ -148,7 +148,7 @@ describe('ToolCallLine diff presentation', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    const { container, getByText } = renderWithProviders(<ToolCallLine message={editMsg()} running={false} />, { store })
+    const { container, getByText } = renderWithProviders(<ToolCallLine message={editMsg()} />, { store })
     expect(container.querySelector('.diff-block')).toBeNull()
     expect(getByText('big.txt')).toBeTruthy()
     expect(getByText('+410')).toBeTruthy()
@@ -166,7 +166,7 @@ describe('ToolCallLine diff presentation', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    const { container } = renderWithProviders(<ToolCallLine message={editMsg()} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={editMsg()} />, { store })
     expect(container.querySelector('.diff-block')).toBeNull()
   })
 
@@ -180,7 +180,7 @@ describe('ToolCallLine diff presentation', () => {
     const store = createTestStore({
       chat: { messages: [msg], toolLog: [], slotRunning: false } as unknown as ChatState,
     })
-    const { container, getByText } = renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    const { container, getByText } = renderWithProviders(<ToolCallLine message={msg} />, { store })
     // The promotion is what this asserts, so open the fold and check the patch
     // came from meta.input rather than a live toolLog entry.
     fireEvent.click(getByText('app.py'))
@@ -198,7 +198,7 @@ describe('ToolCallLine diff presentation', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    const { container } = renderWithProviders(<ToolCallLine message={editMsg()} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={editMsg()} />, { store })
     expect(container.querySelector('.diff-block')).toBeNull()
   })
 
@@ -210,7 +210,7 @@ describe('ToolCallLine diff presentation', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    const { container } = renderWithProviders(<ToolCallLine message={editMsg()} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={editMsg()} />, { store })
     const chip = () => container.querySelector<HTMLElement>('[data-testid="tool-diff-chip"]')!
     // Folded: the chip is the open handle.
     expect(container.querySelector('.diff-block')).toBeNull()
@@ -241,13 +241,13 @@ describe('ToolCallLine diff presentation', () => {
       } as unknown as ChatState,
     })
     const msg: ChatMessage = { role: 'tool', content: '🔧 fs_write', cls: '', meta: { tool_call_id: 'tc_persist', purpose: 'Edit app.py' } }
-    const first = renderWithProviders(<ToolCallLine message={msg} running={false} />, { store: mkStore() })
+    const first = renderWithProviders(<ToolCallLine message={msg} />, { store: mkStore() })
     fireEvent.click(first.getByText('app.py'))
     expect(first.container.querySelector('.diff-block')).toBeTruthy()
     first.unmount()
     // Remount (what virtualizer recycling does): the expansion is remembered,
     // so a card being read does not snap shut on scroll.
-    const second = renderWithProviders(<ToolCallLine message={msg} running={false} />, { store: mkStore() })
+    const second = renderWithProviders(<ToolCallLine message={msg} />, { store: mkStore() })
     expect(second.container.querySelector('.diff-block')).toBeTruthy()
     expect(second.container.querySelector('[data-testid="tool-diff-chip"]')?.getAttribute('aria-expanded')).toBe('true')
   })

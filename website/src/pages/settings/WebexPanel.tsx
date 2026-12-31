@@ -267,9 +267,6 @@ export function WebexPanel() {
             <h3 className="text-[15px] font-semibold text-text-strong">{i18nT('pages.settings.webexPanel.webex')}</h3>
             <StatusBadge config={data} />
           </div>
-          <p className="text-[12px] text-muted mt-1">
-            {i18nT('pages.settings.webexPanel.talk_to_your_agents_from_cisco_webex_no_public_u')}
-          </p>
           {/* No hand-off: `botToken` (SecretField draft, never persisted) and the
               unsaved `draft` (allowed emails, room ids, thresholds, session
               folder) live in this panel's local state — navigating to the chat
@@ -322,7 +319,7 @@ export function WebexPanel() {
           <SecretField
             key={`bot-${formKey}`}
             label={i18nT('pages.settings.webexPanel.webex_bot_token')}
-            description={i18nT('pages.settings.webexPanel.bot_access_token_from_developer_webex_com_my_web')}
+            hint={i18nT('pages.settings.webexPanel.bot_access_token_from_developer_webex_com_my_web')}
             placeholder={i18nT('pages.settings.webexPanel.paste_webex_bot_access_token')}
             isSet={data.bot_token_set}
             preview={data.bot_token_preview}
@@ -439,7 +436,7 @@ export function WebexPanel() {
           />
           <SettingsInput
             label={i18nT('pages.settings.webexPanel.soft_context_threshold')}
-            description={i18nT('pages.settings.webexPanel.soft_context_threshold_desc')}
+            hint={i18nT('pages.settings.webexPanel.soft_context_threshold_desc')}
             value={draft.soft_threshold_pct}
             onChange={v => upd({ soft_threshold_pct: v })}
             placeholder="80"
@@ -448,7 +445,7 @@ export function WebexPanel() {
           />
           <SettingsInput
             label={i18nT('pages.settings.webexPanel.hard_context_threshold')}
-            description={i18nT('pages.settings.webexPanel.hard_context_threshold_desc')}
+            hint={i18nT('pages.settings.webexPanel.hard_context_threshold_desc')}
             value={draft.hard_threshold_pct}
             onChange={v => upd({ hard_threshold_pct: v })}
             placeholder="95"

@@ -88,18 +88,23 @@ async def _eager_copy_mate_config(name: str) -> str:
 
 
 async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Response:
-    """GET /api/agents/resolved-model?agent=NAME[&app=APP] — the model a new session uses.
+    """GET /api/agents/resolved-model?agent=NAME[&app=APP][&kind=KIND] — the model a new session uses.
 
     Serves the one backend resolver so the dashboard's model chip does not have
     to re-derive the precedence client-side (and drift from it). ``agent`` is a
     Kiro Crew agent name; omitted falls back to the configured default agent.
     ``app`` names the app that owns the session, so the answer includes that
     app's own model setting the way the session start does; a value that is not
-    an app name is ignored. ``model`` is "" when every tier defers to the
-    backend's own choice.
+    an app name is ignored. ``kind`` is the namespace a chat was stamped in
+    (``member`` or ``template``), so a template chat named like a Bot is answered
+    for the template its turns run; any other value is ignored, which resolves
+    a ``config.agents`` key as the Bot. ``model`` is "" when every tier defers to
+    the backend's own choice.
     """
     agent_name = request.query.get("agent", "").strip()
     app_name = request.query.get("app", "").strip()
+    kind = request.query.get("kind", "")
+    selection_kind = kind if kind in ("member", "template") else ""
     # The manifest's own name grammar, read where the answer is built: this module
     # takes its names from the agents facade, which carries no app vocabulary.
     from kiro_crew.apps.manifest import KEBAB_RE
@@ -109,10 +114,18 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     # Globs ~/.kiro/agents and may read the installed agent file — keep the
     # filesystem work off the event loop.
-    model = await asyncio.to_thread(resolve_effective_model, cfg, agent_name or None, **app_kw)
-    agent_model = await asyncio.to_thread(resolve_agent_tier_model, cfg, agent_name or None)
+    model = await asyncio.to_thread(
+        resolve_effective_model,
+        cfg,
+        agent_name or None,
+        selection_kind=selection_kind,
+        **app_kw,
+    )
+    agent_model = await asyncio.to_thread(
+        resolve_agent_tier_model, cfg, agent_name or None, selection_kind=selection_kind
+    )
     alias, kiro_agent, model_pin = await asyncio.to_thread(
-        resolve_agent_identity, cfg, agent_name or None
+        resolve_agent_identity, cfg, agent_name or None, selection_kind=selection_kind
     )
     # Effort resolves through its own chain, served from the SAME resolver the
     # provider factory calls so the pane cannot disagree with what a session will
@@ -195,8 +208,9 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
         # until a live session on it answers. Otherwise the editor judges the model.
         body.update(effort)
 
-    # The crewmate's harness pin is read HERE and nowhere else on the dashboard
-    # (GET /api/agents and GET /api/members leave it out), and only by the owner.
+    # The crewmate's harness pin is served only to the owner: here and in the
+    # crewmate_harness block of GET /api/acp-backends (GET /api/agents and
+    # GET /api/members leave it out).
     def _crew_harness_readout(cfg: KiroCrewConfig, crew: str, app_kw: dict) -> dict[str, object]:
         """The harness half of the resolved-model readout for crew *crew*. Blocking.
 
@@ -233,8 +247,10 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
             # What Inherited gives, pinned or not, so the picker can always say it.
             "inherited_harness": inherited.harness,
             # Where Inherited comes from: the legacy agent.member_acp_backend, the
-            # Settings harness, KAS because Crew bots cannot run on that one, or
-            # KAS because it cannot apply this Crew bot's worker tool limits.
+            # Settings harness, KAS because Crew bots cannot run on that one (where a
+            # policy denies KAS, the harness a Bot pin lands on, or the gate's own
+            # landing when no selectable harness carries a Bot), or KAS because it
+            # cannot apply this Crew bot's worker tool limits.
             "inherited_source": inherited.source,
             "settings_harness": inherited.settings_harness,
             # The picker's choices: what a save accepts, bar a harness this host's
@@ -244,7 +260,8 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
             "worker_harnesses": worker_harnesses(cfg),
             # A pin to one of these runs the Bot on KAS, so its models are KAS's.
             "kas_pin_harnesses": kas_pin_harnesses(),
-            # Where such a pin lands: KAS, or the floor when a policy denies KAS.
+            # Where such a pin lands: KAS, or a harness that carries a Bot when a
+            # policy denies KAS ("" when none here does, and the pin refuses).
             "kas_pin_landing": kas_pin_landing(),
         }
         key: str | None = None
@@ -264,6 +281,7 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
                     cfg.agent.member_acp_backend,
                     cfg.agent.acp_backend,
                     crew_backend=crewmate_backend_pin(cfg, key),
+                    required_pick=None,
                 )
                 if key is not None
                 else None
@@ -658,7 +676,11 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
         return web.json_response({"error": pending_reason, "code": "invalid_model"}, status=400)
     # Local: this owner runs on the agents facade's globals.
     from kiro_crew.config.paths import data_home
-    from kiro_crew.data_home_owner import DATA_HOME_NOT_OWNED, check_data_home
+    from kiro_crew.data_home_owner import (
+        DATA_HOME_NOT_OWNED,
+        DATA_HOME_READ_ONLY,
+        check_data_home,
+    )
 
     access = await asyncio.to_thread(check_data_home, data_home())
     if not access.ok:
@@ -669,7 +691,7 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": access.explain(),
-                "code": DATA_HOME_NOT_OWNED,
+                "code": DATA_HOME_READ_ONLY if access.read_only_disk else DATA_HOME_NOT_OWNED,
                 "home": found["home"],
                 "owner": found["owner"],
                 "help_url": found["help_url"],
@@ -817,6 +839,7 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
         from sqlite3 import Error as StdlibSQLiteError
 
         from kiro_crew._sqlite_compat import sqlite3
+        from kiro_crew.dashboard.handlers.undo_identity_guard import REQ_CREWMATE_BEFORE_WRITE
 
         # Only the store's own refusal tells the dialog to drop the pick; a host
         # or storage failure leaves it, since the store is still there to take.
@@ -859,7 +882,11 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
                 new_workspace = await _drained_to_thread(provision_member_workspace, cfg, name)
                 await _drained_to_thread(
                     lambda: persist_member_config(
-                        cfg, name, create=True, new_workspace=new_workspace
+                        cfg,
+                        name,
+                        create=True,
+                        new_workspace=new_workspace,
+                        before_write=request.get(REQ_CREWMATE_BEFORE_WRITE),
                     )
                 )
             except BaseException:

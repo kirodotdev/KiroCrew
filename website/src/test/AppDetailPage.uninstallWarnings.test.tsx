@@ -19,13 +19,17 @@ const getApp = vi.fn()
 const listRegistry = vi.fn()
 const system = vi.fn()
 const uninstallApp = vi.fn()
+const viewerOwnerOk = vi.fn()
 
 vi.mock('../api/client', () => ({
   api: {
     getApp: (...a: unknown[]) => getApp(...a),
+    listApps: async () => [],
     listRegistry: (...a: unknown[]) => listRegistry(...a),
     system: (...a: unknown[]) => system(...a),
     uninstallApp: (...a: unknown[]) => uninstallApp(...a),
+    viewerOwnerOk: () => viewerOwnerOk(),
+    viewerOwnerOnlyActions: async () => ['app_data.delete'],
     uninstallPreview: vi.fn().mockResolvedValue({ dependencies: { removable: [], shared: [], userInstalled: [] } }),
     disableApp: vi.fn(),
     updateApp: vi.fn(),
@@ -106,10 +110,14 @@ function renderDetail() {
   )
 }
 
-async function uninstallFromDetail() {
+async function openUninstall() {
   renderDetail()
   fireEvent.click(await screen.findByRole('button', { name: /^Uninstall/ }))
-  const box = await screen.findByRole('dialog', { name: /confirm uninstall/i })
+  return screen.findByRole('dialog', { name: /confirm uninstall/i })
+}
+
+async function uninstallFromDetail() {
+  const box = await openUninstall()
   fireEvent.click(within(box).getByRole('button', { name: 'Uninstall' }))
   await waitFor(() => expect(uninstallApp).toHaveBeenCalledWith('secretary', true))
 }
@@ -117,6 +125,7 @@ async function uninstallFromDetail() {
 describe('AppDetailPage — uninstall warnings', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    viewerOwnerOk.mockResolvedValue(true)
     system.mockResolvedValue({ hostname: '' })
     getApp.mockResolvedValue({
       name: 'secretary', displayName: 'Secretary', version: '1.0.0', enabled: true,
@@ -178,5 +187,17 @@ describe('AppDetailPage — uninstall warnings', () => {
     await uninstallFromDetail()
     expect(await screen.findByRole('button', { name: 'Refresh the store' })).toBeInTheDocument()
     expect(screen.queryByText(/not every step finished/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the app data for a teammate, who still uninstalls', async () => {
+    viewerOwnerOk.mockResolvedValue(false)
+    uninstallApp.mockResolvedValue({ ok: true })
+    const box = await openUninstall()
+    expect(await within(box).findByTestId('owner-only-notice')).toHaveTextContent("Only this Crew's owner can delete app data.")
+    const keep = within(box).getByRole('checkbox', { name: 'Keep app data' })
+    expect(keep).toBeDisabled()
+    expect(keep).toBeChecked()
+    fireEvent.click(within(box).getByRole('button', { name: 'Uninstall' }))
+    await waitFor(() => expect(uninstallApp).toHaveBeenCalledWith('secretary', true))
   })
 })

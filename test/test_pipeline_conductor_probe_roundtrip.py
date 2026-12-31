@@ -16,6 +16,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 from pipeline_conductor_fleet_probe_helpers import LOAD_NAME
 from skill_script_helpers import load_skill_script
 
@@ -168,4 +169,38 @@ class TestUsageShardRoundTrip:
         rc = mod.main(["--slots", "never-ran", "--budget", "100", "--usage-dir", str(shard_dir)])
         assert rc == 0
         out = json.loads(capsys.readouterr().out)
+        assert out["verdict"] == "unmetered"
+
+    @pytest.mark.parametrize(
+        "usage",
+        [
+            TurnUsage(cost_usd=1.25),
+            TurnUsage(input_tokens=4000),
+            TurnUsage(output_tokens=900),
+            TurnUsage(cache_creation_tokens=120),
+            TurnUsage(cache_read_tokens=70000),
+            TurnUsage(cost_usd=1.25, input_tokens=4000, output_tokens=900),
+        ],
+        ids=[
+            "dollars",
+            "input tokens",
+            "output tokens",
+            "cache writes",
+            "cache reads",
+            "dollars and tokens",
+        ],
+    )
+    def test_a_turn_billed_in_another_unit_is_unmetered(self, tmp_path, capsys, monkeypatch, usage):
+        """A harness that bills in dollars or tokens fills those dimensions and
+        no credits. The row the recorder writes for such a turn must not read
+        as zero spend: the verdict is ``unmetered``, never ``within``."""
+        shard_dir = tmp_path / "tokens"
+        monkeypatch.setattr(usage_mod, "_TOKEN_USAGE_DIR", shard_dir)
+        slot = "chat-7-1756700000"
+        usage_mod.persist_token_record(slot, "model-x", self._Event(usage))
+        mod = load_skill_script("credit_spend", SKILL_DIR / "scripts" / "credit_spend.py")
+        rc = mod.main(["--slots", slot, "--budget", "100", "--usage-dir", str(shard_dir)])
+        assert rc == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["slots"][slot] == {"credits": 0.0, "turns": 1.0, "unmetered": 1.0}
         assert out["verdict"] == "unmetered"
