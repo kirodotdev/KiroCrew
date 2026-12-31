@@ -117,6 +117,10 @@ def variants() -> None:
         "lang_c": {"LANG": "C"},
         "lc_all_c_textdomain_missing": {"LC_ALL": "C", "GIT_TEXTDOMAINDIR": nodir},
         "lang_en_us_utf8": {"LANG": "en_US.UTF-8"},
+        "lang_c_utf8": {"LANG": "C.UTF-8"},
+        "lc_all_c_utf8": {"LC_ALL": "C.UTF-8"},
+        "lc_ctype_c": {"LC_CTYPE": "C"},
+        "lc_messages_c": {"LC_MESSAGES": "C"},
     }
     for name, extra in cases.items():
         env = dict(os.environ, **extra)
