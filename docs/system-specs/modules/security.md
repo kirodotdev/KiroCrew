@@ -1864,8 +1864,18 @@ and at most four at once, so a target on a mount that does not answer holds that
 not a dashboard file worker: a comparison past its deadline, one with no free slot, or
 one whose thread cannot start leaves the file unserved with a retryable busy answer
 (`file_busy`, 503) rather than a sensitive-path refusal, and a late comparison stops at its
-next filesystem call. An ordinary hard-linked project file shares no inode with a target and
-is still served. Content search (`/api/file-grep`) does not open through this prefix and
+next filesystem call. The check runs on the path's stat BEFORE the open, so a refused
+second name is never opened: closing any descriptor of a file drops every record lock the
+process holds on it, and a database the gateway holds open would lose its SQLite locks.
+It runs again on the opened descriptor, whose verdict decides what is served. Each refused
+path, artifact parent and scratch temp parent is matched component by component against
+its folders' entry names with the name gate's fold, so `~/.NPMRC` on a case-sensitive
+volume is a target. Artifact and temp children and the scratch index files are compared
+by identity and never walked. Refused folders are listed afresh on every read; no listing
+is kept, since a kept one would have to be proved current, so a read beside a large
+refused tree (`crew-log`) costs a walk and refuses with the busy answer past the deadline.
+The fixed WSL users folder is listed once more for this check, and that listing supplies its profiles; a failure there, or a profile link it could not resolve, refuses. A folder on a refused path that cannot be listed keeps the literal name only (#63274). Each refused path is taken as written and as it resolves, and each folder's listing keeps only the names a refused path asks for. An
+ordinary hard-linked project file shares no inode with a target and is still served. Content search (`/api/file-grep`) does not open through this prefix and
 is not covered by this check; its hits pass the name fence and the redactor. Pinned by
 `test/test_dashboard_file_read_hardlinked_credential.py`.
 
