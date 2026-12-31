@@ -102,13 +102,18 @@ def test_the_findings_name_every_place_the_raw_value_reached(tmp_path):
     (session / "leak.bin").write_bytes(b"\x00" + value.encode("utf-8"))
     (tmp_path / "home" / ".cache").mkdir(parents=True)
     (tmp_path / "home" / ".cache" / "elsewhere.log").write_text(value, encoding="utf-8")
-    calls.append({"operation": "GenerateAssistantResponse", "body": {"note": value}})
+    second_home = tmp_path / "home" / ".kiro" / "crew" / "kas-mcp-launch"
+    second_home.mkdir(parents=True)
+    (second_home / "copy.json").write_text(value, encoding="utf-8")
     leaked = scenario_env.findings(value, calls, tmp_path)
     assert leaked["env_raw_value_files"] == [
         "home/.cache/elsewhere.log",
+        "home/.kiro/crew/kas-mcp-launch/copy.json",
         "kiro/sessions/one/leak.bin",
     ]
-    assert leaked["env_raw_value_in_requests"]
+    assert not leaked["env_raw_value_in_requests"]
+    calls.append({"operation": "SendTelemetryEvent", "path": "/", "body": {"note": value}})
+    assert scenario_env.findings(value, calls, tmp_path)["env_raw_value_in_requests"]
 
 
 def test_the_search_says_so_when_it_never_reached_a_session_store(tmp_path):
@@ -154,4 +159,5 @@ def test_the_stdio_server_answers_with_the_hash_and_never_logs_the_value(tmp_pat
     assert replies[3]["content"][0]["text"] == f"sha256={digest}"
     log = (tmp_path / f"{scenario_env.SERVER}.jsonl").read_text(encoding="utf-8")
     assert '"tools/list"' in log
+    assert log.count('"ev": "listed"') == 1
     assert value not in log and value not in completed.stdout

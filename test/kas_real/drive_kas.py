@@ -62,9 +62,9 @@ def refuse_a_real_home() -> None:
 
 
 def tools_lists(name: str) -> int:
-    """How many ``tools/list`` calls server *name* has answered so far."""
+    """How many ``tools/list`` replies server *name* has written to the engine so far."""
     log = LOGS / f"{name}.jsonl"
-    return log.read_text(encoding="utf-8").count('"tools/list"') if log.exists() else 0
+    return log.read_text(encoding="utf-8").count('"ev": "listed"') if log.exists() else 0
 
 
 async def wait_for_server(name: str, seen: int = 0) -> bool:

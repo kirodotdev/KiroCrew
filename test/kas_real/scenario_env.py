@@ -15,6 +15,7 @@ the value it was started with. So:
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import re
@@ -102,7 +103,7 @@ VALUE_HOLDERS = (
     "kiro/agents/*.json",
     "crew/kas-mcp-launch/*.json",
 )
-#: The fake's own record of every request; requests are checked on their own.
+#: The fake's own record of every request; each request (path and body) is checked on its own.
 NOT_SEARCHED = ("logs/calls.jsonl", "out.json")
 
 
@@ -124,7 +125,7 @@ def findings(value: str, calls: list[dict], root: Path) -> dict:
     prompts = [call["body"] for call in calls if call["operation"] == "GenerateAssistantResponse"]
     mine = [body for body in prompts if _mentions(body, PROMPT)]
     holders = _files_holding(root, value.encode("utf-8"))
-    stray = [hit for hit in holders if not any(Path(hit).match(g) for g in VALUE_HOLDERS)]
+    stray = [hit for hit in holders if not any(fnmatch.fnmatchcase(hit, g) for g in VALUE_HOLDERS)]
     prompt_files = _files_holding(root, PROMPT.encode("utf-8"))
     return {
         "env_tool_in_catalogue": any(catalogue_id(body) for body in mine),
@@ -133,7 +134,7 @@ def findings(value: str, calls: list[dict], root: Path) -> dict:
         "env_raw_value_holders": holders,
         "env_raw_value_files": stray,
         "env_search_saw_session": any(hit.startswith("kiro/sessions/") for hit in prompt_files),
-        "env_raw_value_in_requests": any(_mentions(body, value) for body in prompts),
+        "env_raw_value_in_requests": any(_mentions(call, value) for call in calls),
     }
 
 

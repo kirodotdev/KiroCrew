@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 from real_adapter_gate import require_real_adapter
 
+from kiro_crew import platform_compat
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,14 +44,15 @@ import engine_root  # noqa: E402
 import fake_service  # noqa: E402
 
 #: The driver's own bounds add up to about 570 s (spawn, session, turn, kill), and
-#: its process deadline is half this file's timeout.
+#: its process deadline is half this file's timeout. The load scenario runs two
+#: engines in turn, about 1,200 s, so it gets twice both.
 DRIVER_DEADLINE_SECS = 600.0
 #: One worker holds the file, so every check reads the same single engine run.
 
 
 def _deadline(scenario: str) -> float:
     """The driver's process deadline: the load scenario runs two engines in turn."""
-    return DRIVER_DEADLINE_SECS * (1.5 if scenario == "load" else 1.0)
+    return DRIVER_DEADLINE_SECS * (2.0 if scenario == "load" else 1.0)
 
 
 pytestmark = [
@@ -119,20 +121,38 @@ def _drive(tmp_path_factory: pytest.TempPathFactory, scenario: str) -> dict:
         "KAS_E2E_SCENARIO": scenario,
         engine_root.ENGINE_ROOT_ENV: configured,
     }
-    completed = subprocess.run(
+    # Its own session, so a driver past its deadline takes its engines and servers
+    # down with it instead of leaving them running.
+    driver = subprocess.Popen(
         [sys.executable, str(KAS_REAL / "drive_kas.py"), "kas", str(root)],
         env=env,
         cwd=str(work),
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         encoding="utf-8",
         errors="replace",
-        timeout=_deadline(scenario),  # flake-ok: sized to a real engine run, under the file timeout
+        start_new_session=platform_compat.IS_POSIX,
     )
+    try:
+        stdout, stderr = driver.communicate(
+            timeout=_deadline(
+                scenario
+            )  # flake-ok: sized to a real engine run, under the file timeout
+        )
+    except subprocess.TimeoutExpired:
+        if platform_compat.IS_POSIX:
+            try:
+                platform_compat.kill_process_group(driver.pid, platform_compat.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            driver.kill()
+        stdout, stderr = driver.communicate(timeout=FALLBACK_TIMEOUT_SECS)
+        pytest.fail(f"driver past {_deadline(scenario):.0f} s\n{stdout[-3000:]}\n{stderr[-3000:]}")
     out_file = root / "out.json"
     if not out_file.exists():
         pytest.fail(
-            f"no out.json, exit {completed.returncode}\n"
-            f"{completed.stdout[-3000:]}\n{completed.stderr[-3000:]}"
+            f"no out.json, exit {driver.returncode}\n" f"{stdout[-3000:]}\n{stderr[-3000:]}"
         )
     return json.loads(out_file.read_text(encoding="utf-8"))
 
@@ -239,6 +259,7 @@ def test_a_stdio_server_gets_its_env_value_and_no_file_keeps_it(tmp_path_factory
 
 
 @pytest.mark.real_adapter
+@pytest.mark.timeout(2 * _deadline("load"))
 def test_a_loaded_session_keeps_its_history_and_its_tools(tmp_path_factory):
     """Scenario d: turn one, the engine closed, the session loaded in a new engine
     (which must replay it), then turn two: its request holds turn one, and a call to

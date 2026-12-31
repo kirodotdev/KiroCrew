@@ -4,7 +4,8 @@ argv: ``<server-name> <log-dir>``
 
 Its one tool, ``e2e_env_hash``, answers with the sha256 of its ``E2E_VAL``
 variable. It appends one JSON line per event to ``<log-dir>/<server-name>.jsonl``
-(a ``start`` line with the hash, then one ``rpc`` line per request) and never
+(a ``start`` line with the hash, one ``rpc`` line per request, and a ``listed``
+line once a ``tools/list`` reply is flushed) and never
 writes the value itself, so a byte search for the raw value finds only what the
 engine or Crew wrote.
 """
@@ -61,6 +62,7 @@ for line in sys.stdin:
         )
     elif method == "tools/list":
         reply(mid, {"tools": TOOLS})
+        log({"ev": "listed"})
     elif method == "tools/call":
         reply(mid, {"content": [{"type": "text", "text": f"sha256={DIGEST or 'unset'}"}]})
     elif mid is not None and method in ("resources/list", "prompts/list"):
