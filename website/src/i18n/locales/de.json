@@ -23740,6 +23740,7 @@
       "mode": "Was {{provider}} macht",
       "reads": "Dem Agenten diktieren",
       "talks": "Sprechen und Arbeit verteilen",
+      "talks_anyone": "Wer nahe am Mikrofon ist, kann gewöhnliche Schritte erlauben.",
       "talks_listens": "Solange eine Aufgabe läuft, hört es weiter zu, höchstens eine Stunde.",
       "talks_sends": "Chatnamen und das Ende der Antworten gehen an dein AWS-Konto.",
       "talks_sends_to": "Chatnamen und das Ende der Antworten gehen an {{provider}}."

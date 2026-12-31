@@ -23790,6 +23790,7 @@
       "mode": "{{provider}} ne yapar",
       "reads": "Aracıya dikte etme",
       "talks": "Konuşma ve iş dağıtma",
+      "talks_anyone": "Mikrofonun yakınındaki herkes sıradan adımlara izin verebilir.",
       "talks_listens": "Bir görev sürerken dinlemeye devam eder, en fazla bir saat.",
       "talks_sends": "Sohbet adları ve yanıtların sonları AWS hesabınıza gider.",
       "talks_sends_to": "Sohbet adlarını ve yanıtların sonlarını {{provider}} alır."

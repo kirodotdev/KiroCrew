@@ -23201,6 +23201,7 @@
       "mode": "{{provider}} 做什么",
       "reads": "口述给智能体",
       "talks": "对话并分派工作",
+      "talks_anyone": "麦克风附近的任何人都可以允许普通操作。",
       "talks_listens": "任务进行时会一直聆听，最长一小时。",
       "talks_sends": "聊天名称和回复结尾会发送到你的 AWS 账户。",
       "talks_sends_to": "聊天名称和回复结尾会发送到 {{provider}}。"
