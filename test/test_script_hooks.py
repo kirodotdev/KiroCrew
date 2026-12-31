@@ -700,13 +700,18 @@ class TestRunScriptHook:
 
     @pytest.mark.skipif(not _IS_WINDOWS, reason="PowerShell 7 reading the hook's environment")
     @pytest.mark.asyncio
-    async def test_pwsh_in_a_hook_sees_the_system_folders_and_its_module_path(self, tmp_path):
+    async def test_pwsh_in_a_hook_sees_the_system_folders_and_its_module_path(
+        self, tmp_path, monkeypatch
+    ):
         # A real hook starts pwsh 7, which expands the machine PSModulePath's
         # %ProgramFiles% entry from the hook's own environment. With the four names
         # kept, the hook sees the parent's values, no %ProgramFiles% entry is left
         # unexpanded, and the Program Files module folder is there exactly when it
         # is for the same pwsh started directly. That reference drops PSModulePath,
         # which the hook does not get either, so both build it from the registry.
+        # The probe goes as -EncodedCommand: no script file for a signing policy to
+        # refuse, and no character that cmd.exe would read.
+        import base64
         import shutil
         import subprocess
 
@@ -715,20 +720,27 @@ class TestRunScriptHook:
         pwsh = shutil.which("pwsh")
         if pwsh is None:
             pytest.skip("PowerShell 7 is not installed")
-        probe = tmp_path / "probe.ps1"
-        probe.write_text(
+        seeded = {
+            "PROGRAMFILES": os.environ.get("PROGRAMFILES") or r"C:\Program Files",
+            "PROGRAMDATA": os.environ.get("PROGRAMDATA") or r"C:\ProgramData",
+            "WINDIR": os.environ.get("WINDIR") or r"C:\Windows",
+            "USERNAME": os.environ.get("USERNAME") or "hookuser",
+        }
+        for name, value in seeded.items():
+            monkeypatch.setenv(name, value)
+        probe = (
             "$p = $env:PSModulePath -split ';'\n"
             "'vars=[{0}] [{1}] [{2}] [{3}]' -f $env:ProgramFiles, $env:ProgramData,"
             " $env:windir, $env:USERNAME\n"
             "'unexpanded_programfiles=' + @($p | Where-Object { $_ -like '%ProgramFiles%*' }).Count\n"
             "'programfiles_entry=' + ($p -contains"
-            " (Join-Path $env:ProgramFiles 'WindowsPowerShell\\Modules'))\n",
-            encoding="utf-8",
+            " (Join-Path $env:ProgramFiles 'WindowsPowerShell\\Modules'))\n"
         )
-        flags = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
+        encoded = base64.b64encode(probe.encode("utf-16-le")).decode("ascii")
+        flags = ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
         direct_env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
         direct = subprocess.run(
-            [pwsh, *flags, probe.name],
+            [pwsh, *flags],
             cwd=tmp_path,
             env=direct_env,
             capture_output=True,
@@ -741,9 +753,8 @@ class TestRunScriptHook:
             id="pwsh-env",
             name="pwsh-env",
             event=HOOK_EVENT_USER_PROMPT_SUBMIT,
-            # The script by its bare name from the hook's folder, and pwsh's path
-            # double-quoted, so no character of the test root reaches cmd.exe.
-            command=f'"{pwsh}" ' + " ".join([*flags, probe.name]),
+            # pwsh's path double-quoted, so no character of it reaches cmd.exe.
+            command=f'"{pwsh}" ' + " ".join(flags),
             timeout=int(default_timeout()),  # flake-ok: ScriptHook.timeout is whole seconds
         )
 
@@ -751,9 +762,8 @@ class TestRunScriptHook:
 
         assert result.exit_code == 0, result.stderr
         seen = result.stdout.split()
-        for name in ("PROGRAMFILES", "PROGRAMDATA", "WINDIR", "USERNAME"):
-            assert os.environ.get(name), name
-            assert f"[{os.environ[name]}]" in result.stdout, (name, result.stdout)
+        for name, value in seeded.items():
+            assert f"[{value}]" in result.stdout, (name, result.stdout)
         assert "unexpanded_programfiles=0" in seen, result.stdout
         entry = [w for w in direct.stdout.split() if w.startswith("programfiles_entry=")]
         assert entry and entry[0] in seen, (result.stdout, direct.stdout)
