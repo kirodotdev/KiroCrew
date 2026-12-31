@@ -28,7 +28,7 @@ from kiro_crew.portable_events.store import Account
 from kiro_crew.portable_events.worker import NotNow
 from kiro_crew.scheduling import chat_wakes, pause_stops
 from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 CHAT = Conversation("tab-1", "dashboard_tab-1", "2026-12-26T00:00:00")
 SESSION = "dashboard:tab-1"
@@ -336,16 +336,14 @@ async def _stop(world: Any) -> None:
 async def _empty(wakes: ChatWakes) -> None:
     """Until nothing waits in the inbox of the chat."""
 
-    def waits() -> bool:
-        page = wakes._open().backlog(after=None)
-        return any(chat_wakes._holds(box) for box in page["inboxes"])
+    async def empty() -> bool:
+        news = wakes.news_for(CHAT)
+        if news is not None:  # None once its reader is done
+            news.set()
+        page = await asyncio.to_thread(wakes._open().backlog, after=None)
+        return not any(chat_wakes._holds(box) for box in page["inboxes"])
 
-    async def look() -> None:
-        while await asyncio.to_thread(waits):
-            wakes.news_for(CHAT).set()
-            await asyncio.sleep(0.02)
-
-    await asyncio.wait_for(look(), default_timeout())
+    await async_wait_until(empty)
 
 
 @pytest.mark.asyncio
