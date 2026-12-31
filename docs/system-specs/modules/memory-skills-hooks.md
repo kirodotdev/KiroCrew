@@ -8858,10 +8858,11 @@ write does not release it. Older checkpoints supply the labels from their item I
 
 A round takes up to eight provider pages from each store. When its writes are drained, it
 checkpoints the next cursor for each unfinished store. A later round resumes there; the
-status counts these stores as `stores_with_more_inventory`. The built-in provider pages
-by offset. Deleting an already listed row can shift an unread row behind the saved
-offset. Once the store reaches the end and its writes drain, its next round starts at
-the beginning and picks up skipped rows if the listing stays stable. Absence from a page never
+status counts these stores as `stores_with_more_inventory`. The built-in provider lists
+lessons and facts by key and episodes by id, and its cursor names the last key a page
+read, so a row deleted or edited behind the cursor does not move an unread row out of
+reach. Once the store reaches the end and its writes drain, its next round starts at
+the beginning, so a full cycle visits every row. Absence from a page never
 deletes a record without a tombstone in its own store.
 
 The deletion check of a round covers every item the instance has sent, the ones the round

@@ -186,12 +186,12 @@ def test_large_inventory_resumes_without_blocking_other_stores(home, monkeypatch
     assert _by_store(home)["global"] == sorted(f"fact {number}" for number in range(12))
 
 
-def test_next_inventory_pass_recovers_fact_shifted_behind_saved_offset(home, monkeypatch) -> None:
+def test_a_fact_unread_when_an_earlier_one_is_deleted_is_still_sent(home, monkeypatch) -> None:
     from dataclasses import replace
 
     from kiro_crew.memory_provider import builtin
 
-    # Eight single-row pages reproduce the 800-of-801 boundary without 801 writes.
+    # Eight single-row pages leave the ninth fact unread, as 800 of 801 would.
     monkeypatch.setattr(builtin, "CAPABILITIES", replace(builtin.CAPABILITIES, max_page=1))
     ids = {
         f"fact {n}": _put("default", NewItem(kind="fact", text=f"fact {n}", title=f"user.f{n}"))
@@ -203,9 +203,8 @@ def test_next_inventory_pass_recovers_fact_shifted_behind_saved_offset(home, mon
     removed = first[0]
     assert BUILTIN.blocking_delete(_scope("default"), ids[removed]).outcome == "deleted"
 
-    # The delete moves the ninth row before the saved offset when the listing keeps its
-    # order: resuming then reaches the end without it, and the pass after that starts at
-    # the beginning and sends it. Either way two passes send it once.
+    # A row deleted behind the saved cursor does not put the unread one out of reach:
+    # the pass that resumes sends it, or the full pass after it does. Two passes send it once.
     assert home.run()["pushed"] + home.run()["pushed"] == 1
     assert skipped in _by_store(home)["global"]
     assert _by_store(home)["global"] == sorted(ids.keys() - {removed})
