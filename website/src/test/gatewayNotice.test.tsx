@@ -1179,10 +1179,11 @@ describe('the button and the words of a blocked message', () => {
   const blocked = msg('error', { content: 'x', meta: { notice: 'organization_blocked' } } as Partial<ChatMessage>)
   const user = msg('user', { content: 'check the notes' })
   it.each([
-    ['Retry when the agent never had the message', [user, blocked], 'Retry'],
-    ['Resume when the agent had begun', [user, msg('assistant', { content: 'Looking' }), blocked], 'Resume'],
-  ])('%s', (_name, rows, word) => {
-    renderWith(mainRegistry, blocked, { messages: rows, index: rows.length - 1 })
+    ['Retry when the press sends the message again', true, 'Retry'],
+    ['Resume when the press only asks to go on', false, 'Resume'],
+  ])('%s', (_name, resumeResends, word) => {
+    const registry = mergeRenderers(createTranscriptRenderers({ slot: 's1', continuable: true, interrupted: true, resumeResends, onContinue: () => undefined }))
+    renderWith(registry, blocked, { messages: [user, blocked], index: 1 })
     expect(screen.getByTestId('error-card-continue')).toHaveTextContent(new RegExp(`^${word}$`))
     expect(screen.getByTestId('error-card')).toHaveTextContent(`then press ${word}.`)
     cleanup()

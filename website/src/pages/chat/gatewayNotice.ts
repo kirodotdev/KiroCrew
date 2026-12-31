@@ -348,9 +348,9 @@ const RESUME_KEY = {
 
 /**
  * Errors that stop a message before the agent gets it: the start or the sign-in
- * was refused. Their card says Retry, unless the agent had already worked on the
- * message (`messageNeverGotThrough`). A lost connection, a stall and a busy
- * session are not here: the agent may have had the message.
+ * was refused. Their card says Retry when the press sends the message again
+ * (`resumeSaysRetry`). A lost connection, a stall and a busy session are not
+ * here: the agent may have had the message.
  */
 const NEVER_SENT: ReadonlySet<GatewayNoticeToken> = new Set<GatewayNoticeToken>([
   'organization_blocked', 'sign_in_not_renewed', 'signed_in_refused', 'tools_not_ready',

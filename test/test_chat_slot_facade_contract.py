@@ -101,6 +101,7 @@ _TO_DICT_KEYS = (
     "interrupted_stale",
     "interrupted_by_error",
     "interrupted_by_sign_in",
+    "resume_resends",
     "interrupted_below_wakes",
     "stop_state",
     "wait_state",

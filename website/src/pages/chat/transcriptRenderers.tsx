@@ -37,7 +37,7 @@ import ThinkingBlock from './ThinkingBlock'
 import ToolCallLine from './ToolCallLine'
 import NudgeCard, { nudgeMatchesLoop } from './NudgeCard'
 import ConversationCard, { CARD_ROLE, changeCardShownAgainBelow } from '../../cards/ConversationCard'
-import RecoveryCard, { isResumePress, opensTurn, resolveNoteCard } from './RecoveryCard'
+import RecoveryCard, { opensTurn, resolveNoteCard } from './RecoveryCard'
 import { SystemNoticeRow } from './CompactionCard'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import SkillLoadCard, { isSkillLoadRow } from './SkillLoadCard'
@@ -173,6 +173,8 @@ export interface TranscriptRendererOptions {
    *  `selectTurnInterrupted` take the slot to ask about. */
   continuable?: boolean
   interrupted?: boolean
+  /** The slot row's `resume_resends`: the button then reads Retry (`resumeSaysRetry`). */
+  resumeResends?: boolean
   continuing?: boolean
   onContinue?: () => void
   /** Fix affordances for a model-entitlement error row (`model_unentitled`
@@ -509,31 +511,12 @@ export function authRequiredIsNewest(messages: readonly ChatMessage[]): boolean 
   return isAuthRequired(messages[idx]) || isKiroCliSignIn(messages[idx])
 }
 
-/** True when the newest error stopped the message before the agent got it: the
- *  error is one of a refused start or sign-in, and no row since the message shows
- *  work. The card and the composer then say Retry; otherwise the agent had begun,
- *  and they say Resume. A Resume press, a replay of the original message and another
- *  such error are looked through, so a second try reads the same. Any row this does
- *  not know counts as work. */
-export function messageNeverGotThrough(messages: readonly ChatMessage[]): boolean {
-  const idx = lastErrorIndex(messages)
-  if (idx < 0) return false
-  for (let j = idx + 1; j < messages.length; j++) {
-    if (followsUpError(messages, idx, j)) return false
-  }
-  for (let j = idx; j >= 0; j--) {
-    const row = messages[j]
-    if (row.role === 'error') {
-      if (!isNeverSentNotice(row) && !isSessionStartFailed(row)) return false
-    } else if (row.role === 'inject' && row.meta?.injectKind === 'user_replay') {
-      continue
-    } else if (opensTurn(row)) {
-      return true
-    } else if (row.role !== 'notice' && row.role !== 'system' && !isResumePress(row) && !isSystemNoticeRow(row) && !isGatewaySubagentCard(row)) {
-      return false
-    }
-  }
-  return false
+/** Whether the card and the composer say Retry: *resends* is the gateway's word that the
+ *  press sends the message again (`resume_resends`), and the newest error is one whose
+ *  copy fits that button. Every other press is Resume. */
+export function resumeSaysRetry(messages: readonly ChatMessage[], resends: boolean | undefined): boolean {
+  const row = resends ? messages[lastErrorIndex(messages)] : undefined
+  return row !== undefined && (isNeverSentNotice(row) || isSessionStartFailed(row))
 }
 
 /** Index of the last `error` row, so only that one offers Continue. Derived
@@ -1108,7 +1091,7 @@ export function createTranscriptRenderers(
         // Signed in since this row: Resume, with the kept sign-in button,
         // reruns its turn in this chat, with copy that says so.
         const signInWorks = authRequired && onContinue !== undefined
-        const retries = onContinue !== undefined && messageNeverGotThrough(ctx.messages)
+        const retries = onContinue !== undefined && resumeSaysRetry(ctx.messages, o.resumeResends)
         // The project switch fixes the chat's current state, so only the newest
         // unresolved project-changed row offers it; an older one is settled.
         const projectSwitch =

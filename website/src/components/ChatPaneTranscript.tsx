@@ -99,7 +99,7 @@ function useCrewmateRowActions(slot: string | undefined, onShowPins?: () => void
 
 type PinError = ReturnType<typeof useChatPins>['error']
 
-export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, admissionRows, admission = NO_ADMISSION, foldBefore, noSignIn = false, revealActions = false, linkPreviews = false, onSwitchProject, onOpenProjectPicker, onShowPins, resume: { continuable, interrupted, continuing, onContinue } }: {
+export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, admissionRows, admission = NO_ADMISSION, foldBefore, noSignIn = false, revealActions = false, linkPreviews = false, onSwitchProject, onOpenProjectPicker, onShowPins, resume: { continuable, interrupted, resumeResends, continuing, onContinue } }: {
   slotKey: string
   /** A Bot's chat: open its Pins tab. */
   onShowPins?: () => void
@@ -124,7 +124,7 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
   admission?: AdmissionFields
   foldBefore?: string
   /** The Resume press for this slot (`useChatPaneContinue`), for the newest error row. */
-  resume: { continuable: boolean; interrupted: boolean; continuing: boolean; onContinue: () => void }
+  resume: { continuable: boolean; interrupted: boolean; resumeResends: boolean; continuing: boolean; onContinue: () => void }
   /** `ChatPaneProps.noSignIn`: a signed-out row draws as text, no Sign in. */
   noSignIn?: boolean
   /** The browser blocked this slot's playback: a crewmate reply shows its
@@ -205,6 +205,7 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
       // (a sign-in, a fresh session) still withholding it where a retry cannot help.
       continuable,
       interrupted,
+      resumeResends,
       continuing,
       onContinue,
       // A signed-out row offers Sign in here as on the single-chat page: the
@@ -220,7 +221,7 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
       onSwitchProject,
       onOpenProjectPicker,
     }),
-    [rowActions, slotKey, queuedSend, noSignIn, toolDisclosure, setToolDisclosureFor, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, continuable, interrupted, continuing, onContinue, onSpeak, revealActions, copyOnSelect, linkPreviews, onSwitchProject, onOpenProjectPicker],
+    [rowActions, slotKey, queuedSend, noSignIn, toolDisclosure, setToolDisclosureFor, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, continuable, interrupted, resumeResends, continuing, onContinue, onSpeak, revealActions, copyOnSelect, linkPreviews, onSwitchProject, onOpenProjectPicker],
   )
   const renderers = useMemo(() => {
     // A crewmate's chat keeps each turn's browser and Computer Use call as a card

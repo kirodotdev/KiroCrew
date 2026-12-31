@@ -364,7 +364,7 @@ export interface ChatInputProps {
    *  sign-in lands), and its placeholder names the sign-in first. */
   resumeAfterSignIn?: boolean
   /** The newest error stopped the message before the agent got it
-   *  (`messageNeverGotThrough`): the button says Retry, as the error's card does. */
+   *  (`resumeSaysRetry`): the button says Retry, as the error's card does. */
   resumeRetries?: boolean
   /** Queue cards restored from before a gateway restart. Resume runs only the
    *  interrupted turn and leaves them for the user to send, so while Resume is

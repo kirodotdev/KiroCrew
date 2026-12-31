@@ -579,6 +579,12 @@ export const selectResumeInterrupted = (state: RootState, slot?: string | null):
   return !(row && row.running === false && row.interrupted === false)
 }
 
+/** The gateway says a Resume of this chat sends its last message again. */
+export const selectResumeResends = (state: RootState, slot?: string | null): boolean => {
+  const row = slotRowByKey(state.dashboard.slots, slot ?? state.chat.activeSlot)
+  return row?.running === false && row.resume_resends === true
+}
+
 /**
  * True while the newest send in the active transcript is a plain-send bubble
  * whose receipt never came (`meta.deliveryUnconfirmed`, stamped by

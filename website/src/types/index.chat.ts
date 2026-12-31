@@ -545,6 +545,9 @@ export interface ChatSlot extends TurnIdentityFields {
   /** The interrupted turn ended in an error, by the gateway's `newest_error_is_failure`;
    *  without it a restart or a close cut it off. */
   interrupted_by_error?: boolean
+  /** A person's Resume sends the last message again (`resume_resends`), so the button can
+   *  say Retry. False once the gateway restarted; absent from an older gateway. */
+  resume_resends?: boolean
   /** `interrupted` is about an older turn: only wake-ups followed it, the newest one
    * finished, and the offered choices are a wake-up's, so they still wait. Absent from an
    * older gateway. */

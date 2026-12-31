@@ -3167,11 +3167,14 @@ sign-in) is not one of them: the press works once the sign-in lands, so the
 composer keeps Resume and only its placeholder changes,
 to "Last turn needs a sign-in -- follow the message above, then press Resume or
 send your message again" (`authRequiredIsNewest`, read by ChatPage, `ChatPane`
-and a crew's window). The button says "Retry" in the card and in the composer when the
-newest error stopped the message before the agent got it and no row since the message
-shows work (`messageNeverGotThrough`: the organization's block, a sign-in Kiro could not
-renew or confirm, built-in tools not ready, a session that did not start); every other
-error keeps "Resume", since the agent may have had the message. The press is the same.
+and a crew's window). The button says "Retry" in the card and in the composer only when
+the press sends the message again: the slot summary's `resume_resends` says so, and the
+newest error is the organization's block, a sign-in Kiro could not renew or confirm,
+built-in tools not ready, or a session that did not start (`resumeSaysRetry`). Such a turn
+records its message when a person typed it in the dashboard and nothing of it ran
+(`turn_failures._ended_before_running`). The record is in memory, so after a gateway
+restart the press asks the agent to go on, and the button says "Resume", as for every
+other error.
 An interrupted chat's sidebar row reads "Message failed" when its turn ended in an error
 (`interrupted_by_error`) and "Message interrupted" when a restart or a close cut it off.
 A chat that ended on a sign-in error reads "Sign-in needed", from the slot summary's `interrupted_by_sign_in`: the browser

@@ -11,7 +11,7 @@ from typing import Any
 from kiro_crew.apps.hidden_sessions import listed_surface
 from kiro_crew.clear_command import CLEAR_COMMAND, is_clear_command_row  # noqa: F401 - re-exported
 from kiro_crew.dashboard.agent_welcome import welcome_preview
-from kiro_crew.dashboard.cut_turn import cut_turn_end, offered_above_cut
+from kiro_crew.dashboard.cut_turn import cut_turn_end, offered_above_cut, rows_to_continue
 from kiro_crew.dashboard.nest_parent import witnessed_nest_parent
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.slot_preparing import is_preparing, preparing_caption
@@ -149,6 +149,19 @@ def summary_rows(slot: Any) -> list[Any]:
     if getattr(slot, "window_pending", False) is True:
         return slot.sidebar_messages()
     return slot.messages
+
+
+def resume_resends(slot: Any, rows: list[Any]) -> bool:
+    """Whether a person's Resume sends the last message again, not a request to go on.
+
+    The record is this process's own, so the answer is no after a restart.
+    """
+    record = getattr(slot, "_unsent_resends", None)
+    if not isinstance(record, tuple):
+        return False
+    from kiro_crew.dashboard.chat_handlers import unsent_resend  # circular
+
+    return unsent_resend(rows_to_continue(rows, below_wakes=True), record) is not None
 
 
 def stop_declined_armed(slot: Any, now: float | None = None) -> bool:
@@ -808,6 +821,7 @@ class SlotProjection:
             "interrupted_stale": interrupted_stale,
             "interrupted_by_error": interrupted_by_error,
             "interrupted_by_sign_in": interrupted_by_sign_in,
+            "resume_resends": interrupted and resume_resends(slot, rows),
             "interrupted_below_wakes": interrupted_below_wakes,
             "stop_state": slot._stop_state,
             "wait_state": slot._wait_state,

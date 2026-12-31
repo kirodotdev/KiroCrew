@@ -708,7 +708,10 @@ def unsent_resend(
     generic resume body would have it finish the request before this one. When
     it is a person's own dashboard prompt the agent did not consume, the failing
     turn records its error row with the text and attachment lists it was handed
-    in the slot's ``_unsent_resends`` (``turn_failures._unsent_resend``).
+    in the slot's ``_unsent_resends`` (``turn_failures._unsent_resend``). So does a
+    turn a refusal or a failed start ended before the agent ran its message
+    (``turn_failures._ENDED_BEFORE_RUNNING_TAGS``). The slot row's ``resume_resends``
+    is this answer for a person's press.
 
     The resend is that record's text, never a row's: a row can be rewritten in
     place or rebuilt from disk under the same ``mid``. It is offered only while
