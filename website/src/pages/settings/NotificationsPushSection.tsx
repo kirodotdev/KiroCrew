@@ -1,6 +1,8 @@
 import { useId } from 'react'
 import { SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
 import ErrorNotice from '../../components/ErrorNotice'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { usePushSubscription } from '../../hooks/usePushSubscription'
 import { useNotificationPermission } from '../../hooks/useNotificationPermission'
 import { i18nT } from '../../i18n/t'
@@ -28,6 +30,11 @@ import { i18nT } from '../../i18n/t'
  * and empty when idle, and only its text changes: a live region that appears
  * already holding its text is not announced by every screen reader.
  *
+ * Storing a subscription is the Crew owner's (`web_push.subscribe`), so a teammate
+ * whose toggle is off reads the owner-only notice above it and cannot turn it on:
+ * the browser's permission prompt would only lead to a refusal. Turning it off
+ * stays theirs, so a toggle that is on is never held.
+ *
  * Its own file so the settings registry maps it to the `alerts` rail page
  * (settingsExtract FILE map) instead of the bare Notifications tab.
  */
@@ -35,6 +42,7 @@ export function PushSection() {
   const push = usePushSubscription()
   const { permission } = useNotificationPermission()
   const blockedHintId = useId()
+  const turnOnHeld = useOwnerOnlyAction('web_push.subscribe') && !push.subscribed
   if (!push.supported) {
     const hint = push.needsInstall
       ? i18nT('pages.settings.notificationsPanel.push_install_hint')
@@ -51,11 +59,12 @@ export function PushSection() {
   return (
     <SettingsSection title={i18nT('pages.settings.notificationsPanel.push_section')}>
       <SettingsCard>
+        {turnOnHeld && <OwnerOnlyNotice />}
         <SettingsToggle
           label={i18nT('pages.settings.notificationsPanel.push_toggle_label')}
           hint={i18nT('pages.settings.notificationsPanel.push_toggle_description')}
           checked={push.busy ? !push.subscribed : push.subscribed}
-          disabled={push.busy || blocked}
+          disabled={push.busy || blocked || turnOnHeld}
           describedBy={blocked ? blockedHintId : undefined}
           onChange={v => { if (v) void push.subscribe(); else void push.unsubscribe() }}
         />
