@@ -1,11 +1,11 @@
 ---
 title: A Settings choice of the Chrome profile agent tabs open in
-status: draft
+status: accepted
 author: neilieva
 created: 2026-11-11
 last-audited: 2026-12-19
 audited-at: 17406643fe
-doc-pr: null
+doc-pr: 35116
 implementation-prs: []
 tracking-issues: [24085]
 supersedes: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: A Settings choice of the Chrome profile agent tabs open in
 
-- Status: `draft`. Acceptance is requested from a maintainer. Nothing is built.
+- Status: `accepted` by maintainer bolichen97 on 2026-12-30 ([decision](https://github.com/kirodotdev/KiroCrew/pull/35116#issuecomment-8236487949)). The residual risk in open question 5 is accepted, and the option ships on Linux only. macOS and Windows stay unavailable, and Edge is out of scope. Nothing is built.
 - Tracking issue: [#24085](https://github.com/kirodotdev/KiroCrew/issues/24085)
 
 This document settles one thing before any code: Kiro Crew starting the person's own Chrome to open a tab in a chosen profile. That moves a trust boundary, so the maintainer decision on #24085 asked for it to be argued here first. The product shape is already decided there and is not reopened here.
@@ -47,12 +47,12 @@ The setting is stored as the profile's folder name (`Default`, `Profile 2`) unde
 
 ## Where the option is offered
 
-At most Linux with Google Chrome at `/opt/google/chrome/chrome`, for this version, and only once a maintainer accepts the residual risk in open question 5. Settings shows it as unavailable, with the reason, in every other case:
+The option is offered only on Linux with Google Chrome at `/opt/google/chrome/chrome`, for this version. A maintainer accepted the residual risk in open question 5 ([decision](https://github.com/kirodotdev/KiroCrew/pull/35116#issuecomment-8236487949)). Settings shows it as unavailable, with the reason, in every other case:
 
-- Edge (discovery kind `edge`): out of scope for this version. The rules below are written for Chrome's install paths.
+- Edge (discovery kind `edge`): out of scope. The rules below are written for Chrome's install paths.
 - A distro Chromium that discovery finds on `PATH` as kind `user_chrome` (`_CHROME_LINUX_BINS`): its image fails the fixed-path rule.
-- macOS: until open question 1 settles how the binary is trusted.
-- Windows: until open question 2 settles how the connected browser is tied to its process.
+- macOS: a maintainer decided the option stays unavailable (open question 1).
+- Windows: a maintainer decided the option stays unavailable (open questions 2 and 3).
 - Kiro Crew's own Chromium: it has no regular profiles.
 - `browser.isolation: per_session`: each chat already browses in its own context (Current behavior 9).
 
@@ -80,7 +80,7 @@ The folder comes from Settings, never from the agent. On use:
 2. That pid's image must pass the binary rules below. A fake CDP server, or a proxy that forwards to the real Chrome, is a different program, so it fails here.
 3. As a quick check only: that pid's argv must be a Chrome browser process (no `--type=`) whose `--user-data-dir` resolves to the discovered dir, or names none when the discovered dir is the platform default. A same-account process controls its own argv, environment (`CHROME_USER_DATA_DIR`, `LD_PRELOAD`) and memory, so this catches a stale port file, not an attacker.
 
-What this proves, if the spike passes, is that the peer is the genuine Chrome binary. It does not prove the peer is the person's own browser or that its code is unmodified. An agent that starts the genuine Chrome on the same user data dir, with injected code or extra flags, passes every check here. That agent already holds the person's profiles and logins without Kiro Crew, so the launch hands it nothing new. What Kiro Crew still guarantees in that case is the binary rules: it never runs a program the agent planted. That residual risk is open question 5, and a maintainer has to accept it before the option ships anywhere.
+What this proves, if the spike passes, is that the peer is the genuine Chrome binary. It does not prove the peer is the person's own browser or that its code is unmodified. An agent that starts the genuine Chrome on the same user data dir, with injected code or extra flags, passes every check here. That agent already holds the person's profiles and logins without Kiro Crew, so the launch hands it nothing new. What Kiro Crew still guarantees in that case is the binary rules: it never runs a program the agent planted. That residual risk is open question 5. A maintainer accepted it, and the option ships on Linux only.
 
 ### Opening a chat's first tab in the chosen profile
 
@@ -107,7 +107,7 @@ The launch never uses `BrowserChoice.executable`, `PATH`, or a path built from t
 
 A person-installed Chrome under the home folder or a `PATH` entry fails these checks, and Settings shows the option as unavailable with the reason.
 
-The rules for macOS and Windows are open questions 1 to 3, not part of this design.
+macOS and Windows have no rules here, because the option stays unavailable there (open questions 1 to 3).
 
 ### Which Chrome gets the tab (requirement 2: only the connected one)
 
@@ -162,11 +162,11 @@ The default is "Last used", which is today's path with no launch. A config with 
 
 ## Open questions
 
-1. macOS: how is the binary trusted? `/Applications` is `root:admin` with mode `775`, so an admin account can rename `Google Chrome.app` and put another bundle in its place, and a drag-installed bundle is often owned by the installing user. The not-writable rule fails on most Macs, and macOS has no `/proc/<pid>/exe` to run from, so the check and the launch are two steps on one path. One candidate: verify the bundle with `/usr/bin/codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"'`, which pins Google's team id, and add a Seatbelt write deny on the bundle path. That deny only covers sandboxed agents, it must cover the bundle's own rename as well as writes inside it, and a genuine Google-signed bundle the agent placed would still pass. The other choice is to leave the option unavailable on macOS. A maintainer should pick.
-2. Windows: what ties the connected browser to the process singleton for the user data dir? `windows_process_image_path` now reads a pid's image there (Current behavior 8). `process_argv` reads argv there by the C runtime's rules, so `--user-data-dir="C:\A B"` comes back as one token (Current behavior 8). That argv is still only the string the process was started with, which its starter chose, so the question is what ties it to the process singleton that owns the dir. If nothing reliable exists, the option stays unavailable on Windows.
-3. Windows: is a file and folder ACL check enough for the binary, or should the code PR also verify the Authenticode signer?
-4. Edge: should a later version cover it, with Edge's install paths?
-5. Is the residual risk acceptable? On Linux the peer lookup reads `/proc` for the exact connection the relay holds, so the agent can't forge which pid owns it, and a fake server or proxy fails the image check. It is unproven that the DevTools socket's far end is Chrome's browser process on every supported Chrome, which the spike tests. Even if it is, nothing ties the peer to the person's own browser or proves its code unmodified: an agent-started genuine Chrome on the same dir, with injected code, passes. Kiro Crew's own launch doesn't add such code: on Linux its environment is an allowlist that never passes `LD_*` or `CHROME_*`, and its argv is the fixed list in this design. A process that starts Chrome as its own child can also attach to it with ptrace, where the kernel's ptrace scope allows it, or pass extra command-line flags such as `--load-extension`, so the checks in this design can't tell a modified genuine Chrome from an unmodified one. The argument above is that such an agent gains nothing from the launch. That holds only where the agent can read and write the person's user data dir and start Chrome. The macOS Seatbelt profile is `(allow default)` (`_SEATBELT_PROFILE`), so it allows both unless the dir is in a masked or read-only tree. Whether the Linux namespace sandbox does is unconfirmed. A maintainer should decide whether that is enough, or whether the option should not ship. On macOS, whether Chrome's hardened runtime ignores `DYLD_INSERT_LIBRARIES` is unverified, and how the binary is trusted there is open question 1. macOS (`lsof`) and Windows (owner-PID table) would need their own review.
+1. macOS: how is the binary trusted? `/Applications` is `root:admin` with mode `775`, so an admin account can rename `Google Chrome.app` and put another bundle in its place, and a drag-installed bundle is often owned by the installing user. The not-writable rule fails on most Macs, and macOS has no `/proc/<pid>/exe` to run from, so the check and the launch are two steps on one path. One candidate: verify the bundle with `/usr/bin/codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"'`, which pins Google's team id, and add a Seatbelt write deny on the bundle path. That deny only covers sandboxed agents, it must cover the bundle's own rename as well as writes inside it, and a genuine Google-signed bundle the agent placed would still pass. The other choice is to leave the option unavailable on macOS. A maintainer chose to leave the option unavailable on macOS ([decision](https://github.com/kirodotdev/KiroCrew/pull/35116#issuecomment-8236487949)).
+2. Windows: what ties the connected browser to the process singleton for the user data dir? `windows_process_image_path` now reads a pid's image there (Current behavior 8). `process_argv` reads argv there by the C runtime's rules, so `--user-data-dir="C:\A B"` comes back as one token (Current behavior 8). That argv is still only the string the process was started with, which its starter chose, so the question is what ties it to the process singleton that owns the dir. If nothing reliable exists, the option stays unavailable on Windows. A maintainer decided the option stays unavailable on Windows ([decision](https://github.com/kirodotdev/KiroCrew/pull/35116#issuecomment-8236487949)).
+3. Windows: is a file and folder ACL check enough for the binary, or should the code PR also verify the Authenticode signer? A maintainer decided the option stays unavailable on Windows, so neither check is needed ([decision](https://github.com/kirodotdev/KiroCrew/pull/35116#issuecomment-8236487949)).
+4. Edge: should a later version cover it, with Edge's install paths? A maintainer decided Edge is out of scope ([decision](https://github.com/kirodotdev/KiroCrew/pull/35116#issuecomment-8236487949)).
+5. Is the residual risk acceptable? On Linux the peer lookup reads `/proc` for the exact connection the relay holds, so the agent can't forge which pid owns it, and a fake server or proxy fails the image check. It is unproven that the DevTools socket's far end is Chrome's browser process on every supported Chrome, which the spike tests. Even if it is, nothing ties the peer to the person's own browser or proves its code unmodified: an agent-started genuine Chrome on the same dir, with injected code, passes. Kiro Crew's own launch doesn't add such code: on Linux its environment is an allowlist that never passes `LD_*` or `CHROME_*`, and its argv is the fixed list in this design. A process that starts Chrome as its own child can also attach to it with ptrace, where the kernel's ptrace scope allows it, or pass extra command-line flags such as `--load-extension`, so the checks in this design can't tell a modified genuine Chrome from an unmodified one. The argument above is that such an agent gains nothing from the launch. That holds only where the agent can read and write the person's user data dir and start Chrome. The macOS Seatbelt profile is `(allow default)` (`_SEATBELT_PROFILE`), so it allows both unless the dir is in a masked or read-only tree. Whether the Linux namespace sandbox does is unconfirmed. On macOS, whether Chrome's hardened runtime ignores `DYLD_INSERT_LIBRARIES` is unverified, and how the binary is trusted there is open question 1. macOS (`lsof`) and Windows (owner-PID table) would need their own review. A maintainer accepted the residual risk, and the option ships on Linux only ([decision](https://github.com/kirodotdev/KiroCrew/pull/35116#issuecomment-8236487949)).
 6. Does requirement 3 also cover a popup a page opens itself? The decision on #24085 predates #38219, and it also says the agent acts only on tabs it created. If it does, leaving popups out of the ledger doesn't satisfy it: such a popup stays open after session end and is still reachable from its opener. Sign-in windows would also stop working while a profile is chosen, so the code design would need a separate way to prevent or close those popups.
 7. Precedence with `browser.isolation: per_session`: this RFC proposes that per-chat isolation wins and the profile option is unavailable. The other choice is that a chosen profile turns per-chat isolation off. A maintainer should pick.
 8. A nonce tab that arrives after the watch has timed out, with or without a cancel, has no owner. Should the code PR close it, as `_close_late_tab` closes a tab whose create answered too late, or leave it open like a tab the person opened?
