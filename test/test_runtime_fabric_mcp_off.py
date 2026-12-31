@@ -108,7 +108,7 @@ def test_the_fabrics_gate_row_keeps_mains_table_in_order_and_sound() -> None:
     at = [t.name for t in tiers].index("mcp-not-given")
 
     assert (*tiers[:at], *tiers[at + 1 :]) == hooks.GATE_TIERS
-    assert (tiers[at - 1].name, tiers[at + 1].kind) == ("spec-parent-limits", "grant")
+    assert [i for i, t in enumerate(tiers) if t.kind == "grant"][0] == at + 1
     assert gate_tier_problems(tiers) == []
 
 
