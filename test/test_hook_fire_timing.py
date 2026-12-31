@@ -471,7 +471,7 @@ async def test_a_hop_runs_on_the_hook_pool_not_the_default_executor():
 @pytest.mark.asyncio
 async def test_a_script_hook_joins_the_agent_job_on_the_hook_pool(monkeypatch):
     """The Windows agent-job join is a blocking hop, so it must not reach the default executor."""
-    from kiro_crew import platform_compat, windows_agent_job
+    from kiro_crew import windows_agent_job
     from kiro_crew.hooks import ScriptHook, run_script_hook
 
     joined: list[str] = []
@@ -491,7 +491,8 @@ async def test_a_script_hook_joins_the_agent_job_on_the_hook_pool(monkeypatch):
     monkeypatch.setattr(
         windows_agent_job, "join", lambda pid: joined.append(threading.current_thread().name) or 1
     )
-    monkeypatch.setattr(platform_compat, "resume_process_main_thread", lambda pid: True)
+    # The join is asked with ``resume=False``; on Windows the real tree Job step resumes
+    # the shell, so the resume is left real.
     monkeypatch.setattr(
         "kiro_crew.sandbox.sandboxed_spawn_argv", lambda argv, *, env: (list(argv), env, None)
     )
