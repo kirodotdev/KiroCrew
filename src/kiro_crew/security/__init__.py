@@ -505,7 +505,7 @@ _EXPORTS: dict[str, str] = {
     "is_sensitive_write_path": "paths",
     "is_unverifiable_path_refusal": "paths",
     "path_contains_sensitive": "paths",
-    "read_gate_disk_targets": "paths",
+    "read_gate_disk_targets": "paths_disk_targets",
     "sandbox_credential_targets": "paths",
     "sensitive_home_dirs": "paths",
     "sensitive_path_refusal": "paths",
@@ -1207,7 +1207,6 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         is_sensitive_write_path,
         is_unverifiable_path_refusal,
         path_contains_sensitive,
-        read_gate_disk_targets,
         sandbox_credential_targets,
         sensitive_home_dirs,
         sensitive_path_refusal,
@@ -1215,6 +1214,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         write_protected_home_paths,
         write_protected_home_targets,
     )
+    from .paths_disk_targets import read_gate_disk_targets
     from kiro_crew.security.redaction import (  # noqa: F401
         _B64_CHUNK_RE,
         _BARE_SECRET_RUN_RE,
