@@ -537,10 +537,13 @@ for (const [target, name] of MAKE_CALLS_AFTER_REGISTER) {
     if (target === "win") {
       proto[name] = thrower;
     } else {
-      // Arm the webContents method from inside loadURL, the first call the make
-      // sends the window after the register call.
-      const load = proto.loadURL;
-      proto.loadURL = function loadURL(url) { load.call(this, url); this.webContents[name] = thrower; };
+      // The fake window's constructor writes its webContents: arm the method there.
+      const contents = new WeakMap();
+      Object.defineProperty(proto, "webContents", {
+        configurable: true,
+        set(wc) { wc[name] = thrower; contents.set(this, wc); },
+        get() { return contents.get(this); },
+      });
     }
 
     mod.hidePanelOnDisable();
@@ -556,17 +559,53 @@ for (const [target, name] of MAKE_CALLS_AFTER_REGISTER) {
   });
 }
 
-test("the make gives a panel window its switch before it registers it", () => {
-  const panel = fs.readFileSync(path.join(__dirname, "..", "panelWindow.js"), "utf8");
-  const make = panel.slice(panel.indexOf("function createPanelWindow("), panel.indexOf("function recoverFromRendererGone("));
-  const made = make.indexOf("const win = new BrowserWindow(");
-  const given = make.indexOf("suspendCaptureSurfaceWhile(win.webContents, () => panelCaptureOff);");
-  const registered = make.indexOf("registerCaptureSurface(win.webContents, baseUrl);");
-  assert.ok(made !== -1 && given > made && registered > given);
-  assert.strictEqual(panel.split("registerCaptureSurface(").length - 1, 1, "the panel's one register call");
-  assert.strictEqual(panel.split("new BrowserWindow(").length - 1, 1, "the one place a panel window is made");
-  const between = make.slice(make.indexOf("});", made), given);
-  assert.doesNotMatch(between, /\bwin\./, "nothing is done with the window before its switch is given");
+/**
+ * hidePanelOnDisable, then openPanelWindow with a throw at read `at` of the new
+ * window's webContents (0: no throw), then one capture request from its page.
+ * Reads are counted while openPanelWindow runs. The fake window's constructor
+ * writes the property and does not read it.
+ */
+async function openWithThrowAtRead(at) {
+  const { mod, created, electron } = loadModule();
+  const capture = captureHandler();
+  let counting = true;
+  let reads = 0;
+  const contents = new WeakMap();
+  Object.defineProperty(electron.BrowserWindow.prototype, "webContents", {
+    configurable: true,
+    set(wc) { contents.set(this, wc); },
+    get() {
+      if (counting) {
+        reads += 1;
+        if (reads === at) throw new Error(`webContents read ${at} failed`);
+      }
+      return contents.get(this);
+    },
+  });
+
+  mod.hidePanelOnDisable();
+  let threw = false;
+  try {
+    mod.openPanelWindow(BASE);
+  } catch (err) {
+    assert.strictEqual(err.message, `webContents read ${at} failed`);
+    threw = true;
+  }
+  counting = false;
+  const win = created[0];
+  win.webContents.mainFrame = { url: `${BASE}/app-windows/mochi/panel.html`, wc: win.webContents };
+  return { threw, reads, answer: await capture.ask(win) };
+}
+
+test("after hidePanelOnDisable, with a throw at each read of the new window's webContents during openPanelWindow in turn, the window's page is refused a screen", async () => {
+  const whole = await openWithThrowAtRead(0);
+  assert.strictEqual(whole.threw, false);
+  assert.strictEqual(whole.answer, "nothing");
+  for (let at = 1; at <= whole.reads; at += 1) {
+    const cut = await openWithThrowAtRead(at);
+    assert.strictEqual(cut.threw, true, `read ${at}`);
+    assert.strictEqual(cut.answer, "nothing", `read ${at}`);
+  }
 });
 
 test("hidePanelOnDisable hides the panel without reading its webContents", () => {
@@ -604,16 +643,16 @@ test("a panel rebuilt for another crew after setPanelTarget snips on its new ori
   assert.strictEqual(await capture.ask(win), "screen");
 });
 
-test("panelWindow.js has three `panelCaptureOff = true|false;` statements, and index.js has one hidePanelOnDisable call site before reconcileMochi's teardown return and one setPanelTarget call site after it, before openPetWindow", () => {
-  const dir = path.join(__dirname, "..");
-  const panel = fs.readFileSync(path.join(dir, "panelWindow.js"), "utf8");
-  assert.deepStrictEqual(
-    panel.match(/panelCaptureOff = (true|false);/g),
-    ["panelCaptureOff = false;", "panelCaptureOff = true;", "panelCaptureOff = false;"],
-    "its initial value, hidePanelOnDisable, setPanelTarget",
-  );
-
-  const index = fs.readFileSync(path.join(dir, "index.js"), "utf8");
+// This test reads mochi/index.js as text and runs no tick. The test pins, in
+// that text: `hidePanelOnDisable(` occurs once and `setPanelTarget(` occurs once;
+// after `async function reconcileMochi()` come, in this order, the `if` that
+// starts `if (state === "hosted" || (state === "disabled" && hostDisabledMeansTeardown(`,
+// `hidePanelOnDisable();`, `return RECONCILE_IDLE;`,
+// `require("./panelWindow").setPanelTarget(mochiPetBaseUrl, mochiPetToken);` and
+// `openPetWindow(mochiPetBaseUrl, mochiPetToken);`; no `await ` lies between
+// the last two.
+test("the text of mochi/index.js has one hidePanelOnDisable call site before reconcileMochi's teardown return and one setPanelTarget call site after it, before openPetWindow", () => {
+  const index = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
   const callsOf = (name) => index.split(`${name}(`).length - 1;
   assert.strictEqual(callsOf("hidePanelOnDisable"), 1);
   assert.strictEqual(callsOf("setPanelTarget"), 1);
@@ -625,8 +664,8 @@ test("panelWindow.js has three `panelCaptureOff = true|false;` statements, and i
   const on = index.indexOf('require("./panelWindow").setPanelTarget(mochiPetBaseUrl, mochiPetToken);', idle);
   const pet = index.indexOf("openPetWindow(mochiPetBaseUrl, mochiPetToken);", on);
   assert.ok(tick !== -1 && teardown > tick && off > teardown && idle > off, "the teardown branch calls hidePanelOnDisable before its return");
-  assert.ok(on > idle && pet > on, "the other path clears it, before it opens the pet");
-  assert.strictEqual(index.slice(on, pet).includes("await "), false, "with no await in between");
+  assert.ok(on > idle && pet > on, "the setPanelTarget call site comes after the teardown branch's return and before the openPetWindow call");
+  assert.strictEqual(index.slice(on, pet).includes("await "), false, "no await between the setPanelTarget call site and the openPetWindow call");
 });
 
 test("set-width changes the width, clamped, keeping height and Y", () => {

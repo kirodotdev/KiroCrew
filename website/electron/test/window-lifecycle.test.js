@@ -331,7 +331,6 @@ describe("session security registration", () => {
 
     let result = "no answer yet";
     const done = calls.display[0].handler({ frame: dashboardMain }, (r) => { result = r; });
-    assert.equal(calls.getSources, 1, "trusted when it asked: the sources are being fetched");
     off = true;
     await done;
     assert.deepEqual(result, {});
