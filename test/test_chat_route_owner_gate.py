@@ -499,7 +499,7 @@ def _completions_client(owner_id: str = OWNER, *, token_auth: bool = False) -> A
     state.session_still_loading = AsyncMock(return_value=False)
     opened: list[str] = []
 
-    def get_or_create_slot(name: str) -> Any:
+    def get_or_create_slot(name: str, workspace: str | None = "default") -> Any:
         opened.append(name)
         if name not in state._slots:
             slot = state._slots[name] = _make_slot()

@@ -375,6 +375,7 @@ async def test_api_only_gateway_forwards_existing_context_builder(monkeypatch, f
         _owner_id="",
         _test_mode=True,
         _boot_kiro_service=None,
+        _skills_sync_task=None,
         conv_log=None,
         _schedule_memory_preparation=lambda: None,
         _agent_specs_ready=AsyncMock(),

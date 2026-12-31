@@ -1,5 +1,5 @@
 /**
- * Settings > Developer > Feature Previews > Chats that act on their own: four config
+ * Settings > Developer > Feature Previews > Chats that act on their own: five config
  * switches on their own keys, one restart note for the group, a restart badge
  * against the gateway's start values, and the waiting-updates row locked while
  * the switch above it is off.
@@ -15,6 +15,8 @@ vi.mock('../../api/client', () => ({
     kirocrewConfig: vi.fn(),
     patchConfig: vi.fn(),
     status: vi.fn(),
+    viewerOwnerOk: vi.fn(),
+    viewerOwnerOnlyActions: vi.fn(),
   },
 }))
 
@@ -28,6 +30,7 @@ const EVENTS = { name: /Let tools on this computer message a chat on their own/ 
 const RESOURCES = { name: /Tell a chat when a file or page it follows changes/ }
 const DURABLE = { name: /File and page updates wait safely for a busy chat/ }
 const INBOX = { name: /Messages from other programs wait safely for a busy chat/ }
+const LOOPS = { name: /Keep a chat's Loop check-ins running through a restart/ }
 const NEEDS_PARENT = 'Needs the switch above: it works only while that switch is on.'
 const NEEDS_PARENT_SAVED_ON = 'Off for now: saved on, but it works only while the switch above is on.'
 const NEEDS_SETUP = 'Setup needed: it cannot work until a one-time setup is done.'
@@ -39,6 +42,7 @@ const RESTART_NOTE = /A tag on a switch says how it changes at the next restart\
 // `mcp_gateway` switches apply on the running gateway and have no start value.
 const ALL_OFF = {
   'channel_servers.webhook_inbox': false,
+  'channel_servers.loops_on_schedule': false,
 }
 
 let qc: QueryClient
@@ -57,6 +61,8 @@ beforeEach(() => {
   vi.resetAllMocks()
   qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   vi.mocked(api.patchConfig).mockResolvedValue({ ok: true })
+  // The owner's own tab, unless a test says otherwise.
+  vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
   vi.mocked(api.status).mockResolvedValue({ dev_switches_at_start: ALL_OFF, dev_switches_wake_inbox: true })
   // The edition is known, as it is once the schema has answered.
   __setFeaturePreviewLockKnownForTests(true)
@@ -79,6 +85,7 @@ describe('DevSwitchesSection', () => {
       [EVENTS, 'mcp_gateway.event_subscriptions.enabled'],
       [DURABLE, 'mcp_gateway.resource_subscriptions.event_service'],
       [INBOX, 'channel_servers.webhook_inbox'],
+      [LOOPS, 'channel_servers.loops_on_schedule'],
     ]
     for (const [name, key] of pairs) {
       const toggle = await screen.findByRole('switch', name)
@@ -125,6 +132,21 @@ describe('DevSwitchesSection', () => {
     expect(events).toBeInTheDocument()
   })
 
+  it('draws the loops row off by default, says what moves and what off keeps, and tags a change for the restart', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const loops = await screen.findByRole('switch', LOOPS)
+    expect(loops).toHaveAttribute('aria-checked', 'false')
+    // The visible line says what a loop is, without the tip.
+    expect(within(areaOf(loops)).getByText("On, Loop check-ins (the chat waking itself when quiet) survive restarts. Off changes new ones; moved ones keep running.")).toBeInTheDocument()
+    expect(within(areaOf(loops)).queryByTestId('restart-required-badge')).toBeNull()
+    cleanup()
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { loops_on_schedule: true } })
+    wrap(<DevSwitchesSection />)
+    const saved = await screen.findByRole('switch', LOOPS)
+    await waitFor(() => expect(within(areaOf(saved)).getByTestId('restart-required-badge')).toHaveTextContent('turns on at restart'))
+  })
+
   it('says nothing about a restart while no switch waits for one', async () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({})
     wrap(<DevSwitchesSection />)
@@ -141,7 +163,7 @@ describe('DevSwitchesSection', () => {
     const inbox = await screen.findByRole('switch', INBOX)
     await waitFor(() => expect(within(areaOf(inbox)).getByTestId('restart-required-badge')).toBeInTheDocument())
     expect(screen.getAllByText(RESTART_NOTE)).toHaveLength(1)
-    for (const name of [EVENTS, RESOURCES, DURABLE, INBOX]) {
+    for (const name of [EVENTS, RESOURCES, DURABLE, INBOX, LOOPS]) {
       expect(within(areaOf(screen.getByRole('switch', name))).queryByText(RESTART_NOTE)).toBeNull()
     }
     // The note links to the About page, whose restart works for every gateway.
@@ -230,11 +252,11 @@ describe('DevSwitchesSection', () => {
     applyLockedControls([LOCKED_FEATURE_PREVIEWS])
     vi.mocked(api.kirocrewConfig).mockResolvedValue({
       mcp_gateway: { event_subscriptions: { enabled: true }, resource_subscriptions: { enabled: true, event_service: false } },
-      channel_servers: { webhook_inbox: true },
+      channel_servers: { webhook_inbox: true, loops_on_schedule: true },
     })
     wrap(<DevSwitchesSection />)
     // Saved on: locked like the dependent row, the line says it, and its button turns it off.
-    for (const [name, key] of [[EVENTS, 'mcp_gateway.event_subscriptions.enabled'], [INBOX, 'channel_servers.webhook_inbox']] as const) {
+    for (const [name, key] of [[EVENTS, 'mcp_gateway.event_subscriptions.enabled'], [INBOX, 'channel_servers.webhook_inbox'], [LOOPS, 'channel_servers.loops_on_schedule']] as const) {
       const sw = await screen.findByRole('switch', name)
       expect(sw).toHaveAttribute('aria-checked', 'true')
       expect(sw).toHaveAttribute('aria-disabled', 'true')
@@ -268,6 +290,29 @@ describe('DevSwitchesSection', () => {
     const resources = screen.getByRole('switch', RESOURCES)
     expect(resources).toHaveAttribute('aria-checked', 'true')
     expect(within(areaOf(resources)).queryByTestId('restart-required-badge')).toBeNull()
+  })
+
+  it('on an LTS build takes no "on" on the loops row saved off', async () => {
+    applyLockedControls([LOCKED_FEATURE_PREVIEWS])
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const loops = await screen.findByRole('switch', LOOPS)
+    expect(loops).toHaveAttribute('aria-disabled', 'true')
+    expect(within(areaOf(loops)).getByText('Not in this edition: this edition does not run it.')).toBeInTheDocument()
+    expect(within(areaOf(loops)).queryByText(EFFECT)).toBeNull()
+    fireEvent.click(loops)
+    expect(api.patchConfig).not.toHaveBeenCalled()
+  })
+
+  it("keeps the loops row the owner's: a teammate reads it held, the other rows stay theirs", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['config.security'])
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const loops = await screen.findByRole('switch', LOOPS)
+    await waitFor(() => expect(loops.closest('fieldset')).toBeDisabled())
+    expect(screen.getByTestId('owner-only-notice')).toBeInTheDocument()
+    expect(screen.getByRole('switch', INBOX).closest('fieldset')).toBeNull()
   })
 
   it('takes no "on" on an inbox row before the edition is known', async () => {

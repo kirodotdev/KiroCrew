@@ -190,6 +190,7 @@ class _ChatSlot:
         "_saved_created_by",
         "_unconfirmed_creator",
         "_lineage_minted",
+        "_workspace_from_bot",
         "_nest_parent",
         "_nest_minted",
         "_reports_to_creator",
@@ -616,6 +617,7 @@ class _ChatSlot:
     _saved_created_by: str
     _unconfirmed_creator: str
     _lineage_minted: bool
+    _workspace_from_bot: bool
     _nest_parent: str
     _nest_minted: bool
     _reports_to_creator: bool
@@ -1234,6 +1236,7 @@ class _ChatSlot:
     @workspace.setter
     def workspace(self, value: str) -> None:
         self._binding.workspace = value
+        self._workspace_from_bot = False
 
     @property
     def memory_store(self) -> str:

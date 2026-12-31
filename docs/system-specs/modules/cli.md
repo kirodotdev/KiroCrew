@@ -3299,7 +3299,11 @@ Without `--expect-pid` the command is unchanged:
    filter named no incumbent, it resolves the answering pid BEFORE the stop
    (afterwards the identity is gone) and waits for it, since who must release the
    port before a replacement can bind is answered by who answered, not by argv.
-4. Terminate each verified PID: `os.kill(SIGTERM)` on POSIX. Windows has no
+4. Terminate each verified PID: `os.kill(SIGTERM)` on POSIX, then SIGCONT
+   while the pid still has the start id read before the SIGTERM (through a pidfd on
+   Linux; by number only where none can be had), because a gateway
+   suspended with Ctrl+Z keeps the SIGTERM pending until it runs again (a running
+   one ignores it; `--expect-pid` sends SIGTERM alone). Windows has no
    SIGTERM, and `taskkill /T /F` ends the gateway before its own shutdown
    sequence runs, so there `_stop` first makes the same authenticated
    `POST /api/shutdown` request as the empty-lookup arm, through
