@@ -17,14 +17,14 @@ vi.mock('../components/CodeEditor', () => ({
 const PATH = '/home/user/app/main.py'
 type OnSave = (p: string, c: string, e?: string) => Promise<void>
 
-async function renderDirty(onSave: OnSave) {
+async function renderDirty(onSave: OnSave, onClose: (c: boolean) => void | boolean | Promise<void | boolean> = vi.fn()) {
   const store = createTestStore()
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const ui = (content: string) => (
     <Provider store={store}>
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <MarkdownPanel embedded filePath={PATH} content={content} savedBaseline="opened" onContentChange={vi.fn()} onSave={onSave} onClose={vi.fn()} />
+          <MarkdownPanel embedded filePath={PATH} content={content} savedBaseline="opened" onContentChange={vi.fn()} onSave={onSave} onClose={onClose} />
         </MemoryRouter>
       </QueryClientProvider>
     </Provider>
@@ -109,6 +109,23 @@ describe('MarkdownPanel: a save refused as file_changed', () => {
     fireEvent.click(screen.getAllByText('Cancel')[0])
     const dialog = await screen.findByRole('dialog')
     await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Discard changes' })) })
+    await act(async () => { finishers[0]() })
+    expect(onSave).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops a queued save once a close discards the edits, while the host still waits', async () => {
+    const finishers: (() => void)[] = []
+    const onSave = vi.fn<OnSave>(() => new Promise<void>(r => { finishers.push(r) }))
+    // The host (the file pop-out) holds its own prompt open.
+    const onClose = vi.fn(() => new Promise<boolean>(() => {}))
+    const setContent = await renderDirty(onSave, onClose)
+    fireEvent.keyDown(document, { key: 's', metaKey: true })
+    await act(async () => { setContent('mine2') })
+    fireEvent.keyDown(document, { key: 's', metaKey: true })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    const dialog = await screen.findByRole('dialog')
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Discard changes' })) })
+    expect(onClose).toHaveBeenCalledOnce()
     await act(async () => { finishers[0]() })
     expect(onSave).toHaveBeenCalledTimes(1)
   })

@@ -1332,6 +1332,9 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         confirmLabel: i18nT('components.markdownPanel.discard_changes_button'),
       }))) return
     }
+    // The edits are let go here, so a queued save must not start while the
+    // comment prompt or the host's own close still waits.
+    saveGenRef.current++
     const closeDraftSnapshot = snapshotCloseDrafts()
     const commentDraftAtStake = hasCommentDraft() || hasKeptImageDraftText() || Object.keys(closeDraftSnapshot).length > 0
     // Added comments are safe to close over only once stored: a full
@@ -1348,7 +1351,6 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     // A host such as the file pop-out can still decline its own final close.
     // Do not clear drafts until that callback confirms the document is gone.
     if ((await onClose(commentAsked)) === false) return
-    saveGenRef.current++
     discardCloseDrafts(closeDraftSnapshot)
     if (!readOnly) forgetCommentsSaveFailure(commentsKey)
   }, [lastCopy, liveWatch, filePath, adoptDisk, bufferIsLastCopy, downloadLastCopy, onClose, confirm, discardCloseDrafts, partialCopyRef, snapshotCloseDrafts, hasCommentDraft, hasKeptImageDraftText, readOnly, commentsKey])
