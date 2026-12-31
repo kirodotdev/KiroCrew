@@ -3240,7 +3240,8 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "sign_in_notice": true
+        "sign_in_notice": true,
+        "share_kiro_api_key": false
       }
     },
     {
@@ -3256,6 +3257,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "cron.share_kiro_api_key",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Hand KIRO_API_KEY to script and command jobs",
+      "help": "Give every script and command cron job the KIRO_API_KEY stored in the data home's .env when the gateway's own environment has none, as in a Docker container, so a job that runs kiro-cli is signed in. Off, the default, no such job gets the stored key. A gateway started with KIRO_API_KEY in its environment is not changed by this: its jobs inherit the key either way.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "cron_history",

@@ -199,6 +199,23 @@ def _script_exit_error(returncode: int, tail: str) -> str:
     return f"{head} The end of its error output:\n{kept}\n\n{_SCRIPT_EXIT_NEXT_STEP}"
 
 
+def _share_kiro_api_key(env: dict[str, str]) -> None:
+    """Add the data home's stored ``KIRO_API_KEY`` to a cron child's *env*, if opted in.
+
+    A container's entrypoint moves ``KIRO_API_KEY`` out of the gateway's environment into
+    the data home's ``.env``, so a script or command job's ``kiro-cli`` is not signed in.
+    The key is the owner's model credential and the job may be code an agent wrote, so it
+    is handed over only when the owner turned ``cron.share_kiro_api_key`` on; off, the
+    default, no child gets the stored key. A key already in *env* (a native gateway's own,
+    inherited) is left as it is either way. A job's own env block is applied after this.
+    """
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.config import live as live_config
+
+    if (live_config.snapshot() or KiroCrewConfig.load()).cron.share_kiro_api_key:
+        inject_kiro_cli_api_key(env)
+
+
 @_once_more_after_a_config_save
 def run_script_sandboxed(
     script_path: str,
@@ -579,9 +596,7 @@ def run_script_sandboxed(
         # Build clean env: secrets (Slack tokens, owner id, internal secret)
         # are never inherited; the internal secret is passed via the 0600 file.
         clean_env = _clean_cron_env()
-        # A container's entrypoint moved KIRO_API_KEY into the data home's .env; hand it
-        # back the way a native gateway's child inherits it. A job's own env block wins.
-        inject_kiro_cli_api_key(clean_env)
+        _share_kiro_api_key(clean_env)
         _overlay_job_env(clean_env, job_env, granted=stdin_payload is not None, job_id=job_id)
         if cron_scratch is not None:
             # The whole temp triple, not only the keys the gateway carried, so
@@ -1257,7 +1272,7 @@ def run_command_sandboxed(
         )
         sandboxed_argv = cgroup_scope_argv(sandboxed_argv)  # cgroup DoS ceiling
         clean_env = _clean_cron_env()
-        inject_kiro_cli_api_key(clean_env)
+        _share_kiro_api_key(clean_env)
         _overlay_job_env(clean_env, job_env, granted=False, job_id=job_id)
         if cron_scratch is not None:
             # The whole temp triple, not only the keys the gateway carried, so

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -23,6 +24,7 @@ from kiro_crew.cron_script import (
     run_command_sandboxed,
     run_script_sandboxed,
 )
+from kiro_crew.config.service_sections import CronConfig
 from kiro_crew.secrets import SecretVault
 
 pytestmark = [
@@ -184,6 +186,12 @@ def _store_key(home, monkeypatch, value="stored-key"):
     monkeypatch.delenv("KIRO_API_KEY", raising=False)
 
 
+def _share_key(monkeypatch, on=True):
+    """The owner's ``cron.share_kiro_api_key`` switch, as the live config reads it."""
+    snapshot = SimpleNamespace(cron=SimpleNamespace(share_kiro_api_key=on))
+    monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: snapshot)
+
+
 def _spawned_env(kind, spawn_env, tmp_path, job_env=None):
     if kind == "command":
         return spawn_env(run_command_sandboxed, "true", job_id="keycmd", job_env=job_env)
@@ -192,16 +200,92 @@ def _spawned_env(kind, spawn_env, tmp_path, job_env=None):
         return spawn_env(run_script_sandboxed, spec, "keyjob", job_env=job_env)
 
 
+def test_the_switch_is_off_by_default():
+    assert CronConfig().share_kiro_api_key is False
+
+
 @pytest.mark.parametrize("kind", ["script", "command"])
-def test_child_gets_the_stored_kiro_api_key(kind, _isolated_home, monkeypatch, spawn_env, tmp_path):
+def test_child_gets_the_stored_kiro_api_key_when_shared(
+    kind, _isolated_home, monkeypatch, spawn_env, tmp_path
+):
     _store_key(_isolated_home, monkeypatch)
+    _share_key(monkeypatch)
     assert _spawned_env(kind, spawn_env, tmp_path)["KIRO_API_KEY"] == "stored-key"
 
 
 @pytest.mark.parametrize("kind", ["script", "command"])
-def test_gateway_env_key_beats_the_stored_one(
+def test_child_gets_no_stored_key_by_default(
+    kind, _isolated_home, monkeypatch, spawn_env, tmp_path
+):
+    """No opt-in: the config the gateway loads leaves the switch off, so no key."""
+    _store_key(_isolated_home, monkeypatch)
+    monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: None)
+    assert "KIRO_API_KEY" not in _spawned_env(kind, spawn_env, tmp_path)
+
+
+@pytest.mark.parametrize("kind", ["script", "command"])
+def test_child_gets_no_stored_key_when_the_switch_is_off(
     kind, _isolated_home, monkeypatch, spawn_env, tmp_path
 ):
     _store_key(_isolated_home, monkeypatch)
+    _share_key(monkeypatch, on=False)
+    assert "KIRO_API_KEY" not in _spawned_env(kind, spawn_env, tmp_path)
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_gateway_env_key_is_inherited_either_way(
+    on, _isolated_home, monkeypatch, spawn_env, tmp_path
+):
+    """A native gateway's own key is inherited as before; the switch does not touch it."""
+    _store_key(_isolated_home, monkeypatch)
     monkeypatch.setenv("KIRO_API_KEY", "gateway-key")
-    assert _spawned_env(kind, spawn_env, tmp_path)["KIRO_API_KEY"] == "gateway-key"
+    _share_key(monkeypatch, on=on)
+    assert _spawned_env("command", spawn_env, tmp_path)["KIRO_API_KEY"] == "gateway-key"
+
+
+def _fake_kiro_cli(tmp_path, monkeypatch):
+    """A ``kiro-cli`` on PATH whose ``whoami`` is signed in only with a key in its env.
+
+    A stand-in for the real binary, which needs a valid key and the network.
+    """
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    cli = bin_dir / "kiro-cli"
+    cli.write_text(
+        '#!/bin/sh\nif [ -n "$KIRO_API_KEY" ]; then echo "signed in"; exit 0; fi\n'
+        'echo "not signed in"; exit 1\n'
+    )
+    cli.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+
+@pytest.mark.parametrize(
+    ("on", "status", "said"), [(True, "ok", "signed in"), (False, "error", "")]
+)
+def test_a_command_jobs_kiro_cli_is_signed_in_only_when_shared(
+    on, status, said, _isolated_home, monkeypatch, tmp_path
+):
+    _store_key(_isolated_home, monkeypatch)
+    _fake_kiro_cli(tmp_path, monkeypatch)
+    _share_key(monkeypatch, on=on)
+    result = run_command_sandboxed(
+        "kiro-cli whoami",
+        timeout=_CHILD_TIMEOUT,  # flake-ok: child deadline at half the 120 s test timeout
+        job_id="whoamicmd",
+    )
+    assert result["status"] == status, result
+    if said:
+        assert result["output"].strip() == said
+
+
+def test_a_script_that_never_runs_kiro_cli_gets_no_key_without_the_switch(
+    _isolated_home, monkeypatch, tmp_path
+):
+    _store_key(_isolated_home, monkeypatch)
+    _share_key(monkeypatch, on=False)
+    spec = _script("def run(ctx):\n    raise Report(repr(os.environ.get('KIRO_API_KEY')))\n")
+    with patch("pathlib.Path.home", return_value=tmp_path):
+        result = run_script_sandboxed(  # flake-ok: child deadline at half the 120 s test timeout
+            spec, "nokeyjob", timeout=_CHILD_TIMEOUT
+        )
+    assert result == {"status": "report", "message": "None"}

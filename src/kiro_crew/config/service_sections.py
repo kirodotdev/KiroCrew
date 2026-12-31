@@ -164,6 +164,17 @@ class CronConfig:
             "whose tools sign in with the host's credential holds a run.",
         ),
     )
+    share_kiro_api_key: bool = field(
+        default=False,
+        metadata=_meta(
+            "Hand KIRO_API_KEY to script and command jobs",
+            "Give every script and command cron job the KIRO_API_KEY stored in the data home's "
+            ".env when the gateway's own environment has none, as in a Docker container, so a "
+            "job that runs kiro-cli is signed in. Off, the default, no such job gets the stored "
+            "key. A gateway started with KIRO_API_KEY in its environment is not changed by "
+            "this: its jobs inherit the key either way.",
+        ),
+    )
 
 
 @dataclass

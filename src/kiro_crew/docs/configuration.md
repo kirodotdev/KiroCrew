@@ -1295,6 +1295,7 @@ See [Task Runner](task-runner.md) for how a step is verified.
 | Key | Description | Default |
 |-----|-------------|---------|
 | `cron.sign_in_notice` | Tell the job's owner when a scheduled run is not started because this host's own sign-in has expired: the dashboard bell, the job's conversation or channel, or a direct message, once per wait. Off tells nobody, for every job on this gateway, silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules page still shows the held run as an error with the sign-in remedy. A change applies without a restart, the next time a job starts waiting; it does not change a wait that has already started. Only an edition whose tools sign in with the host's credential holds a run. | `true` |
+| `cron.share_kiro_api_key` | Give every script and command cron job the `KIRO_API_KEY` stored in the data home's `.env` when the gateway's own environment has none, as in a Docker container, where the entrypoint moves the key into `.env`; a job that runs `kiro-cli` is then signed in. The key is your model credential and a job can be code an agent wrote, so it is off by default, and off no such job gets the stored key. It is set in `config.json` only, not on the Settings page. A gateway started with `KIRO_API_KEY` in its own environment is not changed by this: its jobs inherit the key either way. Takes effect at the next run of a job. | `false` |
 
 ### Cron history
 
