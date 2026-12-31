@@ -113,6 +113,16 @@ state: a passed answer is kept per resolved path while the database and its
 non-empty `-wal` keep the same device, inode, size, mtime and ctime, so a
 replaced, rewritten or damaged file is checked again; a failure, and an identity
 string over `_IDENTITY_CACHE_MAX_CHARS` (256), is never kept.
+A commit only appends to the `-wal`, so when `memory.db` stamps the same and the
+`-wal` is the same file, larger, with the same header salts, the lookup runs the
+identity row and table probes but not `quick_check`. A kept pass still gets the
+full check at least every 60 s per store (`_FULL_CHECK_MAX_AGE_SECS`): one lookup
+claims it, and the others take the short path until it ends. So damage made while
+a store is in use can stay unseen for up to 60 s. A failed full check drops the
+kept pass, and no pass or short path that began before it is kept or returned.
+A caller that decides about a copy, a backup, a restore or an adoption passes
+`full=True`: it never takes the short path, and reuses only a pass whose full
+check saw the same stamp.
 Admission normalizes missing or corrupt database errors from the selected SQLite
 driver to member-memory unavailability, without falling back to Global memory.
 Admission uses the identity reader's selected driver, including its stdlib fallback

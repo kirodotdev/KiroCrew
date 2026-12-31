@@ -11,17 +11,17 @@ and a caller that judges a copy, a backup, a restore or an adoption asks for it.
 from __future__ import annotations
 
 import ast
+import functools
 import os
-import shutil
 import struct
 import threading
-import time
 from pathlib import Path
 
 import pytest
 
 from kiro_crew import vector_memory_member as member_db
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.testing.wait import wait_until
 from kiro_crew.vector_memory import create_member_database, read_member_database_identity
 
 _IDENTITY = ("m-1", "member-a")
@@ -41,7 +41,7 @@ def checks(monkeypatch):
 
     monkeypatch.setattr(member_db, "_member_identity", counting)
     monkeypatch.setattr(member_db, "_IDENTITY_CACHE", {})
-    monkeypatch.setattr(member_db, "_FAILURES", {}, raising=False)
+    monkeypatch.setattr(member_db, "_FAILED_CHECKS", 0, raising=False)
     monkeypatch.setattr(member_db, "_CLAIMS", set(), raising=False)
     return seen
 
@@ -130,19 +130,45 @@ def test_a_wal_that_appears_runs_the_full_check(tmp_path, checks):
     assert checks["checks"] == 2
 
 
-def test_a_replaced_wal_runs_the_full_check(store, checks):
+def test_a_replaced_wal_runs_the_full_check(store, checks, monkeypatch):
     path, writer = store
     _commit(writer, "a")
     read_member_database_identity(path)
-    copy = path.with_name("copy-wal")
-    shutil.copyfile(_wal(path), copy)
-    with open(copy, "ab") as handle:
-        handle.write(b"\0" * 4096)
-    os.replace(copy, _wal(path))
+    _commit(writer, "b")
+    real = member_db._file_stamp
+    # A WAL renamed over the open one has another inode. Renaming over an open file
+    # fails on Windows, so the stamp seam moves the inode instead.
+    monkeypatch.setattr(
+        member_db,
+        "_file_stamp",
+        lambda p: (real(p)[0], real(p)[1][:1] + (real(p)[1][1] + 1,) + real(p)[1][2:]),
+    )
 
     read_member_database_identity(path)
 
     assert checks["checks"] == 2
+
+
+def test_a_wal_rewritten_at_the_same_size_runs_the_full_check(store, checks):
+    path, writer = store
+    _commit(writer, "a")
+    read_member_database_identity(path)
+    data = _wal(path).read_bytes()
+    with open(_wal(path), "r+b") as handle:
+        handle.write(data)
+    _bump(_wal(path))
+
+    read_member_database_identity(path)
+
+    assert checks["checks"] == 2, "a WAL that did not grow took the append shortcut"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs only")
+def test_a_wal_that_is_a_fifo_reads_no_salts_and_does_not_hang(tmp_path):
+    fifo = tmp_path / "memory.db-wal"
+    os.mkfifo(fifo)
+
+    assert member_db._wal_salts(fifo) is None
 
 
 def test_a_shrunk_wal_runs_the_full_check(store, checks):
@@ -351,19 +377,24 @@ def test_twenty_lookups_at_expiry_run_one_full_check(store, checks, clock):
     read_member_database_identity(path)
     _commit(writer, "b")
     clock["t"] += 61
-    checks["during"] = lambda: time.sleep(0.5)
-    start = threading.Barrier(20)
     results: list = []
+    # The one check holds until the other 19 lookups have returned on the short path.
+    checks["during"] = lambda: wait_until(lambda: len(results) >= 19, timeout=30)
+    start = threading.Barrier(20, timeout=30)
 
     def lookup() -> None:
         start.wait()
         results.append(read_member_database_identity(path))
 
-    threads = [threading.Thread(target=lookup) for _ in range(20)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    threads = [threading.Thread(target=lookup, daemon=True) for _ in range(20)]
+    try:
+        for thread in threads:
+            thread.start()
+    finally:
+        for thread in threads:
+            if thread.ident is not None:
+                thread.join(timeout=60)
+    assert not any(thread.is_alive() for thread in threads)
 
     assert results == [_IDENTITY] * 20
     assert checks["checks"] == 2, "20 lookups at expiry did not run exactly one full check"
@@ -407,6 +438,46 @@ def test_a_pass_that_started_before_a_failed_check_is_not_kept(store, checks):
     assert path.resolve() not in member_db._IDENTITY_CACHE, "a failed check's drop was undone"
 
 
+def test_a_shortcut_during_which_a_full_check_failed_runs_the_full_check(
+    store, checks, monkeypatch
+):
+    path, writer = store
+    _commit(writer, "a")
+    read_member_database_identity(path)
+    _commit(writer, "b")
+    real = member_db._probed_identity
+
+    def fail() -> None:
+        raise ValueError("Member memory database integrity check failed")
+
+    def probe_while_a_full_check_fails(resolved):
+        identity = real(resolved)
+        checks["during"] = fail
+        with pytest.raises(ValueError):
+            read_member_database_identity(path, full=True)
+        return identity
+
+    monkeypatch.setattr(member_db, "_probed_identity", probe_while_a_full_check_fails)
+
+    with pytest.raises(ValueError):
+        read_member_database_identity(path)
+    assert checks["checks"] == 3, "a shortcut returned a store another check just failed"
+
+
+def test_an_expired_pass_that_another_lookup_already_rechecked_is_not_claimed(store, checks, clock):
+    path, writer = store
+    _commit(writer, "a")
+    read_member_database_identity(path)
+    stale = member_db._IDENTITY_CACHE[path.resolve()]
+    _commit(writer, "b")
+    clock["t"] += 61
+    read_member_database_identity(path)  # this lookup's full check publishes a fresh pass
+    assert checks["checks"] == 2
+
+    assert not member_db._claim(path.resolve(), stale), "a finished check was claimed again"
+    assert not member_db._CLAIMS
+
+
 # Every caller of read_member_database_identity, and whether it judges a copy, a
 # backup, a restore or an adoption (so it must ask for the full check).
 _CALLERS = {
@@ -423,6 +494,7 @@ _CALLERS = {
 }
 
 
+@functools.cache
 def _calls() -> dict[tuple[str, str], list[bool]]:
     src = Path(member_db.__file__).parent
     found: dict[tuple[str, str], list[bool]] = {}

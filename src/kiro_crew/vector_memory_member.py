@@ -25,6 +25,7 @@ import json
 import logging
 import math
 import os
+import stat
 import threading
 import time
 from pathlib import Path
@@ -126,9 +127,10 @@ _FULL_CHECK_MAX_AGE_SECS = 60.0
 _CLAIMS: set[Path] = set()
 #: Guards ``_CLAIMS`` and writes to ``_IDENTITY_CACHE``; never held during a check.
 _CLAIM_LOCK = threading.Lock()
-#: Failed full checks per store, so a pass that started before one is not kept.
-#: shortcut: one key per store that ever failed, never trimmed; trim it if that grows.
-_FAILURES: dict[Path, int] = {}
+#: Failed full checks of any store, so a pass or a shortcut that started before one
+#: is not kept. One number, not one per store: a failure is rare, and its only cost
+#: is one more full check for a lookup that was running at that moment.
+_FAILED_CHECKS = 0
 _now = time.monotonic
 #: Member stores per host are few; past this many the cache starts over.
 _IDENTITY_CACHE_MAX = 1024
@@ -175,13 +177,17 @@ def _wal_salts(wal: Path) -> bytes | None:
     open and close ``memory.db`` itself here: on POSIX, closing any descriptor of
     a file drops every lock this process's SQLite connections hold on it
     (sqlite.org/howtocorrupt.html section 2.2). A Windows sharing error is
-    ``None`` too, which runs the full check.
+    ``None`` too, which runs the full check. A ``-wal`` that is not a regular file
+    is ``None`` as well; it is opened without blocking, so a FIFO there cannot hang.
     """
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(wal, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        fd = os.open(wal, flags)
     except OSError:
         return None
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
         header = os.read(fd, 24)
     except OSError:
         return None
@@ -194,17 +200,17 @@ def _only_the_wal_grew(old: tuple, new: tuple) -> bool:
     """Whether *new* differs from *old* only by frames appended to the same WAL.
 
     ``memory.db`` itself must stamp the same (a checkpoint writes it, a copy or a
-    restore replaces it), and the WAL must be the same file (dev, inode) and not
-    smaller, with the same header salts. No WAL before and one now, or a WAL gone,
-    shrunk, replaced, started over or with unreadable salts, is a different file
-    state.
+    restore replaces it), and the WAL must be the same file (dev, inode) and
+    larger, with the same header salts. No WAL before and one now, or a WAL gone,
+    shrunk, rewritten at the same size, replaced, started over or with unreadable
+    salts, is a different file state.
     """
     if new == old or new[0] is None or new[0] != old[0]:
         return False
     old_wal, new_wal = old[1], new[1]
     if old_wal is None or new_wal is None or new_wal[5] is None:
         return False
-    return new_wal[:2] == old_wal[:2] and new_wal[2] >= old_wal[2] and new_wal[5] == old_wal[5]
+    return new_wal[:2] == old_wal[:2] and new_wal[2] > old_wal[2] and new_wal[5] == old_wal[5]
 
 
 def read_member_database_identity(path: Path, *, full: bool = False) -> tuple[str, str]:
@@ -236,25 +242,27 @@ def read_member_database_identity(path: Path, *, full: bool = False) -> tuple[st
     """
     resolved = Path(path).resolve()
     before = _file_stamp(resolved)
-    kept = _IDENTITY_CACHE.get(resolved) if before[0] is not None else None
+    with _CLAIM_LOCK:
+        kept = _IDENTITY_CACHE.get(resolved) if before[0] is not None else None
+        failures = _FAILED_CHECKS
     if full:
         if kept is not None and kept[2] == before:
             return kept[1]
         return _checked_identity(resolved, before)
-    shortcut = kept is not None and (kept[0] == before or _only_the_wal_grew(kept[0], before))
-    claimed = False
-    if shortcut and _now() - kept[3] >= _FULL_CHECK_MAX_AGE_SECS:
-        claimed = _claim(resolved)
-        shortcut = not claimed
+    if kept is None or not (kept[0] == before or _only_the_wal_grew(kept[0], before)):
+        return _checked_identity(resolved, before)
+    claimed = _now() - kept[3] >= _FULL_CHECK_MAX_AGE_SECS and _claim(resolved, kept)
     try:
-        if shortcut:
+        if not claimed:
             if kept[0] == before:
                 return kept[1]
             identity = _probed_identity(resolved)
-            if identity == kept[1]:
-                with _CLAIM_LOCK:
-                    if _IDENTITY_CACHE.get(resolved) is kept:
-                        _IDENTITY_CACHE[resolved] = (before, identity, kept[2], kept[3])
+            with _CLAIM_LOCK:
+                # A full check that failed while this one probed: run the full check.
+                passed = identity == kept[1] and _FAILED_CHECKS == failures
+                if passed and _IDENTITY_CACHE.get(resolved) is kept:
+                    _IDENTITY_CACHE[resolved] = (before, identity, kept[2], kept[3])
+            if passed:
                 return identity
         return _checked_identity(resolved, before)
     finally:
@@ -263,10 +271,14 @@ def read_member_database_identity(path: Path, *, full: bool = False) -> tuple[st
                 _CLAIMS.discard(resolved)
 
 
-def _claim(resolved: Path) -> bool:
-    """Take the expired store's full check, unless another lookup already runs it."""
+def _claim(resolved: Path, kept: tuple) -> bool:
+    """Take the expired store's full check, unless another lookup runs it or ran it.
+
+    A kept pass that is no longer the cache entry was replaced by a newer check, or
+    dropped by a failed one (which the caller sees in ``_FAILED_CHECKS``).
+    """
     with _CLAIM_LOCK:
-        if resolved in _CLAIMS:
+        if resolved in _CLAIMS or _IDENTITY_CACHE.get(resolved) is not kept:
             return False
         _CLAIMS.add(resolved)
         return True
@@ -291,9 +303,10 @@ def _probed_identity(resolved: Path) -> tuple[str, str]:
 
 def _checked_identity(resolved: Path, before: tuple) -> tuple[str, str]:
     """Run the full check and keep a pass; a failure drops the kept pass and raises."""
+    global _FAILED_CHECKS
     started = _now()
     with _CLAIM_LOCK:
-        failures = _FAILURES.get(resolved, 0)
+        failures = _FAILED_CHECKS
     try:
         db = _connect_read_only(resolved)
         try:
@@ -303,7 +316,7 @@ def _checked_identity(resolved: Path, before: tuple) -> tuple[str, str]:
     except BaseException:
         with _CLAIM_LOCK:
             _IDENTITY_CACHE.pop(resolved, None)
-            _FAILURES[resolved] = _FAILURES.get(resolved, 0) + 1
+            _FAILED_CHECKS += 1
         raise
     if any(len(value) > _IDENTITY_CACHE_MAX_CHARS for value in identity):
         return identity
@@ -312,7 +325,7 @@ def _checked_identity(resolved: Path, before: tuple) -> tuple[str, str]:
     if before[0] is not None and (after == before or _only_the_wal_grew(before, after)):
         with _CLAIM_LOCK:
             # A check that failed after this one started saw newer bytes: keep nothing.
-            if _FAILURES.get(resolved, 0) != failures:
+            if _FAILED_CHECKS != failures:
                 return identity
             if len(_IDENTITY_CACHE) >= _IDENTITY_CACHE_MAX:
                 _IDENTITY_CACHE.clear()
