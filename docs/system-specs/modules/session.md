@@ -4260,7 +4260,9 @@ and never the harness.
   founds a process of its own instead of rejoining the looser one, even where a
   governance floor or the LTS floor makes both tiers effectively equal. Each chat
   on the old runtime moves with one restart, and the next to recycle joins the
-  successor.
+  successor. A chat with a sandbox floor (app-kit-platform.md § 41) is placed
+  by the raised tier the provider factory gives it, so it shares only with chats of
+  that tier (`test_chat_sandbox_floor_shared_engine.py`).
 - **A shared runtime.** `get_subagent_runtime` does not reuse a live companion
   runtime spawned looser than a fresh one would be, and
   `_get_or_bootstrap_run_runtime` does not reuse a run runtime looser than
