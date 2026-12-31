@@ -99,6 +99,8 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   `unallocatable_pids()` in `kiro_crew.testing.ids`). A substring absence check over
   a payload that carries random ids first replaces each id, matched by its exact
   shape, with a fixed stand-in: a short fragment turns up inside a random id by chance.
+  When the test picks the "must not appear" value itself, pick a phrase with a space
+  in it: no hex, uuid or url-safe id can hold one. Never a short run of digits or hex.
   [Class 1](#1-nondeterministic-input).
 - **D7. No upper bound on a measured duration, rate or sample count, except a lost-run
   bound or a lower bound.** Assert the work, the schedule or the order. A wait's
@@ -3309,7 +3311,11 @@ Two things the survey CANNOT tell you, both of which misled the first pass:
   (`test/test_tmp_path_memo_guard.py` fails on such a memo). Bound the retention — the corpus helper
   streams file text and caches only the tree's path list, and exposes `_clear_caches()`
   for a module-scoped teardown; it used to memoise ~160 MB of source text for the life of
-  the worker, paid by every later test on it (see the [tenth pass](testing-sweep-findings.md#what-a-tenth-five-run-pass-found-linux-16-workers-126905-tests-per-run)). And mark the module
+  the worker, paid by every later test on it (see the [tenth pass](testing-sweep-findings.md#what-a-tenth-five-run-pass-found-linux-16-workers-126905-tests-per-run)).
+  Keep no table of parsed trees, not even inside one test: about 1,300 trees at once are over
+  1 GiB, and Python keeps most of it after they are gone, so the worker carries it to the end of
+  the run. Take the facts from each tree and drop it, or, when a scan needs the trees together,
+  run it in a child process (`tree_scan` in `test/test_tmp_path_memo_guard.py`). And mark the module
   as one `xdist_group` (see "Keeping the suite fast"): a per-module cache that xdist
   spreads over five workers is warmed five times.
 - **A repo-WIDE corpus scan enumerates via git, never the filesystem.** `rglob` and
@@ -4641,6 +4647,17 @@ and do not lengthen the fragment: the half is the scenario. Prove it by pinning 
 source to a value holding the fragment
 (`monkeypatch.setattr(reveal_store, "new_handle", lambda: handle)`), and assert that
 handle reaches the payload, so the test fails if the id stops being sent.
+
+When the test picks the value that must not appear, the cheaper fix is a value no id
+can hold. An approval id is `apr_` and `secrets.token_hex(16)`: a four-digit string is
+inside one in about 2,200, so `test_crew_api_approvals.py` saw a flag reason that
+quoted `1234` "leak" when it was only the id (`apr_...234cfdf80`). The reason now
+quotes `QUOTED = "rm the quoted call"`: the spaces are outside the hex, uuid and
+url-safe alphabets, so no id can hold it. A letter outside one alphabet is not enough:
+`apr_` holds `r`, and a url-safe id holds any letter. Keep the stand-in replacement
+above for a value the scenario fixes, such as a credential half. No lint rule refuses
+the short shape: the same `"403" not in json.dumps(body)` is sound over a fixed payload,
+and a pattern cannot tell the two apart.
 
 **The host is an input too, and a PID is the one that catches people.** `999999` is
 not an impossible PID: Linux `pid_max` is 4194304, so on a long-running host it names

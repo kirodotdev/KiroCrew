@@ -518,6 +518,7 @@ from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and
     _forget_discord_component_registries,
     _forget_discord_intent_answers,
 )
+from conftest_resets_duplex_nova import _forget_nova_sign_ins  # noqa: E402,F401
 from conftest_resets_essential_delivery import (  # noqa: E402,F401 -- bound for pytest
     _forget_retained_essential_receipts,
 )

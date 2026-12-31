@@ -42,6 +42,7 @@ from kiro_crew.sandbox_delegation import (
 from kiro_crew.sandbox_probe import (
     _PROBE_TRANSIENT_RETRY_DELAY_SECS,
     _WARM_JOIN_TIMEOUT_SECS,
+    REMEDY_CONTAINER_APPARMOR_USERNS,
     REMEDY_MOUNT_DENIED,
     REMEDY_USERNS_CAP_ZERO,
     REMEDY_WSL_NO_USER_NS,
@@ -1407,6 +1408,16 @@ def wrap_argv(
                         + container_optin_options
                         + "Full sandbox troubleshooting guide: "
                         "https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/docker.md"
+                    )
+                elif probe_remedy == REMEDY_CONTAINER_APPARMOR_USERNS:
+                    # The host's own restriction, so neither seccomp nor an
+                    # unconfined AppArmor option lifts it: only a host profile does.
+                    guidance = (
+                        f"{_linux_remedy_guidance(probe_remedy)}\nChoose one of:\n"
+                        "  (a) After you load the profile on the host:\n"
+                        "        docker run --security-opt apparmor=kirocrew-docker "
+                        "--security-opt seccomp=kirocrew-seccomp.json ...\n"
+                        + container_optin_options
                     )
                 else:
                     guidance = (

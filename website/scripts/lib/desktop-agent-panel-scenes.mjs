@@ -258,7 +258,7 @@ export function panelScenes(kit) {
     },
     {
       name: 'panel-listening', state: agentState(), streaming: true, view0: 'pill', ...WAYS, act: listen,
-      check: async page => { await shows(page, 'stop-listening', 'bars', 'mode'); assert('the listening ring', ['listening', 'hearing'].includes(await el(page, 'ring').getAttribute('data-ring'))) },
+      check: async page => { await shows(page, 'stop-listening', 'mode'); await lacks(page, 'bars'); assert('the listening ring', ['listening', 'hearing'].includes(await el(page, 'ring').getAttribute('data-ring'))) },
     },
     {
       name: 'panel-voice-failed', state: agentState(), streaming: true, view0: 'pill', ...WAYS, routes: speechPosts,

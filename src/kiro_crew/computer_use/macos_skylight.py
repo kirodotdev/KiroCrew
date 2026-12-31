@@ -999,13 +999,40 @@ def _begin_synthetic_focus(spi: _SkyLightSPI, *, pid: int, window_id: int) -> bo
     when that cannot be read, for the same reason: the click may then go unnoticed by
     a background renderer, which the refreshed tree shows, while a release of the
     operator's own frontmost app takes their focus away and nothing reports it.
+
+    In front, but with the keyboard in a panel of another app (:func:`_keys_elsewhere`),
+    a renderer drops the click, and the record that it is active is no news to it. So it
+    hears first that it is not. It ends active, as it was, so there is nothing to undo,
+    and the panel keeps the keyboard.
     """
-    if apps_macos.is_frontmost(pid) is not False:
+    front = apps_macos.is_frontmost(pid)
+    if front and _keys_elsewhere(pid):
+        psn = _process_serial_number(spi, pid)
+        _post_activation(spi, psn, activation_record(window_id, focused=False))
+        time.sleep(_DELAY_FOCUS_SETTLE)
+        try:
+            _activate(spi, pid=pid, window_id=window_id)
+        except ComputerUseError:
+            # Not left with the word that it is inactive.
+            _activate(spi, pid=pid, window_id=window_id)
+    if front is not False:
         return False
     if spi.get_front_process is not None:
         _answer_for(spi, pid)
     _activate(spi, pid=pid, window_id=window_id)
     return True
+
+
+def _keys_elsewhere(pid: int) -> bool:
+    """Does another app than *pid* have the keyboard? ``False`` when that cannot be read.
+
+    A panel can take it without its app coming to the front, as Kiro Crew's own does.
+    """
+    with (
+        macos_ffi.ax_system_wide() as everything,
+        macos_ffi.ax_owned_attr(everything, "AXFocusedApplication") as (app, _err),
+    ):
+        return macos_ffi.ax_pid(app) not in (0, int(pid))
 
 
 def _activate(spi: _SkyLightSPI, *, pid: int, window_id: int) -> None:

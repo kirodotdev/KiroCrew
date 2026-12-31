@@ -737,13 +737,13 @@ class TestReleaseIsOwnerConditioned:
 class TestAFailedRemovalDoesNotLeakIntoTheNextSave:
     """A removal whose ``_save`` failed must not be persisted by a later one.
 
-    The removal filters ``self._jobs`` before persisting, so a failed write leaves the
-    cache short a row still on disk. While the fingerprint matches, the next ``_sync``
-    skips its reload and the next ``_save`` would write out the failed removal.
+    A removal that filters ``self._jobs`` before persisting (all but the batch) leaves the
+    cache short a row still on disk when the write fails. While the fingerprint matches, the
+    next ``_sync`` skips its reload and the next ``_save`` would write out the failed removal.
     """
 
     @staticmethod
-    def _boom() -> None:
+    def _boom(*_jobs) -> None:
         raise OSError(28, "No space left on device")
 
     def test_malformed_persisted_owner_does_not_poison_unrelated_removal(self, tmp_path):
@@ -791,7 +791,7 @@ class TestAFailedRemovalDoesNotLeakIntoTheNextSave:
         assert reloaded.get_job(other.id) is None
 
     def test_the_batch_and_owner_removal_paths_fail_the_same_way(self, tmp_path, monkeypatch):
-        """The three removal paths share the rollback, so they share the reload."""
+        """The batch never leaves memory before it is saved, and the owner's is reloaded."""
         for label, remove in (
             ("batch", lambda crons, job: crons._remove_jobs_locked([job.id])),
             ("owner", lambda crons, job: crons._remove_jobs_by_owner_locked("anapp")),

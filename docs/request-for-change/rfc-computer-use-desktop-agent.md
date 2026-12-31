@@ -678,6 +678,6 @@ Exit criteria:
 
 ## Open questions
 
-1. Does focusing the field of a `type: "panel"` window activate Kiro Crew? If it does, the panel returns focus to the recorded front app when it hides.
+1. Does focusing the field of a `type: "panel"` window activate Kiro Crew? If it does, the panel returns focus to the recorded front app when it hides. *As built:* a click on the panel does, the shortcut does not. The focus goes back when the panel hides, and also while it stays, once a run is live and nothing in the panel is to be typed in.
 2. How does Phase 4 ask for Input Monitoring from the person's click without a native addon, given that grants follow the responsible process?
 3. Are the per-run defaults (20 s, 60 steps, 600 decisions) right for desktop apps?
