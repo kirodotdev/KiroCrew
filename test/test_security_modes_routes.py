@@ -611,7 +611,7 @@ class TestAChatsOwnYoloPick:
         a = _slot(SESSION)
         state = SimpleNamespace(_slots={a.key: a})
 
-        async def _newer_normal(_state, _sharing):
+        async def _newer_normal(_state, _sharing, _caller=""):
             # A Normal pick in this chat finishes while this arm awaits.
             monkeypatch.setattr(chat_yolo, "live", lambda _s: False)
 

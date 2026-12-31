@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.config import live
+from kiro_crew.dashboard import approve_for_me_lineage
 from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery_meta import (  # noqa: F401 -- callers' import path
     ATTACHMENT_LIST_MAX_ITEMS,
@@ -429,6 +430,8 @@ async def steer_into_running_turn(
     held_entry: object = None,
     text_injected: bool = False,
     sender_key: str = "",
+    # Text from outside the crew, whoever's key sends it (a workflow's or a sub-agent's).
+    outside_text: bool = False,
     wire_automation: bool = False,
     card_meta: dict | None = None,  # a decision card answer's marks: its row and any requeue
     still_may: Callable[[], bool] | None = None,
@@ -812,6 +815,7 @@ async def steer_into_running_turn(
     elif not channel_origin:
         slot._turn_person_asked = True
     vouched = not owner_origin and creator_vouches(state, slot, sender_key)
+    foreign_before = getattr(slot, "_turn_foreign_steered", False) is True
     senders_undo = None
     if not owner_origin:
         # Not the owner's: no crew-scoped read; an app's or other dashboard user's ends the mode.
@@ -829,7 +833,8 @@ async def steer_into_running_turn(
         loop_wake = nudge_meta is not None if loop_wake is None else loop_wake
         in_session = bool(teammate_origin) and is_teammate_session(slot)
         out = (
-            bool(app_actor)
+            outside_text
+            or bool(app_actor)
             or foreign_wake
             or another_persons(user_origin, owner_origin, channel_origin, in_session)
         )
@@ -840,6 +845,9 @@ async def steer_into_running_turn(
             creator_sent=vouched,
             keeps_turn_rights=in_session,
             outside_text=out,
+        )
+        approve_for_me_lineage.note_steer(
+            slot, sender_key, teammate=in_session, foreign_before=foreign_before, outside_text=out
         )
     if admission is not None:
         slot._steer_admissions[message] = admission
@@ -902,7 +910,7 @@ async def steer_into_running_turn(
         # server's mark rides the entry as the peer queue arm's does. A nudge's
         # requeue already names its actor (``AUTOMATION_STEER_META``).
         slot._steer_attachment_meta.setdefault(message, {})[SOUND_AUTOMATION_META_KEY] = True
-    if vouched:
+    if vouched or isinstance(sender_key, approve_for_me_lineage.CreatorSend):
         slot._steer_attachment_meta.setdefault(message, {})[LIVE_SENDER_KEY] = sender_key
     if user_origin and not channel_origin and not card_meta:
         # The composer's own human asked this to act now (a decision card's answer

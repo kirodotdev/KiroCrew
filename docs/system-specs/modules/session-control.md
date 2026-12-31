@@ -1505,11 +1505,16 @@ Inheritance is transitive (a trusted child is itself an eligible creator). A chi
 made by `session_create` or `session_fork`, or revived by its own creator, is
 marked `_posture_inherited` (a fork that conducts is not: its Profile seeds it),
 and so is every restored child with a `created_by`:
-no mode a person set survives a restart. When one slot is set to Normal, Reads
-or Trust, `apply_approval_mode` walks `_created_by` below it, and every
-descendant still marked inherited takes exactly what that slot now carries,
-audited as `mode_change:inherited`. Lowering follows any recorded edge. Raising
-needs a gateway-authored edge (`_lineage_minted` with `_created_by` set at mint,
+no mode a person set survives a restart. When one slot is set to Normal, Reads,
+Approve for me or Trust, `apply_approval_mode` (or the Approve for me route) walks
+`_created_by` below it, and every descendant still marked inherited takes exactly
+what that slot now carries, audited as `mode_change:inherited`. Approve for me is
+a session key, so a child takes it by key: at birth only from a creator turn that
+passes `turn_is_owners`, and later only while it is idle, through its restart: a busy
+child keeps what it holds below Trust, as a busy chat does not take Approve for me
+from its own pick or from All chats, and takes it at the next pick
+(`approve_for_me_lineage`; security.md, "KAS approve-for-me"). Lowering follows
+any recorded edge. Raising needs a gateway-authored edge (`_lineage_minted` with `_created_by` set at mint,
 or the crew log's `creator_of`), a descendant alone on its session with no
 `linked_session_key`, and a person's change (a Bot's Profile write counts as
 one): an app, cron or workflow only lowers. A descendant raised to Trust has its

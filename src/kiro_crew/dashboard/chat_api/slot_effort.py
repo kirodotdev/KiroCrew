@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         LLMProvider,
         _app_cancel_denied,
         _append_session_switch_notice,
+        _apply_inherited_postures,
         _ChatSlot,
         _deny_approval_mode,
         _remember_reasoning_effort_for_restore,
@@ -976,22 +977,31 @@ async def _restart_for_approve_for_me(
     return bool(await _reset_slot_session(state, slot, session_key, skip_if_busy=True))
 
 
-async def end_approve_for_me(state: DashboardState, slots: list[_ChatSlot]) -> None:
+async def end_approve_for_me(
+    state: DashboardState, slots: list[_ChatSlot], caller: str = "dashboard:mode"
+) -> None:
     """Drop the person's approve-for-me on *slots* after another mode was picked.
 
-    The key leaves the record at once. An idle session is restarted, so its next
-    start runs with the engine switch off. A busy one is held off by the turn's
-    owner check: its next call KAS approves cancels the turn, and the next turn
-    writes the option off.
+    The key leaves the record at once, before any await: a newer pick made during a
+    restart below is never undone. Every inheriting worker below then takes what the chat
+    still carries (a lower-only walk): its key goes, and so does a Reads or Trust a busy
+    worker kept below the mode the chat held.
+    An idle session is restarted, so its next start runs with the engine switch off. A
+    busy one is held off by the turn's owner check: its next call KAS approves cancels
+    the turn, and the next turn writes the option off.
     """
     keys = approve_for_me_keys(state)
-    for slot in slots:
-        session_key = effective_session_key(slot)
-        if session_key not in keys:
-            continue
-        keys.discard(session_key)
+    ended = [slot for slot in slots if effective_session_key(slot) in keys]
+    for slot in ended:
+        keys.discard(effective_session_key(slot))
+    for slot in ended:
         try:
-            await _restart_for_approve_for_me(state, slot, session_key)
+            _apply_inherited_postures(state, slot, may_raise=False, audit_caller=lambda _c: caller)
+        except Exception:  # an inherited key whose creator lost the mode counts for nothing
+            logger.warning("Could not lower the workers of slot %s", slot.key, exc_info=True)
+    for slot in ended:
+        try:
+            await _restart_for_approve_for_me(state, slot, effective_session_key(slot))
         except Exception as exc:
             logger.warning(
                 "approve-for-me restart failed for slot %s: %s: %s",
@@ -1013,7 +1023,8 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
     ``mode_disabled_by_policy``) and first puts the slot back to Normal. Either way
     the slot's idle session is restarted so the next message starts its engine with
     the switch set; a running turn refuses with 409 ``turn_in_flight`` and changes
-    nothing.
+    nothing. The workers the slot created that follow its mode follow the change
+    (``approve_for_me_lineage``).
     """
     state: DashboardState = request.app["state"]
     name = request.match_info["slot"]
@@ -1114,11 +1125,53 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             await seed_before_pick(state, [slot])
         keys = approve_for_me_keys(state)
         was_on = session_key in keys
+        picked = slot.key
+
+        def _audit_pick() -> None:
+            try:
+                sel().log_api_access(
+                    caller=named("dashboard:approve_for_me"),
+                    operation=f"mode_change:{mode}",
+                    outcome="enabled" if enabled else "disabled",
+                    resources=picked,
+                )
+            except Exception:
+                logger.warning("SEL audit failed for approve-for-me change", exc_info=True)
+
         if was_on == enabled:
             # Already so: nothing changes, so a running turn is no reason to refuse.
             # A pick of it is still this chat's own (All chats then leaves it alone).
             if enabled:
-                await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick, mode=mode)
+                # A person's own pick: a worker that inherited it stops following, and
+                # that change to its own mode is saved first, then audited.
+                inherited = getattr(slot, "_posture_inherited", False) is True
+                if inherited and not await mode_scope.save_widening(
+                    state, [slot], mode, owner_set=True, pick=undo_pick, makes_own=True
+                ):
+                    undo_pick()
+                    return mode_scope.not_saved_response()
+                if admitted is not None and not admitted():
+                    # A revoke during the waits above: the mode does not become its own.
+                    undo_pick()
+                    return teammate_access_ended()
+                if session_key not in keys or not undo_pick.is_newest():
+                    # Its creator's change, or a newer pick here, took the mode meanwhile.
+                    undo_pick()
+                    return web.json_response(
+                        {"error": "a newer change decides", "code": "pick_superseded"},
+                        status=409,
+                    )
+
+                owner = slot
+
+                def _make_own() -> None:
+                    _apply_inherited_postures(state, owner, may_raise=True, audit_caller=named)
+                    if inherited:
+                        _audit_pick()
+
+                await mode_scope.after_pick(
+                    state, slot, owner_set=True, pick=undo_pick, mode=mode, then=_make_own
+                )
                 state.push_slots_update()
             else:
                 # The one it kept over a restart can still be on its way back to it.
@@ -1145,6 +1198,14 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             return False
 
         _stack.push(_undo_on_raise)
+
+        def _walk(*, may_raise: bool = True) -> None:
+            # The workers this chat created that follow its mode take what it holds now.
+            # Only a pick that took effect makes the chat's mode its own and raises.
+            _apply_inherited_postures(state, slot, may_raise=may_raise, audit_caller=named)
+
+        landed = False
+
         if enabled:
             answer = await apply_approval_mode(
                 state,
@@ -1156,10 +1217,14 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 audit_caller=named,
                 still_live=undo_pick.is_newest,
                 admitted=admitted,
+                cascade=False,
             )
             if answer.status != 200:
                 undo_pick()
                 return answer
+            # A pick refused from here leaves the chat on Normal, still following its
+            # creator: its workers are lowered to that and take nothing more.
+            _stack.callback(lambda: None if landed else _walk(may_raise=False))
         if not undo_pick.is_newest():
             # A newer pick in this chat began while this one wrote: it decides.
             undo_pick()
@@ -1169,36 +1234,58 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         if admitted is not None and not admitted():
             undo_pick()
             return teammate_access_ended()
+        from kiro_crew.dashboard.approve_for_me import applies_now
+
+        if enabled and not applies_now(slot):
+            # A policy or a profile bound the chat during the awaits above.
+            undo_pick()
+            return _deny_approval_mode(
+                caller=named("dashboard:approve_for_me"),
+                operation=f"mode_change:{mode}",
+                mode=mode,
+                resource=slot.key,
+            )
         if enabled:
             keys.add(session_key)
         else:
             keys.discard(session_key)
-        if not await _restart_for_approve_for_me(state, slot, session_key):
-            # A turn started after the busy check: put the record back.
+
+        def _put_back() -> None:
             if was_on:
                 keys.add(session_key)
             else:
                 keys.discard(session_key)
             undo_pick()
+
+        try:
+            restarted = await _restart_for_approve_for_me(state, slot, session_key)
+        except BaseException:
+            # Before the walk on the way out, so it reads the mode the chat ends on.
+            _put_back()
+            raise
+        if not restarted:
+            # A turn started after the busy check: put the record back.
+            _put_back()
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
         if not enabled:
             chat_trust_restart.note_mode_pick(state, slot, "normal")
-    try:
-        sel().log_api_access(
-            caller=named("dashboard:approve_for_me"),
-            operation=f"mode_change:{mode}",
-            outcome="enabled" if enabled else "disabled",
-            resources=slot.key,
-        )
-    except Exception:
-        logger.warning("SEL audit failed for approve-for-me change", exc_info=True)
+            _walk()
+        landed = True
+    _audit_pick()
     from kiro_crew.dashboard import mode_scope
 
-    # A pick in this chat: its own, recorded for a restart, and it ends its own YOLO.
+    # A pick in this chat: its own, recorded for a restart, and it ends its own YOLO. One
+    # walk, from the mode the chat ends on, once its YOLO ended: only an idle worker takes
+    # the mode, and a busy one keeps what it holds below Trust.
     await mode_scope.after_pick(
-        state, slot, owner_set=True, pick=undo_pick, mode=mode if enabled else "normal"
+        state,
+        slot,
+        owner_set=True,
+        pick=undo_pick,
+        mode=mode if enabled else "normal",
+        then=_walk if enabled else None,
     )
     state.push_slots_update()
     logger.info("Slot %s approve_for_me switched to %s", name, enabled)

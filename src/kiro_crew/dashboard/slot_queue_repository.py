@@ -207,13 +207,15 @@ def stamp_approval_opener(owner: Any, queue_id: str, opener: str) -> None:
 
 def batch_live_sender(consumed: list[dict[str, Any]]) -> str:
     """The one :data:`LIVE_SENDER_KEY` behind every entry of *consumed* the owner did not
-    write; empty when they name two, or one names none."""
-    senders = {
+    write; empty when they name two, or one names none. It keeps the facts of the sending
+    turn only when every entry's sender carries them (``approve_for_me_lineage``)."""
+    from kiro_crew.dashboard.approve_for_me_lineage import batch_sender
+
+    return batch_sender(
         item.get(LIVE_SENDER_KEY, "")
         for item in consumed
         if item.get("_directive_owner_origin") is not True
-    }
-    return senders.pop() if len(senders) == 1 else ""
+    )
 
 
 def source_channels_of(item: Any) -> tuple[str, ...]:

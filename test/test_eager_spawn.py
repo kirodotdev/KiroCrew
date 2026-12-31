@@ -717,11 +717,13 @@ class TestEagerSpawn:
         lands before the start registers finds no session to restart, so the start must
         not stay: the chat would show the mode and its engine would not have it. A pick
         of Trust, YOLO or Normal where the mode was off needs no new engine."""
-        from kiro_crew.dashboard import mode_scope
+        from kiro_crew.dashboard import approve_for_me, mode_scope
         from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
         from kiro_crew.dashboard.chat_api.slot_effort import end_approve_for_me
 
         monkeypatch.setattr(mode_scope, "approve_for_me_eligible", AsyncMock(return_value=True))
+        # And the same checks asked again before the key goes in.
+        monkeypatch.setattr(approve_for_me, "applies_now", lambda _slot: True)
         slot = _ChatSlot("t1")
         state = _mock_state(slot)
         state.sessions.get_provider = MagicMock(return_value=None)

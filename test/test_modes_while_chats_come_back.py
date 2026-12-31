@@ -572,6 +572,7 @@ async def test_a_refused_press_leaves_a_press_whose_mode_had_ended_before_it(
         assert (await _post(client, "/api/chat/all-chats-mode", mode="normal"))[0] == 500
 
     monkeypatch.setattr(mode_scope, "approve_for_me_eligible", _always)
+    monkeypatch.setattr(approve_for_me, "applies_now", lambda _slot: True)
     after = await _press_then(home, monkeypatch, _refused, first=first, before=ended_once)
     assert after == [first] * 3
 
@@ -830,6 +831,7 @@ async def test_yolo_for_the_whole_gateway_stays_on_when_an_older_press_ends(
     """It was turned on after the press, and the chats have the pressed mode under it, as on
     a gateway whose chats were all back. Approve for me it ends in every chat."""
     monkeypatch.setattr(mode_scope, "approve_for_me_eligible", _always)
+    monkeypatch.setattr(approve_for_me, "applies_now", lambda _slot: True)
     await _previous_process(home, b="trust")
     state = next_start(home)
     async with HeldRestore(state, monkeypatch, at=B) as held, _client(state) as client:
@@ -864,6 +866,7 @@ async def test_yolo_turned_on_while_a_press_of_approve_for_me_is_finished_ends_i
         return True
 
     monkeypatch.setattr(mode_scope, "approve_for_me_eligible", _yolo_first)
+    monkeypatch.setattr(approve_for_me, "applies_now", lambda _slot: True)
     async with HeldRestore(state, monkeypatch, at=B) as held, _client(state) as client:
         answer = await _post(client, "/api/chat/all-chats-mode", mode="approve_for_me")
         assert answer[0] == 200

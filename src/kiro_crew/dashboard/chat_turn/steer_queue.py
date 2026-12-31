@@ -597,8 +597,12 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             _meta[COMMANDS_OFF_META_KEY] = True
         # A teammate's words in a session are the owner's (``is_teammate_session``).
         _rights = _owner or (bool(_teammate) and is_teammate_session(slot))
+        # The creator's own steer that alone ended the turn's chat mode keeps its proof.
+        from kiro_crew.dashboard import approve_for_me_lineage
+
+        _proved = approve_for_me_lineage.steer_proved(slot, _meta.get(LIVE_SENDER_KEY, ""))
         if another_persons(_origin, _owner, _channel, _rights) or (
-            not _rights and getattr(slot, "_turn_foreign_steered", False) is True
+            not _rights and getattr(slot, "_turn_foreign_steered", False) is True and not _proved
         ):
             # Another person's words take no chat mode as their own turn either: a dashboard
             # user's, or, in a turn such words reached, any text that is not the owner's.

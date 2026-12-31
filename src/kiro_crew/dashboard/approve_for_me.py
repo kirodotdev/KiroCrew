@@ -18,7 +18,11 @@ while all of these hold:
   unattended, cron, channel-born, channel-linked or mirrored to Slack), and a
   running turn on it is one the owner sent with no channel text in it
   (:func:`kiro_crew.dashboard.deny_override.turn_is_owners`): the same lines the
-  deny-floor override draws;
+  deny-floor override draws. A worker's turn also passes as its verified creator's
+  live send, from a creator turn that held those rights, while the creator still
+  holds the mode (``approve_for_me_lineage.creator_turn_passes``);
+* a key a worker inherited counts only while every creator above it still holds the
+  mode (``approve_for_me_lineage.inherited_key_holds``);
 * no governance profile could bind the session's calls (its surface's, or the
   task bind of a slot's agent: :func:`profile_binds`);
 * no slot on that session holds Trust, Reads or a reaching YOLO grant, under
@@ -88,10 +92,27 @@ def _slot_asks_nobody(slot: Any) -> bool:
     return running_asks_nobody(slot)
 
 
-def _picked_slots(state: DashboardState, session_key: str) -> list[Any]:
+def _inherited_key_holds(state: DashboardState, slot: Any) -> bool:
+    from kiro_crew.dashboard.approve_for_me_lineage import inherited_key_holds
+
+    return inherited_key_holds(state, slot)
+
+
+def _turn_keeps_it(state: DashboardState, slot: Any) -> bool:
+    """The owner's turn, or a worker's turn that runs its creator's send."""
+    if turn_is_owners(slot):
+        return True
+    from kiro_crew.dashboard.approve_for_me_lineage import creator_turn_passes
+
+    return creator_turn_passes(state, slot)
+
+
+def _picked_slots(state: DashboardState, session_key: str, *, lineage: bool = True) -> list[Any]:
     """The slots on *session_key* while the owner's pick stands on every one, else none.
 
     What holds between turns too: who sent the turn that runs now is not read here.
+    *lineage* False skips the check that an inherited key's creators still hold it, for
+    that check's own walk up the creators.
     """
     if not approve_for_me_permitted():
         return []
@@ -115,28 +136,48 @@ def _picked_slots(state: DashboardState, session_key: str) -> list[Any]:
             return []
         if slot._trust or slot._trust_reads or slot._trust_scope:
             return []
+        if lineage and not _inherited_key_holds(state, slot):
+            return []
         if yolo and state.yolo_reaches(slot):
             return []
         slots.append(slot)
     return slots
 
 
-def owner_allows(state: DashboardState, session_key: str) -> bool:
-    """Whether *session_key*'s approve-for-me may stay on. Memory reads only."""
-    slots = _picked_slots(state, session_key)
+def owner_allows(
+    state: DashboardState, session_key: str, *, static_only: bool = False, lineage: bool = True
+) -> bool:
+    """Whether *session_key*'s approve-for-me may stay on. Memory reads only.
+
+    *static_only* skips the checks of a running turn, a card's turn included, to ask
+    whether a creator still holds the mode it hands on (``approve_for_me_lineage.hands_on``):
+    a card's turn holds the chat's own mode off while it runs, never the mode it hands
+    its workers. *lineage* is :func:`_picked_slots`'s.
+    """
+    slots = _picked_slots(state, session_key, lineage=lineage)
     if not slots:
         return False
+    if static_only:
+        return True
     sessions = state.sessions
     target = sessions._fold_key(session_key) if sessions is not None else session_key
     if card_send.card_turn_running(session_key) or card_send.card_turn_running(target):
         return False
     for slot in slots:
-        if getattr(slot, "running", False) and not turn_is_owners(slot):
+        if getattr(slot, "running", False) and not _turn_keeps_it(state, slot):
             return False
         if _slot_asks_nobody(slot):
             # Only while the turn runs: between turns the owner's own choice holds.
             return False
     return True
+
+
+def applies_now(slot: Any) -> bool:
+    """Whether the policy still permits Approve for me on *slot* and no governance profile
+    binds its session or agent: the checks a config change can move during an await.
+    Asked right before a key goes in, after any await since they were first read."""
+    agent = getattr(slot, "agent", "") or ""
+    return approve_for_me_permitted() and not profile_binds(effective_session_key(slot), agent)
 
 
 def reads_on(state: DashboardState, session_key: str) -> bool:

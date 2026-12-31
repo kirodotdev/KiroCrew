@@ -587,6 +587,18 @@ class SessionTreeProjection:
                 self._created = (self._nodes, dict(found))
         return found
 
+    def creator_record(self, slot: str) -> str:
+        """:meth:`created`'s creator of *slot* alone, ``""`` for none. No I/O, and no scan:
+        only the map :meth:`created` built for the tree as it stands answers. While none
+        is built (a change since), it answers ``""``, so a caller that trusts a creator
+        on this answer withholds what it would hand on."""
+        with self._lock:
+            if self._nodes is not None and self._created is not None:
+                if self._created[0] is self._nodes:
+                    held = self._created[1].get(slot)
+                    return held[0] if held else ""
+        return ""
+
     # ── the delta ──────────────────────────────────────────────────────────
 
     def apply(self, record: OpenedRecord) -> None:
@@ -1266,6 +1278,22 @@ def creator_of(slot: str) -> str:
         log_exception_text(logger, logging.DEBUG, "session tree creator could not be read")
         return ""
     return held[0] if held else ""
+
+
+def recorded_creator(slot: str) -> str:
+    """:func:`creator_of` read as one lookup (:meth:`SessionTreeProjection.creator_record`),
+    for a caller that asks on a hot path: ``""`` while no creator map is built for the
+    tree as it stands. No I/O."""
+    if not slot:
+        return ""
+    try:
+        proj = projection()
+        if not proj.seeded_for_current_store:
+            return ""
+        return proj.creator_record(slot)
+    except Exception:  # pragma: no cover -- defensive; a read must not fail a turn
+        log_exception_text(logger, logging.DEBUG, "session tree creator could not be read")
+        return ""
 
 
 def slot_lineage(slot: str, head_sid: str) -> "frozenset[str]":

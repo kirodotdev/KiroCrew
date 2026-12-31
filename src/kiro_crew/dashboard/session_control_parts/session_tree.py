@@ -11,7 +11,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.crew_log import emit as crew_log_emit
-from kiro_crew.dashboard import yolo_lineage
+from kiro_crew.dashboard import approve_for_me_lineage, yolo_lineage
 from kiro_crew.dashboard.chat_fork import (
     _FORK_DIRECTION_HEAD,
     ForkResult,
@@ -103,6 +103,7 @@ async def fork_session(
     folder_id: str = "",
     at_message_index: int | None = None,
     caller_fenced: bool | None = None,
+    caller_turn: approve_for_me_lineage.CreatorTurn | None = None,
 ) -> dict[str, Any]:
     """Open a new session that CARRIES a transcript: the dashboard's Fork, for an agent.
 
@@ -437,6 +438,12 @@ async def fork_session(
         # (``approval_inheritance``; that walk passes over a Bot's workers). A fork
         # its Profile seeds holds the Profile's mode, not the caller's.
         child._posture_inherited = not seeded_from_profile
+        # Its creator's Approve for me, as a created worker takes it, before it is published.
+        posture["approve_for_me"] = not seeded_from_profile and (
+            approve_for_me_lineage.inherit_at_birth(
+                state, child, live_caller, fork_cfg, caller_turn, audit=False
+            )
+        )
         if clean_title:
             child.title = clean_title
             child._titled = True
@@ -451,6 +458,10 @@ async def fork_session(
         elif folder_id:
             child.folder_id = folder_id
 
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    # The config the fork's harness is selected under, read off the loop for ``_stamp``.
+    fork_cfg = await asyncio.to_thread(KiroCrewConfig.load)
     result = await fork_slot(
         state,
         fork_source,
@@ -471,6 +482,12 @@ async def fork_session(
         audit_operation="session_control.fork",
         stamp=_stamp,
         recheck=_recheck,
+        # Its Approve for me is audited once the fork stands (a withdrawn one gives it back).
+        committed=lambda child: (
+            approve_for_me_lineage.audit_birth(child, caller_key, caller_turn)
+            if posture.get("approve_for_me")
+            else None
+        ),
         # Like agent ``session_create``: un-hide only a folder the agent named.
         # An inherited folder the user hid stays hidden; the sidebar still
         # draws it while it holds the active session.

@@ -465,7 +465,17 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
             # A recovery goes on with the work of the turn before it, an outside one's too.
             end_outside_mark(state, slot, turn.message)
         _vouched = creator_vouches(state, slot, turn._live_sender_key)
-        turn._vouched_sender = turn._live_sender_key if _vouched else ""
+        from kiro_crew.dashboard.approve_for_me_lineage import CreatorSend, note_turn_sender
+
+        # A creator's send from its owner turn is carried on for Approve for me, whatever
+        # the creator's wake mark says; each reader asks its own question of it again.
+        turn._vouched_sender = (
+            turn._live_sender_key
+            if _vouched or isinstance(turn._live_sender_key, CreatorSend)
+            else ""
+        )
+        _outside = opener_is_outside(turn)
+        note_turn_sender(slot, "" if _outside else turn._vouched_sender)
         note_turn_opener(
             slot,
             _crew_log_actor,
@@ -473,7 +483,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
             background=_kas_wake_turn,
             creator_sent=_vouched,
             teammate_sent=slot._turn_teammate_sent,
-            outside_text=opener_is_outside(turn),
+            outside_text=_outside,
         )
         if _kas_wake_turn and wake_withholds_grants(slot):
             # A job's wake follows the chat's mode where it takes the chat's grants.

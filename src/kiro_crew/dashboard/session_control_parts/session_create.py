@@ -26,7 +26,7 @@ from kiro_crew.config.sections import (
     worker_session_defaults,
 )
 from kiro_crew.crew_log import emit as crew_log_emit
-from kiro_crew.dashboard import yolo_lineage
+from kiro_crew.dashboard import approve_for_me_lineage, yolo_lineage
 from kiro_crew.dashboard.approval_inheritance import inherit_posture
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound
 from kiro_crew.dashboard.chat_folders import (
@@ -168,6 +168,7 @@ async def create_session(
     backend: str | None = None,
     trigger_skills: object = None,
     context_withheld: frozenset[str] = frozenset(),
+    caller_turn: approve_for_me_lineage.CreatorTurn | None = None,
 ) -> dict[str, Any]:
     """Open a new session in the caller's workspace, persisted at birth.
 
@@ -1613,10 +1614,14 @@ async def create_session(
                     state._slots.pop(slot.key, None)
                 if birth_persisted and pct_override is not None:
                     _seed_live_pct()
+                if birth_persisted and not profile_worker:  # the birth stands: its grant too
+                    approve_for_me_lineage.grant_birth(state, slot, caller_key, cfg, caller_turn)
                 state.push_slots_update()
                 raise
             if pct_override is not None:
                 _seed_live_pct()
+        if not profile_worker:  # its creator's Approve for me, once its birth is on disk
+            approve_for_me_lineage.grant_birth(state, slot, caller_key, cfg, caller_turn)
         if profile_worker:
             from kiro_crew.dashboard.crewmate_approval import seed_new_worker
 

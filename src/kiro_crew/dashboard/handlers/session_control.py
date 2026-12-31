@@ -20,7 +20,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import conductor_patrol
-from kiro_crew.dashboard import ready_worker
+from kiro_crew.dashboard import approve_for_me_lineage, ready_worker
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import session_control_queue as scq
 from kiro_crew.dashboard import session_control_replay
@@ -57,6 +57,10 @@ _MEMBER_ADMITTED = "session_control_member_admitted"
 # :func:`_note_sender` and read back by :func:`_carried_clean`, on the routes that
 # deliver the caller's text.
 _SENDER_CLEAN = "session_control_sender_clean"
+#: What the calling chat's running turn hands on, kept when the call arrived (``_note_caller_turn``).
+_CALLER_TURN = "session_control_caller_turn"
+#: Whether the calling chat's text is outside the crew, kept with it (``_note_caller_turn``).
+_CALLER_OUTSIDE = "session_control_caller_outside"
 
 
 def _carried_fence(request: web.Request) -> bool | None:
@@ -85,6 +89,34 @@ def _note_sender(request: web.Request) -> None:
 def _carried_clean(request: web.Request) -> bool:
     """``send_to_target``'s ``sender_clean``, as it stood when the call arrived."""
     return request.get(_SENDER_CLEAN) is True
+
+
+def _note_caller_turn(request: web.Request) -> None:
+    """Keep what the calling chat's running turn hands on, before the route's first await,
+    so a later turn of the caller's never answers for this call
+    (``approve_for_me_lineage.entry_turn``)."""
+    state = request.app.get("state")
+    caller = _read_session_key(request)
+    request[_CALLER_TURN] = approve_for_me_lineage.entry_turn(state, caller)
+    try:
+        from kiro_crew.dashboard.outside_text import sender_is_outside
+
+        request[_CALLER_OUTSIDE] = sender_is_outside(state, caller)
+    except Exception:  # noqa: BLE001 -- unreadable: the send reads it at its own entry
+        logger.debug("Could not read whether the caller's text is the crew's", exc_info=True)
+
+
+def _caller_turn(request: web.Request) -> Any:
+    """The calling turn :func:`_note_caller_turn` kept, for the session-control call; None
+    (nothing handed on) when none was kept."""
+    return request.get(_CALLER_TURN)
+
+
+def _caller_outside(request: web.Request) -> bool | None:
+    """``send_to_target``'s ``outside_text`` as :func:`_note_caller_turn` kept it, or None
+    for the send to read at its own entry."""
+    kept = request.get(_CALLER_OUTSIDE)
+    return kept if isinstance(kept, bool) else None
 
 
 async def _private_caller_refusal(request: web.Request) -> web.Response | None:
@@ -376,7 +408,10 @@ async def _deliver_first_message(
             message=message,
             caller_fenced=_carried_fence(request),
             via="session_create",
+            # The turn that asked for the create, read when the request arrived.
+            outside_text=_caller_outside(request),
             sender_clean=_carried_clean(request),
+            caller_turn=_caller_turn(request),
         )
     except sc.SessionControlError as exc:
         return {"delivery_error": {"error": exc.message, "code": exc.code}}
@@ -473,6 +508,7 @@ async def api_session_control_create(request: web.Request) -> web.Response:
     second session (``session_control_replay``).
     """
     _note_sender(request)
+    _note_caller_turn(request)
     mark_session_control_path(request, "unknown")
     # Read before any await: whose ask this create is (``yolo_lineage``).
     yolo = yolo_lineage.ask(request.app.get("state"), _read_session_key(request))
@@ -599,6 +635,7 @@ async def _create(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Re
                 caller_session_key=_read_session_key(request),
                 title=title,
                 dry_run=dry_run,
+                caller_turn=_caller_turn(request),
                 **asked,
             )
     except sc.SessionControlError as exc:
@@ -682,6 +719,7 @@ async def api_session_control_fork(request: web.Request) -> web.Response:
     """
     # Read before any await: whose ask this fork is (``yolo_lineage``).
     yolo = yolo_lineage.ask(request.app.get("state"), _read_session_key(request))
+    _note_caller_turn(request)
     refused = await _require_internal(request)
     if refused is not None:
         return refused
@@ -713,6 +751,7 @@ async def _fork(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Resp
             folder_id=str(body.get("folder_id") or ""),
             at_message_index=at_index,
             caller_fenced=_carried_fence(request),
+            caller_turn=_caller_turn(request),
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)
@@ -1073,6 +1112,7 @@ async def api_session_control_close(request: web.Request) -> web.Response:
 @_counted("revive")
 async def api_session_control_revive(request: web.Request) -> web.Response:
     """POST /api/session-control/revive — bring an archived session back (mirror of close)."""
+    _note_caller_turn(request)
     refused = await _require_internal(request)
     if refused is not None:
         return refused
@@ -1086,6 +1126,7 @@ async def api_session_control_revive(request: web.Request) -> web.Response:
             caller_session_key=_read_session_key(request),
             target=_target(body),
             folder_id=str(body.get("folder_id") or ""),
+            caller_turn=_caller_turn(request),
             caller_fenced=_carried_fence(request),
         )
     except sc.SessionControlError as exc:
@@ -1138,6 +1179,7 @@ async def api_session_control_send(request: web.Request) -> web.Response:
     second delivery (``session_control_replay``).
     """
     _note_sender(request)
+    _note_caller_turn(request)
     mark_session_control_path(request, "unknown")
     refused = await _require_internal(request)
     if refused is not None:
@@ -1177,6 +1219,7 @@ async def _send(request: web.Request) -> web.Response:
             _read_session_key(request),
             _target(body),
             caller_fenced=_carried_fence(request),
+            caller_turn=_caller_turn(request),
         )
         # Before the delivery, which can still be refused: the worker is open either way.
         patrol = (
@@ -1198,7 +1241,9 @@ async def _send(request: web.Request) -> web.Response:
             message=message,
             steer=steer,
             caller_fenced=_carried_fence(request),
+            outside_text=_caller_outside(request),
             sender_clean=_carried_clean(request),
+            caller_turn=_caller_turn(request),
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)

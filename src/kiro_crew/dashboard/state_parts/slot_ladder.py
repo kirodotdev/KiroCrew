@@ -601,6 +601,13 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # session reads (`handlers_instances_crew_reads`), whose peer transcripts
     # only the owner may see.
     self._turn_owner_sent = False
+    # The live send from the chat's verified creator the running turn runs, when the
+    # creator's turn held the owner's turn rights (``approve_for_me_lineage.CreatorSend``).
+    # Set and cleared where `_turn_owner_sent` is.
+    self._turn_creator_sent = None
+    # Who made the latest inherited-mode walk from this chat: a raise it started lands
+    # under that caller (``approve_for_me_lineage.raise_idle``).
+    self._approve_for_me_walk_caller = ""
     # Whether the RUNNING turn is a Shared Crew teammate's in a session (not a
     # Bot's chat): it gets the owner's turn rights (`deny_override.turn_is_owners`,
     # the decision record "a Shared Crew teammate gets the owner's permission settings and turn rights in a session")
