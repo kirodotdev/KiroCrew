@@ -7,8 +7,8 @@ front page. The rules are in ``docs/decisions/README.md``; this gate
 enforces the one that can be checked without reading:
 
     every ``docs/decisions/*.md`` present at the base ref, except ``README.md``,
-    must exist at head byte-identical, except that an entry with no
-    ``Summary:`` line may get one
+    must exist at head byte-identical, except that an entry dated before
+    ``SUMMARY_FROM`` with no ``Summary:`` line may get one
 
 A deleted entry, a renamed entry and an edited entry all fail. A summary that is
 there is as fixed as the rest: it is never changed, removed or added twice. A new
@@ -24,7 +24,7 @@ ledger. Head entries are checked without following links before their bytes are
 read. The README's bytes may change because it holds the rules, not a decision.
 
 A new entry also needs a one-line ``Summary:`` in its header, because readers find
-an entry by searching those lines. An entry dated before ``SUMMARY_FROM`` only gets
+an entry by searching those lines. A missing summary before ``SUMMARY_FROM`` only gets
 a warning, so a pull request that was open when the rule arrived does not fail.
 
 The head side judges what Git would commit, not everything the directory holds.
@@ -254,18 +254,20 @@ def entries_in_tree(root: Path) -> dict[str, bytes]:
     return found
 
 
-def _summary(content: bytes) -> re.Match[bytes] | None:
-    """The one-line ``Summary:`` above the first section of an entry."""
-    return SUMMARY_RE.search(content.split(b"\n## ")[0])
+def _summary(content: bytes) -> tuple[int, re.Match[bytes] | None]:
+    """Count header Summary: lines and match the sole line if it is valid."""
+    header = re.split(rb"^## ", content, maxsplit=1, flags=re.M)[0]
+    count = len(re.findall(rb"^Summary:", header, re.M))
+    return count, SUMMARY_RE.search(header) if count == 1 else None
 
 
 def only_adds_summary(old: bytes, new: bytes) -> bool:
-    """Whether ``new`` is ``old`` plus the ``Summary:`` line that ``old`` lacked."""
-    line = _summary(new)
-    if line is None or re.search(rb"^Summary:", old.split(b"\n## ")[0], re.M):
+    """Whether removing the sole valid summary restores the old entry exactly."""
+    _, line = _summary(new)
+    if line is None or _summary(old)[0]:
         return False
-    end = new.find(b"\n", line.start()) + 1
-    return new[: line.start()] + new[end:] == old
+    end = new.find(b"\n", line.start())
+    return new[: line.start()] + (new[end + 1 :] if end != -1 else b"") == old
 
 
 def compare(base: dict[str, bytes], head: dict[str, bytes]) -> list[str]:
@@ -294,22 +296,15 @@ def compare(base: dict[str, bytes], head: dict[str, bytes]) -> list[str]:
                     f"{DECISIONS_DIR}/{name} is GONE. An entry is never deleted; a "
                     f"change of mind is a new entry with a 'Supersedes:' line."
                 )
-        elif head[name] != content and not only_adds_summary(content, head[name]):
+        elif head[name] != content and not (
+            name < SUMMARY_FROM and only_adds_summary(content, head[name])
+        ):
             problems.append(
                 f"{DECISIONS_DIR}/{name} was EDITED. An entry is never edited after it "
-                f"is written, except to add a 'Summary:' line it lacks; a change of mind is "
-                f"a new entry with a 'Supersedes:' line."
+                f"is written, except to add a 'Summary:' line that an entry dated before "
+                f"{SUMMARY_FROM} lacks; a change of mind is a new entry with a 'Supersedes:' line."
             )
     return problems
-
-
-def without_summary(base: dict[str, bytes], head: dict[str, bytes]) -> list[str]:
-    """New dated entries with no one-line ``Summary:`` above their first section."""
-    return [
-        name
-        for name in sorted(head.keys() - base.keys())
-        if name.startswith("20") and _summary(head[name]) is None
-    ]
 
 
 def enforce(root: Path, base_ref: str) -> int:
@@ -350,16 +345,22 @@ def enforce(root: Path, base_ref: str) -> int:
         )
         return 1
 
-    late = False
-    for name in without_summary(base, head):
-        late = late or name >= SUMMARY_FROM
+    failed = False
+    for name in sorted(head.keys() - base.keys()):
+        if not name.startswith("20"):
+            continue
+        count, line = _summary(head[name])
+        if line is not None:
+            continue
+        error = count > 0 or name >= SUMMARY_FROM
+        failed |= error
+        reason = "needs exactly one nonempty, unwrapped" if count else "is missing its"
         print(
-            f"::{'error' if name >= SUMMARY_FROM else 'warning'}::decision-ledger-history: "
-            f"{DECISIONS_DIR}/{name} has no one-line 'Summary:' in its header. Say the "
-            "decision in one or two sentences, with the words people search for.",
+            f"::{'error' if error else 'warning'}::decision-ledger-history: "
+            f"{DECISIONS_DIR}/{name} {reason} 'Summary:' line in its header.",
             file=sys.stderr,
         )
-    if late:
+    if failed:
         return 1
 
     print(
@@ -475,6 +476,10 @@ def _self_test() -> int:
             ("another added line is caught", bare, title + b"Note: Buttons.\n" + rest, True),
         )
     ]
+    late_name = f"{SUMMARY_FROM}-a.md"
+    summary_cases.append(
+        ("a late entry cannot gain a summary", {late_name: bare}, {late_name: summed}, True)
+    )
     failures: list[str] = []
     compared = [(name, base, head, expect) for name, head, expect in cases] + summary_cases
     for name, before, head, expect in compared:
@@ -594,7 +599,7 @@ def _self_test() -> int:
             elif code != 0 or "2 entries" not in report or "intact at head OK" not in report:
                 failures.append(f"head {shape}: content Git would not commit failed: {report!r}")
 
-    # A new entry needs a one-line summary in its header; an early date only warns.
+    # A new entry needs a one-line summary in its header; only a missing early summary warns.
     late, early = f"{SUMMARY_FROM}-a-third.md", "2026-12-31-a-third.md"
     for name, text, code_wanted, said in (
         (late, b"# Third\n\nSummary: Said once.\nDecided by: A Person\n", 0, ""),
@@ -603,6 +608,10 @@ def _self_test() -> int:
         (late, b"# Third\n\nSummary: Said on\ntwo lines.\n\n## Why\n", 1, "::error::"),
         (late, b"# Third\n\n## Why\n\nSummary: Too late.\n\n", 1, "::error::"),
         (early, entry, 0, "::warning::"),
+        (early, twice, 1, "::error::"),
+        (early, title + b"Summary: \n" + rest, 1, "::error::"),
+        (early, title + b"Summary: First\nsecond.\n" + rest, 1, "::error::"),
+        (late, twice, 1, "::error::"),
     ):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -161,9 +161,6 @@ ENTRY_POINT_DOCS: tuple[str, ...] = (
 UNCURATED_PREFIXES: tuple[str, ...] = (
     "docs/task-specs/",
     "docs/archive/",
-    # A decision entry carries its own summary and is found by search, so no index
-    # lists it.
-    "docs/decisions/2",
     # Example app trees are curated by their own app README, and a SKILL.md is a
     # skill definition rather than documentation, so a leaf skill directory gets no
     # index of its own.
@@ -894,6 +891,9 @@ def check_reachability(root: Path, docs: list[Path], findings: Findings) -> None
     for doc in docs:
         rel_doc = _rel(doc, root)
         if doc.name in INDEX_NAMES or _is_uncurated(rel_doc):
+            continue
+        # Dated decisions are found by searching their summaries.
+        if re.fullmatch(r"docs/decisions/20\d{2}-\d{2}-\d{2}-[^/]+\.md", rel_doc):
             continue
         if doc.resolve() in linked:
             continue

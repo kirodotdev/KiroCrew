@@ -25,10 +25,11 @@ entry.
 2. **Entries are immutable.** An entry is never edited, renamed or deleted.
    `scripts/check_decisions_history.py` enforces this in Fast Gate (the
    `decision-ledger-history` step of its `source-gates` job): every entry present at the base of a pull
-   request must exist at its head byte-identical. One addition is allowed: an
-   entry without a `Summary:` line may get one, once; after that the line is as
-   fixed as the rest. New entries are always allowed and need a `Summary:` line;
-   this README is free to change.
+   request must exist at its head byte-identical. An entry dated before 2027-01-08 may gain
+   a missing `Summary:` line once. New entries need exactly one nonempty `Summary:`
+   line in the header. A duplicate, empty or wrapped summary fails at any date.
+   A missing summary only warns for entries dated before 2027-01-08.
+   This README is free to change.
 3. **A change of mind is a new entry** that names the one it replaces on a
    `Supersedes:` line. It is written by a maintainer, or quotes one, and it
    ships in its own pull request: the `recorded-decisions-are-not-regressions`
@@ -97,14 +98,14 @@ commands are the same in bash, PowerShell and `cmd`.
    That is a long read, so narrow it to a topic, with one `--and -e` per word:
 
    ```
-   git grep -i -e "^Summary: " --and -e "sidebar" -- "docs/decisions/2*.md"
+   git grep -iF -e "Summary: " --and -e "sidebar" -- "docs/decisions/2*.md"
    ```
 
 2. **Search the full text of every entry**, because a summary can leave out the
    word you know. Try the label, the setting key and the everyday word:
 
    ```
-   git grep -il -e "sidebar" -e "session list" -- "docs/decisions/2*.md"
+   git grep -ilF -e "sidebar" -e "session list" -- "docs/decisions/2*.md"
    ```
 
 Before you rely on an entry, run step 2 with its file name as the word. A later

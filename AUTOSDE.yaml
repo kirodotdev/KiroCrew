@@ -1278,7 +1278,8 @@ custom-rules:
         docs/decisions/ other than README.md. An entry is written once. A
         change of mind is a NEW entry carrying a `Supersedes:` line that names
         the old one, and the old file stays byte-identical. The one exception:
-        an entry without a `Summary:` line may get one, with no other change.
+        an entry dated before 2027-01-08 without a `Summary:` line may get one,
+        with no other change.
         `scripts/check_decisions_history.py` refuses this mechanically in Fast
         Gate, so spend your attention on the next three points; report it only
         if the gate somehow did not.
