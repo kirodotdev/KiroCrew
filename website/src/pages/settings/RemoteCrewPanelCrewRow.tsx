@@ -398,6 +398,9 @@ export function CrewRow({
   const removeLabel = memoryRetry
     ? i18nT('pages.settings.remoteCrewPanel.delete_memory_then_remove', { name: inst.name })
     : i18nT('pages.settings.instancesPanel.remove', { name: inst.name })
+  // The two-step label is long. In a narrow row its buttons may shrink with the
+  // row, and the label wraps inside the button.
+  const retryClass = memoryRetry && (isCloud ? confirmDelete : confirmRemove) ? 'max-w-full text-left' : undefined
   const switchLabel = i18nT('pages.settings.remoteCrewPanel.crew_enabled_named', { name: inst.name })
   const switchOffline = offline(switchLabel)
   // One main action for the row's state. Every other action is in the details.
@@ -501,7 +504,7 @@ export function CrewRow({
           </div>
         </div>
       </div>
-      <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+      <div className={`flex items-center gap-2 flex-wrap justify-end ${retryClass ? 'min-w-0' : 'shrink-0'}`}>
         {main === 'signin' ? (
           // The sign-in block is in the details; this opens them on it.
           <Btn primary onClick={() => setExpanded(true)} aria-label={i18nT('pages.settings.remoteCrewPanel.sign_in_crew', { name: inst.name })}>
@@ -574,7 +577,7 @@ export function CrewRow({
         ) : isCloud && confirmDelete ? (
           <>
             <Btn danger onClick={() => onDelete(cloudTag, coordsOf(inst))} disabled={!!busy || !online} aria-label={confirmDeleteName} {...guideCaution}
-              {...offline(confirmDeleteName)}>
+              className={retryClass} {...offline(confirmDeleteName)}>
               {/* Names its target on screen, not only to assistive tech: this click
                   terminates an EC2 instance, and "Confirm delete" beside two other
                   rows does not say WHICH. */}
@@ -589,7 +592,7 @@ export function CrewRow({
         ) : !isCloud && confirmRemove ? (
           <>
             <Btn danger onClick={() => onRemove(inst.id)} disabled={!!busy || !online} aria-label={removeLabel}
-              {...offline(removeLabel)}>
+              className={retryClass} {...offline(removeLabel)}>
               <Trash2 className="lucide-inline" /> {removeLabel}
             </Btn>
             <Btn onClick={() => onRequestRemove(null)} disabled={!!busy}>
