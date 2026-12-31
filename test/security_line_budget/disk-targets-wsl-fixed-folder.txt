@@ -1,2 +1,2 @@
-+35
++37
 read_gate_disk_targets refuses when the newest listing of the fixed WSL users folder did not read every profile (paths_wsl_profiles records it in _wsl_unread), and names the scratch override's index files and temp parent separately so they are compared and never walked.
