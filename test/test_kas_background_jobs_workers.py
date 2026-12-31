@@ -437,8 +437,11 @@ def _today(agent: str, key: str) -> str:
     )
 
 
-def _with_job_texts(text: str) -> str:
-    return text.replace(sections.RUNTIME_PROCESS_RULE, sections.JOBS_RUNTIME_PROCESS_RULE).replace(
+def _with_job_texts(text: str, agent: str) -> str:
+    rule = sections.JOBS_RUNTIME_PROCESS_RULE
+    if agent == _CONDUCTOR:
+        rule = sections.JOBS_CONDUCTOR_PROCESS_RULE
+    return text.replace(sections.RUNTIME_PROCESS_RULE, rule).replace(
         sections.WAIT_UNTIL_PID_SENTENCE, sections.JOBS_WAIT_SENTENCE
     )
 
@@ -458,7 +461,8 @@ def test_a_worker_and_a_conductor_with_jobs_are_told_how_a_job_meets_their_repor
     after = _render(agent, "dashboard:chat-r")
     assert after.count(rule) == 1
     # Only the job texts and the rule move.
-    assert after.replace(f"\n\n{rule}", "", 1) == _with_job_texts(_today(agent, "dashboard:chat-r"))
+    today = _today(agent, "dashboard:chat-r")
+    assert after.replace(f"\n\n{rule}", "", 1) == _with_job_texts(today, agent)
     other = (set([sections.JOBS_WORKER_RULE, sections.JOBS_CONDUCTOR_RULE]) - {rule}).pop()
     assert other not in after
 
@@ -479,6 +483,27 @@ def test_a_conductor_with_no_prompt_of_its_own_still_gets_the_rule(conductors, s
         ),
     )
     assert sections.JOBS_CONDUCTOR_RULE in rendered
+
+
+def test_a_conductor_is_not_sent_to_a_call_its_spec_does_not_approve(conductors, setting):
+    """Its spec approves ``schedule`` in advance and not its shell, so a pause that is a job
+    would put an approval card in a patrol nobody watches."""
+    from kiro_crew.agent_parts import spec_grants
+
+    for grants in (
+        spec_grants._CONDUCTOR_CORE_GRANTS,
+        spec_grants._PIPELINE_CONDUCTOR_CORE_GRANTS,
+    ):
+        assert {f"@kirocrew-core/{v}" for v in ("schedule", "list", "cancel")} <= set(grants)
+    rule = sections.JOBS_CONDUCTOR_PROCESS_RULE
+    assert "your own `schedule`: for a check at a time the user set, a pause of any" in rule
+    assert "sleep 180" not in rule and "A pause is a job" not in rule
+    setting(True)
+    assert _start("dashboard:chat-e", _CONDUCTOR) is True
+    assert rule in _render(_CONDUCTOR, "dashboard:chat-e")
+    # A worker's spec approves the whole server.
+    assert _start("dashboard:chat-w", "kirocrew-worker") is True
+    assert sections.JOBS_RUNTIME_PROCESS_RULE in _render("kirocrew-worker", "dashboard:chat-w")
 
 
 def test_a_plain_chat_with_jobs_gets_no_role_rule(setting):

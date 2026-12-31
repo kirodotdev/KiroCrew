@@ -894,7 +894,7 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     fresh = body.get("new", False)
     if not isinstance(fresh, bool):
         return _error("invalid_new", 400)
-    from kiro_crew.dashboard import desktop_run
+    from kiro_crew.dashboard import desktop_chat_defaults, desktop_run
     from kiro_crew.dashboard.chat_delivery import normalize_send_id
 
     send_id = normalize_send_id(body.get("send_id")) or ""
@@ -905,6 +905,37 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     facts = await asyncio.to_thread(agent.read_facts)
     if not facts.computer_use_on:
         return _error(ERR_COMPUTER_USE_OFF, 409)
+    if fresh or agent.current_slot() is None:
+        for _ in range(2):  # once more when what the chat rests on changed meanwhile
+            async with desktop_chat_defaults.opening(agent.state, request) as start:
+                facts = await asyncio.to_thread(agent.read_facts)
+                if not facts.computer_use_on:
+                    return _error(ERR_COMPUTER_USE_OFF, 409)
+                answer = await _take_ask(request, agent, body, send_id, seen, named, facts, start)
+            if answer is not None:
+                return answer
+    # The chat in use, or one on today's defaults: with no start there is always an answer.
+    answer = await _take_ask(request, agent, body, send_id, seen, named, facts)
+    return answer if answer is not None else _error(ERR_BUSY, 409)
+
+
+async def _take_ask(
+    request: web.Request,
+    agent: DesktopAgent,
+    body: dict[str, Any],
+    send_id: str,
+    seen: "tuple[int, int]",
+    named: PromptFront,
+    facts: Facts,
+    start: Any = None,
+) -> web.Response | None:
+    """:func:`api_desktop_agent_ask` once all it reads is there. *start* is what a new chat
+    starts with (``desktop_chat_defaults.Start``), ``None`` for today's defaults. ``None``, with
+    nothing made, when what *start* rests on has changed."""
+    from kiro_crew.dashboard import desktop_chat_defaults, desktop_run
+
+    fresh = body.get("new", False)
+    older = not send_id.startswith(desktop_run.REQUEST_ID_PREFIX)
     # Asked again of the live config once the last wait is over: what the worker read can
     # be old by now. Nothing else runs from here to the answer.
     if (off := await _preview_refusal(request, OP_ASK)) is not None:
@@ -926,8 +957,10 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     slot = current
     created = False
     if slot is None or fresh:
+        if start is not None and not desktop_chat_defaults.still_holds(start):
+            return None
         try:
-            slot = _new_desktop_slot(request)
+            slot = _new_desktop_slot(request, start)
         except ValueError:
             return _error(ERR_BUSY, 409)
         created = True
@@ -1085,19 +1118,33 @@ def _stops_now(request: web.Request) -> tuple[int, int]:
     return (run.stops, run.pauses) if run is not None else (0, 0)
 
 
-def _new_desktop_slot(request: web.Request) -> Any:
-    """A new chat of origin ``desktop_agent``, stamped with the owner as its creator."""
+def _new_desktop_slot(request: web.Request, start: Any = None) -> Any:
+    """A new chat of origin ``desktop_agent``, stamped with the owner as its creator, on what
+    *start* (``desktop_chat_defaults.Start``) says, on today's defaults when ``None``."""
+    from kiro_crew.chat_names import ClearedName
+    from kiro_crew.dashboard.chat_default_mode import seed_panel_chat
+    from kiro_crew.dashboard.desktop_chat_defaults import Start
     from kiro_crew.dashboard.state import SlotOrigin
 
-    state = request.app["state"]
-    slot = state.get_or_create_slot(None, origin=SlotOrigin.DESKTOP_AGENT)
-    try:
-        from kiro_crew.shared_crew.attribution import stamp_creator
-        from kiro_crew.shared_crew.identity import actor_of
+    state, start = request.app["state"], start or Start()
+    if start.key:
+        state.end_slot_construction(start.key)  # held for this chat until now
+    with state.suspend_slots_push():  # the first frame shows the chat as it starts
+        slot = state.get_or_create_slot(
+            ClearedName(start.key) if start.key else None,
+            model=start.model,
+            reasoning_effort=start.effort,
+            origin=SlotOrigin.DESKTOP_AGENT,
+        )
+        if start.mode:
+            seed_panel_chat(state, request, slot, start.mode, order=start.order)
+        try:
+            from kiro_crew.shared_crew.attribution import stamp_creator
+            from kiro_crew.shared_crew.identity import actor_of
 
-        stamp_creator(slot, actor_of(request))
-    except Exception:
-        logger.debug("desktop agent chat creator stamp failed", exc_info=True)
+            stamp_creator(slot, actor_of(request))
+        except Exception:
+            logger.debug("desktop agent chat creator stamp failed", exc_info=True)
     return slot
 
 

@@ -548,6 +548,7 @@ class _Chat(SimpleNamespace):
             "_memory_assignment_from_history": False,
             "workspace": "",
             "agent_kind": "",
+            "_approve_for_me_missed_restarts": 0,
             "app_agent_owner": "",
             "_app": "",
             "_effort_overlay_clear": False,

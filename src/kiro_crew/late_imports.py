@@ -118,6 +118,7 @@ REST_OF_A_TURN = (
     "kiro_crew.apps.agent_turn_limits",
     "kiro_crew.apps.crew_api_grant",
     "kiro_crew.computer_use.desktop_agent",
+    "kiro_crew.dashboard.approval_card_wait",
     "kiro_crew.dashboard.completion_steer",
     "kiro_crew.dashboard.crewmate_worker_reload",
     "kiro_crew.dashboard.decision_cards_busy",
@@ -164,6 +165,7 @@ HELD_JOBS = (
 #: A stop, a restart, an update installed at a start and the overnight one, and the
 #: sign-in check of the request that asks for one.
 THE_END = (
+    "kiro_crew._durable_vouch",
     "kiro_crew.adaptive.controller",
     "kiro_crew.apps.pane_ports",
     "kiro_crew.apps.sandboxed_child_host",

@@ -69,6 +69,7 @@ if TYPE_CHECKING:
         slot_transcript_key,
         string_field_error,
         time,
+        without_a_search,
     )
 
 
@@ -1067,6 +1068,9 @@ async def _resume_slot_from_history_noted(
         if meta and not meta.get("created_at")
         else ""
     )
+    # The checks below read on the loop and search no file. So one that grew or was replaced
+    # since the read above is searched here. For an unchanged one this is a ``stat``.
+    await asyncio.to_thread(state.conversation_log.get_metadata_status, history_key)
     # Re-check after the await: a concurrent resume can publish the slot while we
     # are suspended, and the publish below would skip the ownership gate above.
     resume_outcome = await _live_slot_for_resume(
@@ -1107,8 +1111,10 @@ async def _resume_slot_from_history_noted(
     #
     # The ``get_metadata`` above ran off the loop; this read stays ON the loop, so
     # it adds no suspension point between the re-checks and the publish -- the
-    # property the comment on the awaits above depends on.
-    post_read_meta, meta_readable = state.conversation_log.get_metadata_status(history_key)
+    # property the comment on the awaits above depends on. It searches no file for its
+    # last state line: one that grew or was replaced meanwhile reads as unreadable.
+    with without_a_search():
+        post_read_meta, meta_readable = state.conversation_log.get_metadata_status(history_key)
     # Did this session exist when we looked? Both re-checks below need that, and
     # ``all_messages`` alone is the wrong witness: a METADATA-ONLY session -- a
     # metadata line with no messages, which ``update_metadata`` creates on upsert --
@@ -1259,7 +1265,18 @@ async def _resume_slot_from_history_noted(
                     "member thread agent is pinned", "member_thread_agent_pinned", 409
                 )
             )
-    post_read_meta, post_read_readable = state.conversation_log.get_metadata_status(history_key)
+    unreadable = False
+    with without_a_search():
+        post_read_meta, post_read_readable = state.conversation_log.get_metadata_status(history_key)
+        if not post_read_readable:
+            line = state.conversation_log.metadata_line_state(history_key)
+            unreadable = line != METADATA_LINE_CORRUPT
+    if post_read_readable and not meta_readable:
+        # The two checks above had nothing to compare: this read does it for them.
+        deleted = session_existed and not post_read_meta
+        unreadable = deleted or bool(
+            pre_identity and post_read_meta.get("created_at") != pre_identity
+        )
     if _member_binding is not None and post_read_meta != meta:
         # Identity barrier for the window the binding await opened: the
         # transcript was read at `meta`-time (with `all_messages`), and this
@@ -1285,10 +1302,7 @@ async def _resume_slot_from_history_noted(
     # file can fail them all; an empty line read that way would build the slot
     # without its app, links and effort. A damaged line no retry will read
     # resumes as empty, so the next save can rewrite it.
-    if (
-        not post_read_readable
-        and state.conversation_log.metadata_line_state(history_key) != METADATA_LINE_CORRUPT
-    ):
+    if unreadable:
         if request_app:
             return ResumeOutcome(refusal=_RESUME_APP_NOT_FOUND)
         return ResumeOutcome(

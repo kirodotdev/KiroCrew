@@ -722,6 +722,7 @@ def prefix_rows_after_rotation(
     """
     if not existing_meta or rotation_generation(existing_meta) == generation:
         return None
+    from kiro_crew import history_state_line
     from kiro_crew.history_projection import _split_transcript_head
 
     try:
@@ -737,6 +738,8 @@ def prefix_rows_after_rotation(
         text = data.decode("utf-8", errors="replace")
         lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines(keepends=True)
     del data
+    # A state line is no row, so it takes no place in the count.
+    lines[1:] = [line for line in lines[1:] if not history_state_line.is_line(line)]
 
     def key(row: dict) -> object:
         if mid := row_mid(row):

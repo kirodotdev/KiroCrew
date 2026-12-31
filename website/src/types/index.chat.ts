@@ -1227,6 +1227,9 @@ export interface CrewWorker {
   /** Its direct dispatcher by the lineage the server walks (the parent edge,
    *  `created_by`, the saved creator): the root, a sub-conductor's key, or "". */
   dispatched_by?: string
+  /** Whether Pause all stops it: a turn or a background command of its own runs and
+   *  it waits on nobody. Absent on a closed or remote worker and from an older gateway. */
+  pause_stops?: boolean
   /** Set when remote dispatch placed the worker on another crew: that crew's
    *  display name (else its instance id). Its `key` names no local session, so
    *  the row offers no open, steer or approval. Absent on a local worker. */

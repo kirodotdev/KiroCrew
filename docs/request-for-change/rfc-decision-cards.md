@@ -18,7 +18,8 @@ superseded-by: []
   [#51247](https://github.com/kirodotdev/KiroCrew/pull/51247), and the dashboard's in a second PR on
   top of it, behind the `decision_cards` Feature Preview, off by default. Answers
   [#51244](https://github.com/kirodotdev/KiroCrew/issues/51244). Accepted 2026-12-29 by
-  maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8192371857)).
+  maintainers buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8192371857))
+  and bolichen97 ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8202412093)).
 - Code facts are measured with both PRs applied, on top of `8e6e0e5300` (main, 2026-12-28).
 
 ## Summary
@@ -276,14 +277,22 @@ beside a page header's title where it would cover a field or a button and that p
 `website/src/decisionCards/tray/constants.ts`; the timing of opening is in `pace.ts` and the limits of a swipe in
 `cardSwipe.ts`.
 
-The tray stands over the page and takes no room from it, on a computer and on a phone. It is minimized until the owner
-opens it or, on a computer, a new card comes while they are not using a chat's input box. On a computer a card that comes
-while they are only raises the count, and brings the tray up once they are done. No card does so twice. On a phone a new
-card only raises the count, and the pill grows a little and goes back unless the owner asked for reduced motion.
+**When a new card opens, and the setting for it.** The next two paragraphs are
+[accepted by maintainer buluoray on 2026-12-30](https://github.com/kirodotdev/KiroCrew/pull/62999#issuecomment-8236033458).
 
-The tray has one setting, kept per browser (`traySettings.ts`): which end of the row a new card takes. Its button
-stands under Minimize in the tray. With a card open on a phone or a narrow page it stands at the window's bottom right,
-under the cards, and no card moves it.
+The tray stands over the page and takes no room from it, on a computer and on a phone. It is minimized until the owner
+opens it or, with the second setting below on, a new card comes while they are free: they are not using a chat's input
+box, no draft waits unsent in one on screen, no dialog is open and the page is in view. On a phone the cursor is also in
+no field, no embedded frame has the focus, the keyboard has gone and no finger is on the page. A card that comes while
+they are not free only raises the count, and opens once they are: on a computer or a tablet the tray comes up, on a
+phone the card itself opens. No card does so twice in one browser, except in two windows that are in view at the same
+time; a reload or a reconnect does not make a card new. With that setting off a new card only raises the count. When
+only the count goes up on a phone, the pill grows a little and goes back unless the owner asked for reduced motion.
+
+The tray has two settings, kept per browser (`traySettings.ts`): which end of the row a new card takes, and whether a
+new card opens by itself. Until the owner sets the second, it is on for a computer or a tablet and off for a phone. Their
+button stands under Minimize in the tray. With a card open on a phone or a narrow page it stands at the window's bottom
+right, under the cards, and no card moves it.
 
 A bin stands beside that button, for a question the owner will not answer. It is there only while a card is open, and
 means that card. The first press asks: the key turns red and a red line stands round the card. A second press sends

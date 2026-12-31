@@ -143,6 +143,14 @@ hours does not send it twice. When a retry answers `404 idempotency_result_gone`
 can still wait in the chat, where the chat's items do not show it: within the 24 hours retry
 with the same key, not with a new one. After them the same key sends the message again.
 
+A message sent while a turn runs joins that turn. With `when_busy: 'queue'` in the body it waits
+for a later turn instead. `listQueuedChatMessages` shows what waits, `deleteQueuedChatMessage`
+takes one message back, and `runQueuedChatMessage` runs one now, which stops the running turn.
+After a restart of the gateway a waiting message is `held`: it runs once you run it.
+Resume all or Continue also runs the first one, when Pause all had stopped the chat's turn and
+nothing newer waits. On a Shared Crew gateway with Fair Admission on, a message
+that waited normally runs by itself after the restart.
+
 To stop the running turn, use `cancelChatTurn` (`cancel_chat_turn` in Python and Rust) with
 `{ response_id }`; the chat's stream says how the turn ended.
 
@@ -187,8 +195,9 @@ It writes the spec and every client's generated code. On first use it installs t
 generators pinned in `tools/requirements-gen.txt` into `tools/.venv`, and the pinned
 cargo-typify into `tools/.cargo`.
 
-`test/test_crew_sdk_spec.py` (backend suite) and `.github/workflows/crew-sdk.yml` fail when the
-checked-in client is not what the OpenAPI gives. Never edit generated files by hand.
+The `crew-sdk-drift` job in `.github/workflows/ci.yml` runs `--check` and fails when the spec or a
+checked-in client is not what the OpenAPI gives; `test/test_crew_sdk_spec.py` (backend suite) checks
+the spec alone. Never edit generated files by hand.
 
 ## Test
 

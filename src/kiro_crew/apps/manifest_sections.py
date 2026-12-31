@@ -56,6 +56,12 @@ class CronEntry:
     message: str = ""  # prompt message for the agent
     command: str = ""  # shell command for direct execution (bypasses LLM)
     script: str = ""  # Python callable path (file.py:func) for direct execution (bypasses LLM)
+    # "on_schedule": the job calls the app's own backend.hooks.on_schedule in the
+    # gateway, with no agent, command or script (``cron_service.fields.check_hook_job``).
+    hook: str = ""
+    # The keys a hook entry names that a hook job cannot carry, in manifest order;
+    # reported by validate(), never serialized.
+    hook_refused_keys: list[str] = field(default_factory=list)
     # Extended fields for advanced scheduling
     agent_sequence: list[str] = field(default_factory=list)  # ordered list of agents to run
     env: dict[str, str] = field(default_factory=dict)  # environment variables for the job
@@ -133,6 +139,8 @@ class CronEntry:
             d["command"] = self.command
         if self.script:
             d["script"] = self.script
+        if self.hook:
+            d["hook"] = self.hook
         if self.agent_sequence:
             d["agent_sequence"] = self.agent_sequence
         if self.env:
@@ -285,6 +293,11 @@ class CronEntry:
             enabled_type_invalid=("enabled" in data and not isinstance(data["enabled"], bool)),
         )
         entry.type_invalid_fields = invalid
+        entry.hook = _str_or_flagged("hook", data.get("hook"))
+        if entry.hook:
+            from kiro_crew.cron_service.fields import HOOK_JOB_REFUSED_FIELDS
+
+            entry.hook_refused_keys = [k for k in HOOK_JOB_REFUSED_FIELDS if k in data]
         return entry
 
     def script_spec_error(self) -> str:
@@ -594,6 +607,9 @@ class HooksConfig:
     #: one of the app's ``sessionCreateItems`` rows created
     #: (``dashboard/app_title_notice.py``).
     on_session_title_ready: str = ""  # e.g. "backend.hooks:on_title_ready"
+    #: Called with ``(ctx, event)`` by each run of the app's hook cron jobs
+    #: (``"hook": "on_schedule"``, ``cron_service/service/run_execution.py``).
+    on_schedule: str = ""  # e.g. "backend.watch:on_schedule"
 
     # Validation pattern: dotted identifiers separated by colon
     _HOOK_PATH_RE = re.compile(
@@ -609,6 +625,7 @@ class HooksConfig:
             "on_shutdown",
             "on_browser_media_ended",
             "on_session_title_ready",
+            "on_schedule",
         ):
             value = getattr(self, field_name)
             if value and not self._HOOK_PATH_RE.match(value):
@@ -630,6 +647,8 @@ class HooksConfig:
             d["on_browser_media_ended"] = self.on_browser_media_ended
         if self.on_session_title_ready:
             d["on_session_title_ready"] = self.on_session_title_ready
+        if self.on_schedule:
+            d["on_schedule"] = self.on_schedule
         return d
 
     @classmethod
@@ -640,6 +659,7 @@ class HooksConfig:
             on_shutdown=str(data.get("on_shutdown", "")),
             on_browser_media_ended=str(data.get("on_browser_media_ended", "")),
             on_session_title_ready=str(data.get("on_session_title_ready", "")),
+            on_schedule=str(data.get("on_schedule", "")),
         )
 
 

@@ -24,6 +24,7 @@ import { blockedLinkFor, type BlockedLink } from './blockedLinkRecords'
 import { useSilentLoadWatch } from '../hooks/useSilentLoadWatch'
 import { useNearViewport } from '../hooks/useNearViewport'
 import { offerWidgetAction } from '../lib/widgetAction'
+import { htmlNamesIcons, useWidgetIconInliner } from '../hooks/useWidgetIconInliner'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 // Height shrinks are deferred this long. A reload / Tailwind JIT reflow briefly
@@ -201,8 +202,13 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
   // Analyze widget complexity to decide rendering path. Cached per html content.
   const complexity = useMemo(() => analyzeWidgetComplexity(html), [html])
 
+  // A widget that names Lucide icons waits for the on-demand icon module, so
+  // its frame is built once, with the icons in it.
+  const icons = useWidgetIconInliner(useMemo(() => htmlNamesIcons(html), [html]))
+  const buildable = visible && icons.ready
+
   const srcdoc = useMemo(
-    () => visible ? buildSrcdoc({
+    () => buildable ? buildSrcdoc({
       html,
       themeVars,
       mode: theme,
@@ -218,16 +224,17 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
       loadingLabel: i18nT('components.widgetFrame.rendering'),
       // Answers the host's ping, so a reload onto the spent url is re-minted.
       aliveReply: true,
+      inlineIcons: icons.inline,
     }) : '',
-    [html, themeVars, theme, visible, complexity.needsProgressIndicator, policy],
+    [html, themeVars, theme, buildable, complexity.needsProgressIndicator, policy, icons.inline],
   )
 
-  // Blob URL — only created when visible
+  // Blob URL — only created once the frame can be built
   // See hooks/useSandboxDoc.ts: the frame loads a gateway-served document
   // rather than a `blob:` URL, and the previous document survives both an
   // in-flight and a failed re-mint.
   const { url: blobUrl, failed: mintFailed, pending: mintPending, retry: retryMint } = useSandboxDoc(
-    visible ? srcdoc : null,
+    buildable ? srcdoc : null,
   )
   // Later documents replace the first in place (hooks/useFrameSrc.ts).
   const frameSrc = useFrameSrc(iframeRef, blobUrl)
@@ -402,7 +409,7 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
       data-fills-bubble=""
       className={`group my-2 transition-colors ${expanded ? 'fixed inset-4 z-[100] flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-2xl' : ''}`}
     >
-      {!visible ? (
+      {!buildable ? (
         /* Skeleton — mirrors the visible layout (same header bar + a reserved
            body of the cached iframe height) so the row keeps EXACTLY the same
            height when the iframe later mounts. Reserving only the iframe height

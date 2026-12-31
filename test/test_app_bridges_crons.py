@@ -1078,7 +1078,7 @@ class TestCronServiceBridge:
         self._write_app_crons(tmp_path, "test-app", cron_defs)
 
         mock_cron_service = MagicMock()
-        existing_job = MagicMock()
+        existing_job = MagicMock(hook="")
         existing_job.name = "test-app/refresh"
         existing_job.app_manifest_digest = app_cron_manifest_digest(cron_defs[0])
         mock_sdk = MagicMock()
@@ -1102,7 +1102,7 @@ class TestCronServiceBridge:
         self._write_app_crons(tmp_path, "test-app", cron_defs)
 
         existing_job = MagicMock(
-            id="job-1", command="", script="", agent_sequence=[], env={}, enabled=True
+            id="job-1", hook="", command="", script="", agent_sequence=[], env={}, enabled=True
         )
         existing_job.name = "test-app/refresh"
         existing_job.app_manifest_digest = "stale"

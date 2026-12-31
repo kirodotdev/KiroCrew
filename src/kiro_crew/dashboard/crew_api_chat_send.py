@@ -17,6 +17,10 @@ an approval the turn waits on
 (``steer_supersedes_approval``); when it cannot join, it waits in the chat's queue. In a
 Bot's own chat (``responsive_chat``) it waits when the turn waits on an approval or a
 question, and one the running turn does not take stops that turn and starts the next.
+``when_busy: "queue"`` asks for the wait instead (``crew_api_chat_when_busy``), and is
+``409 chat_busy`` when a scheduled job holds the chat's session as the send starts. That is
+looked at once: a job that starts during the send is missed, and the message is sent. While
+that job has the session the message's turn waits for it, so the answer can be ``accepted``.
 
 The answer is ``202`` with the message's id and what became of it:
 
@@ -75,6 +79,13 @@ from kiro_crew.dashboard import (
 )
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_chat_names import MESSAGES_PATH
+from kiro_crew.dashboard.crew_api_chat_when_busy import (
+    CHOICES,
+    FIELD,
+    STEER,
+    cannot_wait,
+    delivery_fields,
+)
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_owner import owner_route
 
@@ -160,6 +171,19 @@ def _not_found(request: web.Request) -> web.Response:
 def _unavailable(request: web.Request) -> web.Response:
     return contract_error(
         503, "instance_unavailable", "the chat is unavailable", request_id_for(request)
+    )
+
+
+def _busy(request: web.Request, message: str) -> web.Response:
+    from kiro_crew.dashboard.crew_api_chat_items import BUSY_RETRY_AFTER_SECS
+
+    return contract_error(
+        409,
+        "chat_busy",
+        message,
+        request_id_for(request),
+        headers={"Retry-After": str(BUSY_RETRY_AFTER_SECS)},
+        extra={"retry_after": BUSY_RETRY_AFTER_SECS},
     )
 
 
@@ -266,21 +290,18 @@ async def _through_the_dashboard(
     text: str,
     message_id: str,
     meta: dict[str, Any] | None = None,
+    when_busy: str = STEER,
 ) -> web.StreamResponse:
     """Send *text* as ``POST /api/chat?ws=1`` does, on a clone of the caller's request."""
     from kiro_crew.dashboard.chat_handlers import api_chat
     from kiro_crew.dashboard.handlers.change_cards import _replay_payload
-    from kiro_crew.members import DM_SLOT_MODE
 
     slot = target.slot
-    bots = slot.mode == DM_SLOT_MODE
     sent: dict[str, Any] = {
         "message": text,
         "slot": slot.key,
         "meta": {**(meta or {}), "sendId": message_id},
-        # As the composer sends it: in a Bot's own chat ``responsive`` alone, which leaves
-        # an approval the turn waits on to the owner; else ``steer`` while a turn runs.
-        **({"responsive": True} if bots else {"steer": bool(slot.turn_running)}),
+        **delivery_fields(slot, when_busy),
     }
     raw = json.dumps(sent).encode()
     # This route settles the key itself. Passed on, it would also name the send in the
@@ -387,7 +408,12 @@ def _refused(request: web.Request, response: web.StreamResponse) -> web.StreamRe
 
 
 async def _sent(
-    request: web.Request, template: web.Request, chat: str, text: str, files: list[str]
+    request: web.Request,
+    template: web.Request,
+    chat: str,
+    text: str,
+    files: list[str],
+    when_busy: str,
 ) -> web.StreamResponse:
     from kiro_crew.dashboard.crew_api_chat_stream_route import _find
     from kiro_crew.dashboard.crew_api_conversations import audit
@@ -425,12 +451,18 @@ async def _sent(
     except asyncio.CancelledError:
         await attached.drop()
         raise
+    # Looked at last, with no wait before the send starts. The key is free again after it.
+    if cannot_wait(slot, when_busy):
+        await attached.drop()
+        return _busy(request, "a scheduled job holds the chat's session; the message was not sent")
     target = _Target(state, slot, row["history_key"], ctx)
     opened = crew_api_chat_stream.expect(state, slot.key, message_id)
     try:
         try:
             whole, meta = attached.message(text)
-            response = await _through_the_dashboard(template, target, whole, message_id, meta)
+            response = await _through_the_dashboard(
+                template, target, whole, message_id, meta, when_busy
+            )
         except BaseException:  # a cancelled send too
             if not _holds(slot, message_id):
                 await attached.drop()
@@ -520,12 +552,17 @@ async def _send(request: web.Request) -> web.StreamResponse:
         if error is not None and _receipt(error).get("code") == "body_not_object":
             return _bad(request, "the body must be a JSON object")
         return _bad(request, "the body is not JSON")
-    if not {"text"} <= set(body) <= {"text", "files"}:
-        return _bad(request, "the body must hold text, may hold files, and nothing else")
+    if not {"text"} <= set(body) <= {"text", "files", FIELD}:
+        return _bad(
+            request, f"the body must hold text, may hold files and {FIELD}, and nothing else"
+        )
     try:
         files = crew_api_chat_files.named(body)
     except ValueError as exc:
         return _bad(request, str(exc))
+    when_busy = body.get(FIELD, STEER)
+    if when_busy not in CHOICES:
+        return _bad(request, f"{FIELD} must be steer or queue")
     text = body["text"]
     if not isinstance(text, str) or not (text.strip() or files):
         return _bad(request, "text must be a string, and not empty when no file goes with it")
@@ -533,7 +570,7 @@ async def _send(request: web.Request) -> web.StreamResponse:
     return await crew_api_idempotency.run_once(
         request,
         body,
-        lambda: _sent(request, template, chat, text, files),
+        lambda: _sent(request, template, chat, text, files, when_busy),
         replay=lambda again, message_id, _stream: _taken(again, chat, message_id),
     )
 

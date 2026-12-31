@@ -1017,7 +1017,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   its `fetch`, and each redirect, by these rules. The settings go to the engine in one variable
   that the preload deletes before the engine runs, so the agent's tools get the same
   environment as without it. `NODE_USE_ENV_PROXY` is not set, because every tool would
-  inherit it and a local server would go to the proxy. Where the operator sets
+  inherit it and a local server would go to the proxy. The engine's service client reads
+  the proxy variables itself and takes `host:port` for an `https` proxy, so `HTTP_PROXY`,
+  `HTTPS_PROXY` and `ALL_PROXY` (either case) written that way are handed to the engine
+  with `http://` in front (`http_proxy.with_proxy_scheme`); its tools inherit that, and
+  `NO_PROXY` is untouched. Where the operator sets
   `NODE_USE_ENV_PROXY=1`, Node's own proxy support stays in charge and there is no
   preload. A server with headers runs through Crew's bridge, which reads the proxy
   variables itself. Pinned by `test/test_mcp_remote_route.py` and
@@ -1191,8 +1195,13 @@ one (`test/test_mcp_probe_stale_error.py`).
   any other array element on its own. A server the attempt pruned as
   unstartable is not judged, and neither is a
   KAS spec server off the wire: KAS's projection withholds its env or hands it to
-  Crew's launcher, whose expansion logs an unset name itself. Both composition
-  sites call it, beside the remote-header `secret://` guard it mirrors.
+  Crew's launcher, whose expansion logs an unset name itself. A reference in a
+  spec server's own env value that goose is sent unchanged is always reported,
+  whoever holds the name: goose's mirror puts the reference back to keep the value
+  off its disk (`keep_env_references`), and goose hands it to the server as
+  written. Its entry and log line say the reference is sent as written, and leave
+  out the advice to set the variable. Both composition sites call it, beside the
+  remote-header `secret://` guard it mirrors.
 - KAS expands only `${VAR}` in the `mcp.json` files it reads itself (global,
   `KIRO_HOME` and workspace), never `${env:VAR}`. A server it starts from one
   whose stdio `env` or remote `headers` holds `${env:` is therefore shadowed in
@@ -2138,9 +2147,23 @@ own spec. One record keyed by template name.
 ### A Bot's servers over the Crew API
 
 `/v1/crew/owner/bots/{slug}/mcp-servers` (`dashboard/crew_api_owner_bot_mcp.py`) lets the
-machine owner list and read the servers of a Bot's own agent file
+machine owner list, read, add, change and remove the servers of a Bot's own agent file
 (`mates/agents/<id>.json`) with no dashboard. It reads through the service behind the
-Bot's Capabilities page and writes nothing.
+Bot's Capabilities page and writes through that page's save.
+
+- **A write** (`dashboard/crew_api_owner_bot_mcp_write.py`) is turned into the page's own
+  operations and saved by `handlers.agent_capabilities.save_capabilities`, which the page's
+  `PUT` calls too. It writes the Bot's agent file and the record of approvals taken back,
+  never `mcp.json`. An add or a change writes its `requested` audit row first and is not
+  made when that row cannot be written. A removal is made either way, also while the log
+  cannot start (`audit_gated(required=False)`). The two reads answer then too, because a
+  removal sends the `revision` they give. So a broken log never keeps a program running.
+- **When it takes effect.** The answer waits for the reload of the Bot's idle workers
+  (`crewmate_worker_running.still_on_old_file`, at most `RELOAD_WAIT_SECS`) and counts in
+  `pending_workers` those that still hold the session they had at the save. A removal
+  says `stopped` only when the process tree of every worker that ran at the save is confirmed
+  dead (`crewmate_worker_running.all_ended`) and the gateway does not share the server, whose
+  own process ends after `mcp_gateway.idle_timeout_secs`; otherwise it is a 202.
 
 - **Who gets the server.** The Bot's worker sessions (`kirocrew-mate-worker`). The Bot's
   own chat runs `kirocrew-mate-conductor` and does not get it, and neither does a
@@ -3052,7 +3075,7 @@ read by the calling chat's stub, not by the server. `mcp_sent_file.SENT_FILES` l
 tools that send a file and where their arguments hold the paths. Before the stub forwards
 such a call it runs a short-lived child beside itself. The child checks the arguments as
 the server does, so both mean the same path, and copies nothing for a call the server will
-refuse. It reads each path with `safe_read_file_bytes` and puts a sealed copy, or a sealed
+refuse. It reads each path as the tool does (`_read`) and puts a sealed copy, or a sealed
 note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it with
 `read_chat_file`.
 
@@ -3076,6 +3099,9 @@ note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it
   the working folder. With no usable copy (`NotCopiedError`) the tool says the file was not copied.
 - A server the chat runs for itself is not shared, and `read_chat_file` opens the path
   directly.
+- `task_run` sends its spec's text to the gateway with the file's real path (`content` on
+  `POST /api/taskrunner`), so the run uses what the chat read. A spec with another hard
+  link is refused, as the Task Runner's own reader does. An inline spec names no file.
 - A browser `upload` ends in the gateway, not in the server, so its copy is a kind of its
   own (`browser_harness/upload_copy.py`): one sealed file with every file the call names,
   under the same token. The `browser` tool passes the token on and removes the copy when
@@ -6979,7 +7005,7 @@ The marker: `npm run build` runs the generator first with
 `--auto-out node_modules/.cache/kc-ui-auto/ui-index.auto.json --sites-out
 node_modules/.cache/kc-ui-auto/sites.json`. Every other build that loads the
 plugin writes its own first too: `npm run analyze`, `npm run bench:render:build`,
-the bundle-size build in CI and the prepare-pr profile, and
+the bundle-size build in CI and the pre-push gate, and
 `scripts/capture-overview-builtin-suppression.mjs` run `npm run gen:ui:auto`,
 which writes the same two files and sends the index to a scratch file beside
 them, never the committed one, and the i18n render gate

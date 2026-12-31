@@ -1,20 +1,31 @@
 """What the gateway tells a pull request watch on MCP events (``events.pr_watch``).
 
-Two things only the gateway knows: when the turn a watch's wake started begins and
-ends, with its tokens, and how to tell the owner that a watch stopped. The first comes
-from the dashboard's turn observer (``chat_turn.turn_marker.register_turn_observer``):
-a turn opened by a row that took the wake's inbox delivery is the wake's turn. The
-second is the monitor loop's own stop notice (``nudge_wiring._notify_nudge_expired``),
-given the watch's ``MonitorState`` as a structured monitor's.
+Three things only the gateway knows: when the turn a watch's wake started begins and
+ends, with its tokens; when a tool approval in a watch's chat goes unanswered and when a
+person is back; and how to tell the owner that a watch stopped or is held. The first
+comes from the dashboard's turn observer (``chat_turn.turn_marker.register_turn_observer``):
+a turn opened by a row that took the wake's inbox delivery is the wake's turn, and one
+turn may take the wakes of several watches. The stop notice is the monitor loop's own
+(``nudge_wiring._notify_nudge_expired``), given the watch's ``MonitorState`` as a
+structured monitor's.
+
+A turn's end not yet stored on its row is also written to the file :data:`ENDS_FILE`
+beside ``events.db``, so a restart before the row stores it replays it at the next
+:func:`bind`. A replayed end its row already stored changes nothing: the row's flight
+is gone, so the end is answered as no wake of that row's.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew.events.mcp_source import ID_PREFIX
+from kiro_crew.events.mcp_watch_rows import SourceClosed
 
 if TYPE_CHECKING:
     from kiro_crew.events.mcp_source import McpSource
@@ -46,23 +57,176 @@ def _delivered(row: "dict[str, Any] | None") -> tuple[str, ...]:
 
 #: Slot keys whose running watch wake turn had a tool approval go unanswered (told by
 #: the two places that tell a monitor loop, ``chat_turn.permission_prompt`` and
-#: ``chat_turn.approval_defer``), until a person answers it or that turn ends. In
+#: ``chat_turn.approval_defer``), until a person answers it or that turn ends: a typed
+#: watch's turn then ends as an approval stall, as a structured monitor's does. In
 #: memory: a restart mid-turn ends the turn before it can report, and its watch stops at
 #: the completion deadline.
 _STALLED: set[str] = set()
+#: Slot keys a gated watch row may be held for (``pr_watch_gated.hold``): added when a
+#: hold is asked or read at :func:`bind`, and dropped only once a release of that chat is
+#: stored. A person's sign in such a chat releases it. Until :data:`_HELD_READ` says the
+#: store was read, every chat counts as maybe held.
+_HELD: set[str] = set()
+#: ``read`` once :func:`bind` read which chats are held, in this process.
+_HELD_READ: dict[str, bool] = {}
+#: The latest hold (True) or release (False) asked for each chat and not stored yet:
+#: tried again after a failed write, and at the next :func:`bind` when no source was
+#: bound. Kept apart from :data:`_HELD`, which says only what the store may hold.
+_WANTED: dict[str, bool] = {}
+#: The last hold, release or note check scheduled: the next waits for it, in order.
+_HOLDING: "list[asyncio.Future[None]]" = []
+#: Tells a held watch's owner (:func:`held_notice`), given at :func:`bind`.
+_HELD_NOTICE: "list[Callable[[str, Optional[dict[str, Any]], bool], None]]" = []
 
 
 def approval_stalled(slot_key: str) -> None:
-    """An approval in *slot_key* went unanswered: its wake turn ends as an approval stall.
-    A slot running no watch wake keeps nothing."""
-    if slot_key in _RUNNING:
+    """An approval in *slot_key* went unanswered: a typed watch's wake turn running there
+    ends as an approval stall, and every gated watch row of that chat is held, as
+    ``timers.notify_approval_stalled`` holds a gated loop whatever turn the slot ran."""
+    if any(key == slot_key for key, _ in _RUNNING):
         _STALLED.add(slot_key)
+    if slot_key:
+        _WANTED[slot_key] = True
+        _HELD.add(slot_key)
+        _hold_soon(slot_key, True)
 
 
 def approval_answered(slot_key: str) -> None:
     """A person answered the held approval in *slot_key*: no stall, as the monitor loop
-    reads its released hold (``release_approval_hold_for``)."""
+    reads its released hold (``release_approval_hold_for``), and a gated row held there
+    resumes."""
     _STALLED.discard(slot_key)
+    _release_soon(slot_key)
+
+
+def _release_soon(slot_key: str) -> None:
+    if slot_key and (slot_key in _HELD or not _HELD_READ.get("read")):
+        _WANTED[slot_key] = False
+        _hold_soon(slot_key, False)
+
+
+def _hold_soon(slot_key: str, hold: bool, attempt: int = 0) -> None:
+    """Hold or release *slot_key*'s gated rows through the bound source, after the last
+    one scheduled. The intent stays in :data:`_WANTED` until the store has it. With no
+    source bound (MCP event subscriptions off, or one starting or closing) nothing is
+    scheduled or logged: the next :func:`bind` replays it. A bound source's failed write
+    is tried again after :data:`RETRY_SECS`; still owed after that, it waits for the next
+    sign or bind."""
+    if not _SOURCE:
+        return
+
+    async def run() -> None:
+        if _WANTED.get(slot_key) is not hold or not _SOURCE:
+            return  # Stored already, replaced by a later one, or left for the next bind.
+        try:
+            changed, complete = await _SOURCE[0].hold_watches(slot_key, hold=hold)
+        except SourceClosed:
+            return  # Closed under the write: the intent waits for the next bind.
+        if hold:
+            for row in changed:
+                _tell(slot_key, row, True)
+        if complete and _WANTED.get(slot_key) is hold:
+            del _WANTED[slot_key]
+            if not hold:
+                _HELD.discard(slot_key)
+        if changed and not hold:
+            _withdraw_soon(slot_key)
+        if not complete:
+            raise OSError("a watch of the chat was not held or released")
+
+    def again() -> None:
+        _hold_soon(slot_key, hold, attempt + 1)
+
+    _chain(
+        run,
+        f"the watches of {slot_key} were not {'held' if hold else 'released'} yet",
+        again if attempt < len(RETRY_SECS) else None,
+        attempt,
+    )
+
+
+def _chain(
+    work: Callable[[], Any], failed: str, again: Optional[Callable[[], None]], attempt: int
+) -> None:
+    """Run *work* after the hold, release or note check scheduled last, in order. A
+    failure is logged as *failed*, and *again* runs after ``RETRY_SECS[attempt]``."""
+    before = _HOLDING[0] if _HOLDING else None
+
+    async def run() -> None:
+        if before is not None and not before.done():
+            await asyncio.wait({before})
+        await work()
+
+    def done(task: "asyncio.Future[None]") -> None:
+        if task.cancelled() or task.exception() is None:
+            return
+        logger.warning("events: %s", failed, exc_info=task.exception())
+        if again is not None:
+            asyncio.get_running_loop().call_later(RETRY_SECS[attempt], again)
+
+    try:
+        task = asyncio.ensure_future(run())
+    except RuntimeError:
+        return  # No running loop: the intent waits for the next sign or bind.
+    task.add_done_callback(done)
+    _HOLDING[:] = [task]
+
+
+def _tell(slot_key: str, row: Optional[dict[str, Any]], held: bool) -> None:
+    for tell in tuple(_HELD_NOTICE):
+        tell(slot_key, row, held)
+
+
+def _withdraw_soon(slot_key: str, attempt: int = 0) -> None:
+    """Read the chat's waiting note once no live gated row there is held, in order after
+    what was scheduled before. Only this process's watches' note: a held loop in the chat
+    keeps its own. A failed read of the held chats is tried again on a bound source."""
+    if not _SOURCE:
+        return
+
+    async def run() -> None:
+        if not _SOURCE:
+            return
+        try:
+            held = await _SOURCE[0].held_slots()
+        except SourceClosed:
+            return
+        if slot_key not in held:
+            _tell(slot_key, None, False)
+
+    def again() -> None:
+        _withdraw_soon(slot_key, attempt + 1)
+
+    _chain(
+        run,
+        f"the held note of {slot_key} was not read yet",
+        again if attempt < len(RETRY_SECS) else None,
+        attempt,
+    )
+
+
+async def watch_ended(row: dict[str, Any]) -> None:
+    """A gated watch row ended, however it ended: its chat's note goes once no other held
+    row needs it."""
+    slot_key = str((row.get("state") or {}).get("slot") or "")
+    if slot_key:
+        _withdraw_soon(slot_key)
+
+
+async def _read_held(source: "McpSource", attempt: int = 0) -> None:
+    """Read which chats a held row waits in. A failed read leaves every chat counting as
+    maybe held, and is tried again after :data:`RETRY_SECS`."""
+    try:
+        _HELD.update(await source.held_slots())
+    except Exception:  # noqa: BLE001 - every chat still counts as maybe held
+        logger.warning("events: the held watches were not read", exc_info=True)
+        if attempt < len(RETRY_SECS):
+            asyncio.get_running_loop().call_later(
+                RETRY_SECS[attempt],
+                lambda: asyncio.ensure_future(_read_held(source, attempt + 1)),
+            )
+        return
+    _HELD_READ["read"] = True
 
 
 def _totals(slot: Any) -> tuple["int | None", "int | None"]:
@@ -75,17 +239,30 @@ def _totals(slot: Any) -> tuple["int | None", "int | None"]:
 #: The source this process's watch turns report to: the one being started or started
 #: (:func:`bind`), until it is closed (:func:`unbind`). One observer pair serves it.
 _SOURCE: "list[McpSource]" = []
-#: Slot key -> the turn running there that took MCP events: a :func:`_turn` record. Its
-#: end moves it to :data:`_KEPT`.
-_RUNNING: dict[str, dict[str, Any]] = {}
+#: ``(slot key, slot object id)`` -> the turn running there that took MCP events: a
+#: :func:`_turn` record. Keyed by the slot object too, so a chat closed and opened again
+#: under the same key while its old turn is still cancelling keeps both records, and the
+#: old turn's end still reaches its row. Its end moves it to :data:`_KEPT`.
+_RUNNING: dict[tuple[str, int], dict[str, Any]] = {}
 #: Turns that ended with a fact not yet stored on their row. :func:`flush` stores them:
 #: when a source is bound, when a turn starts or ends, and on a bounded retry after a
-#: failed write. In memory: a gateway restart drops them, and the watch stops at its
-#: completion deadline, as a monitor loop's does.
+#: failed write. Their ends are also kept in the file :data:`_ENDS` names until stored.
 _KEPT: list[dict[str, Any]] = []
 #: Seconds before each retry of a failed write; after the last, the next flush trigger.
 RETRY_SECS = (5.0, 30.0, 120.0)
 _PREFIX = "evt_" + ID_PREFIX
+#: The file name of the kept ends, beside ``events.db`` (the HIDDEN ``events`` leaf).
+ENDS_FILE = "mcp-watch-turn-ends.jsonl"
+#: The longest line read back from it: one kept end, whose wakes are at most one inbox
+#: batch's. Every kept end is written, one per line, so no limit drops one.
+ENDS_LINE_MAX = 1 << 20
+#: The kept ends' file once a source was bound with one, and the paths already read
+#: back, once each per process.
+_ENDS: list[Path] = []
+_ENDS_READ: set[str] = set()
+#: The file's writer: ``written`` (what it holds as last written), ``writing`` (a write
+#: runs) and ``dirty`` (what it should hold changed meanwhile).
+_ENDS_WRITER: dict[str, Any] = {}
 
 
 def _wakes_of(delivered: tuple[str, ...]) -> list[tuple[str, str]]:
@@ -101,14 +278,19 @@ def _wakes_of(delivered: tuple[str, ...]) -> list[tuple[str, str]]:
     return found
 
 
-def _turn(wakes: list[tuple[str, str]], chat: str, billed: Any) -> dict[str, Any]:
-    """One turn's facts: the wakes it may have taken (one once its row confirmed it),
-    whether that row recorded its start, its end once it ended, and a claim flag."""
+def _turn(wakes: list[tuple[str, str]], chat: str, billed: Any, slot: Any = None) -> dict[str, Any]:
+    """One turn's facts: the wakes it may have taken and still owes a fact (``wakes``),
+    those whose row confirmed its start (``taken``) or is asked now (``claiming``), its
+    end once it ended, and a claim flag; and the slot and turn generation it runs as, so
+    :func:`holds` can tell it still runs."""
     return {
-        "wakes": wakes,
+        "wakes": list(wakes),
+        "taken": [],
+        "claiming": [],
         "chat": chat,
         "billed": billed,
-        "started": False,
+        "slot": slot,
+        "generation": getattr(slot, "_turn_in_flight_generation", None),
         "end": None,
         "stored": False,
         "busy": False,
@@ -116,32 +298,80 @@ def _turn(wakes: list[tuple[str, str]], chat: str, billed: Any) -> dict[str, Any
     }
 
 
+def _reports(turn: dict[str, Any]) -> bool:
+    """Whether *turn* may still tell its rows something: it ended and waits to be stored,
+    or it runs in its slot as the turn it started as. A running record whose slot has
+    moved on to another turn, or has none, is a turn whose end will never be told: the
+    slot's in-flight generation is the turn marker's own (``chat_turn.turn_marker``),
+    retired only by that turn."""
+    if turn["stored"]:
+        return False
+    if turn["end"] is not None:
+        return True
+    slot, generation = turn.get("slot"), turn.get("generation")
+    if slot is None or not generation:
+        return True  # No marker to read: trust the record.
+    return bool(getattr(slot, "_turn_in_flight_generation", None) == generation)
+
+
+def _taken_elsewhere(turn: dict[str, Any], wake: tuple[str, str]) -> bool:
+    """Whether another turn of this process took (or is taking) *wake* and may still tell
+    its end: a second turn of the same wake neither replaces it nor is charged."""
+    return any(
+        other is not turn
+        and (wake in other["taken"] or wake in other["claiming"])
+        and _reports(other)
+        for other in (*_RUNNING.values(), *_KEPT)
+    )
+
+
 async def _settle(turn: dict[str, Any]) -> None:
-    """Store what *turn* knows and its row does not: its start, then its end. One caller
-    at a time holds the claim; a fact told meanwhile is stored before it lets go. A
-    closed source raises (``SourceClosed``), so the turn is kept, never dropped."""
-    if turn["busy"]:
+    """Store what *turn* knows and its rows do not: each wake's start, then each one's
+    end, every wake on its own, so one row's failure stops no other row's fact. One
+    caller at a time holds the claim; a fact told meanwhile is stored before it lets go.
+    A closed source raises (``SourceClosed``), so the turn is kept, never dropped; any
+    other failure raises once the other wakes were tried, so the caller retries."""
+    if turn["busy"] or not _SOURCE or turn["stored"]:
         return
     turn["busy"] = True
     turn["idle"].clear()
+    failed: Optional[Exception] = None
     try:
-        while _SOURCE and turn["wakes"] and not turn["stored"]:
-            source = _SOURCE[0]
-            if not turn["started"]:
-                for row_id, occurrence in turn["wakes"]:
-                    if await source.watch_turn(
-                        row_id, occurrence, turn["chat"], billed=turn["billed"]
-                    ):
-                        turn["wakes"], turn["started"] = [(row_id, occurrence)], True
-                        break
-                else:
-                    turn["wakes"] = []  # No watch's wake in flight: nothing to settle.
+        source, chat = _SOURCE[0], turn["chat"]
+        for wake in list(turn["wakes"]):
+            if wake in turn["taken"]:
                 continue
-            if turn["end"] is None:
-                return
-            row_id, occurrence = turn["wakes"][0]
-            await source.watch_turn(row_id, occurrence, turn["chat"], ended=turn["end"])
-            turn["stored"] = True
+            if _taken_elsewhere(turn, wake):
+                turn["wakes"].remove(wake)
+                continue
+            turn["claiming"].append(wake)
+            try:
+                took = await source.watch_turn(wake[0], wake[1], chat, billed=turn["billed"])
+            except SourceClosed:
+                raise
+            except Exception as error:  # noqa: BLE001 - the other wakes still settle
+                failed = failed or error
+                continue
+            finally:
+                turn["claiming"].remove(wake)
+            if took:
+                turn["taken"].append(wake)
+            else:
+                turn["wakes"].remove(wake)  # Not that row's wake in flight: nothing owed.
+        if turn["end"] is not None:
+            for wake in list(turn["taken"]):
+                try:
+                    await source.watch_turn(wake[0], wake[1], chat, ended=turn["end"])
+                except SourceClosed:
+                    raise
+                except Exception as error:  # noqa: BLE001 - the other wakes still settle
+                    failed = failed or error
+                    continue
+                turn["taken"].remove(wake)
+                turn["wakes"].remove(wake)
+            turn["stored"] = not turn["wakes"]
+        if failed is not None:
+            raise failed
     finally:
         turn["busy"] = False
         turn["idle"].set()
@@ -153,6 +383,7 @@ async def flush(attempt: int = 0, *, wait: bool = False) -> None:
     With *wait*, a turn another caller is storing (through an older source) is waited
     for and then stored here."""
     failed = False
+    await _save_ends()
     for turn in [*_RUNNING.values(), *_KEPT]:
         try:
             if wait and turn["busy"]:
@@ -165,6 +396,7 @@ async def flush(attempt: int = 0, *, wait: bool = False) -> None:
         if not turn["wakes"]:
             del _RUNNING[key]
     _KEPT[:] = [turn for turn in _KEPT if turn["wakes"] and not turn["stored"]]
+    await _save_ends()
     if failed and attempt < len(RETRY_SECS):
         asyncio.get_running_loop().call_later(RETRY_SECS[attempt], _flush_soon, attempt + 1)
 
@@ -178,6 +410,9 @@ async def admitted(slot: Any, row: "dict[str, Any] | None") -> None:
     no source bound, the turn is kept and told to the next one."""
     key = str(getattr(slot, "key", ""))
     _STALLED.discard(key)
+    # A new turn in the chat means no prompt is open now: a held row resumes, as a loop's
+    # hold ends when any turn starts in its slot (``turn_entry``).
+    _release_soon(key)
     wakes = _wakes_of(_delivered(row))
     chat = _inbox_of(slot) if wakes else ""
     if chat:
@@ -186,7 +421,7 @@ async def admitted(slot: Any, row: "dict[str, Any] | None") -> None:
         billed: tuple["int | None", "int | None"] = (
             (0, 0) if getattr(slot, "_billed_usage", None) is None else _totals(slot)
         )
-        _RUNNING[key] = _turn(wakes, chat, billed)
+        _RUNNING[(key, id(slot))] = _turn(wakes, chat, billed, slot)
     await flush()
 
 
@@ -196,7 +431,7 @@ def retired(slot: Any) -> None:
     from kiro_crew.monitoring.models import MonitorActionDisposition
 
     key = str(getattr(slot, "key", ""))
-    turn = _RUNNING.pop(key, None)
+    turn = _RUNNING.pop((key, id(slot)), None)
     stalled = key in _STALLED
     _STALLED.discard(key)
     if turn is None:
@@ -210,15 +445,145 @@ def retired(slot: Any) -> None:
     _flush_soon()
 
 
-async def bind(source: "McpSource") -> None:
+def holds(row_id: str, occurrence: str) -> bool:
+    """Whether the turn that took watch row *row_id*'s wake *occurrence* may still report
+    (:func:`_reports`). ``False`` once no such turn is known here, so the row stops waiting
+    for it."""
+    wake = (row_id, occurrence)
+    return any(wake in turn["wakes"] and _reports(turn) for turn in (*_KEPT, *_RUNNING.values()))
+
+
+async def bind(
+    source: "McpSource",
+    ends: Optional[Path] = None,
+    held: "Optional[Callable[[str, Optional[dict[str, Any]], bool], None]]" = None,
+) -> None:
     """Report watch turns to *source* from now on, and store through it what turns told
-    while none was bound: awaited before it starts, so its watches poll again (and judge
-    a completion deadline) only after that."""
+    while none was bound, the ends an earlier process kept in the file *ends* among them:
+    awaited before it starts, so its watches poll again (and judge a completion deadline)
+    only after that. *held* tells a held watch's owner (:func:`held_notice`)."""
     from kiro_crew.dashboard.chat_runner import register_turn_observer
 
     _SOURCE[:] = [source]
+    if held is not None:
+        _HELD_NOTICE[:] = [held]
+    if ends is not None:
+        _ENDS[:] = [ends]
+        if str(ends) not in _ENDS_READ:
+            _ENDS_READ.add(str(ends))
+            _KEPT.extend(await asyncio.to_thread(_read_ends, ends))
+            _ENDS_WRITER["written"] = _ends_now()
     register_turn_observer(admitted, retired)
+    await _read_held(source)
+    for slot_key, hold in sorted(_WANTED.items()):
+        _hold_soon(slot_key, hold)
     await flush(wait=True)
+
+
+def _record(turn: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The kept end of *turn* as the file holds it, or None when it has none to keep."""
+    if turn["end"] is None or turn["stored"] or not turn["wakes"]:
+        return None
+    disposition, input_total, output_total = turn["end"]
+    return {
+        "chat": turn["chat"],
+        "billed": list(turn["billed"]),
+        "wakes": [list(wake) for wake in turn["wakes"]],
+        "taken": [list(wake) for wake in turn["taken"]],
+        "end": [disposition.value, input_total, output_total],
+    }
+
+
+def _ends_now() -> list[dict[str, Any]]:
+    return [record for turn in _KEPT if (record := _record(turn)) is not None]
+
+
+async def _save_ends() -> None:
+    """Write the kept ends to their file when they changed, off the event loop, one write
+    at a time; a change made while one runs is written by it next. A failed write is
+    logged: the ends are still kept here, and the next change writes again."""
+    if not _ENDS:
+        return
+    _ENDS_WRITER["dirty"] = True
+    if _ENDS_WRITER.get("writing"):
+        return
+    _ENDS_WRITER["writing"] = True
+    try:
+        while _ENDS_WRITER.pop("dirty", False):
+            records = _ends_now()
+            if records == _ENDS_WRITER.get("written", []):
+                continue
+            try:
+                await asyncio.to_thread(_write_ends, _ENDS[0], records)
+            except Exception:  # noqa: BLE001 - kept in memory; the next change writes again
+                logger.warning("events: a watch's kept turn end was not saved", exc_info=True)
+                continue
+            _ENDS_WRITER["written"] = records
+    finally:
+        _ENDS_WRITER["writing"] = False
+
+
+def _write_ends(path: Path, records: list[dict[str, Any]]) -> None:
+    from kiro_crew.atomic_write import atomic_write
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = "".join(json.dumps(record) + "\n" for record in records)
+    atomic_write(path, lines, restrict_to_owner=True)
+
+
+def _read_ends(path: Path) -> list[dict[str, Any]]:
+    """The turns of the ends kept in *path*, one per line. A missing or unreadable file
+    reads as nothing, and so does a line that is torn, longer than :data:`ENDS_LINE_MAX`
+    or not of the written shape: logged and passed over, each line on its own, and the
+    next write replaces the file."""
+    from kiro_crew.monitoring.models import MonitorActionDisposition
+
+    found, skipped = [], 0
+    try:
+        with open(path, "rb") as kept:
+            for line in kept:
+                try:
+                    if len(line) > ENDS_LINE_MAX:
+                        raise ValueError("too long")
+                    found.append(json.loads(line))
+                except ValueError:
+                    skipped += 1
+    except FileNotFoundError:
+        return []
+    except OSError as error:
+        logger.warning("events: the kept watch turn ends in %s were not read: %s", path, error)
+        return []
+    turns = []
+    for record in found:
+        try:
+            chat = record["chat"]
+            wakes = [(str(row), str(occurrence)) for row, occurrence in record["wakes"]]
+            taken = [(str(row), str(occurrence)) for row, occurrence in record["taken"]]
+            disposition, input_total, output_total = record["end"]
+            end = (MonitorActionDisposition(disposition), _count(input_total), _count(output_total))
+            billed = tuple(_count(value) for value in record["billed"])
+        except (KeyError, TypeError, ValueError):
+            skipped += 1
+            continue
+        if not isinstance(chat, str) or not chat or not wakes or len(billed) != 2:
+            skipped += 1
+            continue
+        turn = _turn(wakes, chat, billed)
+        turn["taken"] = [wake for wake in taken if wake in wakes]
+        turn["end"] = end
+        turns.append(turn)
+    if skipped:
+        logger.warning("events: %d kept watch turn end(s) in %s were not read", skipped, path)
+    return turns
+
+
+def _count(value: Any) -> Optional[int]:
+    """A token total as kept: a whole number, or None for one not reported."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("not a token total")
+    return value
 
 
 def unbind(source: "McpSource") -> None:
@@ -238,12 +603,101 @@ def stop_notice(orch: Any) -> Any:
     from kiro_crew.autonudge_service.model import NudgeLoop
 
     async def told(row: dict[str, Any], monitor: Any) -> None:
+        from kiro_crew.events import pr_watch_gated
+
         notify = getattr(orch, "_notify_nudge_expired", None)
         slot_key = str((row.get("state") or {}).get("slot") or "")
         if notify is None or monitor is None or not slot_key:
             return
         loop = NudgeLoop(id=row["id"], slot_key=slot_key, message="", monitor=monitor)
+        gated = (row.get("state") or {}).get("loop")
+        if (
+            (row.get("state") or {}).get("policy") == "gated"
+            and isinstance(gated, dict)
+            and str(monitor.stopped_reason or "") in pr_watch_gated.LOOP_STOP_REASONS
+        ):
+            # A gated row is told as the gated loop it runs for: its own stop reason and
+            # bounds, not a typed monitor's review-readiness words. A stop the provider
+            # caused (access lost, the subscription ended) keeps the monitor's words,
+            # which name the remedy.
+            loop.gate = True
+            loop.message = str(gated.get("message") or "")
+            loop.stopped_reason = str(monitor.stopped_reason or "")
+            for name in ("cycle_count", "max_cycles", "max_runtime_secs", "created_ts"):
+                if isinstance(gated.get(name), (int, float)):
+                    setattr(loop, name, type(getattr(loop, name))(gated[name]))
         loop.active = False
         notify(loop)
 
     return told
+
+
+def held_notice(orch: Any) -> Any:
+    """The callback that tells a held watch's owner once, as a held loop's owner is told
+    (``nudge_wiring._notify_nudge_held``): a waiting note naming what resumes it. With
+    *held* False the chat's watch notes are read (``settle_held_watch``): its own field,
+    so a held loop's note in the same chat stays until that loop runs again."""
+
+    def told(key: str, row: Optional[dict[str, Any]], held: bool) -> None:
+        from kiro_crew.autonudge_service.model import is_channel_key
+        from kiro_crew.dashboard.inbox_settle import WATCH_WAITS_FIELD, settle_held_watch
+        from kiro_crew.notifications.bus import MONITOR_CHANNEL
+
+        state = getattr(orch, "dashboard_state", None)
+        if state is None or not key:
+            return
+        try:
+            if not held:
+                settle_held_watch(state, key)
+                return
+            meta_of = getattr(orch, "_notif_meta", None)
+            source = None if is_channel_key(key) or meta_of is None else meta_of(f"dashboard:{key}")
+            meta = {**(source or {}), WATCH_WAITS_FIELD: key}
+            body = (
+                "The pull request watch is paused and spends no cycles or time budget while "
+                "it waits. A merge or a close still ends it. Answering an approval or "
+                "sending any message in that chat resumes it."
+            )
+            state.notify(
+                "agent",
+                "Pull request watch paused — a tool approval went unanswered",
+                body,
+                meta=meta,
+                channel=MONITOR_CHANNEL,
+                waits_on_person=True,
+            )
+        except Exception:  # noqa: BLE001 - the hold is stored; only its note is lost
+            logger.debug("events: the held watch's note was not sent", exc_info=True)
+
+    return told
+
+
+def watch_notice(orch: Any) -> Any:
+    """The callback that writes a gated watch's notice line to its chat, as a judge
+    notice of a loop is written (``nudge_wiring._emit_judge_notice``): one ``notice`` row,
+    scrubbed, costing no turn."""
+
+    async def told(row: dict[str, Any], line: str) -> None:
+        from kiro_crew.dashboard.state import append_and_surface
+        from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+        state = getattr(orch, "dashboard_state", None)
+        slot_key = str((row.get("state") or {}).get("slot") or "")
+        if state is None or not slot_key:
+            return
+        slot = state.get_slot(slot_key)
+        if slot is None:
+            return
+        text, _ = redact_exfiltration_urls(line)
+        text, _ = redact_credentials(text)
+        await asyncio.to_thread(append_and_surface, state, slot, "notice", text, "msg msg-info")
+
+    return told
+
+
+async def wake_body(message: str, slot_key: str) -> str:
+    """A gated watch's wake body, from the loop's own composer: the session-ledger
+    snapshot when the chat has one, then the message (``compose_nudge_body``)."""
+    from kiro_crew.dashboard.handlers.autonudge import compose_nudge_body
+
+    return await compose_nudge_body(message, None, slot_key)

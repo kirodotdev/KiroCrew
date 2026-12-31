@@ -4016,12 +4016,25 @@ about the code. Each is a hermeticity gap, and each has one fix:
 
 ## Running the suite: the defaults, and how to narrow safely
 
-The checkpoint run before a commit is the change-related set on both surfaces,
-with a bounded worker count -- the full suite is CI's job:
+The tests to run before a commit are the change-related set on both surfaces,
+with a bounded worker count and a CPU budget -- the full suite is CI's job. The
+[gate before you commit](../../../AGENTS.md#the-gate-before-you-commit) runs them; this
+command runs them alone:
 
 ```bash
 python3 scripts/local-gate.py
 ```
+
+**The budget.** A widely used module is related to most of the suite, which is hours
+of CPU. So the set is put in order, the tests most likely to fail first, and cut at 20
+CPU minutes over both surfaces (`--budget-minutes N` or `LOCAL_GATE_BUDGET_MINUTES`;
+0 is no limit). Test files the diff edits go first, and one that does not fit is named.
+The rest are ordered by a score: how closely the test is tied to a changed file, plus
+how often it failed on pull requests lately (`scripts/local_gate_failures.txt`), over the
+seconds it takes (`scripts/run_scoped_tests_budget.py`). The gate prints how many files
+it left to CI. Replayed on pull requests whose first push had a failing test, 20 CPU
+minutes caught 63 to 65% of the failing backend test files and 93 to 94% of the failing
+frontend ones. A pass here is therefore not a prediction that CI's full suite passes.
 
 A command that already passed on this exact tree is not run again. The gate keeps one
 proof per command under `<git-dir>/local-gate-proofs/`, keyed by the tree (HEAD plus
@@ -4581,7 +4594,7 @@ rest of the list, which is why a single-file run needs no `--override-ini` at al
 | Debugging a specific failure | `pytest --lf` with the override, or `-k "test_name" -n0` |
 | One file | `pytest test/test_foo.py -n0 -q` |
 | Small-RAM laptop | Run a subset. For a full run, let the budget clamp `-n auto` and expect it to be slow; do not raise it. |
-| Checkpoint before committing | `scripts/check_black_formatting.py && scripts/check_subprocess_encoding.py && isort && flake8 && mypy && python3 scripts/local-gate.py` (related tests; the full suite is CI's) |
+| Checkpoint before committing | `pre_push_gate.py --working-tree` ([the gate before you commit](../../../AGENTS.md#the-gate-before-you-commit): lint, types, ratchets and the related tests; the full suite is CI's) |
 
 ## Determinism: the seven flake classes
 
@@ -4980,7 +4993,12 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   write, tens of milliseconds where the loop has to return from an IOCP wait, and
   `assert 1 == 0` when it loses. Wait on the CONJUNCTION the assertions then read
   (`test_runloop_integration._await_parked`: waiters, slot count and row state
-  together) with a generous ceiling, never on the first half to become true. That
+  together) with a generous ceiling, never on the first half to become true. A
+  multi-step removal is the same shape: `remove_job_async` drops the job from the
+  store before its history cleanup and the caller's `end_removed_runs` run off the
+  loop, so a barrier on `get_job(id) is None` reads a removal still in flight
+  (`test_a_deleted_chat_loses_its_repeating_schedule_a_closed_one_keeps_it` saw
+  `assert [] == [True]`). Wait on the LAST step the assertions read. That
   ceiling is a lost-run guard, so reaching it RAISES with the conjunction it last read:
   a barrier that returns anyway hands its caller a state nobody asked about, and the
   run then fails as whichever later assertion happens to touch it first — a park that
@@ -6494,12 +6512,13 @@ port-verdict sites. They are the right design: an unclassifiable site fails rath
 than passing, so a new one cannot join quietly.
 
 The trap is that `scripts/local-gate.py` selects tests by diff relevance, and a pin
-that scans everything is relevant to a diff that names none of its files. So adding
-a guarded call site passes the local gate, merges, and reds every pull request
-opened afterwards.
+that scans everything is relevant to a diff that names none of its files. So on its own
+it passes a new guarded call site. `--tree-scans` adds those pins, inside the same CPU
+budget, and the pre-push gate passes it.
 
 When your change adds a call of a guarded shape — a link screen, a tree walk, an
-`unlink`/`rmdir`, a port verdict — run the tree-scan pins explicitly. Registering a
+`unlink`/`rmdir`, a port verdict — run its pin by path to be sure: the gate says how many
+tests its budget left to CI, not which. Registering a
 site is one line, and the pin's own message says which list it belongs in; what it
 will not do is guess.
 
@@ -6947,6 +6966,22 @@ Two more, from a 5x full-suite run whose per-test probe recorded wall time and R
   with the splitter names the pattern has to spell) and it is a dozen files; the
   general rule is that a module-level walk must cost a few files, not the tree, because
   nothing bounds where it runs.
+- **A YAML file parsed at import is parsed by every worker.** A module-level
+  `yaml.safe_load` runs at collection on every xdist worker of every shard, and the
+  pure-Python parse is slow on Windows: about 0.26 s for `ci.yml` and over 1 s for
+  `crew-public.yaml`. On Windows shard 8, collection made 1,547 such parses across
+  its seven workers, about 20 s of each worker's collection. At module scope, read a
+  checked-in YAML file with `load_yaml_file(path)` from `test/yaml_helpers.py`, and
+  text you already hold with `load_yaml_text(text)`. Both return what
+  `yaml.safe_load` returns, parse with `yaml.CSafeLoader` when libyaml is present,
+  keep one parse per distinct text in the worker, and give each caller a deep copy,
+  so a test that edits its copy changes nothing another test reads.
+  `test/test_yaml_helpers_cached_load.py` refuses a module or class statement, or a
+  decorator, that calls `yaml.safe_load` directly or through a chain of defs in the
+  same module (`RESOLVERS = _resolvers()`, a `parametrize` list built from a
+  workflow). A shared helper module such as `test/macos_lane_helpers.py` reads
+  workflows through `load_yaml_file` too. Inside a
+  test either form is fine; prefer the helper for a large file several tests read.
 - **A whole-tree scan that outgrows the suite timeout.** A slow scan takes 30-50 s of
   CPU on a fast host and about three times that on a hosted runner, past the
   suite-wide `--timeout=120`. In order of preference:

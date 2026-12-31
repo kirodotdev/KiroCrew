@@ -257,6 +257,13 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "pattern": _MODEL_PIN_PATTERN,
         "validate_fn": _validate_role_model,
     },
+    # New Ask Kiro Crew chats. "" is the shipped preference and "auto" the chat default.
+    "agent.role_models.ask_panel": {
+        "type": "str",
+        "max_len": _MODEL_PIN_MAX_LEN,
+        "pattern": _MODEL_PIN_PATTERN,
+        "validate_fn": _validate_role_model,
+    },
     # The task-kind roles (spawn_run task_kind), one ``subagent_<kind>`` row per kind
     # in ``TASK_KINDS``, with the same grammar and validation as the rows above.
     **{
@@ -297,6 +304,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "agent.role_efforts.subagent": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.subagent_light": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.optimizer": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    "agent.role_efforts.ask_panel": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     # A Bot chat's turns that no person sent; effort-only, so no role_models row.
     "agent.role_efforts.bot_background": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     # The task-kind roles' efforts, paired with their model rows.

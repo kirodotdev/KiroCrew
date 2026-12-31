@@ -79,13 +79,14 @@ def definitions() -> list[dict[str, Any]]:
             },
             "effect": {
                 "type": "string",
-                "description": "What happens if it is picked: one sentence, at most "
-                f"{EFFECT_MAX_CHARS} units wide. Give every answer one, or none.",
+                "description": 'What happens if it is picked, with no "I" or "you": one sentence, '
+                f"at most {EFFECT_MAX_CHARS} units wide. Give every answer one, or none.",
             },
             "hint": {
                 "type": "string",
-                "description": 'What the answer means beside its name, such as "9 GB": at most '
-                f"{HINT_MAX_CHARS} units wide, on every answer or none. Not with effect.",
+                "description": 'What the answer means beside its name, such as "9 GB", with no "I" '
+                f'or "you": at most {HINT_MAX_CHARS} units wide, on every answer or none. '
+                "Not with effect.",
             },
             "picture": {
                 "type": "string",
