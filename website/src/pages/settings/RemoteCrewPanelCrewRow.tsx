@@ -398,10 +398,11 @@ export function CrewRow({
   const removeLabel = memoryFirst
     ? i18nT('pages.settings.remoteCrewPanel.delete_memory_then_remove', { name: inst.name })
     : i18nT('pages.settings.instancesPanel.remove', { name: inst.name })
-  // The two-step label is long. In a row too narrow for it, the buttons move to
-  // a line of their own under the name, and the label wraps inside its button.
-  const bothSteps = memoryFirst && (isCloud ? confirmDelete : confirmRemove)
-  const bothClass = bothSteps ? 'max-w-full text-left' : undefined
+  // A confirm button names the crew, and with deleting chosen both steps. In a
+  // row too narrow for it, the buttons move to a line of their own under the
+  // name, and the label wraps inside its button.
+  const armed = isCloud ? confirmDelete : confirmRemove
+  const armedClass = armed ? 'max-w-full text-left' : undefined
   const switchLabel = i18nT('pages.settings.remoteCrewPanel.crew_enabled_named', { name: inst.name })
   const switchOffline = offline(switchLabel)
   // One main action for the row's state. Every other action is in the details.
@@ -457,7 +458,7 @@ export function CrewRow({
   )
   return (
     <div className="py-2.5 border-b border-border last:border-b-0" data-crew-id={inst.id}>
-    <div className={`flex items-start justify-between gap-3 ${bothSteps ? 'flex-wrap' : ''}`}>
+    <div className={`flex items-start justify-between gap-3 ${armed ? 'flex-wrap' : ''}`}>
       <div className="flex items-start gap-2 min-w-0">
         <IconButton
           aria-expanded={expanded}
@@ -505,7 +506,7 @@ export function CrewRow({
           </div>
         </div>
       </div>
-      <div className={`flex items-center gap-2 flex-wrap justify-end ${bothSteps ? 'min-w-0 max-w-full ml-auto' : 'shrink-0'}`}>
+      <div className={`flex items-center gap-2 flex-wrap justify-end ${armed ? 'min-w-0 max-w-full ml-auto' : 'shrink-0'}`}>
         {main === 'signin' ? (
           // The sign-in block is in the details; this opens them on it.
           <Btn primary onClick={() => setExpanded(true)} aria-label={i18nT('pages.settings.remoteCrewPanel.sign_in_crew', { name: inst.name })}>
@@ -578,7 +579,7 @@ export function CrewRow({
         ) : isCloud && confirmDelete ? (
           <>
             <Btn danger onClick={() => onDelete(cloudTag, coordsOf(inst))} disabled={!!busy || !online} aria-label={confirmDeleteName} {...guideCaution}
-              className={bothClass} {...offline(confirmDeleteName)}>
+              className={armedClass} {...offline(confirmDeleteName)}>
               {/* Names its target on screen, not only to assistive tech: this click
                   terminates an EC2 instance, and "Confirm delete" beside two other
                   rows does not say WHICH. */}
@@ -593,7 +594,7 @@ export function CrewRow({
         ) : !isCloud && confirmRemove ? (
           <>
             <Btn danger onClick={() => onRemove(inst.id)} disabled={!!busy || !online} aria-label={removeLabel}
-              className={bothClass} {...offline(removeLabel)}>
+              className={armedClass} {...offline(removeLabel)}>
               <Trash2 className="lucide-inline" /> {removeLabel}
             </Btn>
             <Btn onClick={() => onRequestRemove(null)} disabled={!!busy}>
