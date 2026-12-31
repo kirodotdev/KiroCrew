@@ -589,6 +589,7 @@ class WhatsAppDispatcher:
             decider=decider,
             auto_approve_session=(decider.trusted if decider is not None else None),
             deny_all_tools=deny_all_tools,
+            staged_paths=tuple(inbound.attachments),
             unprompted=unprompted,
             # Private context is withheld whenever the SESSION is shared, not
             # merely when the current sender is not the operator. Denying
