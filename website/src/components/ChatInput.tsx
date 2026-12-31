@@ -46,7 +46,7 @@ import PasteHoverLayer from './PasteHoverLayer'
 import FollowUpBar from './FollowUpBar'
 import { platformShortcut } from '../utils/platform'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { useComposerDraftText, useComposerMentionSlice, useComposerPasteSlice, useComposerVoiceSlice } from '../chat-core/composer/Composer'
+import { useComposerDraftText, useComposerMentionSlice, useComposerOwnDraft, useComposerPasteSlice, useComposerVoiceSlice } from '../chat-core/composer/Composer'
 import { useComposerTreeDrop } from './composerTreeDrop'
 import { hasListLine } from './composerListIndent'
 import { useStopEscapeHatch } from '../hooks/useStopEscapeHatch'
@@ -95,6 +95,7 @@ import { useHeldPromptRecall } from './chat-input/heldPromptRecall'
 import { useUndoHistory } from '../chat-core/composer/undoHistory'
 import { useOptimizeBeforeSend, usePromptOptimizer, usePromptOptimizerEnabled } from './chat-input/optimizer'
 import { usePasteTokens } from '../chat-core/composer/pasteEditor'
+import { useOwnDraft } from '../chat-core/composer/ownDraft'
 import { FilePreviewStrip } from './chat-input/FilePreviewStrip'
 import { UploadingStrip } from './chat-input/UploadingStrip'
 import { useComposerUploadsRunning } from '../utils/composerSendHolds'
@@ -643,6 +644,12 @@ function ChatInput({
   // so it doesn't re-create on every keystroke.
   const valueRef = useRef(value)
   valueRef.current = value
+  // `onEdit` is a change of the field, the person's own when `own`. Everything the page puts in by
+  // itself goes through `onChange`.
+  const ownDraft = useComposerOwnDraft()
+  useOwnDraft(ownDraft, slotId, value)
+  const onEdit = useCallback((v: string, own: boolean) => { if (own) ownDraft.edit(valueRef.current, v); onChange(v) }, [ownDraft, onChange])
+  const onOwnEdit = useCallback((v: string) => onEdit(v, true), [onEdit])
   // Mirror the paste blocks so the undo-recording effect (keyed on
   // [value, autoFocusKey], not pasteBlocks) always snapshots the freshest set.
   const pasteBlocksRef = useRef(pasteBlocks)
@@ -695,7 +702,7 @@ function ChatInput({
     attachListContinuation(textarea)
   }, [setTextareaRef, attachListContinuation])
   const { optimizeError, setOptimizeError, optimizePending, optimizing, optimizePrompt, cancelOptimize, optimizeBusy, sayBusy } = usePromptOptimizer({
-    slotId, chatStore, valueRef, pasteBlocks, onChange, onOptimizeResult, lexicalComposer, lexicalLoadFailed, composerControl, placeCaret, inputRef,
+    slotId, chatStore, valueRef, ownDraft, pasteBlocks, onChange, onOptimizeResult, lexicalComposer, lexicalLoadFailed, composerControl, placeCaret, inputRef,
     valueFromUserRef, optimizingRef, appendUndoBoundary: appendBoundary, terminalCommands, optimizerMentionGuard,
     composerDisabled: disabled || typingLocked,
   })
@@ -744,7 +751,7 @@ function ChatInput({
   const {
     mirrorRef, hoverRef, pastePreviewPanelId, setPastePreviewPanelId, rawPasteRef, noteKeyDown,
     handleTokenKey, handlePaste, handleTextareaClick, handleSelectSnap, handleCopy, handleCut,
-  } = usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles: pastedFilesTo, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
+  } = usePasteTokens({ value, onChange: onOwnEdit, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles: pastedFilesTo, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
   // The textarea's Cmd/Ctrl+Shift+Enter optimize chord, for the Lexical
   // composer. Unset when the host opted out of the optimizer, so the chord
   // falls through to the send rules there too.
@@ -793,10 +800,10 @@ function ChatInput({
     sendOnEnter, connected, fireComposer: sendOrOptimize, wrapperRef, ownsFocusRef, optimizingRef, escapeKey: composerEscape, ime,
   })
   const handleKeyDown = useComposerKeyDown({
-    rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer: promptOptimizer && !terminal.active, connected, optimizePrompt: optimizeUnlessLocked, sendOnEnter, onChange, onPasteBlocksChange, valueFromUserRef, optimizingRef,
+    rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer: promptOptimizer && !terminal.active, connected, optimizePrompt: optimizeUnlessLocked, sendOnEnter, onChange, onOwnEdit, onPasteBlocksChange, valueFromUserRef, optimizingRef,
     fireComposer: sendOrOptimize, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef, escapeKey: composerEscape,
   })
-  const { handleTextareaChange, handleLexicalChange, beforeInputRef } = useEditorInput({ onChange, valueFromUserRef, openPickersForText, recordCaret, lexicalControlRef, voiceCaretRef, mentionEditRange, inputRef })
+  const { handleTextareaChange, handleLexicalChange, beforeInputRef } = useEditorInput({ onChange: onEdit, valueFromUserRef, openPickersForText, recordCaret, lexicalControlRef, voiceCaretRef, mentionEditRange, inputRef })
   // Compose the textarea ref: the existing wiring (autosize + list continuation)
   // and the value-change seam's native `beforeinput` listener. Stable identity
   // so the textarea's listeners are not detached/re-attached every render.

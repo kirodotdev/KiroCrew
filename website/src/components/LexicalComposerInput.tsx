@@ -87,7 +87,9 @@ const CONTROLLED_SYNC_TAG = 'kirocrew-controlled-composer-sync'
 interface LexicalComposerInputProps {
   value: string
   blocks: PasteBlock[]
-  onChange: (value: string) => void
+  /** `own`: an edit in the editor, so the person's (`ownDraft.ts`). A recalled prompt is not one:
+   *  it can be an option's text. */
+  onChange: (value: string, own?: boolean) => void
   onBlocksChange?: (blocks: PasteBlock[]) => void
   /** Leave a long paste as full editable text instead of collapsing it into a
    *  paste-token chip. Defaults false; Cmd/Ctrl+Shift+V is the per-paste
@@ -956,7 +958,7 @@ export default function LexicalComposerInput({
     let next = { value: '', blocks: [] as PasteBlock[] }
     editorState.read(() => { next = $composerSnapshot() })
     lastEmittedRef.current = next
-    if (next.value !== value) onChange(next.value)
+    if (next.value !== value) onChange(next.value, true)
     if (onBlocksChange && !sameBlocks(next.blocks, blocks)) onBlocksChange(next.blocks)
   }, [blocks, onBlocksChange, onChange, value])
 

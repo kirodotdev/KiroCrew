@@ -772,6 +772,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     _race_answer = await _settle_send_race(request, state, slot, body, message)
     if _race_answer is not None:
         return _race_answer
+    if _host_owner_sent and not (_text_injected or card_origin) and "typed" in body:
+        from kiro_crew.dashboard.named_addresses import note_when_accepted
+
+        note_when_accepted(request, slot, body["typed"])
 
     if (_wait_over := _wait_over_refusal(slot, _answers)) is not None:
         return _wait_over
@@ -1025,6 +1029,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 )
                 retire_answered_card(state, slot, _answers)
             if outcome == STEER_STEERED:
+                request.pop(_send_race.ON_ACCEPTED_REQUEST_KEY, None)  # for a turn of its own only
                 _send_race.commit_request(request, message_id=_send_id_of(user_meta))
                 return web.json_response({"ok": True, "steered": True})
             if outcome == STEER_REQUEUED:
