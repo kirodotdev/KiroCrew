@@ -460,7 +460,8 @@ Notes:
   (`scripts/patch-nsis-template.js`): an installer that defines
   `customReplaceInstall` replaces an installed version its own way instead of
   running the old uninstaller first. Ours is `build/installer-switch.nsh`: unpack
-  beside the old version, end its programs, rename the two. An app that a person
+  beside the old version, write every file to the disk, end the old version's programs,
+  rename the two. An app that a person
   opened while an update unpacks is not ended: the next quit renames. `scripts/payload-files.js`
   writes the number of packed files, which the installer compares with what it
   unpacked, because its unpacker reports no error on a full disk. Below the number it
