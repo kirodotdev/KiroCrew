@@ -36,8 +36,10 @@ BUILTIN_DIRNAME = "builtin"
 #: It runs only while ``mcp_events`` is on too (``FEATURE_PREVIEW_REQUIRES``).
 PREVIEW_NAME = "slack_v2"
 #: The chat apps, by the host's own ``channel_type``, whose listed senders' live
-#: messages follow a Bot chat's Trust: the recorded rule is Slack's alone.
-TRUSTED_LIVE_MEMBERS = frozenset({"slack"})
+#: messages follow a Bot chat's Trust, each by a recorded decision (``docs/decisions``).
+#: Another app joins with a decision of its own, once its server proves who wrote a
+#: message and that it is live.
+TRUSTED_LIVE_MEMBERS = frozenset({"slack", "wecom"})
 #: The host's name among :mod:`kiro_crew.pre_exec_stops`.
 PRE_EXEC_NAME = "channel-host"
 
@@ -906,7 +908,7 @@ async def _start_channel_host(
         direct message, and nobody while that list is empty.
         """
         if members.get(server) not in TRUSTED_LIVE_MEMBERS:
-            # Another chat app's listed senders get no Trust, so their tool calls ask.
+            # Any other chat app's listed senders get no Trust, so their tool calls ask.
             return False
         return server in real and listed_message(event, admits(server, bot, event))
 
