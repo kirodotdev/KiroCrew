@@ -121,7 +121,7 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     // toggle's section unmounted, so the highlight silently no-ops.
     id: 'security.trust-every-third-party-app',
     labelKey: 'pages.settings.securityPanel.trustedApps.allow_all_label',
-    descriptionKey: 'pages.settings.securityPanel.trustedApps.allow_all_description',
+    descriptionKey: 'pages.settings.securityPanel.trustedApps.allow_all_description_summary',
     tab: 'security',
     type: 'toggle',
     occurrence: 1,
@@ -466,7 +466,6 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   {
     id: 'channels.discord-bot-token',
     labelKey: 'pages.settings.discordPanel.token_label',
-    descriptionKey: 'pages.settings.discordPanel.token_description',
     tab: 'channels',
     type: 'input',
     occurrence: 1,
@@ -475,7 +474,6 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   {
     id: 'channels.telegram-bot-token',
     labelKey: 'pages.settings.telegramPanel.token_label',
-    descriptionKey: 'pages.settings.telegramPanel.token_description',
     tab: 'channels',
     type: 'input',
     occurrence: 1,
@@ -484,7 +482,6 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   {
     id: 'channels.wecom-bot-id',
     labelKey: 'pages.settings.weComPanel.bot_id_label',
-    descriptionKey: 'pages.settings.weComPanel.bot_id_description',
     tab: 'channels',
     type: 'input',
     occurrence: 1,
@@ -493,7 +490,6 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   {
     id: 'channels.wecom-bot-secret',
     labelKey: 'pages.settings.weComPanel.token_label',
-    descriptionKey: 'pages.settings.weComPanel.token_description',
     tab: 'channels',
     type: 'input',
     occurrence: 1,
@@ -526,7 +522,6 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   {
     id: 'channels.feishu-app-id',
     labelKey: 'pages.settings.feishuPanel.app_id_label',
-    descriptionKey: 'pages.settings.feishuPanel.app_id_description',
     tab: 'channels',
     type: 'input',
     occurrence: 1,
@@ -535,7 +530,6 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   {
     id: 'channels.feishu-app-secret',
     labelKey: 'pages.settings.feishuPanel.app_secret_label',
-    descriptionKey: 'pages.settings.feishuPanel.app_secret_description',
     tab: 'channels',
     type: 'input',
     occurrence: 1,
@@ -666,7 +660,6 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   {
     id: 'agent.uses-bot',
     labelKey: 'pages.overview.kiroCrewCfgTab.pool_agent',
-    descriptionKey: 'pages.overview.kiroCrewCfgTab.agent_for_pool_processes_empty_uses_default_agent',
     tab: 'agent',
     type: 'select',
     occurrence: 1,

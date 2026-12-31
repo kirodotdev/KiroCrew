@@ -47,7 +47,7 @@ export function McpSignInsSection() {
                 settingId="connections.remember-mcp-sign-ins-across-sessions"
                 configKey="agent.kas_persist_mcp_sign_in"
                 label={i18nT('pages.settings.connectionsPanel.remember_sign_ins')}
-                hint={i18nT('pages.settings.connectionsPanel.remember_sign_ins_hint')}
+                description={i18nT('pages.settings.connectionsPanel.remember_sign_ins_hint')}
                 checked={stored}
                 onChange={value => saveMut.mutate(value)}
                 disabled={saveMut.isPending}

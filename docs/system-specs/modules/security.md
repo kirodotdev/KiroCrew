@@ -10231,7 +10231,7 @@ The case model is data (`approvalFlow/model.ts`). It restates the decision chain
 | No rule, Approve for me, classifier unsafe | approval card | the classifier's flag and the person-only check |
 | No rule, Normal | approval card | Normal mode |
 
-Not modelled (the section's footnote says so): preset allows and explicit asks under Approve for me, the override card for the owner's own deny rules, Kiro Agent's protected paths and untrusted-workspace shell asks, sub-agents, and the OS sandbox, which can still refuse a write below this chain.
+Not modelled (`tool-approvals.md`, "Who decides a call", says so, and the section links to it): preset allows and explicit asks under Approve for me, the override card for the owner's own deny rules, Kiro Agent's protected paths and untrusted-workspace shell asks, sub-agents, and the OS sandbox, which can still refuse a write below this chain.
 
 ## Security Rules for Development
 

@@ -2624,13 +2624,12 @@ the base on.
   (`mcp_gateway.resource_subscriptions.enabled`), "File and page updates wait safely
   for a busy chat" (`mcp_gateway.resource_subscriptions.event_service`, which needs the
   switch above) and "Messages from other programs wait safely for a busy chat"
-  (`channel_servers.webhook_inbox`, whose tip says a webhook is a message another program
-  sends), then "Keep a chat's Loop check-ins running through a restart"
+  (`channel_servers.webhook_inbox`), then "Keep a chat's Loop check-ins running through a restart"
   (`channel_servers.loops_on_schedule`, `monitor-architecture.md`: new plain Loop check-ins
-  on the quiet-time schedule). Its "On, ..." line says what a Loop check-in is (the chat
-  waking itself when quiet) and that off changes new ones only, moved ones running on; its
-  tip says running ones move at the next restart and only plain check-ins move (not PR,
-  gated, judged, work-ledger, patrol or channel loops). Both keep the 20-word Settings cap;
+  on the quiet-time schedule). Its line says that turning it off changes new ones only. The
+  guide says what a Loop check-in is (the chat waking itself when quiet), that moved ones run
+  on, that running ones move at the next restart and that only plain check-ins move (not PR,
+  gated, judged, work-ledger, patrol or channel loops);
   the config description adds that a wake has the rights of the turn that set it. It is the
   owner's (`OwnerOnly`, the `config.security` owner rule): a teammate reads it held with
   the owner-only notice. A change card for it asks for the widening acknowledgement either
@@ -2640,14 +2639,14 @@ the base on.
   next restart. Restart in Settings › About.", the last two words a link to About, whose restart re-executes the
   gateway in place, one started from a terminal included; a changed row's tag says
   "turns on at restart" or "turns off at restart", by the value it will run with.
-  Under its name each row says, in this order, what the person gets while on ("On, a
-  chat finds out as soon as ..., without you checking."; rows 3 and 4: what a restart
-  no longer loses), the consequence ("... acts on it with no one watching."), and last
-  what stops when off: row 1, no tool can message a chat; its tip
-  adds that what chats asked for is kept for when it is back on (the Event service's
+  Under its name each row has one line, the one consequence to know before a click: rows 1
+  and 2, "The chat then acts on it with no one watching."; rows 3 and 4, that off, a restart
+  loses the updates or messages that wait for a busy chat (they wait in memory either way).
+  No row has an info icon. The dashboard guide (`dashboard.md`, Developer) says what each row
+  gives and what stops when it is off: row 1, no tool can message a chat, and what chats asked
+  for is kept for when it is back on (the Event service's
   rows and cursors stay on disk); row 2, no new follow, and the follows chats have stop
-  (stored subscriptions are not resumed); rows 3 and 4, a restart loses
-  the updates or messages that wait for a busy chat (they wait in memory either way).
+  (stored subscriptions are not resumed).
   A row something holds back drops that line and says why under the row, outside the
   part that fades with the locked switch, at full `text-muted` (the page's "Needs MCP
   events" pattern), with the switch `aria-describedby` that reason, starting with it: on the third
