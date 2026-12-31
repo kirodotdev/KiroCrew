@@ -10358,13 +10358,29 @@ A click on the panel makes Kiro Crew the active app, whatever it lands on. macOS
 pass without that only on a real `NSPanel`, whose own start sets the window server's bit for
 it; Electron's `type: 'panel'` is an `NSWindow` with that style read back, and nothing Electron
 offers sets the bit. So the front is given back as the panel hides (`front-return.js`): the shell
-reads at that click which app was in front before (`lsappinfo`'s list, front first) and at the
-hide opens its bundle, as a click on its Dock tile would. It does so only for a click on the
-panel that made Kiro Crew active, while no other app and no other window of Kiro Crew had the
-keys since, when the panel hides with the keys, is not asked for again meanwhile, and that app
-still runs. Known limits: until the panel hides, Kiro Crew stays in front after a
+knows which app was in front before that click (`lsappinfo front`) and at the hide opens its bundle, as a click on its Dock tile would. A key window that hides hands the keys
+to the active app's next window, which macOS raises: so for 300 ms from the hide the app's other
+windows take no keys (`NO_KEYS_MS`), and the main window stays behind the app the person was in.
+What a window is asked to be in that time is kept, and holds after it; one the shell focuses then
+(the dashboard's shortcut, a click on the Dock tile) has the keys at once, and no other app comes over it.
+That app is read before the click, since the click itself brings Kiro Crew in front, and is kept by
+its LaunchServices number and process, so that no later read names another one: the shell asks macOS which app is in front as the shortcut or
+the tray's Ask gives the panel its keys, as the panel loses them, as it is shown without them, and at
+most every 500 ms as the pointer moves over it without them (`looked`). The first of these waits for
+the answer (about 35 ms, at most 250 ms for each of two reads), since a click may follow at once; the
+panel has the keys first. A click that comes while one of the others is asked waits for its answer:
+another app it names had the front, and when it names Kiro Crew, which the click may have brought in
+front, the app right behind it is taken, if another one had the front at the read before. A window of Kiro Crew that gets the keys, or a click on its Dock tile, also
+while the panel is open, means that the person is in Kiro Crew, and nothing is given back.
+Electron's `did-become-active` is not used: on macOS 26 it did not come with the click, neither on a
+panel with its keys from the shortcut nor on one that had given them up (30 runs).
+Later clicks keep the first one's app. The front is given back only while no other app and no other
+window of Kiro Crew had the keys since, when the panel hides with the keys, is not asked for again
+meanwhile, and that app still runs. A hide on the way to the main window (Open settings,
+`hidePanel(true)`) gives nothing back and leaves that window the keys. Known limits: until the panel hides, Kiro Crew stays in front after a
 click, also after Send or Allow, since the keys followed the click and the next words may be for
-the panel; and Finder is not brought back, since opened with no window it makes one.
+the panel; and Finder is not brought back, since opened with no window it makes one: Kiro Crew
+then stays the active app, with its windows where they were.
 
 The button
 and the Escape that hides are one act (`useDesktopAgentPanel.ts` `hidePanel`): listening,

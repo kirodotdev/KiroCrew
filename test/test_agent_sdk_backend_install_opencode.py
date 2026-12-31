@@ -55,7 +55,8 @@ class TestOpencodeWrongMajor:
         assert state.installed == probe.MISSING
         assert state.found_version == "2.0.27"
         assert state.missing_components == ("opencode 1.x",)
-        assert state.install_command == "npm i -g opencode-ai@1"
+        # npm 12 runs OpenCode's install script, which puts the program in place, only by name.
+        assert state.install_command == "npm i -g --allow-scripts=opencode-ai opencode-ai@1"
         assert state.required_version == ""
 
     @pytest.mark.skipif(sys.platform == "win32", reason="npm bin links are symlinks on POSIX")

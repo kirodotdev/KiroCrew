@@ -269,6 +269,10 @@ class TaskRunner:
         # constructor was handed, not the workspace it was built with, so clearing
         # the field live lands runs where a restart with it cleared would.
         self._ctor_work_dir = base_work_dir
+        # The runs registry stays in Kiro Crew's own folder: ``workspace_dir`` can be the
+        # person's repository, and it moves. A caller that names no folder of its own has
+        # only the workspace to keep it in.
+        self._registry_dir = work_dir or self._work_dir
         # The operator's taskrunner.test_command argv; never inferred from the project.
         self._test_cmd: list[str] | None = list(test_cmd) if test_cmd else None
         self._require_verification = require_verification
@@ -363,7 +367,7 @@ class TaskRunner:
         # holds their records meanwhile).
         self._recovery_pending: set[str] = set()
         self._last_id_suffix = 0  # ``mint_task_id``'s last suffix
-        self._runs_file = self._work_dir / self._RUNS_FILE  # ``_load_runs`` settles it
+        self._runs_file = self._registry_dir / self._RUNS_FILE  # ``_load_runs`` settles it
         self._load_runs()
 
     @property

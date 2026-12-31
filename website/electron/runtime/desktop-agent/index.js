@@ -90,7 +90,7 @@ const PREVIEW_RETRY_MS = 2_000;
 /**
  * @param {object} deps
  * @param {object} deps.electron `app`, `ipcMain`, `globalShortcut`,
- *   `BrowserWindow`, `screen`, `webContents` and `systemPreferences`
+ *   `BaseWindow`, `BrowserWindow`, `screen`, `webContents` and `systemPreferences`
  * @param {{ get: Function, set: Function }} deps.store the app's electron-store
  * @param {string} deps.platform `process.platform`
  * @param {string} deps.backendUrl
@@ -116,8 +116,9 @@ const PREVIEW_RETRY_MS = 2_000;
  *   (front-app.js `readFrontApp`)
  * @param {(target: string) => Promise<string>} [deps.openPath] Electron's
  *   `shell.openPath` (front-return.js)
- * @param {() => Promise<object|null>} [deps.appBehind] the app in front before
- *   this one, and *runs* whether it runs still: read from macOS unless given (front-return.js)
+ * @param {() => object|null} [deps.frontNow] the app in front, when it is another one;
+ *   *readFront* the same without waiting, and *runs* whether it runs still: read from
+ *   macOS unless given (front-return.js)
  * @param {() => Promise<boolean>} [deps.openAskApp] open the nested Ask app
  *   (ask-app.js `createAskAppOpener`); answers whether it was opened
  * @param {() => boolean} [deps.hasAskApp] whether this app's bundle holds one:
@@ -157,7 +158,8 @@ function init({
   openExternal = () => {},
   frontApp = async () => null,
   openPath = async () => "",
-  appBehind,
+  frontNow,
+  readFront,
   runs,
   openAskApp = async () => false,
   hasAskApp = () => false,
@@ -165,7 +167,7 @@ function init({
   previewOn,
   log = () => {},
 }) {
-  const { app, ipcMain, globalShortcut, BrowserWindow, screen, webContents, systemPreferences, powerMonitor } = electron;
+  const { app, ipcMain, globalShortcut, BaseWindow, BrowserWindow, screen, webContents, systemPreferences, powerMonitor } = electron;
 
   let offered = false;
   /** This app runs the gateway it spawned, whether or not the preview is on. */
@@ -244,7 +246,7 @@ function init({
     showFace();
   };
 
-  const front = createFrontReturn({ app, platform, openPath, appBehind, runs, log });
+  const front = createFrontReturn({ app, platform, openPath, BaseWindow, isPanel: (one) => panel.isPanelContents(one.webContents), frontNow, front: readFront, runs, log });
   const panel = createPanelWindow({
     BrowserWindow,
     screen,
@@ -673,6 +675,8 @@ function init({
         return panel.room();
       },
       isPanelContents: (wc) => panel.isPanelContents(wc),
+      // The person goes on in the main window: it takes the keys, and no other app comes forward.
+      staysInApp: () => front.keysLeft(),
       panelDocument: (wc) => panel.panelDocument(wc),
       // Asked of the gateway when the open's turn comes: while it waited the person may have
       // paused, stopped or replaced the run, or closed the session.

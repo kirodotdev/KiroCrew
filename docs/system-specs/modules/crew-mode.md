@@ -2062,6 +2062,24 @@ again. The debt ends with the Resume however that ends; a session whose Continue
 Resume all waits for it, and answers `memory_preparing` when it is not ready in time, only if
 a turn is still owed (`stopped` without `ended`); a crew that owes none resumes at once.
 
+**What Pause all stops.** Each session's turn, and the commands it runs in the background
+(`crew_pause_jobs.py`): a command that runs past about a minute outlives its turn, so a
+session can work with no turn at all. `pause_stops` is the one answer to "does Pause all stop
+this session". The pause asks it, and the worker list carries it on each live row
+(`pause_stops`), so the confirm dialog counts what stops, not every worker that reads as
+Working: one that only waits for its sub-agents is not counted, and those run on. The model
+is told, before the stop, that a pause is stopping its command: to use the result of one that
+ended by itself in that moment, and to look first how far it got where a second run would
+double a change (a deploy, a send). The session is then among the stopped ones, so
+Resume all continues it once, as it does a stopped turn, and the command runs again if the
+work still needs it. A command the engine did not stop, or whose end it could not confirm,
+leaves its session out of the count (`not_stopped`). A person's Stop of the session's last turn still ends what is owed: the
+command stops, and only the session's own Continue goes on. The engine starts a turn for a
+command's end by itself; under the pause that turn is cancelled at the engine at its first
+event (`turn_dispatch_gates`), and the session is owed a Continue (`crew_pause.owe_turn`,
+`asked=False`). A Bot session whose last turn answered a command's end keeps its command:
+nothing would continue it (see the Bot rules below).
+
 **Pause.** A Bot's pause IS conductor mode's Pause all with the Bot's own pinned
 thread as the root: one record in `crew_pause.py`, no store of its own
 (decision 2026-12-01). A quiet **Pause** pill sits beside Fresh start in the

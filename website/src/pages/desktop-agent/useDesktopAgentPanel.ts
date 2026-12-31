@@ -1361,7 +1361,7 @@ export function useDesktopAgentPanel() {
   const openVoiceSettings = useCallback(() => {
     setVoiceSetupOpen(false)
     forwardToMain({ path: settingsPath({ tab: liveVoiceNotReady && !voice.setup.open ? 'computer-use' : 'voice' }) })
-    if (!liveRef.current) bridge?.hidePanel()
+    if (!liveRef.current) bridge?.hidePanel(true)
   }, [setVoiceSetupOpen, bridge, liveVoiceNotReady, voice.setup.open])
 
   return {

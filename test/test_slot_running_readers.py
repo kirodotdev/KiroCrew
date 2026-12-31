@@ -278,6 +278,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("chat_api/continue_turn.py", "api_chat_slot_continue"),
                 # Resume all hands back only a slot no turn has reserved.
                 ("handlers/crew_pause.py", "_hand_back"),
+                # A stop that was refused counts only while the slot still has a turn.
+                ("handlers/crew_pause.py", "_pause"),
                 # The held-queue drain Resume and a member's Continue share starts
                 # a turn only on an unreserved slot, under its lock.
                 ("handlers/crew_pause.py", "drain_held_queue"),

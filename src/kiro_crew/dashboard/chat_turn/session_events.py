@@ -116,8 +116,8 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
     # appended. _broadcast_compaction_result appends an `assistant`
     # notice row, and _flush_segment's cleanup walks back only to the
     # first non-chunk/non-tool row — so flushing after the notice
-    # would stop at it and strand this segment's chunk rows as a
-    # duplicate in-memory bubble. Any text streamed before the terminal
+    # would stop at it and put this segment's reply below the
+    # notice. Any text streamed before the terminal
     # is finalized here: a harness that compacts on its own can do so
     # AFTER the model answered (KAS streams the reply, then summarizes,
     # then its own continuation says the request is done), so that text
@@ -140,7 +140,9 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
         )
         turn._compaction_dropped_leak = _compaction_dropped_leak
         _flush_text_stream(turn)
-        _flush_segment(state, slot, turn.assistant_text, broadcast=False)
+        answered = turn._answer_before_notice
+        turn._answer_before_notice = False
+        _flush_segment(state, slot, turn.assistant_text, broadcast=False, answered=answered)
         turn.assistant_text = ""
         turn._deferred_cut_text = ""
         _turn_flushed_visible_text = True
@@ -755,8 +757,8 @@ def _on_harness_notice(turn: _ChatTurn, event) -> bool:
     not the turn's output and counts as nothing.
 
     A row lands between text segments only. One appended while a segment is open
-    would end up above the segment's reply and strand its chunk rows, because
-    ``_flush_segment`` walks back only to the first other row; so it is held, and
+    would end up above the segment's reply, because ``_flush_segment``
+    walks back only to the first other row; so it is held, and
     appended with the next notice that lands between segments, or after the reply's
     last segment (``_finish_harness_notices``).
     """

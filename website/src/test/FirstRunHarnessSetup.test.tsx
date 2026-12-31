@@ -252,6 +252,8 @@ describe('FirstRunHarnessSetup', () => {
     // Claude Code may run tools unasked: Cancel saves nothing, and Accept goes on.
     const dialog = await screen.findByRole('dialog', { name: 'Confirm Claude Code tool use' }, WAIT)
     expect(dialog).toHaveTextContent('This applies to chats and bots that use the default harness.')
+    // Above the setup screen, whose own layer is z-[120].
+    expect(dialog.closest('.fixed.inset-0')).toHaveClass('z-[10001]')
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), WAIT)
     expect(api.patchConfig).not.toHaveBeenCalled()

@@ -235,9 +235,17 @@ def scope_key(
 
 
 def _scope_lookup(session_key: str) -> tuple[str, str, bool]:
-    """``(member_id, project, known)``; *known* is False when a lookup failed."""
+    """``(member_id, project, known)``; *known* is False when a lookup failed.
+
+    A workflow step's fire is the chat's that launched it
+    (``hook_event_governance.governed_origin``): the step's worker key names no
+    chat, task run or folder of its own.
+    """
     if not session_key:
         return "", "", True
+    from kiro_crew.hook_event_governance import governed_origin
+
+    session_key = governed_origin() or session_key
     found = _project_for(session_key)
     known = found is not None
     try:
