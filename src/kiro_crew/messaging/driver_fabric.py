@@ -25,6 +25,7 @@ from kiro_crew.agent_sdk.turn_events_fabric import (
     AcpEvent,
 )
 from kiro_crew.messaging.alternation_echo import drop_echo
+from kiro_crew.prompt_segments import text_only_except
 
 # The provider events a person sees (``dispatch._EMITTED_KINDS`` and a thought): after
 # one, nothing is re-sent.
@@ -81,7 +82,7 @@ async def resend_events(driver: Any, message: str) -> AsyncIterator[Any]:
         nonlocal opened
         opened += 1
         kwargs = {"prompt_gate": resend_gate} if resends else gated
-        stream = driver.provider.stream(prompt, **kwargs)
+        stream = driver.provider.stream(text_only_except(prompt, driver.staged_paths), **kwargs)
         return stream if opened == 1 else drop_echo(stream)
 
     while True:

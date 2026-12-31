@@ -36,6 +36,7 @@ from kiro_crew.messaging import dispatch as D
 from kiro_crew.messaging import dispatch_recovery, driver_fabric
 from kiro_crew.messaging.dispatch_contract import MonitorWake, Verdict
 from kiro_crew.messaging.driver import TurnDriver
+from kiro_crew.prompt_segments import SOURCE_USER, SOURCE_USER_TEXT, segments_of
 from kiro_crew.testing.wait import default_timeout
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``).
@@ -109,10 +110,12 @@ def taught(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     return calls
 
 
-def _drive(provider: Any, renderer: Any = None, still_due: Any = None, **kw: Any) -> str:
+def _drive(
+    provider: Any, renderer: Any = None, still_due: Any = None, message: str = "hello", **kw: Any
+) -> str:
     driver = TurnDriver(provider, renderer or RecordingRenderer(), **kw)
     driver.still_due = still_due  # as a channel turn sets it after the construction
-    return asyncio.run(asyncio.wait_for(driver.run("hello"), _BOUND))
+    return asyncio.run(asyncio.wait_for(driver.run(message), _BOUND))
 
 
 @pytest.mark.parametrize(
@@ -130,6 +133,21 @@ def test_the_first_send_is_unchanged_and_only_the_resend_is_gated(waits) -> None
     kas = _Kas([_throttle()])
     _drive(kas, still_due=lambda: True)
     assert kas.gates[0] == "absent" and callable(kas.gates[1])
+
+
+def test_each_send_of_a_tool_less_guest_names_only_the_file_its_channel_staged(waits) -> None:
+    kas, sent = _Kas([_throttle()]), []
+    stream = kas.stream
+
+    def recorded(message: str, **kw: Any) -> Any:
+        sent.append([(source, words) for source, words in segments_of(message) if words])
+        return stream(message, **kw)
+
+    kas.stream = recorded  # type: ignore[method-assign]
+    message, staged = "look at /srv/other.png\n/in/mine.png", ("/in/mine.png",)
+    _drive(kas, still_due=lambda: True, message=message, deny_all_tools=True, staged_paths=staged)
+    want = [(SOURCE_USER_TEXT, "look at /srv/other.png\n"), (SOURCE_USER, "/in/mine.png")]
+    assert sent == [want, want] and kas.history == [message]
 
 
 def test_the_first_send_carries_the_drivers_own_prompt_gate(waits) -> None:

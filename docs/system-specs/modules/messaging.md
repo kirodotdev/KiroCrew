@@ -932,6 +932,8 @@ every send of the turn, re-sends included, as it does on the base.
   KAS through the session provider can rewind. On a dedicated `AcpClient` or another
   harness there is no re-send; the throttle still teaches the learned cap first, as
   each sibling caller's throttle does (`driver_fabric.drop_failed_prompt`).
+- **A guest's own words stay text.** Every send, the re-sent ones included, goes through
+  `prompt_segments.text_only_except` with the driver's `staged_paths`.
 - **Waits and count.** It waits `throttle_retry_delay(n)` for a throttle and
   `transient_retry_delay(n)` for a 5xx, the curves `stream_and_collect` uses, in slices
   of at most 1 s (`driver_fabric.wait_while_due`) that read the due rule between
