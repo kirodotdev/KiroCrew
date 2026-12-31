@@ -73,7 +73,7 @@ and capture work, and all audit happen here. That split is not stylistic:
 6b. a coordinate ``auto`` click resolved, on a backend that names
    ``point_click_roles``, to the control its live hit test finds on top at the point,
    confirmed against the cached snapshot by role, title and frame (:mod:`point_click`),
-   or refused;
+   or refused, or left to the backend that posts such a point (``posts_points``);
 6c. a coordinate gesture on a ``binds_points_to_snapshot`` backend refused when its window
    has no cached snapshot or left its recorded rect (``service.check_point_frame``);
 7. fingerprint drift verification against a fresh walk;
@@ -1007,7 +1007,7 @@ def _run(
     if tool_name == TOOL_CLICK and isinstance(request, ClickRequest):
         # A coordinate ``auto`` click on a backend that names point-click roles presses
         # the control its hit test finds on top at the point, once the cached snapshot
-        # confirms it, or refuses (``point_click``). Before the drift check, so it
+        # confirms it, or refuses or posts it (``point_click``). Before the drift check, so it
         # verifies the matched element, and before the budget read below, which drops an
         # expired snapshot unreported.
         picked = point_click.resolve(svc, target, request, session_key=session_key)

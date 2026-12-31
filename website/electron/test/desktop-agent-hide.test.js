@@ -417,6 +417,80 @@ test("the page is told where the activating press went down, and its release, in
   p.h.agent.dispose();
 });
 
+test("the activating press goes on to the page that asks for it, with its release, once", BOUNDED, async (t) => {
+  const again = (p) => p.h.invoke("desktop-agent:press-again", p.wc);
+  const p = await withoutKeys(t);
+  p.win.keys(true);
+  assert.equal(p.passes(), false);
+  p.clock.now += 799;
+  assert.equal(await again(p), true);
+  assert.deepEqual(p.wc.input, ["mouseDown 52,18"]);
+  assert.equal(p.passes("mouseUp", { x: 53 }), true, "the release is the page's own");
+  assert.equal(p.told().length, 1, "so the page is not told of it");
+  assert.equal(await again(p), false);
+  assert.equal(p.wc.input.length, 1, "once");
+  p.win.keys(false);
+  // A tap: its release is there before the page asks.
+  p.clock.now += 5_000;
+  p.win.keys(true);
+  p.passes();
+  p.passes("mouseUp", { x: 53 });
+  await again(p);
+  assert.deepEqual(p.wc.input.slice(1), ["mouseDown 52,18", "mouseUp 53,18"]);
+  p.win.keys(false);
+  p.clock.now += 5_000;
+  p.win.keys(true);
+  p.passes("mouseDown", { clickCount: 2 });
+  p.passes("mouseUp", { clickCount: 2 });
+  await again(p);
+  assert.deepEqual(p.wc.input.slice(3), ["mouseDown 52,18 click 2", "mouseUp 52,18 click 2"], "the rest of a double-click stays that: a card takes it for none of its own");
+  p.h.agent.dispose();
+});
+
+test("the activating press does not wait behind a call of the panel's that asks the gateway", BOUNDED, async (t) => {
+  const p = await withoutKeys(t);
+  p.win.keys(true);
+  p.passes();
+  p.h.gateway.hold();
+  const opens = p.h.invoke("desktop-agent:open-in-app", p.wc, { route: "/chat", id: "ap-1" });
+  const asked = await p.h.gateway.next();
+  assert.equal(await p.h.invoke("desktop-agent:press-again", p.wc), true);
+  assert.deepEqual(p.wc.input, ["mouseDown 52,18"]);
+  asked.respond({ body: { open: false } });
+  assert.equal(await opens, false);
+  p.h.agent.dispose();
+});
+
+test("no press goes on late, without the keys, for another page, or that activated nothing", BOUNDED, async (t) => {
+  const cases = {
+    "after most of a second": ({ clock }) => { clock.now += 800; },
+    "the person clicked again": (p) => { p.clock.now += 50; assert.equal(p.passes(), true, "this one is the page's own"); },
+    "the person pressed a key here": ({ wc }) => wc.emit("before-input-event", {}, { type: "keyDown" }),
+    "the keys went again": ({ win }) => win.keys(false),
+    "the panel hid": ({ win }) => win.hide(),
+    "another page asks": () => "another",
+  };
+  for (const [name, act] of Object.entries(cases)) {
+    const p = await withoutKeys(t);
+    p.win.keys(true);
+    p.passes();
+    const from = act(p) === "another" ? p.h.dashboard() : p.wc;
+    assert.equal(await p.h.invoke("desktop-agent:press-again", from), false, name);
+    assert.deepEqual(p.wc.input, [], name);
+    p.h.agent.dispose();
+    t.mock.restoreAll();
+  }
+  const p = await withoutKeys(t);
+  p.win.keys(true);
+  p.passes("mouseDown", { button: "right" });
+  await p.h.invoke("desktop-agent:press-again", p.wc);
+  p.clock.now += 1_000;
+  p.passes();
+  await p.h.invoke("desktop-agent:press-again", p.wc);
+  assert.deepEqual(p.wc.input, [], "the page had that one");
+  p.h.agent.dispose();
+});
+
 test("an edited config file that turns the agent off is found by a read, with no shortcut held", BOUNDED, async () => {
   const { h, win, wc } = await onScreen();
   await h.invoke(SET, h.dashboard(), { hotkey: "" });
