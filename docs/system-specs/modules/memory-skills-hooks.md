@@ -8422,7 +8422,9 @@ validated; an answer over 200 items or 512 KB is invalid.
   `crew.doc`, `crew.value_json` (a fact whose text is its JSON value), `crew.tags` (an
   episode's tags as a JSON list; tags and `crew.importance` are written back on import) and `negative`,
   which a provider returns as written (at most 50 pairs). A fact Crew deleted is refused
-  by an import (`deleted_in_crew`), never restored behind the owner.
+  by an import (`deleted_in_crew`), never restored behind the owner. A new fact that
+  Crew's own store refuses carries the check's sentence as its `reason`, such as
+  `Value too large (4502 bytes, max 4096)`.
   Timestamps are Unix seconds up to the end of year 9999 (a millisecond value is an invalid answer). Text caps: 8,000 characters, 64,000 for a `document`; longer text is cut and marked on
   read and refused on write. Embeddings never cross the wire: a provider ranks with its
   own index.
