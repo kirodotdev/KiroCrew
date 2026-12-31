@@ -7,6 +7,7 @@ import { Btn } from '../ui'
 import { Disclosure, Steps } from './Steps'
 import { useReading } from './useReading'
 import { MoreBelow } from './MoreBelow'
+import { StepsBox } from './StepsBox'
 import type { ReadingViewProps } from './ReadingView'
 
 const RAW_CLASS = 'm-0 whitespace-pre-wrap break-words rounded-md border border-border bg-bg-elevated px-2.5 py-2 font-mono text-[12px] leading-5 text-text'
@@ -25,7 +26,7 @@ function argRows(args: string): [string, string][] {
   return [[i18nT('components.chatInput.approval_input_label'), args]]
 }
 
-export default function ReadingBody({ id, args = '', title, foldSteps = false, fallback, meta, hostCues = false, metaRow = false, noHint = false }: ReadingViewProps & { id: string }) {
+export default function ReadingBody({ id, args = '', title, foldSteps = false, fallback, meta, hostCues = false, metaRow = false, noHint = false, capSteps = false }: ReadingViewProps & { id: string }) {
   const reading = useReading(id)
   const [view, setView] = useState<'visual' | 'raw'>('visual')
   const touch = useIsTouchDevice()
@@ -54,7 +55,8 @@ export default function ReadingBody({ id, args = '', title, foldSteps = false, f
     ['visual', i18nT('components.approvalReading.view_visual')],
     ['raw', i18nT('components.approvalReading.view_raw')],
   ] as const
-  const steps = <Steps steps={reading.steps} command={reading.command} />
+  const list = <Steps steps={reading.steps} command={reading.command} />
+  const steps = capSteps ? <StepsBox>{list}</StepsBox> : list
   return (
     <div data-testid="approval-reading" className="relative flex flex-col gap-2 text-left">
       {asksAgain}
@@ -72,7 +74,7 @@ export default function ReadingBody({ id, args = '', title, foldSteps = false, f
         </div>
       </div></div>
       {view === 'raw' ? (
-        <pre data-testid="approval-raw" className={RAW_CLASS}>{showInvisible([reading.raw, ...all.map(([name, value]) => `${name}: ${value}`)].join('\n'))}</pre>
+        <pre data-testid="approval-raw" className={capSteps ? `${RAW_CLASS} max-h-[45vh] overflow-y-auto` : RAW_CLASS}>{showInvisible([reading.raw, ...all.map(([name, value]) => `${name}: ${value}`)].join('\n'))}</pre>
       ) : (
         <>
           {extra.length > 0 && (
@@ -89,7 +91,7 @@ export default function ReadingBody({ id, args = '', title, foldSteps = false, f
           {foldSteps && !reading.losses.length && !reading.unchecked && !reading.changed ? <Disclosure label={i18nT('components.approvalReading.steps_show')}>{steps}</Disclosure> : steps}
         </>
       )}
-      {!hostCues && <MoreBelow />}
+      {!hostCues && !capSteps && <MoreBelow />}
     </div>
   )
 }

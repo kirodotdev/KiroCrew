@@ -21,6 +21,8 @@ export interface ReadingViewProps {
   metaRow?: boolean
   /** A narrow list row: no "hover or tap" hint beside the switch. */
   noHint?: boolean
+  /** A compact card: the steps scroll in a box of their own, below the switch. */
+  capSteps?: boolean
 }
 
 // The view and its sentences are large and only a card with a reading needs them.

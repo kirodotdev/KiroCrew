@@ -50,11 +50,11 @@ function coversHead(root: HTMLElement, cut: number, barTop: number): boolean {
 
 /** The first step below *bottom* that loses something, else the first that has
  *  an amber line. */
-function unseenLoss(root: HTMLElement, bottom: number): HTMLElement | null {
+function unseenLoss(root: HTMLElement, bottom: number, lift: number): HTMLElement | null {
   for (const marked of ['[data-bad]', '[data-warn]']) {
     for (const step of root.querySelectorAll<HTMLElement>(marked)) {
       // Seen once its title line is above the bar's own room.
-      if (step.getBoundingClientRect().top + LIFT > bottom) return step
+      if (step.getBoundingClientRect().top + lift > bottom) return step
     }
   }
   return null
@@ -95,14 +95,17 @@ export function MoreBelow() {
     if (!root) return
     const measure = () => {
       const at = cutAt(root)
+      // A cue that wraps covers more than one line's room.
+      const drawn = root.querySelector<HTMLElement>('[data-testid=approval-more-below] > span')?.offsetHeight
+      const lift = Math.max(LIFT, (drawn ?? 0) + GAP + HANG)
       setCut(at)
       if (at !== null) {
         const own = root.getBoundingClientRect().top
-        const top = Math.max(0, lineTop(root, own + at - LIFT) - own)
+        const top = Math.max(0, lineTop(root, own + at - lift) - own)
         setBar(top)
         setOver(coversHead(root, at, top))
       }
-      setLoss(at === null ? null : unseenLoss(root, root.getBoundingClientRect().top + at))
+      setLoss(at === null ? null : unseenLoss(root, root.getBoundingClientRect().top + at, lift))
     }
     measure()
     // A disclosure or a sibling card moves the reading inside the box that clips it.
