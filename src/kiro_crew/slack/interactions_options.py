@@ -302,6 +302,15 @@ async def _route_action_to_session(
         return
     if await _shared_destination_refused(channel, user_id, src_thread, context_tag, pinned_slot):
         return
+    # The session the click answers: the pinned one, else the thread's owner.
+    _sessions = getattr(getattr(_orch, "dashboard_state", None), "sessions", None)
+    _asker = pinned_slot or (
+        _sessions.get_session_for_thread(src_thread) if (_sessions and src_thread) else None
+    )
+    if await _chat_user_answer_refused(
+        channel, user_id, src_thread, context_tag, _asker if isinstance(_asker, str) else None
+    ):
+        return
     if not turn_admitted(
         _orch, channel=channel, sender_id=user_id, thread_ts=thread_ts, entry="action"
     ):

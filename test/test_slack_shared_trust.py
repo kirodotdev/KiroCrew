@@ -894,3 +894,30 @@ def test_nobody_else_answers_a_guests_card(monkeypatch, clicker):
             "C1", clicker, KEY_TS, "options", "dashboard:x"
         )
     )
+
+
+def test_a_chat_users_click_on_the_owners_action_card_spends_nothing(monkeypatch):
+    from kiro_crew.slack import interactions_options
+
+    _install(monkeypatch, trust="chat")
+    monkeypatch.setattr(
+        interactions_options, "_orch", SimpleNamespace(dashboard_state=None, slack=None)
+    )
+    monkeypatch.setattr(
+        interactions_options, "_shared_answer_refused", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        interactions_options, "_shared_destination_refused", AsyncMock(return_value=False)
+    )
+    told = AsyncMock()
+    monkeypatch.setattr(interactions_options, "_tell_user", told)
+    monkeypatch.setattr(interactions_options, "sel", MagicMock())
+    client = AsyncMock()
+    monkeypatch.setattr(interactions_options, "client_after_reconnect", client)
+    asyncio.run(
+        interactions_options._route_action_to_session(
+            "C1", "9.9", KEY_TS, FRIEND, "T1", "Deploy", "{}", "action", "a1", []
+        )
+    )
+    told.assert_awaited_once()
+    client.assert_not_awaited()
