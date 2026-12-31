@@ -50,6 +50,7 @@ from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequen
 
 from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
 from kiro_crew.acp.launch_app_masks import app_agent_env, apply_app_home_masks
+from kiro_crew.acp.launch_windows_mask import _windows_mask_argv
 from kiro_crew.acp.mcp_relay_note import NOTES_ENV, STAND_IN_BACKENDS
 from kiro_crew.acp.npm_windows_shim import _npm_windows_shim_target  # noqa: F401
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
@@ -810,44 +811,6 @@ async def _run_preflight_bounded(
             "slow filesystem). The adapter is not started without its mask; retry "
             "once the disk responds."
         ) from None
-
-
-# ── The Windows harness mask ──
-
-
-def _windows_mask_argv(
-    backend: str,
-    argv: list[str],
-    mode: str,
-    hidden: tuple[str, ...],
-    expose: tuple[str, ...],
-    write: tuple[str, ...],
-    grant: tuple[str, ...],
-    project: str,
-) -> tuple[list[str], str | None] | None:
-    """The Windows-mask launcher argv for one child of *backend*, or ``None``.
-
-    ``None`` whenever the Windows harness mask is not what masks this harness here
-    (``tool_gate.windows_mask_state``): off Windows, an unlisted harness, or a host
-    where a sandbox backend applies the mask itself. Blocking.
-    """
-    from kiro_crew import sandbox_windows
-    from kiro_crew.agent_sdk import tool_gate
-
-    state = tool_gate.windows_mask_state(backend, mode)
-    if state is None:
-        return None
-    return sandbox_windows.mask_argv(
-        argv,
-        mode=mode,
-        hidden=tool_gate.windows_mask_hidden(hidden),
-        expose=tool_gate.windows_mask_expose_files(backend, hidden, expose),
-        state=state,
-        other_state=tool_gate.windows_mask_other_state(backend),
-        write=write,
-        grant=grant,
-        project=project,
-    )
 
 
 async def wrap_harness_child(
