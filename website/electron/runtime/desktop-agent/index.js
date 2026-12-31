@@ -86,6 +86,8 @@ const PREVIEW_READ_MS = 30_000;
 /** How long after a read with no answer it tries again: doubled for each more in a
  *  row, up to PREVIEW_READ_MS. */
 const PREVIEW_RETRY_MS = 2_000;
+/** How long after the agent is first usable its panel's page is loaded: the app's own page starts first. */
+const PANEL_LOAD_MS = 3_000;
 
 /**
  * @param {object} deps
@@ -175,6 +177,9 @@ function init({
   /** Reads of the preview in a row that gave no answer. */
   let missed = 0;
   let previewTimer = null;
+  /** The wait before the panel's page is first loaded, and whether it is over. */
+  let loadTimer = null;
+  let loads = false;
   let live = false;
   let disposed = false;
   // The panel's document went away while it reported a run: until the stop
@@ -408,10 +413,11 @@ function init({
     panel.notify("desktop-agent:panel-hidden");
   }
 
-  /** The panel's document is in the person's view again: its window shows and
-   *  no lock covers it. */
+  /** The panel is in the person's view: its window shows and no lock covers it. */
+  const isPanelShown = () => !locked && panel.isVisible();
+  /** The panel's document is in the person's view again. */
   function tellShown() {
-    if (!locked && panel.isVisible()) panel.notify("desktop-agent:panel-shown");
+    if (isPanelShown()) panel.notify("desktop-agent:panel-shown");
   }
 
   /** A routine is about to start, with nobody at the panel: put it on the screen, where its
@@ -499,6 +505,22 @@ function init({
     previewTimer.unref?.();
   }
 
+  /** Have the panel's page there, hidden, before the person opens the panel: until it has loaded
+   *  no field takes what they type. During a run it is there, or it was lost and its run is being
+   *  stopped, which a new page's report would end. */
+  function loadPanel() {
+    if (live || !usable()) return;
+    if (loads) {
+      panel.load();
+      return;
+    }
+    loadTimer ??= setTimeout(() => {
+      loads = true;
+      loadPanel();
+    }, PANEL_LOAD_MS);
+    loadTimer.unref?.();
+  }
+
   /** Match what is registered to the stored settings and the gateway's owner. Never
    *  rejects. *quiet*: a read, which touches nothing while the answer, the held
    *  chord and the turned-on switch stay, so an open tray menu is not rebuilt under
@@ -509,10 +531,8 @@ function init({
       const was = offered;
       const ownedWas = owned;
       const active = await readOffered();
-      // A routine asks the panel's page before it starts, which is not there until the
-      // person opened the panel since the app started. During a run it is there, or it
-      // was lost and its run is being stopped, which a new page's report would end.
-      if (!live && usable() && stopper.routineDue()) panel.load();
+      if (stopper.routineDue()) loads = true; // a routine asks the panel's page before it starts
+      loadPanel();
       // A lost panel's stop that could not reach the gateway tries again once
       // this app runs it. Not awaited: a slow gateway must not hold settings.
       if (owned && orphaned) void settle({ again: true, lost: pressedStop === null });
@@ -717,6 +737,7 @@ function init({
         return panel.room();
       },
       isPanelContents: (wc) => panel.isPanelContents(wc),
+      isPanelShown,
       // The person goes on in the main window: it takes the keys, and no other app comes forward.
       staysInApp: () => front.keysLeft(),
       panelDocument: (wc) => panel.panelDocument(wc),
@@ -787,6 +808,7 @@ function init({
       disposed = true;
       offered = false;
       owned = false;
+      clearTimeout(loadTimer);
       watchPreview();
       unwatchLock();
       front.dispose();
@@ -804,4 +826,4 @@ function init({
   };
 }
 
-module.exports = { init, ENABLED_KEY, HOTKEY_KEY, PREVIEW_READ_MS, PREVIEW_RETRY_MS };
+module.exports = { init, ENABLED_KEY, HOTKEY_KEY, PREVIEW_READ_MS, PREVIEW_RETRY_MS, PANEL_LOAD_MS };

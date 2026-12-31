@@ -249,6 +249,16 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
     return ran && took;
   });
 
+  // Whether the person can see the panel, which its page asks as it comes: the app also
+  // loads it hidden, before the person opens it.
+  ipcMain.handle("desktop-agent:is-panel-shown", async (event) => {
+    let shown = false;
+    await fromPanel(event, "desktop-agent:is-panel-shown", () => {
+      shown = agent.isPanelShown() === true;
+    });
+    return shown;
+  });
+
   ipcMain.on("desktop-agent:hide", (event, toDashboard) => fromPanel(event, "desktop-agent:hide", () => {
     if (toDashboard === true) agent.staysInApp();
     agent.hidePanel();

@@ -8,7 +8,8 @@
  * more than 480 by 360, and a click lands on the panel exactly where something is
  * drawn: the round icon and the round pill. Everywhere else in the
  * window it goes to what is behind. `check-nothing-moves` reads each frame a pill comes,
- * changes and goes in, with full and with reduced motion.
+ * changes and goes in, with full and with reduced motion. `check-early-enter` presses Enter
+ * before the window has room for the field.
  */
 import { json } from './stub-dashboard-api.mjs'
 import { LANGS, speakIn } from './desktop-agent-languages.mjs'
@@ -117,6 +118,33 @@ export function panelScenes(kit) {
       await text(page, 'error', line)
     },
   })
+
+  /** The shortcut, two letters and Enter while the window has no room for the field yet: nothing
+   *  goes until the field shows, and then the words go once. */
+  const earlyEnter = () => {
+    const sent = []
+    return {
+      name: 'check-early-enter', shot: false, once: true, state: agentState(), input: 'typing', ...quiet, view0: 'orb',
+      routes: (path, route, method) => {
+        if (method === 'POST' && path === '/api/computer-use/desktop-agent/ask') return json(route, { slot: SLOT, session_key: `dashboard:${SLOT}`, stops: 0 }).then(() => true)
+        if (method === 'POST' && path === '/api/chat') sent.push(route.request().postDataJSON().message)
+        return speechPosts(path, route, method)
+      },
+      act: async page => {
+        sent.length = 0
+        await page.evaluate(() => { window.__desktopAgentFixture.holdsSize = true })
+        await press(page)
+        await page.waitForFunction(() => document.activeElement?.dataset.testid === 'desktop-agent-field', null, { timeout: 10_000 })
+        await page.keyboard.type('ok')
+        await page.keyboard.press('Enter')
+        await page.waitForTimeout(400)
+        assert('the field is not in view yet, and nothing went', (await page.locator('[data-away] [data-testid="desktop-agent-field"]').count()) === 1 && !sent.length, JSON.stringify(sent))
+        await page.evaluate(() => window.__desktopAgentFixture.makeRoom())
+        await page.waitForTimeout(1_000)
+        assert('the words went once the field showed, and once', JSON.stringify(sent) === '["ok"]', JSON.stringify(sent))
+      },
+    }
+  }
 
   return [
     { name: 'panel-rest', state: agentState(), ...quiet, view0: 'orb', check: page => lacks(page, 'field', 'hide', 'run-label', 'stop') },
@@ -323,6 +351,7 @@ export function panelScenes(kit) {
         }
       },
     },
+    earlyEnter(),
     {
       // Every language: the run's row and the field's row stand whole inside the widest pill.
       name: 'check-languages', shot: false, once: true, ...running, view0: 'mark',

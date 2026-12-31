@@ -863,7 +863,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
 - **The panel.** It is one round icon with the Kiro ghost, at the top
   of the screen under the middle of the menu bar, and shows nothing else until you
   point at it, click it or press your shortcut. Then the field and the ways to type and speak come beside
-  it, and go again as you leave. The icon stays where it is and keeps its size. While a request runs, one line
+  it, and go again as you leave. You can type at once: if you press Return before the field shows, your words go
+  as soon as it does. The icon stays where it is and keeps its size. While a request runs, one line
   beside it says what it does, such as **Working in Notes**, or that it needs your answer, which stays until you give it. Clicks beside the icon and the line go to the app behind.
   The icon tells you what goes on:
 

@@ -10064,7 +10064,14 @@ only when its window is visible (`broughtUp`), so Stop and the run's cards are t
 from before this says yes without looking, so the page asks only one that has `bringsUpRuns`. A Stop
 while the panel is asked counts. The panel's page has to be loaded to answer. So the `State` says
 `routine_due` when a routine is due within `READY_SECS` (2 minutes), and the app, which reads it
-every 30 seconds, then loads the panel and shows nothing (`panel.load`), unless a run goes. A page that did not load, or that is loaded for 10 seconds and
+every 30 seconds, then loads the panel and shows nothing (`panel.load`), unless a run goes. With no routine due it does so
+`PANEL_LOAD_MS` (3 seconds) after the agent can first be used, once the app's own page has started: until the page has
+loaded no field takes what the person types after the shortcut. A page loaded so changes nothing of the person's until the
+panel shows for the first time (`useDesktopAgentPanel` `seen`): it asks the app whether the panel shows
+(`desktopAgentAPI.isPanelShown`, no with a lock over it) and hears `desktop-agent:panel-shown`; until then its chat is not
+opened (`useOwnSlotChat` `active`), so the chat keeps its unread mark on every device and no agent session
+starts for it, and the unsent draft stays stored. It asks, since a notice sent while a page loads can come after
+the answer to that page's first call. An app without the question counts as showing the panel. A page that did not load, or that is loaded for 10 seconds and
 never reported, is loaded again at that read and when the person opens the panel. A routine
 that is due before that first read is skipped. The panel stays on the screen after the run. Then it opens a new panel
 chat, as New does, which is
@@ -10669,7 +10676,8 @@ the voice's stops, Pause, Resume, New, both sends with the words they send, the 
 switch, Retry, Open settings and the button that hides), and a click on a copied one is its live one's
 of that name, wherever the face under it has it, or nothing when it has none, as when a
 Send's words went. A card's answers have no name and take no press through a copy. The keyboard goes by the same rule while a face
-waits, or before the window took its first size: Tab stays where it is, words typed still land in the field, and a
+waits, or before the window took its first size: Tab stays where it is, words typed still land in the field,
+where an Enter waits with the face (below, `useEnterOnceShown`), and a
 key's click, or a screen reader's, does only what the copy shows a control for (`DesktopAgentSurface`). A
 copy of the run's line opens the run (`onOpen`); a copy's background does nothing, so no press lands on a control nobody sees. No copy covers the icon. A `false`, or no answer
 within `WINDOW_GROW_WAIT_MS` (2 s),
@@ -10772,7 +10780,8 @@ let go of. They outlive the panel's document: on `pagehide` (a quit, a relaunch 
 as the Permissions card's **Restart Kiro Crew** or an update's **Restart now**, a
 reload) words that are not blank are parked in `localStorage`
 (`UNSENT_WORDS_STORAGE_KEY`), and the next panel document starts with them in its
-field and removes the parked copy, so they come back once. With a hands-free session
+field and removes the parked copy once the panel has shown, so they come back once and a hidden page that goes
+away loses none. With a hands-free session
 open the session says which words those are (`useHandsFreeSession` `draft`, a read
 with no effect): the field its `restoreField` check would leave, which is the field
 from before the utterance while the field holds exactly the voice's last write, and
@@ -11190,7 +11199,7 @@ buttons wait their half second again once it is back, whatever brought it, and a
 that comes meanwhile stays unread. Nothing the person left there acts for them: a pointer or
 a focus on the panel opens no face, and a press still down is let go; each counts again only as it comes anew. A page that loads meanwhile is told
 on its first report, and before the window took its first size it is out of view too, so
-Enter sends no restored draft nobody saw. An app that says it was hidden and has no `onPanelShown` (the 0.17.0
+Enter sends no restored draft nobody saw; one on words typed into an empty field waits until the panel shows. An app that says it was hidden and has no `onPanelShown` (the 0.17.0
 previews from rc.4 on, which can run on under an updated gateway) is in view again from the person's first press, move of the pointer or
 key, which itself still counts as unseen; one that says neither counts as in view. Each notice also drops a press still
 waiting for the document to load (`panel-window.js` `drop`), and the preload drops a
@@ -11938,8 +11947,12 @@ the words back into the field; after `ask` answered, the send also releases the 
 wait is checked first and keeps its own path (`holdIsOurs`, the Stop count, which also
 decides whether a refused send releases the hold), so a Stop and a lock together send
 one stop. While a reply's or a failed voice's words stand in the field's place, Enter in
-the field sends nothing: a draft there is not on screen, nor is one on a face that waits
-out of view for the window's room (`AWAY_ATTR`). It is sent once the field is back. The shortcut that ends the listening goes by the same rule (`fieldInView`): with
+the field sends nothing: a draft there is not on screen. It is sent with the next Enter once the field is back.
+A field on a face that waits out of view (`AWAY_ATTR`) is still on its way, and has the keys already: an Enter
+there waits, and sends the words it was pressed on once the field has shown for a paint (`useEnterOnceShown`), so
+nothing goes that was not on screen first. It is off once the person edited those words, also back to what they were, a Stop
+was pressed, the field lost the keys or the panel hid; another key changes nothing. A draft the page came with takes an Enter after the field shows, also with words added to it or
+taken off it out of sight; once the field changed on the screen, or was emptied, it holds no such draft. The shortcut that ends the listening goes by the same rule (`fieldInView`): with
 the field on screen it sends the draft with what was just heard, and with the field
 covered (a card with no run live, how a run ended, a reply being read) it takes the words
 heard out of the field, sends those alone and leaves the draft there (`sendSpokenRef`,
