@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp.mcp_sign_in_attempts import SignInAttempts
+from kiro_crew.agent_sdk.mcp_sign_in_attempts import SignInAttempts
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot

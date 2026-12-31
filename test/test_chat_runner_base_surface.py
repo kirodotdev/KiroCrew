@@ -132,7 +132,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_emit_mcp_oauth_request",
             "function",
-            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", server_name: 'str', oauth_url: 'str', card_owned: 'bool' = False, minted_by: 'str' = '', session_id: 'str' = '') -> 'None'",
+            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", server_name: 'str', oauth_url: 'str', card_owned: 'bool' = False, minted_by: 'str' = '', session_id: 'str' = '', attempt: 'dict[str, Any] | None' = None) -> 'None'",
         ),
         (
             "_supersede_open_mcp_oauth_banners",
@@ -143,7 +143,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_mark_mcp_oauth_completed",
             "function",
-            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", server_name: 'str', success: 'bool', error: 'str' = '') -> 'None'",
+            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", server_name: 'str', success: 'bool', error: 'str' = '', *, up_to: 'int | None' = None, forget_rejection: 'bool' = True) -> 'bool'",
         ),
         ("_redact_acp_string", "function", "(s: 'str') -> 'str'"),
     ),
