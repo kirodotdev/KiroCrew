@@ -89,7 +89,10 @@ async def stop_jobs(state: Any, slot: Any) -> tuple[bool, bool]:
         await stop_notices.tell_model_still_runs(provider, unconfirmed, accepted=True)
     except Exception:
         logger.warning("crew pause: jobs of %s not stopped", slot.key, exc_info=True)
-    taken = {i for i, end in results.items() if end in ("confirmed", "unconfirmed")}
+    # ``left_running``: the engine confirmed the job ended, and only a process it detached
+    # may outlive it (``agent_sdk.job_leftovers``), so the job counts as stopped.
+    stopped = ("confirmed", "left_running")
+    taken = {i for i, end in results.items() if end in (*stopped, "unconfirmed")}
     # Asked again: a job that ended on its own before the stop reached it runs no more, and
     # one whose end the engine could not confirm may still run.
-    return bool(taken), any(results.get(task.id) != "confirmed" for task in _running_jobs(provider))
+    return bool(taken), any(results.get(task.id) not in stopped for task in _running_jobs(provider))
