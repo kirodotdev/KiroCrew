@@ -130,10 +130,15 @@ async def polly_text_args_async(aws_bin: str, text: str) -> tuple[list[str], str
     The file is owned here, not by the shared hop. When the hop's own task is
     cancelled together with the caller (``asyncio.run`` cancels every task as
     its loop ends) nobody receives the worker's result, so the hop cannot remove
-    what the worker made. Whichever comes last, the worker returning or this
-    call ending without a result, removes the file. A cancelled call hands the
-    removal to a thread of its own (:func:`_remove_off_the_loop`): the unlink
-    is not on the loop's thread, and the file is gone once that thread ends.
+    what the worker made. The lock orders two steps, the worker's hand-over
+    and this call ending without a result, and the later step is the one that
+    deals with the file. The worker, when it is later, calls :func:`_remove`
+    on its own thread. This call, when it ends by a ``CancelledError`` and
+    finds a path in the slot, gives the path to :func:`_remove_off_the_loop`,
+    whose docstring says which thread unlinks then and in which arm none
+    does, and re-raises. At another end without a result it calls
+    :func:`_remove` where it stands. A path this call has returned is the
+    caller's to remove: this function does not choose the thread of that.
     """
     lock = threading.Lock()
     made: list[str | None] = [None]  # the worker's file, until the caller has it
@@ -166,19 +171,38 @@ async def polly_text_args_async(aws_bin: str, text: str) -> tuple[list[str], str
 
 
 def _remove_off_the_loop(path: str) -> None:
-    """Start a thread that unlinks ``path``; do not wait for it.
+    """Try to hand the unlink of ``path`` to another thread; do not wait for it.
 
     Nothing is awaited between the claim of the path and the cancellation
     going on to the caller, so no second cancel and no deadline can land in
-    between. Not a pool job: one still queued in a busy pool is dropped when
-    every task is cancelled, and a pool being shut down refuses it. Not a
-    daemon: the interpreter does not end before the file is gone.
+    between. This function does not call :func:`_remove` itself: it passes it
+    to a new thread, else to the running loop's default executor, else to
+    nobody.
+
+    The new thread is made with ``daemon=False``; a hard exit of the process
+    while it runs can still leave the file. When the first ``try`` raises an
+    ``Exception``, its ``except`` runs
+    ``asyncio.get_running_loop().run_in_executor(None, _remove, path)`` and
+    keeps no future. The worker that made the file ran on a thread of the
+    loop's default executor: the hop is called with no executor of its own.
     """
-    thread = threading.Thread(target=_remove, args=(path,), name="polly-text-remove", daemon=False)
     try:
-        thread.start()
-    except Exception:  # no thread to be had: removed here, on the loop's thread
-        _remove(path)
+        threading.Thread(
+            target=_remove, args=(path,), name="polly-text-remove", daemon=False
+        ).start()
+    except Exception:  # the thread did not start; none to be had is one cause
+        try:
+            asyncio.get_running_loop().run_in_executor(None, _remove, path)
+        except RuntimeError:
+            # One case that ends here: CPython 3.12's ``ThreadPoolExecutor``
+            # queues a job before it tries to start a thread, so when only
+            # that start fails the job is already in the pool's queue.
+            # shortcut: once ``shutdown_default_executor()`` has begun, that
+            # CPython's ``run_in_executor(None, ...)`` raises this error too,
+            # and then this module does not unlink the file: it stays.
+            # Upgrade if a call is found that can be cancelled that late with
+            # no thread to be had.
+            pass
 
 
 def _remove(path: str | None) -> None:

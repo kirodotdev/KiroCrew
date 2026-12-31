@@ -16,7 +16,7 @@ import sys
 import tempfile
 import threading
 import types
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -207,6 +207,7 @@ class TestPosixTextArgs:
                 args, path = polly_text_args("/usr/bin/aws", text)
                 assert path is not None and args == ["--text", f"file://{path}"]
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="unlinks a file whose descriptor is open")
     def test_the_text_goes_through_the_descriptor_mkstemp_returned(
         self, monkeypatch, tmp_path
     ) -> None:
@@ -985,28 +986,38 @@ class TestPreparedOffTheLoop:
     async def test_a_cancelled_call_s_removal_does_not_queue_in_a_busy_pool(
         self, monkeypatch, tmp_path
     ) -> None:
-        """A removal still queued in the pool is dropped when every task is cancelled."""
+        """Once the pool is told it is busy, the cancelled call gives it no job."""
         gates = self._gates(monkeypatch, tmp_path, hold="after")
         loop = asyncio.get_running_loop()
-        pool = ThreadPoolExecutor(max_workers=1)
-        busy = threading.Event()
+
+        class BusyOnceTold(ThreadPoolExecutor):
+            """With ``busy`` set, ``submit`` counts a job and returns a ``Future`` unrun."""
+
+            busy = False
+            queued = 0
+
+            def submit(self, fn, /, *args, **kwargs):
+                if self.busy:
+                    self.queued += 1
+                    return Future()  # counted, not run: no thread is parked for it
+                return super().submit(fn, *args, **kwargs)
+
+        pool = BusyOnceTold(max_workers=1)
         loop.set_default_executor(pool)
         try:
             with patch("asyncio.create_subprocess_exec", AsyncMock()):
                 task = asyncio.ensure_future(_synthesize_polly(_SSML))
                 await await_until(gates["entered"], what="the worker having made the ssml file")
-                # Queued behind the worker: it takes the pool's one thread next.
-                # Bounded so a broken test cannot strand that thread.
-                loop.run_in_executor(None, busy.wait, default_timeout())
+                pool.busy = True
                 task.cancel()
                 gates["release"].set()
                 assert gates["returned"].wait(default_timeout())
                 await self._cancel_every_task()
             assert task.cancelled()
+            assert pool.queued == 0, "the removal was given to the busy pool"
             self._one_unlink_off_the_loop(gates)
             assert list(tmp_path.iterdir()) == []
         finally:
-            busy.set()
             pool.shutdown(wait=True)
 
     @pytest.mark.asyncio
@@ -1050,11 +1061,9 @@ class TestPreparedOffTheLoop:
         self._one_unlink_off_the_loop(gates)
         assert list(tmp_path.iterdir()) == []
 
-    @pytest.mark.asyncio
-    async def test_a_cancelled_call_with_no_thread_to_be_had_removes_the_file_itself(
-        self, monkeypatch, tmp_path
-    ) -> None:
-        gates = self._gates(monkeypatch, tmp_path, hold="after")
+    @staticmethod
+    def _no_thread_to_be_had(monkeypatch) -> None:
+        """Make ``Thread.start`` raise in the module, with the error a thread limit gives."""
 
         class NoThread:
             def __init__(self, *args, **kwargs) -> None:
@@ -1068,6 +1077,13 @@ class TestPreparedOffTheLoop:
             Thread = NoThread
 
         monkeypatch.setattr(voice_reply_polly_text, "threading", Threading, raising=False)
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_call_with_no_thread_to_be_had_gives_the_removal_to_the_pool(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gates = self._gates(monkeypatch, tmp_path, hold="after")
+        self._no_thread_to_be_had(monkeypatch)
         with patch("asyncio.create_subprocess_exec", AsyncMock()):
             task = asyncio.ensure_future(_synthesize_polly(_SSML))
             await await_until(gates["entered"], what="the worker having made the ssml file")
@@ -1075,8 +1091,34 @@ class TestPreparedOffTheLoop:
             gates["release"].set()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, default_timeout())
-        assert gates["unlinked_on"] == [gates["loop_thread"]]
+        # The module keeps no future of the pool's job, so the test waits for the unlink.
+        assert gates["removed"].wait(default_timeout())
+        self._one_unlink_off_the_loop(gates)
         assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_call_never_unlinks_on_the_loop_when_the_pool_refuses_too(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """No thread to be had and the default executor shutting down: no unlink, the file stays."""
+        gates = self._gates(monkeypatch, tmp_path, hold="after")
+        self._no_thread_to_be_had(monkeypatch)
+        loop = asyncio.get_running_loop()
+        with patch("asyncio.create_subprocess_exec", AsyncMock()):
+            task = asyncio.ensure_future(_synthesize_polly(_SSML))
+            await await_until(gates["entered"], what="the worker having made the ssml file")
+            closing = asyncio.ensure_future(loop.shutdown_default_executor())
+            await asyncio.sleep(0)  # one turn: the shut-down has begun
+            with pytest.raises(RuntimeError):
+                loop.run_in_executor(None, int)  # the pool takes no new job
+            task.cancel()
+            gates["release"].set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, default_timeout())
+            await asyncio.wait_for(closing, default_timeout())
+        assert task.cancelled()
+        assert gates["unlinked_on"] == []
+        assert [p.name for p in tmp_path.iterdir()] == [os.path.basename(gates["made"][0])]
 
     @pytest.mark.parametrize("fault", [PermissionError(13, "injected"), ValueError("injected")])
     @pytest.mark.asyncio
