@@ -662,6 +662,127 @@ class TestRunScriptHook:
         assert env["KIROCREW_HOOK_EVENT"] == HOOK_EVENT_USER_PROMPT_SUBMIT
         assert env["KIROCREW_HOOK_CONTEXT"] == "prompt text"
 
+    def test_subprocess_env_keeps_windows_system_folders_and_account_name(self, monkeypatch):
+        # Windows hands Python these names in upper case. pwsh 7 needs
+        # PROGRAMFILES to expand the ``%ProgramFiles%`` entry of PSModulePath.
+        from kiro_crew.hooks import _hook_subprocess_env
+
+        kept = {
+            "PROGRAMFILES": r"C:\Program Files",
+            "PROGRAMDATA": r"C:\ProgramData",
+            "WINDIR": r"C:\WINDOWS",
+            "USERNAME": "hookuser",
+        }
+        for name, value in kept.items():
+            monkeypatch.setenv(name, value)
+        dropped = {
+            "AWS_SECRET_ACCESS_KEY": _SECRET,
+            "GITHUB_TOKEN": "ghp_" + "x" * 36,
+            "OPENAI_API_KEY": "sk-" + "y" * 40,
+            "DATABASE_URL": "postgres://u:pa55word@db.example.com/app",
+            "USERDOMAIN_PASSWORD": "hunter2",
+        }
+        for name, value in dropped.items():
+            monkeypatch.setenv(name, value)
+        hook = ScriptHook(
+            id="env-win",
+            name="env-win",
+            event=HOOK_EVENT_USER_PROMPT_SUBMIT,
+            command="echo ok",
+        )
+
+        env = _hook_subprocess_env(hook, "")
+
+        for name, value in kept.items():
+            assert env.get(name) == value, name
+        for name in dropped:
+            assert name not in env, name
+
+    @pytest.mark.skipif(not _IS_WINDOWS, reason="PowerShell 7 reading the hook's environment")
+    @pytest.mark.asyncio
+    async def test_pwsh_in_a_hook_sees_the_system_folders_and_its_module_path(
+        self, tmp_path, monkeypatch
+    ):
+        # A real hook starts pwsh 7, which expands the machine PSModulePath's
+        # %ProgramFiles% entry from the hook's own environment. With the four names
+        # kept, the hook sees the parent's values, no %ProgramFiles% entry is left
+        # unexpanded, and the Program Files module folder is there whenever the
+        # machine PSModulePath in the registry lists it. The hook gets no
+        # PSModulePath, so pwsh starts from that registry value; a PowerShell
+        # configuration file may add the folder too, so a registry that omits it
+        # proves nothing either way. Only the hook starts an interpreter; the
+        # reference is read here, in-process.
+        # The probe goes as -EncodedCommand: no script file for a signing policy to
+        # refuse, and no character that cmd.exe would read. It writes UTF-8, so a
+        # non-ASCII account name reads back as it was sent on any console code page.
+        import base64
+        import re
+        import shutil
+        import winreg
+
+        from kiro_crew.testing.wait import default_timeout
+
+        pwsh = shutil.which("pwsh")
+        if pwsh is None:
+            pytest.skip("PowerShell 7 is not installed")
+        seeded = {
+            "PROGRAMFILES": os.environ.get("PROGRAMFILES") or r"C:\Program Files",
+            "PROGRAMDATA": os.environ.get("PROGRAMDATA") or r"C:\ProgramData",
+            "WINDIR": os.environ.get("WINDIR") or r"C:\Windows",
+            "USERNAME": os.environ.get("USERNAME") or "hookuser",
+        }
+        for name, value in seeded.items():
+            monkeypatch.setenv(name, value)
+        environment = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, environment) as key:
+            try:
+                machine_path = str(winreg.QueryValueEx(key, "PSModulePath")[0])
+            except FileNotFoundError:
+                machine_path = ""
+        want = os.path.normcase(
+            os.path.join(seeded["PROGRAMFILES"], "WindowsPowerShell", "Modules")
+        )
+        listed = any(
+            os.path.normcase(
+                re.sub(
+                    "%programfiles%", lambda _: seeded["PROGRAMFILES"], entry, flags=re.I
+                ).rstrip("\\")
+            )
+            == want
+            for entry in machine_path.split(";")
+        )
+        probe = (
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+            "$p = $env:PSModulePath -split ';'\n"
+            "'vars=[{0}] [{1}] [{2}] [{3}]' -f $env:ProgramFiles, $env:ProgramData,"
+            " $env:windir, $env:USERNAME\n"
+            "'unexpanded_programfiles=' + @($p | Where-Object { $_ -like '%ProgramFiles%*' }).Count\n"
+            "'programfiles_entry=' + ($p -contains"
+            " (Join-Path $env:ProgramFiles 'WindowsPowerShell\\Modules'))\n"
+        )
+        encoded = base64.b64encode(probe.encode("utf-16-le")).decode("ascii")
+        flags = ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
+        hook = ScriptHook(
+            id="pwsh-env",
+            name="pwsh-env",
+            event=HOOK_EVENT_USER_PROMPT_SUBMIT,
+            # pwsh's path double-quoted, so no character of it reaches cmd.exe. The
+            # hook's env leaves the opt-out out, so the command sets it: the run may
+            # not send PowerShell's startup telemetry, whatever the host set.
+            command='set "POWERSHELL_TELEMETRY_OPTOUT=1" && ' + f'"{pwsh}" ' + " ".join(flags),
+            timeout=int(default_timeout()),  # flake-ok: ScriptHook.timeout is whole seconds
+        )
+
+        result = await run_script_hook(hook, "ctx", cwd=str(tmp_path))
+
+        assert result.exit_code == 0, result.stderr
+        seen = result.stdout.split()
+        for name, value in seeded.items():
+            assert f"[{value}]" in result.stdout, (name, result.stdout)
+        assert "unexpanded_programfiles=0" in seen, result.stdout
+        if listed:
+            assert "programfiles_entry=True" in seen, (result.stdout, machine_path)
+
     def test_subprocess_env_caps_context_on_all_events(self):
         from kiro_crew.hooks import _hook_subprocess_env
 
