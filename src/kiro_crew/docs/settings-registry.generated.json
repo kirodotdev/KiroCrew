@@ -2814,11 +2814,11 @@
       "guidable": true
     },
     {
-      "id": "notifications.learn-when-to-ping-from-my-answers",
-      "label": "Learn when to ping from my answers",
+      "id": "notifications.let-me-choose-how-bots-notify-me",
+      "label": "Let me choose how bots notify me",
       "tab": "notifications",
       "route": "/settings/notifications/sources?highlight=key%3Adashboard.note_feedback",
-      "hint": "Adds Sooner, Later and Not needed to Bot notes. The same answer twice in a row sets a rule for that Bot and source.",
+      "hint": "Adds Alert me, Show quietly and Hide to most notifications from your bots. When you choose the same one twice in a row, it applies to notifications like this from then on.",
       "configKey": "dashboard.note_feedback",
       "guidable": true
     },

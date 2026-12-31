@@ -800,7 +800,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                     />
                   </div>
                 ) : null
-                // A Bot's note that can teach: Sooner / Later / Not needed and
+                // A Bot's note that can teach: Alert me / Show quietly / Hide and
                 // the rule its answer made, under the row's controls and outside
                 // its open control, in both variants (never on the banner).
                 const feedbackRow = noteLearnBot(n)
