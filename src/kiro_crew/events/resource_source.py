@@ -103,7 +103,7 @@ def unsigned_event(
 
 
 #: Tell the maker its subscription *id* on *server* for *uri* spent the UTC *day*'s wakes.
-BudgetPaused = Callable[[str, str, str, str, str], Awaitable[None]]
+BudgetPaused = Callable[[str, str, str, str, str, int], Awaitable[None]]
 #: Tell the maker a holder paused (the ``ResourceEvent`` itself).
 HolderPaused = Callable[[Any], None]
 #: The text a wake carries: (server, id, uri, instruction, texts, dropped, may_have_changed).
@@ -783,13 +783,15 @@ class ResourceSource:
             day = utc_day(now)
             # The window is the row's next send: it moves only once that send is written
             # ahead, so a retry or a restart before then is charged once.
+            # The limit can change while the charge or the pause is being stored.
+            limit = self._limit
             charged = await self._holders.charge_wake(
                 session_key,
                 server,
                 uri,
                 row_id,
                 day=day,
-                limit=self._limit or sys.maxsize,
+                limit=limit or sys.maxsize,
                 window=f"{row['created']}:{row['seq']}",
             )
             if charged is None:
@@ -811,10 +813,10 @@ class ResourceSource:
                     row_id,
                     state,
                     health=HEALTH_PAUSED,
-                    reason=f"{self._limit} wakes today; resumes at the next UTC day",
+                    reason=f"{limit} wakes today; resumes at the next UTC day",
                 )
                 if self._budget_paused is not None:
-                    await self._budget_paused(session_key, server, uri, row_id, day)
+                    await self._budget_paused(session_key, server, uri, row_id, day, limit)
                 return float(state["due"])
             may_have_changed = bool(state.get("may_have_changed") or state.get("missed"))
             texts = list(state.get("texts") or [])
