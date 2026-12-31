@@ -1400,6 +1400,11 @@ describe('KasLoginGate', () => {
     ).toBeInTheDocument()
   })
 
+  it('tells a company sign-in with a code that the organization turned codes off', async () => {
+    await companySsoPollAnswers('device_code_sign_in_off')
+    await expectCodedProblem("You couldn't sign in because your organization turned off sign-in with a code. If Kiro Crew runs on a computer with a browser, open it there and sign in. Otherwise, ask your admin to turn it on.")
+  })
+
   it('tells a company sign-in its organization blocks to ask the admin to allow Kiro', async () => {
     await companySsoPollAnswers('organization_blocked')
     await expectCodedProblem("Your organization's security settings are blocking Kiro. If you're not on your organization's network or VPN, connect and try again. If that doesn't help, ask your admin to allow Kiro.")

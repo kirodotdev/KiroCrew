@@ -1122,6 +1122,8 @@ function SignInProblem({
       ? i18nT('components.kasLogin.connection_lost_body')
       : code === 'no_kiro_profile'
         ? i18nT('components.kasLogin.no_kiro_profile_body')
+        : code === 'device_code_sign_in_off'
+        ? i18nT('components.kasLogin.code_sign_in_off_body')
         : code === 'organization_blocked'
           ? i18nT('pages.chat.gatewayNotice.organization_blocked')
           : code === 'profile_lookup_throttled'
@@ -1472,6 +1474,7 @@ function KasLoginFlow({
           <KasProfileChoice
             profiles={pollQuery.data.profiles ?? []}
             selected={pollQuery.data.selected ?? ''}
+            hidden={pollQuery.data.hidden_profiles}
             busy={pollQuery.isFetching || settling}
             notice={settleError}
             askAgent={chrome.card}

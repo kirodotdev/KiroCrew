@@ -214,6 +214,30 @@ describe('KiroProfileChange', () => {
     expect(within(choice).getByRole('button', { name: 'Close' })).toBeInTheDocument()
   })
 
+  it('says why the other profiles are left out for a sign-in made with a code', async () => {
+    const { choice } = await choosing({ ...CHOICE, profiles: [CHOICE.profiles[0]], hidden_profiles: 2 })
+    expect(within(choice).getByTestId('kas-profile-choice-intro')).toHaveTextContent(
+      "Kiro profiles that don't allow sign-in with a code are hidden (2).",
+    )
+    expect(within(choice).queryByTestId('kas-profile-choice-hidden')).toBeNull()
+  })
+
+  it('counts the hidden profiles under the ones it offers', async () => {
+    const { choice } = await choosing({ ...CHOICE, hidden_profiles: 1 })
+    expect(within(choice).getByTestId('kas-profile-choice-hidden')).toHaveTextContent('are hidden (1).')
+  })
+
+  it('says a sign-in made with a code has no profile left to change to', async () => {
+    beginProfileChoice.mockRejectedValue(
+      new ApiError(409, 'gateway sentence', JSON.stringify({ code: 'device_code_sign_in_off' })),
+    )
+    await card(COMPANY)
+    fireEvent.click(screen.getByTestId('kiro-profile-change'))
+    const error = await screen.findByTestId('kiro-profile-change-error')
+    expect(error).toHaveTextContent("You can't change your Kiro profile because your organization turned off sign-in with a code.")
+    expect(error).not.toHaveTextContent('gateway sentence')
+  })
+
   it('offers the change to a sole listed profile that is not the one in use', async () => {
     const { choice } = await choosing({ ...CHOICE, profiles: [CHOICE.profiles[1]], selected: FRA, current: '' })
     expect(within(choice).getByRole('radio', { name: 'Kiro Frankfurt' })).toBeChecked()

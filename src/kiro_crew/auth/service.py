@@ -32,6 +32,12 @@ from kiro_crew.auth.login import (
     oidc_browser,
     portal,
 )
+from kiro_crew.auth.login.device_code_setting import (
+    CODE_SIGN_IN_EXTRA_KEY,
+    CODE_SIGN_IN_OFF_CHANGE_TEXT,
+    CODE_SIGN_IN_OFF_CODE,
+    usable_profiles,
+)
 from kiro_crew.auth.login.endpoints import (
     BUILDER_ID_REGION,
     BUILDER_ID_START_URL,
@@ -274,6 +280,8 @@ class _PendingOidcLogin:
     # saves only while it is unchanged, so a sign-in that finished during the wait
     # is not overwritten by this older approval.
     signin_gen: str = ""
+    # Listed profiles left out of ``profiles`` (:func:`usable_profiles`).
+    hidden: int = 0
 
 
 @dataclass
@@ -291,6 +299,7 @@ class _PendingProfileChoice:
     selected: str
     choice_deadline: datetime
     signin_gen: str
+    hidden: int = 0
 
 
 def _profile_changeable(token: KasToken | None) -> bool:
@@ -358,6 +367,8 @@ class _PendingLoopbackLogin:
     selected: str = ""
     choice_deadline: datetime | None = None
     signin_gen: str = ""
+    # Always 0: a browser sign-in is never filtered.
+    hidden: int = 0
 
 
 def _parse_provider(provider_str: str) -> SocialProvider:
@@ -931,6 +942,8 @@ class KasLoginService:
         signin_gen = await asyncio.to_thread(self._store.signin_generation)
         if pending.start_url:
             token.extra[START_URL_EXTRA_KEY] = pending.start_url
+        if pending.resolve_profile:
+            token.extra[CODE_SIGN_IN_EXTRA_KEY] = True
         pinned = (
             await asyncio.to_thread(idc_profile, pending.start_url)
             if pending.resolve_profile
@@ -981,7 +994,18 @@ class KasLoginService:
                 )
                 await self._forget(login_id)
                 return {"status": "error", "code": "no_kiro_profile"}
-            if len(profiles) > 1:
+            profiles = await usable_profiles(token, profiles, session=session)
+            if not profiles:
+                await self._forget(login_id)
+                if listing.incomplete:
+                    # A control plane failed, and it may hold a profile that allows a code.
+                    if listing.blocked:
+                        return {"status": "error", "code": ORGANIZATION_BLOCKED_CODE}
+                    return {"status": "error", "code": "profile_lookup_failed"}
+                return {"status": "error", "code": CODE_SIGN_IN_OFF_CODE}
+            pending.hidden = len(listing.profiles) - len(profiles)
+            # With one left the person still sees which, and that others are hidden.
+            if len(profiles) > 1 or pending.hidden:
                 return await self._wait_for_pick(login_id, pending, token, profiles, signin_gen)
             token.profile_arn = profiles[0].arn
         return await self._persist_and_finish(login_id, token, signin_gen=signin_gen)
@@ -1019,7 +1043,7 @@ class KasLoginService:
         logger.info(
             "%s login lists %d Kiro profiles; asking which to use", token.identity, len(profiles)
         )
-        return choice_answer(pending.profiles, pending.selected)
+        return choice_answer(pending.profiles, pending.selected, pending.hidden)
 
     def _stored_profile_arn(self, identity: str) -> str:
         """The profile ARN *identity*'s stored sign-in carries; ``""`` when none or unreadable."""
@@ -1038,7 +1062,7 @@ class KasLoginService:
     ) -> dict[str, Any]:
         """Answer a poll of a login waiting for a profile pick; store the pick if named."""
         if not profile_arn:
-            return choice_answer(pending.profiles, pending.selected)
+            return choice_answer(pending.profiles, pending.selected, pending.hidden)
         if all(profile.arn != profile_arn for profile in pending.profiles):
             raise UnknownProfileError(profile_arn)
         return await self._persist_and_finish(
@@ -1060,9 +1084,12 @@ class KasLoginService:
         ``cancel`` drops it. Nothing is stored here, and no device code exists to
         poll.
 
+        A sign-in made with a code is not offered a profile whose organization turned
+        that off (:func:`usable_profiles`); ``hidden_profiles`` says how many were left out.
+
         Raises ProfileChoiceUnavailable when the sign-in's profile cannot be changed
         (:func:`_profile_changeable`), it cannot be renewed, the lookup is refused
-        or it lists no profile; SignedOutDuringLoginError when a
+        or it leaves no profile to offer; SignedOutDuringLoginError when a
         sign-out landed meanwhile; and a transport error as a begin does.
         """
         epoch = self._epoch  # before the first await; see _register_pending
@@ -1101,7 +1128,7 @@ class KasLoginService:
             raise ProfileChoiceUnavailable(
                 "profile_lookup_failed", "Could not look up your Kiro profiles. Try again."
             ) from None
-        profiles = listing.profiles
+        profiles = await usable_profiles(token, listing.profiles, session=session)
         if len(profiles) < 2 and listing.incomplete:
             # A control plane failed, so another profile may only be unlisted.
             if listing.blocked:
@@ -1109,8 +1136,10 @@ class KasLoginService:
             raise ProfileChoiceUnavailable(
                 "profile_lookup_failed", "Could not look up your Kiro profiles. Try again."
             )
-        if not profiles:
+        if not listing.profiles:
             raise ProfileChoiceUnavailable("no_kiro_profile", _NO_PROFILE_TEXT)
+        if not profiles:
+            raise ProfileChoiceUnavailable(CODE_SIGN_IN_OFF_CODE, CODE_SIGN_IN_OFF_CHANGE_TEXT)
         arns = [profile.arn for profile in profiles]
         current = token.profile_arn or ""
         pending = _PendingProfileChoice(
@@ -1119,6 +1148,7 @@ class KasLoginService:
             selected=current if current in arns else arns[0],
             choice_deadline=datetime.now(timezone.utc) + PROFILE_CHOICE_WAIT,
             signin_gen=signin_gen,
+            hidden=len(listing.profiles) - len(profiles),
         )
         begun = await self._register_pending(
             pending,
@@ -1129,7 +1159,7 @@ class KasLoginService:
             signout_gen=signout_gen,
         )
         return {
-            **choice_answer(pending.profiles, pending.selected),
+            **choice_answer(pending.profiles, pending.selected, pending.hidden),
             "login_id": begun["login_id"],
             # The profile in use, "" when it is not one of those listed: ``selected``
             # is then only the first, which can still be picked.

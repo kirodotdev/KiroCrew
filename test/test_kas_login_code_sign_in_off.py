@@ -1,0 +1,326 @@
+"""A sign-in made with a code never lands on a profile whose organization turned codes off.
+
+The control plane is a fake that answers by request target, so a profile list and each
+profile's own setting are told apart whatever order they are asked in.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+
+import aiohttp
+import pytest
+from test_kas_login_service import _begin_oidc, _FakeResp
+
+from kiro_crew import cli_kas_login
+from kiro_crew.auth.login import control_plane, device_code_setting
+from kiro_crew.auth.login.device_code_setting import CODE_SIGN_IN_EXTRA_KEY
+from kiro_crew.auth.login.profile_listing import ProfileListed
+from kiro_crew.auth.service import KasLoginService, ProfileChoiceUnavailable
+from kiro_crew.auth.store import KasToken, TokenStore
+
+_US = "arn:aws:codewhisperer:us-east-1:111122223333:profile/USUSUSUSUSUS"
+_FRA = "arn:aws:codewhisperer:eu-central-1:111122223333:profile/FRAFRAFRAFRA"
+_START = "https://acme.awsapps.com/start"
+_OFF = {"optInFeatures": {"deviceCodeSignIn": {"toggle": "OFF"}}}
+_ON = {"optInFeatures": {"deviceCodeSignIn": {"toggle": "ON"}}}
+
+
+class _Resp(_FakeResp):
+    """A response whose body can also be read as a stream."""
+
+    @property
+    def content(self):
+        return self
+
+    async def iter_chunked(self, _size):
+        yield (await self.text()).encode()
+
+
+def _setting(value: object) -> _Resp:
+    """An effective-settings answer that sets sign-in with a code to *value*."""
+    entry = {
+        "key": "device_code_sign_in.enabled",
+        "value": json.dumps(value),
+        "source": "profile#x",
+        "composeBehavior": "locked",
+    }
+    body = {"policy": "", "configuration": [entry]}
+    return _Resp(200, {"enterpriseManagementStatus": "ENABLED", "manifest": {}, "body": body})
+
+
+_UNSET = _Resp(200, {"enterpriseManagementStatus": "DISABLED"})
+
+
+class _ControlPlane:
+    """Lists *profiles* at their Region's host and answers *settings* per ARN."""
+
+    closed = False
+
+    def __init__(self, profiles: list[dict], settings: dict[str, object] | None = None):
+        self.profiles = profiles
+        self.settings = settings or {}
+        self.setting_calls: list[tuple[str, dict, dict]] = []
+        self.list_down: str = ""
+
+    def post(self, url, *, json=None, headers=None, proxy=None, allow_redirects=True):  # noqa: A002
+        if url.endswith("/token"):
+            return _Resp(200, {"accessToken": "at", "refreshToken": "rt", "expiresIn": 3600})
+        if headers["X-Amz-Target"].endswith("ListAvailableProfiles"):
+            if self.list_down and self.list_down in url:
+                return _Resp(500, {})
+            here = [p for p in self.profiles if control_plane.profile_region(p["arn"]) in url]
+            return _Resp(200, {"profiles": here})
+        assert headers["X-Amz-Target"] == control_plane.SETTINGS_TARGET
+        assert allow_redirects is False
+        self.setting_calls.append((url, json, headers))
+        answer = self.settings.get(json["profileArn"], _UNSET)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    async def close(self):
+        self.closed = True
+
+
+def _p(arn: str, name: str, flag: dict | None = None) -> dict:
+    return {"arn": arn, "profileName": name, **(flag or {})}
+
+
+async def _approved(tmp_path, monkeypatch, plane: _ControlPlane):
+    """The first poll of a Company SSO code sign-in the person has approved."""
+    service = KasLoginService(TokenStore(tmp_path), session=plane)
+    begin = await _begin_oidc(service, monkeypatch, "idc", start_url=_START)
+    return service, begin["login_id"], await service.poll_device(begin["login_id"])
+
+
+def _stored(tmp_path) -> KasToken | None:
+    return TokenStore(tmp_path).resolve()
+
+
+# --- signing in ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flag, setting", [(_OFF, None), (_OFF, _UNSET), (None, _setting(False))])
+@pytest.mark.asyncio
+async def test_one_of_two_profiles_with_codes_off_is_never_taken_or_offered(
+    tmp_path, monkeypatch, flag, setting
+):
+    settings = {_US: setting} if setting else {}
+    plane = _ControlPlane([_p(_US, "US", flag), _p(_FRA, "Frankfurt")], settings)
+    service, login_id, result = await _approved(tmp_path, monkeypatch, plane)
+    # The one left is shown, with the count, before it is taken.
+    assert [p["arn"] for p in result["profiles"]] == [_FRA]
+    assert (result["status"], result["hidden_profiles"]) == ("choose_profile", 1)
+    assert _stored(tmp_path) is None
+    assert (await service.poll_device(login_id, _FRA))["status"] == "authorized"
+    assert _stored(tmp_path).profile_arn == _FRA
+    # Each profile is asked about in its own Region.
+    assert sorted(url for url, _, _ in plane.setting_calls) == [
+        "https://management.eu-central-1.kiro.dev/",
+        "https://management.us-east-1.kiro.dev/",
+    ]
+
+
+@pytest.mark.parametrize("flag, setting", [(_OFF, _UNSET), (None, _setting(False))])
+@pytest.mark.asyncio
+async def test_the_only_profile_with_codes_off_is_refused_and_nothing_is_stored(
+    tmp_path, monkeypatch, flag, setting
+):
+    plane = _ControlPlane([_p(_US, "US", flag)], {_US: setting})
+    service, login_id, result = await _approved(tmp_path, monkeypatch, plane)
+    assert result == {"status": "error", "code": "device_code_sign_in_off"}
+    assert _stored(tmp_path) is None
+    assert login_id not in service._pending
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_profile_cannot_be_picked_by_its_arn(tmp_path, monkeypatch):
+    third = _US.replace("USUSUSUSUSUS", "THIRDTHIRDTH")
+    plane = _ControlPlane([_p(_US, "US"), _p(third, "Third", _OFF), _p(_FRA, "Frankfurt")])
+    service, login_id, result = await _approved(tmp_path, monkeypatch, plane)
+    assert [p["arn"] for p in result["profiles"]] == [_US, _FRA]
+    assert result["hidden_profiles"] == 1
+    assert (await service.poll_device(login_id))["hidden_profiles"] == 1
+    from kiro_crew.auth.service import UnknownProfileError
+
+    with pytest.raises(UnknownProfileError):
+        await service.poll_device(login_id, third)
+    assert _stored(tmp_path) is None
+
+
+@pytest.mark.asyncio
+async def test_the_profiles_own_setting_wins_over_the_lists_mark(tmp_path, monkeypatch):
+    plane = _ControlPlane([_p(_US, "US", _OFF)], {_US: _setting(True)})
+    _, _, result = await _approved(tmp_path, monkeypatch, plane)
+    assert result["status"] == "authorized"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _Resp(403, {"__type": "AccessDeniedException"}),
+        _Resp(429, {}),
+        _Resp(500, {}),
+        _Resp(302, {}),
+        _Resp(200, "not json"),
+        _Resp(200, {"enterpriseManagementStatus": "NOT_ELIGIBLE"}),
+        _setting("off"),
+        asyncio.TimeoutError(),
+        aiohttp.ClientConnectionError("reset"),
+    ],
+)
+@pytest.mark.parametrize(
+    "flag, status", [(_OFF, "error"), (_ON, "authorized"), (None, "authorized")]
+)
+@pytest.mark.asyncio
+async def test_an_unreadable_setting_leaves_the_lists_mark(
+    tmp_path, monkeypatch, answer, flag, status
+):
+    plane = _ControlPlane([_p(_US, "US", flag)], {_US: answer})
+    _, _, result = await _approved(tmp_path, monkeypatch, plane)
+    assert result["status"] == status
+    assert len(plane.setting_calls) == 1
+
+
+@pytest.mark.parametrize("first, second", [(_OFF, None), (None, _OFF)])
+@pytest.mark.asyncio
+async def test_a_mark_on_either_copy_of_a_profile_listed_twice_counts(
+    tmp_path, monkeypatch, first, second
+):
+    plane = _ControlPlane([_p(_US, "US", first), _p(_US, "US", second)], {_US: _Resp(500, {})})
+    _, _, result = await _approved(tmp_path, monkeypatch, plane)
+    assert result == {"status": "error", "code": "device_code_sign_in_off"}
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_does_not_blame_the_setting_while_a_host_is_down(tmp_path, monkeypatch):
+    plane = _ControlPlane([_p(_US, "US", _OFF)])
+    plane.list_down = "eu-central-1"
+    _, _, result = await _approved(tmp_path, monkeypatch, plane)
+    assert result == {"status": "error", "code": "profile_lookup_failed"}
+    assert _stored(tmp_path) is None
+
+
+@pytest.mark.asyncio
+async def test_a_setting_that_never_answers_or_is_too_long_leaves_the_mark(tmp_path, monkeypatch):
+    class _Stuck(_Resp):
+        async def __aenter__(self):
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(device_code_setting, "READ_TIMEOUT_SECS", 0.01)
+    plane = _ControlPlane([_p(_US, "US", _OFF)], {_US: _Stuck(200, {})})
+    _, _, result = await _approved(tmp_path, monkeypatch, plane)
+    assert result["code"] == "device_code_sign_in_off"
+    monkeypatch.setattr(device_code_setting, "READ_TIMEOUT_SECS", 10)
+    monkeypatch.setattr(device_code_setting, "_MAX_ANSWER_BYTES", 20)
+    plane = _ControlPlane([_p(_US, "US", _OFF)], {_US: _setting(True)})
+    _, _, result = await _approved(tmp_path, monkeypatch, plane)
+    assert result["code"] == "device_code_sign_in_off"
+
+
+# --- a browser sign-in is not filtered -------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_browser_sign_in_keeps_a_profile_with_codes_off():
+    plane = _ControlPlane([_p(_US, "US", _OFF)], {_US: _setting(False)})
+    token = KasToken(
+        access_token="at",
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        provider="Enterprise",
+        identity="identity_center",
+    )
+    await ProfileListed().read(token, region="us-east-1", session=plane, viewer_cps_url="")
+    assert token.profile_arn == _US
+    assert plane.setting_calls == []
+
+
+# --- changing the profile of a stored sign-in --------------------------------------
+
+
+def _sign_in(tmp_path, *, with_code: bool, identity="identity_center") -> None:
+    company = identity == "identity_center"
+    TokenStore(tmp_path).save(
+        KasToken(
+            access_token="at-stored",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            provider="Enterprise" if company else "ExternalIdp",
+            identity=identity,
+            refresh_token="rt",
+            profile_arn=_US,
+            region="us-east-1",
+            extra={CODE_SIGN_IN_EXTRA_KEY: True} if with_code else {},
+        )
+    )
+
+
+@pytest.mark.parametrize("identity", ["identity_center", "external_idp"])
+@pytest.mark.asyncio
+async def test_a_profile_change_leaves_out_a_profile_with_codes_off(tmp_path, identity):
+    _sign_in(tmp_path, with_code=True, identity=identity)
+    plane = _ControlPlane([_p(_US, "US"), _p(_FRA, "Frankfurt", _OFF)])
+    choice = await KasLoginService(TokenStore(tmp_path), session=plane).begin_profile_choice()
+    assert [p["arn"] for p in choice["profiles"]] == [_US]
+    assert choice["hidden_profiles"] == 1
+    sent = {headers.get("TokenType") for _, _, headers in plane.setting_calls}
+    assert sent == {"EXTERNAL_IDP" if identity == "external_idp" else None}
+
+
+@pytest.mark.asyncio
+async def test_a_profile_change_with_no_profile_left_says_why(tmp_path):
+    _sign_in(tmp_path, with_code=True)
+    plane = _ControlPlane([_p(_US, "US", _OFF), _p(_FRA, "Frankfurt")], {_FRA: _setting(False)})
+    with pytest.raises(ProfileChoiceUnavailable) as refused:
+        await KasLoginService(TokenStore(tmp_path), session=plane).begin_profile_choice()
+    assert refused.value.code == "device_code_sign_in_off"
+    assert _stored(tmp_path).profile_arn == _US
+
+
+@pytest.mark.asyncio
+async def test_a_profile_change_does_not_blame_the_setting_while_a_host_is_down(tmp_path):
+    _sign_in(tmp_path, with_code=True)
+    plane = _ControlPlane([_p(_US, "US", _OFF)])
+    plane.list_down = "eu-central-1"
+    with pytest.raises(ProfileChoiceUnavailable) as refused:
+        await KasLoginService(TokenStore(tmp_path), session=plane).begin_profile_choice()
+    assert refused.value.code == "profile_lookup_failed"
+
+
+@pytest.mark.asyncio
+async def test_a_browser_sign_ins_profile_change_offers_every_profile(tmp_path):
+    _sign_in(tmp_path, with_code=False)
+    plane = _ControlPlane([_p(_US, "US"), _p(_FRA, "Frankfurt", _OFF)])
+    choice = await KasLoginService(TokenStore(tmp_path), session=plane).begin_profile_choice()
+    assert [p["arn"] for p in choice["profiles"]] == [_US, _FRA]
+    assert "hidden_profiles" not in choice
+    assert plane.setting_calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_mark_is_stored_and_outlives_a_renewal(tmp_path, monkeypatch):
+    plane = _ControlPlane([_p(_US, "US")])
+    service, _, _ = await _approved(tmp_path, monkeypatch, plane)
+    stored = _stored(tmp_path)
+    assert stored.extra[CODE_SIGN_IN_EXTRA_KEY] is True
+
+    from kiro_crew.auth.refresh import ensure_fresh
+
+    renewed = await ensure_fresh(
+        TokenStore(tmp_path), stored, session=plane, rejected_access_token=stored.access_token
+    )
+    assert renewed.extra[CODE_SIGN_IN_EXTRA_KEY] is True
+
+
+def test_the_terminal_says_how_many_are_hidden(capsys):
+    cli_kas_login._say_hidden({"hidden_profiles": 2})
+    assert "don't allow sign-in with a code are hidden (2)" in capsys.readouterr().out
+    cli_kas_login._say_hidden({})
+    assert capsys.readouterr().out == ""
+
+
+def test_the_terminal_says_why():
+    text = cli_kas_login._FAILURE_TEXT["device_code_sign_in_off"]
+    assert "turned off sign-in with a code" in text

@@ -92,6 +92,10 @@ _FAILURE_TEXT = {
         "can't run chats."
     ),
     "profile_lookup_failed": "The Kiro profile lookup failed. Run the command again.",
+    "device_code_sign_in_off": (
+        "Your organization turned off sign-in with a code. If Kiro Crew runs on a computer with "
+        "a browser, open its dashboard there and sign in. Otherwise, ask your admin to turn it on."
+    ),
 }
 
 #: The whole line for a rate-limited profile lookup, with no "sign-in failed"
@@ -120,6 +124,15 @@ _REFUSAL_LINE = {
         "could not be read ({detail})."
     ),
 }
+
+
+def _say_hidden(result: dict[str, Any]) -> None:
+    """Say how many Kiro profiles the answer *result* left out, and why."""
+    if hidden := result.get("hidden_profiles"):
+        print(
+            f"Kiro profiles that don't allow sign-in with a code are hidden ({hidden}).",
+            flush=True,
+        )
 
 
 def _refusal_detail(refusal: object) -> str:
@@ -503,6 +516,7 @@ async def _run_device_login(
             if status == "choose_profile":
                 # Never a prompt: the profile signed in with now when offered, else the first.
                 pick = result["selected"]
+                _say_hidden(result)
                 name = next(p["name"] for p in result["profiles"] if p["arn"] == pick)
                 print(
                     f"Using Kiro profile {name!r}. To choose another profile, sign out "

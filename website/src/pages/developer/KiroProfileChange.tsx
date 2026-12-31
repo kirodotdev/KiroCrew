@@ -96,6 +96,8 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
     ? i18nT('components.kasLogin.no_kiro_profile_body')
     : blocked
       ? i18nT('pages.chat.gatewayNotice.organization_blocked')
+      : beginCode === 'device_code_sign_in_off'
+      ? i18nT('pages.developer.kiroSignInCard.change_profile_code_sign_in_off')
       : failure ? signInErrorText(failure) : ''
   const cannotChatOnKas = noProfile || blocked || beginCode === 'sign_in_expired'
   // Same config read (and key) as the card: on KAS every agent runs as this sign-in.
@@ -127,6 +129,11 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
     const onlyCurrent = choice.profiles.length === 1 && choice.profiles[0].arn === choice.current
     // Opened by itself: say why, unless the profile turns out to be there.
     const deleted = auto && !choice.profiles.some(profile => profile.arn === choice.current)
+    // With others hidden, "one Kiro profile" would be false: the hidden line says it instead.
+    const hidden = choice.hidden_profiles ?? 0
+    const onlyOne = hidden > 0
+      ? i18nT('components.kasLogin.choose_profile_hidden', { hidden })
+      : i18nT('pages.developer.kiroSignInCard.change_profile_only_one')
     const effect = deleted ? 'pages.developer.kiroSignInCard.change_profile_effect_gone' : 'pages.developer.kiroSignInCard.change_profile_effect'
     body = (
       <KasProfileChoice
@@ -138,7 +145,8 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
         askAgent={false}
         cancelLabel={i18nT(onlyCurrent ? 'app.close' : 'components.confirmDialog.cancel')}
         continueLabel={i18nT('pages.developer.kiroSignInCard.change_profile_continue')}
-        intro={i18nT(onlyCurrent ? 'pages.developer.kiroSignInCard.change_profile_only_one' : effect)}
+        intro={onlyCurrent ? onlyOne : i18nT(effect)}
+        hidden={onlyCurrent ? 0 : hidden}
         canContinue={!onlyCurrent}
         onContinue={arn => pick.mutate({ loginId: choice.login_id, arn })}
         onCancel={close}

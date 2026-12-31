@@ -832,6 +832,26 @@ shows the profiles as a step of the sign-in (`components/KasProfileChoice.tsx`);
 profile it used. On an LTS build, picking a profile other than the one a running
 gateway started with is an account change and gets the existing account-changed answer.
 
+**Profiles whose organization turned off sign-in with a code.** Nothing after the
+sign-in refuses such a profile, so Crew keeps a sign-in made with a code off it
+(`auth/login/device_code_setting.py`). A company sign-in made with a code is marked in
+`KasToken.extra["signed_in_with_code"]`, which a renewal keeps. For a marked sign-in
+`usable_profiles` asks each listed profile's own effective setting
+(`device_code_sign_in.enabled`) at the control plane of that profile's Region, all at
+once, no redirect followed, 10 s at most. When that setting is missing or cannot be
+read, the list's own mark (`optInFeatures.deviceCodeSignIn`) decides, and a profile with
+neither is allowed; the failure is logged by HTTP status or error type only. The check
+runs before the only profile is taken, before a choice is offered, and on a profile
+change. The profiles left out are counted as `hidden_profiles` on the `choose_profile` and
+profile-change answers, and none of them can be picked by its ARN. When some are left out
+and one remains, it is still offered as a choice of one, so the person sees both. With
+none left the poll ends as `device_code_sign_in_off` and stores nothing, or as a failed
+lookup when a control plane failed, since that one may hold a profile; a profile change
+answers the same code as a `409` and keeps the profile in use. A profile already in use
+is not checked again, so nobody is signed out. Browser sign-ins are never filtered, and
+neither is a sign-in stored before the mark existed. A start URL with a pinned
+`profile_arn` lists no profiles and is not checked.
+
 **Changing the profile after sign-in.** `POST /api/kas-login/profiles`
 (`begin_profile_choice`) puts a stored company sign-in (IAM Identity Center or External
 IdP, whose listing sends `TokenType: EXTERNAL_IDP`) back into that same
@@ -861,7 +881,8 @@ the card offers it); when the sign-in can no longer be renewed (`sign_in_expired
 when the lookup is refused, or lists fewer than two profiles while a control plane
 failed or stopped early, since that one may hold the other profile
 (`profile_lookup_failed`); and when no control plane failed and none is listed
-(`no_kiro_profile`). One listed profile is offered as a list of one. A control plane that cannot be reached is the `502`
+(`no_kiro_profile`); and when every listed one turned off sign-in with a code and this
+sign-in was made with one (`device_code_sign_in_off`). One listed profile is offered as a list of one. A control plane that cannot be reached is the `502`
 a begin gives. The wait lasts `PROFILE_CHOICE_WAIT` and holds no device code.
 The profile change is host owner only. `POST /api/kas-login/profiles` and the poll
 that stores a profile change take the sign-in routes' owner gate (`_require_owner`)
