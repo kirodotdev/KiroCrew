@@ -178,7 +178,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const relaunch = useAppRelaunch()
 
   const hasFeed = feed.steps.length > 0 || !!feed.reply
-  const settledKey = panelStatusKey(state, live, listening, hasFeed, panel.stopping, panel.speaking)
+  const settledKey = panelStatusKey(state, live, listening, hasFeed, panel.stopping, panel.speaking, panel.sessionStarting)
   const unavailable = !live && settledKey !== null && UNAVAILABLE_KEYS.has(settledKey)
   // Words the shortcut sent read as sent from the press on, not as how the run before ended,
   // which the State still says until it knows of the new one.

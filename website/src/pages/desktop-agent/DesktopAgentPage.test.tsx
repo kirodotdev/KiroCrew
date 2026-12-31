@@ -452,6 +452,18 @@ describe('desktop agent panel: live run', () => {
     expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
   })
 
+  it('a run whose session is slow to start says so, not Working, and a pause or a stop still wins', async () => {
+    const base = runningStore().getState()
+    const slots = [{ key: SLOT, running: true, session_starting: true }]
+    mount(state('running'), createTestStore({ ...base, dashboard: { ...base.dashboard, slots } } as never))
+    await ready()
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Starting session…$/))
+    expect(ghostMood(panelStatusKey(state('running'), true, false, false, false, false, true), true)).toBe('working')
+    expect(panelStatusKey(null, true, false, false, false, false, true)).toBe('components.artifactChatPanel.starting_session')
+    expect(panelStatusKey(state('paused'), true, false, false, false, false, true)).toBe('desktopAgent.panel.status_paused')
+    expect(panelStatusKey(state('running'), true, false, false, true, false, true)).toBe('desktopAgent.panel.status_stopping')
+  })
+
   it('only a live run the State says was stopped by a stop reads Stopping', () => {
     const stopped = (reason: string) => state('stopped', { run: { state: 'stopped', reason, target_app: '' } })
     expect(panelStatusKey(stopped('person'), true, false, false)).toBe('desktopAgent.panel.status_stopping')

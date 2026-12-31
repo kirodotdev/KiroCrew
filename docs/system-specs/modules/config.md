@@ -3344,7 +3344,10 @@ counting. A start Windows policy refused (`AcpSpawnBlocked`, read by its
 and with no stop row of its own: every retry meets the same policy, and the user's next
 message shows the policy card itself. A start refused because an update removed the
 install the gateway runs from (`AcpInstallRemoved`, read by its `install_removed` tag)
-goes to the cap the same way. Pinned by
+goes to the cap the same way. A start that got no answer from Kiro (`KasStartHung`, read
+by its `kiro_gave_no_answer` tag) counts none, since a slow line is no broken agent: the
+next one waits for the first window, 10s, each time. One whose engine
+could not be ended is counted, where that shows before the start is over, also while a claim waits. Pinned by
 `test/test_eager_spawn_start_backoff.py`.
 
 `register_app` (`apps/bridges_register.py`) backs the from-source recovery with a **visible

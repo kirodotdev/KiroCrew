@@ -35,7 +35,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_turn_generation``, ``_turn_in_flight_anchor``, ``_turn_in_flight_generation``,
 ``_turn_in_flight_prompt``, ``_turn_lineage``,
 ``_turn_project_pin``, ``_turn_reply_mids``, ``_turns_started``, ``_unsent_resends``, ``_unstarted_generation``,
-``_wake_starting_task``,
+``_wake_starting_task``, ``_session_starting``,
 ``_window_swap_applying``, ``_window_swap_epoch``, ``credential_evidence``,
 ``event``,
 ``linked_session_key``, ``segment_message_id``, ``segment_raw_text``,
@@ -333,6 +333,8 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # says it. A refused wake leaves its finished task here, which matches no
     # later ``task``.
     self._wake_starting_task = None
+    # The running turn waits for a slow session start (``slot_preparing.slow_start_shown``).
+    self._session_starting = False
     # The directory the running turn's process works in, with the
     # ``_turn_generation`` it belongs to. A project pick made mid-reply moves
     # ``project`` at once, so the summary's ``turn_project`` reads this
