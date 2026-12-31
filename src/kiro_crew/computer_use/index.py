@@ -386,6 +386,42 @@ class SnapshotIndex:
             entry = None if late else self._snapshots.get((session_key, app_key))
         return None if entry is None else entry.snap
 
+    def windows_named(self, query: str, *, session_key: str) -> tuple[Snapshot, ...]:
+        """This session's snapshots, expired or not, of the windows *query* may name: those of
+        the app with that very name or the window with it (``TextEdit#4312``), else those with
+        it in their app's or their own name. All of them for an empty one.
+
+        A driver looks a name up among all that is open, by rules of its own platform, so
+        *query* can still resolve to a window that is not here.
+        """
+        needle = query.strip().casefold()
+        owner, _, number = needle.rpartition("#")
+        owner = " ".join(owner.split())
+        with self._lock:
+            held = [e.snap for (session, _), e in self._snapshots.items() if session == session_key]
+
+        def names(snap: Snapshot) -> tuple[str, ...]:
+            app = snap.app
+            return tuple(name.casefold() for name in (app.bundle_id, app.name, app.named))
+
+        def title(snap: Snapshot) -> str:
+            # The walk's own: the window can have had another one when it was looked up.
+            return (snap.window_title or snap.app.window_title).casefold()
+
+        def numbered(snap: Snapshot) -> bool:
+            app = snap.app
+            spelled = (" ".join(name.split()).casefold() for name in (app.bundle_id, app.name))
+            return bool(owner) and owner in spelled and number.lstrip("0") == str(app.window_id)
+
+        whole = tuple(snap for snap in held if needle in names(snap) or numbered(snap))
+        return (whole if needle else ()) or tuple(
+            snap for snap in held if any(needle in text for text in (*names(snap), title(snap)))
+        )
+
+    def live(self, snap: Snapshot) -> bool:
+        """Whether *snap* has not expired."""
+        return time.monotonic() - snap.captured_at <= self._ttl
+
     def last_read(self, app: AppRef, *, session_key: str) -> str | None:
         """The key of the window of *app* that this session read last, also once that window's
         snapshot was dropped, or ``None``."""

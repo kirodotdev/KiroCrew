@@ -566,6 +566,6 @@ async def _pass_on_answer(
     if slot.is_closing or state._slots.get(slot.key) is not slot:
         return
     if not answer.allowed and not answer.reason:
-        approval_news.tell_rejected(state, slot, entry, text)
+        await approval_news.tell_rejected(state, slot, entry, text)
         return
     approval_news.start_turn(state, slot, text, asked_by, saves_nothing=entry.saves_nothing)

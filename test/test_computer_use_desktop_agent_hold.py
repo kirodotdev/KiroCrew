@@ -1533,6 +1533,27 @@ def test_an_idle_read_that_is_not_a_time_raises(fakes: _Fakes, table: str, bad: 
         macos_ffi.seconds_since_input(CG_EVENT_KEY_DOWN)
 
 
+@pytest.mark.usefixtures("fresh_darwin_libc_handles")
+def test_the_press_count_has_every_key_and_button_of_the_session_and_no_scroll(
+    fakes: _Fakes,
+) -> None:
+    counts = fakes.cg.event_counts
+    shift = hold_mod.CG_EVENT_FLAGS_CHANGED
+    for bit, event_type in enumerate((*hold_mod.PRESS_EVENT_TYPES, shift)):
+        counts[(0, event_type)] = 1 << bit
+        counts[(1, event_type)] = 1_000  # At this Mac alone: Screen Sharing is not in it.
+    counts[(0, CG_EVENT_SCROLL_WHEEL)] = 1_000
+    assert hold_mod.presses_so_far() == 0b11111
+
+
+def test_a_press_count_that_can_not_be_read_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(_event_type: int) -> int:
+        raise ComputerUseError("no frameworks")
+
+    monkeypatch.setattr(macos_ffi, "inputs_so_far", broken)
+    assert hold_mod.presses_so_far() is None
+
+
 def test_the_panel_reads_a_refusal_by_the_lead_the_tools_write() -> None:
     """The desktop agent panel marks a step not done when its answer starts with
     the Computer Use error lead, which it reads from

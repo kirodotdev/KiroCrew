@@ -39,8 +39,10 @@ export function useNovaConsent(enabled: boolean) {
   })
 }
 
-/** The confirmed account in one word while it is on, and a way to forget it while it is off. */
-function Confirmed({ on }: { on: boolean }) {
+/** The confirmed account in one word while it is on, and a way to forget it while it is off, beside
+ *  the last four digits of its number: enough to tell which, also in a picture somebody shares. */
+function Confirmed({ on, account }: { on: boolean; account: string }) {
+  const which = useId()
   const queryClient = useQueryClient()
   const held = useOwnerOnlyAction('owner_credentials.consent')
   const forget = useMutation({
@@ -60,7 +62,12 @@ function Confirmed({ on }: { on: boolean }) {
   }
   return (
     <div className="flex flex-wrap items-center gap-2 py-1">
-      <Btn onClick={() => forget.mutate()} disabled={held || forget.isPending} busy={forget.isPending} data-testid="nova-sonic-forget">
+      {account && (
+        <span id={which} className="text-[12px] text-muted" data-testid="nova-sonic-account">
+          {i18nT('components.awsConsentGate.aws_account')} <span className="font-mono">…{account.slice(-4)}</span>
+        </span>
+      )}
+      <Btn onClick={() => forget.mutate()} disabled={held || forget.isPending} busy={forget.isPending} aria-describedby={account ? which : undefined} data-testid="nova-sonic-forget">
         {i18nT('desktopAgent.card.nova_sonic_forget')}
       </Btn>
       <ErrorNotice variant="inline" message={forget.isError ? i18nT('components.awsConsentGate.withdraw_failed') : null} testId="nova-sonic-forget-error" className="min-w-0" />
@@ -89,7 +96,7 @@ export default function NovaSonicSetup({ status, on, onConfirm, onConfirmed }: {
     return (
       <>
         {repair && <AwsConsentGate service={SERVICE} compact withdrawable={false} target={{ profile: status.profile, region: status.region }} />}
-        {!(repair && on) && <Confirmed on={on} />}
+        {!(repair && on) && <Confirmed on={on} account={status.grant?.account ?? ''} />}
       </>
     )
   }

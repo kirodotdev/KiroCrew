@@ -428,6 +428,7 @@ export function useDesktopAgentPanel() {
   }, [])
   /** A send is still on its way. */
   const [sending, setSending] = useState(false)
+  const [sent, setSent] = useState(0)
   const sendingRef = useRef(false)
   const [error, setError] = useState('')
   /** A Pause or Resume of the live run did not go through. */
@@ -1088,6 +1089,7 @@ export function useDesktopAgentPanel() {
       sendingRef.current = false
       goingRef.current = ''
       if (gaveBack) giveBackWaiting()
+      else if (fromField) setSent(n => n + 1)
       setSending(false)
     }
   }, [bridge, disarmForSend, fresh, queryClient, dispatch, handBack, focusField, setText, notSent, lateSendVerdict, summonForAsk, summonNow, showContext, sessionOpen, giveBackWaiting])
@@ -1103,6 +1105,7 @@ export function useDesktopAgentPanel() {
    *  while the session that heard them holds. */
   const spokenSteers = useRef<{ words: string; sendId: string }[]>([])
   const steer = useCallback(async (message: string, fromField: boolean, meant?: () => boolean) => {
+    let went = true
     setError('')
     setControlFailed(false)
     setUnconfirmed(false)
@@ -1119,6 +1122,7 @@ export function useDesktopAgentPanel() {
       echoReconciled: () => selectSendConfirmed(store.getState(), slot, sendId),
       // Phrases sent together are lines, and the field holds one.
       restore: () => {
+        went = false
         for (const words of spoken ? message.split('\n') : [message]) handBack(words)
         if (spoken) giveBackWaiting()
       },
@@ -1127,6 +1131,7 @@ export function useDesktopAgentPanel() {
       resolveBubble: () => undefined,
       stashDemoted: () => undefined,
     })
+    if (went && fromField) setSent(n => n + 1)
   }, [slot, store, handBack, setText, giveBackWaiting])
 
   /** `event` left `value` in the field. */
@@ -1628,6 +1633,8 @@ export function useDesktopAgentPanel() {
     cleared: fresh || sending ? 0 : read?.cleared ?? 0,
     cardsOpen,
     summons,
+    /** Counts what the person sent from the field, also into a turn that runs. */
+    sent,
     context: asks ? context : null,
     leaveOut,
     noteContextSeen,
