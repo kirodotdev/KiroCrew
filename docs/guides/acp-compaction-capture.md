@@ -194,7 +194,8 @@ the frame classes, the section names what the `used` series shows.
 **4. The backend card's unmeasured cell.** The Settings > Agent Harness card renders
 three marks per line — available, not available, and NOT MEASURED — and the third one
 comes from the only per-harness table in `src/kiro_crew/agent_sdk/backend_cards.py`:
-`DECLARED_UNMEASURED`. It is empty on main, so every card is measured today. If your
+`DECLARED_UNMEASURED`. Its only entries are the subagent pick-up line on deepseek and
+goose; every compaction cell is measured today. If your
 harness had an entry there, delete it: a capture is what that cell was waiting for. If
 it had none, there is nothing to do here.
 
@@ -207,9 +208,9 @@ different half-done move:
   must be backed by the deciding set's comment, which names the harness;
 - `test_every_declared_unmeasured_entry_names_a_real_cell` — an entry must name a line
   the card really renders;
-- `test_every_cell_on_every_card_is_measured` — asserts the unmeasured cells are the
-  empty set, so it is the one to edit if an entry ever has to be added rather than
-  removed.
+- `test_only_the_declared_continuation_cells_are_unmeasured` — asserts the unmeasured
+  cells are exactly the declared ones (today the subagent pick-up line on deepseek and
+  goose), so it is the one to edit when an entry is added or removed.
 
 `website/scripts/capture-agent-backend-unmeasured.mjs` captures the screenshots that
 show the three marks side by side. Its header says `DECLARED_UNMEASURED` is empty and
@@ -238,7 +239,7 @@ the design:
   and `test_pi_finishes_inside_the_prompt_turn`: one asserts the manual membership, the
   other the inline membership and `capabilities_for(...).compacts_inline`, if step 3 added
   it. If the harness was listed in `TestEveryKnownBackendIsClassified.UNCLASSIFIED`,
-  remove it there (it holds `strands` and `antigravity`); the refusal arm stays
+  remove it there (it holds `antigravity`); the refusal arm stays
   covered by the unknown-id case in `TestTheRefusalTextSaysWhatHappens`;
 - the harness's own backend test, when it has one — `test/test_acp_goose_backend.py`'s
   `test_goose_compacts_inline_on_a_driven_capture` is the shape: it asserts both

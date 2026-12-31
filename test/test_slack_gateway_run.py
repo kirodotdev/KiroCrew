@@ -955,6 +955,8 @@ class TestOrphanNoticeRelease:
             mtime_of=lambda _key: None,
             read_messages=MagicMock(return_value=[{"role": "user", "content": "hello"}]),
             _meta_cache=_LRUCache(4),
+            _dir=tmp_path,
+            search_state_lines=lambda _should_stop: None,
         )
         state.sessions.channel_key_for_stem = lambda stem: (
             "slack:1.1" if stem == "slack_1.1" else ""

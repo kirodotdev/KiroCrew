@@ -34,6 +34,7 @@ from kiro_crew.dashboard import (
     token_secret,
 )
 from kiro_crew.dashboard.chat_utils import _history_key_for
+from kiro_crew.history import ConversationLog
 from kiro_crew.testing.wait import (
     async_wait_until,
     await_until,
@@ -94,6 +95,16 @@ def no_pause_between_tries(monkeypatch, *, tries: int = 3) -> None:
     """The restore is started *tries* times at most, one right after the other."""
     none = (0,) * (tries - 1)
     monkeypatch.setattr(owed_tabs, "RETRY_PAUSES_S", none)  # flake-ok: no pause, not a bound
+
+
+def no_search_after_the_restore(monkeypatch) -> None:
+    """For a test that counts what the restore reads, or how long it waits for a file.
+
+    A start ends with a search of every transcript for its state line, on a thread that goes on
+    after the restore returned. A cancelled task does not stop it, so how much of it falls into
+    the count is chance. ``test_history_state_line.py`` tests the search itself.
+    """
+    monkeypatch.setattr(ConversationLog, "search_state_lines", lambda _log, _should_stop: None)
 
 
 def open_also(home: Path, *keys: str) -> None:

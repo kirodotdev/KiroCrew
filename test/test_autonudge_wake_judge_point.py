@@ -1292,7 +1292,9 @@ class TestEmptyDelta:
         empty delta with nothing dropped and rules the tick calm, so a blind tick is
         suppressed and reads in the transcript exactly like a quiet one.
         """
-        source = inspect.getsource(AutoNudgeService._judge_tick_is_quiet)
+        from kiro_crew.monitoring import gated_tick
+
+        source = inspect.getsource(gated_tick.judge_tick_is_quiet)
         assert "dropped=dropped" in source, "the collector's count reaches the point"
 
 

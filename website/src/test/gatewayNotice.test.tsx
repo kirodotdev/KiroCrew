@@ -524,6 +524,15 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       text: 'The model sent nothing back for 60 s after the message was sent.',
       tone: 'info',
     })
+    // Kiro's engine waiting to send a limited request again, worded by what is limiting it.
+    for (const [token, args, text] of [
+      ['engine_wait_user_limit', { seconds: 8 }, "You reached Kiro's rate limit. Trying again in 8 s."],
+      ['engine_wait_model_load', { model: 'm' }, 'm is busy. Trying again.'],
+      ['engine_wait_model_load_unnamed', undefined, 'The selected model is busy. Trying again.'],
+      ['engine_wait_gateway', undefined, "Your organization's gateway is limiting requests. Trying again."],
+    ] as const) {
+      expect(resolveGatewayNotice(row('notice', token, args), [], 0)).toEqual({ card: 'notice', text, tone: 'warn' })
+    }
     // The background task the memory guard stopped, its size in the reader's own digits.
     expect(
       resolveGatewayNotice(row('notice', 'background_job_memory_stopped', { description: 'build', mb: 1024 }), [], 0),
@@ -812,6 +821,17 @@ describe('the row for a webhook message that waits', () => {
   })
 })
 
+describe('the row for a stopped worker that is not saved', () => {
+  const UNSAVED = 'A worker was stopped, but this is not saved yet. If its work starts again after a restart, stop it.'
+
+  it('is drawn from its token and from its words alone', () => {
+    const drawn = { card: 'notice', tone: 'warn', text: UNSAVED }
+    const tokened = msg('notice', { content: 'fallback prose', meta: { notice: 'worker_stop_unsaved' } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(tokened, [], 0)).toEqual(drawn)
+    expect(resolveGatewayNotice(msg('notice', { content: UNSAVED }), [], 0)).toEqual(drawn)
+  })
+})
+
 describe('the row for a queue removal that is not saved', () => {
   const UNSAVED = 'A queued message was removed, but this is not saved yet. If it runs after a restart, stop it.'
 
@@ -853,6 +873,16 @@ describe('the row for a program wake that is not run again', () => {
     const rows = [retrying, row('error', 'program_wake_failed')]
     expect(resolveGatewayNotice(retrying, rows, 0)?.tone).toBe('info')
     expect(resolveGatewayNotice(retrying, [retrying], 0)?.tone).toBe('warn')
+  })
+})
+
+describe('the row for a decision card that is not back yet', () => {
+  const WORDS = "Your answer to “Raise the limit?” did not reach this bot, and this chat could not be saved. Check free disk space in Settings > Developer > System, then answer again when the card is back."
+
+  it('draws it from its token and from its words alone', () => {
+    const named = msg('error', { content: 'fallback prose', meta: { notice: 'decision_card_save_failed', notice_args: { title: 'Raise the limit?' } } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(named, [], 0)).toEqual({ card: 'error', text: WORDS })
+    expect(resolveGatewayNotice(msg('error', { content: WORDS }), [], 0)).toEqual({ card: 'error', text: WORDS })
   })
 })
 

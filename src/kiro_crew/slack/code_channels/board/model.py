@@ -51,6 +51,8 @@ import socket
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 
+from kiro_crew import platform_compat
+
 #: Longest summary line the board shows.
 SUMMARY_CHARS = 140
 #: Longest title shown on a row.
@@ -361,25 +363,58 @@ class _Scope:
     host_mark: str = "host"
 
 
+def _spellings(path: str) -> set[str]:
+    """*path* as given and, for a native absolute path, its ``realpath``."""
+    out = {path} if path else set()
+    if path and os.path.isabs(path):
+        out.add(os.path.realpath(path))
+    return out
+
+
+#: The home's 8.3 short spellings, by its long spellings: one entry, the last
+#: answer. :func:`refresh_home_spellings` asks again on every board read.
+_SHORT_HOME_MEMO: dict[frozenset[str], frozenset[str]] = {}
+
+
+def _home_spellings(*, fresh: bool = False) -> set[str]:
+    """The home as given, its ``realpath``, and the 8.3 short spelling of each.
+
+    A ``%TEMP%`` path can carry the short one, whose last segment is the login cut
+    to six characters. ``GetShortPathNameW`` asks the volume, which can be slow, so
+    its answer is kept until *fresh* asks again.
+    """
+    out = _spellings(os.path.expanduser("~"))
+    key = frozenset(out)
+    short = None if fresh else _SHORT_HOME_MEMO.get(key)
+    if short is None:
+        short = frozenset(s for s in (platform_compat.short_path_name(p) for p in key) if s)
+        # Set before pruning: a reader on the loop never sees the entry missing.
+        _SHORT_HOME_MEMO[key] = short
+        for stale in list(_SHORT_HOME_MEMO):
+            if stale != key:
+                _SHORT_HOME_MEMO.pop(stale, None)
+    return out | short
+
+
+def refresh_home_spellings() -> None:
+    """Ask the volume again for the home's short spellings; run it off the event loop.
+
+    Every board read does, so a lookup that failed while the volume was away is
+    retried on the next one.
+    """
+    _home_spellings(fresh=True)
+
+
 def _scope(project: str) -> _Scope:
     """The homes and project roots, lexically; ``realpath`` only for a native path."""
-
-    def spellings(path: str) -> set[str]:
-        out = {path} if path else set()
-        if path and os.path.isabs(path):
-            out.add(os.path.realpath(path))
-        return out
-
     homes = tuple(
-        p
-        for p in (_absolute(h) for h in spellings(os.path.expanduser("~")))
-        if p is not None and p.segments
+        p for p in (_absolute(h) for h in _home_spellings()) if p is not None and p.segments
     )
     # A project at or above home (``/home``) is never cut: the account under it
     # would be left behind as a relative path.
     projects = tuple(
         p
-        for p in (_absolute(r) for r in spellings(project))
+        for p in (_absolute(r) for r in _spellings(project))
         if p is not None and p.segments and not any(h.under(p) is not None for h in homes)
     )
     accounts = frozenset(h.segments[-1].casefold() for h in homes)

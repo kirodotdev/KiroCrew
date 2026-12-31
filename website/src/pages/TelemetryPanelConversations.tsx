@@ -19,6 +19,7 @@ import { usePersistedBool } from '../hooks/usePersistedBool'
 import { fmtDateNumeric, fmtList, fmtNumber, fmtPercent, fmtTimeNumeric, fmtUnit } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { formatCost } from '../utils/formatCost'
+import { purposeLabel } from './spendPurposeLabel'
 import {
   type ContextSession,
   type Context,
@@ -430,31 +431,6 @@ function outcomeCols(unit: SpendUnit, scanned: number): Col<CostConvo>[] {
  */
 function categoryLabel(name: string): string {
   return name === 'bg' ? i18nT('pages.telemetryPanel.category_bg') : name
-}
-
-/**
- * The Purpose rows are the backend's fixed names, so each gets a translated
- * label; a name this build does not know renders as itself.
- */
-function purposeLabel(name: string): string {
-  switch (name) {
-    case 'turn':
-      return i18nT('pages.telemetryPanel.purpose_turn')
-    case 'helper':
-      return i18nT('pages.telemetryPanel.purpose_helper')
-    case 'helper_title':
-      return i18nT('pages.telemetryPanel.purpose_helper_title')
-    case 'helper_summary':
-      return i18nT('pages.telemetryPanel.purpose_helper_summary')
-    case 'helper_memory':
-      return i18nT('pages.telemetryPanel.purpose_helper_memory')
-    case 'automation':
-      return i18nT('pages.telemetryPanel.purpose_automation')
-    case 'unknown':
-      return i18nT('pages.telemetryPanel.purpose_unknown')
-    default:
-      return name
-  }
 }
 
 /** The sidebar breadcrumb separator (`FolderRepository.breadcrumb`). */

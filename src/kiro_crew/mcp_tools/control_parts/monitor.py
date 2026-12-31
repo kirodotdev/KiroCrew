@@ -236,6 +236,12 @@ def monitor_start(name: str, args: dict[str, Any]) -> str:
     # equality. The applier reads it with ``.get``, so absent and empty agree there.
     if judge_spec:
         payload["judge"] = judge_spec
+    if "deliver" in args:
+        # The gateway's replay reads no session log, so a bare ``PR <n>`` it cannot
+        # resolve is resolved by the applier, which reads the log off-loop and refuses
+        # there, with its notice, when the log names no single pull request.
+        deferred = gated is None and session_texts is None and mcp_core.directive_capture_active()
+        return _events_start(payload, gated, watch=watch, deferred=deferred)
     # Say whether this loop will be GATED, in the ack, at the surface that armed
     # it. This calls the SCHEDULER'S OWN decision function rather than
     # re-deriving the answer from the target: a subject can infer cleanly and
@@ -268,15 +274,14 @@ def monitor_start(name: str, args: dict[str, Any]) -> str:
             )
             + "."
             + ("" if gated is not None else " " + ungated_cost_phrase())
-            + " Reply with one line saying the watch was requested, then end your "
-            "turn. Arming happens when this turn's result is "
-            "processed, so this ack cannot confirm it; the outcome is reported "
-            'as a transcript notice on this session — "Automation loop armed: '
+            + " Do not check it yourself meanwhile. Go on with other work; with none left, reply "
+            "with one line and end your turn. Arming happens when this turn's result is "
+            "processed, so this ack cannot confirm it; the outcome is "
+            'a transcript notice on this session — "Automation loop armed: '
             'loop <id> … next wake …" or "Automation loop NOT armed: <reason> '
-            "[status N]\" — and the applier's own result replaces this text in "
-            "the transcript. If the notice says NOT armed, read the reason "
-            "before trying again. Only a live dashboard/Slack/Discord/Webex "
-            "session can host a loop. Once live state meets the exit condition, send "
+            "[status N]\" — and the applier's own result replaces this text. If it "
+            "says NOT armed, read the reason before trying again. Only a live "
+            "dashboard/Slack/Discord/Webex session can host a loop. Once live state meets the exit condition, send "
             "ONE final report, then monitor_stop (or autonudge_stop) in a later "
             "step; a spent bound is "
             "a backstop, "
@@ -558,10 +563,74 @@ def _events_watch(args: dict[str, Any], payload: dict[str, Any]) -> str:
         "monitor_watch",
         {**payload, "deliver": "events"},
         "Watch on MCP events requested for this session; it is set up when this turn's "
-        "result is processed. Reply with one line saying the watch was requested, then end "
-        'your turn. The outcome is a transcript notice: "Automation loop armed: …" or '
+        "result is processed. Do not check the pull request yourself meanwhile. Go on with "
+        "other work the request still needs; with none left, reply with one line saying the "
+        "watch was requested and end your turn. "
+        'The outcome is a transcript notice: "Automation loop armed: …" or '
         '"Automation loop NOT armed: <reason> [status N]". It wakes this chat as a '
         "structured monitor does, with a [Monitor wake] turn, and stops itself as one does. "
+        'list(kind: "subscriptions") shows it, and cancel with its evs_ id ends it; '
+        "monitor_stop does not.",
+    )
+
+
+def _events_start(
+    payload: dict[str, Any], gated: Any, *, watch: Any, deferred: bool = False
+) -> str:
+    """The ``monitor_start`` directive with ``deliver: "events"``: the same gated watch of
+    one GitHub pull request, run by the Event service on the gateway's ``kirocrew-watch``
+    (applied by ``session_directive_apply_monitor._gated_initial``). *deferred*: this run
+    read no session log, so a bare ``PR <number>`` is left to the applier."""
+    if not payload["gate"] or watch:
+        return (
+            'Error: monitor_start with deliver: "events" runs a gated pull-request watch, '
+            "so it takes neither gate: false nor watch. Call it without deliver instead."
+        )
+    if payload.get("banner"):
+        return (
+            'Error: monitor_start with deliver: "events" takes no banner: the chat shows '
+            "the watch's wake, not a banner. Call it without banner, or without deliver."
+        )
+    from kiro_crew import probes
+    from kiro_crew.events import pr_watch_gated
+    from kiro_crew.monitoring import gated_rules
+
+    stored, _ = redact_exfiltration_urls(str(payload["message"]))
+    stored, _ = redact_credentials(stored)
+    if len(stored.strip()) > pr_watch_gated.MESSAGE_CHARS_MAX:
+        return 'Error: monitor_start with deliver: "events" is refused: ' + (
+            pr_watch_gated.message_too_long(pr_watch_gated.MESSAGE_CHARS_MAX)
+        )
+
+    if gated_rules.names_a_session(str(payload["message"]), payload.get("judge")):
+        return (
+            'Error: monitor_start with deliver: "events" is refused: '
+            + gated_rules.SESSION_TARGET_REFUSAL
+        )
+    bare = deferred and autonudge.targets.bare_pull_request_number(payload["message"]) is not None
+    if not bare and (gated is None or gated.kind != probes.GH_PR):
+        return (
+            'Error: monitor_start with deliver: "events" watches ONE GitHub pull request: '
+            "name it by its full URL in the message, or call it without deliver."
+        )
+    if (
+        not mcp_core.directive_capture_active()
+        and not KiroCrewConfig.load().mcp_gateway.event_subscriptions.enabled
+    ):
+        return (
+            'Error: monitor_start with deliver: "events" needs MCP event subscriptions, '
+            "which are off on this Kiro Crew (mcp_gateway.event_subscriptions.enabled). "
+            "Call it without deliver to start a monitor loop instead."
+        )
+    return _emit_directive(
+        "monitor_start",
+        {**payload, "deliver": "events"},
+        f"Watch on MCP events requested for this session, observing "
+        f"{gated.target if gated is not None else 'the pull request'}; it is "
+        "set up when this turn's result is processed. Reply with one line saying the watch "
+        'was requested, then end your turn. The outcome is a transcript notice: "Automation '
+        'loop armed: …" or "Automation loop NOT armed: <reason> [status N]". It wakes this '
+        "chat with your message as this loop would, only when a tick needs you. "
         'list(kind: "subscriptions") shows it, and cancel with its evs_ id ends it; '
         "monitor_stop does not.",
     )
@@ -631,7 +700,9 @@ def monitor_watch(name: str, args: dict[str, Any]) -> str:
         # processed, so no text produced here can confirm it. It must therefore name
         # the NOT-armed notice, or a refused arm reads as monitoring started.
         "Structured monitor requested for this session; application is still pending. "
-        "Reply with one line saying the watch was requested, then end your turn. "
+        "Do not check the pull request yourself meanwhile. Go on with other work the request "
+        "still needs; with none left, reply with one line saying the watch was requested and "
+        "end your turn. "
         "Arming happens when this turn's result is processed, so "
         "this ack cannot confirm it; the outcome is reported as a transcript notice "
         'on this session — "Automation loop armed: …" or "Automation loop NOT armed: '

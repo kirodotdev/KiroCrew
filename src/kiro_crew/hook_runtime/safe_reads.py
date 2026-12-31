@@ -341,7 +341,10 @@ def safe_read_file_bytes(raw: str) -> bytes | None:
 
     try:
         fd = platform_compat.open_file_no_reparse(path, nonblocking=True)
-    except OSError:
+    except OSError as exc:
+        # An MCP registry still being saved is not an unreadable one.
+        if isinstance(exc, BlockingIOError) and os.path.basename(path) == "mcp.json":
+            raise
         return None
     try:
         if not _opened_file_matches_validated_path(fd, path):
@@ -792,16 +795,44 @@ def safe_copy_file_nolink(
     the sensitive-path check, so a folder swapped for a link after the caller's
     check cannot carry the copy past it.
     """
+    opened = open_file_nolink(raw, links_only=links_only, refuse=refuse)
+    if opened is None:
+        return None
+    fd, fd_real = opened
+    tmp_path: str | None = None
+    try:
+        tmp_fd, tmp_path = tempfile.mkstemp(
+            prefix=".safe-copy-", suffix=os.path.splitext(fd_real)[1], dir=dest_dir
+        )
+        with os.fdopen(tmp_fd, "wb") as out:
+            while chunk := os.read(fd, 1 << 20):
+                out.write(chunk)
+        return tmp_path
+    except OSError:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+        return None
+    finally:
+        os.close(fd)
+
+
+def open_file_nolink(
+    raw: str,
+    *,
+    links_only: bool = False,
+    refuse: Callable[[str], bool] | None = None,
+) -> tuple[int, str] | None:
+    """:func:`safe_copy_file_nolink`'s open, for a reader that streams: the vetted
+    descriptor, which the caller closes, and the real path it opened, or ``None``."""
     path = validate_file_path(raw)
     if path is None:
         return None
-
     try:
         fd = platform_compat.open_file_no_reparse(path, nonblocking=True, links_only=links_only)
     except OSError:
         return None
-    tmp_fd = -1
-    tmp_path: str | None = None
+    vetted = False
     try:
         st = os.fstat(fd)
         if st.st_nlink > 1 or not _stat.S_ISREG(st.st_mode):
@@ -814,32 +845,10 @@ def safe_copy_file_nolink(
                 return None
         if refuse is not None and refuse(fd_real):
             return None
-        tmp_fd, tmp_path = tempfile.mkstemp(
-            prefix=".safe-copy-", suffix=os.path.splitext(fd_real)[1], dir=dest_dir
-        )
-        while True:
-            chunk = os.read(fd, 1 << 20)
-            if not chunk:
-                break
-            view = memoryview(chunk)
-            while view:
-                written = os.write(tmp_fd, view)
-                view = view[written:]
-        return tmp_path
+        vetted = True
+        return fd, fd_real
     except OSError:
-        if tmp_path is not None:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
         return None
     finally:
-        try:
+        if not vetted:
             os.close(fd)
-        except OSError:
-            pass
-        if tmp_fd >= 0:
-            try:
-                os.close(tmp_fd)
-            except OSError:
-                pass

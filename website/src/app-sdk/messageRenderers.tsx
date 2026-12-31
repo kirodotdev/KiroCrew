@@ -934,6 +934,13 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     render: () => null,
   },
   {
+    // Where a reset_conversation landed: the gateway's replay boundary, not a message.
+    id: 'conversation_reset',
+    roles: ['*'],
+    match: m => m.meta?.kind === 'conversation_reset',
+    render: () => null,
+  },
+  {
     // The notice that a backend runs none of the agent spec's hooks, with its
     // Dismiss link. Shape-matched, so a host claiming the notice role does not
     // take the link away; once dismissed, the row draws nothing anywhere.
@@ -1048,7 +1055,7 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     roles: ['file'],
     render: (m, ctx) => {
       const file = parseFileRecord(m.content)
-      return file ? ctx.row(<FileCard file={file} />) : null
+      return file ? ctx.row(<FileCard file={file} onFileOpen={ctx.onFileOpen} />) : null
     },
   },
   {

@@ -40,7 +40,7 @@ from kiro_crew.config.sections import (
     MEMBER_APPROVAL_MODES,
     TASK_KINDS,
 )
-from kiro_crew.terminal_safe import _is_invisible
+from kiro_crew.terminal_safe import _is_invisible, escape_hidden_characters  # noqa: F401
 
 KIND_SETTING_CHANGE = "setting.change"
 KIND_SCHEDULE_CREATE = "schedule.create"
@@ -280,6 +280,12 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     # On, a conductor may run sessions on a connected remote crew (``crew=``) and
     # this crew answers its headroom and takes bound work items.
     "work_ledger.remote_dispatch": (False, True),
+    # On, MCP events and resource updates wake a chat unattended, and a waiting wake
+    # or webhook message survives a restart and still starts its turn.
+    "mcp_gateway.event_subscriptions.enabled": (False, True),
+    "mcp_gateway.resource_subscriptions.enabled": (False, True),
+    "mcp_gateway.resource_subscriptions.event_service": (False, True),
+    "channel_servers.webhook_inbox": (False, True),
     # How many live sessions one creator may hold: a higher number lets an agent
     # that opens sessions hold more of them without asking.
     "session.max_per_creator": tuple(range(MAX_PER_CREATOR_MIN, MAX_PER_CREATOR_MAX + 1)),
@@ -319,11 +325,13 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.provider",
         "agent.reasoning_effort",
         "agent.refusal_fallback_model",
+        "agent.role_efforts.ask_panel",
         "agent.role_efforts.background",
         "agent.role_efforts.bot_background",
         "agent.role_efforts.optimizer",
         "agent.role_efforts.subagent",
         "agent.role_efforts.subagent_light",
+        "agent.role_models.ask_panel",
         "agent.role_models.background",
         "agent.role_models.optimizer",
         "agent.role_models.subagent",
@@ -1023,6 +1031,12 @@ def _connectable_slugs() -> list[str]:
 #: (``dashboard.change_cards_readers.comparable_state``).
 HEARTBEAT_HOURS_KEY = "heartbeat_hours"
 
+#: Where a ``crewmate.check_ins`` snapshot maps each switch it reads as off
+#: because its job is paused, not gone, to that job's id: the card's Undo
+#: pauses that job again (``hold`` on the schedules route) rather than
+#: removing it.
+PAUSED_CHECK_INS_KEY = "paused_check_ins"
+
 #: The fields a ``crewmate.check_ins`` card may set.
 CHECK_IN_FIELDS = (
     "daily",
@@ -1139,30 +1153,6 @@ def _clean_at(params: dict[str, Any]) -> str:
     except ValueError:
         raise _fail("invalid_at", "'at' is not a real date and time") from None
     return parsed.isoformat(timespec="minutes" if parsed.second == 0 else "seconds")
-
-
-def escape_hidden_characters(text: str) -> str:
-    """*text* with every character that draws as nothing, or out of place, spelled out.
-
-    Format characters (``Cf``: bidi controls, zero-width characters), line and
-    paragraph separators (``Zl``/``Zp``), control characters but tab (``Cc``,
-    U+0085 among them) and Default_Ignorable_Code_Points read as ``\\uXXXX``
-    (``\\UXXXXXXXX`` past U+FFFF). A card shows a removed diff line this way: that
-    line comes from a revision saved earlier, which never passed the card's own
-    character checks, and drawn raw it could split in two or reorder.
-    """
-
-    def spelled(ch: str) -> str:
-        if (
-            unicodedata.category(ch) in ("Cf", "Zl", "Zp")
-            or (unicodedata.category(ch) == "Cc" and ch != "\t")
-            or _is_invisible(ch)
-        ):
-            cp = ord(ch)
-            return f"\\u{cp:04X}" if cp <= 0xFFFF else f"\\U{cp:08X}"
-        return ch
-
-    return "".join(spelled(ch) for ch in text)
 
 
 #: Longest source line a card accepts, in characters. A longer line scrolls past

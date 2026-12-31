@@ -27,7 +27,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_queue_persisted_sig``, ``_queue_repository``, ``_regenerate_target``,
 ``_rejection_reasons``, ``_replaced_turn_started_wall``, ``_responsive``, ``_side``,
 ``_restored_turn_marker``, ``_run_started_at``, ``_run_started_turns``, ``_run_started_wall``,
-``_stop_declined_at``, ``_stop_escalated_card_id``, ``_stop_event_id``,
+``_stop_check``, ``_stop_declined_at``, ``_stop_escalated_card_id``, ``_stop_event_id``,
 ``_stop_generation``, ``_stop_state_raw``, ``_stopped_generation``, ``_stopped_on``, ``_stopped_turn_ended``,
 ``_subagent_delivery_pending``, ``_swap_in_flight``,
 ``_synthesis_recheck``, ``_task``, ``_task_started_at``, ``_task_started_wall``, ``_trust``,
@@ -309,6 +309,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # Reads the engine that turn ran on (a weak reference); None when it was not a turn on
     # the linked session. A forced Stop retires that session and reports no end.
     self._stopped_on = None
+    # Whether that Stop still names the last turn; None until one is accepted. Writes of
+    # the pause file read it (``crew_pause._with_stops``).
+    self._stop_check = None
     # Waits for a background-turn permit in flight on this slot
     # (``DashboardState.run_background_turn``); the row's ``background_queued``.
     self._background_waits = 0
@@ -407,6 +410,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._trust_owner_set = False
     # The mode is the chat's own pick, not All chats (the chats record keeps an own Normal).
     self._mode_own_pick = False
+    # The mode the owner picked in this chat (``mode_scope.keep_own_mode``), "" once anything
+    # else wrote its mode. A Bot's chat is kept over a restart only while it holds this one.
+    self._own_mode = ""
     # SafetyOverride scope key holding an EXPIRING, SEL-audited auto-approve
     # grant, for an unattended app worker with no human present to click
     # "trust this session". Empty on an ordinary session, and empty is what

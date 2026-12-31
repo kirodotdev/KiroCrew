@@ -923,9 +923,23 @@ card's Reads takes effect and is written when the chat's turn takes the card's a
 after the press is answered. A refused write raises the not-saved notice and refuses
 nothing (refusing would also refuse the card's pending call), so a crash before that
 write starts the chat with less than the owner chose, never more. Each entry holds its session key and whether it is kept: an owner's
-own mode is, a worker's inherited posture (`_posture_inherited`), a Profile-seeded
-crewmate chat (`_member_approval_seeded`) and a card-scoped crew-member trust
-(`_trust_card_scoped`) are not. Nothing is written before this process's boot has
+own mode is, a worker's inherited posture (`_posture_inherited`), a
+crewmate chat on the mode its Profile seeded (`_member_approval_seeded`) and a card-scoped crew-member trust
+(`_trust_card_scoped`) are not. A crewmate chat is kept while it holds the mode the owner picked in
+that chat (`_own_mode`: Normal, Reads, Approve for me, or a Trust with its owner marker). One
+function stores it, for a finished pick in that chat that is still the newest one
+(`mode_scope.keep_own_mode`), and every other write of the chat's mode clears it
+(`chat_trust_restart.clear_own_mode`). Its entry
+names the Profile mode last compared with the chat (`over`), and says `keep: false`, so a release that does not read
+`over` keeps no mode it cannot compare with the Profile. The restore gives the pick back while the Profile
+still has that mode, and marks the chat seeded, so its next turn does not seed over it. A Profile that
+changed while the gateway was down ends the pick, and the chat takes the Profile's mode at its next
+turn; one that cannot be read ends nothing. After a pick made while the settings that name the Bot
+could not be read (`over: "unread"`), only a stricter Profile ends it. A release from before `over` wrote a Bot chat's mode with
+`keep: false` and the own-pick mark: such a Normal, Reads or Approve for me is read as `"unread"`, so the
+stricter of the pick and the Profile holds at the first start after the update; such a Trust is
+not given back, nor a mode in a chat that is not a Bot's (a worker that follows its creator). A Bot's worker is
+known by the copy of its execution that only the gateway writes (`_durable_vouch`), never by the session's own record. Nothing is written before this process's boot has
 taken the previous record. `_restore_dashboard_sessions` takes it before the open-tab
 restore and, after it, gives each kept chat its mode back with the picker's own
 writes (every slot sharing the session, the stored `approval_policy`, the
@@ -1150,7 +1164,8 @@ slot, `_hidden_scratch_notice_shown`), and the turn describes the folder the ses
 runs in (`chat_turn.turn_project_fallback._fallback_turn_project`).
 With `agent.sandbox` off after the governance floor nothing is hidden and the cwd is
 kept, unless the `agent.harness_sandbox` floor of the backend the provider factory selects
-for that session raises its tier (a floored harness starts sandboxed, so the cwd is judged masked);
+for that session or the chat's own floor raises its tier (a floored session starts sandboxed,
+so the cwd is judged masked);
 it is kept on native Windows, where a Kiro spawn is delegated to Kiro's own
 sandbox and no scratch-root mask is applied
 (`session_allocation_parts/scratch_cwd._stored_cwd_is_hidden_scratch`). A scratch
@@ -2674,15 +2689,15 @@ the account the newest caller read.
   - **Restart**: nothing is persisted. A restored session has no timer until its first turn ends, so its idle clock runs from after the restore.
 - **Crossing the threshold mid-turn** (`SessionManager.compaction_due_after_turn`, `chat_turn.recovery._notice_compaction_after_turn`): compaction still runs only after a turn ends. A dashboard turn whose reading crosses the effective threshold while it is still working gets, ONCE per turn, at the first tool-result boundary where every tool row above is done and no text segment is pending, one `kind="compaction"` row marked `meta.notice="compact_after_turn"` ("Context at N% (limit M%) — will compact after this turn", rendered by `CompactionCard` from the catalog as a calm info row with a clock glyph). With a rotation method configured (`session.compaction_method` `soft`, read once per turn at admission into `_ChatTurn._rotation_method` and narrowed after the session claim to `""` unless the coordinator would rotate this session: its threshold compaction reaches the method ladder (`SessionManager.reaches_method_ladder`; a Claude backend, a `cc_managed` one, a harness-managed backend such as KAS at the global threshold and a KAS chat the `background_compaction` preview covers never do) and `compaction_seed.supports_seed` accepts its key, `_rotation_method_for_session`), the row carries `meta.compaction_method` (`COMPACT_AFTER_TURN_METHOD_KEY`) naming it for the card and `meta.rotation_method` (`ROTATION_NOTICE_META_KEY`) for replay filtering, and the card says the chat "will be compacted" (`after_turn_rotation`) instead of "summarized": a rotation writes no summary, and "compacted" stays true when `native` runs in its place. With `native`, a method that cannot be read, or a session that always runs `native` (a Claude backend, KAS at the global threshold, a cron-linked or other linked tab), the row carries neither method key. It is a display row only: the model is not told anything and the turn runs on unchanged. `compaction_due_after_turn` reads the gate's own side-effect-free rungs (`CompactionCoordinator._gate_rung`, which `_compaction_gate_decision` delegates to after settling a pending verdict) and changes nothing; it is False while a pending verdict waits (its settlement can arm a cooldown) and on the recycle arm (a restart, not a compaction), so Claude-Code backends, harness-managed backends at the global threshold, uncompactable backends, an unconfirmed reading, a compaction in flight and an active cooldown get no row. Slash-command turns are skipped. The threshold and the end-of-turn trigger are unchanged.
 - **Context compaction**: at ≥ configured threshold (`session.autocompact_pct`, default 70%, valid 5–90), compacts **in place** on a member of
-  `ACP_BACKENDS_COMPACT` — kiro-cli, claude, codex, opencode, mimocode, goose, pi and copilot, plus KAS,
+  `ACP_BACKENDS_COMPACT` — kiro-cli, claude, codex, opencode, mimocode, goose, pi, copilot and strands, plus KAS,
   whose harness-managed case is the first bullet below. They divide by WHERE
   the
   done signal lands, which is `ACP_BACKENDS_INLINE_COMPACTION`: kiro-cli sends a
   `/compact` **prompt** (`session/prompt` + `_kiro.dev/compaction/status` watch —
   never the string form of `_kiro.dev/commands/execute`, which kiro-cli 2.14.0
   exits rc=0 on) and its result arrives afterwards, while claude, codex, opencode,
-  mimocode, goose, pi and copilot finish the whole compaction inside the prompt turn. claude, opencode and mimocode emit no
-  status at all, goose emits only a `Compaction complete` chunk, pi only a `Compaction completed` chunk and copilot only a `Compacted conversation history` chunk; codex reports the compaction as a `tool_call` pair, marked
+  mimocode, goose, pi, copilot and strands finish the whole compaction inside the prompt turn. claude, opencode and mimocode emit no
+  status at all, goose emits only a `Compaction complete` chunk, pi only a `Compaction completed` chunk, copilot only a `Compacted conversation history` chunk and strands only a `Conversation compacted` chunk (written by Crew's gate module, which serves the command because the Strands CLI's project-mode ACP parses no slash command: `agent_sdk/gate_extensions/strands/kiro_crew_strands_gate.py`); codex reports the compaction as a `tool_call` pair, marked
   `_meta.contextCompaction` on 1.11.0 and unmarked on 2.2.2 (both translated by
   `_dispatch.parse_codex_compaction_update`; the unmarked shape only for
   `ACP_BACKENDS_UNMARKED_COMPACTION_PAIR`), that arrives before the prompt
@@ -2774,6 +2789,30 @@ the account the newest caller read.
     clock. The entry is bound to the provider it was armed on, so a recycled
     session on the key is not held. Effective compaction or session teardown clears it.
     Every other backend keeps the host budget and the 60 s failure cooldown.
+    A member of `ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION` (strands) takes the
+    same failure verdict without being harness-managed
+    (`SessionCapabilities.keeps_session_on_unhelpful_compaction`): a failed
+    automatic `/compact` arms the 60 s cooldown, posts the failed notice once per
+    failed try and
+    is tried again at the first threshold reading after the cooldown. The
+    session, its process and its history stay. Its `/compact` is Crew's gate
+    module asking the session's own model for a summary, so it fails whenever
+    that one call does, and before Strands joined `ACP_BACKENDS_COMPACT` Crew
+    never ended a Strands session at the threshold. Every other member that is
+    not harness-managed is restarted there (`_restart_after_failure`). A kept
+    session keeps its process, and the Strands worker answers a prompt that
+    arrives during a turn with an error. So when the wait for a member's
+    `/compact` runs out, the coordinator sends `session/cancel` while the
+    stream is still read and waits up to 5 s for the turn's end before it keeps
+    the session (`session_compaction_kept_session.run_then_end_own_turn`); a turn that ended with `end_turn`
+    in that window is counted as a compaction. A cancel that does not end the
+    turn restarts the session, the one case that does. The same
+    membership keeps the session in the still-critical case described below (a
+    compaction that frees under 5 points at 95% or more): the cooldown
+    `_judge_compact_effect` armed stands, the notice is the ordinary
+    "Auto-compacted at N%.", and there is no reset. It does not reach a
+    rotation: with `session.compaction_method` `soft` a Strands chat is rotated
+    at the threshold like every other chat.
     A harness-managed backend
     outside `ACP_BACKENDS_COMPACT` stays declined, with or without an explicit
     threshold.
@@ -2834,7 +2873,9 @@ the account the newest caller read.
   ≥ `_POST_COMPACT_RESET_PCT` (95%) escalates to a reset with the native
   resume sid cleared in the same tick as the pop
   (`reset(clear_conversation=True)` via `_reset_still_critical` — promoted
-  from the task runner's post-check). Deferred (next-reading) verdict
+  from the task runner's post-check), except on a member of
+  `ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION` (strands), which keeps its
+  session and the cooldown. Deferred (next-reading) verdict
   settles are deliberately damping-only: that reading includes the following
   turn's own growth, so it cannot distinguish a failed compaction from a
   successful one regrown by a large turn — it arms the cooldown but never
@@ -4018,6 +4059,32 @@ Two more reads on this area follow config without a restart:
 (`_effective_prompt_timeout_async`), so `agent.chat_turn_timeout_secs` needed no
 applier — a raised turn budget is in force on the next prompt.
 
+### A fixed chat floor refuses a looser process
+
+App-created chat floors are immutable records restored before every session
+start (`chat_sandbox_floor.restore_saved_floor`). A key with a floor bypasses the
+warm pool, and the provider factory applies `session_tier` after the harness floor.
+The `get_or_create` return boundary calls `refuse_below_floor` after registration
+and all awaited setup. `session_parts/runtimes.open_task_session` applies the same
+check once to every task-allocation return path. Refusal releases the caller's
+turn permit while leaving the process, session id and queue registered; it never
+restarts or evicts the process. A chat with a record is never linked to another
+session, so its own record is the only one a start reads.
+
+The single refusal function compares the floor with the process's requested
+`sandbox_mode`. Only a lower request with an unknown or insufficient recorded
+`sandbox_level` is refused. A sufficient launch-time governance clamp passes,
+and a sufficient request keeps the operator's unsandboxed opt-in even when the
+applied record is empty or `off`. The diagnostic says to open a new
+chat and names the required level.
+
+The dashboard's terminal error handler writes a `chat_below_sandbox_floor` row,
+shown as the translated `session_stuck` notice, without recording a runtime
+failure or scheduling recovery. A turn an app started ends with that same row.
+Companion creation applies `session_tier` only when constructing a new runtime;
+existing-runtime reuse and the configured-tier restart behavior below are unchanged.
+The complete storage, deletion and SDK contract is [App Kit §41](app-kit-platform.md).
+
 ### A stricter `agent.sandbox` recycles a session at its next turn
 
 A process keeps the `agent.sandbox` tier it was spawned under, so rebuilding the
@@ -4440,7 +4507,7 @@ turn: it walks back over wake-ups alone to the row a restart or a close left
 settled it, a Stop, a loop's cycle or a sub-agent's report above it ends the walk, since each
 is a newer turn of the chat's own work. A Resume that failed, the automatic retry of a
 wake-up and a wake-up that a second restart cut, with its own Resume, are passed. A wake-up of the chat is known by its delivery ids
-(`sch_`, `schq_`), because a person's message from a chat app has a delivery id too.
+(`sch_`, `schq_`, `schp_`), because a person's message from a chat app has a delivery id too.
 
 Its readers are what offers and runs a Resume: the slot row's `interrupted`, the Continue
 endpoint, the bulk Resume, and the composer (`cutTurnBelowWakes` in
@@ -4486,7 +4553,8 @@ newest turn opener before the resume row (a user, nudge or sub-agent row, or an
 `inject` whose kind is in `dashboard.state.TURN_OPENING_INJECT_KINDS` -- a cron,
 app, workflow, heartbeat, synthesis or automation-notice delivery; a recovery inject such as an earlier Resume press is
 walked past) plus the assistant text it had streamed, bracketed `[INTERRUPTED TURN …]` / `[END INTERRUPTED TURN]`.
-A mid-turn steer (a `user` row, or a monitor wake's `nudge` row, whose `meta.steer` is
+A mid-turn steer (a `user` row, a monitor wake's `nudge` row, or a sub-agent result's
+`subagent` row steered into a completion turn, whose `meta.steer` is
 true, `replay._is_steer_row`)
 never opens the turn: the walk passes it on the way to the opener, and each steer
 is carried in the partial output, in the order it was sent, prefixed
@@ -4498,6 +4566,10 @@ its `meta.supersededBy` names the new row's `mid` so pins and links land there. 
 output's length cap bounds the assistant text alone, cut where it always was; a
 carried steer never spends it (each steer is capped like the request), so a
 redirect sent after a long stream is kept.
+A system notice the gateway wrote into the turn (an `assistant` row that
+`system_notice_kinds.is_system_notice` names, such as the compact-after-turn notice)
+is not the model's text: it is left out of the partial output and spends none of
+the cap.
 Only a `role=user` opener is framed as the user's most recent request; a nudge,
 sub-agent, cron, app (`mcp_app`) or synthesis opener is labelled as an automated
 delivery of that kind (`replay._interrupted_opener_kind`), never as something the
@@ -5051,9 +5123,21 @@ The flag cannot live on the session object the way `needs_context_reinjection`
 does, because `discard_conversation` POPS that session — the decision is made by
 the turn that tears the conversation down and acted on by the next turn, which
 builds a new one. It is therefore a manager-level set, process-scoped on purpose:
-a gateway restart also cold-starts the session, but there the replay is
-legitimate, since nobody asked for a fresh conversation and re-anchoring is what
-that surface has always done. Every teardown path that already clears the
+a gateway restart also cold-starts the session, and with no reset before it the
+replay is legitimate, since nobody asked for a fresh conversation and
+re-anchoring is what that surface has always done. What a reset dropped stays
+dropped past the first cold start through the transcript instead: a queued
+discard that lands (`reset_conversation`, `_consume_pending_reset`) appends a
+hidden `notice` row with `meta.kind: conversation_reset`, and every replay read
+(`_replay_rows`, the context-cap seed's tool pointers, the background compaction
+corpus) stops at it as at a typed `/clear` row (`clear_command.is_replay_boundary_row`).
+A later cold start, such as a context-cap trim or a restart, therefore replays
+only what came after the reset. When a boundary leaves no rows, replay returns
+`""` rather than `None` so neither the raw-history fallback nor Slack’s parent
+lookup fills it. The marker counts as neither sidebar activity nor unread. The
+reset-conversation route refuses read-only archives. If a staged boundary cannot
+be saved after discard, it returns `500 reset_boundary_unsaved` and leaves the
+slot dirty for the next flush. Every teardown path that already clears the
 compaction cooldown clears it too (`reset`, `remove`,
 `retire_kiro_identity_sessions`, `remove_if_unclaimed`, `destroy`, and
 `close_all`), because slot keys ARE reused and a leaked flag would starve the
@@ -6542,8 +6626,11 @@ so absence clears it.
   send; the composer's starts a turn at once, whatever the busy-send mode. On a running slot, every composer send that reaches the queue carries
   `meta.composer_send`: a Queue choice or an `auto` send Jev decided to queue
   (`queue_for_next_turn(composer_send=True)`), a steer that was unavailable
-  (the same fall-through), or a steer the turn ended before consuming
-  (`_requeue_unconsumed_steers`, from the slot's `_steer_act_now` set).
+  (the same fall-through), a send with `steer` whose first word is a typed command
+  (`is_harness_slash_command`: `/goal`, `/compact`; a command runs only at the
+  start of a turn, so it is queued and never steered; text marked
+  `launch_origin: "software"` is not one and steers), or a steer the turn ended
+  before consuming (`_requeue_unconsumed_steers`, from the slot's `_steer_act_now` set).
   `releases_past_subagent_hold` lets it drain at that turn's end like an
   injection, because Queue means after this turn, not after the background
   work. A card the turn-end read hands the floor (`required_queue_id`) runs
@@ -7296,7 +7383,7 @@ first waits until the gateway takes its listener over
 | session control, the work ledger, the crew board, session reads across crews, the desktop agent's session tools (`/api/desktop-agent-sessions/`) | the same | `tab_waits.EVERY_CHAT_FAMILIES` |
 | `GET /api/chat/slots` | an agent: the same, 8 s. A person's or an app's client: until the restore is over, however long that takes ("The session list and the clients out there" below). None for a person's `?partial=1`, which only our own page sends (`chatSlots()`): it keeps the rows it has, and the socket brings the others | `tab_waits` |
 | `GET /v1/crew/chats` | 8 s, then `503 instance_unavailable` with `Retry-After` | `tab_waits.crew_api_hold` |
-| a chat's id on the Crew API: its items, its stream, its events, a rename or a change of its language model, a message and the retry of one | none for a chat that is open, so the id a create just answered works at once; any other id could be a saved chat that is not back, so it waits for all of them as the list does | `tab_waits.crew_api_find` |
+| a chat's id on the Crew API: its items, its stream, its events, a rename or a change of its language model, a message and the retry of one, the list, delete and run of its waiting messages | none for a chat that is open, so the id a create just answered works at once; any other id could be a saved chat that is not back, so it waits for all of them as the list does | `tab_waits.crew_api_find` |
 | `POST /api/chat/manual-order` and the pinned order | never: they store keys, and a key that may still come (`owed_tabs.may_come`) is stored like a live one | `chat_manual_order.py`, `chat_folders.py` |
 
 `POST /api/chat/all-chats-mode` waits for no chat ("An All chats press never waits for the
@@ -8839,7 +8926,7 @@ continuations -- so each arm re-reads for itself.
 |---|---|---|
 | L1 gateway-capacity (CONTINUATION, `_turn_ending_chain`) | suppress, `_stop_pressed()`, queued user follow-up, `_pending_steers` | the counted `_infra_retries`; the ladder run is `forget`-ed, not recorded as recovered |
 | same-model transient 5xx (VERBATIM REPLAY) | suppress, `_stop_pressed()` **only** | all four per-turn budgets (`_transient_5xx_retries`, `_infra_retries`, `_fallback_candidate_idx`, `_fallback_walked`), byte-identical to the throttle-exhaustion drop arm |
-| post-token one-shot (CONTINUATION) | suppress, `_stop_pressed()`, queued user follow-up, `_pending_steers` | nothing: `_posttoken_retry_used` is consumed BELOW the wait, so a dropped retry never spends the allowance; when the continue was a fallback candidate's (the walk moved the session after the one continue hit a capacity or throttle error), the walk state (`_fallback_candidate_idx`, `_fallback_walked`, `_fallback_walk_refused`, `_fallback_walk_server_error`) is reset on the drop, and the sticky `_active_fallback_model` stays |
+| post-token one-shot (CONTINUATION) | suppress, `_stop_pressed()`, queued user follow-up, `_pending_steers`; a work-ledger wake counts as neither (`person_took_over_cut_turn`) and is requeued behind the continue, as every unread automation steer is | nothing: `_posttoken_retry_used` is consumed BELOW the wait, so a dropped retry never spends the allowance (Kiro's per-user limit needs none while the request limit gate is on); when the continue was a fallback candidate's (the walk moved the session after the one continue hit a capacity or throttle error), the walk state (`_fallback_candidate_idx`, `_fallback_walked`, `_fallback_walk_refused`, `_fallback_walk_server_error`) is reset on the drop, and the sticky `_active_fallback_model` stays |
 
 The replay arm's two exclusions are deliberate, not an omission. It runs on
 `not _turn_emitted`: no token and no tool call landed, so a mid-turn correction has

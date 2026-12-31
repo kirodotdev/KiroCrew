@@ -40,7 +40,7 @@ import { copyToClipboard } from '../utils/clipboard'
 import { safeHref } from '../utils/safeHref'
 import ShownLink from './ShownLink'
 import { ssoStartUrlRefusalText } from './ssoStartUrlRefusal'
-import { openAuthTab, refusalReason, signInErrorText, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
+import { isDeadEnd, openAuthTab, refusalReason, signInErrorText, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
 import { providerLabel, type KasLoginProvider } from './kasProviderLabel'
 import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import googleMarkUrl from '../assets/google-mark.svg'
@@ -1427,19 +1427,21 @@ function KasLoginFlow({
     const effective = pollQuery.error ? 'error' : (pollQuery.data?.status ?? 'pending')
     const terminal = effective === 'expired' || effective === 'error'
     // A loopback terminal state is handled by the hook's degradation effect (it
-    // restarts on the device flow); only a token-store failure — or a transport
-    // error on the poll itself — is a dead end worth a problem screen.
+    // restarts on the device flow); only a failure a code would meet too — or a
+    // transport error on the poll itself — is a dead end worth a problem screen.
     const loopbackDeadEnd =
       session.kind === 'loopback' &&
       terminal &&
       (pollQuery.error != null ||
-        pollQuery.data?.code === 'token_store_failed' ||
-        session.provider === 'external_idp')
+        isDeadEnd(pollQuery.data?.code) ||
+        session.provider === 'external_idp' ||
+        pollQuery.data?.aws_choice === true)
     if ((session.kind === 'device' && terminal) || loopbackDeadEnd) {
       const detail = (pollQuery.error ? signInErrorText(pollQuery.error) : '') || pollQuery.data?.error || ''
       // "The code expired" names the device flow's code; the organization
       // sign-in has none, so its timeout reads as a failed sign-in.
-      const codeExpired = effective === 'expired' && session.provider !== 'external_idp'
+      const codeExpired =
+        effective === 'expired' && session.provider !== 'external_idp' && pollQuery.data?.aws_choice !== true
       return (
         <SignInProblem
           expired={codeExpired}

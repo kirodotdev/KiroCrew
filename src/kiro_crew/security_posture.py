@@ -829,6 +829,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "acp/session_handle_native_children.py",
         "acp/session_handle_permissions.py",
         "acp/session_handle_turn.py",
+        # Redacts the shown input of the listing a KAS folder round becomes, as the
+        # permission builder redacts an input it renders; the event reaches people
+        # through the permission request's sinks, which are registered.
+        "acp/kas_folder_round.py",
         # Redacts the tool title of the security-event row for a call KAS approved
         # on its own; the row goes to the security event log, not to an output.
         "acp/kas_approve_for_me.py",
@@ -886,7 +890,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # redactor calls, moved verbatim, under the facade's existing non-egress
         # classification; the split adds no egress path.
         "dashboard/chat_api/agent_switch.py",
-        "dashboard/chat_api/chat_send.py",
         # ``chat_send``'s sandboxed send steps, split out for the file-line cap: the
         # agent-origin redaction moved verbatim, under the same classification.
         "dashboard/sandboxed_chat_send.py",
@@ -894,6 +897,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_api/pending_context.py",
         "dashboard/chat_api/resume.py",
         "dashboard/chat_api/resume_window.py",
+        "dashboard/chat_api/send_row_meta.py",
         "dashboard/chat_api/slot_create.py",
         "dashboard/chat_api/slot_detail.py",
         "dashboard/first_stage_chat.py",  # slot_detail's functions again, for a staged start

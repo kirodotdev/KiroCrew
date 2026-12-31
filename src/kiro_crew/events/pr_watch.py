@@ -23,8 +23,9 @@ and answers a :class:`Step`.
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew.monitoring import transitions
@@ -54,6 +55,10 @@ STATE = "watch"
 OBSERVED = "observed"
 #: The row state's key for the wake in flight: its occurrence and the chat that took it.
 FLIGHT = "flight"
+#: This gateway process, as a turn's flight records it: a flight started under another
+#: value ran in a process that is gone, so a start told under this one takes it over
+#: (:func:`turn_reowned`).
+PROCESS = uuid.uuid4().hex
 
 
 @dataclass
@@ -65,6 +70,8 @@ class Step:
     wake: dict[str, Any] | None = None
     stopped: MonitorState | None = None
     decision: MonitorDecision | None = None
+    #: Lines for the chat's transcript, written once the step is stored.
+    notices: list[str] = field(default_factory=list)
 
 
 def new_state(monitor: MonitorState) -> dict[str, Any]:
@@ -81,7 +88,17 @@ def same_settings(state: Mapping[str, Any], initial: Mapping[str, Any]) -> bool:
     live, asked = state.get(STATE), initial.get(STATE)
     if not isinstance(live, dict) or not isinstance(asked, dict):
         return False
-    return all(live.get(name) == asked.get(name) for name in _SETTINGS)
+    if state.get("policy") != initial.get("policy"):
+        return False
+    if not all(live.get(name) == asked.get(name) for name in _SETTINGS):
+        return False
+    # A gated watch is also armed with the owner's message, judge brief and bounds.
+    live_loop, asked_loop = state.get("loop") or {}, initial.get("loop") or {}
+    return all(live_loop.get(name) == asked_loop.get(name) for name in _LOOP_SETTINGS)
+
+
+#: What a gated arming chooses beside the watch's own settings.
+_LOOP_SETTINGS = ("message", "judge", "max_cycles", "max_runtime_secs")
 
 
 def watch_of(state: Mapping[str, Any]) -> MonitorState | None:
@@ -242,7 +259,38 @@ def turn_started(
     ):
         return Step(kept)
     transitions.mark_dispatched(monitor, now=now)
-    kept[FLIGHT] = {**flight, "chat": chat, "billed": list(billed)}
+    kept[FLIGHT] = {**flight, "chat": chat, "billed": list(billed), "process": PROCESS}
+    kept[STATE] = _dumped(monitor)
+    return Step(kept)
+
+
+def turn_reowned(
+    state: Mapping[str, Any],
+    occurrence: str,
+    chat: str,
+    *,
+    now: float,
+    billed: tuple[int | None, int | None] = (None, None),
+) -> Step:
+    """*chat* started the wake *occurrence* again in this process, after a process that is
+    gone started it (the inbox delivered it again, its receipt not saved): the dispatch
+    stays counted once (``transitions.mark_dispatched`` counts an already dispatched wake
+    once), its completion is owed by a deadline from this start, and this turn's end is
+    charged from *billed*, this process's totals, as the first turn's end will never be
+    told."""
+    kept = dict(state)
+    monitor = watch_of(kept)
+    flight = kept.get(FLIGHT)
+    if (
+        monitor is None
+        or not isinstance(flight, dict)
+        or flight.get("occurrence") != occurrence
+        or flight.get("chat") != chat
+        or flight.get("process") == PROCESS
+    ):
+        return Step(kept)
+    transitions.mark_dispatched(monitor, now=now)
+    kept[FLIGHT] = {**flight, "billed": list(billed), "process": PROCESS}
     kept[STATE] = _dumped(monitor)
     return Step(kept)
 

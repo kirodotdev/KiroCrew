@@ -18,6 +18,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.scheduling import idle, pause_stops
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
 
@@ -89,10 +91,11 @@ _CUT_KINDS = frozenset({"gateway_restart_interruption", "chat_close_interruption
 #: answer to the cut turn, and none goes on with its work.
 _WAKE_INJECT_KINDS = frozenset({"cron", "webhook", "resource"})
 
-#: How the event id of a wake-up the chat set for itself begins
-#: (``scheduling.chat_wakes``, ``scheduling.idle.ID_PREFIX``). A person's message from a
-#: chat app carries an inbox id too, so the id alone does not say "wake-up".
-_WAKE_ID_PREFIXES = ("sch_", "schq_")
+#: How the event id of a wake-up the chat set for itself begins, all that
+#: ``scheduling.chat_wakes._prefix_of`` gives. A person's message from a chat app carries an
+#: inbox id too, so an id alone does not say "wake-up". ``isWakeRow`` in
+#: ``website/src/store/chat/selectors.ts`` reads the same ones.
+_WAKE_ID_PREFIXES = ("sch_", idle.ID_PREFIX, pause_stops.ID_PREFIX)
 
 
 def _is_wake_row(row: dict[str, Any]) -> bool:

@@ -150,13 +150,19 @@ def _create_stacked_dump(dumps_dir: Path, name: str) -> Path:
 # ── Rotation ──
 
 
+#: A moment in 2020, on an even second, that the tests below step their hand-set stamps
+#: from. A volume that stores no date before 1980 keeps a stamp set in 1970 as that first
+#: date, so stamps meant to differ would tie there.
+_T0 = 1_600_000_000
+
+
 def test_rotate_removes_oldest(dumps_dir: Path) -> None:
     # Create 12 dump files (more than max_dumps=10)
     for i in range(12):
         p = dumps_dir / f"{DUMP_PREFIX}2026071{i:02d}T000000Z{DUMP_SUFFIX}"
         p.write_text(f"dump {i}")
         # Stagger mtimes so sort order is deterministic
-        os.utime(p, (1000 + i, 1000 + i))
+        os.utime(p, (_T0 + 2 * i, _T0 + 2 * i))
 
     removed = rotate_dumps(max_dumps=10, dumps_dir=dumps_dir)
     remaining = list(dumps_dir.iterdir())
@@ -262,9 +268,9 @@ def test_newest_dump_returns_none_on_empty(dumps_dir: Path) -> None:
 
 def test_newest_dump_returns_latest(dumps_dir: Path) -> None:
     p1 = _create_stacked_dump(dumps_dir, f"{DUMP_PREFIX}20260716T010000Z{DUMP_SUFFIX}")
-    os.utime(p1, (1000, 1000))
+    os.utime(p1, (_T0, _T0))
     p2 = _create_stacked_dump(dumps_dir, f"{DUMP_PREFIX}20260717T010000Z{DUMP_SUFFIX}")
-    os.utime(p2, (2000, 2000))
+    os.utime(p2, (_T0 + 1000, _T0 + 1000))
 
     result = newest_dump(dumps_dir)
     assert result == p2
@@ -273,10 +279,10 @@ def test_newest_dump_returns_latest(dumps_dir: Path) -> None:
 def test_newest_dump_with_stacks_skips_header_only(dumps_dir: Path) -> None:
     # Older dump with stacks
     p1 = _create_stacked_dump(dumps_dir, f"{DUMP_PREFIX}20260716T010000Z{DUMP_SUFFIX}")
-    os.utime(p1, (1000, 1000))
+    os.utime(p1, (_T0, _T0))
     # Newer dump with only header (clean shutdown)
     p2 = _create_header_only_dump(dumps_dir, f"{DUMP_PREFIX}20260717T010000Z{DUMP_SUFFIX}")
-    os.utime(p2, (2000, 2000))
+    os.utime(p2, (_T0 + 1000, _T0 + 1000))
 
     # newest_dump returns p2 (most recent by mtime)
     assert newest_dump(dumps_dir) == p2
@@ -1059,7 +1065,7 @@ def test_rotate_sacrifices_clean_exits_then_unexplained_exits_then_stacks(
     )
     clean = _create_header_only_dump(dumps_dir, f"{DUMP_PREFIX}20260712T000000Z{DUMP_SUFFIX}")
     for age, p in enumerate((stacked, killed, clean)):
-        os.utime(p, (1000 + age, 1000 + age))
+        os.utime(p, (_T0 + 2 * age, _T0 + 2 * age))
 
     assert rotate_dumps(max_dumps=3, dumps_dir=dumps_dir, is_pid_alive=_dead_pid) == 1
     assert not clean.exists()
@@ -1170,13 +1176,13 @@ def test_rotate_sacrifices_header_only_before_stacked(dumps_dir: Path) -> None:
     # With max_dumps=3 the rotation must delete header-only files (oldest
     # first) and keep the stall evidence, even though it is the oldest file.
     real = _create_stacked_dump(dumps_dir, f"{DUMP_PREFIX}20260710T000000Z{DUMP_SUFFIX}")
-    os.utime(real, (1000, 1000))
+    os.utime(real, (_T0, _T0))
     empties = []
     for i in range(1, 4):
         p = _create_header_only_dump(
             dumps_dir, f"{DUMP_PREFIX}2026071{i}T000000Z{DUMP_SUFFIX}"
         )
-        os.utime(p, (1000 + i, 1000 + i))
+        os.utime(p, (_T0 + 2 * i, _T0 + 2 * i))
         empties.append(p)
 
     removed = rotate_dumps(max_dumps=3, dumps_dir=dumps_dir, is_pid_alive=_dead_pid)
@@ -1192,7 +1198,7 @@ def test_rotate_removes_stacked_when_no_header_only_left(dumps_dir: Path) -> Non
     paths = []
     for i in range(4):
         p = _create_stacked_dump(dumps_dir, f"{DUMP_PREFIX}2026071{i}T000000Z{DUMP_SUFFIX}")
-        os.utime(p, (1000 + i, 1000 + i))
+        os.utime(p, (_T0 + 2 * i, _T0 + 2 * i))
         paths.append(p)
 
     removed = rotate_dumps(max_dumps=3, dumps_dir=dumps_dir, is_pid_alive=_dead_pid)
@@ -1211,13 +1217,13 @@ def test_rotate_never_victimizes_a_live_owners_dump(dumps_dir: Path) -> None:
     # evidence to an unreachable inode. Live-owner dumps are never victims,
     # even when that means staying over the cap.
     live = _create_header_only_dump(dumps_dir, f"{DUMP_PREFIX}20260710T000000Z{DUMP_SUFFIX}")
-    os.utime(live, (1000, 1000))  # oldest — would be first victim otherwise
+    os.utime(live, (_T0, _T0))  # oldest — would be first victim otherwise
     dead = []
     for i in range(1, 4):
         p = _create_header_only_dump(
             dumps_dir, f"{DUMP_PREFIX}2026071{i}T000000Z{DUMP_SUFFIX}"
         )
-        os.utime(p, (1000 + i, 1000 + i))
+        os.utime(p, (_T0 + 2 * i, _T0 + 2 * i))
         dead.append(p)
 
     removed = rotate_dumps(max_dumps=3, dumps_dir=dumps_dir, is_pid_alive=_live_pid)
@@ -1239,16 +1245,16 @@ def test_rotate_never_victimizes_foreign_domain_dumps(dumps_dir: Path) -> None:
         f"{DUMP_PREFIX}20260711T000000Z{DUMP_SUFFIX}",
         pid_domain="other-host/pid:[4026531836]",
     )
-    os.utime(foreign, (1001, 1001))
+    os.utime(foreign, (_T0 + 2, _T0 + 2))
     legacy = _create_header_only_dump(
         dumps_dir, f"{DUMP_PREFIX}20260712T000000Z{DUMP_SUFFIX}", pid_domain=""
     )
-    os.utime(legacy, (1002, 1002))
+    os.utime(legacy, (_T0 + 4, _T0 + 4))
     real = _create_stacked_dump(dumps_dir, f"{DUMP_PREFIX}20260710T000000Z{DUMP_SUFFIX}")
-    os.utime(real, (1000, 1000))  # oldest — kept anyway: stacked evidence
+    os.utime(real, (_T0, _T0))  # oldest — kept anyway: stacked evidence
 
     removed = rotate_dumps(
-        max_dumps=2, dumps_dir=dumps_dir, is_pid_alive=_live_pid, now=lambda: 1001.0 + 60
+        max_dumps=2, dumps_dir=dumps_dir, is_pid_alive=_live_pid, now=lambda: _T0 + 2 + 60.0
     )
     # The foreign dump was written a minute ago, so it is neither counted nor a
     # victim: 2 counted files, cap 2 => one goes, the legacy header-only file.
@@ -1273,7 +1279,7 @@ def test_rotate_ages_out_dumps_of_an_old_host_name_before_new_ones(dumps_dir: Pa
     # runs again. Unchanged for over FOREIGN_DUMP_KEEP_SECS, they have no live
     # owner and rotate like any other dead dump; the new host's newest
     # evidence stays.
-    now = 100 * _DAY
+    now = 18_600 * _DAY
     old = []
     for i in range(9):
         p = _create_header_only_dump(
@@ -1281,7 +1287,7 @@ def test_rotate_ages_out_dumps_of_an_old_host_name_before_new_ones(dumps_dir: Pa
             f"{DUMP_PREFIX}202611{i + 10:02d}T000000Z{DUMP_SUFFIX}",
             pid_domain=_OLD_HOST_DOMAIN,
         )
-        os.utime(p, (now - 30 * _DAY + i, now - 30 * _DAY + i))
+        os.utime(p, (now - 30 * _DAY + 2 * i, now - 30 * _DAY + 2 * i))
         old.append(p)
     old_stacked = _create_foreign_stacked_dump(
         dumps_dir, f"{DUMP_PREFIX}20261101T000000Z{DUMP_SUFFIX}", _OLD_HOST_DOMAIN
@@ -1305,14 +1311,14 @@ def test_rotate_does_not_count_recent_foreign_dumps_against_this_host(dumps_dir:
     # A host renamed yesterday: its old-name dumps are still protected (an
     # owner on another host sharing the data home would look the same), but
     # they must not make this host's own fresh dumps the ones removed.
-    now = 100 * _DAY
+    now = 18_600 * _DAY
     for i in range(10):
         p = _create_header_only_dump(
             dumps_dir,
             f"{DUMP_PREFIX}202612{i + 1:02d}T000000Z{DUMP_SUFFIX}",
             pid_domain=_OLD_HOST_DOMAIN,
         )
-        os.utime(p, (now - _DAY + i, now - _DAY + i))
+        os.utime(p, (now - _DAY + 2 * i, now - _DAY + 2 * i))
     mine = _create_stacked_dump(dumps_dir, f"{DUMP_PREFIX}20261211T000000Z{DUMP_SUFFIX}")
     os.utime(mine, (now - 60, now - 60))
 
@@ -1327,7 +1333,7 @@ def test_rotate_keeps_foreign_dump_dated_ahead_of_this_clock(dumps_dir: Path) ->
     # Guards _recent's future-mtime branch: a clock moved back makes another
     # host's fresh dump look written in the future. A negative age is recent,
     # so the dump stays protected.
-    now = 100 * _DAY
+    now = 18_600 * _DAY
     ahead = _create_header_only_dump(
         dumps_dir, f"{DUMP_PREFIX}20261211T000000Z{DUMP_SUFFIX}", pid_domain=_OLD_HOST_DOMAIN
     )

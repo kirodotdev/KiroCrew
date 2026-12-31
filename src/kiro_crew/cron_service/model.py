@@ -24,6 +24,12 @@ from kiro_crew.cron_service.schedule import _ahead_of_clock, _cron_occurrence_ts
 logger = logging.getLogger("kiro_crew.cron")
 
 _JOB_TIMEOUT_SECS = 1800  # 30 min per job
+#: The one app backend hook a scheduled hook job calls (``CronJob.hook``), and the
+#: ``timeout_secs`` such a job gets: 60 by default, at most 600. Other app events
+#: keep the 30 seconds every app event gets (``apps.lifecycle._HOOK_TIMEOUT_SEC``).
+APP_SCHEDULE_HOOK = "on_schedule"
+HOOK_JOB_DEFAULT_TIMEOUT_SECS = 60
+HOOK_JOB_MAX_TIMEOUT_SECS = 600
 _AUTO_PAUSE_THRESHOLD = 5  # default consecutive failures before a cron auto-pauses
 # Upper bound on a per-job ``auto_pause_after_failures``. 0 (never pause) is the
 # way to ask for "unlimited"; the cap only keeps a typo from reading as intent.
@@ -227,7 +233,7 @@ class CronSchedule:
     cron_expr: str | None = None  # "min hour dom month dow"
 
 
-#: Shown on the Schedule page for a routine (``CronJob.works_in_apps``) that a change paused.
+#: What builds before ``CronJob.routine_ended`` wrote into ``last_error`` for it.
 ROUTINE_CHANGED_NOTE = (
     "Paused: this job was changed, so it no longer works in apps as the routine you asked for. "
     "Ask for it again in the Ask Kiro Crew panel, or resume it as an ordinary job."
@@ -386,6 +392,9 @@ class CronJob:
     # leave the store's pause state and failure count as they find them. None
     # for a record no run stamped: the run's pause state is applied as is.
     auto_paused_at_start: bool | None = None
+    # Runtime-only: the run started as a routine (``works_in_apps``), stamped beside it. A job that
+    # is none any more was changed while the run went on (``execution.changed_since_fire``).
+    routine_at_start: bool = False
     # Runtime-only, set only on a scheduled cancel or reap's frozen settlement
     # record (``cron_service/settlement.py``). ``settlement_failure_counted`` is
     # True when the record counted this run's failure, so the job it lands on
@@ -478,6 +487,9 @@ class CronJob:
     # The person asked for it in the desktop agent's panel, so it works in their apps as a run of
     # that agent (``dashboard.desktop_routine``). A change of its words or time clears it and pauses the job.
     works_in_apps: bool = False
+    # Such a change did that (:meth:`end_routine`), and nobody resumed the job since: it is paused
+    # for it. Kept apart from ``last_error``, which says how its last run went.
+    routine_ended: bool = False
     last_posted_hash: str = ""  # hash of last result posted to Slack (dedup)
     consecutive_dupes: int = 0  # count of suppressed duplicate results
     last_posted_at: float = 0.0  # epoch when last Slack post was delivered (dedup reminder)
@@ -591,6 +603,10 @@ class CronJob:
     wait_for_host_sign_in: bool = True
     script: str = ""  # Script file "<config_dir>/crons/x.py:func"; bypasses LLM dispatch
     command: str = ""  # Shell command for direct execution; bypasses LLM dispatch
+    # ``APP_SCHEDULE_HOOK`` for a job that calls its app's own backend hook in the
+    # gateway, with no agent, command or script; "" for every other job. Only an app
+    # makes one, for itself (``fields.check_hook_job``).
+    hook: str = ""
     timeout: int = (
         0  # script/command timeout in seconds (0 = use default: 30s script, 300s command)
     )
@@ -641,7 +657,8 @@ class CronJob:
         self.approval_mode = ""
         self.user_paused = self.user_pause_requested = True
         self.user_pause_generation += 1
-        self.last_error = ROUTINE_CHANGED_NOTE
+        self.routine_ended = True
+        self.consecutive_failures = 0  # those were the routine's
 
     def set_run_result(self, value: str) -> None:
         """Record a result produced by the CURRENT run.

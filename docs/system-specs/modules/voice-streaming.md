@@ -104,6 +104,22 @@ Speed for this provider comes from the shared `rate` percentage:
 selector (a name for `say` and SAPI, a language code for `espeak-ng`); empty
 means the OS default voice.
 
+**A Chinese, Japanese or Korean text names its voice** (`voice_reply_language.py`). A voice of
+another language does not fail on it: the English default of macOS reads Chinese as noise. Kana
+make a text Japanese, and hangul Korean, whichever of the two is more frequent, when there is at least
+one for four Chinese characters. Else Chinese characters make it Chinese, so a foreign word quoted in a
+long Chinese reply changes nothing. Half-width letters count too. When the configured voice is not known to speak that language, a voice of the host that does
+is named: first one of the system's own language and region (Cantonese in Hong Kong, and for any `yue` system: a spoken language in the tag goes before its region), then mainland Chinese
+before the others, and the largest of each. That holds for the empty choice too, since
+nothing tells which language the engine's default speaks. The system's language (`system_language()`: the first of
+`AppleLanguages`, the Windows display language, or `LC_ALL`, `LC_MESSAGES` and `LANG`) only ranks; one that can not
+be read ranks nothing. It is read with each listing. A chosen Japanese voice stays for a text of Chinese
+characters with few kana or none, which can be Japanese; on a Japanese system one is picked for it, elsewhere never. With no such voice the choice stands. One of these letters weighs as much as
+eight of any other alphabet, so an app's name in a Chinese sentence changes nothing, and neither does one Chinese
+name in a longer English reply. A short one with such a name is read by the Chinese voice, which reads both. Every other text keeps the voice it has. Measured on 2026-12-30 on a Mac
+in English, transcribed by the local recognizer with its default model: wrong characters in 10
+Chinese sentences 100% with the default voice, 3.9% with the Chinese one.
+
 `list_system_voices()` enumerates the engine's voices and
 `_parse_system_voices()` normalizes the three listing formats. The SAPI listing
 script sets PowerShell's output encoding to UTF-8 before it writes anything:
@@ -112,7 +128,7 @@ page, and a voice name outside ASCII would then not select its voice again. The
 pin switches the code page of the console the child runs in, so the listing gets a
 hidden console of its own (`CREATE_NO_WINDOW`) rather than sharing the gateway's.
 `chat_voice.api_voice_system_voices()` serves them at
-`GET /api/voice/system-voices` as `{available, voices}`, cached for an hour, and
+`GET /api/voice/system-voices` as `{available, voices}`, and
 reports `available: false` for a host with no engine without spawning a probe.
 
 The endpoint has three outcomes, and the panel renders each differently, so the
@@ -123,7 +139,11 @@ voices. A probe that FAILS — spawn error, timeout, or nonzero exit — raises
 `code: "system_voices_probe_failed"`; returning an empty list instead would be
 served as `available: true` and rendered as a picker holding only the OS
 default, which reads as "this host has one voice" rather than as a retryable
-failure. A failed probe is not cached.
+failure. `system_voices()` keeps one listing for an hour, for this endpoint and for each
+synthesis, since it takes about 0.6 s. A failed probe is not kept, and for 5 minutes
+after one a synthesis uses the voice it has without asking again, since a stalled one takes 15 s to
+fail; Settings asks at once. When a voice picked
+for a text fails, the voices are listed again, and another pick reads the same text.
 
 ## Resolving the configured provider
 
@@ -602,8 +622,8 @@ unsaved while the rest of the patch applies, and the 200 then also carries
 | `auto_speak_after_dictation` | Limits dashboard auto-speak to a turn the user dictated (Dashboard auto-speak, above); exposed as `autoSpeakAfterDictation`, off by default. |
 | `voice_id`, `engine`, `pitch` | Polly synthesis settings. The dashboard synthesis endpoint accepts per-request overrides on the Polly path only, as body fields `voice` (not `voice_id`), `engine`, `rate` and `pitch`. |
 | `rate` | Speech rate as a percentage. Shared by Polly and the built-in engine, which converts it to words per minute or to SAPI's `-10..10`. |
-| `system_voice` | The built-in engine's own voice selector; empty means the OS default voice. |
-| `language_code` | BCP-47 tag for spoken replies (`en-US`, `zh-CN`), checked by `voice_reply.validated_language_code()`; empty means each provider's own default language. Handed to edition providers as `voice_config["language_code"]`; Polly and the built-in engine ignore it and speak the language of the selected voice. A malformed stored value reads as empty; the PUT refuses one with 400 `voice_language_invalid`. The GET also serves `language_codes`, the picker's choices: `""`, `speech_languages.COMMON_LANGUAGE_CODES` (the list the STT picker offers), then a stored code outside it. |
+| `system_voice` | The built-in engine's own voice selector; empty means the OS default voice. A Chinese, Japanese or Korean text names one that speaks it (above). |
+| `language_code` | BCP-47 tag for spoken replies (`en-US`, `zh-CN`), checked by `voice_reply.validated_language_code()`; empty means each provider's own default language. Handed to edition providers as `voice_config["language_code"]`; Polly and the built-in engine ignore it: Polly speaks the language of the selected voice, the built-in engine too, but for a Chinese, Japanese or Korean text (above). A malformed stored value reads as empty; the PUT refuses one with 400 `voice_language_invalid`. The GET also serves `language_codes`, the picker's choices: `""`, `speech_languages.COMMON_LANGUAGE_CODES` (the list the STT picker offers), then a stored code outside it. |
 | `aws_profile`, `region` | Passed to the AWS CLI by the Polly provider. |
 
 `dashboard.routes.sessions.register()` registers:

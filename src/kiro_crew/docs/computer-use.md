@@ -118,6 +118,12 @@ the setup dialog's words: turn it on for the app macOS records, with an icon for
 what kind of app it is: the Kiro Crew app, a terminal, another app, or a program
 that is not an app. For any of these but the Kiro Crew app, the info icon beside
 it says that macOS gives the permission to the app that started Kiro Crew. When
+another app, such as a launcher, opened the Kiro Crew app and that app started its
+own gateway, macOS checks that app's permission, not Kiro Crew's. There are two ways
+on. Turn the permission on for the app the card names, or do what the line under it
+says: quit Kiro Crew, which stops a reply in progress, and open it from the Dock or the
+Applications folder. macOS then checks Kiro Crew's own permission, so turn that one on.
+Where the card has no such line, turn the permission on for the app it names. When
 macOS names no app, the card names the permission alone, and its info icon adds
 that this app may be Terminal or the desktop app. Sometimes macOS holds Kiro
 Crew's own program responsible instead: when it runs as a background service, or
@@ -157,7 +163,7 @@ Before the desktop check passed, a permission that reads as missing makes the ca
 say **Needs permission**, with the dialog's heading for that permission under it,
 such as "Turn on Accessibility for Terminal", and **Continue setup** opens the setup dialog on that
 permission: Accessibility first, then Screen Recording. Each step says what to
-turn on, with the card's info icon beside it, and offers **Open System Settings**,
+turn on, with the card's info icon or line, and offers **Open System Settings**,
 which opens that permission's pane, and **Run check**, in case the permission
 works although it reads as missing. Where the card has
 it, the **Ask macOS** button takes the place of Run check until the app
@@ -319,7 +325,9 @@ once you have answered. A declined
 question can make the check fail: turn the app on in **System Settings → Privacy
 & Security → Screen & System Audio Recording**, then run the check again. A failed
 check says what the check needs: a window of another app open for the check to
-read. Its own reason, which names the window
+read. While a permission reads as missing, setup asks for that permission instead,
+because the check cannot pass without it. When the check found no window at all, setup
+says so there too, because a permission can read as missing and still work. The check's own reason, which names the window
 and what it found, is in the Setup card's **Diagnostics** list. The check runs
 only when you choose **Run check**, so these questions appear only after your
 click.
@@ -924,6 +932,26 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   question or needs a permission, you answer it in the panel, as in the chat.
   Reading a window or the list of apps never asks you. In the Normal approval mode a
   click or a keystroke does.
+  A new chat starts with Claude Sonnet 5.6, low effort and the approval mode
+  **Approve for me**: the engine judges each step, such as a click, a command or a file change.
+  What it finds safe runs without a card, what it is unsure of asks you, and what it finds
+  unsafe is refused. That also holds for what you say in hands-free voice, and for what
+  somebody else says near the microphone. To be asked before the agent clicks, types or changes
+  a file, and before a command that does more than look something up, open the chat in the
+  dashboard and pick **Normal** under the message box; the model and the effort are there too.
+  What you allowed for good still runs. That does not reach the fast short tasks below,
+  which show no permission card in any mode: they are off until you turn them on, and turning
+  off their switch ends them.
+  Your pick stays with that chat, and a chat you already have keeps what it had.
+  To start every new panel chat on another model, run
+  `kirocrew config set agent.role_models.ask_panel <model>`, or with `auto` for your default
+  one, and `kirocrew config set agent.role_efforts.ask_panel <level>` for the effort. With a
+  model of your own and no effort, your default effort applies. Where your
+  account does not offer the model, the chat starts on your default one; if the account lost it
+  a moment ago, the engine picks one, or the first request says so. Where Approve for me
+  is not available, such as with another engine or when a policy forbids it, the chat starts on
+  Normal. It also does when **Apply to open chats** put all chats on Normal, and it starts on
+  Reads when that is your Default Approval Mode.
   Opening the panel wakes the agent of the chat in use when it was idle, so its first step
   comes sooner. Nothing is sent until you send it. When a request opens a new chat, the
   chat you leave frees its memory sooner: its idle timeout is the shorter of
@@ -1021,7 +1049,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   name to turn it on; a check mark and "is on" beside its name say that it is. It hears you
   from the moment you start a voice conversation with Ask Kiro Crew until you press **Stop
   listening** or listening ends in another way above, also during replies, and other people
-  near the microphone too. It speaks the replies, in place of the voice in Settings > Voice.
+  near the microphone too. It speaks the replies.
   The sentence under that is the service's own: where the sound goes and what it keeps,
   with **Learn more** to its page when it has one.
   With **Speak replies** off, it only listens, and you read the replies. The service reads plain
@@ -1060,7 +1088,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   **Turn off** also ends an open conversation; **Use Amazon Nova Sonic** turns it on again. To have
   Kiro Crew forget the AWS account too, press **Withdraw confirmation** after **Turn off**. If it
   could not start, the panel says why, with **Open settings** when a step is missing, and your next
-  conversation tries it again.
+  conversation tries it again. A profile that gets its keys from a program of its own may ask you
+  to sign in there: finish that first.
 - **Your sessions.** Ask the panel about your Kiro Crew sessions, such as "report on
   all my sessions", or to take you to one, such as "take me to the session that was
   fixing the login page". The agent reads the sessions your sidebar lists, with the

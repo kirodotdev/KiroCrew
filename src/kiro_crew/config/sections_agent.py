@@ -38,6 +38,8 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_WORKFLOWS_HELP,
     OPTIMIZER_INSTRUCTIONS_HELP,
     PROVIDER_LIST_META,
+    REQUEST_LIMIT_GATE_HELP,
+    REQUEST_LIMIT_WAIT_HELP,
     YOLO_UNTIL_SHUTDOWN,
     _chat_runtime_sharing_harness_defaults,
     coerce_model_context_tokens,
@@ -122,8 +124,10 @@ class AgentConfig:
             "sub-agents), 'subagent_light' (sub-agents a spawn marks "
             "light, while Light Sub-agent Tier is on), 'subagent_coding', 'subagent_research', "
             "'subagent_writing' and 'subagent_review' (sub-agents a spawn names that kind of work "
-            "for, spawn_run task_kind; each outranks 'subagent') and 'optimizer' (Optimize "
-            "prompt, which runs on the 'background' model while this is unset). An empty value or 'auto' defers to the chat default "
+            "for, spawn_run task_kind; each outranks 'subagent'), 'optimizer' (Optimize "
+            "prompt, which runs on the 'background' model while this is unset) and 'ask_panel' "
+            "(new Ask Kiro Crew chats: unset, they start on Claude Sonnet 5.6 at low effort where "
+            "your account has it; 'auto' starts them on the chat default). An empty value or 'auto' defers to the chat default "
             "(agent.model) and then to the provider default, so an unpinned "
             "role stays usable on every subscription tier. Pin a cheaper model "
             "here to run background / sub-agent work on it without changing the "
@@ -142,7 +146,8 @@ class AgentConfig:
             "(same keys as role_models; a task-kind effort outranks the 'subagent' one). "
             "Empty for a role inherits the chat "
             "default (agent.reasoning_effort) and then the provider/model default; "
-            "an empty 'optimizer' runs Optimize prompt at the 'background' effort. "
+            "an empty 'optimizer' runs Optimize prompt at the 'background' effort, and an empty "
+            "'ask_panel' is low only while its model is unset too. "
             "Only applies on reasoning-capable models. A 'subagent' effort "
             "runs each spawned sub-agent in its own runtime (about 0.55 GB of "
             "memory each) where it could otherwise share the parent chat's.",
@@ -1134,6 +1139,12 @@ class AgentConfig:
     dependency_wake_spacing_secs: float = field(
         default=1.0,
         metadata=CAPACITY_META["dependency_wake_spacing_secs"],
+    )
+    request_limit_gate: bool = field(
+        default=True, metadata=_meta("Kiro Request Limit Gate", REQUEST_LIMIT_GATE_HELP)
+    )
+    request_limit_wait_secs: float = field(
+        default=900.0, metadata=_meta("Kiro Request Limit Wait (seconds)", REQUEST_LIMIT_WAIT_HELP)
     )
     interactive_command_policy: str = field(
         default="cancel",

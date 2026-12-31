@@ -1575,7 +1575,7 @@ const post = (
   body?: object,
   sessionKey?: string,
   extra?: HeadersInit,
-  redirect?: RequestRedirect,
+  redirect?: RequestRedirect, signal?: AbortSignal,
 ) =>
   trackArtifactWrite(url, jfetch(url, {
     method: 'POST',
@@ -1590,7 +1590,7 @@ const post = (
     // target that answers 3xx would otherwise be followed automatically, and the
     // check that approved the FIRST url never sees the second. Defaulted so no
     // existing caller changes behaviour.
-    ...(redirect ? { redirect } : {}),
+    ...(redirect ? { redirect } : {}), ...(signal ? { signal } : {}),
     headers: { 'Content-Type': 'application/json', ...(sessionKey ? { 'X-Session-Key': sessionKey } : _sk), ...extra },
     body: body ? JSON.stringify(body) : undefined,
   }))
@@ -1617,6 +1617,7 @@ installApiTransport({
   get,
   getWithSignal: (url, signal) => get(url, undefined, signal),
   post,
+  postWithSignal: (url, body, signal) => post(url, body, undefined, undefined, undefined, signal),
   put,
   del,
   patch,
@@ -1714,7 +1715,7 @@ const runBackgroundJobs = createRunBackgroundJobsEndpoints(transport)
 const approvals = createApprovalsEndpoints(transport)
 const taskRunner = createTaskRunnerEndpoints(transport)
 const workflows = createWorkflowsEndpoints(transport)
-const updates = createUpdatesEndpoints(transport)
+const updates = createUpdatesEndpoints(transport, { chats: chat.slotList.chatSlots, bots: agents.crew.members })
 const agentChannels = createAgentChannelsEndpoints(transport)
 const apps = createAppsEndpoints(transport)
 const artifacts = createArtifactsEndpoints(transport)

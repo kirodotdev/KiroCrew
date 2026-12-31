@@ -34,6 +34,7 @@ export function ghostMood(statusKey: string | null, live: boolean): GhostMood {
     case 'desktopAgent.panel.status_paused': return 'paused'
     case 'desktopAgent.panel.status_stopping':
     case 'desktopAgent.panel.status_stopped': return 'stopped'
+    case 'pages.chat.elicitationCard.sending':
     case 'desktopAgent.panel.status_working':
     case 'desktopAgent.panel.status_working_in': return 'working'
     case 'desktopAgent.panel.status_done': return 'done'

@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 from typing import TYPE_CHECKING
 
-from kiro_crew.clear_command import is_clear_command_row
+from kiro_crew.clear_command import is_replay_boundary_row
 from kiro_crew.context import (
     _merge_replay_rows,
     _replay,
@@ -128,7 +128,7 @@ def _delta_rows(
     messages = _without_warm_task_brief_messages(messages)
     messages = [row for row in messages if not _replay.is_context_cap_notice(row)]
     for i in range(len(messages) - 1, -1, -1):
-        if is_clear_command_row(messages[i]):
+        if is_replay_boundary_row(messages[i], session_key):
             messages = messages[i + 1 :]
             break
     if after is not None:

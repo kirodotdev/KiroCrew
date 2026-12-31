@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import history_patience
 from kiro_crew.dashboard.slot_persistence.restore_inputs import _recent_session_slot_name
+from kiro_crew.history_state_line import Unsearched
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
@@ -67,7 +68,10 @@ def recent_candidates(
         session = asked[at]
         key = session.get("key", "")
         try:
-            meta, readable = conv_log.get_metadata_status(key)
+            meta, readable = conv_log.first_line_status(key)
+            if isinstance(meta, Unsearched) and wanted(meta, session):
+                # Not known to be closed yet, and it matters here: this one is searched.
+                meta, readable = conv_log.get_metadata_status(key)
         except Exception:  # noqa: BLE001 -- the read at the chat's turn decides
             return True
         if not readable:

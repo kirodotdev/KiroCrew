@@ -261,6 +261,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // The Session control row DeveloperPanel mounts after Agent MCP servers,
   // so a SettingRef to `agent.session_control` deep-links to it.
   'SessionControlSection.tsx': DEVELOPER_PREVIEWS,
+  // The event and wake config switches DeveloperPanel mounts last on that page.
+  'DevSwitchesSection.tsx': DEVELOPER_PREVIEWS,
   // The Decision models card, which FeaturePreviewsSection mounts. Its own file
   // because it is a list and a detail rather than one row, and mapped here for the
   // reason the section above is: a control on a Settings pane that search cannot

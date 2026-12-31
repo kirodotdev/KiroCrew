@@ -465,8 +465,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.core_config_patch import (
         _acp_backend_sandbox_refusal,
         _beacon_governance_pinned_off,
+        _check_config_value,
         _check_default_profile_is_saved,
+        _CheckedConfigValue,
+        _config_leaf_section,
         _ConfigKeyAlreadySet,
+        _ConfigValueRefusal,
         _drop_dangling_default_profile,
         _drop_retired_keys,
         _keep_omitted_session_environment_keys,
@@ -477,6 +481,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.core_config_patch import (
         _profile_ids,
+        _record_backend_setup,
         _session_environment_key_validators,
         _str_list_problem,
         _tailnet_governance_pinned_off,
@@ -496,6 +501,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mask_agent_free_text_list,
         _mask_strings,
         _masked_config_dict,
+        _max_subagents_problem,
+        _persisted_subagent_cap,
         api_kirocrew_config,
     )
     from kiro_crew.dashboard.handlers.core_security import (

@@ -706,8 +706,9 @@ class CronHistoryStore:
         record.summary = truncate_summary(record.summary, self._summary_cap)
         # The trace cap is in bytes, so the trace is measured and cut as UTF-8: a
         # character count keeps three times the cap of Chinese, Japanese or Korean.
+        # A 0 cap means no limit, as it does on the record caps (``_trim_file``).
         encoded = record.trace.encode("utf-8", "surrogatepass")
-        if len(encoded) > self._trace_cap:
+        if self._trace_cap > 0 and len(encoded) > self._trace_cap:
             head = encoded[: self._trace_cap]
             # Whole characters only: while the first byte left out continues a
             # character (0b10xxxxxx), that character is left out whole.

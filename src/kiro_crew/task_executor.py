@@ -92,6 +92,7 @@ from kiro_crew.sandbox import (
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.session_allocation_parts.errors import TaskSessionModelError
+from kiro_crew.session_compaction_kept_session import task_compaction_outcome
 from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.task_error_fingerprint import _error_fingerprint
 from kiro_crew.task_model_retry import passes_with_time, retried_when_throttled
@@ -304,13 +305,15 @@ async def execute_single_task(
     taskq: "Admitted | None" = None,
     require_verification: bool = False,
     stopping: Callable[[], bool] | None = None,
+    save_passed: Callable[[], Awaitable[bool]] | None = None,
 ) -> bool:
     """Execute one task with approval gate, self-review, and memory update.
 
     ``taskq`` is the step's admitted task-queue row (``taskq.adapters.runner``)
     when the runner has one attached; it carries the stop-reason recovery and
     the dependency / input waits through the shared store. ``None`` is the
-    legacy path. ``stopping`` is the runner's ``_stopping``.
+    legacy path. ``stopping`` is the runner's ``_stopping``. ``save_passed`` saves that the
+    step passed; when it cannot, the step stays PASSED, nobody is told and this is False.
     """
     if not session_key:
         session_key = f"{SESSION_PREFIX}:{run.task_id}:task{task.index}"
@@ -465,7 +468,6 @@ async def execute_single_task(
                     logger.debug("Git revert before retry failed", exc_info=True)
             hint = task.resume_hint = rejected_step_hint(task.error, undone=undone)
             task.status = TaskStatus.FAILED
-            before = await git_coord.snapshot(run) if run.branch_name else ""
             success = await execute_task(
                 run,
                 task,
@@ -484,26 +486,38 @@ async def execute_single_task(
                 task.status = TaskStatus.REVIEWING
                 if await git_coord.left_run_branch(run, task, stopping):
                     success, review_unverified = False, True
-            if success and run.branch_name:
+            if success:
                 again = ""
-                try:
-                    again = await git_coord.commit_step(run, task)
-                except Exception:
-                    pass
-                if await git_coord.re_run_needs_review(run, task, before):
-                    # Rejected, and the re-run may still lack the work: it passes only when
-                    # the reviewer finds the task done in the files as they are.
-                    success = await self_review(
-                        run, task, sessions, agent, session_key, ctx=ctx, need_verdict=True
-                    )
-                    if not success:
-                        if again:  # this commit stays, so its changes are not gone
-                            hint = rejected_step_hint(task.error)
-                        task.status, task.resume_hint = TaskStatus.FAILED, hint
-                        review_unverified = task.error.startswith(_REVIEW_UNVERIFIED)
+                _review_kw = {}
+                if run.branch_name:
+                    try:
+                        again = await git_coord.commit_step(run, task)
+                    except Exception:
+                        _review_kw = {"commit_failed": True}  # no diff will show its files
+                # Rejected once, so it passes only on a clear verdict. Changed files do not
+                # show that the re-run succeeded: its report can still say that it failed.
+                task.status = TaskStatus.REVIEWING
+                success = await self_review(
+                    run,
+                    task,
+                    sessions,
+                    agent,
+                    session_key,
+                    ctx=ctx,
+                    need_verdict=True,
+                    **_review_kw,
+                )
+                if not success:
+                    if again or not run.branch_name:  # its changes are not gone
+                        hint = rejected_step_hint(task.error)
+                    task.status, task.resume_hint = TaskStatus.FAILED, hint
+                    review_unverified = task.error.startswith(_REVIEW_UNVERIFIED)
 
     if success:
         task.status = TaskStatus.PASSED
+        task.finished_at = _time.time()
+        if save_passed is not None and not await save_passed():
+            return False
         log_task_fn(history_key, run, task)
         result_preview = (task.result or "")[:500]
         await on_notify(
@@ -525,7 +539,7 @@ async def execute_single_task(
         if not review_unverified:  # nothing was judged, so nothing to learn
             await extract_lesson_fn(task, run)
 
-    if task.status != TaskStatus.PENDING:
+    if not success and task.status != TaskStatus.PENDING:
         task.finished_at = _time.time()
     return success
 
@@ -1250,13 +1264,14 @@ async def execute_task(
                     compact_result = await client.wait_for_compaction(
                         timeout=sessions.compact_wait_budget_secs()
                     )
-                    if compact_result.get("type") == "completed":
+                    ended = task_compaction_outcome(client, compact_result, _MID_STREAM_COMPACT_PCT)
+                    if ended == "completed":
                         logger.info("Task %d: compaction succeeded", task.index)
                     else:
                         logger.warning(
                             "Task %d: compaction %s, resetting session",
                             task.index,
-                            compact_result.get("type", "unknown"),
+                            ended,
                         )
                         await sessions.reset(session_key)
                 except Exception:
@@ -1893,4 +1908,4 @@ async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, s
             await _reap_process_group(proc)
             _close_proc_pipes(proc)
         if cleanup:
-            Path(cleanup).unlink(missing_ok=True)
+            await git_coord.remove_files(cleanup)

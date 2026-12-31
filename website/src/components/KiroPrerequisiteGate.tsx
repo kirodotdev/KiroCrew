@@ -29,6 +29,7 @@ import ErrorNotice from './ErrorNotice'
 import { outsideAppSaveFailureText } from '../api/apiError'
 import RevealOnShow from './RevealOnShow'
 import KasLoginGate from './KasLoginGate'
+import { useToolUseConfirm } from './agentHarness/useToolUseConfirm'
 import { KiroInstallCommands, knownPlatform } from './agentHarness/KiroInstallCommands'
 import FirstRunSignInHold, { useFirstRunSignInHold } from './FirstRunSignInHold'
 import RelockNotice, { BARE_LOGIN_COMMAND } from './KiroPrerequisiteRelockNotice'
@@ -37,6 +38,7 @@ import { AgentSpecsMissing, AgentSpecsRejected } from './KiroPrerequisiteAgentSp
 import { LtsSignInRequired, SessionSignInRequired, SetupScreenUnlessOffline, SetupShell } from './KiroPrerequisiteSetupShell'
 import { LeftForSettingsContext, SettingsExitContext } from './KiroPrerequisiteSettingsExit'
 import { KasBundleSetup } from './KiroPrerequisiteKasSetup'
+import { PolicyDeniedSetup } from './KiroPrerequisitePolicyDenied'
 import SignInCommands, { KiroCliCheckAgain } from './KiroCliSignInCommands'
 import { KIRO_PREREQUISITE_KEY, kiroPrerequisiteIsBlocking, useKiroPrerequisite } from '../hooks/useKiroPrerequisite'
 import {
@@ -144,41 +146,6 @@ function OwnerSetupRequired({
           </div>
         )}
       </>
-    </SetupShell>
-  )
-}
-
-/**
- * A deployment policy denies every agent harness: no session can start, for the
- * owner or anyone else, so this names the refusal instead of a setup step. Read
- * from the prerequisite status alone (`policy_denies_every_harness`), so it
- * needs no harness row and holds when that read fails.
- */
-function PolicyDeniedSetup({ refusal, retrying, onRetry }: {
-  /** The spawn's own sentence, verbatim (server-owned, as `sign_in_remedy`). */
-  refusal: string
-  retrying: boolean
-  onRetry: () => void
-}) {
-  return (
-    <SetupShell asideBody="">
-      <div data-testid="kiro-gate-policy-denied">
-        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent-subtle text-accent">
-          <ShieldCheck className="lucide-inline" />
-        </div>
-        <h1 className="mt-6 text-3xl font-bold tracking-tight text-text-strong">
-          {i18nT('components.kiroPrerequisiteGate.agent_policy_denied')}
-        </h1>
-        {refusal ? (
-          <p className="mt-3 max-w-lg text-sm leading-relaxed text-muted" role="status">{refusal}</p>
-        ) : null}
-        <div className="mt-6">
-          <Btn type="button" disabled={retrying} onClick={onRetry}>
-            <RefreshCw className={`lucide-inline ${retrying ? 'animate-spin' : ''}`} />
-            {i18nT('components.kiroPrerequisiteGate.check_again')}
-          </Btn>
-        </div>
-      </div>
     </SetupShell>
   )
 }
@@ -735,6 +702,9 @@ function OtherCodingAgents({
     },
   })
 
+  const { accepts, toolUseDialog } = useToolUseConfirm()
+  const switchTo = async ({ id, tool_approval: toolApproval }: AcpBackendProbe) =>
+    (await accepts({ harness: id, name, toolApproval })) && switchMut.mutate(id)
   const panelId = 'other-coding-agents-panel'
   const name = shown ? acpBackendName(shown) : ''
   const busy = switchMut.isPending || recheckMut.isPending
@@ -791,6 +761,7 @@ function OtherCodingAgents({
 
   return (
     <>
+    {toolUseDialog}
     {podHint && (
       <div className="mb-5 rounded-xl border border-warn/40 bg-warn-subtle px-4 py-3 text-[13px] leading-relaxed text-text" role="status">
         <WorkloadPodSandboxHint />
@@ -959,7 +930,7 @@ function OtherCodingAgents({
                               change the verdict. */}
                           <AgentDetailActions
                             name={name}
-                            onUse={() => switchMut.mutate(shown.id)}
+                            onUse={() => void switchTo(shown)}
                             useDisabled={!configuredBackendCanStart(status, shown)}
                             busy={busy}
                             switching={switchMut.isPending && switchMut.variables === shown.id}

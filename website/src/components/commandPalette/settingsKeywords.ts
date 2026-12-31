@@ -314,6 +314,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.chat-on-a-crew': ['remote crew chat', 'chat on another machine', 'connected crew'],
   'developer.connected-computers': ['my laptop folder', 'work on my computer', 'local folder from server', 'remote computer'],
   'developer.decisions': ['decision model', 'jev', 'auto decisions'],
+  'developer.decision-cards': ['decision cards', 'bot questions', 'cards at the bottom of the page', 'answer a bot'],
   'developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in': ['dev fleet pod login', 'dev fleet sign in', 'pod kiro account', 'kiro account for pods', 'pod login', 'pod sign in', 'test pod sign in', 'pod uses host login', 'pod kas login', 'borrow my sign in'],
   'developer.earlier-conversation-one-decision-may-carry-in-characters': ['decision context size', 'jev context characters', 'how much conversation jev sees'],
   'developer.explore': ['explore menu', 'try features', 'experimental features', 'explore in top bar'],
@@ -337,6 +338,11 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'webhooks.accept-webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
   'developer.which-judge-answers': ['judge', 'pick a judge', 'judge choice', 'small model or decision model'],
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
+  // The "Chats that act on their own" group (DevSwitchesSection.tsx).
+  'developer.let-tools-on-this-computer-message-a-chat-on-their-own': ['mcp event subscriptions', 'tool wakes a chat', 'subscribe to server events', 'chat reacts to events'],
+  'developer.tell-a-chat-when-a-file-or-page-it-follows-changes': ['mcp resource subscriptions', 'watch a file for changes', 'resource updates wake a chat', 'follow a page'],
+  'developer.file-and-page-updates-wait-safely-for-a-busy-chat': ['durable resource wakes', 'event service inbox', 'keep updates after restart'],
+  'developer.messages-from-other-programs-wait-safely-for-a-busy-chat': ['webhook inbox', 'durable webhook messages', 'keep webhook messages after restart', 'queued webhook messages'],
 
   // General: the agent import and the Back up & restore configuration card.
   'general.back-up-restore-configuration': ['import', 'import configuration', 'import settings', 'import config', 'restore', 'restore settings', 'backup', 'export', 'export settings', 'snapshot', 'config snapshot', 'settings snapshot'],

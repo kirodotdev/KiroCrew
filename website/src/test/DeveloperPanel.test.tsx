@@ -46,6 +46,18 @@ describe('DeveloperPanel', () => {
     // panel's own sections, and a real config read cannot succeed under vitest.
     // `decisionsCard.test.tsx` owns that card's states.
     vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({} as never)
+    // The Chats that act on their own section reads the gateway's start values.
+    vi.spyOn(api, 'status').mockResolvedValue({} as never)
+  })
+
+  // The Feature Previews page lazy-loads its last sections: a test that ends
+  // before they resolve leaves their load outside act(), so wait for the last one.
+  afterEach(async () => {
+    if (!document.querySelector('[data-setting-key="feature-previews-section"]')) return
+    // Explicit timeouts: a lazy chunk on a loaded shard can take past the 1 s default.
+    await screen.findByRole('switch', { name: 'Let tools on this computer message a chat on their own' }, { timeout: 5000 })
+    await screen.findByRole('switch', { name: 'Let agents control your other sessions' }, { timeout: 5000 })
+    await waitFor(() => expect(api.status).toHaveBeenCalled(), { timeout: 5000 })
   })
 
   it('has no Developer Mode toggle and no Updates section', () => {

@@ -167,7 +167,7 @@ DECLARED_SITES = frozenset(
         ("dashboard/crewmate_worktree_scope.py", "_crash_orphans"),
         ("dashboard/crewmate_worktree_scope.py", "_save_shared_projects"),
         ("dashboard/crewmate_worktree_scope.py", "remove_for_deleted_bot"),
-        ("dashboard/file_api/grep.py", "_grep_docs"),
+        ("dashboard/file_api/grep.py", "_grep_docs_walk"),
         ("dashboard/file_api/grep.py", "_grep_python"),
         ("dashboard/file_api/uploads.py", "api_directory_upload._write"),
         ("dashboard/handlers/__init__.py", "_prompt_dir_entry"),
@@ -332,5 +332,6 @@ DECLARED_SITES = frozenset(
         ("work_root.py", "sweep_work_root"),
         ("workspace_cli_settings.py", "_exclude_from_git"),
         ("workspace_cli_settings.py", "workspace_cli_settings_lock"),
+        ("workspace_copy.py", "copy_workspace_tree._ignore"),
     }
 )

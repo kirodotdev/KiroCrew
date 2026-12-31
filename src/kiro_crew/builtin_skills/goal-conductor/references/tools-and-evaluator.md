@@ -40,7 +40,8 @@ never blocks: `session_create`, `session_read_message`, `session_status`,
 `worker_capabilities`, `work_ledger_read`, `work_ledger_record`, `work_ledger_rebuild`,
 `work_ask_record`, `work_brief`, `work_report`, `accept_eval`, and these
 `@kirocrew-core` verbs only: `monitor_start`, `monitor_update`,
-`autonudge_stop`, `wait`, `resource_status`, `list_sessions`,
+`monitor_watch`, `monitor_inspect`, `monitor_stop`, `autonudge_stop`, `wait`,
+`schedule`, `list`, `cancel`, `resource_status`, `list_sessions`,
 `session_ledger_read`, `session_ledger_record`, `skill_search`, `skill_fetch`,
 `select_crew`, `send_message`, `send_notification`, `ask_question`,
 `nothing_to_do`, `reset_conversation`. `session_send` and `session_close` into
