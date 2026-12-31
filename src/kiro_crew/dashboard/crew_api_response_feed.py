@@ -186,15 +186,17 @@ class Feed:
         else:
             self._source = _ROWS
 
-    def changed(self) -> Any:
-        """The record's change signal to wait on, taken before :meth:`from_record`
-        reads, so a change made between the two is not missed; ``None`` with no record."""
+    def changed(self) -> list[Any]:
+        """The change signals to wait on, taken before :meth:`from_record` reads, so a
+        change made between the two is not missed: of the record the read is in and of
+        each later one, since an approval can settle on an earlier record of the cycle
+        than the newest; none with no record."""
         if self._source is None and self._found() is not None:
             self._bind()
         if self._source != _RECORD:
-            return None
+            return []
         kept = live.watched(self._state, self._slot.key)
-        return (kept[-1] if kept else self._record).changed
+        return [record.changed for record in kept[self._turns :] or [self._record]]
 
     def from_row(self, row: dict[str, Any]) -> list[Part]:
         """The text of a drained *row*: a ``chunk`` row's, or the first ``assistant``

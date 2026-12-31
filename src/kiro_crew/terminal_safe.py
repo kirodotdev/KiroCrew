@@ -107,6 +107,18 @@ def _is_invisible(character: str) -> bool:
     )
 
 
+def hidden_as_markers(text: str) -> str:
+    """Show each format or default-ignorable character as a ``[U+XXXX]`` marker.
+
+    A bidi control reorders the text drawn around it and a zero-width character
+    draws as nothing, so either makes the line read other than what it holds.
+    """
+    if text.isascii():
+        return text
+    marks = {ord(ch): f"[U+{ord(ch):04X}]" for ch in set(text) if _is_invisible(ch)}
+    return text.translate(marks) if marks else text
+
+
 def _ascii_holds(value: str, unwanted: bytes) -> bool:
     """Whether ASCII *value* holds one of the *unwanted* bytes: deleting them and
     comparing lengths answers several times faster than a search does."""

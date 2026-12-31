@@ -15,6 +15,7 @@ from kiro_crew import pinned_fs
 from kiro_crew import skills as skills_mod
 from kiro_crew.dashboard.handlers import prompts as H
 from kiro_crew.skills import AutoSkillProvenance, PendingApprovalRefused, SkillsLoader
+from kiro_crew.testing.links import make_dir_link
 
 _OMITTED = object()
 
@@ -861,12 +862,10 @@ def _mutate_scripts_regular_file(pdir, tmp_path):
 
 @_predicts("invalid_layout")
 def _mutate_symlinked_scripts_dir(pdir, tmp_path):
-    import os
-
     outside = tmp_path / "outside-scripts"
     outside.mkdir()
     (outside / "x.py").write_text("x = 1\n", encoding="utf-8")
-    os.symlink(str(outside), str(pdir / "scripts"))
+    make_dir_link(pdir / "scripts", outside)
 
 
 @_predicts("script_validation_failed")

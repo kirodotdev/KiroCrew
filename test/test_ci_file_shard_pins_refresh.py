@@ -325,7 +325,11 @@ def test_the_refresh_runs_weekly_outside_the_busy_hours():
     assert plan.rstrip().endswith('exit "$status"')
     push = steps["Push the branch and open the pull request"]
     assert "if" not in push
-    # The push commits every file a platform's refresh writes.
+    # The local gate's record rides along: only after a rewrite, and never fails the push.
+    record = steps["Refresh the local gate's failure record"]["run"]
+    assert record.startswith("if git diff --quiet -- scripts/; then")
+    assert "python scripts/local_gate_failures.py \\\n  || echo" in record
+    # The push commits every file a platform's refresh writes, and that record.
     (files,) = (
         line.strip() for line in push["run"].splitlines() if line.strip().startswith("files=(")
     )
@@ -334,6 +338,7 @@ def test_the_refresh_runs_weekly_outside_the_busy_hours():
         for platform in refresh.STEPS
         for path in (DEFAULT_OUT[platform], DEFAULT_WEIGHTS[platform])
     ]
+    written.append("scripts/local_gate_failures.txt")
     assert sorted(files.removeprefix("files=(").removesuffix(")").split()) == sorted(written)
 
 

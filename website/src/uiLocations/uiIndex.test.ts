@@ -1526,7 +1526,20 @@ describe('the committed index', () => {
 
   it('names decisions.model_route_derive as the prerequisite of the sub-agent task switch', () => {
     expect(byId.get('setting:developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls')!.placements[0].requires)
-      .toEqual([{ kind: 'condition', id: 'model_route_derive_on' }])
+      .toEqual([{ kind: 'condition', id: 'decisions_consent_stands' }, { kind: 'condition', id: 'model_route_derive_on' }])
+  })
+
+  it('names standing Decisions consent as the prerequisite of every per-point consent switch', () => {
+    const consent = { kind: 'condition', id: 'decisions_consent_stands' }
+    const requiresOf = (sid: string) => byId.get(`setting:${sid}`)!.placements[0].requires
+    expect(requiresOf('developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction')).toEqual([consent])
+    expect(requiresOf('developer.also-send-snippets-of-recalled-memories-so-jev-can-drop-the-ones-that-do-not-help')).toEqual([consent])
+    expect(requiresOf('developer.also-send-what-a-watching-loop-has-found')).toEqual([consent])
+    // The screenshot switch also needs the browser point's outline switch.
+    expect(requiresOf('developer.also-send-screenshots-of-the-agent-s-browser-tab'))
+      .toEqual([consent, { kind: 'condition', id: 'decisions_browser_outlines_on' }])
+    // The main switch itself has no such prerequisite.
+    expect(requiresOf('developer.decisions')).toEqual([])
   })
 
   it('shows Start New Chats in conductor mode with no prerequisite, and no conductor mode preview switch', () => {
@@ -1618,14 +1631,14 @@ describe('the committed index', () => {
     expect(zh[at('schedule.add-job').label_key]).toBe('添加任务')
     // Artifacts: import hangs under the quick-create row's more-ways-to-add menu.
     expect(at('artifacts.import').placements[0]).toMatchObject({ route: '/artifacts', parent_ids: ['page.artifacts', 'artifacts.add-menu'], entry_kind: 'menu' })
-    // MCP: the add buttons are on Customize → MCP Servers, Servers view.
+    // MCP: the Add menu and the Browse view are on Customize → MCP Servers.
     for (const id of ['mcp.add-custom', 'mcp.add-server']) {
       expect(at(id).placements[0]).toMatchObject({
         route: '/capabilities?tab=mcp-servers',
-        parent_ids: ['page.capabilities', 'tab.capabilities.mcp-servers', 'mcp.servers-view'],
+        parent_ids: ['page.capabilities', 'tab.capabilities.mcp-servers'],
       })
     }
-    expect(zh[at('mcp.servers-view').label_key]).toBe('服务器')
+    expect(zh[at('mcp.servers-view').label_key]).toBe('已安装')
     expect((at('mcp.add-custom') as { guide_ref?: unknown }).guide_ref).toEqual({ action_id: 'mcp.open_add' })
     expect((at('mcp.add-server') as { guide_ref?: unknown }).guide_ref).toBeUndefined()
     // Search Everywhere: shell chrome, on every page.

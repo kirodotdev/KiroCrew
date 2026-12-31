@@ -83,6 +83,7 @@ def _seam_slot(**fields):
         model_withheld=None,
         reasoning_effort="low",
         _deferred_model_switch_key=None,
+        _billed_usage=None,
     )
     base.update(fields)
     return SimpleNamespace(**base)
@@ -95,9 +96,11 @@ def _seam_turn(slot, **turn_fields):
         client=object(),
         session_key="chat-1",
         _turn_usage_persisted=False,
+        _turn_usage_noted=False,
         _stop_reason="",
         _turn_stats0=None,
         _saw_text_chunk=True,
+        turn_exit=SimpleNamespace(),
     )
     base.update(turn_fields)
     return SimpleNamespace(**base)

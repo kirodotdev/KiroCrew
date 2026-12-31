@@ -17,7 +17,15 @@ const APP_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const ENTRY_RE = /^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.m?js$/;
 const MAX_ENTRY_LEN = 200;
-const MAX_WINDOWS = 4;
+const MAX_WINDOWS = 5;
+/**
+ * The level of `desktop` block this host serves, announced on every read of `/api/apps`
+ * so that a gateway leaves out a block that is newer than it. Level 2: a fifth window.
+ * Keep in step with `apps/desktop_manifest.py` WINDOW_LEVEL.
+ */
+const WINDOW_LEVEL = 2;
+/** The path of every read of the app list; a caller adds its credential with `&`. */
+const APP_LIST_PATH = `/api/apps?window_level=${WINDOW_LEVEL}`;
 const MAX_SHORTCUTS = 4;
 const WINDOW_KINDS = new Set(["overlay", "panel", "background"]);
 const OVERLAY_DISPLAYS = new Set(["cursor", "all"]);
@@ -295,7 +303,12 @@ function desktopDeclarations(rows, log = () => {}, { platform = process.platform
     const name = row.name;
     if (typeof name !== "string" || !APP_NAME_RE.test(name) || out.has(name)) continue;
     const manifest = isPlainObject(row.manifest) ? row.manifest : null;
-    if (!manifest || manifest.desktop === undefined) continue;
+    if (!manifest) continue;
+    if (manifest.desktop === undefined) {
+      const needs = isPlainObject(row.desktopLeftOut) ? Number(row.desktopLeftOut.needsWindowLevel) : 0;
+      if (needs > WINDOW_LEVEL) log(`app-window-host: ${name}: its windows need a newer desktop app (level ${needs})`);
+      continue;
+    }
     const parsed = parseDesktopDeclaration(manifest.desktop, platform);
     if (parsed) out.set(name, { ...parsed, capabilities: approvedCapabilities(row, manifest), enabledHere });
     else log(`app-window-host: ${name}: desktop declaration refused`);
@@ -338,6 +351,8 @@ module.exports = {
   CAPABILITIES,
   ID_RE,
   MAX_WINDOWS,
+  WINDOW_LEVEL,
+  APP_LIST_PATH,
   MAX_SHORTCUTS,
   approvedCapabilities,
   PLATFORMS,

@@ -4,8 +4,9 @@ An unattended app crew is trusted through ``slot._trust_scope`` plus a live scop
 grant, never through ``slot._trust``. Its own tool approvals honour that grant via
 ``chat_runner._slot_is_trusted``. The spawn prompt and every tool call of a spawned
 child go through the gateway's ``_interactive_approval("subagent")`` callback, so
-that callback must take the same verdict, audit which grant it rode, keep the
-low-fidelity-child block, and never renew the grant.
+that callback must take the same verdict, audit which grant it rode, ask for a
+low-fidelity child's call nothing vouches for (a person's own Trust answers that one
+too), and never renew the grant.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from aiohttp.test_utils import make_mocked_request
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat_utils import effective_session_key
+from kiro_crew.dashboard.deny_override import asking_for_run
 from kiro_crew.dashboard.slot_projection import live_trust_scope
 from kiro_crew.safety_override import safety_override
 from kiro_crew.slack import gateway as gw
@@ -47,30 +49,46 @@ def _orchestrator(slot: SimpleNamespace) -> gw.GatewayOrchestrator:
     return orch
 
 
-def _event(*, low_fidelity: bool = False) -> MagicMock:
+#: A run started from a turn that follows the slot's mode, and one that does not.
+_FOLLOWS = SimpleNamespace(parent_session_key="dashboard:crew-slot", _deny_follows_chat_mode=True)
+_OUTSIDE = SimpleNamespace(parent_session_key="dashboard:crew-slot", _deny_follows_chat_mode=False)
+
+
+def _event(*, low_fidelity: bool = False, verified: bool = False) -> MagicMock:
     event = MagicMock()
     event.request_id = "spawn:abc123"
     event.title = "spawn_run(watch the channel)"
     event.tool_input = ""
     event.tool_purpose = ""
     event.child_low_fidelity = low_fidelity
-    event.child_unconditional_grant_eligible = False
+    event.child_unconditional_grant_eligible = verified
     return event
 
 
-async def _decide(slot: SimpleNamespace, *, scope_live: bool, low_fidelity: bool = False):
+async def _decide(
+    slot: SimpleNamespace,
+    *,
+    scope_live: bool,
+    low_fidelity: bool = False,
+    verified: bool = False,
+    run: SimpleNamespace = _FOLLOWS,
+    yolo: bool = False,
+    sources: tuple[str, ...] = (),
+):
     orch = _orchestrator(slot)
+    orch._cfg.hooks["auto_approve_sources"] = list(sources)
     callback = orch._interactive_approval("subagent", slot_resolver=lambda _rid: "crew-slot")
     log = MagicMock()
     with (
         patch.object(_SO, "is_scope_active", return_value=scope_live),
-        patch.object(_SO, "is_active", return_value=False),
+        patch.object(_SO, "is_active", return_value=yolo),
         patch.object(_SO, "renew_scoped") as renew,
         patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False),
         patch.object(gw, "sel") as sel_factory,
+        asking_for_run(run),
     ):
         sel_factory.return_value.log_api_access = log
-        approved = await callback(_event(low_fidelity=low_fidelity), "")
+        approved = await callback(_event(low_fidelity=low_fidelity, verified=verified), "")
     ops = [c.kwargs.get("operation") for c in log.call_args_list]
     return approved, ops, log, orch.dashboard_state.request_approval, renew
 
@@ -110,20 +128,88 @@ class TestSubagentApprovalHonoursScope:
         assert "subagent.trust_scope_auto_approve" not in ops
 
     @pytest.mark.asyncio
-    async def test_live_scope_still_blocks_a_low_fidelity_child(self) -> None:
+    @pytest.mark.parametrize("verified", [True, False])
+    async def test_live_scope_answers_a_low_fidelity_child_only_with_a_verified_identity(
+        self, verified
+    ) -> None:
+        """An app's expiring grant is no Trust: a request that brought neither its
+        arguments nor a verified identity asks, under its own audit name."""
+        approved, ops, _log, prompt, renew = await _decide(
+            _slot(scope=_SCOPE), scope_live=True, low_fidelity=True, verified=verified
+        )
+        assert approved is verified
+        assert prompt.await_count == int(not verified)
+        assert ops == [
+            (
+                "subagent.trust_scope_auto_approve"
+                if verified
+                else "subagent.scoped_trust_blocked_low_fidelity_child"
+            )
+        ]
+        renew.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("trust", "yolo", "run", "approved"),
+        [
+            (True, False, _FOLLOWS, True),
+            (False, True, _FOLLOWS, True),
+            # No mode answers: the source runs unattended, so it is refused at once.
+            (False, False, _FOLLOWS, False),
+            (True, True, _OUTSIDE, False),
+        ],
+    )
+    async def test_a_source_that_approves_on_its_own_leaves_a_modes_yes_alone(
+        self, trust, yolo, run, approved
+    ) -> None:
+        """``hooks.auto_approve_sources`` cannot vouch for a request with no context, but a
+        mode that answers it still does: turning the setting on takes nothing away."""
+        answered, _ops, _log, prompt, _renew = await _decide(
+            _slot(trust=trust),
+            scope_live=False,
+            low_fidelity=True,
+            yolo=yolo,
+            run=run,
+            sources=("subagent",),
+        )
+        assert answered is approved
+        prompt.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("low_fidelity", [True, False])
+    async def test_trust_answers_a_run_from_an_outside_turn_only_for_a_request_it_can_read(
+        self, low_fidelity
+    ) -> None:
+        """A teammate's, an app's or a channel's turn started the run."""
         approved, ops, _log, prompt, _renew = await _decide(
-            _slot(scope=_SCOPE), scope_live=True, low_fidelity=True
+            _slot(trust=True), scope_live=False, low_fidelity=low_fidelity, run=_OUTSIDE
+        )
+        assert approved is not low_fidelity
+        assert prompt.await_count == int(low_fidelity)
+        assert ops == [
+            (
+                "subagent.scoped_trust_blocked_low_fidelity_child"
+                if low_fidelity
+                else "subagent.scoped_trust_auto_approve"
+            )
+        ]
+
+    @pytest.mark.asyncio
+    async def test_lapsed_scope_prompts_for_a_low_fidelity_child(self) -> None:
+        approved, ops, _log, prompt, _renew = await _decide(
+            _slot(scope=_SCOPE), scope_live=False, low_fidelity=True
         )
         assert approved is False
         prompt.assert_awaited_once()
-        assert "subagent.scoped_trust_blocked_low_fidelity_child" in ops
+        assert "subagent.scoped_trust_not_trusted" in ops
+        assert "subagent.trust_scope_auto_approve" not in ops
 
     @pytest.mark.asyncio
     async def test_a_held_bot_limit_blocks_a_trusted_slot_under_its_own_audit_name(
         self, monkeypatch
     ) -> None:
         """A call under a Bot limit its move could not apply is refused auto-approval
-        on a trusted slot, and the audit row names that cause, not a low-fidelity child."""
+        on a trusted slot, and the audit row names that cause."""
         from kiro_crew import mate_held_rules
 
         monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: ["deny shell"])
@@ -131,7 +217,7 @@ class TestSubagentApprovalHonoursScope:
         assert approved is False
         prompt.assert_awaited_once()
         assert "subagent.bot_limit_held" in ops
-        assert "subagent.scoped_trust_blocked_low_fidelity_child" not in ops
+        assert "subagent.scoped_trust_auto_approve" not in ops
 
     @pytest.mark.asyncio
     async def test_a_backend_guard_hold_on_a_trusted_slot_is_audited_as_its_own(self) -> None:
@@ -182,15 +268,31 @@ class TestSubagentApprovalHonoursScope:
         assert chat_runner._slot_is_trusted(slot) is True
 
     @pytest.mark.asyncio
-    async def test_G1_a_crew_card_trust_still_blocks_a_low_fidelity_child(self) -> None:
+    async def test_G1_a_crew_card_trust_auto_approves_a_low_fidelity_child(self) -> None:
         slot = _slot(trust=True)
         slot._trust_card_scoped = True
         approved, ops, _log, prompt, _renew = await _decide(
             slot, scope_live=False, low_fidelity=True
         )
+        assert approved is True
+        prompt.assert_not_awaited()
+        assert ops == ["subagent.scoped_trust_auto_approve"]
+
+    @pytest.mark.asyncio
+    async def test_a_held_bot_limit_still_asks_for_a_trusted_slots_low_fidelity_child(
+        self, monkeypatch
+    ) -> None:
+        """Trust answers the unreadable request, never the Bot limit that covers it."""
+        from kiro_crew import mate_held_rules
+
+        monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: ["deny shell"])
+        approved, ops, _log, prompt, _renew = await _decide(
+            _slot(trust=True), scope_live=False, low_fidelity=True
+        )
         assert approved is False
         prompt.assert_awaited_once()
-        assert "subagent.scoped_trust_blocked_low_fidelity_child" in ops
+        assert "subagent.bot_limit_held" in ops
+        assert "subagent.scoped_trust_auto_approve" not in ops
 
     @pytest.mark.asyncio
     async def test_G1_a_revoked_crew_card_trust_asks_again(self) -> None:

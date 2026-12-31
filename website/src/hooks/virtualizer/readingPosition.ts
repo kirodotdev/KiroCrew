@@ -145,14 +145,17 @@ export function useReadingPositionEntry<T>(ctx: {
   altIdAtIndex: (idx: number) => string | null
   setWindowRange: SetWindowRange
   setIsAtBottom: (next: boolean) => void
-  follow: Pick<FollowState, 'stickRef' | 'lastWriteTopRef' | 'lastWriteClientHRef' | 'lastHardInputAtRef' | 'lastProgrammaticTopRef' | 'lastDirectionalInputAtRef'>
+  follow: Pick<FollowState, 'stickRef' | 'lastWriteTopRef' | 'lastWriteClientHRef' | 'lastHardInputAtRef' | 'lastProgrammaticTopRef' | 'lastDirectionalInputAtRef' | 'noteHiddenBox' | 'forgetHiddenBox' | 'restOnShownBox'>
 }): ReadingPositionEntry<T> {
   const {
     sessionId, itemCount, overscan, initialPlacement, followOutput, bottomThreshold,
     scrollerRef, elIndexRef, itemsRef, getKeyRef, getStableIdRef, getAltIdRef, altIdAtIndex,
     setWindowRange, setIsAtBottom,
   } = ctx
-  const { stickRef, lastWriteTopRef, lastWriteClientHRef, lastHardInputAtRef, lastProgrammaticTopRef, lastDirectionalInputAtRef } = ctx.follow
+  const {
+    stickRef, lastWriteTopRef, lastWriteClientHRef, lastHardInputAtRef, lastProgrammaticTopRef, lastDirectionalInputAtRef,
+    noteHiddenBox, forgetHiddenBox, restOnShownBox,
+  } = ctx.follow
 
   // ---- Reading-position anchor (persisted; see ScrollAnchorCache) ----
   //
@@ -304,6 +307,7 @@ export function useReadingPositionEntry<T>(ctx: {
     setWindowRange(initialWindow(itemCount, overscan, initialPlacement))
     lastWriteTopRef.current = -1
     lastWriteClientHRef.current = -1
+    forgetHiddenBox()
     setIsAtBottom(true)
     // A pending debounced save belongs to the OUTGOING session: flush it NOW,
     // synchronously, instead of dropping it — a scroll-then-switch inside the
@@ -542,19 +546,13 @@ export function useReadingPositionEntry<T>(ctx: {
     if (!entry) {
       // A reader still following when the box comes back (the pane hidden
       // behind another Crew tab) is placed by follow itself, from where the
-      // box came back. While the box had no height its scrollTop read 0, and
-      // the follow bookkeeping could take that 0 as our last write; the box
-      // then comes back at its old offset, which read as a scroll-up, released
-      // follow and left the chat far above the newest message. Resting on what
-      // the box shows lets the same resize's auto-pin carry them to the end,
+      // box came back: the same resize's auto-pin carries them to the end,
       // with its own guard for input already under way.
-      const el = scrollerRef.current
-      if (el && stickRef.current) {
-        lastWriteTopRef.current = el.scrollTop
-        lastWriteClientHRef.current = el.clientHeight
-      }
+      if (scrollerRef.current) restOnShownBox(scrollerRef.current)
       return
     }
+    // The entry places this box, or the reader has.
+    forgetHiddenBox()
     if (entry.session !== sessionIdRef.current || readerMovedSinceEntry()) return
     slotPinDoneRef.current = null
     pendingRestoreRef.current = entry.anchor
@@ -565,7 +563,7 @@ export function useReadingPositionEntry<T>(ctx: {
     lastWriteTopRef.current = -1
     lastWriteClientHRef.current = -1
     setRestoreEval((n) => n + 1)
-  }, [readerMovedSinceEntry, scrollerRef, stickRef, lastWriteTopRef, lastWriteClientHRef])
+  }, [readerMovedSinceEntry, scrollerRef, stickRef, lastWriteTopRef, lastWriteClientHRef, forgetHiddenBox, restOnShownBox])
   // A pane hidden under a released reader collapses too. On show the chat lays
   // out again from estimates, so the old scrollTop no longer holds their row, and
   // a deep one is clamped to the end, which reads as a return to the bottom.
@@ -574,13 +572,14 @@ export function useReadingPositionEntry<T>(ctx: {
   // its own gate: an entry still waiting for its row stays behind the skeleton.
   // A hidden document is the visibility return's to place.
   const noteCollapsedBox = useCallback(() => {
+    noteHiddenBox()
     if (stickRef.current || document.hidden) return
     const anchor = liveAnchorRef.current ?? loadScrollAnchor(sessionIdRef.current)
     if (!anchor) return
     const returning = returnRestoreRef.current || !restoreOwnsPosition()
     collapsedEntryRef.current = { session: sessionIdRef.current, anchor, returning }
     entryAtRef.current = performance.now()
-  }, [stickRef, restoreOwnsPosition])
+  }, [stickRef, noteHiddenBox, restoreOwnsPosition])
 
   return {
     collapsedEntryRef,

@@ -2,8 +2,7 @@
 
 The query options and filters, the compact row, each item's event tail, and the flags
 a row derives at read time -- orphaned, stale, acceptance concrete, unpatrolled and
-pending overdue -- from the dashboard's own slot table and the wake gate's resolvers;
-and whether a slot is a worker still holding an open item.
+pending overdue -- from the dashboard's own slot table and the wake gate's resolvers.
 
 Served through :mod:`kiro_crew.dashboard.handlers.work_ledger`, which callers and tests
 import and patch; this module never imports it.
@@ -19,7 +18,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import conductor_patrol, ledger_wake, session_ledger, work_ledger
+from kiro_crew import conductor_patrol, ledger_wake, work_ledger, worker_ended
 from kiro_crew.dashboard import session_control
 from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _caller_key,
@@ -70,8 +69,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     derived flags among them, with no events, acceptance or batch. A compact or
     ``item_id`` read carries the goal's first line alone (:func:`_goal_line`). The route does
     not size the reply: the MCP tool that carries it to a model fits it to that
-    runtime's cut (``mcp_work._fit_ledger``), measured on the text it delivers. For a
-    caller on KAS the answer carries ``read_budget``, a bound under that engine's cut.
+    runtime's cut (``mcp_work._fit_ledger``), measured on the text it delivers.
     """
     key, refusal = await _caller_key(request, "work_ledger_read")
     if refusal is not None:
@@ -142,8 +140,11 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     # work-ledger watch has nobody reading its reports, and the flag puts that in
     # front of the conductor's next turn.
     patrolled = conductor_patrol.has_active_patrol(state, key)
-    undelivered = await asyncio.to_thread(
-        lambda: {item.item_id: work_ledger.read_undelivered(key, item) for item in shown}
+    undelivered, not_started = await asyncio.to_thread(
+        lambda: (
+            {item.item_id: work_ledger.read_undelivered(key, item) for item in shown},
+            {item.item_id for item in shown if work_ledger.not_started_at(key, item)},
+        )
     )
     remote_live = await asyncio.to_thread(work_ledger.remote_liveness_map, key, shown)
     rows: list[dict[str, Any]] = []
@@ -155,6 +156,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
             conductor_alive=conductor_alive,
             patrolled=patrolled,
             report_undelivered=undelivered.get(item.item_id),
+            not_started=item.item_id in not_started,
             board=key,
             remote_live=remote_live.get(item.item_id),
             ask_events=ask_tails.get(item.item_id),
@@ -202,20 +204,11 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         # The whole board, or its open part (the patrol's own read): its health goes
         # on the turn reading it (patrol counts).
         trace_work.note_board_health(getattr(state, "sessions", None), key, flagged)
-    # KAS saves a tool result of 30,000 characters or more to a file and shows the
-    # model only its first and last 500, so a caller on KAS is told that engine's
-    # smaller bound, and the MCP tool fits the reply to it.
-    from kiro_crew.skills_body_reads import kas_read_budget
-
-    budget = kas_read_budget(
-        getattr(state, "sessions", None), request.headers.get("X-Session-Key", "")
-    )
     if published_only:
         return web.json_response(
             _published_payload(
                 record, [(item, bool(row.get("stale"))) for item, row in zip(shown, rows)]
             )
-            | budget
         )
     # ``goal_items_used`` is derived, never stored: the goal's item count, read
     # off the header. The compact read carries it so a round report can state
@@ -234,7 +227,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         # recognise it; the whole goal stays on the plain read. ``goal_id`` and
         # ``goal_version`` still say whether it changed since that read.
         conductor["goal"] = _goal_line(record.goal)
-    payload: dict[str, Any] = {"conductor": conductor, "items": rows, **budget}
+    payload: dict[str, Any] = {"conductor": conductor, "items": rows}
     if compact:
         payload["compact"] = True
     else:
@@ -355,6 +348,7 @@ def _row_with_flags(
     conductor_alive: bool,
     patrolled: bool,
     report_undelivered: dict[str, str] | None = None,
+    not_started: bool = False,
     board: str = "",
     remote_live: tuple[bool, bool] | None = None,
     ask_events: list[dict[str, Any]] | None = None,
@@ -372,6 +366,10 @@ def _row_with_flags(
     (:func:`kiro_crew.work_ledger.read_undelivered`, read by the caller
     off the event loop). It is what tells "couldn't send its report" apart from a
     worker that went quiet.
+
+    ``not_started`` says the worker's last turn never reached its agent
+    (:func:`kiro_crew.work_ledger.not_started_at`): ``stale`` then holds at once, as in
+    the wake that names the item.
 
     Liveness is read straight off the dashboard's own slot table rather than over
     HTTP: every caller runs in the process that owns it. ``orphaned`` asks whether
@@ -423,6 +421,7 @@ def _row_with_flags(
             worker_closed=closed,
             worker_looping=looping,
             worker_loop_held=held,
+            not_started=not_started,
         )
         if ask_events is not None:
             from kiro_crew.dashboard.handlers import work_ledger_board
@@ -439,6 +438,8 @@ def _row_with_flags(
     row["unpatrolled"] = item.state == "open" and not patrolled
     row["pending_overdue"] = work_ledger.is_pending_overdue(item)
     row["report_undelivered"] = report_undelivered
+    ended = worker_ended.by_person(item)
+    row["ended_by_person"] = ended.how if ended is not None else None
     return row
 
 
@@ -518,6 +519,7 @@ _COMPACT_ROW_FIELDS: tuple[str, ...] = (
     "unpatrolled",
     "pending_overdue",
     "report_undelivered",
+    "ended_by_person",
 )
 
 #: Query-string spellings of ``compact``. ``true`` / ``false`` is what the tool
@@ -691,30 +693,6 @@ def _slot_loop_held(key: str) -> bool:
     from kiro_crew.autonudge import get_instance
 
     return ledger_wake.worker_loop_held(get_instance(), key)
-
-
-def worker_holds_open_item(slot_key: str) -> bool:
-    """Whether *slot_key* is a worker bound to an OPEN item that names it back. BLOCKING.
-
-    For the slot-retention paths (the open-tab restore budget and the idle
-    sweep), which must not leave a worker without its tab: the wake gate reads a
-    worker with no slot as closed. The key is the slot's own name, resolved by
-    the server, never by a caller. Both spellings are asked, because a binding
-    is filed under the ledger's folded key. Any read that fails answers True: an
-    unknown binding must not cost a worker its tab.
-    """
-    try:
-        for candidate in dict.fromkeys((slot_key, session_ledger.ledger_key(slot_key))):
-            binding = work_ledger.read_binding(candidate, strict=True)
-            if binding is None:
-                continue
-            item = work_ledger.read_work_item(*binding, strict=True)
-            if item is not None and not item.is_terminal and item.worker_session_key == candidate:
-                return True
-    except Exception:  # noqa: BLE001 - unreadable binding means keep the tab
-        logger.debug("work-ledger binding read failed for %s", slot_key, exc_info=True)
-        return True
-    return False
 
 
 def _find_slot(state: DashboardState, key: str):

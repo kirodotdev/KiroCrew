@@ -53,6 +53,7 @@ def native_batch(
     own_agents: Callable[[], tuple[list[dict[str, Any]], str]] | None = None,
     spec_dir: Path | None = None,
     mount_nothing: bool = False,
+    as_parent: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The session's batch: its own entries, then its targets, own agents denied.
 
@@ -62,11 +63,16 @@ def native_batch(
     replaced by the workspace's own tools.
     *own_agents* projects the person's own agents
     (``project_subagent_targets(every_agent=True)``); only an accepted engine
-    mount calls it. *spec_dir* is the folder *parent_spec* was read from.
+    mount calls it. *as_parent* gives the session agent's entry as it is with sub-agents
+    beside it (``kas_user_only_skills.as_subagent_parent``), used once when *targets* or
+    a mount registers one. *spec_dir* is the folder *parent_spec* was read from.
     *mount_nothing* (a run that requires a harness guarantee) skips the engine
     mount and the as-kiro-cli read, whatever the config says: the session's own
     entry keeps only what its spec projected.
     """
+    if targets and as_parent is not None:
+        custom_agents = [as_parent(a) if a.get("id") == agent else a for a in custom_agents]
+        as_parent = None
     batch = [*custom_agents, *targets]
     if agents_dir is not None and not mount_nothing:
         from kiro_crew.acp import kas_engine_subagents as engine
@@ -101,6 +107,7 @@ def native_batch(
                 parent_spec=parent_spec,
                 mounted_out=mounted_out,
                 own_agents=own_agents,
+                as_parent=as_parent,
                 # Outside the two chats that registered them before, a person's own
                 # agent keeps only the servers it shares with the chat's agent: an
                 # ask on another server may be answered by no one (a cron's auto).
@@ -138,9 +145,13 @@ def native_batch(
 
 
 def name_left_out(
-    custom_agents: list[dict[str, Any]], agent: str, names: Iterable[str]
+    custom_agents: list[dict[str, Any]],
+    agent: str,
+    names: Iterable[str],
+    reasons: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """*custom_agents* with *names* denied by name to *agent*'s sub-agent tool.
+    """*custom_agents* with *names* denied by name to *agent*'s sub-agent tool, each
+    with its *reasons* entry in the deny's security event.
 
     *names* are the person's own agents the default agent's mount found and left
     out. The mount's deny on every name already refuses them, and the engine quotes
@@ -154,7 +165,7 @@ def name_left_out(
     left_out = sorted(set(names))
     if not left_out or not any(a.get("id") == KAS_HELPER_AGENT for a in custom_agents):
         return custom_agents
-    denied = kas_subagent_targets.deny_refused_targets(custom_agents, agent, left_out)
+    denied = kas_subagent_targets.deny_refused_targets(custom_agents, agent, left_out, reasons)
     return mount_deny_last(denied, agent)
 
 

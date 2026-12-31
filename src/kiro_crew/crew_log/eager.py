@@ -20,8 +20,9 @@ WHAT IS ON THE APPEND PATH. One :meth:`queue.Queue.put_nowait`, and one
 thread's home (a memo hit after the append that resolved it). Not the slot lookup,
 not the fold, not the frame: those are the worker's, because each of them reads a file
 or builds a value and the thread that just committed an entry is either the event loop
-or the one writer thread every session's appends are serialized through. A full queue
-DROPS and counts (:func:`dropped_wakes`) rather than waiting, for the reason the
+or the one writer thread every session's appends are serialized through. A wake whose key
+is already queued is merged into that entry (the newest seq wins) and takes no slot. A
+full queue of DISTINCT keys DROPS and counts (:func:`dropped_wakes`) rather than waiting, for the reason the
 emitter gives about its own buffer: a slow consumer must cost currency, never turn
 latency. Dropping is safe because the fold is not the record -- the log is -- so a
 dropped wake leaves the memo behind the file and the next READ carries it forward,
@@ -83,6 +84,7 @@ import queue
 import sys
 import threading
 import time
+import traceback
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -94,11 +96,14 @@ from kiro_crew.crew_log.errors import CrewLogError
 
 logger = logging.getLogger(__name__)
 
-#: Wakes held between the append path and the worker. Sized for a burst, not for a
-#: backlog: the worker's whole job per wake is one warm continuation, so a queue this
-#: deep means the consumer has stopped rather than that it is behind, and the answer to
-#: a stopped consumer is to drop and say so rather than to grow.
-QUEUE_LIMIT: Final[int] = 1024
+#: DISTINCT wakes held between the append path and the worker: one per (home, unit, board,
+#: type), because a wake for a key that is already queued is merged into it at enqueue time
+#: (:func:`_enqueue`) and takes no slot. So a burst of appends to one unit costs one slot
+#: however long the worker stands still; what fills the queue is the number of different
+#: keys, and the busiest 30 minutes measured on a real gateway held under 1,000 of them.
+#: Still a bound and not a promise: a worker that has STOPPED must not grow memory with the
+#: number of units, so a new key past this drops and counts (:func:`dropped_wakes`).
+QUEUE_LIMIT: Final[int] = 4096
 
 
 #: Entry type that ends a unit, and with it the reason to hold its slot warm.
@@ -220,6 +225,18 @@ _dropped = 0
 _queued = 0
 _settled = 0
 _progress = threading.Condition()
+#: The newest wake per key that is on the queue right now, and how many later wakes merged
+#: into it. Written under ``_progress``; the worker pops a key as it takes that key's queue
+#: entry, so the table never holds a key the queue does not.
+_pending: "dict[_WakeKey, list[Any]]" = {}
+#: When the worker took the batch it is folding, or ``None`` between batches. Read by the
+#: drop warning, so the next stall says how long the worker has stood in one batch.
+_batch_since: "float | None" = None
+#: The ``_batch_since`` a stall was last reported for, so one stuck batch logs once.
+_stall_reported: "float | None" = None
+#: How long one batch may run before the next append logs the worker's stack. A batch over a
+#: real board takes milliseconds; one that has run this long is stuck in a call worth naming.
+_STALL_SECONDS: Final[float] = 60.0
 
 #: Held by the worker across each batch, and by a removal across its unlinks.
 #:
@@ -317,9 +334,13 @@ def note_commit(unit_id: str, entry_type: str, seq: int, board: str = "") -> Non
             home = _paths.data_home()
         except Exception:  # an unresolvable home must not lose the wake
             home = None
-        _enqueue(_Wake(unit_id, entry_type, int(seq), board, home))
-    except queue.Full:
-        _count_drop(unit_id, entry_type)
+        try:
+            _enqueue(_Wake(unit_id, entry_type, int(seq), board, home))
+        except queue.Full:
+            _count_drop(unit_id, entry_type)
+        # On the drop path too: a worker stuck long enough to fill the queue is the case
+        # whose stack matters most.
+        _report_stalled_batch()
     except Exception:  # pragma: no cover - the append path must not see this
         _log_exc(logging.DEBUG, "crew log eager wake for %s/%s was lost", unit_id, entry_type)
 
@@ -355,11 +376,55 @@ def _enqueue(wake: _Wake) -> None:
     """
     global _queued
     pending = _ensure_worker()
+    key = (wake.home, wake.unit_id, wake.board, wake.entry_type)
     with _progress:
         if _retired.is_set() or pending is not _queue:
             return
-        pending.put_nowait(wake)
+        held = _pending.get(key)
+        if held is not None:
+            # This key is already queued: keep the newest seq and take no slot. Counted as a
+            # wake all the same, so :func:`drain` settles the merged ones too.
+            if wake.seq >= held[0].seq:
+                held[0] = wake
+            held[1] += 1
+            _queued += 1
+            return
+        # Recorded BEFORE the put: the worker takes entries without this lock, and an
+        # entry it took before its key was recorded would leave a merge target no queue
+        # entry points at.
+        _pending[key] = [wake, 0]
+        try:
+            pending.put_nowait(wake)
+        except queue.Full:
+            del _pending[key]
+            raise
         _queued += 1
+
+
+def _report_stalled_batch() -> None:
+    """Log the worker thread's stack once per batch that has run past :data:`_STALL_SECONDS`.
+
+    Called from the append path, so it is two reads and a comparison until a batch is stuck.
+    It runs here and not on a timer because a stuck worker is only a problem while appends
+    keep arriving, and each one is a free chance to look. The stack is rendered to text and
+    the frame dropped, for the reason :func:`_log_exc` gives.
+    """
+    global _stall_reported
+    since, worker = _batch_since, _worker
+    if since is None or since == _stall_reported or worker is None:
+        return
+    age = time.monotonic() - since
+    if age < _STALL_SECONDS:
+        return
+    _stall_reported = since
+    frame = sys._current_frames().get(worker.ident or 0)
+    try:
+        stack = "".join(traceback.format_stack(frame)) if frame is not None else "(no frame)"
+    finally:
+        del frame
+    logger.warning(
+        "crew log eager fold worker has been in one batch for %.0fs; it is in:\n%s", age, stack
+    )
 
 
 def dropped_wakes() -> int:
@@ -391,18 +456,21 @@ def _count_drop(unit_id: str, entry_type: str) -> None:
         _dropped += 1
         total = _dropped
     if total == 1 or total % 256 == 0:
+        since = _batch_since
         logger.warning(
-            "crew log eager fold queue is full; %d wake(s) dropped so far (latest %s/%s). "
-            "The folds stay correct -- the next read carries them forward -- but a "
-            "dashboard sees its value later than the entry landed",
+            "crew log eager fold queue is full; %d wake(s) dropped so far (latest %s/%s); "
+            "the fold worker has been in its current batch for %s. The folds stay correct -- "
+            "the next read carries them forward -- but a dashboard sees its value later than "
+            "the entry landed",
             total,
             unit_id,
             entry_type,
+            "no batch (idle)" if since is None else f"{time.monotonic() - since:.0f}s",
         )
 
 
 def queue_depth() -> "int | None":
-    """How many wakes are waiting to be folded right now, or ``None``.
+    """How many DISTINCT wakes (keys) are waiting to be folded right now, or ``None``.
 
     ``None`` when no queue exists in this process -- nothing has committed an eager
     entry, so there is no fold thread and no queue -- which is a DIFFERENT fact from an
@@ -559,11 +627,14 @@ def _run() -> None:
     reaches. So a batch is COALESCED -- the newest seq per (unit, board, type) wins -- and
     each affected (slot, fold) is folded once.
     """
+    global _batch_since
     _claim_thread_for_metrics()
     while not _stopping.is_set():
         first = _await_wake()
         if first is None:
             continue
+        # Before the coalesce: taking a full queue's wakes is part of the batch's age.
+        _batch_since = time.monotonic()
         batch, closers, taken = _coalesce(first)
         try:
             # Under the gate: resolving a writer's slot reads its unit header, so a
@@ -577,6 +648,7 @@ def _run() -> None:
                 except Exception:  # pragma: no cover - the loop outlives one bad batch
                     _log_exc(logging.WARNING, "crew log eager fold batch failed")
         finally:
+            _batch_since = None
             _settle(taken)
 
 
@@ -689,9 +761,16 @@ def _coalesce(
     closers: dict[_CloserKey, int] = {}
     taken = 1
     pending = _queue
-    wake: "_Wake | None" = first
-    while wake is not None:
-        slot_key = (wake.home, wake.unit_id, wake.board, wake.entry_type)
+    taken_wake: "_Wake | None" = first
+    while taken_wake is not None:
+        slot_key = (taken_wake.home, taken_wake.unit_id, taken_wake.board, taken_wake.entry_type)
+        wake = taken_wake
+        with _progress:
+            merged = _pending.pop(slot_key, None)
+        if merged is not None:
+            # The queue holds the FIRST wake of a key; later ones merged into the table.
+            wake = merged[0]
+            taken += merged[1]
         held = batch.get(slot_key)
         if held is None or wake.seq >= held.seq:
             batch[slot_key] = wake
@@ -705,9 +784,9 @@ def _coalesce(
         if pending is None:
             break
         try:
-            wake = pending.get_nowait()
+            taken_wake = pending.get_nowait()
         except queue.Empty:
-            wake = None
+            taken_wake = None
         else:
             taken += 1
     return batch, closers, taken
@@ -1352,7 +1431,7 @@ def stop_for_tests() -> None:
     them, and the caller either retries or reports. Resetting under a live worker, or
     dropping its handle, is how a stop becomes the thing that strands a thread.
     """
-    global _queue, _worker, _dropped, _queued, _settled
+    global _queue, _worker, _dropped, _queued, _settled, _stall_reported, _batch_since
     _stopping.set()
     with _lock:
         worker = _worker
@@ -1378,5 +1457,8 @@ def stop_for_tests() -> None:
     with _progress:
         _queued = 0
         _settled = 0
+        _pending.clear()
         _progress.notify_all()
+    _stall_reported = None
+    _batch_since = None
     reset_published_for_tests()

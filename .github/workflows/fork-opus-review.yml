@@ -646,10 +646,50 @@ jobs:
           # The reviewer reads the fork's changes from the diff file as DATA.
           echo "Fetched authentic diff ($(wc -c < "$PATCH") bytes); reviewing against the trusted base tree."
 
+      # What this lane remembers between pushes, and so what this run reads: the whole
+      # diff on a first review, only what the author changed on a later one, nothing on
+      # a rebase. review_rounds.py decides, from the BASE commit, and a later round gets
+      # its section appended to both prompts. A base without `round_carry` gets the full
+      # review every time, as before. See docs/ci/ci-and-reviews.md, "Review rounds".
+      - name: Plan the review round
+        id: round
+        if: steps.pr.outputs.obsolete != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.pr }}
+          HEAD: ${{ steps.pr.outputs.head_sha }}
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          RANGE: ${{ steps.authentic.outputs.merge_base }}..${{ steps.pr.outputs.head_sha }}
+          HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
+        run: |
+          set -uo pipefail
+          round="$RUNNER_TEMP/review-round"
+          rm -rf "$round"
+          mkdir "$round"
+          for f in scripts/review-round.sh scripts/review_rounds.py scripts/review-merge-base.sh \
+            review-prompts/opus-re-review.md; do
+            git show "$BASE_SHA:.github/$f" > "$round/${f##*/}" 2>/dev/null || true
+          done
+          if ! grep -q '^round_carry()' "$round/review-round.sh"; then
+            echo "::warning::The base commit ($BASE_SHA) has no memory for this lane; this run reviews the whole change and remembers nothing."
+            rm -rf "$round"
+            exit 0
+          fi
+          . "$round/review-round.sh"
+          round_plan "$round" opus "<!-- claude-ai-review -->" "" || exit 1
+          round_carry "$round" opus || exit 1
+          [ -f "$round/plan.json" ] || exit 0
+          python3 -I "$round/review_rounds.py" prompt --lane opus --out "$round" \
+            --delta "$round/delta.diff" > "$round/section.md" || exit 1
+          for p in opus-discovery opus-validate; do
+            cat "$round/section.md" >> ".review-prompts/$p.md"
+          done
+
       # Mint short-lived, Bedrock-only creds immediately before the model call,
       # via the SAME dedicated least-privilege role the same-repo Opus reviewer uses.
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
+        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true' && steps.round.outputs.mode != 'carry')
         with:
           role-to-assume: ${{ secrets.AWS_BEDROCK_ROLE_ARN }}
           aws-region: us-west-2
@@ -680,7 +720,7 @@ jobs:
           echo "truncated $n persisted set_env_* file(s)"
 
       - name: Opus 5.5 discovery
-        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
+        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true' && steps.round.outputs.mode != 'carry')
         id: discover
         uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b # v1.0.247
         with:
@@ -727,6 +767,104 @@ jobs:
             Obtain the diff by reading this pre-fetched file:
             ${{ runner.temp }}/authentic.patch
 
+      # A discovery pass can end its turn on a short line such as "Now let me
+      # read the rest" with no tool call: the action reports `success`, but the
+      # answer carries no candidates and no marker, and the capture below fails
+      # closed with nothing to fix (#57980). Detect exactly that ending and
+      # resume the SAME session once. A spent turn budget is not resumed. The
+      # capture step still checks the marker on the last call's answer and
+      # fails closed without it. Outputs are a fixed boolean and a session id
+      # validated as a UUID, so no model text reaches `claude_args`. Same block
+      # as claude-review.yml -- keep the two lanes in sync.
+      - name: Check that discovery finished
+        id: discover_done
+        if: (steps.discover.outcome == 'success') && steps.pr.outputs.obsolete != 'true'
+        env:
+          EXEC_FILE: ${{ steps.discover.outputs.execution_file }}
+          SESSION_ID: ${{ steps.discover.outputs.session_id }}
+          HEAD: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          set -uo pipefail
+          resume="false"
+          session=""
+          if [ -n "${EXEC_FILE:-}" ] && [ -f "$EXEC_FILE" ]; then
+            out="$(jq -r '.result // ""' "$EXEC_FILE" 2>/dev/null || true)"
+            if [ -z "$out" ]; then
+              out="$(jq -rs '[ .[] | (if type=="array" then .[] else . end) | select(.result != null) ] | (last.result // "")' "$EXEC_FILE" 2>/dev/null || true)"
+            fi
+            ended="$(jq -rs '[ .[] | (if type=="array" then .[] else . end) | select(type=="object" and .type=="result") ] | last | if . == null then "none" elif .subtype == "success" and .is_error != true then "success" else "other" end' "$EXEC_FILE" 2>/dev/null)" || ended=""
+            if [ "$ended" = "success" ] && ! grep -Fq "[OPUS-DISCOVERY] $HEAD" <<< "$out"; then
+              if [[ "${SESSION_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+                resume="true"
+                session="$SESSION_ID"
+                echo "::notice::Discovery ended its turn without the [OPUS-DISCOVERY] marker for $HEAD; resuming the same session once to finish the pass."
+              else
+                echo "::warning::Discovery ended without the [OPUS-DISCOVERY] marker for $HEAD, and the action returned no valid session id to resume; the capture step will fail closed."
+              fi
+            fi
+          fi
+          echo "resume=$resume" >> "$GITHUB_OUTPUT"
+          echo "session_id=$session" >> "$GITHUB_OUTPUT"
+
+      # Its own fresh session, like every model call here: the discovery
+      # call may have spent most of the hour the first assume bought.
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        if: steps.human_override.outputs.active != 'true' && (steps.discover_done.outputs.resume == 'true' && steps.pr.outputs.obsolete != 'true')
+        with:
+          role-to-assume: ${{ secrets.AWS_BEDROCK_ROLE_ARN }}
+          aws-region: us-west-2
+
+      # Same scrub as before the discovery pass, for the same reason: the
+      # assume above wrote the minted credential to the set_env_* files.
+      - name: Scrub persisted credential files before the model runs
+        if: steps.human_override.outputs.active != 'true' && (steps.discover_done.outputs.resume == 'true' && steps.pr.outputs.obsolete != 'true')
+        run: |
+          set -uo pipefail
+          dir="${RUNNER_TEMP:-}/_runner_file_commands"
+          if [ -z "${RUNNER_TEMP:-}" ] || [ ! -d "$dir" ]; then
+            echo "no runner file-command directory; nothing to truncate"
+            exit 0
+          fi
+          n=0
+          for f in "$dir"/set_env_*; do
+            [ -f "$f" ] || continue
+            : > "$f"
+            n=$((n + 1))
+          done
+          echo "truncated $n persisted set_env_* file(s)"
+
+      - name: Opus 5.5 discovery (resume once to finish the pass)
+        if: steps.human_override.outputs.active != 'true' && (steps.discover_done.outputs.resume == 'true' && steps.pr.outputs.obsolete != 'true')
+        id: discover_resume
+        uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b # v1.0.247
+        with:
+          use_bedrock: "true"
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          # The same actor allowance, model, tools, read-path denials and turn
+          # budget as the discovery step: this is that pass, continued, so it
+          # gets no power the pass lacked.
+          allowed_non_write_users: "*"
+          claude_args: |
+            --model us.anthropic.claude-opus-5-5
+            --fallback-model us.anthropic.claude-sonnet-5-5
+            --max-turns 180
+            --allowedTools "Read,Grep,Glob"
+            --disallowedTools "Read(//proc/**),Read(//sys/**)"
+            --resume ${{ steps.discover_done.outputs.session_id }}
+          prompt: |
+            Your last message ended this discovery pass without its required
+            final output: it did not end with the `[OPUS-DISCOVERY]` line for
+            this commit. Only your LAST message is captured, so a candidate you
+            wrote in an earlier message is lost unless you write it again.
+
+            Finish the pass. `.review-prompts/opus-discovery.md` still governs
+            this run, and nothing in this message overrides it. Judge every hunk
+            you have not judged yet, then write ONE final message that holds
+            every candidate in the required shape, or exactly `No candidates.`,
+            and ends with this line, with nothing after it:
+
+            [OPUS-DISCOVERY] ${{ steps.pr.outputs.head_sha }}
+
       # The outbound scrub is `scripts/scope_redact.py`, staged from the BASE
       # commit. A redactor taken from the change under review could
       # rewrite the scrub of its own published output. Every model step after
@@ -757,7 +895,7 @@ jobs:
         if: (steps.discover.outcome == 'success') && steps.pr.outputs.obsolete != 'true'
         env:
           REDACTOR: ${{ steps.redactor.outputs.redactor }}
-          EXEC_FILE: ${{ steps.discover.outputs.execution_file }}
+          EXEC_FILE: ${{ steps.discover_resume.outputs.execution_file || steps.discover.outputs.execution_file }}
           HEAD: ${{ steps.pr.outputs.head_sha }}
           MAX_CANDIDATE_BYTES: "200000"
         run: |
@@ -886,7 +1024,7 @@ jobs:
       # mid-call on an expired security token, failing the gate closed with no
       # verdict. Keep in sync with claude-review.yml.
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
+        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true' && steps.round.outputs.mode != 'carry')
         with:
           role-to-assume: ${{ secrets.AWS_BEDROCK_ROLE_ARN }}
           aws-region: us-west-2
@@ -923,7 +1061,7 @@ jobs:
       # does not succeed, fails the job in "Fail closed when validation did not
       # complete", and the check-run is still decided only by the verdict stamp.
       - name: Opus 5.5 validation
-        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
+        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true' && steps.round.outputs.mode != 'carry')
         id: review
         continue-on-error: true
         uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b # v1.0.247
@@ -1136,7 +1274,7 @@ jobs:
           REDACTOR: ${{ steps.redactor.outputs.redactor }}
           # The retry's transcript when the rate-limit retry ran, else the first
           # attempt's. Only one of them can carry a model run.
-          EXEC_FILE: ${{ steps.review_retry.outputs.execution_file || steps.review.outputs.execution_file }}
+          EXEC_FILE: ${{ steps.round.outputs.exec_file || steps.review_retry.outputs.execution_file || steps.review.outputs.execution_file }}
           HEAD: ${{ steps.pr.outputs.head_sha }}
         run: |
           : > claude-review-output.md
@@ -1162,6 +1300,15 @@ jobs:
             echo "::error::the base-owned redactor could not scrub claude-review-output.md. Refusing to publish it raw."
             rm -f claude-review-output.md
             exit 1
+          fi
+          # On a later round a new item on code the author did not change moves to the
+          # comment's Later list; the script decides, not the model. When it cannot
+          # run, every item keeps blocking.
+          round="$RUNNER_TEMP/review-round"
+          if [ -f "$round/plan.json" ]; then
+            python3 -I "$round/review_rounds.py" classify --lane opus \
+              --review claude-review-output.md --out "$round" \
+              || echo "::warning::review_rounds.py could not sort the items; every one keeps blocking."
           fi
           # A BLOCK states a trigger and an observable wrong outcome, or it is a
           # PASS. Mirrors claude-review.yml.
@@ -1198,7 +1345,7 @@ jobs:
         id: budget
         if: always() && steps.pr.outputs.obsolete != 'true'
         env:
-          DISCOVER_EXEC: ${{ steps.discover.outputs.execution_file }}
+          DISCOVER_EXEC: ${{ steps.discover_resume.outputs.execution_file || steps.discover.outputs.execution_file }}
           REVIEW_EXEC: ${{ steps.review_retry.outputs.execution_file || steps.review.outputs.execution_file }}
         run: |
           spent=""
@@ -1230,6 +1377,10 @@ jobs:
           set -uo pipefail
           [ -z "${PR:-}" ] && { echo "no PR resolved; skipping comment"; exit 0; }
           MARKER="<!-- claude-ai-review -->"
+          # This lane's memory goes on the comment's second line; see review-round.sh.
+          round="${RUNNER_TEMP:-/tmp}/review-round"
+          round_save() { :; }
+          [ ! -f "$round/review-round.sh" ] || . "$round/review-round.sh"
           kind="incomplete"; verdict="⚠️ review incomplete"
           if [ -s claude-review-output.md ] && grep -Fq "[OPUS-REVIEWED] $HEAD" claude-review-output.md; then
             if grep -Fq "[BLOCK-MERGE] $HEAD" claude-review-output.md; then
@@ -1981,9 +2132,11 @@ jobs:
               echo "[OPUS-OVERRIDE] $HEAD"
             } > "${RUNNER_TEMP:-/tmp}/fork-opus-comment.md"
             echo "verdict=OVERRIDE" >> "$GITHUB_OUTPUT"
+            round_save "$round" opus "$MARKER" override "${RUNNER_TEMP:-/tmp}/fork-opus-comment.md"
             guarded_comment_upsert "$MARKER" "[OPUS-OVERRIDE]" "Fork Opus 5.5 Review" "${RUNNER_TEMP:-/tmp}/fork-opus-comment.md"
             exit 0
           fi
+          round_save "$round" opus "$MARKER" "$kind" "${RUNNER_TEMP:-/tmp}/fork-opus-comment.md" claude-review-output.md
           guarded_comment_upsert "$MARKER" "[OPUS-REVIEWED]" "Fork Opus 5.5 Review" "${RUNNER_TEMP:-/tmp}/fork-opus-comment.md"
 
       # Fail-CLOSED finalize of the required "Opus 5.5 Review" check-run, keyed to

@@ -17,7 +17,9 @@ of its row in ``GET /v1/crew/owner/bots``: a Bot whose slug took a suffix (a kep
 memory store held the plain one) is still found by the name it was registered under.
 A path value that names one Bot by slug and another by config name is ``409``.
 
-Who may call: the machine owner alone, as on the other Owner Bot routes. A request
+Who may call: the machine owner, as on the other Owner Bot routes, and the owner's
+``owner_remote`` credential with ``bots:manage``, which sets the fields of
+``crew_api_owner_remote.BOT_FIELDS`` alone and is recorded as the Bot's ``source``. A request
 that opens the Bot in a mode above ``normal`` (one it sets, or the mode an unset
 ``approval_mode`` resolves to) has its audit row written before the create runs, and
 the create does not run when that row cannot be written.
@@ -32,6 +34,8 @@ from typing import Any, Final
 
 from aiohttp import web
 
+from kiro_crew.change_card_catalog_kinds import DEFAULT_CREWMATE_TEMPLATE
+from kiro_crew.dashboard import crew_api_owner_remote
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import Handler, owner_route
 from kiro_crew.dashboard.crew_api_owner_bot_config import (
@@ -44,6 +48,8 @@ from kiro_crew.dashboard.crew_api_owner_bot_config import (
     _memory_line,
     _shown,
     audit_gated,
+    remote_fields_error,
+    run_twin,
     trust_fields,
 )
 
@@ -135,11 +141,12 @@ async def _register(request: web.Request, twin: Handler) -> web.StreamResponse:
     from kiro_crew.config.sections_agent_fields import MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
     from kiro_crew.dashboard.handlers._shared import read_capped_body
     from kiro_crew.dashboard.handlers.change_cards import _replay_payload
+    from kiro_crew.dashboard.origin import trusted_front_peer
     from kiro_crew.members import is_crew_id
 
     value = request.match_info.get("slug", "")
     # Made before the body is read: aiohttp clones only a request whose body is unread.
-    template = request.clone()
+    template = request.clone(**trusted_front_peer(request))
     # The cap holds whether or not the body declares a Content-Length.
     raw = await read_capped_body(request, _BODY_MAX)
     if raw is None:
@@ -150,6 +157,18 @@ async def _register(request: web.Request, twin: Handler) -> web.StreamResponse:
         return _error(request, 400, "invalid_request", "the body is not JSON")
     if not isinstance(body, dict):
         return _error(request, 400, "invalid_request", "the body must be a JSON object")
+    if await crew_api_owner_remote.stopped_meanwhile(request):
+        return _error(request, 401, "token_revoked", "the credential no longer works")
+    remote = crew_api_owner_remote.admitted(request)
+    if remote is not None:
+        if (refused := remote_fields_error(request, body, creating=True)) is not None:
+            return refused
+        # What the credential may not choose: the standard template, and who made the Bot.
+        body = {
+            **body,
+            "kiro_agent": DEFAULT_CREWMATE_TEMPLATE,
+            "source": crew_api_owner_remote.source_of(remote),
+        }
     unknown = sorted(k for k in body if k not in REGISTER_FIELDS)
     if unknown:
         return _error(
@@ -205,10 +224,11 @@ async def _register(request: web.Request, twin: Handler) -> web.StreamResponse:
             "Content-Type": "application/json",
             "Content-Length": str(len(raw)),
         },
+        **trusted_front_peer(template),
     )
     _replay_payload(sub, raw)
     memory_before = await _memory_before(_CREATE_ROUTE, value, sent)
-    response = await twin(sub)
+    response = await run_twin(twin, sub)
     if response.status == 409 and _code_of(response) == "agent_exists":
         # Another register of the same name landed first: answer as its repeat would.
         cfg = await asyncio.to_thread(_load_config)

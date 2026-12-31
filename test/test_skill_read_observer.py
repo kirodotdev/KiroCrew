@@ -68,18 +68,21 @@ class TestMentionsSkillFile:
 class _Observer:
     """Records both phases so a test can tell resolution from crediting."""
 
-    def __init__(self, keys=("alpha",), fail_resolve=False, fail_credit=False):
+    def __init__(self, keys=("alpha",), fail_resolve=False, fail_credit=False, openings=None):
         self._keys = list(keys)
+        self._openings = openings
         self._fail_resolve = fail_resolve
         self._fail_credit = fail_credit
         self.resolved: list[tuple[str, dict | None, str | None]] = []
         self.credited: list[list[str]] = []
 
-    def resolve_tool_read_keys(self, tool_name="", raw_params=None, command=None):
+    def resolve_tool_read_openings(self, tool_name="", raw_params=None, command=None):
         if self._fail_resolve:
             raise RuntimeError("resolve exploded")
         self.resolved.append((tool_name, raw_params, command))
-        return list(self._keys)
+        if self._openings is not None:
+            return dict(self._openings)
+        return {key: f"---\nname: {key}\n" for key in self._keys}
 
     def credit_skill_reads(self, keys):
         if self._fail_credit:
@@ -116,8 +119,13 @@ def _call_event(tool_call_id="t1", raw=None, command=None, tool_name="fs_read"):
     )
 
 
-def _result_event(tool_call_id="t1", final=True):
-    return SimpleNamespace(tool_call_id=tool_call_id, tool_final=final)
+def _result_event(tool_call_id="t1", final=True, status=None, output=""):
+    return SimpleNamespace(
+        tool_call_id=tool_call_id,
+        tool_final=final,
+        tool_status=status or ("completed" if final else "in_progress"),
+        tool_output=output,
+    )
 
 
 SKILL_ARGS = {"path": "/x/a/SKILL.md"}
@@ -230,6 +238,62 @@ class TestObserveSkillRead:
         await client.call(_call_event(raw=SKILL_ARGS))
         client.result(_result_event(final=False))
         assert obs.credited == []
+
+    @pytest.mark.asyncio
+    async def test_a_failed_result_credits_what_its_output_proves_and_keeps_the_rest(self):
+        # `cat a/SKILL.md b/SKILL.md; false` can print a's opening but not b's (b past
+        # the output's head, say); b stays noted for a completion under the same id.
+        obs = _Observer(keys=("alpha", "beta"))
+        set_global_skill_read_observer(obs)
+        client = _FakeClient()
+        await client.call(_call_event(raw=SKILL_ARGS))
+        client.result(_result_event(final=False, status="failed", output="---\nname: alpha\n..."))
+        assert obs.credited == [["alpha"]]
+        assert list(client._tracker.pending.values()) == [["beta"]]
+        assert client._tracker.openings["beta"] == "---\nname: beta\n"
+        client.result(_result_event())
+        assert obs.credited == [["alpha"], ["beta"]]
+        assert client._tracker.pending == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("opening", ["\n", "\n\n", "\r\n\r\n", " \n"])
+    async def test_an_opening_of_only_whitespace_proves_nothing(self, opening):
+        # KAS reports a rejected call failed, with a refusal that holds line breaks.
+        obs = _Observer(openings={"alpha": opening})
+        set_global_skill_read_observer(obs)
+        client = _FakeClient()
+        await client.call(_call_event(raw=SKILL_ARGS))
+        refusal = "Output:\nThe user rejected this tool call.\n\nExit Code: -1"
+        client.result(_result_event(final=False, status="failed", output=refusal))
+        assert obs.credited == []
+        assert len(client._tracker.pending) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("alpha", "beta", "credited", "kept"),
+        [
+            ("---\nname: shared\n", "---\nname: shared\n", [], [["alpha", "beta"]]),
+            ("---\nname: shared\nbody\n", "---\nname: shared\n", [["alpha"]], [["beta"]]),
+        ],
+        ids=["equal", "contained"],
+    )
+    async def test_a_failed_result_proves_no_skill_whose_opening_another_shares(
+        self, alpha, beta, credited, kept
+    ):
+        # `cat a/SKILL.md; false && cat b/SKILL.md` prints only a's body, which also holds
+        # b's opening when the two open alike or b's whole file is a's head; a repeat
+        # of the failed frame proves nothing more.
+        obs = _Observer(openings={"alpha": alpha, "beta": beta})
+        set_global_skill_read_observer(obs)
+        client = _FakeClient()
+        await client.call(_call_event(raw=SKILL_ARGS))
+        client.result(_result_event(final=False, status="failed", output=alpha + "..."))
+        client.result(_result_event(final=False, status="failed", output=alpha + "..."))
+        assert obs.credited == credited
+        assert list(client._tracker.pending.values()) == kept
+        client.result(_result_event())
+        assert obs.credited == credited + kept
+        assert client._tracker.pending == {}
 
     @pytest.mark.asyncio
     async def test_same_tool_call_resolves_once(self):
@@ -356,9 +420,9 @@ class TestObserveSkillRead:
         seen: list[int] = []
 
         class _ThreadProbe(_Observer):
-            def resolve_tool_read_keys(self, tool_name="", raw_params=None, command=None):
+            def resolve_tool_read_openings(self, tool_name="", raw_params=None, command=None):
                 seen.append(threading.get_ident())
-                return ["alpha"]
+                return {"alpha": ""}
 
         set_global_skill_read_observer(_ThreadProbe())
         await _FakeClient().call(_call_event(raw=SKILL_ARGS))

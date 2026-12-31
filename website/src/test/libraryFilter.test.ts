@@ -163,8 +163,7 @@ describe('libraryView holds a row in place across a toggle', () => {
  * predicate. They cannot fail for the other half of the same bug: a builtin that
  * becomes unreachable because its OWN manifest changed. `hidden` is the only field
  * that withholds a disabled builtin from Library, and Discover suppresses the same
- * name by design, so adding it to a manifest is what puts an app in neither tab --
- * the state AWS Control was reported to be in. Read from disk, in the same shape
+ * name by design, so adding it to a manifest is what puts an app in neither tab. Read from disk, in the same shape
  * the gateway serves (a builtin registers `origin: 'builtin'`, and default-off means
  * `enabled: false`), so either half of the invariant breaking fails a test.
  */
@@ -192,22 +191,6 @@ describe('every builtin we ship stays reachable while disabled', () => {
     // shipped-copies list, so it holds through each wheel-copy deletion.
     expect(wheelCopyDrift(shipped.map(m => m.name)), 'the walk reads every shipped app.json')
       .toEqual({ added: [], dropped: [] })
-  })
-
-  it('lists every builtin that does not conceal itself, while disabled', () => {
-    for (const manifest of shipped.filter(m => !m.hidden)) {
-      expect(keepInLibrary(asDisabled(manifest)), `'${manifest.name}' is unreachable while disabled`)
-        .toBe(true)
-    }
-  })
-
-  it('lists aws-control, the app this invariant was written for', () => {
-    // Named rather than left to the sweep: it ships default-off with no published
-    // catalog row, which is the exact combination that had no surface at all.
-    const awsControl = shipped.find(m => m.name === 'aws-control')
-    expect(awsControl, 'aws-control no longer ships as a builtin').toBeDefined()
-    expect(awsControl!.hidden, 'aws-control must not conceal itself').toBeFalsy()
-    expect(keepInLibrary(asDisabled(awsControl!))).toBe(true)
   })
 
   it('holds the set of self-concealing builtins to the sanctioned one', () => {

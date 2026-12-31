@@ -16,7 +16,7 @@ from denied_commands_security_helpers import _own_address_probe_stays_local  # n
 import kiro_crew.sel as sel_mod
 from kiro_crew import security
 from kiro_crew.log_redaction import install_log_redaction, uninstall_log_redaction
-from kiro_crew.security import deny_gate_windows, diagnostics, redact_and_truncate
+from kiro_crew.security import deny_gate, deny_gate_windows, diagnostics, redact_and_truncate
 from kiro_crew.security.deny_waiver import deny_reason_key
 
 # Built by concatenation so this file never carries a denied command line itself.
@@ -127,7 +127,7 @@ def audit_rows(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, object, 
                 (event.event_type, event.operation, meta.get("read_as"), meta.get("command"))
             )
 
-    monkeypatch.setattr(security, "SecurityEventLog", _RecordingLog)
+    monkeypatch.setattr(deny_gate, "sel", lambda: _RecordingLog())
     return rows
 
 
@@ -139,9 +139,9 @@ def test_a_script_block_with_touching_braces_is_judged_like_the_spaced_block(
     _floor_monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", windows)
     verdict = security.is_denied(text.replace("CMD", command))
     if spaced is None:
-        assert verdict == security.is_denied.__wrapped__(text.replace("CMD", command))
+        assert verdict == security.is_denied.__wrapped__.__wrapped__(text.replace("CMD", command))
     else:
-        as_spaced = security.is_denied.__wrapped__(spaced.replace("CMD", command))
+        as_spaced = security.is_denied.__wrapped__.__wrapped__(spaced.replace("CMD", command))
         assert _head(verdict) == _head(as_spaced)
         assert (verdict is None) == (command == "dir")
 
@@ -153,7 +153,7 @@ def test_braces_in_quotes_or_comments_get_the_verdict_of_their_spaced_spelling(
 ) -> None:
     _floor_monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True)
     verdict = security.is_denied(glued.replace("CMD", command))
-    as_spaced = security.is_denied.__wrapped__(spaced.replace("CMD", command))
+    as_spaced = security.is_denied.__wrapped__.__wrapped__(spaced.replace("CMD", command))
     assert _head(verdict) == _head(as_spaced)
 
 
@@ -162,7 +162,7 @@ def test_an_ordinary_brace_command_keeps_its_verdict_on_windows(
     text: str, _floor_monkeypatch
 ) -> None:
     _floor_monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True)
-    assert security.is_denied(text) == security.is_denied.__wrapped__(text)
+    assert security.is_denied(text) == security.is_denied.__wrapped__.__wrapped__(text)
 
 
 @pytest.mark.parametrize(
@@ -218,7 +218,7 @@ def test_the_audit_rows_of_a_reading_carry_no_text_from_it(
         def log(self, event: sel_mod.SecurityEvent, **_kwargs: object) -> None:
             rows.append(dict(event.metadata))
 
-    monkeypatch.setattr(security, "SecurityEventLog", _RecordingLog)
+    monkeypatch.setattr(deny_gate, "sel", lambda: _RecordingLog())
     verdict = security.is_denied(command, denied_regexes=owner_rule, waived=waived)
     assert (verdict is None) == waive
     assert rows and all(row.get("read_as") == "script_block_view" for row in rows)
@@ -238,7 +238,7 @@ def test_the_warnings_of_a_failed_audit_carry_no_text_from_the_reading(
         def __init__(self) -> None:
             raise OSError("no security event log")
 
-    monkeypatch.setattr(security, "SecurityEventLog", _FailingLog)
+    monkeypatch.setattr(deny_gate, "sel", lambda: _FailingLog())
     install_log_redaction([])
     try:
         with caplog.at_level(logging.WARNING, logger=security.logger.name):
@@ -284,7 +284,7 @@ def test_the_reading_writes_no_push_allowed_row_of_its_own(
     assert security.is_denied(glued) is None
     pushes = [row for row in audit_rows if row[0] == "push_allowed"]
     audit_rows.clear()
-    assert security.is_denied.__wrapped__(glued) is None
+    assert security.is_denied.__wrapped__.__wrapped__(glued) is None
     assert pushes == [row for row in audit_rows if row[0] == "push_allowed"]
 
 
@@ -311,7 +311,9 @@ def test_a_refusal_through_the_reading_has_a_diagnostic_over_the_command_as_subm
 def test_a_command_only_a_posix_shell_runs_is_judged_as_written(_floor_monkeypatch) -> None:
     _floor_monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True)
     glued = "&{" + _REFUSED[1] + "}"
-    as_written = security.is_denied.__wrapped__(glued, posix_shell=True, posix_shell_only=True)
+    as_written = security.is_denied.__wrapped__.__wrapped__(
+        glued, posix_shell=True, posix_shell_only=True
+    )
     assert security.is_denied(glued) is not None
     assert security.is_denied(glued, posix_shell=True, posix_shell_only=True) == as_written
     assert security.is_denied(glued, posix_shell=True) is not None

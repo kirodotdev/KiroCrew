@@ -9,6 +9,7 @@ running interpreter. Shared helpers live in ``acp_client_more_coverage_helpers.p
 
 import gc
 import json
+import sys
 from typing import Any
 
 import pytest
@@ -17,33 +18,15 @@ from acp_client_more_coverage_helpers import (  # noqa: F401 -- the autouse fixt
     _notify,
     _pinned_kiro_cli_version,
 )
+from stray_line_helpers import on_a_small_stack
 from stray_line_helpers import too_deep_to_decode as _too_deep_to_decode
+from stray_line_helpers import too_deep_to_encode as _too_deep_to_encode
 
 import kiro_crew.acp.client as acp_client
-from kiro_crew.acp._dispatch import UNSERIALISABLE_SIBLING_VALUE
+from kiro_crew.acp._dispatch import UNSERIALISABLE_SIBLING_VALUE, _dumps_degraded
 from kiro_crew.acp.types import EVENT_TOOL_CALL, EVENT_TOOL_CALL_UPDATE, EVENT_TOOL_RESULT
 
 # ── Encoder and decoder refusal on the client's dispatch-path frames ──
-
-
-def _too_deep_to_encode(**dumps_kwargs: Any) -> Any:
-    """The shallowest nesting THIS interpreter's encoder refuses for *dumps_kwargs*.
-
-    Probed, not hard-coded: ``indent=2`` (pure Python) and ``default=str`` (C) have
-    different ceilings that move between versions. Callers hold the cyclic collector
-    off; see ``no_cyclic_gc_at_the_recursion_limit``.
-    """
-    depth = 1000
-    while depth <= 262144:
-        payload: Any = {"leaf": "deep"}
-        for _ in range(depth):
-            payload = {"nested": payload}
-        try:
-            json.dumps(payload, **dumps_kwargs)
-        except RecursionError:
-            return payload
-        depth *= 2
-    raise AssertionError("no nesting up to 2**18 is refused by json.dumps")
 
 
 def _nested_json_text(payload: Any) -> str:
@@ -88,6 +71,7 @@ class TestClientEncodeRefusalDegrades:
                 gc.enable()
             gc.collect()
 
+    @on_a_small_stack
     def test_tool_call_input_degrades(self, tmp_path, no_cyclic_gc_at_the_recursion_limit):
         client = _client(tmp_path)
         msg = _notify(
@@ -108,6 +92,7 @@ class TestClientEncodeRefusalDegrades:
         assert event is not None and event.kind == EVENT_TOOL_CALL
         assert event.tool_input == UNSERIALISABLE_SIBLING_VALUE
 
+    @on_a_small_stack
     def test_shell_command_of_a_refused_tool_call_fails_closed(
         self, tmp_path, no_cyclic_gc_at_the_recursion_limit
     ):
@@ -188,6 +173,7 @@ class TestClientEncodeRefusalDegrades:
         assert event is not None and event.kind == EVENT_TOOL_RESULT
         assert event.tool_output == UNSERIALISABLE_SIBLING_VALUE
 
+    @on_a_small_stack
     def test_refinement_input_degrades(self, tmp_path, no_cyclic_gc_at_the_recursion_limit):
         # The refinement input is the site whose own arm catches
         # ``(TypeError, ValueError)``, which this class of refusal walks straight
@@ -210,6 +196,7 @@ class TestClientEncodeRefusalDegrades:
         assert event is not None and event.kind == EVENT_TOOL_CALL_UPDATE
         assert event.tool_input == UNSERIALISABLE_SIBLING_VALUE
 
+    @on_a_small_stack
     def test_jsonl_json_result_degrades(
         self, tmp_path, monkeypatch, no_cyclic_gc_at_the_recursion_limit
     ):
@@ -233,6 +220,7 @@ class TestClientEncodeRefusalDegrades:
             ("t-deep", UNSERIALISABLE_SIBLING_VALUE)
         ]
 
+    @on_a_small_stack
     def test_jsonl_batch_keeps_the_sibling_and_its_4000_char_bound(
         self, tmp_path, monkeypatch, no_cyclic_gc_at_the_recursion_limit
     ):
@@ -300,3 +288,16 @@ class TestClientEncodeRefusalDegrades:
         results = client._read_new_tool_results_sync()
 
         assert [(r.tool_call_id, r.tool_output) for r in results] == [("t-after", "SURVIVES")]
+
+
+def test_a_payload_nested_past_the_recursion_limit_degrades_on_every_python() -> None:
+    """From 3.14 the encoder can write such a payload out, so the depth is checked first."""
+    deep: list[Any] = []
+    for _ in range(sys.getrecursionlimit() * 2):
+        deep = [deep]
+    assert _dumps_degraded({"command": "cat note.txt", "extra": deep}, indent=2) == (
+        UNSERIALISABLE_SIBLING_VALUE
+    )
+    assert _dumps_degraded({"command": "cat note.txt", "extra": [[[]]]}, indent=2) == (
+        json.dumps({"command": "cat note.txt", "extra": [[[]]]}, indent=2)
+    )

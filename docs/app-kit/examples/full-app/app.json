@@ -27,7 +27,7 @@
   },
   "permissions": {
     "api": ["/api/tickets", "/api/status", "/api/agents", "/api/source/issues"],
-    "events": ["notification", "slots"],
+    "events": ["slots"],
     "cron": true
   }
 }

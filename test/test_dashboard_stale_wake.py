@@ -122,6 +122,43 @@ def test_a_field_that_crosses_its_limit_wakes_the_bot_exactly_once(world) -> Non
     assert len(world.turns) == 1
 
 
+def test_a_bot_whose_resume_runs_is_woken_on_a_later_tick(world) -> None:
+    world.stale = [("headline", "2026-11-08T00:00:00+00:00")]
+    with crew_pause.resuming_root(SLOT_KEY):
+        assert _tick(world) == "nothing to wake"
+    assert world.turns == []
+    assert _tick(world) == "asked 1 Bot(s) to update"
+
+
+@pytest.mark.parametrize("starts", ["resume", "monitor-loop"])
+def test_what_starts_during_the_book_save_goes_before_the_wake(
+    world, monkeypatch, tmp_path, starts
+) -> None:
+    """The slot is idle and nothing holds it, but a Resume has not continued the stopped
+    turn yet, or a monitor loop drives the thread."""
+    world.stale = [("headline", "2026-11-08T00:00:00+00:00")]
+    began: set[str] = set()
+    if starts == "resume":
+        monkeypatch.setattr(crew_pause, "_resuming_roots", began)
+    else:
+        monkeypatch.setattr(goal_reminder, "_monitor_loop_drives", lambda key: key in began)
+    save = stale_wake.write_book
+
+    def _save(book: Any) -> bool:
+        if SLUG in book:
+            began.add(SLOT_KEY)
+        return save(book)
+
+    monkeypatch.setattr(stale_wake, "write_book", _save)
+    assert _tick(world) == "nothing to wake"
+    assert began == {SLOT_KEY} and world.turns == [] and world.records == []
+    # The row went back, so a tick once that is over wakes the Bot.
+    assert json.loads((tmp_path / stale_wake.BOOK_NAME).read_text()) == {}
+    began.clear()
+    monkeypatch.setattr(stale_wake, "write_book", save)
+    assert _tick(world) == "asked 1 Bot(s) to update"
+
+
 def test_a_field_written_again_is_re_armed(world) -> None:
     world.stale = [("headline", "2026-11-08T00:00:00+00:00")]
     _tick(world)
@@ -216,6 +253,15 @@ def test_a_queued_thread_starts_no_turn_and_is_woken_once_its_queue_empties(
     # Nothing is booked, so a cancelled queued turn cannot use up the field.
     assert not (tmp_path / stale_wake.BOOK_NAME).exists()
     world.slot._queue = []
+    _tick(world)
+    assert len(world.turns) == 1
+    assert world.records == [["headline"]]
+
+
+def test_a_held_restored_card_alone_does_not_hold_the_wake(world) -> None:
+    """A card restored after a restart that nobody chose never runs on its own."""
+    world.stale = [("headline", "2026-11-08T00:00:00+00:00")]
+    world.slot._queue = [{"id": "held", "content": "hello", "_restored_from_disk": True}]
     _tick(world)
     assert len(world.turns) == 1
     assert world.records == [["headline"]]
@@ -551,6 +597,69 @@ def test_the_wake_line_names_every_stale_field(monkeypatch) -> None:
     # The turn block keeps its cap and counts the rest.
     capped = dashboard_agentic.stale_line(manifest, {}, 0.0)
     assert sum(name in capped for name in names) == dashboard_agentic.UNRESOLVED_NAMES_SHOWN
+
+
+def test_a_bot_with_finished_work_is_told_how_to_stop_the_wake() -> None:
+    """A Bot whose work is finished can turn the wake off from what it reads: on its
+    own saved page the out-of-date line names ``stale_after_s: 0`` after the final
+    write, both dashboard tools name ``stale_after_s``, and the wake does not ask it to
+    restate a value "even if" it still holds."""
+    import dataclasses
+
+    from kiro_crew.mcp_panel import _list_tools
+
+    template = parse_manifest(
+        {
+            "id": "done-page",
+            "version": 1,
+            "title": "Done page",
+            "description": "a page with one never-written field",
+            "source": "user",
+            "fields": {"headline": {"type": "string", "source": {"agentic": True}}},
+        }
+    )
+    package = dataclasses.replace(template, id="dashboard-package", source="package")
+    line = dashboard_agentic.stale_line(package, {}, 0.0)
+    prompt = stale_wake.wake_prompt(line)
+    assert "`stale_after_s: 0`" in line
+    assert "dashboard_apply" in line
+    # The opt-out comes after the final write, so a finished field never keeps an
+    # outdated value with its mark turned off.
+    assert line.index("final value") < line.index("`stale_after_s: 0`")
+    assert "even if the value still holds" not in prompt
+    assert "do nothing it does not ask for" in prompt
+    # A template page is never told to save a package over the template it shows.
+    template_line = dashboard_agentic.stale_line(template, {}, 0.0)
+    assert "headline" in template_line
+    assert "stale_after_s" not in template_line and "dashboard_save" not in template_line
+    named_like_a_package = dataclasses.replace(template, id="dashboard-package")
+    assert "stale_after_s" not in dashboard_agentic.stale_line(named_like_a_package, {}, 0.0)
+    tools = {t["name"]: t for t in _list_tools()}
+    model = tools["dashboard_save"]["inputSchema"]["properties"]["model"]["description"]
+    assert "`stale_after_s`" in model and "`0` never goes out of date" in model
+    assert "`stale_after_s`" in tools["dashboard_fields"]["description"]
+
+
+def test_the_field_list_shows_each_agentic_fields_limit() -> None:
+    """``dashboard_fields`` names the limit its description promises, ``0`` included,
+    so a Bot can read whether its opt-out took effect."""
+    from kiro_crew.mcp_panel import _render_fields
+
+    rows = [
+        {"field": "headline", "type": "string", "source": "agentic", "stale_after_s": 0},
+        {
+            "field": "phase",
+            "type": "string",
+            "source": "agentic",
+            "stale_after_s": 86400,
+            "stale": True,
+        },
+        {"field": "note", "type": "string", "source": "agentic"},
+    ]
+    text = _render_fields({"template": {"id": "t", "version": 1}, "fields": rows})
+    assert "    stale_after_s: 0 (never out of date)" in text
+    assert "    stale_after_s: 86400 (out of date now)" in text
+    assert text.count("stale_after_s") == 2
 
 
 def test_only_a_tick_that_woke_someone_is_loud() -> None:

@@ -6,7 +6,8 @@
  * read, one unread — so the chips render in both states inside Pierre's
  * shadow DOM. A comment POST is recorded on `window.__posted` and appended.
  *
- * Query string: ?theme=dark|light
+ * Query string: ?theme=dark|light, and ?kind=text for a code file with no comments
+ * (&comments=open presses its Show comments button)
  */
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -67,12 +68,14 @@ const ARTIFACT = {
   slug: SLUG, name: 'Retry helper', kind: 'markdown', source: 'chat', description: 'Capture fixture', tags: [],
   version: 3, created_at: '2026-06-01T00:00:00Z', updated_at: '2026-06-01T01:00:00Z', content: MARKDOWN,
 }
+if (params.get('kind') === 'text') Object.assign(ARTIFACT, { name: 'retry.py', kind: 'text', content: 'def retry(call, tries=3):\n    for left in range(tries, 0, -1):\n        try:\n            return call()\n        except OSError:\n            if left == 1:\n                raise\n' })
 
 let nextId = 3
 const comments: object[] = [
   { id: 'c1', origin: 'local', scope: 'private', author: 'sam', is_agent: false, body: 'Start lower: 100ms is enough for the first retry.', anchor: codeAnchor('  let delay = 200'), thread_id: 'c1', status: 'open', sync_state: 'local_only', created_at: '2026-06-01T02:00:00Z', updated_at: '2026-06-01T02:00:00Z' },
   { id: 'c2', origin: 'local', scope: 'private', author: 'alex', is_agent: false, body: 'Add jitter so callers do not retry in lockstep.', anchor: codeAnchor('    delay = Math.min(delay * 2, 5000)'), thread_id: 'c2', status: 'open', sync_state: 'local_only', created_at: '2026-06-01T02:30:00Z', updated_at: '2026-06-01T02:30:00Z' },
 ]
+if (ARTIFACT.kind === 'text') comments.length = 0
 
 const posted: unknown[] = []
 ;(window as unknown as { __posted: unknown[] }).__posted = posted
@@ -121,3 +124,11 @@ createRoot(document.getElementById('root')!).render(
     </Provider>
   </QueryClientProvider>,
 )
+if (params.get('comments') === 'open') {
+  const wait = setInterval(() => {
+    const button = [...document.querySelectorAll('button')].find(b => b.textContent === 'Show comments')
+    if (!button) return
+    clearInterval(wait)
+    button.click()
+  }, 50)
+}

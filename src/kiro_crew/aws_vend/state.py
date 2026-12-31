@@ -3,8 +3,8 @@
 Four tables, each bounded:
 
 * **bearers**: the bearer a spawn carries, kept as a digest, with the spawn's
-  driver, its config file and the session the access tool last answered there.
-  A bearer names a process, not a session.
+  driver, its config file and the sessions the access tool answered there.
+  A bearer names a process, not a session: a chat and its sub-agents can share one.
 * **asks**: one per call of the access tool that reached the hold, with the
   identity the gateway resolved for it. Only a call the hold saw can be approved.
 * **approvals**: one per approval the gate wrote for such a call. Single use,
@@ -12,7 +12,10 @@ Four tables, each bounded:
 * **confirms**: the identities a person confirmed, each with the session the
   yes was given in. A confirm covers every chat of this gateway. It is matched
   on the account and role a request resolves to, never on a profile name or a
-  session, and nothing ends it before the gateway stops.
+  session, and nothing ends it before the gateway stops. An identity YOLO or Trust
+  answered for is kept apart (**mode confirms**), with that mode's name: it covers
+  only the session the mode answered in, so a chat on neither still asks a person.
+  A hand-out reads it for each session the tool answered on the asking process.
 
 Nothing here holds a credential.
 """
@@ -25,7 +28,7 @@ import json
 import secrets
 import threading
 import weakref
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from kiro_crew import platform_compat
@@ -40,6 +43,8 @@ _MAX_BEARERS = 4096
 _MAX_ASKS = 512
 _MAX_APPROVALS = 512
 _MAX_CONFIRMS = 4096
+#: Sessions kept per bearer; the one the tool answered longest ago goes first.
+_MAX_BEARER_SESSIONS = 512
 #: The access tool's ``profile`` maxLength. A longer call id is never recorded.
 PROFILE_MAX_CHARS = 128
 _MAX_CALL_ID_CHARS = 256
@@ -54,8 +59,8 @@ class _Bearer:
     digest: bytes
     host: "weakref.ReferenceType[Any]"
     config_path: str
-    #: The session the access tool last answered on this spawn, for the record.
-    session_key: str = ""
+    #: The sessions the access tool answered on this spawn, the latest one last.
+    sessions: dict[str, None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -71,6 +76,8 @@ class Ask:
     expires_at: float = 0.0
     #: ``False`` when the host is not served (``resolve.host_is_served``).
     served: bool = True
+    #: The approval mode that answered it with no card (``yolo``, ``trust``), else ``""``.
+    by: str = ""
 
 
 @dataclass(frozen=True)
@@ -83,6 +90,8 @@ class Approval:
     owner: "weakref.ReferenceType[Any] | None"
     token: str
     expires_at: float
+    #: The approval mode that gave it (``Ask.by``), ``""`` for a person's.
+    by: str = ""
 
 
 _lock = threading.Lock()
@@ -91,6 +100,8 @@ _asks: dict[str, Ask] = {}
 _approvals: list[Approval] = []
 #: Each confirmed identity, and the session a person confirmed it in.
 _confirms: dict[IdentityKey, str] = {}
+#: ``(identity, session)`` a mode answered for -> the mode.
+_mode_confirms: dict[tuple[IdentityKey, str], str] = {}  # process-cache-ok: reset() clears it
 
 
 def reset() -> None:
@@ -100,6 +111,7 @@ def reset() -> None:
         _asks.clear()
         _approvals.clear()
         _confirms.clear()
+        _mode_confirms.clear()
 
 
 def _digest(value: str) -> bytes:
@@ -229,16 +241,19 @@ def note_session(host: Any, session_key: str) -> None:
     with _lock:
         for bearer in _bearers.values():
             if bearer.host() is host:
-                bearer.session_key = session_key
+                bearer.sessions.pop(session_key, None)
+                while len(bearer.sessions) >= _MAX_BEARER_SESSIONS:
+                    del bearer.sessions[next(iter(bearer.sessions))]
+                bearer.sessions[session_key] = None
 
 
-def session_on(host: Any) -> str:
-    """The session the access tool last answered on *host*'s spawn, or ``""``."""
+def sessions_on(host: Any) -> tuple[str, ...]:
+    """The sessions the access tool answered on *host*'s spawn, the latest one first."""
     with _lock:
         for bearer in _bearers.values():
             if bearer.host() is host:
-                return bearer.session_key
-    return ""
+                return tuple(reversed(bearer.sessions))
+    return ()
 
 
 # --- asks --------------------------------------------------------------------
@@ -258,6 +273,14 @@ def note_ask(tool_call_id: str, ask: Ask) -> Ask:
             _asks.pop(next(iter(_asks)))
         _asks[tool_call_id] = replace(ask, expires_at=now + ASK_TTL_SECS)
         return _asks[tool_call_id]
+
+
+def note_answered_by(tool_call_id: str, mode: str) -> None:
+    """Record that approval *mode* answers this call's ask, so its confirm is the mode's."""
+    with _lock:
+        ask = _asks.get(tool_call_id or "")
+        if ask is not None:
+            _asks[tool_call_id] = replace(ask, by=mode)
 
 
 def ask_for(tool_call_id: str) -> Ask | None:
@@ -319,6 +342,7 @@ def note_approval(session_key: str, gate_event: Any, owner: Any = None) -> str:
             _ref(owner),
             secrets.token_urlsafe(16),
             now + APPROVAL_TTL_SECS,
+            ask.by,
         )
         _approvals.append(approval)
         return approval.token
@@ -369,25 +393,48 @@ def take_approval(session_key: str, args: Any) -> Approval | None:
 # --- confirms ----------------------------------------------------------------
 
 
-def confirm(key: IdentityKey, session_key: str) -> str:
+def confirm(key: IdentityKey, session_key: str, by: str = "") -> str:
     """Record a yes for *key*, given in *session_key*; the session of an earlier yes, or ``""``.
 
     The first yes for an identity is a person's, on the card that showed it. It
-    stays the one on record: a later call rides on it and adds nothing.
+    stays the one on record: a later call rides on it and adds nothing. One an
+    approval mode gave (*by*) is recorded for that session alone.
     """
     with _lock:
         earlier = _confirms.get(key, "")
-        if not earlier:
+        if by and not earlier:
+            if (key, session_key) not in _mode_confirms and len(_mode_confirms) >= _MAX_CONFIRMS:
+                _mode_confirms.pop(next(iter(_mode_confirms)))
+            _mode_confirms[(key, session_key)] = by
+        elif not earlier:
             if len(_confirms) >= _MAX_CONFIRMS:
                 _confirms.pop(next(iter(_confirms)))
             _confirms[key] = session_key
         return earlier
 
 
-def confirmed_in(key: IdentityKey | None) -> str:
-    """The session a person confirmed *key* in, or ``""`` when nobody confirmed it."""
+def confirmed_in(key: IdentityKey | None, *sessions: str) -> str:
+    """The session *key* was confirmed in, or ``""`` when it is not confirmed.
+
+    A person's yes counts for every caller. One an approval mode gave counts only when
+    it was given in one of *sessions*, the first that has one.
+    """
     with _lock:
-        return _confirms.get(key, "") if key is not None else ""
+        if key is None:
+            return ""
+        by_mode = next((name for name in sessions if (key, name) in _mode_confirms), "")
+        return _confirms.get(key, "") or by_mode
+
+
+def confirmed_by(key: IdentityKey | None, *sessions: str) -> str:
+    """The mode (``yolo``, ``trust``) whose yes a hand-out of *key* to *sessions* rests on.
+
+    ``""`` when a person confirmed *key*, in any session, or when nobody did.
+    """
+    with _lock:
+        if key is None or key in _confirms:
+            return ""
+        return next((by for name in sessions if (by := _mode_confirms.get((key, name)))), "")
 
 
 def chat_shared(host: Any) -> bool:

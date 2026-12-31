@@ -6,7 +6,10 @@
 //
 // - `type: "panel"` on macOS: frameless, transparent, not resizable, at the
 //   floating level so it stays above System Settings, and shown with
-//   `showInactive()` so System Settings keeps focus. Its title stays
+//   `showInactive()` so System Settings keeps focus. It never takes the
+//   keyboard (`focusable: false`): macOS asks for the password right after the
+//   drop, and what the person types must reach that window. A click and the
+//   drag still reach the page (`acceptFirstMouse`). Its title stays
 //   "Kiro Crew" whatever the page sets, which the Computer Use self denylist
 //   matches.
 // - It loads the dashboard's `/desktop-agent/guide?grant=<word>` route on the
@@ -125,6 +128,8 @@ function createGuideWindow({
       maximizable: false,
       fullscreenable: false,
       skipTaskbar: true,
+      focusable: false,
+      acceptFirstMouse: true,
       hasShadow: true,
       // The page draws the guide; around its rounded corners is the desktop.
       transparent: true,
@@ -181,6 +186,13 @@ function createGuideWindow({
     return guide;
   }
 
+  /** The guide's size in points: GUIDE_SIZE is its page's, which has the
+   *  dashboard's zoom, as every page of that origin. */
+  function size() {
+    const zoom = alive() ? win.webContents.getZoomFactor() : 1;
+    return { width: Math.ceil(GUIDE_SIZE.width * zoom), height: Math.ceil(GUIDE_SIZE.height * zoom) };
+  }
+
   /** Move the guide to `bounds`, and show it, without activating the app, if it is not showing. */
   function place(bounds) {
     if (!alive()) return;
@@ -214,11 +226,14 @@ function createGuideWindow({
   return {
     open,
     close,
+    size,
     place,
     readFrame,
     /** Whether `webContents` is the open guide's own document. */
     isGuideContents: (webContents) => alive() && Boolean(webContents) && webContents === win.webContents,
     isOpen: () => alive(),
+    /** Where the open guide is now, or null. */
+    bounds: () => (alive() ? win.getBounds() : null),
   };
 }
 

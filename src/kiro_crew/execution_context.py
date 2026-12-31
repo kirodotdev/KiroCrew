@@ -1077,6 +1077,30 @@ def read_session_execution(
     if line_state != METADATA_LINE_READABLE:
         reason = _unreadable_reason_for(line_state)
         raise _unavailable(reason)
+    return _execution_of(session_key, record, required=required, repair_project=repair_project)
+
+
+def read_session_execution_from(
+    session_key: str, record: dict[str, Any]
+) -> ExecutionContext | None:
+    """:func:`read_session_execution`, for a caller that has just read the session's
+    metadata line: *record* is that line, and the transcript is not opened again."""
+    if session_key.startswith("subagent:"):
+        # Its carrier is the run's own state, not a transcript's line.
+        return read_session_execution(session_key)
+    with _EXECUTION_LOCK:
+        live = _LIVE_EXECUTIONS.get(_live_key(session_key))
+    return live if live is not None else _execution_of(session_key, record)
+
+
+def _execution_of(
+    session_key: str,
+    record: dict[str, Any],
+    *,
+    required: bool = False,
+    repair_project: str | None | object = ...,
+) -> ExecutionContext | None:
+    """The execution the readable metadata line *record* carries for the session."""
     execution = execution_from_record(record, required=required)
     if execution is not None:
         # Only contextual binding resolution can prove the active project. A
@@ -1730,6 +1754,11 @@ def bind_session_execution(
             fields["created_at"] = created_at
         else:
             fields.pop("created_at", None)
+        # A line that names no store already says ``""``: writing the key, which the
+        # next slot save drops again, would copy the whole transcript every turn.
+        fields["memory_store"] = execution.store.legacy_name
+        if not (fields["memory_store"] or meta.get("memory_store")):
+            del fields["memory_store"]
         return _carrier_still(meta, current)
 
     if not log.update_metadata_if(session_key, fields, still):

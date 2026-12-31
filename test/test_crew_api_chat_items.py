@@ -19,12 +19,12 @@ from unittest.mock import Mock
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from jsonschema import Draft202012Validator
 from test_crew_api_chats import _grant, _row, _slot
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import chat_handlers, crew_api_auth
 from kiro_crew.dashboard import crew_api_chat_items as items_mod
@@ -32,15 +32,18 @@ from kiro_crew.dashboard import crew_api_chat_names as names
 from kiro_crew.dashboard import crew_api_chat_rows as rows_mod
 from kiro_crew.dashboard import crew_api_conversations, route_access, slot_list_pass
 from kiro_crew.dashboard.crew_api_scopes import ROUTES
+from kiro_crew.dashboard.crew_tool_data import FIELDS
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 audit, clock, store = kit.audit, kit.clock, kit.store
 
 OWNER = "U_HOST_OWNER"
+#: What ``crew`` of a call holds when its row keeps nothing the engine said.
+UNSAID = {name: None for name in FIELDS}
 ROUTE_KEY = ("GET", names.ITEMS_PATH)
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-_PUBLIC = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
+_PUBLIC = load_yaml_file(_SPEC / "crew-public.yaml")
 _SECRET = b"s" * 32
 
 
@@ -169,7 +172,7 @@ def test_the_route_is_owner_only_in_every_table() -> None:
     assert route_access.ROUTES[ROUTE_KEY].action == items_mod.OPERATION
     op = _PUBLIC["paths"][names.ITEMS_PATH]["get"]
     assert op["operationId"] == names.ITEMS_OPERATION_ID
-    assert (op["x-crew-tier"], op["x-crew-available-to"]) == ("public", ["owner"])
+    assert (op["x-crew-tier"], op["x-crew-available-to"]) == ("public", ["owner", "teammate"])
 
 
 # ── what the owner reads ─────────────────────────────────────────────────────
@@ -198,7 +201,7 @@ async def test_the_owner_reads_the_chats_messages_in_order(world) -> None:
         "arguments": "ls",
         "output": None,
         "error": None,
-        "crew": {"ts": "2026-12-15T10:00:02", "tool_call_id": "call-1"},
+        "crew": {"ts": "2026-12-15T10:00:02", "tool_call_id": "call-1", **UNSAID},
     }
     assert {k: v for k, v in browser.items() if k != "id"} == {
         "type": "mcp_call",
@@ -207,7 +210,7 @@ async def test_the_owner_reads_the_chats_messages_in_order(world) -> None:
         "arguments": '{"op": "navigate"}',
         "output": "opened",
         "error": None,
-        "crew": {"ts": "2026-12-15T10:00:05", "tool_call_id": "call-2"},
+        "crew": {"ts": "2026-12-15T10:00:05", "tool_call_id": "call-2", **UNSAID},
     }
     assert shell["id"].startswith("mcp_") and shell["id"] != browser["id"]
     assert (body["has_more"], body["first_id"], body["last_id"]) == (False, user["id"], reply["id"])
@@ -226,6 +229,13 @@ async def test_an_item_id_stays_when_an_earlier_row_leaves_the_window(world) -> 
     world.slots["c1"].messages = world.slots["c1"].messages[1:]
     _, later = await _read(world, world.chat, "order=asc")
     assert [i["id"] for i in later["data"]] == [i["id"] for i in first["data"][1:]]
+
+
+def test_the_id_of_a_sent_message_is_not_its_items_id() -> None:
+    """Both read ``msg_`` and 32 hex digits, and the contract says that they differ."""
+    sent = "msg_" + "0" * 32  # what ``POST .../messages`` answers and stores as ``sendId``
+    (item,) = items_mod._items([_msg("user", "hello", "m-01", sendId=sent)], b"k", "h")
+    assert re.fullmatch(r"msg_[0-9a-f]{32}", item["id"]) and item["id"] != sent
 
 
 @pytest.mark.asyncio
@@ -868,7 +878,7 @@ async def test_a_call_carries_its_opening_rows_time_and_its_id(world) -> None:
     ]
     _, body = await _read(world, world.chat, "order=asc")
     (call,) = [i for i in body["data"] if i["type"] == "mcp_call"]
-    assert call["crew"] == {"ts": "2026-12-15T10:00:02", "tool_call_id": "call-7"}
+    assert call["crew"] == {"ts": "2026-12-15T10:00:02", "tool_call_id": "call-7", **UNSAID}
     assert (call["output"], call["error"]) == ("denied", "run (rejected)")
     _valid(body)
 
@@ -885,9 +895,9 @@ async def test_a_call_that_names_no_id_carries_null(world) -> None:
     _, body = await _read(world, world.chat, "order=asc")
     calls = [i["crew"] for i in body["data"] if i["type"] == "mcp_call"]
     assert calls == [
-        {"ts": "2026-12-15T10:00:02", "tool_call_id": None},
-        {"ts": "2026-12-15T10:00:03", "tool_call_id": None},
-        {"ts": "2026-12-15T10:00:04", "tool_call_id": None},
+        {"ts": "2026-12-15T10:00:02", "tool_call_id": None, **UNSAID},
+        {"ts": "2026-12-15T10:00:03", "tool_call_id": None, **UNSAID},
+        {"ts": "2026-12-15T10:00:04", "tool_call_id": None, **UNSAID},
     ]
     _valid(body)
 
@@ -906,7 +916,7 @@ async def test_a_row_with_no_time_carries_null(world) -> None:
     _, body = await _read(world, world.chat, "order=asc")
     assert [i["crew"] for i in body["data"]] == [
         {"ts": None},
-        {"ts": None, "tool_call_id": "call-1"},
+        {"ts": None, "tool_call_id": "call-1", **UNSAID},
         {"ts": None},
     ]
     _valid(body)

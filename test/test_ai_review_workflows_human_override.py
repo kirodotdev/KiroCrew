@@ -845,10 +845,10 @@ class TestLineReviewHumanOverrides:
         assert "steps.human_override.outputs.active != 'true'" in workflow
         assert 'verdict="✅ no blocking findings"' in workflow
         assert (
-            "GPT 6.1 completed its review of \\`$HEAD\\` and found no blocking issues." in workflow
+            "GPT 6.2 completed its review of \\`$HEAD\\` and found no blocking issues." in workflow
         )
         assert "✅ human override accepted" in workflow
-        assert "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides GPT 6.1" in workflow
+        assert "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides GPT 6.2" in workflow
         assert "/ai-review override gpt $HEAD false-positive:" in workflow
 
 

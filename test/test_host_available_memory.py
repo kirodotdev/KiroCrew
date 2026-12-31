@@ -85,8 +85,12 @@ def as_macos(monkeypatch: pytest.MonkeyPatch):
     multiplies a PAGE COUNT by it.
     """
 
-    def _install(page_size: int = _PAGE, **kwargs) -> _FakeLibSystem:
+    def _install(
+        page_size: int = _PAGE, swap_headroom: int | None = None, **kwargs
+    ) -> _FakeLibSystem:
         fake = _FakeLibSystem(**kwargs)
+        # None is an unreadable swap reading, which counts every anonymous page.
+        monkeypatch.setattr(pc, "macos_swap_headroom_bytes", lambda: swap_headroom)
         monkeypatch.setattr(pc, "IS_LINUX", False)
         monkeypatch.setattr(pc, "IS_MACOS", True)
         monkeypatch.setattr(pc, "IS_WINDOWS", False)
@@ -222,63 +226,92 @@ class TestTheMacosCompositionIsConservative:
 
         assert pc.host_available_mib() == 100
 
-    def test_purgeable_pages_count_as_available(self, as_macos) -> None:
-        """The kernel can drop them outright, with no I/O."""
+    def test_purgeable_pages_count_even_when_swap_is_full(self, as_macos) -> None:
+        """The kernel can drop them outright, with no I/O and no swap."""
         as_macos(
-            fields={"free_count": 100 * _PAGES_PER_MIB, "purgeable_count": 50 * _PAGES_PER_MIB}
+            swap_headroom=0,
+            fields={
+                "free_count": 100 * _PAGES_PER_MIB,
+                "inactive_count": 50 * _PAGES_PER_MIB,
+                "purgeable_count": 50 * _PAGES_PER_MIB,
+            },
         )
 
         assert pc.host_available_mib() == 150
 
-    def test_inactive_is_bounded_by_the_file_backed_page_count(self, as_macos) -> None:
-        """Inactive mixes clean file pages with DIRTY ANONYMOUS pages.
+    def test_while_swap_can_grow_it_is_the_kernels_free_figure(self, as_macos) -> None:
+        """``free + active + inactive``: what ``kern.memorystatus_level`` counts.
 
-        ``HOST_VM_INFO64`` has no inactive-and-file counter, so
-        ``min(inactive, external_page_count)`` is the tightest bound on reclaimable pages.
+        Anonymous pages count while swap can take them, so a Mac whose apps hold
+        gigabytes it can page out does not read as full.
         """
         as_macos(
+            swap_headroom=100 * 1024**3,
             fields={
                 "free_count": 100 * _PAGES_PER_MIB,
+                "active_count": 4000 * _PAGES_PER_MIB,
                 "inactive_count": 900 * _PAGES_PER_MIB,
                 "external_page_count": 200 * _PAGES_PER_MIB,
             },
             filled=pc._EXTERNAL_PAGE_COUNT_ELEMENTS,
         )
 
-        assert pc.host_available_mib() == 300  # 100 free + min(900, 200)
+        assert pc.host_available_mib() == 5000
 
-    def test_a_kernel_too_old_for_the_field_keeps_the_looser_bound(self, as_macos) -> None:
-        """``external_page_count`` reads 0 on a kernel that predates it.
+    def test_an_unreadable_swap_reading_keeps_the_kernels_figure(self, as_macos) -> None:
+        as_macos(fields={"free_count": 100 * _PAGES_PER_MIB, "active_count": 4000 * _PAGES_PER_MIB})
 
-        ``min(inactive, 0)`` would then be 0, collapsing a HEALTHY Mac to one
-        worker for a reason no log would explain. The count the kernel writes back
-        is what distinguishes "no file-backed pages" from "field not written".
+        assert pc.host_available_mib() == 4100
+
+    def test_with_no_room_for_swap_only_reclaimable_pages_count(self, as_macos) -> None:
+        """A full swap volume: anonymous pages have nowhere to go.
+
+        The low-disk M2 of rfc-host-memory-guard.md §4.6 read 17% free by the
+        kernel's figure seconds before it hung; what it could reclaim was a third of that.
         """
         as_macos(
+            swap_headroom=0,
+            fields={
+                "free_count": 100 * _PAGES_PER_MIB,
+                "active_count": 4000 * _PAGES_PER_MIB,
+                "inactive_count": 900 * _PAGES_PER_MIB,
+                "external_page_count": 200 * _PAGES_PER_MIB,
+            },
+            filled=pc._EXTERNAL_PAGE_COUNT_ELEMENTS,
+        )
+
+        assert pc.host_available_mib() == 300  # 100 free + 200 file-backed
+
+    def test_anonymous_pages_count_as_far_as_swap_can_take_them(self, as_macos) -> None:
+        as_macos(
+            swap_headroom=1024 * 1024**2,
+            fields={"free_count": 100 * _PAGES_PER_MIB, "active_count": 4000 * _PAGES_PER_MIB},
+        )
+
+        assert pc.host_available_mib() == 1124
+
+    def test_a_kernel_too_old_for_the_field_takes_inactive_as_file_backed(self, as_macos) -> None:
+        """``external_page_count`` reads 0 on a kernel that predates it.
+
+        Taking that 0 as "no file-backed pages" would drop a full-disk Mac's whole
+        cache from the figure. The count the kernel writes back tells the two apart.
+        """
+        as_macos(
+            swap_headroom=0,
             fields={"free_count": 100 * _PAGES_PER_MIB, "inactive_count": 900 * _PAGES_PER_MIB},
             filled=pc._EXTERNAL_PAGE_COUNT_ELEMENTS - 1,
         )
 
         assert pc.host_available_mib() == 1000  # inactive taken whole
 
-    def test_compressed_pages_are_not_available(self, as_macos) -> None:
+    def test_compressed_and_wired_pages_are_not_available(self, as_macos) -> None:
         """Compressor pages are occupied; only their contents were shrunk."""
         as_macos(
             fields={
                 "free_count": 100 * _PAGES_PER_MIB,
+                "wire_count": 4000 * _PAGES_PER_MIB,
                 "compressor_page_count": 800 * _PAGES_PER_MIB,
                 "total_uncompressed_pages_in_compressor": 2000 * _PAGES_PER_MIB,
-            }
-        )
-
-        assert pc.host_available_mib() == 100
-
-    def test_wired_and_active_pages_are_not_available(self, as_macos) -> None:
-        as_macos(
-            fields={
-                "free_count": 100 * _PAGES_PER_MIB,
-                "wire_count": 4000 * _PAGES_PER_MIB,
-                "active_count": 4000 * _PAGES_PER_MIB,
             }
         )
 

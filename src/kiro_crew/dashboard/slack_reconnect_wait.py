@@ -86,5 +86,7 @@ def slack_reply_client(
         notice.body,
         meta={"session_key": session_key, "channel": channel},
         i18n={"id": notice.copy_id},
+        # Slack stays disconnected until the person reconnects it.
+        waits_on_person=True,
     )
     return None

@@ -3,6 +3,8 @@ and for one whose AppArmor setting stops the sandbox."""
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 from test_cloud_handlers import _body, _posix_host, _req, _state  # noqa: F401
 
@@ -73,9 +75,14 @@ class TestPreflightAppArmorRefusal:
             monkeypatch.delenv("APPIMAGE", raising=False)
         else:
             monkeypatch.setenv("APPIMAGE", appimage)
-        monkeypatch.setattr(
-            hc, "_bundled_cli_invocation", lambda: "/opt/kc/bin/kirocrew", raising=False
-        )
+        loop_thread = threading.get_ident()
+
+        def _cli() -> str:
+            # The lookup reads the AppImage mount, so it stays off the event loop.
+            assert threading.get_ident() != loop_thread
+            return "/opt/kc/bin/kirocrew"
+
+        monkeypatch.setattr("kiro_crew.sandbox._bundled_cli_invocation", _cli)
         resp = await hc.api_cloud_preflight(
             _req("GET", "/api/cloud/preflight", state=_state(tmp_path))
         )

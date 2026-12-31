@@ -585,3 +585,34 @@ async def test_a_failed_read_is_retried_on_the_next_tick(
     monkeypatch.setattr(watch, "_read", tab.read)
     watch.ensure_watch(state, "tunes-1")
     await async_wait_until(lambda: len(env.sent) == 1, describe=lambda: f"{env.sent}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shown", [False, True])
+async def test_a_watch_recipe_that_runs_makes_it_another_page(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, shown: bool
+) -> None:
+    marks: list[str] = []
+    hub = hub_mod.get_live_hub()
+
+    async def _shown(*_a: Any) -> bool:
+        return shown
+
+    async def _run(*_a: Any) -> dict[str, Any]:
+        marks.append(hub.page_mark("tunes-1"))
+        return {"ok": True}
+
+    async def _tab(*_a: Any) -> Any:
+        return SimpleNamespace()
+
+    state = _state(**{"tunes-1": "tunes"})
+    recipe = SimpleNamespace(name="skip-ads")
+    monkeypatch.setattr(watch, "_read", _Tab([PLAYING]).read)
+    monkeypatch.setattr(watch, "_watch_recipes", lambda _app: (recipe,))
+    monkeypatch.setattr(browser_media, "own_tab_context", _tab)
+    monkeypatch.setattr(watch.recipes, "first_target_shown", _shown)
+    monkeypatch.setattr(watch.recipes, "run", _run)
+    before = hub.page_mark("tunes-1")
+    assert await watch._tick(state, hub, "tunes-1", SITES, "tunes", (recipe,))
+    after = hub.page_mark("tunes-1")
+    assert (after != before) is shown and marks == ([after] if shown else [])

@@ -8,6 +8,8 @@
  * tab's own observer on this key when it mounts.
  */
 import { useQuery } from '@tanstack/react-query'
+import { asFrontRead, gatedRead } from '../../api/readGate'
+import { featurePreviewLockKnown } from '../../utils/editionLocks'
 import type { AllSettingsRecord, SchemaEntry } from './resolveSettingRef'
 
 interface RawSchemaEntry {
@@ -26,7 +28,11 @@ interface RawSchemaEntry {
 }
 
 export async function fetchConfigSchema(): Promise<Map<string, SchemaEntry>> {
-  const res = await fetch('/api/config/schema')
+  const read = () => gatedRead('/api/config/schema', undefined, () => fetch('/api/config/schema'))
+  // Fronted while this browser has never heard the preview locks it carries: the first chat
+  // of a page waits for them (utils/editionLocks). Later nobody waits for this half megabyte,
+  // so it does not go ahead of the open chat's own reads.
+  const res = await (featurePreviewLockKnown() ? read() : asFrontRead(read))
   if (!res.ok) throw new Error(`Config schema fetch failed: ${res.status}`)
   const json = (await res.json()) as { entries: RawSchemaEntry[] }
   const map = new Map<string, SchemaEntry>()

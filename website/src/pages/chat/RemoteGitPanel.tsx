@@ -118,13 +118,13 @@ function RemoteGitView({ slot, name }: { slot: string; name: string }) {
   const diffId = `${useId()}-diff`
   const status = useQuery({
     queryKey: [...remoteKey(slot), 'git', 'status'],
-    queryFn: () => api.chatSlotEnvironmentGit(slot, 'git_status'),
+    queryFn: ({ signal }) => api.chatSlotEnvironmentGit(slot, 'git_status', undefined, undefined, signal),
     retry: false,
     staleTime: 10_000,
   })
   const log = useQuery({
     queryKey: [...remoteKey(slot), 'git', 'log'],
-    queryFn: () => api.chatSlotEnvironmentGit(slot, 'git_log'),
+    queryFn: ({ signal }) => api.chatSlotEnvironmentGit(slot, 'git_log', undefined, undefined, signal),
     retry: false,
     staleTime: 30_000,
     enabled: !!status.data?.git,
@@ -139,9 +139,7 @@ function RemoteGitView({ slot, name }: { slot: string; name: string }) {
   const selectedFrom = openIndex >= 0 && listed[openIndex].code.includes('R') ? listed[openIndex].from : undefined
   const diff = useQuery({
     queryKey: [...remoteKey(slot), 'git', 'diff', selected, selectedFrom ?? null],
-    queryFn: () => selectedFrom
-      ? api.chatSlotEnvironmentGit(slot, 'git_diff', selected ?? '.', selectedFrom)
-      : api.chatSlotEnvironmentGit(slot, 'git_diff', selected ?? '.'),
+    queryFn: ({ signal }) => api.chatSlotEnvironmentGit(slot, 'git_diff', selected ?? '.', selectedFrom, signal),
     retry: false,
     // Re-read on reopen and on return to the tab, as status does: the app's
     // default never goes stale, which would keep a patch the agent has since

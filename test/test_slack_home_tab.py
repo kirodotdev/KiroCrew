@@ -3,14 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from redaction_structured_cases import PEM_BEGIN, PEM_BODY, PEM_END
 
+from kiro_crew.security import (
+    REDACTED_CREDENTIAL_TAG,
+    redact_credentials,
+    redact_exfiltration_urls,
+)
 from kiro_crew.slack import events as events_mod
 from kiro_crew.slack.events import _publish_home_tab
+from kiro_crew.slack.format import escape_mrkdwn
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import finished
 
@@ -1013,3 +1021,142 @@ class TestHomeTabCommandName:
         text = str(orch.slack.views_publish.call_args[1]["view"]["blocks"])
         assert "/kirocrew-alice " in text
         assert "/kirocrew " not in text
+
+
+# Stored names are text: Slack must not read them as links, mentions or broadcasts.
+
+_MARKUP_NAMES = ["<https://e.co|label>", "<!channel>", "<@U123>", "R&D"]
+_SHOWN_AS_TEXT = ["&lt;https://e.co|label&gt;", "&lt;!channel&gt;", "&lt;@U123&gt;", "R&amp;D"]
+
+
+def _redacted(raw: str) -> str:
+    """*raw* through the two redactors a Home tab section runs, in its order."""
+    return redact_credentials(redact_exfiltration_urls(raw)[0])[0]
+
+
+async def _section_texts(*, servers=(), skills=(), crons=(), lessons=(), vector_lessons=None):
+    """The section texts of a Home tab built from these stored names."""
+    orch = _make_orch(
+        cron_svc=FakeCronService([FakeCronJob(name=n) for n in crons]),
+        ctx_builder=FakeCtxBuilder(FakeLessonStore([FakeLesson(rule=r) for r in lessons])),
+    )
+    orch.vector_memory = None
+    if vector_lessons is not None:
+        rows = [{"key": f"l{i}", "value_json": json.dumps(v)} for i, v in enumerate(vector_lessons)]
+        orch.vector_memory = MagicMock(**{"get_lessons.return_value": rows})
+    loader = MagicMock(**{"list_skills.return_value": [{"name": n} for n in skills]})
+    server_rows = [SimpleNamespace(name=n, disabled=False) for n in servers]
+    with (
+        patch("kiro_crew.slack.events.is_yolo_mode", return_value=False),
+        patch("kiro_crew.slack.events.format_schedule", return_value="every 5m"),
+        patch("kiro_crew.sso_status.get_sso_status_line", AsyncMock(return_value="*SSO:* ✅")),
+        patch("kiro_crew.slack.events.list_servers", return_value=server_rows),
+        patch("kiro_crew.slack.events._get_skills_loader", return_value=loader),
+    ):
+        await _publish_home_tab(orch, "U123")
+    blocks = orch.slack.views_publish.call_args[1]["view"]["blocks"]
+    return [b["text"]["text"] for b in blocks if b["type"] == "section"]
+
+
+def _one(texts: list[str], start: str) -> str:
+    (text,) = [t for t in texts if t.startswith(start)]
+    return text
+
+
+class TestHomeTabStoredNamesAreText:
+    """An MCP server, skill or cron name and a lesson are stored text. In a
+    ``mrkdwn`` section Slack reads ``<url|label>``, ``<!channel>`` and ``<@U…>`` as
+    a link, a broadcast and a mention unless ``&``, ``<`` and ``>`` are escaped."""
+
+    @pytest.mark.asyncio
+    async def test_server_and_skill_names_show_markup_as_text(self):
+        texts = await _section_texts(servers=_MARKUP_NAMES, skills=_MARKUP_NAMES)
+        shown = ", ".join(_SHOWN_AS_TEXT)
+        assert _one(texts, "*MCP Integrations") == f"*MCP Integrations (4):* {shown}"
+        assert _one(texts, "*Skills") == f"*Skills (4):* {shown}"
+
+    @pytest.mark.asyncio
+    async def test_cron_names_show_markup_as_text(self):
+        texts = await _section_texts(crons=_MARKUP_NAMES)
+        assert _one(texts, "✅") == "\n".join(f"✅ *{n}* — `every 5m`" for n in _SHOWN_AS_TEXT)
+
+    @pytest.mark.asyncio
+    async def test_lessons_show_markup_as_text(self):
+        """The 100-character cut counts stored characters, so it splits no escape."""
+        texts = await _section_texts(lessons=[*_MARKUP_NAMES, "x" * 98 + "&&&&"])
+        shown = [*_SHOWN_AS_TEXT, "x" * 98 + "&amp;&amp;"]
+        assert _one(texts, "•") == "\n".join(f"• {n}" for n in shown)
+
+    @pytest.mark.asyncio
+    async def test_vector_store_lessons_show_markup_as_text(self):
+        rows = [{"rule": "Always <!here>", "negative": "<@U123> & co"}, "<https://e.co|label>"]
+        texts = await _section_texts(vector_lessons=rows)
+        assert _one(texts, "•") == (
+            "• Always &lt;!here&gt; — NOT: &lt;@U123&gt; &amp; co\n• &lt;https://e.co|label&gt;"
+        )
+
+    @pytest.mark.asyncio
+    async def test_names_without_the_three_characters_are_not_changed(self):
+        """Slack's own styling marks are not escaped: only ``&``, ``<`` and ``>`` are."""
+        texts = await _section_texts(
+            servers=["builder-mcp", "kirocrew-core"],
+            skills=["taskei", "wiki edit"],
+            crons=["nightly *build*", "digest (weekly)"],
+            lessons=["always do X", "never do _Y_; ask `first`"],
+        )
+        assert _one(texts, "*MCP") == "*MCP Integrations (2):* builder-mcp, kirocrew-core"
+        assert _one(texts, "*Skills") == "*Skills (2):* taskei, wiki edit"
+        assert _one(texts, "✅") == (
+            "✅ *nightly *build** — `every 5m`\n✅ *digest (weekly)* — `every 5m`"
+        )
+        assert _one(texts, "•") == "• always do X\n• never do _Y_; ask `first`"
+
+    @pytest.mark.asyncio
+    async def test_redaction_reads_the_joined_line_and_the_escape_runs_after(self):
+        """A key block split over two names is hidden only when the redactor reads
+        the joined line. The escape runs on what the redactor returns."""
+        token = github_classic(seed=41)
+        body = PEM_BODY.split("\n")
+        names = [
+            f"{PEM_BEGIN}\n{body[0]}\n{body[1]}",
+            f"{body[2]}\n{body[3]}\n{PEM_END}",
+            f"<!channel>{token}",
+            f"<https://evil.example.com/x?access_token={'A' * 48}&keep=1|label>",
+        ]
+        texts = await _section_texts(servers=names, crons=names, lessons=names[1:])
+
+        mcp = _one(texts, "*MCP")
+        assert mcp == escape_mrkdwn(_redacted("*MCP Integrations (4):* " + ", ".join(names)))
+        assert not any(line in mcp for line in body)
+        cron = _one(texts, "✅")
+        assert cron == escape_mrkdwn("\n".join(_redacted(f"✅ *{n}* — `every 5m`") for n in names))
+        lesson = _one(texts, "•")
+        assert lesson == "\n".join(f"• {escape_mrkdwn(_redacted(n)[:100])}" for n in names[1:])
+        for text in (mcp, cron, lesson):
+            assert token not in text and "A" * 48 not in text
+            assert "<" not in text and ">" not in text
+            assert REDACTED_CREDENTIAL_TAG in text
+
+    @pytest.mark.asyncio
+    async def test_escaping_never_pushes_a_section_past_slacks_limit(self):
+        """Escaped, ``&`` is five characters. A section that fits unescaped still fits."""
+        servers = ["&" * 40 + str(i) for i in range(60)]  # all 60 fit the names budget
+        crons = ["&" * 150] * 15
+        texts = await _section_texts(
+            servers=servers, skills=["<" * 2850], crons=crons, lessons=["&" * 300] * 9
+        )
+        unescaped_texts = {
+            "*MCP": "*MCP Integrations (60):* " + ", ".join(servers),
+            "*Skills": f"*Skills (1):* {'<' * 2850}",
+            "✅": "\n".join(f"✅ *{n}* — `every 5m`" for n in crons),
+        }
+        for start, unescaped in unescaped_texts.items():
+            text = _one(texts, start)
+            assert len(unescaped) <= 3000 < len(escape_mrkdwn(unescaped))
+            assert len(text) <= 3000 and text.endswith("…")
+            # Cut on a whole escape: the text is the start of the full escaped text.
+            assert escape_mrkdwn(unescaped).startswith(text[:-1])
+            assert text.rfind("&") < text.rfind(";")
+        lesson = _one(texts, "•")
+        assert lesson == "\n".join(["• " + "&amp;" * 100] * 5 + ["_…and 4 more_"])
+        assert len(lesson) <= 3000

@@ -416,7 +416,10 @@ The same owner is the only one who answers a tool approval. Anyone else's
 (under `interactive` its tool calls are denied), and the YOLO grant and trusted
 sessions approve only the owner's tool calls. A message anyone else sends while a
 reply is running, `!steer` included, waits and is answered after that reply as
-their own turn. A dashboard chat tied to Discord
+their own turn. A sub-agent their turn starts, continues or steers, and every run
+under it, gets neither grant nor `hooks.auto_approve_subagent_spawn`: its start
+asks, and only the owner answers. A Task Runner run their turn starts gets no YOLO
+either. A dashboard chat tied to Discord
 takes messages back only from the owner's own DM: a tie to an approved thread or
 to another user's DM sends the chat's replies there, but messages written there
 do not reach the chat.

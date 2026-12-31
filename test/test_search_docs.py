@@ -55,8 +55,8 @@ def test_search_docs_says_where_the_default_approval_mode_is_set():
     d = mcp_guide.search_docs("default approval mode")
     lines = [ln for r in d["results"] for ln in r["lines"]]
     row = next(ln for ln in lines if "`dashboard.default_approval_mode`" in ln)
-    # Set with the chat picker's All chats pill, named before the cut.
-    assert "All chats" in row
+    # Set in Settings > Chat > Sessions, named before the cut.
+    assert "Default Approval Mode" in row
 
 
 def test_the_config_page_says_a_key_has_no_control_before_the_line_cut():
@@ -181,7 +181,7 @@ def test_the_prompt_sends_a_withheld_grant_question_to_the_page_that_answers_it(
     from pathlib import Path
 
     prompt = (Path(mcp_guide.__file__).parent / "config" / "prompt.md").read_text("utf-8")
-    (bullet,) = [ln for ln in prompt.splitlines() if ln.startswith("- **Your agent config is")]
+    (bullet,) = [ln for ln in prompt.splitlines() if "rebuilds your agent config" in ln]
     assert "`allowedTools`" in bullet and "`autoApprove`" in bullet
     query = bullet.split('`search_docs` "', 1)[1].split('"', 1)[0]
     top, *_rest = mcp_guide.search_docs(query)["results"]

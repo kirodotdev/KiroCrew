@@ -14,7 +14,10 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import OPTIMIZER_INSTRUCTIONS_MAX_CHARS
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
-from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+from kiro_crew.dashboard.handlers._shared import (
+    require_owner_dashboard_request,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.optimizer_prompt import (
     OPTIMIZER_DEFAULT_INSTRUCTIONS,
     OPTIMIZER_FRAMING,
@@ -23,7 +26,7 @@ from kiro_crew.dashboard.handlers.optimizer_prompt import (
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.image_refs import strip_image_refs
-from kiro_crew.llm_helpers import _steer_host_deny
+from kiro_crew.llm_helpers import AcpTimeoutError, _steer_host_deny, unfinished_turn_error
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
 from kiro_crew.security import (
     contains_injection,
@@ -211,6 +214,20 @@ def _build_pasted_content_block(pastes: object, referenced_seqs: set[str], nonce
     return "\n".join(lines)
 
 
+def _sent_no_result(event: object) -> bool:
+    """Whether a completion event is flagged as one the session layer made with no backend result.
+
+    The flags are ``synthetic_completion`` and ``tool_interrupted``. Only the boolean ``True``
+    counts: an absent attribute, ``False`` and a mock's truthy attribute do not. The stop
+    reason is not read: a turn the session layer ends with a stop reason of its own is
+    ``unfinished_turn_error``'s to classify.
+    """
+    return (
+        getattr(event, "synthetic_completion", False) is True
+        or getattr(event, "tool_interrupted", False) is True
+    )
+
+
 async def handle_optimizer_instructions(request: web.Request) -> web.Response:
     """GET /api/optimizer/instructions — what Settings needs to edit the instructions.
 
@@ -231,7 +248,16 @@ async def handle_optimizer_instructions(request: web.Request) -> web.Response:
 
 
 async def handle_optimize(request: web.Request) -> web.Response:
-    """POST /api/optimizer/optimize — rewrite a prompt using session context."""
+    """POST /api/optimizer/optimize — rewrite a prompt using session context.
+
+    A dashboard session that is not the owner's (a messaging allow-list link) is
+    refused before the body is read: it cannot send a chat message, so it has no
+    draft to rewrite, and the rewrite runs on the owner's model session. An app
+    token and an internal caller pass, under the controls they already have.
+    """
+    owner_denied = await require_owner_for_dashboard_caller(request, "optimizer.optimize")
+    if owner_denied is not None:
+        return owner_denied
     state: DashboardState = request.app["state"]
     try:
         data = await request.json()
@@ -381,6 +407,17 @@ async def handle_optimize(request: web.Request) -> web.Response:
                         )
                         await client.reject_tool(event.request_id)
                     elif event.kind == EVENT_COMPLETE:
+                        # A rewrite the backend never finished, cut at a limit or
+                        # sent no result for can stop in the middle of the prompt.
+                        # It is a failure: the arm below answers 502, on which the
+                        # composer keeps the draft.
+                        unfinished = unfinished_turn_error(event, text, limits_fail=True)
+                        if unfinished is None and _sent_no_result(event):
+                            unfinished = AcpTimeoutError(
+                                text, message="The backend sent no result for the rewrite"
+                            )
+                        if unfinished is not None:
+                            raise unfinished
                         break
                 # kiro-cli's [STEERING steer-…] ack is protocol, not the rewrite.
                 from kiro_crew.messaging.driver import strip_steering_markers

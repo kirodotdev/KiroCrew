@@ -286,7 +286,7 @@ export function useVirtualChat<T>(
     shift.rebasedInRenderRef.current = true
     if (windowRange.start !== target.start || windowRange.end !== target.end) setWindowRange(() => target)
   }
-  useTailAppendMount({ items, getKey, itemCount, overscan, sessionId, windowRange, setWindowRange, resolveWindowRange, scrollerRef, shift, follow })
+  useTailAppendMount({ itemCount, overscan, sessionId, windowRange, setWindowRange, resolveWindowRange, scrollerRef, shift, follow })
   // The committed-window mirror advances at COMMIT, right after the shift
   // capture's own baseline mirror and for the same reason: a discarded
   // concurrent attempt advancing it in render made the committing attempt's
@@ -402,7 +402,7 @@ export function useVirtualChat<T>(
       // something this refactor should quietly change.
       const cached = heightIndex.readMeasured(i)
       const height = cached !== undefined ? Math.max(cached, 1) : estimatedHeight
-      out.push({ data: it, index: i, key, mounted: true, height })
+      out.push({ data: it, index: i, key, mounted: true, height, ...(i < start || i >= end ? { offWindow: true as const } : undefined) })
     }
     if (!isSticky) {
       // Fast path: only the contiguous mounted window.

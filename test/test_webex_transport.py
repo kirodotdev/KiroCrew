@@ -291,3 +291,175 @@ class _FakeClient:
 
     async def list_messages(self, query: str) -> list[dict]:
         return []
+
+
+_BOT = "BOT_PERSON"
+_SECRET_TEXT = "the quarterly numbers are in"
+
+
+class _NoIdClient:
+    """A client stand-in with no ``bot_person_id`` attribute at all."""
+
+
+def _client_with_bot_id(bot_id: object) -> FakeClient:
+    client = FakeClient()
+    client.bot_person_id = bot_id  # type: ignore[attr-defined]
+    return client
+
+
+def _space_message(**kw: object) -> WebexInbound:
+    fields: dict = {
+        "person_email": "kyle@example.com",
+        "room_id": "ROOM",
+        "text": _SECRET_TEXT,
+        "room_type": "group",
+    }
+    fields.update(kw)
+    return WebexInbound(**fields)
+
+
+class TestUnmentionedGroupAudit:
+    """A space message without the bot's @mention is recorded and still dispatched."""
+
+    @staticmethod
+    async def _receive(
+        inbound: WebexInbound,
+        client: object,
+        audit_error: Exception | None = None,
+        warm: bool = True,
+    ) -> tuple[list[WebexInbound], list[InboundMessage], list[dict]]:
+        dispatched: list[WebexInbound] = []
+        seen: list[InboundMessage] = []
+
+        async def dispatch(got: WebexInbound) -> None:
+            dispatched.append(got)
+
+        t = WebexTransport(
+            client,  # type: ignore[arg-type]
+            allowed_emails=["kyle@example.com"],
+            dispatch=dispatch,
+            allow_group_rooms=True,
+            allowed_room_ids=["ROOM"],
+        )
+        authorize = t.authorize
+        t.authorize = lambda msg: seen.append(msg) or authorize(msg)  # type: ignore[method-assign]
+        # ``create=True``: the audit-log accessor must not even be asked for while
+        # the log is not warm, and that has to read as a failed assertion, not as
+        # a missing name, on a tree that lacks the check.
+        with (
+            patch("kiro_crew.webex.transport.sel") as mock_sel,
+            patch("kiro_crew.webex.transport.sel_is_warm", create=True, return_value=warm),
+        ):
+            mock_sel.return_value.log_api_access.side_effect = audit_error
+            await t.receive(inbound)
+        if not warm:
+            assert mock_sel.call_count == 0, "sel() was called while the audit log is not warm"
+        return (
+            dispatched,
+            seen,
+            [c.kwargs for c in mock_sel.return_value.log_api_access.call_args_list],
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mentioned", [(), ("SOMEONE_ELSE",)])
+    async def test_one_line_is_written_and_the_message_is_dispatched(
+        self, mentioned: tuple[str, ...]
+    ) -> None:
+        inbound = _space_message(mentioned_people=mentioned)
+        dispatched, _, lines = await self._receive(inbound, _client_with_bot_id(_BOT))
+        assert dispatched == [inbound]
+        assert lines == [
+            {
+                "caller": "webex",
+                "operation": "webex_transport.receive",
+                "outcome": "delivered_without_bot_mention",
+                "source": "webex",
+                "resources": "room_type=group room=ROOM",
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_line_carries_no_message_text_and_no_email(self) -> None:
+        inbound = _space_message(file_urls=("https://example.invalid/contents/1",))
+        _, _, lines = await self._receive(inbound, _client_with_bot_id(_BOT))
+        assert len(lines) == 1
+        written = " ".join(str(v) for v in lines[0].values())
+        assert _SECRET_TEXT not in written
+        assert "kyle@example.com" not in written
+        assert "example.invalid" not in written
+
+    @pytest.mark.asyncio
+    async def test_a_failing_audit_write_does_not_stop_the_dispatch(self) -> None:
+        inbound = _space_message()
+        dispatched, _, lines = await self._receive(
+            inbound, _client_with_bot_id(_BOT), audit_error=RuntimeError("audit is down")
+        )
+        assert len(lines) == 1  # the write was tried, and it raised
+        assert dispatched == [inbound]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "inbound",
+        [
+            _space_message(mentioned_people=(_BOT,)),
+            _space_message(mentioned_people=("SOMEONE_ELSE", _BOT)),
+            _space_message(room_type="direct"),
+            _space_message(text="", card_inputs={}),
+            _space_message(text="", card_inputs={"kc": "approve"}),
+        ],
+        ids=["bot-mentioned", "bot-among-others", "direct-room", "empty-press", "card-press"],
+    )
+    async def test_no_line_when_the_rule_does_not_apply(self, inbound: WebexInbound) -> None:
+        dispatched, _, lines = await self._receive(inbound, _client_with_bot_id(_BOT))
+        assert lines == []
+        assert dispatched == [inbound]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "client",
+        [_client_with_bot_id(""), _client_with_bot_id(None), FakeClient(), _NoIdClient()],
+        ids=["empty-id", "none-id", "fake-client-without-id", "bare-object"],
+    )
+    async def test_an_unknown_bot_id_writes_no_line_and_still_dispatches(
+        self, client: object
+    ) -> None:
+        inbound = _space_message()
+        dispatched, _, lines = await self._receive(inbound, client)
+        assert lines == []
+        assert dispatched == [inbound]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mentioned", [(), ("SOMEONE_ELSE",)])
+    async def test_a_cold_audit_log_is_not_built_on_the_loop_and_the_message_is_dispatched(
+        self, mentioned: tuple[str, ...]
+    ) -> None:
+        """Building the log reads files; on the event loop that stalls every session."""
+        inbound = _space_message(mentioned_people=mentioned)
+        dispatched, _, lines = await self._receive(inbound, _client_with_bot_id(_BOT), warm=False)
+        assert lines == []
+        assert dispatched == [inbound]
+
+    @pytest.mark.asyncio
+    async def test_a_refused_sender_gets_only_the_denial_line(self) -> None:
+        inbound = _space_message(person_email="stranger@example.com")
+        dispatched, _, lines = await self._receive(inbound, _client_with_bot_id(_BOT))
+        assert dispatched == []
+        assert [line["operation"] for line in lines] == ["webex_transport.authorize"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mentioned", [(), ("SOMEONE_ELSE",), (_BOT,)])
+    async def test_the_neutral_message_is_built_as_before(self, mentioned: tuple[str, ...]) -> None:
+        """The audit reads the mention; it does not change what ``receive`` builds."""
+        inbound = _space_message(mentioned_people=mentioned, parent_id="PARENT")
+        _, seen, _ = await self._receive(inbound, _client_with_bot_id(_BOT))
+        assert seen == [
+            InboundMessage(
+                channel_type="webex",
+                user_id="kyle@example.com",
+                conversation_id="ROOM",
+                text=_SECRET_TEXT,
+                thread_id="PARENT",
+                attachments=[],
+                is_mention=bool(mentioned),
+            )
+        ]

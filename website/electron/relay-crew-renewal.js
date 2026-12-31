@@ -33,9 +33,9 @@ const UNAUTHORIZED_WINDOW_MS = 30_000;
 const REFUSED_STATUSES = Object.freeze([401, 403]);
 
 /**
- * Refusals that stop renewal with no automatic retry: none of them changes
- * until the person acts (the grant, the account, the sign-in, the settings or
- * the Crew coming back online). Only UNREACHABLE, SERVICE_ERROR and
+ * Refusals that stop renewal with no retry here: none of them changes until
+ * the person acts (the grant, the account, the sign-in or the settings), except
+ * CREW_OFFLINE, which relay-crew-open.js retries. Only UNREACHABLE, SERVICE_ERROR and
  * BAD_ANSWER back off and retry, and THROTTLED retries once first.
  */
 const STOP_REFUSALS = Object.freeze([
@@ -192,6 +192,17 @@ function createRelayCrewRenewal({ endpointId, mint, holder, onOutcome, log, rand
       if (h && !hidden) hiddenRenewals = 0;
       hidden = !!h;
       if (!hidden && parked && !stopped) { parked = false; runMint(); }
+    },
+    /** The dashboard's bell reads this Crew while its pane is hidden: renewal does not
+     *  park, and a parked one mints first. Resolves whether a token is there to use. */
+    async keepFresh() {
+      if (stopped) return false;
+      hiddenRenewals = 0;
+      // A mint already running may be replacing a token that has run out.
+      if (inFlight) return (await inFlight).ok;
+      if (!parked) return true;
+      parked = false;
+      return (await runMint()).ok;
     },
     stop: () => finish(OUTCOME.STOPPED),
     isStopped: () => stopped,

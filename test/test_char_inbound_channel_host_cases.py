@@ -1,4 +1,4 @@
-"""Characterization: the channel host ``events_poll`` shim cases the matrix found unpinned.
+"""Characterization: the channel host events shim cases the matrix found unpinned.
 
 Event-routing plan, Phase 0, matrix ``inbound.md`` section CH. Each test pins what
 ``main`` does today for one row (its id opens the docstring), so the Phase 2b
@@ -9,6 +9,7 @@ is a stand-in.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -56,23 +57,36 @@ def _server_entry() -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_the_long_poll_asks_the_server_to_wait_twenty_seconds(tmp_path: Path) -> None:
-    """CH-02: a poll is ``events_poll`` with ``timeoutMs`` 20,000 and a 50 s call bound."""
+async def test_an_open_streams_from_the_saved_cursor_with_a_fifteen_second_heartbeat(
+    tmp_path: Path,
+) -> None:
+    """CH-02: a read is ``events/stream`` for ``message.received`` from the saved
+    cursor, asking a 15 s heartbeat; three missed ones (45 s) end it as dead."""
     asked: list[tuple[str, dict[str, Any], float]] = []
 
     class Client:
-        async def call_tool(self, name: str, args: dict[str, Any], timeout: float) -> Any:
-            asked.append((name, args, timeout))
-            return {"events": [], "cursor": "0"}
+        @contextlib.asynccontextmanager
+        async def stream(self, method: str, params: dict[str, Any], idle: Any) -> Any:
+            asked.append((method, params, idle()))
+
+            async def frames() -> Any:
+                yield {"id": 1, "result": {"resultType": "complete"}}
+
+            yield frames()
 
     async def take(event: dict[str, Any]) -> bool:
         return True
 
-    s = _shim(shim.CursorStore(tmp_path / "c.json"), take)
-    assert s.timeout_ms == shim.POLL_TIMEOUT_MS == 20_000
-    await s._poll(Client(), s.event_name, s.cursor, s.timeout_ms)
+    store = shim.CursorStore(tmp_path / "c.json")
+    store.save("momo", "41")
+    s = _shim(store, take)
+    assert await s._stream(Client()) is True
     assert asked == [
-        ("events_poll", {"name": "message.received", "cursor": "0", "timeoutMs": 20_000}, 50.0)
+        (
+            "events/stream",
+            {"name": "message.received", "cursor": "41", "heartbeatMs": 15_000},
+            45.0,
+        )
     ]
 
 

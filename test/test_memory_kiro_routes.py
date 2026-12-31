@@ -126,6 +126,7 @@ async def test_the_owner_reads_through_the_engine(
     [
         "teammate",
         "relayed",
+        "fronted",
         "tailnet",
         "unnamed",
         "app",
@@ -150,9 +151,10 @@ async def test_a_caller_who_is_not_the_owner_here_learns_nothing(
         request = make_request(
             state, path, owner=True, owner_subject="U_TEAMMATE", session="", match_info=match
         )
-    elif caller in ("relayed", "tailnet", "unnamed"):
+    elif caller in ("relayed", "fronted", "tailnet", "unnamed"):
         provenance = {
             "relayed": Provenance.KIRO_RELAY,
+            "fronted": Provenance.TRUSTED_FRONT,
             "tailnet": Provenance.TAILSCALE_SERVE,
             "unnamed": Provenance.NONE,
         }[caller]

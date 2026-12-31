@@ -34,6 +34,7 @@ import kiro_crew.executors as ex
 from kiro_crew import security
 from kiro_crew.subprocess_pool import SubprocessPoolUnavailable
 from kiro_crew.subprocess_pool.executor import proc_syscall
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
@@ -463,11 +464,11 @@ def test_the_child_answers_identically_to_in_process_resolution(tmp_path) -> Non
     target = tmp_path / "real"
     target.mkdir()
     link = tmp_path / "alias"
-    link.symlink_to(target, target_is_directory=True)
+    make_dir_link(link, target)
     deep = tmp_path / "store" / "inner"
     deep.mkdir(parents=True)
     into_store = tmp_path / "into_store"
-    into_store.symlink_to(deep, target_is_directory=True)
+    make_dir_link(into_store, deep)
     candidates = [
         str(link / "id_rsa"),
         str(tmp_path / "missing"),
@@ -723,7 +724,7 @@ def test_outside_a_bounded_call_the_resolver_never_asks_the_pool(monkeypatch, tm
     monkeypatch.setattr(security.paths, "path_resolve_executor", _never)
     security._home_targets_cache.clear()
     link = tmp_path / "link"
-    link.symlink_to(tmp_path)
+    make_dir_link(link, tmp_path)
     try:
         assert security.paths._outside_bounded_call()
         assert security._resolved_spellings(str(link)) == security.paths._resolved_spellings_inline(

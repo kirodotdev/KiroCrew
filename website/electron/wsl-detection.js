@@ -18,6 +18,25 @@ const { windowsSystemToolPaths } = require("./windows-port");
  */
 const SAFE_DISTRO_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,254}$/;
 
+const WSL_HELPER_DISTRO_NAMES = new Set([
+  "docker-desktop",
+  "docker-desktop-data",
+  "rancher-desktop",
+  "rancher-desktop-data",
+  "podman-machine-default",
+  "podman-net-usermode",
+]);
+
+/**
+ * Container tools register internal distros that are not user environments.
+ *
+ * @param {string} name
+ * @returns {boolean}
+ */
+function isWslHelperDistroName(name) {
+  return WSL_HELPER_DISTRO_NAMES.has(name.toLowerCase());
+}
+
 /**
  * Validate that a distribution name conforms to safe identifier rules.
  *
@@ -150,7 +169,7 @@ function parseWslListOutput(stdout) {
     }
 
     const name = tokens[0];
-    if (!isValidDistroName(name)) {
+    if (!isValidDistroName(name) || isWslHelperDistroName(name)) {
       continue;
     }
 

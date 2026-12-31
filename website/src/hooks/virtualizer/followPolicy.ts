@@ -90,6 +90,14 @@ export interface FollowState {
   pinCascadeUntilRef: Ref<number>
   detachSmoothAbort: () => void
   releaseFollowBaseline: (el: HTMLDivElement) => void
+  /** The scroller's box lost its height (see restOnShownBox). */
+  noteHiddenBox: () => void
+  /** The shown box is placed by somebody else, or it shows another chat. */
+  forgetHiddenBox: () => void
+  /** First look at a box that was hidden: a follower rests on what it shows. */
+  restOnShownBox: (el: HTMLDivElement) => void
+  /** Ms left on scroll intent that no scroll event has answered yet, else 0. */
+  scrollIntentLeft: () => number
   writeScrollTop: WriteScrollTop
   getFollow: () => boolean
   /** Hardware scroll intent (wheel / touch / scrollbar grab / scrolling key).
@@ -286,6 +294,41 @@ export function useFollowState(followOutput: boolean): FollowState {
   const lastObservedTopRef = useRef<number>(-1)
   // Deadline for cascade-extended pin suppression — see pinSuppressedNow.
   const pinCascadeUntilRef = useRef<number>(0)
+
+  // How long scroll intent whose scroll event has not dispatched yet still holds
+  // (ms, 0 when there is none): an upward input or a pointer on the scrollbar.
+  const scrollIntentLeft = useCallback((): number => scrollIntentPending(
+    performance.now(), Math.max(lastUpwardInputAtRef.current, lastGrabInputAtRef.current), lastScrollEventAtRef.current, SCROLL_SETTLE_MS,
+  ), [])
+
+  // A hidden box (`display: none` around the pane) reads scrollTop 0 and takes
+  // no write, and comes back at its old offset. So whatever was recorded while
+  // it was hidden is not where the reader rests: judged against it, the old
+  // offset reads as the reader's own scroll and releases follow. Whoever judges
+  // the shown box first calls this first, and rests a follower on what it
+  // shows. That is not always the resize observer: a commit that shows the pane
+  // runs its layout effects before any observer.
+  //
+  // `rested` is the offset a follower rested at when the box was hidden. A reader
+  // already scrolling up as the box comes back can have moved what it shows, so
+  // they are judged from there, and their scroll lets go. The whole note is null
+  // while the box is on screen: left behind, it would take a later scroll up for
+  // the first look at a shown box, and keep a reader who has left the end.
+  const hiddenBoxRef = useRef<{ rested: number | null } | null>(null)
+  const noteHiddenBox = useCallback(() => {
+    hiddenBoxRef.current ??= { rested: stickRef.current ? lastWriteTopRef.current : null }
+  }, [])
+  const forgetHiddenBox = useCallback(() => { hiddenBoxRef.current = null }, [])
+  const restOnShownBox = useCallback((el: HTMLDivElement) => {
+    const hidden = hiddenBoxRef.current
+    if (!hidden || scrollerCollapsed(el)) return
+    hiddenBoxRef.current = null
+    if (!stickRef.current) return
+    const top = scrollIntentLeft() > 0 ? Math.max(hidden.rested ?? 0, el.scrollTop) : el.scrollTop
+    lastWriteTopRef.current = top
+    lastWriteClientHRef.current = el.clientHeight
+    lastObservedTopRef.current = top
+  }, [scrollIntentLeft])
 
   // Live follow state for consumers. A stable callback rather than state:
   // `stick` flips inside hot paths (scroll handler, RO callback) where a
@@ -507,6 +550,10 @@ export function useFollowState(followOutput: boolean): FollowState {
     pinCascadeUntilRef,
     detachSmoothAbort,
     releaseFollowBaseline,
+    noteHiddenBox,
+    forgetHiddenBox,
+    restOnShownBox,
+    scrollIntentLeft,
     writeScrollTop,
     getFollow,
     noteHardInput,
@@ -554,7 +601,6 @@ export function usePinning<T>(ctx: {
     lastUserScrollAtRef,
     lastHardInputAtRef,
     lastUpwardInputAtRef,
-    lastGrabInputAtRef,
     lastScrollEventAtRef,
     lastScrollClientHRef,
     lastObservedTopRef,
@@ -566,6 +612,8 @@ export function usePinning<T>(ctx: {
     pinCascadeUntilRef,
     detachSmoothAbort,
     releaseFollowBaseline,
+    restOnShownBox,
+    scrollIntentLeft,
     writeScrollTop,
   } = ctx.follow
   const { settleGateRef, restoreOwnsPosition } = ctx.reading
@@ -637,6 +685,7 @@ export function usePinning<T>(ctx: {
     // evaluation entirely; the visibility-return handler (useVisibilityReplacement) re-places once
     // the box has a real height again.
     if (scrollerCollapsed(el)) return
+    restOnShownBox(el)
     // Scroll intent whose scroll event has not dispatched yet -- an UPWARD
     // wheel/key/touch, or a pointer that landed on the SCROLLBAR and is about
     // to drag: the reader is still on our last write to the pixel, so
@@ -651,11 +700,7 @@ export function usePinning<T>(ctx: {
     // NOT held: a wheel-down at the end, a click on a message, a finger that
     // landed and lifted move nothing and must not stop a reply from being
     // followed (the regression the resting rule fixes).
-    const now = performance.now()
-    const heldFor = Math.max(
-      scrollIntentPending(now, lastUpwardInputAtRef.current, lastScrollEventAtRef.current, SCROLL_SETTLE_MS),
-      scrollIntentPending(now, lastGrabInputAtRef.current, lastScrollEventAtRef.current, SCROLL_SETTLE_MS),
-    )
+    const heldFor = scrollIntentLeft()
     if (heldFor > 0) {
       scheduleHeldPinRetry(heldFor)
       return
@@ -689,9 +734,9 @@ export function usePinning<T>(ctx: {
       lastWriteClientHRef.current = geom.clientHeight
     }
   }, [
-    scrollerRef, writeScrollTop, releaseFollowBaseline,
+    scrollerRef, writeScrollTop, releaseFollowBaseline, restOnShownBox,
     smoothPinActiveRef, lastWriteClientHRef, stickRef, lastWriteTopRef, runActiveRef, settleGateRef,
-    lastUpwardInputAtRef, lastGrabInputAtRef, lastScrollEventAtRef, scheduleHeldPinRetry,
+    scrollIntentLeft, scheduleHeldPinRetry,
   ])
   pinAutoRef.current = pinAuto
 
@@ -715,6 +760,7 @@ export function usePinning<T>(ctx: {
     // -- and read as a user scroll -- the moment the box comes back. Same
     // predicate as pinAuto, deliberately (see scrollerCollapsed).
     if (scrollerCollapsed(el)) return
+    restOnShownBox(el)
     // Gecko clamps scrollTop at the forced layout this commit's geometry reads
     // trigger and delivers the clamp's scroll event a frame later, after the
     // tail has grown back; adopting the clamped position as the reference here,
@@ -781,12 +827,14 @@ export function usePinning<T>(ctx: {
     if (!decision.pin) return
     if (Math.abs(el.scrollTop - decision.target) > 0.5) writeScrollTop(el, decision.target, 'auto', 'pin', 'prepin')
   }, [
-    writeScrollTop, releaseFollowBaseline,
+    writeScrollTop, releaseFollowBaseline, restOnShownBox,
     stickRef, lastHardInputAtRef, pinCascadeUntilRef, lastWriteClientHRef, lastWriteTopRef, runActiveRef, settleGateRef,
     lastUpwardInputAtRef, smoothPinActiveRef,
   ])
 
   const onFollowScroll = useCallback((el: HTMLDivElement, geom: ScrollGeom) => {
+    // The scroll of a reader who moves as the box comes back, before anything else judged it.
+    if (scrollIntentLeft() > 0) restOnShownBox(el)
     // A scroll event that moved the reader OFF our last write retires the
     // in-flight upward intent (see lastScrollEventAtRef): from here on the
     // position IS the reader's answer, and the decisions below read it. One
@@ -1031,7 +1079,7 @@ export function usePinning<T>(ctx: {
     el.style.overflowAnchor = followAnchorMode(stickRef.current)
     lastScrollClientHRef.current = el.clientHeight
   }, [
-    followOutput, pinAuto, detachSmoothAbort, releaseFollowBaseline,
+    followOutput, pinAuto, detachSmoothAbort, releaseFollowBaseline, restOnShownBox, scrollIntentLeft,
     smoothPinActiveRef, lastWriteTopRef, prevSmoothTopRef, lastUserScrollAtRef, lastHardInputAtRef,
     lastUpwardInputAtRef, lastScrollEventAtRef, stickRef, lastObservedTopRef, lastScrollClientHRef, lastWriteClientHRef,
     viewportGrowthAccumRef, readerTravelAccumRef, readerIntentAccumRef, gestureStartGapRef, lastReaderScrollAtRef,

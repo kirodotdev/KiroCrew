@@ -122,6 +122,36 @@ class TestTheRules:
         )
         assert permissions.responsible_app(GATEWAY) == ResponsibleApp(KIND_OTHER_APP, "Kiro Crew")
 
+    @pytest.mark.parametrize(
+        ("program", "parent_image", "started"),
+        [
+            (BUNDLED_PYTHON, DESKTOP_APP, True),
+            # The app runs a backend installed outside its bundle: not provable.
+            (OUTSIDE_PYTHON, DESKTOP_APP, False),
+            # Another app, a shell, or a parent that ended started the gateway.
+            (BUNDLED_PYTHON, EDITOR_APP, False),
+            (BUNDLED_PYTHON, ZSH, False),
+            (BUNDLED_PYTHON, "", False),
+            ("", DESKTOP_APP, False),
+            # One framework Python starting another is no desktop app.
+            (FRAMEWORK_PYTHON_APP, FRAMEWORK_PYTHON_APP, False),
+        ],
+    )
+    def test_another_apps_answer_says_whether_the_desktop_app_started_the_gateway(
+        self, monkeypatch, program, parent_image, started
+    ):
+        install(
+            monkeypatch,
+            {
+                GATEWAY: Proc(program, PARENT, HOLDER),
+                PARENT: Proc(parent_image, HOLDER, HOLDER),
+                HOLDER: Proc(EDITOR_APP, LAUNCHD, HOLDER),
+            },
+        )
+        assert permissions.responsible_app(GATEWAY) == ResponsibleApp(
+            KIND_OTHER_APP, "Some Editor", app_started_gateway=started
+        )
+
     def test_a_terminal_is_found_from_the_processes_it_is_responsible_for(self, monkeypatch):
         # A restarted gateway runs in its own session with no terminal, so the answer
         # comes from the holder's other processes, not from the gateway's own tty.
@@ -367,6 +397,22 @@ class TestTheWireIsClosed:
     def test_anything_else_reads_unknown(self, raw):
         assert from_wire(raw) == ResponsibleApp()
 
+    @pytest.mark.parametrize(
+        ("kind", "raw", "kept"),
+        [
+            (KIND_OTHER_APP, True, True),
+            (KIND_OTHER_APP, 1, False),
+            (KIND_OTHER_APP, "true", False),
+            (KIND_OTHER_APP, None, False),
+            (KIND_TERMINAL, True, False),
+        ],
+    )
+    def test_the_page_hears_of_the_apps_own_gateway_only_when_true(self, kind, raw, kept):
+        sent = {"kind": kind, "name": "App", "app_started_gateway": raw}
+        block = cu_api._normalize_permissions({"responsible": sent})
+        want = {"kind": kind, "name": "App"} | ({"app_started_gateway": True} if kept else {})
+        assert block["responsible"] == want
+
     def test_the_config_route_cleans_what_the_child_printed(self):
         block = cu_api._normalize_permissions(
             {
@@ -420,6 +466,16 @@ class TestTheDoctor:
             "subject": cu_cli.SUBJECT_GATEWAY,
         }
         assert asked == [GATEWAY]
+
+    def test_its_json_keeps_its_three_keys(self, monkeypatch):
+        self._lock(monkeypatch, GATEWAY)
+        reading = ResponsibleApp(KIND_OTHER_APP, "Editor", app_started_gateway=True)
+        monkeypatch.setattr(permissions, "responsible_app", lambda _pid: reading)
+        assert cu_cli._responsible_reading() == {
+            "kind": KIND_OTHER_APP,
+            "name": "Editor",
+            "subject": cu_cli.SUBJECT_GATEWAY,
+        }
 
     def test_with_no_gateway_it_reads_itself(self, monkeypatch):
         asked: list[int] = []

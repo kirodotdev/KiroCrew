@@ -42,6 +42,7 @@ from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards as cards
 from kiro_crew.dashboard.change_cards import CardError, CardStore
 from kiro_crew.dashboard.handlers import change_cards as routes
+from kiro_crew.dashboard.handlers import request_server_page
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
@@ -603,7 +604,9 @@ def test_card_params_carrying_a_credential_or_exfil_link_are_refused():
         assert (exc.value.status, exc.value.code) == (400, "invalid_text")
 
 
-def test_propose_refuses_a_card_whose_params_carry_a_credential(world, tmp_path):
+def test_propose_refuses_a_card_whose_params_carry_a_credential(world, tmp_path, monkeypatch):
+    # The command the entry names need not be on the host.
+    monkeypatch.setattr(request_server_page, "missing_command", lambda entry, server=None: "")
     store = CardStore(tmp_path / "c.json")
 
     async def go(c):
@@ -1224,3 +1227,65 @@ def test_a_dismissed_card_tells_the_crewmate_feed(world, tmp_path, monkeypatch):
 
     assert _run(world, store, go) == 200
     assert told == [SLOT]
+
+
+def _base_build_mcp_add_card(store: CardStore, *, applied: bool) -> dict:
+    """An ``mcp.server`` add card as a build whose add was not mount-only stored it."""
+    params = catalog.validate_params(
+        "mcp.server",
+        {
+            "action": "add",
+            "server": "notes",
+            "entry": {"command": "notes-mcp"},
+            "uses_chat_folder": False,
+        },
+    )
+    before = {"exists": False}
+    preview = catalog.build_preview("mcp.server", params, before, {})
+    # Spelled out literally, so a drift in ``legacy_add_apply`` cannot hide behind itself.
+    preview["apply"] = [
+        {
+            "method": "POST",
+            "path": "/api/mcp/custom",
+            "body": {"servers": {"notes": params["entry"]}, "enable": True},
+        },
+        *preview["apply"][1:],
+    ]
+    rec = store.propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind="mcp.server",
+        params=params,
+        reason="",
+        preview=preview,
+        before=before,
+        context={},
+    )
+    if applied:
+        for i in range(len(preview["apply"])):
+            store.begin_step(rec, revision=rec["revision"], op="apply", index=i)
+            store.record_success(rec, op="apply", index=i, evidence={})
+        store.complete_apply(rec, after={"exists": True}, undo=None, undo_reason=None)
+    return json.loads(json.dumps(rec))
+
+
+def test_an_applied_base_build_mcp_add_card_keeps_the_steps_it_ran_with():
+    rec = _base_build_mcp_add_card(CardStore(None, clock=Clock()), applied=True)
+    rebuilt = cards.rebuild_record(rec)
+    assert rebuilt is not None
+    assert rebuilt["plan"]["apply"] == rec["plan"]["apply"]
+    assert "mount_only" not in rebuilt["plan"]["apply"][0]["body"]
+
+
+def test_an_unrun_base_build_mcp_add_card_runs_the_mount_only_add():
+    rec = _base_build_mcp_add_card(CardStore(None, clock=Clock()), applied=False)
+    rebuilt = cards.rebuild_record(rec)
+    assert rebuilt is not None
+    assert rebuilt["plan"]["apply"][0]["path"] == "/api/mcp/custom"
+    assert rebuilt["plan"]["apply"][0]["body"]["mount_only"] is True
+
+
+def test_an_mcp_add_card_with_any_other_plan_is_still_dropped():
+    rec = _base_build_mcp_add_card(CardStore(None, clock=Clock()), applied=False)
+    rec["plan"]["apply"][0]["body"]["enable"] = False
+    assert cards.rebuild_record(rec) is None
