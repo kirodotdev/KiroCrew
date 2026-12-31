@@ -1101,6 +1101,7 @@ export default function AppDetailPage() {
         {backendRefusedMsg && (
           <ErrorNotice
             message={backendRefusedMsg}
+            messageClassName="max-w-none!"
             askAgent
             onDismiss={() => setBackendRefusedMsg('')}
             className="mb-4 animate-rise"
