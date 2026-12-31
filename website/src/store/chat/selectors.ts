@@ -208,11 +208,17 @@ const TURN_INJECT_DISPATCHED: Readonly<Record<InjectKind, boolean>> = {
   heartbeat: true,
   subagent_health: true,
   terminal_run: true,
+  card_result: true,
   approval_answered: true,
   webhook: true,
 }
 const TURN_INJECT_KINDS: ReadonlySet<unknown> = new Set<string>(
   (Object.keys(TURN_INJECT_DISPATCHED) as InjectKind[]).filter((k) => TURN_INJECT_DISPATCHED[k]),
+)
+/** The kinds above that open a turn of their own; `recovery` and `user_replay` go on with
+ *  the turn above them. Mirrors `TURN_OPENING_INJECT_KINDS` in the same Python file. */
+const TURN_OPENING_INJECT_KINDS: ReadonlySet<unknown> = new Set(
+  [...TURN_INJECT_KINDS].filter((k) => k !== 'recovery' && k !== 'user_replay'),
 )
 /** Roles the continue scans walk past: they are not the conversation's floor.
  *  Mirrors `_is_interrupted` (`src/kiro_crew/dashboard/chat_api/continue_turn.py`) /
@@ -309,10 +315,11 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
       if ((m.meta?.restored === true || putBackHead) && turnAwaitsResume(state, key)) continue
       return false
     }
-    // A heartbeat prompt delivered to an unused chat is the only request there,
-    // so a first turn that fails to start stays resumable from it. Mirrors
-    // `_has_conversation` (`src/kiro_crew/dashboard/chat_handlers.py`).
-    if (m.role === 'inject' && m.content && (m.meta as { injectKind?: unknown } | undefined)?.injectKind === 'heartbeat') return true
+    // A prompt that opened a turn of its own (a webhook's message, a heartbeat)
+    // delivered to an unused chat is the only request there, so a first turn that
+    // was cut stays resumable from it. Mirrors `holds_conversation`
+    // (`src/kiro_crew/dashboard/state_parts/transcript_rows.py`).
+    if (m.role === 'inject' && m.content && TURN_OPENING_INJECT_KINDS.has((m.meta as { injectKind?: unknown } | undefined)?.injectKind)) return true
     if (CONTINUE_SCAN_SKIP.has(m.role)) continue
     if ((m.role === 'user' || m.role === 'assistant') && m.content) {
       // System notices (compaction, session reload) are assistant-role status
@@ -443,6 +450,9 @@ const lastTurnInterrupted = (msgs: readonly ChatMessage[]): boolean => {
     // Stop: Resume would send it to the same refused model again. Mirrors
     // `is_model_unavailable_row` in state_parts/transcript_rows.py.
     if (isModelUnavailable(m) && !sawLaterOpener) return false
+    // A decision card's news is an error row (a Bot's chat draws no
+    // notice row), but no turn ended in it. Mirrors `is_turn_interrupted`.
+    if (m.role === 'error' && m.meta?.notice === 'decision_card_save_failed') continue
     if (m.role === 'error') { sawTrailingError = true; continue }
     // An inject row that DISPATCHED a turn (a queued continuation, a recovery,
     // a synthesis, a cron prompt) opens it exactly as a user row does, so one
@@ -515,13 +525,13 @@ const WAKE_INJECT_KINDS: ReadonlySet<unknown> = new Set<InjectKind>(['cron', 'we
 const RESUME_INJECT_KINDS: ReadonlySet<unknown> = new Set<InjectKind>(['recovery', 'user_replay'])
 
 /** Whether `m` opened a turn no person asked for: a wake-up the chat set for itself
- *  (its inbox ids begin with `sch_` or `schq_`) or a program's message. */
+ *  (its inbox ids begin with `sch_`, `schq_` or `schp_`) or a program's message. */
 const isWakeRow = (m: ChatMessage): boolean => {
   const meta = m.meta as { injectKind?: unknown; inboxDeliveryId?: unknown } | undefined
   if (!m.content) return false
   if (m.role === 'inject') return WAKE_INJECT_KINDS.has(meta?.injectKind)
   const ids = [meta?.inboxDeliveryId].flat()
-  return m.role === 'user' && ids.every(id => typeof id === 'string' && /^schq?_/.test(id))
+  return m.role === 'user' && ids.every(id => typeof id === 'string' && /^sch[qp]?_/.test(id))
 }
 
 /** Whether only wake-ups followed a turn that a restart cut: that turn still waits for

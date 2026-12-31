@@ -391,7 +391,7 @@ def raise_turn_error(
     tags, so no sign-in card is offered.
 
     A signed-out answer that follows a renewal which failed without a refusal is
-    raised as that (``sign_in_not_renewed``): the sign-in is still good. Terminal, so
+    raised as that (``host_auth.renewal_failure``): the sign-in is still good. Terminal, so
     the person reads it at once. Every other error raises as it did.
     """
     from kiro_crew.acp.client import AcpError, _raise_acp_error
@@ -401,10 +401,13 @@ def raise_turn_error(
         _raise_acp_error(error, available_models, backend=backend)
     except AcpError as err:
         if err.sign_in_needed and getattr(runtime, "_kas_sign_in_not_renewed", False) is True:
-            from kiro_crew.agent_sdk.host_auth import KAS_SIGN_IN_NOT_RENEWED
+            from kiro_crew.agent_sdk.host_auth import renewal_failure
 
-            later = AcpError(KAS_SIGN_IN_NOT_RENEWED, transient=False, user_worded=True)
-            later.sign_in_not_renewed = True
+            text, tag = renewal_failure(
+                getattr(runtime, "_kas_organization_blocked", False) is True
+            )
+            later = AcpError(text, transient=False, user_worded=True)
+            setattr(later, tag, True)
             later.raw_detail = raw_error_detail(error)
             # No cause chain, as below.
             raise later from None

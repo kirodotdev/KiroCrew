@@ -115,6 +115,11 @@ _AMBIENT_READ_ALLOWLIST = frozenset(
         # rewrite_agents and fingerprinted as "pool_identity_env" (see
         # test_pool_identity_env_change_invalidates).
         ("pool_identity_env_keys", "config-import:kiro_crew.config.loader"),
+        # Output-NEUTRAL: the fixed agent.env name tables a session's own overlay
+        # filters with. Only a session array passes a session env; the pass never
+        # does (see test_a_pooled_sidecar_never_takes_a_session_env).
+        ("credential_shaped_env_key", "config-import:kiro_crew.config.sections_agent_env"),
+        ("session_env_overlay", "config-import:kiro_crew.config.sections_agent_env"),
     }
 )
 

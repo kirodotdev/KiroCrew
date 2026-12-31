@@ -13,14 +13,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from kiro_crew.computer_use.types import DEFAULT_ATTACH_SCREENSHOT as _CU_DEFAULT_ATTACH_SCREENSHOT
-from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_DEPTH as _CU_DEFAULT_MAX_TREE_DEPTH
-from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_NODES as _CU_DEFAULT_MAX_TREE_NODES
-from kiro_crew.computer_use.types import (
+from kiro_crew.computer_use.types_screenshot import (
+    DEFAULT_ATTACH_SCREENSHOT as _CU_DEFAULT_ATTACH_SCREENSHOT,
+)
+from kiro_crew.computer_use.types_screenshot import (
     DEFAULT_SCREENSHOT_JPEG_QUALITY as _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
 )
-from kiro_crew.computer_use.types import DEFAULT_SCREENSHOT_MAX_PX as _CU_DEFAULT_SCREENSHOT_MAX_PX
-from kiro_crew.computer_use.types import DEFAULT_TEXT_LIMIT as _CU_DEFAULT_TEXT_LIMIT
+from kiro_crew.computer_use.types_screenshot import (
+    DEFAULT_SCREENSHOT_MAX_PX as _CU_DEFAULT_SCREENSHOT_MAX_PX,
+)
+from kiro_crew.computer_use.types_tools import DEFAULT_MAX_TREE_DEPTH as _CU_DEFAULT_MAX_TREE_DEPTH
+from kiro_crew.computer_use.types_tools import DEFAULT_MAX_TREE_NODES as _CU_DEFAULT_MAX_TREE_NODES
+from kiro_crew.computer_use.types_tools import DEFAULT_TEXT_LIMIT as _CU_DEFAULT_TEXT_LIMIT
 from kiro_crew.config.fields import _meta, _safe_bool
 
 #: Frame-rate ceilings ``computer_use.live.max_fps`` accepts. The stream's duty cap
@@ -91,30 +95,62 @@ class ComputerUseLiveConfig:
         )
 
 
+#: The approval modes a new Ask Kiro Crew chat can start on, the strictest first. Trust is not
+#: one: a person picks it in a chat.
+DESKTOP_AGENT_START_MODES = ("normal", "trust_reads", "approve_for_me")
+DESKTOP_AGENT_START_MODE_DEFAULT = "approve_for_me"
+
+
+def desktop_agent_start_mode(value: object) -> str:
+    """The start mode a stored *value* names. One nobody can read was meant as something else
+    than the default, so it is the strictest. Pure; never raises."""
+    known = isinstance(value, str) and value in DESKTOP_AGENT_START_MODES
+    return str(value) if known else DESKTOP_AGENT_START_MODES[0]
+
+
 @dataclass
 class ComputerUseDesktopAgentConfig:
     """``computer_use.desktop_agent``: the desktop agent panel's preferences.
 
-    A preference, not an enable or a scope: it grants no capability. Whether the
+    Preferences, not an enable or a scope: ``speak_replies`` grants no capability, and
+    ``start_mode`` is the owner's choice, where the policy permits that mode. Whether the
     desktop agent's results carry screenshots is the keystone
     ``desktop_agent_screenshots`` leaf, never a field here, for the same reason
-    :class:`ComputerUseConfig` holds no ``enabled``. It applies live.
+    :class:`ComputerUseConfig` holds no ``enabled``. They apply live.
     """
 
     speak_replies: bool = field(
         default=False,
         metadata=_meta("Speak replies", "Read the desktop agent's replies aloud."),
     )
+    start_mode: str = field(
+        default=DESKTOP_AGENT_START_MODE_DEFAULT,
+        metadata=_meta(
+            "Ask Kiro Crew start mode",
+            "The approval mode a new Ask Kiro Crew chat starts on. 'approve_for_me' lets the "
+            "engine run the steps it judges safe, where the chat can hold it, and is 'normal' "
+            "elsewhere; 'trust_reads' runs read-only tools without asking; 'normal' asks before "
+            "the agent's tools make changes. Short desktop tasks have their own switch and show no "
+            "card in any mode. Chats that exist keep their mode. Normal turned on for all chats, "
+            "and Reads as the new-chat default, win where they are stricter.",
+            enum=list(DESKTOP_AGENT_START_MODES),
+        ),
+    )
 
     @classmethod
     def from_raw(cls, section: object) -> "ComputerUseDesktopAgentConfig":
         """Build from a raw ``computer_use.desktop_agent`` dict; a non-dict builds the defaults.
 
-        A value that is not a real ``true`` reads as off.
+        A ``speak_replies`` that is not a real ``true`` reads as off.
         """
         if not isinstance(section, dict):
             return cls()
-        return cls(speak_replies=_safe_bool(section.get("speak_replies"), False))
+        return cls(
+            speak_replies=_safe_bool(section.get("speak_replies"), False),
+            start_mode=desktop_agent_start_mode(
+                section.get("start_mode", DESKTOP_AGENT_START_MODE_DEFAULT)
+            ),
+        )
 
 
 @dataclass
@@ -143,7 +179,7 @@ class ComputerUseConfig:
     max_tree_nodes: int = field(
         default=_CU_DEFAULT_MAX_TREE_NODES,
         metadata=_meta(
-            "Max Tree Nodes",
+            "Controls read per window",
             "Accessibility nodes one window walk may return before truncating.",
         ),
     )
@@ -158,7 +194,7 @@ class ComputerUseConfig:
     attach_screenshot: bool = field(
         default=_CU_DEFAULT_ATTACH_SCREENSHOT,
         metadata=_meta(
-            "Attach Screenshots",
+            "Automatic screenshots in chats",
             "Capture the target window and relay the image path alongside the tree. "
             "The accessibility tree is always the primary channel.",
         ),

@@ -99,7 +99,12 @@ class CardCalls:
         self._titles, self._results = CardToolTitles(client), CardToolResults(client)
 
     def note_call(self, event: Any) -> None:
-        """A ``tool_call`` or permission request frame: its row's title and its clock."""
+        """A ``tool_call`` or permission request frame: its row's title and its clock.
+
+        A folder round (``AcpEvent.folder_round``) leaves its call's row as it is.
+        """
+        if getattr(event, "folder_round", False) is True:
+            return
         self._titles.note_call(event)
         self._results.note_call(event)
 

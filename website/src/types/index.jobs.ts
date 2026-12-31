@@ -86,6 +86,8 @@ export interface CronJob {
   /** A routine that works in the person's apps: it is on Normal or on Trust, never on
    * Reads. Absent on an older gateway. */
   works_in_apps?: boolean
+  /** A change of the routine paused it. Absent on an older gateway. */
+  routine_ended?: boolean
   /** True when the USER paused the job, and also on a one-shot its own run
    * parked (the store writes the same flags); `parked_after_run` tells them apart. */
   user_paused?: boolean

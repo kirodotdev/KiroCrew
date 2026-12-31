@@ -9,7 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
-import { ApprovalCard, ApprovalNotices, type Approval } from './DesktopAgentApproval'
+import { ApprovalCard, ApprovalNotices, approvalSaid, type Approval } from './DesktopAgentApproval'
 import { useFocusCarry } from './useFocusCarry'
 import { edgeMask } from '../../components/chat-input/CuedScrollBox'
 import { installInitialResizeObserver } from '../../test/initialResizeObserver'
@@ -172,7 +172,7 @@ describe('DesktopAgentApproval: the card', () => {
     expect(body).toContainElement(allow())
     expect(body).toHaveClass('min-h-0', 'overflow-y-auto')
     const head = screen.getByTestId('desktop-agent-approval-head')
-    expect(head).toHaveClass('h-9', 'shrink-0')
+    expect(head).toHaveClass('h-(--da-row)', 'shrink-0')
     expect(head).toHaveTextContent(within(head).getByTestId('lead').textContent ?? '')
   })
 
@@ -266,7 +266,7 @@ describe('DesktopAgentApproval: the card', () => {
   it('spans the face, so Deny and Allow stay at its right end when a notice widens it', () => {
     const { card } = mount()
     // No width of its own: it takes the face's, at least 240 and at most the face's widest.
-    expect(card()).toHaveClass('min-w-60', 'max-w-full')
+    expect(card()).toHaveClass('min-w-[min(240px,var(--da-room-w,240px))]', 'max-w-full')
     expect(card()).not.toHaveClass('w-max')
     const answers = screen.getByTestId('desktop-agent-deny').parentElement!
     expect(answers).toHaveClass('justify-end')
@@ -413,10 +413,10 @@ describe('DenyOverrideWarning: the chat\'s card and the panel\'s compact one', (
 })
 
 describe('DesktopAgentApproval: a security rule', () => {
-  it('is the 340 pt card titled by what the rule protects, then the chat\'s warning that it has not run, as an alert', () => {
+  it('is the 352 pt card titled by what the rule protects, then the chat\'s warning that it has not run, as an alert', () => {
     const { card } = mount(approvalOf(DENY_RULE))
     expect(card()).toHaveAttribute('data-deny-override', 'true')
-    expect(card()).toHaveClass('w-85')
+    expect(card()).toHaveClass('w-88')
     const title = screen.getByTestId('desktop-agent-approval-request')
     expect(title).toHaveTextContent(denyOverrideFamilyLine('wipe'))
     expect(title).toHaveClass('text-warn-text')
@@ -630,6 +630,36 @@ describe('DesktopAgentApproval: what the chat warns about', () => {
     const text = 'Account ending 3333\nRole ReadOnly'
     const { card } = mount(approvalOf({ pendingApproval: { role: 'permission', content: '', meta: { aws_first_use: '1' } }, approvalLabel: 'Use AWS', approvalToolInput: text }))
     expect(within(card()).getByRole('region', { name: 'Use AWS' }).textContent).toBe(text)
+  })
+
+  const FLAGGED = { approvalToolInput: '{"text":"See you at six."}', pendingApproval: { role: 'permission', content: '', meta: { safety_flagged: '1', safety_flag_reason: 'It sends a message.' } } }
+
+  it('a call the safety check flagged says why and with what it acts, also to a screen reader', () => {
+    const plain = mount(approvalOf({ approvalToolInput: '{"text":"See you at six."}' }))
+    expect(within(plain.card()).queryByTestId('safety-flag')).toBeNull()
+    expect(within(plain.card()).queryByRole('region')).toBeNull()
+    plain.unmount()
+    const { card } = mount(approvalOf(FLAGGED))
+    expect(within(card()).getByTestId('safety-flag').textContent).toBe('Flagged: It sends a message.')
+    expect(within(card()).getByRole('region', { name: i18nT('components.chatInput.approval_input_label') }).textContent).toBe('{"text":"See you at six."}')
+    expect(approvalSaid(approvalOf(FLAGGED))).toMatch(/ Flagged: It sends a message\.$/)
+  })
+
+  it('a flagged call titled in the agent\'s own words still names what is done', () => {
+    const own = { approvalLabel: 'Write to Dana', approvalPurpose: 'Write to Dana', approvalLabelRaw: 'Computer type text' }
+    const { card } = mount(approvalOf({ ...FLAGGED, ...own }))
+    expect(card()).toHaveTextContent('Computer type text')
+    expect(approvalSaid(approvalOf({ ...FLAGGED, ...own }))).toContain('Computer type text')
+  })
+
+  it('opens a long reason in place, from the keyboard too', () => {
+    clipBoxes(el => el.dataset.testid === 'safety-flag' && el.className.includes('line-clamp-2'))
+    const { card } = mount(approvalOf(FLAGGED))
+    const more = within(card()).getByRole('button', { name: 'Show more' })
+    expect(more).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(more)
+    expect(within(card()).getByTestId('safety-flag').className).not.toContain('line-clamp-2')
+    expect(within(card()).getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('a call titled in the agent\'s own words names what the tool says it does under them', () => {

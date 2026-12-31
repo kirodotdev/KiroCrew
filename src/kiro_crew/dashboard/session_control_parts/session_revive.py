@@ -1136,8 +1136,10 @@ async def revive_own_archived_worker(
     target: str,
     *,
     caller_fenced: bool | None = None,
-) -> str:
+) -> tuple[str, bool]:
     """*target*, or the live key of the archived worker it names, revived for its crewmate.
+
+    The second value is whether this call opened that worker.
 
     Only for a caller whose attested record is a crewmate's conductor
     (``mate_worker.is_conductor_execution``) naming a session that is not open.
@@ -1155,9 +1157,9 @@ async def revive_own_archived_worker(
 
     try:
         if _resolve_slot(state, target) is not None:
-            return target
+            return target, False
     except Exception:  # noqa: BLE001 - an unresolvable target keeps its own answer
-        return target
+        return target, False
 
     def _caller_is_conductor() -> bool:
         from kiro_crew.config.loader import KiroCrewConfig
@@ -1168,14 +1170,14 @@ async def revive_own_archived_worker(
     try:
         is_conductor = await asyncio.to_thread(_caller_is_conductor)
     except Exception:  # noqa: BLE001 - an unreadable caller record revives nothing
-        return target
+        return target, False
     if not is_conductor:
-        return target
+        return target, False
     try:
         revived = await revive_session(
             state, caller_session_key=caller_session_key, target=target, caller_fenced=caller_fenced
         )
     except SessionControlError as exc:
         logger.info("own-worker revive declined for %r: %s", target, exc.code)
-        return target
-    return str(revived.get("target") or target)
+        return target, False
+    return str(revived.get("target") or target), True

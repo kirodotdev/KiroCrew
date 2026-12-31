@@ -450,8 +450,9 @@ def check_input_target(
        the same generic matchers the bash gate uses. This is explicitly a
        SECOND layer, not the primary control: the maintainers' own position
        (recorded in ``security.py``) is that chasing shell-parser completeness
-       in a text matcher is a losing game, which is why terminals are refused
-       wholesale by :func:`check_app`. The residual false-positive risk (prose
+       in a text matcher is a losing game. No rule here or in :func:`check_app`
+       refuses a terminal, so what is typed into one reaches a shell with this
+       scan alone. The residual false-positive risk (prose
        that happens to look like a destructive command) is accepted: these
        patterns are command-shaped, and refusing to type is recoverable while
        typing ``rm -rf`` into a shell is not.

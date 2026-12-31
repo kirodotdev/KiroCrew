@@ -457,6 +457,8 @@ class AcpRuntime:
         # renewed now, not because it ended. The engine words both as signed out, so
         # its error for the turn is read with this (``kas_machine.raise_turn_error``).
         self._kas_sign_in_not_renewed = False
+        # Whether the organization's own rule was why.
+        self._kas_organization_blocked = False
         # The one MCP sign-in in flight on this process, as (session_id,
         # server_name). The engine's consent-URL request names neither, so at
         # most one sign-in runs at a time and its URL goes to the session that
@@ -881,6 +883,7 @@ class AcpRuntime:
         # The folders this spawn handed its wrap as its own (project, scratch).
         self._spawn_write_dirs: tuple[str, ...] = ()  # set by the launch tail
         self._spawn_sandbox_tier = ""  # set by the launch tail
+        self._applied_sandbox_tier = ""  # set by the launch tail
         self._ssh_auth_sock_forwarded = False  # set by the launch tail
         self._child_env_names: frozenset[str] = frozenset()  # set by the launch tail
         # Unroutable-frame drop accounting: (sessionId, method) → count since
@@ -1304,6 +1307,13 @@ class AcpRuntime:
         the shell's parent.
         """
         return self._engine_is_child
+
+    @property
+    def sandbox_level(self) -> str:
+        """The live process's recorded sandbox tier; empty when not known or not running."""
+        from kiro_crew.mcp_gateway.runtime_confinement import applied_sandbox_level
+
+        return applied_sandbox_level(self)
 
     @property
     def sandbox_mode(self) -> str:

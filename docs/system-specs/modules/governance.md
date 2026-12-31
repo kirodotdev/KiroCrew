@@ -165,6 +165,34 @@ can reorder strictness or redefine matching):
   allow pattern keeps the literal, which meets no local path, so it refuses.
   POSIX is unchanged.
 
+  **Path matcher — non-canonical entries.** A normalized item has no trailing
+  or repeated separator and no `.` or `..` segment, so an entry spelled with
+  one (`~/secret/`, `~/secret//**`, `~/./secret/**`, `~/x/../secret/**`,
+  `~/secret/**/`) meets nothing as written. A **deny** is also matched as its
+  canonical reading (`_deny_readings`, from `_match_path` when the caller is
+  `_match_denied_path`): empty and `.` segments are dropped, each `..` is
+  applied to a literal segment before it, and a trailing separator reads as
+  the folder and everything under it (`~/secret/` is `~/secret` and
+  `~/secret/**`). A `..` after a glob, `~` or `$` segment is kept, since
+  collapsing it would drop the glob (`/a/**/../b`), so such an entry stays dead.
+  A `..` at the root stays there; on Windows a drive (`C:\`) and a share
+  (`\\srv\share`) are roots, so `C:\` and `\\srv\share\` are canonical, and
+  a device prefix (`\\.\`) gains no reading. A relative entry gains no reading,
+  since an item is always absolute, unless it starts with a glob (`**/x//**`),
+  which can still meet one. A reading that leaves only a root is that root and
+  nothing under it. A `[` with no closing `]` and a `~` inside a name
+  (`PROGRA~1`) are literals. The loader reads a deny's leading `$HOME` as the
+  matcher does (`_deny_pattern`), and skips a POSIX `~user` entry, whose
+  expansion is an account lookup. A bracket expression is kept whole, never cut at a
+  separator inside it, and a remote-workspace target is read with POSIX
+  separators on every gateway.
+  Each reading only adds matches, so a deny refuses more, never less. An
+  **allow** keeps its pattern as written, which refuses, since a reading would
+  admit more. `ScopedRuleset.from_dict` logs one WARNING for each such entry in
+  either mode (`_path_entry_shape`), naming the shape and whether the entry is
+  read in its canonical form or meets nothing. On Windows either separator
+  counts and a leading pair is a share root, not a repeated separator.
+
   **Path matcher — lexical-only contract.** The `path` matcher does **not**
   resolve symlinks (no `realpath`): a symlink lexically inside an allow-prefix
   (`<allow>/link -> <secret>/key`) passes the matcher even though the OS write
@@ -4975,8 +5003,8 @@ messaging transports (`messaging.session_trust.add_trusted_session`, the Slack a
 Telegram press handlers, the typed Trust reply's grant in `deliver_verdict`, a channel's `trust`
 decision): a press there approves the one tool. A crewmate's unset or stored Profile
 mode is clamped to the highest permitted mode (`clamp_session_mode`), and so is the
-owner's stored start mode for a plain New chat (`dashboard.default_approval_mode`,
-seeded by `dashboard/chat_default_mode.py`): a denied Reads or Trust leaves the chat on Normal,
+owner's stored start mode for a plain New chat or a fork the owner makes
+(`dashboard.default_approval_mode`, seeded by `dashboard/chat_default_mode.py`): a denied Reads or Trust leaves the chat on Normal,
 the create still succeeds, and its reply carries `default_mode_refused: "policy"`. A
 verdict still being installed is waited out first (`ensure_resolved`), so a passing
 deny is never what the chat starts on. Read sites mask

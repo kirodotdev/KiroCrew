@@ -38,7 +38,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional, Protocol
+from typing import Any, Collection, Optional, Protocol
 
 from kiro_crew.channel_host.auto_detect import advertises_events
 from kiro_crew.channel_host.mcp_stdio import EVENTS_EXTENSION
@@ -153,9 +153,13 @@ class EventListener(Protocol):
         """The holder cannot read for *row_ids* now; it keeps trying."""
         ...
 
-    async def on_error(self, row_id: str, reason: str, kind: str) -> bool:
+    async def on_error(
+        self, row_id: str, reason: str, kind: str, provider: str = "", provider_reason: str = ""
+    ) -> bool:
         """A poll for *row_id* got an error of *kind*; True when the row ended (stored),
-        so its poll stops, else it is tried again."""
+        so its poll stops, else it is tried again. *provider* and *provider_reason* are
+        the error's own ``data.kind`` and ``data.reason`` when it names them
+        (``kirocrew-watch``'s provider errors)."""
         ...
 
     async def may_poll(self, row_id: str, *, fresh: bool = False) -> bool:
@@ -658,7 +662,16 @@ class EventHolder:
                 if error.get("code") in _ENDING_CODES
                 else TEMPORARY if temporary else REFUSED
             )
-            ended = await self._listener.on_error(row_id, reason, kind)
+            found = error.get("data")
+            data: dict[str, Any] = found if isinstance(found, dict) else {}
+            provider, said = data.get("kind"), data.get("reason")
+            ended = await self._listener.on_error(
+                row_id,
+                reason,
+                kind,
+                provider=provider if isinstance(provider, str) else "",
+                provider_reason=said if isinstance(said, str) else "",
+            )
             # The subscribe that waits hears it now, either way.
             poll.first.set()
             if ended:
@@ -902,6 +915,12 @@ class EventHolders:
 
     async def _current(self, spec: HolderSpec) -> HolderSpec:
         return await asyncio.to_thread(self._current_launch, spec)
+
+    def kick(self, servers: Collection[str]) -> None:
+        """Try the waiting holders of *servers* again now: the gateway fronts them again."""
+        for (_session_key, server), holder in list(self._holders.items()):
+            if server in servers:
+                holder.kick()
 
     def holder(self, session_key: str, server: str) -> Optional[EventHolder]:
         return self._holders.get((session_key, server))

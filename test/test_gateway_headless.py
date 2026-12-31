@@ -102,7 +102,7 @@ def _keep_shared_crew_globals(monkeypatch) -> None:
     for module, names in (
         (access, ("_tailnet_answer", "_forwarded_attribution", "_forwarded_inputs")),
         (access, ("_identity_config_unreadable", "_direct_tailnet")),
-        (access_set, ("_STATE", "_STATE_HOME", "_SEED_LIMIT")),
+        (access_set, ("_STATE", "_STATE_HOME", "_SEED_LIMIT", "_LIVE_LIMIT")),
         (tailnet_live_allowlist, ("_SNAPSHOT",)),
         (owner, ("_tailnet_host_name", "_tailnet_display_name")),
     ):
@@ -824,6 +824,10 @@ async def test_live_get_routes_never_return_a_headless_dashboard(
                         # Vendor OAuth completion page, not dashboard sign-in or its shell.
                         assert response.status == 400
                         assert "This sign-in link is not the current one." in await response.text()
+                    elif canonical == "/sandbox-doc/{doc_id}/{token}":
+                        # A refused address answers a page with nothing on it.
+                        assert response.status == 404
+                        assert await response.text() == "<!doctype html><title></title>"
                     else:
                         assert response.content_type != "text/html", (
                             canonical,

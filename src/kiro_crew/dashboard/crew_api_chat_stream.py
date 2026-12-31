@@ -423,6 +423,9 @@ class _Book:
     #: Per message id of ``expected``, its slot key and the turn it joins when it is
     #: steered (:func:`joined`).
     joins: dict[str, tuple[str, _Turn | None]] = field(default_factory=dict)
+    #: Per message id that waits in a chat's queue, the futures of those who ran it
+    #: (:func:`expect_queued`): its own send can still wait on ``expected``.
+    takers: dict[str, list[asyncio.Future[_Turn]]] = field(default_factory=dict)
 
 
 _BOOKS: weakref.WeakKeyDictionary[Any, _Book] = weakref.WeakKeyDictionary()
@@ -555,6 +558,28 @@ def session_holder(state: Any, session_key: str) -> Any:
     return held_by(session_key) if callable(held_by) and session_key else None
 
 
+def expect_queued(state: Any, message_id: str) -> asyncio.Future[_Turn]:
+    """A future of the record of the turn that takes the waiting message *message_id*.
+    Several can wait on one message; :func:`forget_queued` drops one."""
+    waiting: asyncio.Future[_Turn] = asyncio.get_running_loop().create_future()
+    records = book(state)
+    if records is not None:
+        records.takers.setdefault(message_id, []).append(waiting)
+    return waiting
+
+
+def forget_queued(state: Any, message_id: str, waiting: asyncio.Future[_Turn]) -> None:
+    """Drop *waiting*, which :func:`expect_queued` made for *message_id*."""
+    records = book(state)
+    if records is None:
+        return
+    left = [one for one in records.takers.get(message_id, []) if one is not waiting]
+    if left:
+        records.takers[message_id] = left
+    else:
+        records.takers.pop(message_id, None)
+
+
 def open_turn(
     state: Any,
     slot: Any,
@@ -590,8 +615,9 @@ def open_turn(
         )
         for message_id in message_ids:
             waiting = records.expected.pop(message_id, None)
-            if waiting is not None and not waiting.done():
-                waiting.set_result(record)
+            for one in (waiting, *records.takers.pop(message_id, [])):
+                if one is not None and not one.done():
+                    one.set_result(record)
         # A steer already written went to the turn before this one.
         written = set(getattr(slot, "_steer_send_ids", {}).values()) if records.joins else ()
         for message_id, (key, _) in records.joins.items():

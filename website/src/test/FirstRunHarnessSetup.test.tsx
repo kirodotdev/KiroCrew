@@ -177,6 +177,21 @@ describe('FirstRunHarnessSetup', () => {
     expect(screen.queryByTestId('harness-setup-recheck-error')).toBeNull()
   })
 
+  it('names the release a harness must be when its own cannot be read, with no green badge, and still takes it', async () => {
+    backends(strands, probe({ id: 'opencode', policy_id: 'opencode', required_version: '1.x' }))
+    renderStep()
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    const pick = await screen.findByRole('radio', { name: 'OpenCode' }, WAIT)
+    fireEvent.click(pick)
+    expect(await screen.findByTestId('first-run-harness-detail-other', {}, WAIT)).toHaveTextContent(
+      "OpenCode is installed, but Kiro Crew can't read its version here. Kiro Crew works only with version 1.x.",
+    )
+    const badge = (radio: HTMLElement) => within(radio.closest('label')!).getByText('Installed')
+    expect(badge(pick)).toHaveClass('text-warn-text')
+    expect(badge(screen.getByRole('radio', { name: /Strands/ }))).not.toHaveClass('text-warn-text')
+    await waitFor(() => expect(screen.getByTestId('harness-setup-continue')).toBeEnabled(), WAIT)
+  })
+
   it('saves another harness as itself and says what sign-in is left', async () => {
     const { onDone } = renderStep({ installed: true, authenticated: true })
     fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
@@ -249,6 +264,16 @@ describe('FirstRunHarnessSetup', () => {
     expect(screen.queryByRole('radio', { name: /Kiro CLI/ })).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId('harness-setup-continue')).toBeEnabled(), WAIT)
     fireEvent.click(screen.getByTestId('harness-setup-continue'))
+    // Claude Code may run tools unasked: Cancel saves nothing, and Accept goes on.
+    const dialog = await screen.findByRole('dialog', { name: 'Confirm Claude Code tool use' }, WAIT)
+    expect(dialog).toHaveTextContent('This applies to chats and bots that use the default harness.')
+    // Above the setup screen, whose own layer is z-[120].
+    expect(dialog.closest('.fixed.inset-0')).toHaveClass('z-[10001]')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), WAIT)
+    expect(api.patchConfig).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('harness-setup-continue'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     await screen.findByTestId('harness-setup-ready', {}, WAIT)
     expect(api.patchConfig).toHaveBeenCalledTimes(1)
     expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'claude')

@@ -368,7 +368,7 @@ def test_a_parents_entry_covers_a_target_only_where_the_targets_profile_allows_i
     lead = declared_hooks("lead", spec, origin="user", session_key="subagent:run")
     target = declared_hooks(_AGENT, spec, origin="user", session_key="subagent:run")
     assert kth.hooks_left_out(target, lead[0]) == (
-        kth.RUN if target_events is None else kth.NOT_FIRED
+        kth.RUN if target_events is None else kth.POLICY_REFUSED
     )
 
 
@@ -892,8 +892,9 @@ def test_a_target_with_no_pre_tool_hook_reads_no_hook_file(monkeypatch) -> None:
     read: list = []
     monkeypatch.setattr(spec_hooks, "fold_hook_files", lambda *a, **_k: read.append(a) or a[0])
     spec = {"hooks": {"postToolUse": [{"command": "true"}]}}
-    assert declared_hooks(_AGENT, spec, origin="user", session_key="subagent:run") == ([], True)
-    assert declared_hooks(_AGENT, {}, origin="user", session_key="subagent:run") == ([], False)
+    own = declared_hooks(_AGENT, spec, origin="user", session_key="subagent:run")
+    assert own[:2] == ([], ("postToolUse",))
+    assert declared_hooks(_AGENT, {}, origin="user", session_key="subagent:run") == ([], (), True)
     assert read == []
 
 
@@ -1852,7 +1853,7 @@ def test_a_reload_inside_the_projection_does_not_change_a_records_event_answer(m
 
     monkeypatch.setattr(kth, "_policy_permitted", permitted_then_reload)
     spec = {"hooks": {"preToolUse": [{"command": "true"}]}}
-    (record,), _ = kth.declared_hooks("lead", spec, origin="user", session_key="subagent:run")
+    (record,), *_ = kth.declared_hooks("lead", spec, origin="user", session_key="subagent:run")
     assert record["policy_permitted"] is True
     assert record["surface_event"] is False
 

@@ -363,8 +363,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
 
   /**
    * Open a capture. `endpoint: 'vad'` asks the server to end each utterance on
-   * silence alone, with no model (the desktop agent's hands-free session, whose
-   * words must not reach a model before its addressee check); every other
+   * silence alone, with no model (the desktop agent's hands-free session); every other
    * capture keeps the server's default. `wanted` is asked after each wait of
    * the start (the microphone, the audio module, the context's resume), before
    * the next step is built: false stops the tracks, closes what the start built
@@ -500,6 +499,16 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           // Fatal frames end capture immediately; a native decoder may take
           // time to abort before the server's close reaches the browser.
           cleanup()
+        } else if (msg.type === 'stop') {
+          // The gateway transcribes slower than the person talks and is about to run
+          // out of room. Stopped as a track that ended is: with the reason, and
+          // through `stop()`, so everything said so far still arrives.
+          if (!captureStoppedRef.current) {
+            const code = String(msg.code || '')
+            announceStopped(onStoppedRef.current)
+            onErrorRef.current?.(streamErrorMessage(code), code)
+            stop()
+          }
         } else if (msg.type === 'endpoint') {
           // Backend semantic endpointer judged the utterance complete.
           // The composer already holds the streamed transcript (via onPartial),

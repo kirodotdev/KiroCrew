@@ -46,6 +46,7 @@ import { approvalKey, collectAsks, lastAssistantText, slotNeedsMe, type CardQues
 import { pickRecap } from '../../types/sessionSummary'
 import { allowLabel, asNamed, isIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
 import { SessionRiskLine } from '../../components/HighRiskLine'
+import { SafetyFlagLine } from '../../components/SafetyFlagLine'
 
 /** The pointer must rest this long on a row before the card opens. */
 export const OPEN_DELAY_MS = 350
@@ -417,6 +418,7 @@ function AskRow({ ask, outcome, decidable, onDecide }: {
         {ask.purpose && <div className="mt-1.5 text-text whitespace-pre-wrap break-words" data-testid="needs-me-purpose">{showInvisible(ask.purpose)}</div>}
         <pre className={`mt-1.5 mb-0 px-2 py-1.5 rounded-md border border-border bg-bg font-mono ${ROW_STATUS_CLS} text-text-strong whitespace-pre-wrap break-all`} data-testid="needs-me-command">{showInvisible(ask.command) || t('pages.chatSidebar.needsMeCard.no_arguments')}</pre>
         {!done && <SessionRiskLine sessionAllow={ask.sessionAllow} softConfirm={ask.softConfirm} className="mt-1.5" />}
+        {!done && <SafetyFlagLine flagged={ask.safetyFlagged} className="mt-1.5" />}
         <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1.5 min-h-6" aria-live="polite">
           {done === 'approved' && <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-ok-text"><Check size={12} aria-hidden />{t('pages.chatSidebar.needsMeCard.approved')}</span>}
           {done === 'denied' && <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-danger-text"><X size={12} aria-hidden />{t('pages.chatSidebar.needsMeCard.denied')}</span>}

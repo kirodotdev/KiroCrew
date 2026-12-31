@@ -494,6 +494,7 @@
   "memoryPage.copy_failed_rows",
   "memoryPage.copy_unchecked_rows",
   "components.changeCards.title_memory_send",
+  "components.changeCards.title_restart_settings",
   "components.changeCards.memory_received_from",
   "components.changeCards.memory_received_global",
   "components.changeCards.send_failed_rows",
@@ -533,5 +534,8 @@
   "pages.mcpServers.staged",
   "pages.mcpServers.own_add_many",
   "pages.mcpServers.own_ignored",
-  "pages.connectionsPage.copy_addresses"
+  "pages.connectionsPage.copy_addresses",
+  "components.frontmatterCard.heading",
+  "components.wakeupsList.title",
+  "components.wakeupsList.chip_count"
 ]

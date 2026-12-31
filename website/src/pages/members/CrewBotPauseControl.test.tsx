@@ -74,6 +74,14 @@ describe('CrewBotPauseControl', () => {
     expect(confirm.asked[0].body).toContain('It stops its current turn and 1 running worker now.')
   })
 
+  it('counts the workers whose turn or background command Pause stops', async () => {
+    summary.byRoot['member-ada'] = { paused: false, workers: [{ status: 'working', pause_stops: true }, { status: 'working', pause_stops: false }] as { status: string }[] }
+    show(<CrewBotPauseControl slug="ada" threadKey="member-ada" threadOpen />)
+    fireEvent.click(screen.getByTestId('crew-profile-pause-button'))
+    await waitFor(() => expect(confirm.asked).toHaveLength(1))
+    expect(confirm.asked[0].body).toContain('It stops its current turn and 1 running worker now.')
+  })
+
   it('pauses nothing when the person cancels', async () => {
     confirm.answer = false
     show(<CrewBotPauseControl slug="ada" threadKey="member-ada" threadOpen />)

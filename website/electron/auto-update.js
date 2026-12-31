@@ -1176,11 +1176,14 @@ function initAutoUpdate(deps) {
     isOsSessionEnding = () => false,
     // Linux signed-manifest check (runtime/update/linux-manifest.js); tests stub it.
     verifyLinuxUpdate = undefined,
+    // Linux AppImage writes to the disk (runtime/update/appimage-disk.js); tests stub it.
+    appImageDisk = undefined,
     // Feed lane, macOS: see createFeedLane. Optional.
     onInstallStarting = undefined,
     showInstallWindow = undefined,
     openBehind = undefined,
     waitsForQuit = undefined,
+    rootBarred = undefined,
   } = deps;
 
   // Linux install shape. Resolved once, and BEFORE getInfo() is defined: the
@@ -1370,6 +1373,7 @@ function initAutoUpdate(deps) {
     linux,
     macDistArch,
     verifyLinuxUpdate,
+    appImageDisk,
     nativeAutoUpdater,
     getAllWindows,
     feedBase,
@@ -1389,6 +1393,7 @@ function initAutoUpdate(deps) {
     isOsSessionEnding,
     ...(openBehind ? { openBehind } : {}),
     ...(waitsForQuit ? { waitsForQuit } : {}),
+    ...(rootBarred ? { rootBarred } : {}),
   });
 }
 

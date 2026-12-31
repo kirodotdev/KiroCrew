@@ -23,7 +23,7 @@ const LONGEST = 'duplex_max_duration'
 
 /** Why a provider did not start, where the page has words for it. Each names what to do, so the
  *  next conversation asks the same provider again. */
-const START_CODES: ReadonlySet<unknown> = new Set(['duplex_not_ready', 'duplex_no_permission', 'duplex_no_answer'])
+const START_CODES: ReadonlySet<unknown> = new Set(['duplex_not_ready', 'duplex_no_permission', 'duplex_no_answer', 'duplex_account_waits'])
 
 /** The gateway's own close, once it relayed the last words. */
 const CLEAN_CLOSE = 1000

@@ -158,6 +158,12 @@ def _message(line: str, path: Path) -> dict | None:
     return record
 
 
+def _row_id(record: dict) -> object:
+    """What two copies of one message *record* share: its ``meta.mid``, else all of it."""
+    meta = record.get("meta")
+    return (meta.get("mid") if isinstance(meta, dict) else None) or record
+
+
 def _rotated_rows(segments: tuple[Path, ...]) -> Generator[dict]:
     """The message records of the newest segment in *segments* that a rotation wrote.
 
@@ -196,7 +202,8 @@ def _scan_transcript(
     A live file's *segments* are its stem's archive segments. A rotation
     publishes its segment before it replaces the live file, so a read between
     finds the moved rows at the head of both. The live file's leading records
-    are skipped while they equal the newest rotated segment's records in order;
+    are skipped while they are the newest rotated segment's records in order (by
+    id where they have one: a rotation moves a tool's result to its own row);
     the first difference ends the skip, which after a finished rotation is the
     first record. Rows repeated within one file still count.
     """
@@ -215,7 +222,7 @@ def _scan_transcript(
                 if record is None:
                     continue
                 if pending is not None:
-                    if record == pending:
+                    if _row_id(record) == _row_id(pending):
                         # Also in the newest segment: the rotation is half done.
                         pending = next(moved, None)
                         continue

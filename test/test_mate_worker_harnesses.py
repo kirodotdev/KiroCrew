@@ -601,12 +601,16 @@ def test_the_resolved_contract_block_carries_the_crewmates_prompt(
     """The worker is a default-named agent, so the block takes the default contract;
     the worker's own principles and the crewmate's prompt must still follow it on
     every provider branch, since the mirrored hosts project no spec prompt."""
+    from kiro_crew import platform_compat
     from kiro_crew.context import ContextBuilder
+    from kiro_crew.context_assembly.sections import STOP_OWN_PROCESS_RULE, windows_cron_section
     from kiro_crew.memory import MemoryStore
     from kiro_crew.skills import SkillsLoader
 
+    # The shipped contract carries the stop rule, so no second copy follows the block.
+    base = f"You are the worker.\n\n{STOP_OWN_PROCESS_RULE}"
     contract = tmp_path / "prompt.md"
-    contract.write_text("You are the worker.", encoding="utf-8")
+    contract.write_text(base, encoding="utf-8")
     monkeypatch.setattr("kiro_crew.context._prompt_path", lambda **_kw: contract)
     with_prompt = {**PIXEL, "prompt": "Follow the release SOP."}
     (pixel_worker / "pixel.json").write_text(json.dumps(with_prompt), encoding="utf-8")
@@ -636,7 +640,9 @@ def test_the_resolved_contract_block_carries_the_crewmates_prompt(
     assert mate_worker_prompt() in other and "Follow the release SOP." not in other
     # On KAS the wire spec carries the worker's prompt; the block is the base alone.
     _served_by(ACP_BACKEND_KAS, "dashboard:chat-9")
-    assert resolve("dashboard:chat-9") == "You are the worker."
+    # Native Windows reads the stop rule in its own shell's words.
+    expected = windows_cron_section(base) if platform_compat.IS_WINDOWS else base
+    assert resolve("dashboard:chat-9") == expected
 
 
 def _claude_worker_provider(key, backend=ACP_BACKEND_CLAUDE, **_kwargs):

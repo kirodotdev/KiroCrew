@@ -25,6 +25,9 @@ from kiro_crew.messaging.link import canonical_key
 from kiro_crew.messaging.queue_drain import entry_owner
 from kiro_crew.slack import events as slack_events
 
+# ``pytester`` is not registered by default; a test module may request it by name.
+pytest_plugins = ("pytester",)
+
 # ── Slack's inlined !stop ───────────────────────────────────────────────────
 
 #: Two allow-listed members of one Slack channel thread. No unified scope is needed
@@ -40,14 +43,26 @@ _THREAD = "100.0"
 def slack_home(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[pathlib.Path]:
     """Point every home-derived path at ``tmp_path`` so the router touches no real HOME.
 
+    Also stands in, for the whole test, for the router's audit log and its two sender
+    checks (every sender allowed, none of them the owner). They are patched here once,
+    not inside each ``_route`` call: the overlapping-stop tests run two calls whose
+    spans overlap, and two patches undone out of order put the first call's stand-ins
+    back on ``events`` and its owner modules for every later test on the worker.
+
     Also forgets the module's tracked background tasks this test's loop left behind: a
     held dispatch cancelled at loop teardown chains one more drain onto a closing loop,
     and a later test that gathers ``_bg_tasks`` would otherwise await it on its own.
     """
+    from unittest.mock import MagicMock
+
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / ".kiro" / "crew"))
     monkeypatch.setenv("KIRO_HOME", str(tmp_path / ".kiro"))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    # Through the facade, whose mirror writes every owner module that binds the name.
+    monkeypatch.setattr(slack_events, "sel", MagicMock(return_value=MagicMock()))
+    monkeypatch.setattr(slack_events, "is_allowed_user", MagicMock(return_value=True))
+    monkeypatch.setattr(slack_events, "is_owner", MagicMock(return_value=False))
     before = set(slack_events._bg_tasks)
     yield tmp_path
     slack_events._bg_tasks.intersection_update(before)
@@ -138,12 +153,8 @@ def _pending_entry(user: str, ts: str, temp: pathlib.Path) -> tuple[str, str, di
 
 
 async def _route(orch: Any, event: dict) -> None:
-    from unittest.mock import MagicMock, patch
-
-    with patch("kiro_crew.slack.events.sel", return_value=MagicMock()):
-        with patch("kiro_crew.slack.events.is_allowed_user", return_value=True):
-            with patch("kiro_crew.slack.events.is_owner", return_value=False):
-                await slack_events._route_message(orch, event, slack_events.SeenCache())
+    """Route *event* as a fresh delivery; ``slack_home`` holds the auth stand-ins it reads."""
+    await slack_events._route_message(orch, event, slack_events.SeenCache())
 
 
 class _NeverDone:
@@ -860,3 +871,86 @@ class TestSlacksOtherStopSurfacesAreTheCallersToo:
         dispatched, seen_mid_stop = _press(handler, mgr)
         assert seen_mid_stop == [0], "the key reads busy while the stop is in flight"
         assert dispatched == ["101.0"], "and the release drains it once"
+
+
+# ── What the overlapping stops leave behind ─────────────────────────────────
+
+#: The router reads ``slack_home`` stands in for, named as the ``events`` facade binds them.
+_AUTH_READS = ("sel", "is_allowed_user", "is_owner")
+
+#: An inner-session probe: no binding of those reads in the ``events`` family is a stand-in.
+_PROBE = """\
+import sys
+
+from kiro_crew.sel import sel
+from kiro_crew.slack import events, handler
+
+REAL = {"sel": sel, "is_allowed_user": handler.is_allowed_user, "is_owner": handler.is_owner}
+
+
+def stand_ins():
+    family = [events, *(sys.modules[name] for name in events._OWNERS)]
+    return [
+        f"{module.__name__}.{name}"
+        for module in family
+        for name, real in REAL.items()
+        if vars(module).get(name, real) is not real
+    ]
+
+
+def test_after_the_first_overlapping_stop():
+    assert stand_ins() == []
+
+
+def test_after_the_second_overlapping_stop():
+    assert stand_ins() == []
+"""
+
+
+@pytest.fixture()
+def _auth_reads_restored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The inner session runs in this process, so a stand-in it leaves is this worker's.
+
+    Each read is set to the object this test inherited, so the undo writes that object
+    back through the facade, onto every owner module, whatever the inner run left.
+    """
+    for name in _AUTH_READS:
+        monkeypatch.setattr(slack_events, name, getattr(slack_events, name))
+
+
+class TestTheOverlappingStopsLeaveTheRealAuthReads:
+    """Each overlapping-stop test leaves ``events`` and its owner modules as it found them.
+
+    An inner session runs the two tests, each followed by a probe that fails on any
+    stand-in left on the facade or an owner module, in one process and in this order.
+    The probe sits where a later shared-user test sits on the same xdist worker.
+    """
+
+    def test_a_probe_after_each_overlapping_stop_test_reads_the_real_objects(
+        self, pytester: pytest.Pytester, _auth_reads_restored: None
+    ) -> None:
+        pytester.makepyfile(
+            # The real tests and the fixture they request, from this module.
+            test_overlapping_stops=(
+                f"from {__name__} import TestThePreservedEntryDrainsOnlyOnceTheStopIsDone\n"
+                f"from {__name__} import slack_home\n"
+            ),
+            test_probe=_PROBE,
+        )
+        # Root the inner session in its own directory, not at this checkout's setup.cfg.
+        pytester.makeini("[pytest]\n")
+        leaks = "test_overlapping_stops.py::TestThePreservedEntryDrainsOnlyOnceTheStopIsDone"
+        result = pytester.runpytest_inprocess(
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "no:randomly",
+            "-n0",
+            "-o",
+            "addopts=",
+            f"{leaks}::test_two_members_overlapping_stops_keep_the_survivors_order_and_drop_both",
+            "test_probe.py::test_after_the_first_overlapping_stop",
+            f"{leaks}::test_a_message_sent_after_ones_own_stop_survives_an_overlapping_stop",
+            "test_probe.py::test_after_the_second_overlapping_stop",
+        )
+        result.assert_outcomes(passed=4)

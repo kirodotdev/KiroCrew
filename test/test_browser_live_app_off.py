@@ -32,6 +32,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from browser_live_helpers import FakeRelay
 from test_browser_live_hub import FakeStream, Wire
 
+from kiro_crew.apps import browser_sites
 from kiro_crew.apps import manager as apps_manager
 from kiro_crew.apps import routes_enable
 from kiro_crew.browser_harness import live_hub as lh
@@ -70,6 +71,8 @@ def app_on(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
     """Which apps are on; ``bvtest`` starts off."""
     on = {"bvtest": False}
     monkeypatch.setattr(apps_manager, "is_app_enabled", lambda name: on.get(name, False))
+    # ``bvtest`` has no manifest on disk here; it is an app that may act.
+    monkeypatch.setattr(browser_sites, "app_browser_mode", lambda name: "act")
     return on
 
 

@@ -70,6 +70,10 @@ async def _wakes() -> ChatWakes:
     state = SimpleNamespace(get_slot=lambda _key: None, notification_bus=bell)
     wakes = build(SimpleNamespace(dashboard_state=state), ENTRY)
     await wakes.start()
+    assert wakes.cron is not None
+    # The engine's own timer claims nothing: only the fires a test makes run, also when a
+    # cron minute begins during the test.
+    wakes.cron.hold_claims(True)
     return wakes
 
 

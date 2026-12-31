@@ -35,7 +35,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
-from file_grep_helpers import _rg_spawn
+from file_grep_helpers import _rg_spawn, rows_in_process
+from office_parse_helpers import office_in_process  # noqa: F401 - fixture
 from pdf_test_helpers import flate_bomb_pdf, text_pdf
 
 from kiro_crew import sandbox
@@ -43,6 +44,8 @@ from kiro_crew.dashboard.handlers import api_file_grep
 from kiro_crew.dashboard.handlers import files as f
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+pytestmark = pytest.mark.usefixtures("office_in_process")
 
 #: Skips the ripgrep half of a parity pair on a host without the binary.
 #:
@@ -1268,51 +1271,6 @@ class TestANewlineQueryIsAnsweredEmpty:
         assert _files(payload) == {"a.py"}
 
 
-class TestAParseIsBoundedByTheDeadline:
-    """The character cap bounds TEXT, not work.
-
-    A workbook of millions of empty rows yields no text at all -- so
-    `_GREP_DOC_MAX_CHARS` never trips and the loop runs to the end of the sheet
-    however long that takes. The row loop watches the shared deadline for exactly
-    the rows the cap cannot see.
-    """
-
-    def test_a_workbook_of_empty_rows_stops_at_the_deadline(self, tmp_path, monkeypatch):
-        import openpyxl
-
-        path = tmp_path / "blank.xlsx"
-        book = openpyxl.Workbook()
-        sheet = book.active
-        sheet.title = "Wide"
-        # Empty rows produce no text at all, so nothing here moves the char cap.
-        for _ in range(4000):
-            sheet.append([None])
-        sheet.append(["the WIDGET total"])
-        book.save(path)
-        monkeypatch.setattr(f, "_GREP_ROW_DEADLINE_STRIDE", 1)
-
-        segments, whole = f._grep_xlsx_segments(
-            path.read_bytes(), str(path), f.time.monotonic() - 1
-        )
-        # Cut short, and SAYING so: the answer must not claim it saw the sheet.
-        assert whole is False
-        assert segments == ()
-
-    def test_a_workbook_within_the_deadline_reports_complete(self, tmp_path):
-        import openpyxl
-
-        path = tmp_path / "ok.xlsx"
-        book = openpyxl.Workbook()
-        book.active.title = "Ledger"
-        book.active.append(["the WIDGET invoice"])
-        book.save(path)
-        segments, whole = f._grep_xlsx_segments(
-            path.read_bytes(), str(path), f.time.monotonic() + 30
-        )
-        assert whole is True
-        assert any("WIDGET" in text for _label, text in segments)
-
-
 class TestSymlinkedFilesAreSkipped:
     """ripgrep does not follow symlinks while traversing, so a link to a matching
     file is invisible to that engine. Reading it in the python walk makes one tree
@@ -1422,6 +1380,7 @@ class TestPartialParsesAreHonest:
                 pass
 
         monkeypatch.setattr(openpyxl, "load_workbook", lambda *a, **kw: _BreakingBook())
+        monkeypatch.setattr(f, "workbook_rows", rows_in_process(seconds=30))
         segments, whole = f._grep_xlsx_segments(
             path.read_bytes(), str(path), f.time.monotonic() + 30
         )
@@ -1483,6 +1442,22 @@ class TestPartialParsesAreHonest:
         _write_docx(root / "spec.docx", ["the WIDGET decision " * 40])
 
         payload = await _grep(root, "WIDGET")
+        assert payload["truncated"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_stopped_parser_is_a_skip_and_the_search_goes_on(self, tmp_path, monkeypatch):
+        def stopped(*_args, **_kwargs):
+            raise f.OfficeParseStopped("timeout")
+
+        monkeypatch.setattr(f, "workbook_rows", stopped)
+        root = tmp_path / "docs"
+        root.mkdir()
+        (root / "a.xlsx").write_bytes(b"PK\x03\x04")
+        _write_docx(root / "b.docx", ["the WIDGET plan"])
+
+        payload = await _grep(root, "WIDGET")
+        assert [os.path.basename(r["file"]) for r in payload["results"]] == ["b.docx"]
+        assert payload["skipped_docs"] == 1
         assert payload["truncated"] is True
 
 

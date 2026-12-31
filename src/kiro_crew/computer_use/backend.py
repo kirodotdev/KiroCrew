@@ -434,6 +434,10 @@ class ComputerUseBackend(abc.ABC):
     #: is still checked.
     lookup_checks_drift: bool = False
 
+    #: True when a snapshot ends its walk after ``SnapshotRequest.max_secs``. Only then is the
+    #: window walked again for a change that comes a moment later (``what_changed``).
+    ends_walk_in_time: bool = False
+
     #: True when two walks of a window that did not change give each row the same
     #: index, role, subrole and depth: the walk reads the window the snapshot names and
     #: numbers rows in containment order (the native macOS and Windows drivers). With
@@ -498,7 +502,7 @@ class ComputerUseBackend(abc.ABC):
         """
         return None
 
-    def app_windows(self, app: AppRef) -> DriverResult:
+    def app_windows(self, app: AppRef, *, max_secs: "float | None" = None) -> DriverResult:
         """*app*'s top-level windows on screen, front to back, as ``apps``.
 
         Read before and after every mutating action by ``window_change``, which says
@@ -508,6 +512,9 @@ class ComputerUseBackend(abc.ABC):
         title, and the window acted on is listed while it is on screen. ``ok=False`` is
         "unknown" and reports nothing. Must never raise. The default answers unknown, so
         a backend that does not list its windows keeps its replies as they are.
+
+        With *max_secs* what is not read by then is unknown, also when the app hangs. Only a
+        backend that :attr:`ends_walk_in_time` is asked for that.
         """
         return DriverResult(ok=False)
 

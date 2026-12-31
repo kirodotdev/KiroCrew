@@ -17,6 +17,7 @@ from kiro_crew.dashboard.chat_delivery import (
 )
 from kiro_crew.dashboard.chat_utils import (
     RECOVERY_PROVENANCE_META_KEY,
+    STEER_POSSIBLY_DELIVERED_META,
     RecoveryPayload,
     RecoveryProvenance,
 )
@@ -219,6 +220,7 @@ def _queue_recovery(
         # announced nothing, such as a Stop hook's block.
         logger.info("No recovery queued for agent-started turn on slot %s", turn.slot.key)
         return ""
+    turn._app_turn_replayed = True
     reopen_turn_end(turn)
     _commands_off = turn._commands_off
     _crew_log_actor = turn._crew_log_actor
@@ -317,6 +319,9 @@ def _queue_recovery(
         # is the person's: the retry of an API request reads only its last user
         # message for `$skill` and skill triggers, as the first attempt did.
         _recovery_meta[CARRIED_USER_SEGMENT_META_KEY] = _carried
+    if _replays_this_turn and turn._steer_possibly_delivered:
+        # The agent may have acted on this text before the turn that failed now: say so again.
+        _recovery_meta[STEER_POSSIBLY_DELIVERED_META] = True
     if _replays_this_turn and _router_sent(turn):
         # A retry of a reconnect or observe marker the workflow router sent is still
         # the router's, so on a chat now on another harness the router answers it

@@ -55,6 +55,13 @@ from kiro_crew.computer_use.types_cursor_motion import (  # noqa: F401 - re-expo
     STRAIGHT_C2_FRACTION,
     STRAIGHT_MOVE_DISTANCE,
 )
+from kiro_crew.computer_use.types_screenshot import (  # noqa: F401 - re-exported for importers
+    DEFAULT_ATTACH_SCREENSHOT,
+    DEFAULT_SCREENSHOT_JPEG_QUALITY,
+    DEFAULT_SCREENSHOT_MAX_PX,
+    MAX_SCREENSHOT_MAX_PX,
+    MIN_SCREENSHOT_MAX_PX,
+)
 from kiro_crew.computer_use.types_tools import (  # noqa: F401 - re-exported for importers
     ALL_TOOLS,
     CLICK_METHOD_ACCESSIBILITY,
@@ -347,26 +354,7 @@ MAX_INDEXED_APPS = 8
 #: Sessions a :class:`TurnFence` remembers, the one whose turn is the oldest dropped first.
 MAX_FENCED_SESSIONS = 4096
 
-# ── Screenshot ──
-# Computer use does NOT inherit browse's 1920/q70: the tree is the primary
-# channel and the image corroboration, so 1280/q55 (fully legible; ~1k vision
-# tokens, ~8.3k as base64 text) is the trade. Read, it stays in the history.
-DEFAULT_ATTACH_SCREENSHOT = True
-DEFAULT_SCREENSHOT_MAX_PX = 1280
-DEFAULT_SCREENSHOT_JPEG_QUALITY = 55
-MIN_SCREENSHOT_MAX_PX = 320
-# Ceiling deliberately equal to the inline-image cap (kiro_crew.imaging
-# MAX_IMAGE_EDGE_PX), NOT to any display resolution. A capture is written to
-# disk and its path is advertised back to the agent (see render.py's
-# SCREENSHOT_NOTE), so the agent can open it with the native read tool -- and
-# the provider rejects the ENTIRE request once a many-image conversation
-# carries any image over that cap. Because history is replayed every turn, one
-# oversized capture wedges every later turn, not just its own. A ceiling above
-# the cap therefore lets a configured value guarantee session death later,
-# while looking fine in a short session that has not yet accumulated enough
-# images to count as many-image -- the worst possible split between cause and
-# symptom. Raising it back is not a knob, it is a trap.
-MAX_SCREENSHOT_MAX_PX = 2000
+# ── Screenshot ── (defaults and bounds: ``types_screenshot``, re-exported above)
 SCREENSHOT_DIR_NAME = "kirocrew-computer-shots"
 SCREENSHOT_FILE_PREFIX = "shot-"
 SCREENSHOT_FILE_SUFFIX = ".jpeg"
@@ -1204,6 +1192,8 @@ class LaunchIdentity:
 #: The elements that a press turns on or off.
 TOGGLE_ROLES: frozenset[str] = frozenset({"AXCheckBox", "AXRadioButton"})
 TOGGLE_SUBROLES: frozenset[str] = frozenset({"AXSwitch", "AXToggle"})
+#: The subrole of a tab, whose role is a radio button's.
+TAB_SUBROLE = "AXTabButton"
 
 
 @dataclass(frozen=True)
@@ -1243,8 +1233,11 @@ class ElementRec:
     #: At most one record per snapshot carries it.
     focused: bool = False
     #: macOS: whether a switch (:attr:`toggles`) is on. ``None`` for every other element, and
-    #: for a switch that did not say or is in between. No tool's text shows it.
+    #: for a switch that did not say or is in between. Windows: the same for one that shows
+    #: another value; else, and on Linux, the value is ``1`` or ``0``.
     on: "bool | None" = None
+    #: A switch that is in between, as a box over a list that is ticked in part.
+    mixed: bool = False
     #: macOS: :attr:`value` is the element's description, which it has instead of a value. No
     #: tool's text shows this.
     described: bool = False
@@ -1270,6 +1263,16 @@ class ElementRec:
     def toggles(self) -> bool:
         """A press turns it on or off, so what a press does depends on how it is now."""
         return self.role in TOGGLE_ROLES or self.subrole in TOGGLE_SUBROLES
+
+    @property
+    def on_state(self) -> str:
+        """:attr:`on` and :attr:`mixed` in a word, ``""`` when it did not say. A tab, which
+        macOS has as a radio button, is selected or not."""
+        if self.mixed or self.on is None:
+            return "mixed" if self.mixed else ""
+        if self.subrole == TAB_SUBROLE:
+            return TRAIT_SELECTED if self.on else f"not {TRAIT_SELECTED}"
+        return "on" if self.on else "off"
 
 
 @dataclass(frozen=True)
@@ -1356,6 +1359,9 @@ class Snapshot:
     #: The whole walk of a ``narrowed`` snapshot: what tells two elements apart is read
     #: here. Only an index in ``elements`` can be named.
     walked: tuple[ElementRec, ...] = ()
+    #: The numbers that the items of a menu had which was open in the state before this one, or
+    #: before the reads since. The next Return on one means that item, not what has it now.
+    menu_was: "frozenset[int]" = frozenset()
     #: macOS: the rows of a list of which this walk read no others, for ``walk_budget``, and
     #: how many others there were.
     rows: "ListRows | None" = None
@@ -1431,6 +1437,9 @@ class DriverResult:
     The driver only reports both: ``service`` adds the one sentence for each, so
     ``text`` never says either itself. ``effect`` is the same: what an ok mutation
     read back, or ``None`` when it read nothing back, for ``service`` to word.
+
+    ``unsupported`` is True on a refusal of an action that the element does not take, so
+    nothing was done and another way to the same end can be tried.
     """
 
     ok: bool
@@ -1441,6 +1450,7 @@ class DriverResult:
     took_focus: "bool | None" = False
     moved_pointer: bool = False
     effect: "EffectFact | None" = None
+    unsupported: bool = False
 
 
 @dataclass(frozen=True)
@@ -1506,6 +1516,9 @@ class SnapshotRequest:
     want_image: bool = DEFAULT_ATTACH_SCREENSHOT
     image_max_px: int = DEFAULT_SCREENSHOT_MAX_PX
     image_quality: int = DEFAULT_SCREENSHOT_JPEG_QUALITY
+    #: macOS: the most seconds the whole read may take, when that is less than its own limit.
+    #: One that ran out of it is not whole, and its caller drops it.
+    max_secs: "float | None" = None
     #: macOS: the rows of a list that an earlier walk of the window read alone. ``None`` for a
     #: walk that decides itself, which every fresh read is.
     rows: "ListRows | None" = None
