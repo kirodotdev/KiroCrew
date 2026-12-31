@@ -200,7 +200,7 @@ async def drop_lapsed_answer(slot: Any, key: str) -> None:
 _TOOL_NAME_FIELDS = ("mcp_server_name", "tool_name", "harness_tool_id", "deepseek_tool_name")
 
 
-def stopping(slot: Any) -> bool:
+def stop_holds(slot: Any) -> bool:
     """With the runtime fabric on, whether *slot* is being stopped: a card opened now would
     hold the cancel of that Stop."""
     return runtime_fabric_on() and slot._stopping

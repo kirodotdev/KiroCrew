@@ -21,7 +21,6 @@ src/kiro_crew/acp/session_handle_agent_turns.py	<module>
 src/kiro_crew/acp/session_handle_kas.py	<module>
 src/kiro_crew/acp/session_handle_kas.py	_answer_kas_hooks_request
 src/kiro_crew/acp/session_handle_mcp.py	_reattempt_timed_out_start
-src/kiro_crew/acp/session_handle_turn.py	<module>
 src/kiro_crew/acp/session_handle_updates.py	<module>
 src/kiro_crew/acp/session_provider.py	AcpSessionProvider._work_dir
 src/kiro_crew/acp/session_provider_new_conversation.py	new_conversation
