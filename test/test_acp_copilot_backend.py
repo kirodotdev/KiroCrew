@@ -826,8 +826,9 @@ async def test_the_launch_config_goes_when_initialize_answers_or_fails(tmp_path)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", ["sandbox preflight", "repo config"])
 async def test_a_refused_spawn_removes_a_config_left_by_an_earlier_spawn(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, refusal
 ) -> None:
     from kiro_crew.acp import launch as launch_mod
     from kiro_crew.acp.harness.base import SpawnContext
@@ -843,7 +844,15 @@ async def test_a_refused_spawn_removes_a_config_left_by_an_earlier_spawn(
     async def _refuse(*_a, **_k):
         raise AcpToolGateUnroutable("no sandbox")
 
-    monkeypatch.setattr(launch_mod, "_run_preflight_bounded", _refuse)
+    async def _not_reached(*_a, **_k):
+        raise AssertionError("the repo-config refusal comes first")
+
+    # Each branch is chosen here, not by a ``.mcp.json`` above ``tmp_path``.
+    repo_issue = "carries Copilot CLI's own configuration" if refusal == "repo config" else ""
+    monkeypatch.setattr(copilot_mod, "copilot_repo_config_issue", lambda _folder: repo_issue)
+    monkeypatch.setattr(
+        launch_mod, "_run_preflight_bounded", _not_reached if repo_issue else _refuse
+    )
     ctx = SpawnContext.__new__(SpawnContext)
     object.__setattr__(ctx, "session", client)
     object.__setattr__(ctx, "sandbox_mode", "auto")
