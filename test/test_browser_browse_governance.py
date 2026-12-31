@@ -443,7 +443,7 @@ async def test_an_op_whose_start_another_caller_stopped_says_why(
 @pytest.mark.parametrize("card", ["waiting_allow", "live"])
 async def test_an_op_whose_start_raised_ends_the_card(card: str, monkeypatch) -> None:
     """A start that raises (Deny on the Allow sheet, Chrome quit, a later start step)
-    leaves no browser: the card leaves the Allow step or the earlier page (#62199)."""
+    leaves no browser: the card leaves the Allow step or the earlier page."""
     import asyncio
 
     from kiro_crew.browser_harness import supervisor as sup_mod
