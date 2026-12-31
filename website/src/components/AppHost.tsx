@@ -12,7 +12,7 @@
  */
 import { Suspense, lazy, useMemo, useRef, useState, useCallback, useEffect } from 'react'
 import React from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { ArrowLeft, RefreshCw, PowerOff, AlertTriangle, Package, Bot } from 'lucide-react'
 import { AppApiProvider, type AppUpdate } from '../app-sdk'
 import { KeepAliveContext, type KeepAliveControl } from '../app-sdk/keepAlive'
@@ -69,7 +69,7 @@ export interface AppHostProps {
       description?: string
       ui?: {
         entry?: string
-        pages?: { route: string; label: string; icon?: string }[]
+        pages?: { route: string; label: string; icon?: string; frame?: 'container' | 'none' }[]
         /** Placeholder shape while the bundle loads, e.g. `{ layout: 'rail' }`.
          *  Typed `unknown` on purpose: it is read straight from `app.json` and
          *  `AppLoadingFallback` validates it against a closed set. */
@@ -462,6 +462,12 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
 
   // A side-panel tab (`entry` override) is not the page a guide opens.
   const guideRoot = !entryOverride
+  // The frame the host draws around the routed page (`ui.pages[].frame`): the work-container box, or
+  // nothing (the default). A side-panel tab and a startup module never get one.
+  const framePath = useLocation().pathname
+  const framePages = app.manifest?.ui?.pages
+  const routedPage = framePages?.find(p => framePath === p.route || framePath.startsWith(`${p.route}/`)) ?? framePages?.[0]
+  const appFrame = guideRoot && routedPage?.frame === 'container' ? 'container' : 'none'
 
   return (
     <AppErrorBoundary appName={app.name} onReset={() => setResetKey(k => k + 1)} onFailure={onFailure} onCrash={onCrash}>
@@ -518,6 +524,7 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
         {/* `ui.loading` describes the app's routed page. A side-panel tab mounts
             its own bundle (`entry` override) in a narrow panel, so it keeps the
             default shape rather than borrowing the page's rail or split. */}
+        <div data-app-frame={guideRoot ? appFrame : undefined} className={guideRoot ? undefined : "contents"}>
         <Suspense fallback={onFailure ? null : <AppLoadingFallback appName={appDisplayName(app)} appId={app.name} loading={entryOverride ? undefined : app.manifest?.ui?.loading} />}>
           {/* A replaced bundle is never imported again. The notice shows while the
               window reloads, and stays with a way to retry when a page's
@@ -540,6 +547,7 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
             </KeepAliveContext.Provider>
           )}
         </Suspense>
+        </div>
       </AppApiProvider>
     </AppErrorBoundary>
   )

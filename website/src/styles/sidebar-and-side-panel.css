@@ -289,3 +289,12 @@
 /* The bottom terminal is a Dock (container-types spec): a box of its own, outlined on all four sides,
    `--g` from the window edge and from what sits above it. Only while the terminal is open. */
 [data-dock-slot]:has([data-testid="bottom-terminal-panel"]) { padding: 0 var(--g) var(--g) var(--g); }
+
+/* An app page's frame (`ui.pages[].frame`): "container" draws the work-container box around the app,
+   "none" (the default) draws nothing. The app-background token reads as the card colour inside. */
+[data-app-frame="none"] { display: contents; }
+[data-app-frame="container"] {
+  display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; margin: var(--g); overflow: auto;
+  background-color: var(--card); border: 1px solid var(--border); border-radius: var(--container-radius);
+  --bg: var(--card);
+}
