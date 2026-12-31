@@ -23806,6 +23806,7 @@
     "step": {
       "an_app": "একটি অ্যাপ",
       "list_apps": "খোলা অ্যাপগুলো দেখো",
+      "end_turn": "তোমার অ্যাপের কাজ শেষ করো",
       "launch_app": "{{app}} খোলো",
       "get_state": "{{app}} দেখো",
       "click": "{{app}}-এ ক্লিক করো",
@@ -23828,7 +23829,14 @@
       "draw": "স্ক্রিনে আঁকো",
       "own": "{{productName}} ব্যবহার করো",
       "connector": "{{app}} ব্যবহার করো",
-      "tool": "একটি টুল ব্যবহার করো"
+      "tool": "একটি টুল ব্যবহার করো",
+      "click_control": "{{app}}-এ \"{{control}}\"-এ ক্লিক করো",
+      "type_text_control": "{{app}}-এ \"{{control}}\"-এ টাইপ করো",
+      "press_key_control": "{{app}}-এ \"{{control}}\"-এ {{key}} চাপো",
+      "set_value_control": "{{app}}-এ \"{{control}}\" পূরণ করো",
+      "scroll_control": "{{app}}-এ \"{{control}}\"-এ স্ক্রল করো",
+      "perform_action_control": "{{app}}-এ \"{{control}}\" ব্যবহার করো",
+      "control_unknown": "{{step}}, বোতাম বা ফিল্ডের নাম জানা নেই"
     },
     "shortcut": {
       "error_reserved": "অন্য একটি শর্টকাট এটি ইতিমধ্যে ব্যবহার করছে",

@@ -246,7 +246,7 @@ async def _on_permission_prompt(
         logger.warning("AUTO-REJECTED tool=%r (batch rejection)", _log_title)
         return _Flow.CONTINUE
     from kiro_crew import person_ask
-    from kiro_crew.dashboard import approval_opener, deferred_approvals
+    from kiro_crew.dashboard import approval_opener, computer_card, deferred_approvals
 
     await approval_opener.ready_opener(turn)
     # Names the call, and the deny rule its card asks to pass, when the card may outlive
@@ -598,6 +598,10 @@ async def _on_permission_prompt(
             slot.append("system", _notice, "msg msg-info")
         # The command's own verdict: the card's flag is also empty for a git read.
         await note_write_limit(slot, client, event, state.conversation_log, read_only=_reads_only)
+    # The control a Computer Use call acts on, which the person's yes is for.
+    _named = computer_card.named_control(event, client, session_key)
+    for _field, _value in computer_card.card_fields(_named).items():
+        perm_meta[_field] = _redact_display_text(_value)
     if (
         # A reconnect took the client this turn mirrors through: wait for it
         # BEFORE the card's future exists, so a turn cancelled in the wait leaves
@@ -1427,7 +1431,13 @@ async def _on_permission_prompt(
                 browser_host_trust.note_host_approval(
                     session_key, _trust_key, event.raw_tool_params
                 )
-            approval_sent = await client.approve_tool(event.request_id, **_floor_waivers)
+            try:
+                approval_sent = await computer_card.approve(
+                    client, event, session_key, _named, **_floor_waivers
+                )
+            except computer_card.NoRoom as full:
+                await _refuse_overridden_call(turn, event, str(full), why="approval_not_kept")
+                return _Flow.CONTINUE
             if approval_sent is False:
                 _audit_approve_refused(turn, sel, event)
                 return _Flow.CONTINUE

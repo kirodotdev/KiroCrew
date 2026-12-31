@@ -23856,6 +23856,7 @@
     "step": {
       "an_app": "bir uygulama",
       "list_apps": "Açık uygulamalara bak",
+      "end_turn": "Uygulamalarını kullanmayı bitir",
       "launch_app": "Aç: {{app}}",
       "get_state": "{{app}}: bak",
       "click": "{{app}}: tıkla",
@@ -23878,7 +23879,14 @@
       "draw": "Ekrana çiz",
       "own": "{{productName}} kullan",
       "connector": "{{app}} kullan",
-      "tool": "Bir araç kullan"
+      "tool": "Bir araç kullan",
+      "click_control": "{{app}}: \"{{control}}\" ögesine tıkla",
+      "type_text_control": "{{app}}: \"{{control}}\" alanına yaz",
+      "press_key_control": "{{app}}: \"{{control}}\" içinde {{key}} tuşuna bas",
+      "set_value_control": "{{app}}: \"{{control}}\" alanını doldur",
+      "scroll_control": "{{app}}: \"{{control}}\" içinde kaydır",
+      "perform_action_control": "{{app}}: \"{{control}}\" denetimini kullan",
+      "control_unknown": "{{step}}, düğme veya alan belirtilmedi"
     },
     "shortcut": {
       "error_reserved": "Bu kısayolu başka bir kısayol zaten kullanıyor",

@@ -23267,6 +23267,7 @@
     "step": {
       "an_app": "某个应用",
       "list_apps": "查看打开的应用",
+      "end_turn": "结束使用你的应用",
       "launch_app": "打开 {{app}}",
       "get_state": "查看 {{app}}",
       "click": "在 {{app}} 中点击",
@@ -23289,7 +23290,14 @@
       "draw": "在屏幕上绘制",
       "own": "使用 {{productName}}",
       "connector": "使用 {{app}}",
-      "tool": "使用工具"
+      "tool": "使用工具",
+      "click_control": "点击 {{app}} 中的“{{control}}”",
+      "type_text_control": "在 {{app}} 的“{{control}}”中输入",
+      "press_key_control": "在 {{app}} 的“{{control}}”中按 {{key}}",
+      "set_value_control": "填写 {{app}} 中的“{{control}}”",
+      "scroll_control": "在 {{app}} 的“{{control}}”中滚动",
+      "perform_action_control": "使用 {{app}} 中的“{{control}}”",
+      "control_unknown": "{{step}}，未注明是哪个按钮或输入框"
     },
     "shortcut": {
       "error_reserved": "已有其他快捷键使用此组合",

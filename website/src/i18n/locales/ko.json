@@ -23267,6 +23267,7 @@
     "step": {
       "an_app": "앱",
       "list_apps": "열린 앱 보기",
+      "end_turn": "앱 사용 마치기",
       "launch_app": "{{app}} 열기",
       "get_state": "{{app}} 확인",
       "click": "{{app}}에서 클릭",
@@ -23289,7 +23290,14 @@
       "draw": "화면에 그리기",
       "own": "{{productName}} 사용",
       "connector": "{{app}} 사용",
-      "tool": "도구 사용"
+      "tool": "도구 사용",
+      "click_control": "{{app}}에서 ‘{{control}}’ 클릭",
+      "type_text_control": "{{app}}의 ‘{{control}}’에 입력",
+      "press_key_control": "{{app}}의 ‘{{control}}’에서 {{key}} 누르기",
+      "set_value_control": "{{app}}의 ‘{{control}}’ 채우기",
+      "scroll_control": "{{app}}의 ‘{{control}}’에서 스크롤",
+      "perform_action_control": "{{app}}에서 ‘{{control}}’ 사용",
+      "control_unknown": "{{step}}, 버튼 또는 입력란 이름 알 수 없음"
     },
     "shortcut": {
       "error_reserved": "다른 단축키가 이미 사용 중입니다",

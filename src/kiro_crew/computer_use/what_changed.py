@@ -134,6 +134,11 @@ def is_menu_item(rec: "ElementRec | None") -> bool:
     return rec is not None and rec.short_role == _MENU_ITEM
 
 
+def holds_no_text(rec: ElementRec) -> bool:
+    """Whether the value of *rec* is a state or a choice, never what somebody typed."""
+    return rec.short_role in _NO_FIELDS
+
+
 def confirms(key: str) -> bool:
     """Whether *key* is one that picks the item a menu has marked."""
     try:
@@ -166,14 +171,18 @@ def drawn(rec: "ElementRec | None", shown: "Snapshot | None") -> "ElementRec | N
         for at, menu in enumerate(rows)
         if menu.short_role == "menu"
     ]
-    own = next((items for items in menus if rec in items), [])
+    # The same row by its number and its name: a control that is named by its description, or
+    # whose name is cut in the reply, has another record in one of the two.
+    row = rec.index, _identity(rec)
+    places = ((items, at) for items in menus for at in range(len(items)))
+    own, at = next(((a, n) for a, n in places if (a[n].index, _identity(a[n])) == row), ([], 0))
     # By the name that a reply shows: the page's items have it as their value, without a title.
     names = [_identity(one)[2] for one in own]
     # Two in all: with a second list of the page like this one, it is not known whose is drawn.
     alike = [items for items in menus if own and [_identity(one)[2] for one in items] == names]
     if len(alike) != 2:
         return rec
-    other = next(items for items in alike if items is not own)[own.index(rec)]
+    other = next(items for items in alike if items is not own)[at]
     return other if AX_PICK_ACTION in other.actions else rec
 
 

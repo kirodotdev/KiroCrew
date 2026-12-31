@@ -24345,6 +24345,7 @@
     "step": {
       "an_app": "una app",
       "list_apps": "Ver las apps abiertas",
+      "end_turn": "Terminar de usar tus apps",
       "launch_app": "Abrir {{app}}",
       "get_state": "Mirar {{app}}",
       "click": "Hacer clic en {{app}}",
@@ -24367,7 +24368,14 @@
       "draw": "Dibujar en la pantalla",
       "own": "Usar {{productName}}",
       "connector": "Usar {{app}}",
-      "tool": "Usar una herramienta"
+      "tool": "Usar una herramienta",
+      "click_control": "Hacer clic en «{{control}}» en {{app}}",
+      "type_text_control": "Escribir en «{{control}}» en {{app}}",
+      "press_key_control": "Pulsar {{key}} en «{{control}}» en {{app}}",
+      "set_value_control": "Rellenar «{{control}}» en {{app}}",
+      "scroll_control": "Desplazarse en «{{control}}» en {{app}}",
+      "perform_action_control": "Usar «{{control}}» en {{app}}",
+      "control_unknown": "{{step}}, botón o campo sin identificar"
     },
     "shortcut": {
       "error_reserved": "Otro atajo ya usa esta combinación",
