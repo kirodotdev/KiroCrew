@@ -807,6 +807,14 @@ def session_is_app_bound(session_key: str) -> bool:
 _SCHEDULED_APPS: dict[str, str] = {}
 
 
+class ScheduledRunRefused(RuntimeError):
+    """A scheduled run's agent name is claimed by two or more spec files and no pin picks one.
+
+    Which app's rules (``agentHomeMasks``, ``agentWritableDirs``) apply is then unknown, so
+    the run is refused instead of started with none.
+    """
+
+
 def bind_scheduled_run(session_key: str, agent: str) -> bool:
     """Bind a scheduled run's *session_key* to the app whose registered spec of *agent* runs.
 
@@ -820,11 +828,18 @@ def bind_scheduled_run(session_key: str, agent: str) -> bool:
     run's session is allocated, so the spawn, the pool and the runtime-sharing checks
     all see the app; :func:`release_scheduled_run` ends it when the run's session is
     reset or its claim fails. Blocking (reads the agents folder); call it off the event
-    loop. True when a binding was made.
+    loop. True when a binding was made. Raises :class:`ScheduledRunRefused`, after
+    logging it, when two or more files claim *agent* and no pin picks one.
     """
     if not (session_key and agent):
         return False
-    owner = _registered_owner(agent)
+    try:
+        owner = _registered_owner(agent)
+    except ScheduledRunRefused as exc:
+        with _KAS_BINDING_LOCK:
+            _SCHEDULED_APPS.pop(session_key, None)
+        logger.error("%s", exc)
+        raise
     with _KAS_BINDING_LOCK:
         if not owner:
             _SCHEDULED_APPS.pop(session_key, None)
@@ -836,10 +851,11 @@ def bind_scheduled_run(session_key: str, agent: str) -> bool:
 def _registered_owner(agent: str) -> str:
     """The app whose registered ``<app>--<agent>.json`` a session of *agent* runs, or ``""``.
 
-    ``""`` too when the name resolves to no file or the resolver refuses it (two
-    claimants with no pin): the session start's own resolution refuses that.
+    ``""`` too when the name resolves to no file. Two or more claimants with no pin
+    that picks one raise :class:`ScheduledRunRefused` naming each file.
     """
     from kiro_crew.agent import session_agent_spec_path
+    from kiro_crew.agent_discovery import AmbiguousAgentSpecError
     from kiro_crew.apps.bridges import _namespace, _safe_link_name
     from kiro_crew.apps.manifest import app_name_error
     from kiro_crew.config.paths import kiro_agents_dir
@@ -848,6 +864,13 @@ def _registered_owner(agent: str) -> str:
         path = session_agent_spec_path(agent)
         if path is None or path.parent.resolve() != kiro_agents_dir().resolve():
             return ""
+    except AmbiguousAgentSpecError as exc:
+        files = ", ".join(sorted(p.name for p in exc.paths)) or str(exc)
+        raise ScheduledRunRefused(
+            f"scheduled run of agent {agent!r} not started: {files} all declare that name "
+            f"and no agent.spec_pins entry picks one, so which app's rules apply is unknown; "
+            f"pin one with `kirocrew agent pin {agent} <file>`"
+        ) from exc
     except Exception:  # noqa: BLE001 - the session start's own resolution refuses it
         logger.debug("scheduled run: spec of agent %r unresolved", agent, exc_info=True)
         return ""

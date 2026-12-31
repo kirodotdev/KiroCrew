@@ -25,6 +25,7 @@ Each case pins one rule of ``acp.launch_app_masks`` and the plan layer it feeds
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import socket
@@ -485,6 +486,62 @@ class TestScheduledRuns:
                 gw, _make_llm_job(model=""), MagicMock(), key, "builder"
             )
         assert agent_launch.bound_app(key) == ""
+
+    @staticmethod
+    def _two_builders(agents, monkeypatch) -> None:
+        """Two app files that both declare the agent ``builder``, with different prompts."""
+        # The spec readers resolve this folder, as the gateway's own agents folder.
+        monkeypatch.setattr("kiro_crew.agent.KIRO_AGENTS_DIR", agents)
+        for app in ("alpha", "zeta"):
+            (agents / f"{app}--builder.json").write_text(
+                json.dumps({"name": "builder", "prompt": f"{app} builder"}), encoding="utf-8"
+            )
+
+    @pytest.mark.asyncio
+    async def test_two_unpinned_app_files_for_one_name_refuse_the_cron_run(
+        self, home, monkeypatch, caplog
+    ):
+        from unittest.mock import AsyncMock, MagicMock
+
+        from cron_gateway_integration_helpers import _make_llm_job
+
+        from kiro_crew import agent_spec_pins, execution_context, mate_worker
+        from kiro_crew.config.paths import kiro_agents_dir
+        from kiro_crew.slack.gateway import GatewayOrchestrator
+
+        agents = kiro_agents_dir()
+        agents.mkdir(parents=True, exist_ok=True)
+        self._two_builders(agents, monkeypatch)
+        monkeypatch.setattr(agent_spec_pins, "spec_pins", lambda: {})
+        monkeypatch.setattr(execution_context, "bind_session_execution", MagicMock())
+        monkeypatch.setattr(mate_worker, "note_worker_session", MagicMock())
+        gw = SimpleNamespace(sessions=MagicMock(), ctx_builder=SimpleNamespace(), _cfg=MagicMock())
+        gw.sessions.get_or_create = AsyncMock()
+        key = "cron:job-6:0f0f0f0f"
+        with caplog.at_level("ERROR", logger="kiro_crew.apps.agent_launch"):
+            with pytest.raises(agent_launch.ScheduledRunRefused) as refused:
+                await GatewayOrchestrator._acquire_with_model_fallback(
+                    gw, _make_llm_job(model=""), MagicMock(), key, "builder"
+                )
+        # The run never starts, and it never runs without its app's rules.
+        gw.sessions.get_or_create.assert_not_called()
+        assert agent_launch.bound_app(key) == ""
+        for text in (str(refused.value), caplog.text):
+            assert "alpha--builder.json" in text and "zeta--builder.json" in text
+
+    def test_a_pinned_app_file_binds_its_app(self, home, monkeypatch):
+        from kiro_crew import agent_spec_pins
+        from kiro_crew.config.paths import kiro_agents_dir
+
+        agents = kiro_agents_dir()
+        agents.mkdir(parents=True, exist_ok=True)
+        self._two_builders(agents, monkeypatch)
+        monkeypatch.setattr(agent_spec_pins, "spec_pins", lambda: {"builder": "zeta--builder.json"})
+        try:
+            assert agent_launch.bind_scheduled_run("cron:job-7", "builder") is True
+            assert agent_launch.bound_app("cron:job-7") == "zeta"
+        finally:
+            agent_launch.release_scheduled_run("cron:job-7")
 
     def test_the_per_test_reset_clears_the_scheduled_bindings(self):
         from conftest_resets_agent_turn_pool import _fresh_app_agent_bindings
