@@ -789,18 +789,16 @@ async def handle_register_external(request: web.Request) -> web.Response:
             # so the routes facade, which serves this module's names, gains none.
             from kiro_crew.apps import protected_app_ui
 
-            try:
-                await asyncio.get_running_loop().run_in_executor(
-                    subprocess_executor(),
-                    partial(protected_app_ui.record_folder, apps_dir(), name),
-                )
-            except (OSError, ValueError) as exc:
+            copy_failure = await asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(),
+                partial(protected_app_ui.record_registration, apps_dir(), name),
+            )
+            if copy_failure is not None:
                 # The registration itself is committed, so it still answers as one;
-                # only the scripts are not served until the copy succeeds.
-                logger.warning("could not copy app %s's UI scripts", name, exc_info=True)
+                # no scripts are served until a copy succeeds.
                 ui_copy_error = (
                     f"registered {name}, but could not keep a copy of its UI scripts "
-                    f"({exc}); its UI does not load until it is registered again"
+                    f"({copy_failure}); its UI does not load until it is registered again"
                 )
             else:
                 # Its scripts were just replaced: an open dashboard reloads them.

@@ -459,6 +459,32 @@ async def test_a_failed_ui_copy_still_answers_the_committed_registration(app_hom
     assert body["code"] == "app_ui_copy_failed"
 
 
+@pytest.mark.asyncio
+async def test_a_failed_copy_on_re_registration_serves_no_earlier_scripts(app_home):
+    """The new version is committed, so the copy of the old one must not run for it."""
+    from kiro_crew.apps import protected_app_ui
+
+    ui = apps_dir() / "self-app" / "ui"
+    ui.mkdir(parents=True)
+    (ui / "index.mjs").write_bytes(INSTALLED)
+
+    def _full_disk(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    async with TestClient(TestServer(_make_routes_app(dashboard_user="owner"))) as client:
+        first = {"name": "self-app", "version": "1.0.0", "displayName": "Self App"}
+        assert (await client.post("/api/apps/register", json=first)).status == 201
+        assert await _get("/apps/self-app/ui/index.mjs") == (200, INSTALLED)
+        (ui / "index.mjs").write_bytes(CHANGED)
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(protected_app_ui, "record_folder", _full_disk)
+            resp = await client.post("/api/apps/register", json={**first, "version": "2.0.0"})
+            assert (await resp.json())["code"] == "app_ui_copy_failed"
+
+    status, _ = await _get("/apps/self-app/ui/index.mjs")
+    assert status == 404
+
+
 def test_a_script_reached_only_through_a_directory_link_is_not_copied(tmp_path):
     """The copy reads no link, so such a script is not served while the copy is on;
     following contained links is left to its own change."""

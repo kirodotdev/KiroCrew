@@ -751,6 +751,63 @@ class TestInstallScriptFailurePreservesStaleCheckout:
         assert refresh_threads[0] != threading.get_ident()
 
     @pytest.mark.asyncio
+    async def test_self_managed_install_keeps_a_copy_of_its_ui_scripts(self, tmp_path, monkeypatch):
+        """With the protected copy on, a registry install that registers a self-managed
+        app takes its copy too, so its entry is served and not the copy of a version
+        it replaced."""
+        from kiro_crew.apps import protected_app_ui
+        from kiro_crew.apps.manager import app_dir
+        from kiro_crew.apps.registry import install_from_registry
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+        pkg_dir = tmp_path / "testapp"
+        pkg_dir.mkdir()
+        (pkg_dir / "app.json").write_text(
+            json.dumps({"name": "testapp", "version": "1.0.0", "resources": "app"}),
+            encoding="utf-8",
+        )
+        (app_dir("testapp") / "ui").mkdir(parents=True)
+        (app_dir("testapp") / "ui" / "index.mjs").write_bytes(b"export default 1\n")
+
+        async def _fake_clone_build(git_url, app_name, log_lines, branch="main", **kwargs):
+            return {"ok": True, "pkg_dir": pkg_dir}
+
+        with (
+            patch(
+                "kiro_crew.apps.registry.get_registry_app",
+                return_value={
+                    "repo": "https://example.com/app.git",
+                    "branch": "main",
+                    "resources": "app",
+                },
+            ),
+            patch(
+                "kiro_crew.apps.registry._entry_git_url",
+                return_value="https://example.com/app.git",
+            ),
+            patch("kiro_crew.apps.registry._clone_build_app", new=_fake_clone_build),
+            patch("kiro_crew.apps.registry.app_admission_denied", return_value=None),
+            patch("kiro_crew.apps.registry.app_execution_denied", return_value=None),
+            patch(
+                "kiro_crew.apps.registry._fetch_app_manifest",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "kiro_crew.apps.manager.register_external_app",
+                return_value=SimpleNamespace(ok=True, notice=""),
+            ),
+            patch("kiro_crew.apps.manager.refresh_app_config_keys", return_value=frozenset()),
+            patch("kiro_crew.apps.registry.is_clone_host_trusted", return_value=True),
+            patch("kiro_crew.apps.registry._sweep_stale_checkouts", new=AsyncMock()),
+            patch("kiro_crew.apps.registry.sel"),
+        ):
+            result = await install_from_registry("testapp")
+
+        assert result["ok"] is True, result
+        copied = protected_app_ui.copy_root("testapp") / "index.mjs"
+        assert copied.read_bytes() == b"export default 1\n"
+
+    @pytest.mark.asyncio
     async def test_self_managed_install_fails_when_registration_is_refused(self, tmp_path):
         """A refused pre-registration fails the install with its error and puts
         the previous checkout back, instead of reporting success."""

@@ -352,6 +352,25 @@ def record_folder(apps_root: Path, app_name: str) -> None:
         discard(record(app_name, folder / "ui", folder))
 
 
+def record_registration(apps_root: Path, app_name: str) -> str | None:
+    """Copy the scripts of a registration that has committed; return why it failed.
+
+    On failure the copy of an earlier registration is withdrawn, so the version just
+    registered never runs another version's scripts; the next registration that
+    copies serves again (:func:`record`). ``None`` on success. Blocking.
+    """
+    try:
+        record_folder(apps_root, app_name)
+    except (OSError, ValueError) as exc:
+        logger.warning("could not copy app %s's UI scripts", app_name, exc_info=True)
+        try:
+            withdraw(app_name)
+        except (OSError, ValueError):
+            logger.warning("could not withdraw app %s's earlier UI scripts", app_name)
+        return str(exc)
+    return None
+
+
 def _recover_set_aside(app_name: str) -> None:
     """Put back the copy :func:`record` set aside when a hard stop came between its renames.
 

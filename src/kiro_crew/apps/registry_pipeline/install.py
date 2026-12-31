@@ -1749,6 +1749,11 @@ async def install_from_registry(
                 }
                 return outcome
 
+            from kiro_crew.apps import protected_app_ui  # noqa: PLC0415
+
+            ui_copy_error = await asyncio.to_thread(
+                protected_app_ui.record_registration, app_dir(name).parent, name
+            )
             log_lines.append("Pre-registered from cloned manifest (self-managed)")
             log_lines.append("App will update its own registration on next launch")
             # Retained moved-aside checkouts (the user can recover local edits;
@@ -1784,6 +1789,11 @@ async def install_from_registry(
             ):
                 log_lines.extend(ignored)
                 outcome["warnings"] = list(ignored)
+            if ui_copy_error:
+                outcome.setdefault("warnings", []).append(
+                    f"its UI scripts were not copied ({ui_copy_error}); its UI does not "
+                    "load until it registers again"
+                )
             return outcome
 
         # Managed by Kiro Crew: copy to ~/.kiro/crew/apps/ and register resources
