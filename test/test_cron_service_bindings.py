@@ -186,6 +186,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "discard_finished_run": ("function", False, "3da177de389d", "run_registry"),
     "enable_job": ("function", False, "871892528f47", "job_writes"),
     "enable_job_async": ("function", True, "9264bb7a4606", "job_writes"),
+    "file_later_end": ("function", True, "2ca91a73d814", "job_writes"),
     "finish_session_key": ("function", False, "6525c2a94d9c", "run_registry"),
     "get_history": ("function", False, "ad97cb884e09", "run_registry"),
     "get_job": ("function", False, "04e3cc96a38d", "store_sync"),
