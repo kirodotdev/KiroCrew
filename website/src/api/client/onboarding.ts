@@ -453,8 +453,6 @@ export interface KasLoginRefusal {
 
 export interface KasLoginPollResult {
   status: 'pending' | 'authorized' | 'expired' | 'error' | 'choose_profile'
-  /** The provider of the sign-in that landed, on an authorized answer. */
-  provider?: string
   /**
    * Machine-readable failure code — error responses carry one too. On an
    * `authorized` answer it can be `previous_identity_not_removed`: the new

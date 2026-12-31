@@ -94,6 +94,7 @@ import { mainStackingClass } from './utils/terminalFullscreen'
 import MigrationCheck from './components/MigrationCheck'
 import CrashReportNotice from './components/CrashReportNotice'
 import DataHomeNotSavingNotice from './components/DataHomeNotSavingNotice'
+import HiddenProfilesNotice from './components/HiddenProfilesNotice'
 import { relayPaneBridge } from './lib/relayCrewPanes'
 // Only in a desktop shell with the relay pane calls, so its code stays out of the first load elsewhere.
 const RelayCrewPaneHost = lazy(() => import('./components/RelayCrewPaneHost'))
@@ -606,6 +607,7 @@ export default function App() {
         <EmbedTabStrip />
         {/* In the column, so the chat below shrinks rather than pushing its composer off screen. */}
         <DataHomeNotSavingNotice />
+        <HiddenProfilesNotice />
         <div className="flex-1 min-h-0">
           <Routes>
             <Route path="/embed/chat/:slug?" element={<ErrorBoundary><ChatPage embedded embedMode="chat" /></ErrorBoundary>} />
@@ -883,6 +885,9 @@ export default function App() {
               <KasEngineNotice />
             </Suspense>
           </ErrorBoundary>
+          {/* Route-independent as well: a sign-in lands from any page, and its own
+              screen is gone by then. */}
+          <HiddenProfilesNotice />
           {/* One-time, the owner's: the old YOLO became Trust on all chats. */}
           <ErrorBoundary
             scope="yolo-migration-notice"

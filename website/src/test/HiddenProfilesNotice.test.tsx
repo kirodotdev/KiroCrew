@@ -6,11 +6,9 @@ import FirstRunHarnessSetup from '../components/FirstRunHarnessSetup'
 import FirstRunSignInHold from '../components/FirstRunSignInHold'
 import { KiroSignInDialog } from '../components/KiroSignInDialog'
 import KiroSignInPrompt from '../components/KiroSignInPrompt'
-import { FileMenuResultToastFrame } from '../components/notifications/FileMenuResultToast'
-import { NotificationSheet, useNotificationSheet } from '../shell/notifications/notificationSheet'
+import HiddenProfilesNotice from '../components/HiddenProfilesNotice'
 import { KiroSignInCard } from '../pages/developer/KiroSignInCard'
-import { setHiddenProfilesNotice, useHiddenProfilesNotice } from '../lib/hiddenProfilesNotice'
-import { BANNER_AUTO_HIDE_MS } from '../hooks/notificationBanner'
+import { setHiddenProfiles, useHiddenProfiles } from '../lib/hiddenProfilesNotice'
 import { renderWithProviders } from './helpers'
 import { status } from './KiroPrerequisiteGateTestUtils'
 
@@ -82,10 +80,6 @@ async function signIn() {
   fireEvent.click(await screen.findByRole('button', { name: 'Continue with AWS Builder ID' }))
 }
 
-function BannerRegion() {
-  return <NotificationSheet sheet={useNotificationSheet()} />
-}
-
 function Dialog() {
   const [open, setOpen] = useState(true)
   return <KiroSignInDialog open={open} onOpenChange={setOpen} />
@@ -96,7 +90,7 @@ function FirstRun() {
   return (
     <FirstRunSignInHold hold={{ asking, admit: () => setAsking(false) }} resolved>
       <p>Chat ready</p>
-      <BannerRegion />
+      <HiddenProfilesNotice />
     </FirstRunSignInHold>
   )
 }
@@ -104,7 +98,6 @@ function FirstRun() {
 function expectNotice(hidden: number) {
   const notice = screen.getByTestId('hidden-profiles-notice')
   expect(notice).toHaveAttribute('role', 'status')
-  expect(notice).toHaveTextContent('Signed in with Company SSO')
   expect(notice).toHaveTextContent(`Kiro profiles that don't allow sign-in with a code are hidden (${hidden}).`)
   expect(screen.getAllByTestId('hidden-profiles-notice')).toHaveLength(1)
   return notice
@@ -113,24 +106,23 @@ function expectNotice(hidden: number) {
 describe('the landed sign-in notice', () => {
   it('saves the built-in harness and reaches ready when one profile was hidden', async () => {
     land(1)
-    const notice = renderHook(useHiddenProfilesNotice)
-    renderWithProviders(<><FirstRunHarnessSetup status={status()} onDone={() => {}} /><BannerRegion /></>)
+    const notice = renderHook(useHiddenProfiles)
+    renderWithProviders(<><FirstRunHarnessSetup status={status()} onDone={() => {}} /><HiddenProfilesNotice /></>)
     await signIn()
     expect(await screen.findByTestId('harness-setup-ready')).toBeInTheDocument()
     expect(api.patchConfig).toHaveBeenCalledExactlyOnceWith('agent.acp_backend', 'kas')
-    expect(notice.result.current).toEqual({ hidden: 1, provider: 'Enterprise' })
+    expect(notice.result.current).toBe(1)
     expectNotice(1)
   })
 
   it('keeps the notice on screen after the chat prompt and its dialog unmount', async () => {
     land(1)
-    const view = renderWithProviders(<><KiroSignInPrompt /><BannerRegion /></>)
+    renderWithProviders(<><KiroSignInPrompt /><HiddenProfilesNotice /></>)
     fireEvent.click(await screen.findByTestId('kiro-sign-in-open'))
     await signIn()
     await waitFor(() => expect(screen.queryByTestId('kiro-sign-in-prompt')).not.toBeInTheDocument())
     expect(screen.queryByTestId('kiro-sign-in-dialog')).not.toBeInTheDocument()
     expect(expectNotice(1)).toBeVisible()
-    expect(view.container).not.toContainElement(screen.getByTestId('hidden-profiles-notice'))
   })
 
   it('keeps the notice visible after the first-run sign-in gate unmounts', async () => {
@@ -146,7 +138,7 @@ describe('the landed sign-in notice', () => {
 
   it.each([undefined, 0, 1])('closes the dialog after sign-in with hidden count %s', async hidden => {
     land(hidden)
-    renderWithProviders(<><Dialog /><FileMenuResultToastFrame /></>)
+    renderWithProviders(<><Dialog /><HiddenProfilesNotice /></>)
     await signIn()
     await waitFor(() => expect(screen.queryByTestId('kiro-sign-in-dialog')).not.toBeInTheDocument())
     if (hidden) {
@@ -156,7 +148,7 @@ describe('the landed sign-in notice', () => {
 
   it.each([undefined, 0, 2])('replaces the inline Settings sign-in count through the switch dialog: %s', async hidden => {
     land(1)
-    renderWithProviders(<><KiroSignInCard /><BannerRegion /></>)
+    renderWithProviders(<><KiroSignInCard /><HiddenProfilesNotice /></>)
     await signIn()
     await screen.findByText("Kiro profiles that don't allow sign-in with a code are hidden (1).")
     fireEvent.click(await screen.findByRole('button', { name: 'Switch account' }))
@@ -168,8 +160,8 @@ describe('the landed sign-in notice', () => {
     vi.mocked(api.kasLoginPoll).mockImplementation(() => new Promise(resolve => { finish = resolve }))
     await signIn()
     await waitFor(() => expect(api.kasLoginPoll).toHaveBeenCalledWith('login-switch', undefined))
-    // A new attempt clears the old account's count before an answer lands.
-    expect(screen.queryByText("Kiro profiles that don't allow sign-in with a code are hidden (1).")).not.toBeInTheDocument()
+    // Still the old account until the new sign-in lands.
+    expectNotice(1)
     await act(async () => { finish({ status: 'authorized', provider: 'Enterprise', hidden_profiles: hidden }) })
     await waitFor(() => expect(screen.queryByTestId('kiro-sign-in-dialog')).not.toBeInTheDocument())
     expect(screen.getByTestId('kiro-sign-in-summary')).toBeInTheDocument()
@@ -180,36 +172,24 @@ describe('the landed sign-in notice', () => {
 
   it('dismisses without replaying on a remount or a status reread', async () => {
     land(1)
-    const view = renderWithProviders(<><KiroSignInCard /><FileMenuResultToastFrame /></>)
+    const view = renderWithProviders(<><KiroSignInCard /><HiddenProfilesNotice /></>)
     await signIn()
     const notice = await screen.findByTestId('hidden-profiles-notice')
-    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss notification' }))
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByTestId('hidden-profiles-notice')).not.toBeInTheDocument()
     view.rerender(<KiroSignInCard />)
-    view.rerender(<><KiroSignInCard /><FileMenuResultToastFrame /></>)
+    view.rerender(<><KiroSignInCard /><HiddenProfilesNotice /></>)
     await act(async () => { await view.queryClient.invalidateQueries({ queryKey: ['kas-login'] }) })
     expect(screen.queryByTestId('hidden-profiles-notice')).not.toBeInTheDocument()
-  })
-
-  it('does not auto-hide with the neighbouring toast', async () => {
-    vi.useFakeTimers()
-    try {
-      setHiddenProfilesNotice({ hidden: 1, provider: 'Enterprise' })
-      renderWithProviders(<FileMenuResultToastFrame />)
-      await act(async () => { await vi.advanceTimersByTimeAsync(BANNER_AUTO_HIDE_MS * 2) })
-      expectNotice(1)
-    } finally {
-      vi.useRealTimers()
-    }
   })
 
   it.each([undefined, 0])('an authorized answer with count %s clears an earlier notice', async hidden => {
     let finish!: (result: KasLoginPollResult) => void
     vi.mocked(api.kasLoginPoll).mockImplementation(() => new Promise(resolve => { finish = resolve }))
-    renderWithProviders(<><Dialog /><FileMenuResultToastFrame /></>)
+    renderWithProviders(<><Dialog /><HiddenProfilesNotice /></>)
     await signIn()
     await waitFor(() => expect(api.kasLoginPoll).toHaveBeenCalled())
-    act(() => { setHiddenProfilesNotice({ hidden: 1, provider: 'Enterprise' }) })
+    act(() => { setHiddenProfiles(1) })
     expectNotice(1)
     vi.mocked(api.kasLoginStatus).mockResolvedValue(SIGNED_IN)
     await act(async () => { finish({ status: 'authorized', provider: 'Enterprise', hidden_profiles: hidden }) })
@@ -219,7 +199,7 @@ describe('the landed sign-in notice', () => {
 
   it('clears the notice when Settings signs out', async () => {
     land(1)
-    renderWithProviders(<><KiroSignInCard /><BannerRegion /></>)
+    renderWithProviders(<><KiroSignInCard /><HiddenProfilesNotice /></>)
     await signIn()
     await screen.findByTestId('hidden-profiles-notice')
     vi.mocked(api.kasLoginLogout).mockImplementation(async () => {

@@ -13,7 +13,7 @@ import { clearCachedModels } from '../providers/adapters/acp'
 import { RELAY_VIEWER_CREWS_KEY, closeRelayCrews } from './useRelayViewerCrews'
 import type { KasLoginProvider } from '../components/kasProviderLabel'
 import { i18nT } from '../i18n/t'
-import { clearHiddenProfilesNotice, setHiddenProfilesNotice } from '../lib/hiddenProfilesNotice'
+import { setHiddenProfiles } from '../lib/hiddenProfilesNotice'
 import { isUntaggedPodLinkHost } from '../lib/loopbackHost'
 import { BrowserNotLocalError, browserReaches } from '../utils/browserReach'
 import { forgetCompanySignIn, rememberCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
@@ -362,7 +362,6 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
   sessionRef.current = session
 
   const authorized = pollQuery.data?.status === 'authorized'
-  const authorizedProvider = pollQuery.data?.provider
   const authorizedCode = pollQuery.data?.code
   const authorizedHiddenProfiles = pollQuery.data?.hidden_profiles ?? 0
   useEffect(() => {
@@ -382,13 +381,11 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     // over the signed-in view rather than dropped with the session, and cleared
     // only by the user or by the next sign-in attempt.
     setReplaceWarning(authorizedCode === 'previous_identity_not_removed')
-    if (authorizedHiddenProfiles > 0) {
-      setHiddenProfilesNotice({ hidden: authorizedHiddenProfiles, provider: authorizedProvider ?? sessionRef.current?.provider ?? '' })
-    } else clearHiddenProfilesNotice()
+    setHiddenProfiles(authorizedHiddenProfiles)
     setSession(null)
     setFellBack(false)
     setReauth(false)
-  }, [authorized, authorizedCode, authorizedHiddenProfiles, authorizedProvider, invalidateSignInCaches, queryClient])
+  }, [authorized, authorizedCode, authorizedHiddenProfiles, invalidateSignInCaches, queryClient])
 
   // Loopback degradation: a listener nobody reached (timeout — the browser is
   // not on this machine) or that failed before persisting a token restarts the
@@ -561,7 +558,6 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     beginLoopback.reset()
     setFellBack(false)
     setReplaceWarning(false)
-    clearHiddenProfilesNotice()
     // Every sign-in has a loopback flow with the device flow as fallback, except the
     // organization sign-in: it is loopback only, and the chooser offers it only when
     // `loopbackOk`.
