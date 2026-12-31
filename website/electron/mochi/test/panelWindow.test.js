@@ -10,8 +10,12 @@
 
 const test = require("node:test");
 const assert = require("node:assert");
+const fs = require("fs");
 const path = require("path");
 const Module = require("module");
+
+const { createCaptureTrust, isSuspendedCaptureRequest, registeredOrigin } = require("../../capture-trust");
+const { createDisplayMediaHandler } = require("../../display-media");
 
 /** Minimal Electron stand-in — enough to observe what the module does. */
 function stubElectron() {
@@ -332,6 +336,297 @@ test("repeated disable ticks do not clobber the remembered visibility", () => {
   mod.hidePanelOnDisable(); // second tick: no-op, must NOT record false
   mod.restorePanelOnEnable(BASE);
   assert.strictEqual(win.isVisible(), true, "must still restore after repeated ticks");
+});
+
+// ── Screen capture between hidePanelOnDisable and setPanelTarget ─────────────
+//
+// These send a panel page's capture request through a handler built from
+// display-media.js and capture-trust.js, with the two capture-trust predicates
+// session-security.js passes.
+
+const SCREEN = { id: "screen:0:0", name: "Entire Screen" };
+
+/** That handler, with screen sources that can be held back. */
+function captureHandler() {
+  let held = null;
+  const handler = createDisplayMediaHandler({
+    isTrustedRequest: createCaptureTrust({ fromFrame: (frame) => frame.wc }),
+    isSuspendedRequest: isSuspendedCaptureRequest,
+    getSources: async () => {
+      if (held) await held;
+      return [SCREEN];
+    },
+    platform: "linux",
+  });
+  /** Send one request from the window's page; `answer()` reads what it got. */
+  const send = (win) => {
+    const wc = win.webContents;
+    wc.mainFrame ||= { url: win.loadedUrl, wc };
+    let got = "no answer yet";
+    const done = handler({ frame: wc.mainFrame }, (streams) => { got = streams.video ? "screen" : "nothing"; });
+    return { done, answer: () => got };
+  };
+  return {
+    /** Send one request and wait for its answer. */
+    async ask(win) {
+      const request = send(win);
+      await request.done;
+      return request.answer();
+    },
+    send,
+    /** Hold the sources back; the returned function lets them arrive. */
+    hold() {
+      let release;
+      held = new Promise((resolve) => { release = resolve; });
+      return () => { held = null; release(); };
+    },
+  };
+}
+
+/** setPanelTarget, then restorePanelOnEnable: index.js's tick has both after its teardown branch, in this order. */
+function onPath(mod, base = BASE) {
+  mod.setPanelTarget(base);
+  mod.restorePanelOnEnable(base);
+}
+
+function openLoaded(mod) {
+  const win = mod.openPanelWindow(BASE);
+  win.webContents.emit("did-finish-load");
+  return win;
+}
+
+test("a panel hidden by hidePanelOnDisable is refused a screen, and is granted one after setPanelTarget", async () => {
+  const { mod, created } = loadModule();
+  const capture = captureHandler();
+  const win = openLoaded(mod);
+  assert.strictEqual(await capture.ask(win), "screen", "the open panel snips");
+
+  mod.hidePanelOnDisable();
+  assert.strictEqual(win.isVisible(), false);
+  assert.strictEqual(await capture.ask(win), "nothing", "hidden by hidePanelOnDisable");
+  mod.hidePanelOnDisable(); // called again, as a later tick's teardown branch does
+  assert.strictEqual(await capture.ask(win), "nothing");
+
+  onPath(mod);
+  assert.strictEqual(created.length, 1, "the same window comes back");
+  assert.strictEqual(win.isVisible(), true);
+  assert.strictEqual(await capture.ask(win), "screen");
+  assert.strictEqual(await capture.ask(win), "screen", "and more than once");
+});
+
+test("a panel whose close event fired is granted a screen before hidePanelOnDisable, refused after it, and granted after setPanelTarget", async () => {
+  const { mod, ipcHandlers } = loadModule();
+  const capture = captureHandler();
+  mod.bindPanelIpc(BASE);
+  const win = openLoaded(mod);
+  win.emitClose(); // the window's close event
+  assert.strictEqual(await capture.ask(win), "screen", "hidden by the user alone changes nothing");
+
+  mod.hidePanelOnDisable();
+  assert.strictEqual(await capture.ask(win), "nothing");
+
+  onPath(mod);
+  assert.strictEqual(win.isVisible(), false, "must not resurrect a user-dismissed panel");
+  ipcHandlers["mochi-pet:open-chat"](); // what pet-preload.js's openChat sends
+  assert.strictEqual(win.isVisible(), true);
+  assert.strictEqual(await capture.ask(win), "screen");
+});
+
+test("a panel shown by mochi-pet:open-chat or by did-finish-load after hidePanelOnDisable, with no setPanelTarget call, is refused a screen", async () => {
+  // mochi-pet:open-chat is what pet-preload.js's openChat sends, and that file
+  // is the preload createPanelWindow gives the panel window.
+  const { mod, ipcHandlers } = loadModule();
+  const capture = captureHandler();
+  mod.bindPanelIpc(BASE);
+  const win = openLoaded(mod);
+  mod.hidePanelOnDisable();
+
+  ipcHandlers["mochi-pet:open-chat"]();
+  assert.strictEqual(win.isVisible(), true);
+  assert.strictEqual(await capture.ask(win), "nothing", "shown by an IPC it holds");
+
+  mod.hidePanelOnDisable();
+  win.webContents.emit("did-finish-load"); // its handler shows the window
+  assert.strictEqual(win.isVisible(), true);
+  assert.strictEqual(await capture.ask(win), "nothing", "shown by its reload");
+});
+
+test("a panel window made after hidePanelOnDisable is refused a screen, and is granted one after setPanelTarget", async () => {
+  const { mod, ipcHandlers, created } = loadModule();
+  const capture = captureHandler();
+  mod.bindPanelIpc(BASE);
+  mod.hidePanelOnDisable(); // with no panel window at all
+
+  ipcHandlers["mochi-pet:open-chat"]();
+  assert.strictEqual(created.length, 1, "a page holding the preload had a panel made");
+  const win = created[0];
+  win.webContents.emit("did-finish-load");
+  assert.strictEqual(win.isVisible(), true);
+  assert.strictEqual(await capture.ask(win), "nothing");
+
+  onPath(mod);
+  assert.strictEqual(await capture.ask(win), "screen");
+});
+
+test("a panel window made by the render-process-gone recovery after hidePanelOnDisable is refused a screen before and after mochi-panel:close hides it, and is granted one after setPanelTarget", async () => {
+  const { mod, ipcHandlers, created } = loadModule();
+  const capture = captureHandler();
+  mod.setPanelLogger(() => {});
+  mod.bindPanelIpc(BASE);
+  const old = openLoaded(mod);
+  mod.hidePanelOnDisable();
+
+  ipcHandlers["mochi-pet:open-memories"](); // what pet-preload.js's openMemories sends
+  old.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 1 });
+  assert.strictEqual(created.length, 2, "the crash recovery made a new panel");
+  const fresh = created[1];
+  fresh.webContents.emit("did-finish-load");
+  assert.strictEqual(await capture.ask(fresh), "nothing");
+
+  ipcHandlers["mochi-panel:close"](); // its handler hides the window
+  assert.strictEqual(fresh.isVisible(), false);
+  assert.strictEqual(await capture.ask(fresh), "nothing");
+  assert.strictEqual(await capture.ask(fresh), "nothing");
+
+  onPath(mod);
+  assert.strictEqual(await capture.ask(fresh), "screen");
+});
+
+test("request sent, hidePanelOnDisable, sources arrive: nothing; request sent, hidePanelOnDisable, setPanelTarget, sources arrive: a screen", async () => {
+  const { mod } = loadModule();
+  const capture = captureHandler();
+  const win = openLoaded(mod);
+
+  let arrive = capture.hold();
+  let request = capture.send(win); // trusted now: the sources are being fetched
+  mod.hidePanelOnDisable();
+  arrive();
+  await request.done;
+  assert.strictEqual(request.answer(), "nothing");
+
+  // The second request: sent, then hidePanelOnDisable, then setPanelTarget, then
+  // the sources arrive.
+  onPath(mod);
+  arrive = capture.hold();
+  request = capture.send(win);
+  mod.hidePanelOnDisable();
+  onPath(mod);
+  arrive();
+  await request.done;
+  assert.strictEqual(request.answer(), "screen");
+});
+
+// Methods createPanelWindow calls on the window or its webContents after the
+// register call, as [object, method]. Each is made to throw at its first call.
+const MAKE_CALLS_AFTER_REGISTER = [
+  ["win", "loadURL"],
+  ["win", "setVisibleOnAllWorkspaces"],
+  ["win", "setAlwaysOnTop"],
+  ["wc", "setWindowOpenHandler"],
+  ["wc", "on"],
+  ["win", "once"],
+  ["win", "on"],
+];
+
+for (const [target, name] of MAKE_CALLS_AFTER_REGISTER) {
+  test(`a panel window whose make throws at ${target}.${name} is registered and under the switch`, async () => {
+    const { mod, created, electron } = loadModule();
+    const capture = captureHandler();
+    const thrower = () => { throw new Error(`${target}.${name} failed`); };
+    const proto = electron.BrowserWindow.prototype;
+    if (target === "win") {
+      proto[name] = thrower;
+    } else {
+      // Arm the webContents method from inside loadURL, the first call the make
+      // sends the window after the register call.
+      const load = proto.loadURL;
+      proto.loadURL = function loadURL(url) { load.call(this, url); this.webContents[name] = thrower; };
+    }
+
+    mod.hidePanelOnDisable();
+    assert.throws(() => mod.openPanelWindow(BASE), new RegExp(`${target}\\.${name} failed`));
+    assert.strictEqual(created.length, 1);
+    const win = created[0];
+    win.webContents.mainFrame = { url: `${BASE}/app-windows/mochi/panel.html`, wc: win.webContents };
+    assert.strictEqual(registeredOrigin(win.webContents), BASE, "the make had registered it");
+    assert.strictEqual(await capture.ask(win), "nothing");
+
+    mod.setPanelTarget(BASE);
+    assert.strictEqual(await capture.ask(win), "screen", "the same window, after setPanelTarget");
+  });
+}
+
+test("the make gives a panel window its switch before it registers it", () => {
+  const panel = fs.readFileSync(path.join(__dirname, "..", "panelWindow.js"), "utf8");
+  const make = panel.slice(panel.indexOf("function createPanelWindow("), panel.indexOf("function recoverFromRendererGone("));
+  const made = make.indexOf("const win = new BrowserWindow(");
+  const given = make.indexOf("suspendCaptureSurfaceWhile(win.webContents, () => panelCaptureOff);");
+  const registered = make.indexOf("registerCaptureSurface(win.webContents, baseUrl);");
+  assert.ok(made !== -1 && given > made && registered > given);
+  assert.strictEqual(panel.split("registerCaptureSurface(").length - 1, 1, "the panel's one register call");
+  assert.strictEqual(panel.split("new BrowserWindow(").length - 1, 1, "the one place a panel window is made");
+  const between = make.slice(make.indexOf("});", made), given);
+  assert.doesNotMatch(between, /\bwin\./, "nothing is done with the window before its switch is given");
+});
+
+test("hidePanelOnDisable hides the panel without reading its webContents", () => {
+  const { mod } = loadModule();
+  const win = openLoaded(mod);
+  Object.defineProperty(win, "webContents", { get() { throw new Error("gone"); } });
+  mod.hidePanelOnDisable();
+  assert.strictEqual(win.isVisible(), false);
+});
+
+test("after a hidePanelOnDisable whose hide throws, the page's request is refused", async () => {
+  const { mod } = loadModule();
+  const capture = captureHandler();
+  const win = openLoaded(mod);
+  win.hide = () => { throw new Error("window gone"); };
+  assert.throws(() => mod.hidePanelOnDisable(), /window gone/);
+  assert.strictEqual(await capture.ask(win), "nothing");
+});
+
+test("a panel rebuilt for another crew after setPanelTarget snips on its new origin", async () => {
+  const { mod, created } = loadModule();
+  const capture = captureHandler();
+  const old = openLoaded(mod);
+  mod.hidePanelOnDisable();
+
+  // dropPanelForInstanceSwitch, then the two calls of onPath: index.js's order on a crew switch.
+  mod.dropPanelForInstanceSwitch();
+  onPath(mod, "http://localhost:7778");
+
+  assert.strictEqual(created.length, 2);
+  assert.strictEqual(old.isDestroyed(), true);
+  const win = created[1];
+  win.webContents.emit("did-finish-load");
+  assert.match(win.loadedUrl, /^http:\/\/localhost:7778\//);
+  assert.strictEqual(await capture.ask(win), "screen");
+});
+
+test("panelWindow.js has three `panelCaptureOff = true|false;` statements, and index.js has one hidePanelOnDisable call site before reconcileMochi's teardown return and one setPanelTarget call site after it, before openPetWindow", () => {
+  const dir = path.join(__dirname, "..");
+  const panel = fs.readFileSync(path.join(dir, "panelWindow.js"), "utf8");
+  assert.deepStrictEqual(
+    panel.match(/panelCaptureOff = (true|false);/g),
+    ["panelCaptureOff = false;", "panelCaptureOff = true;", "panelCaptureOff = false;"],
+    "its initial value, hidePanelOnDisable, setPanelTarget",
+  );
+
+  const index = fs.readFileSync(path.join(dir, "index.js"), "utf8");
+  const callsOf = (name) => index.split(`${name}(`).length - 1;
+  assert.strictEqual(callsOf("hidePanelOnDisable"), 1);
+  assert.strictEqual(callsOf("setPanelTarget"), 1);
+
+  const tick = index.indexOf("async function reconcileMochi()");
+  const teardown = index.indexOf('if (state === "hosted" || (state === "disabled" && hostDisabledMeansTeardown(', tick);
+  const off = index.indexOf("hidePanelOnDisable();", teardown);
+  const idle = index.indexOf("return RECONCILE_IDLE;", off);
+  const on = index.indexOf('require("./panelWindow").setPanelTarget(mochiPetBaseUrl, mochiPetToken);', idle);
+  const pet = index.indexOf("openPetWindow(mochiPetBaseUrl, mochiPetToken);", on);
+  assert.ok(tick !== -1 && teardown > tick && off > teardown && idle > off, "the teardown branch calls hidePanelOnDisable before its return");
+  assert.ok(on > idle && pet > on, "the other path clears it, before it opens the pet");
+  assert.strictEqual(index.slice(on, pet).includes("await "), false, "with no await in between");
 });
 
 test("set-width changes the width, clamped, keeping height and Y", () => {
