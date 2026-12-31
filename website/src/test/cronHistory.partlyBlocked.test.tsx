@@ -38,6 +38,15 @@ describe('cron history views, partly blocked run', () => {
     expect(within(blocked).queryByText('Partial')).not.toBeInTheDocument()
   })
 
+  it('Executions tab marks only a job that is gone as deleted, not a heartbeat the job list leaves out', async () => {
+    crons.mockResolvedValue({ jobs: [{ id: 'a', name: 'Digest' }] })
+    const row = (id: string, name: string, job_exists: boolean) => ({ ...run(id, name, ''), status: 'success' as const, job_exists })
+    cronHistoryAll.mockResolvedValue({ runs: [row('hb', 'Heartbeat: Helper', true), row('old', 'Gone', false)] })
+    renderWithProviders(<ExecutionsView />)
+    const marked = await screen.findAllByText('(deleted)')
+    expect(marked.map(mark => mark.closest('tr')!.textContent)).toEqual([expect.stringContaining('Gone')])
+  })
+
   it('Logs tab shows "Partial" for the same run', () => {
     renderWithProviders(<LogEntry entry={run('a', 'Vault digest', PARTIAL)} jobId="a" />)
     expect(screen.getByText('Partial')).toHaveAttribute('title', `${HINT}\n${PARTIAL}`)

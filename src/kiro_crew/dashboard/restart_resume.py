@@ -721,6 +721,11 @@ async def resume_after_restart(state: DashboardState) -> None:
         if not cut_by_update:
             await asyncio.to_thread(log_last_stop, frozenset(ordered))
         names = frozenset(ordered)
+        # Before they resume: each chat that asked for a restart card gets a turn with its
+        # note, a chat resumed here once its resumed turn is over.
+        from kiro_crew.dashboard.pending_restart import continue_after_restart
+
+        await continue_after_restart(state, names)
         if not names:
             return
         from kiro_crew import shutdown_event

@@ -90,6 +90,12 @@ from kiro_crew.safety_override import (
 )
 from kiro_crew.security import redact
 from kiro_crew.sel import sel
+from kiro_crew.session_compaction_kept_session import (
+    COMPACT_CANCEL_ACK_SECS,
+    CompactTurnStillRunning,
+    keeps_session_on_unhelpful_compaction,
+    run_then_end_own_turn,
+)
 from kiro_crew.session_lifecycle import (
     STOP_DECLINED_COMPACTING_TEXT,
     compaction_in_flight,
@@ -546,13 +552,48 @@ COMPACT_FOCUS_LIMIT = 500
 COMPACT_PROMPT_TIMEOUT_SECS = 120.0
 
 
-async def start_compaction(provider: Any) -> None:
+async def start_compaction(
+    provider: Any, context: str = "", *, timeout: float | None = None
+) -> None:
     """Send ``/compact`` and wait for its prompt turn to end, bounded.
 
     Without the bound a backend that streams without ending the turn holds the
     conversation's semaphore for the provider's own multi-hour prompt deadline.
+    *context* is the focus text a person typed after the command; *timeout*
+    defaults to :data:`COMPACT_PROMPT_TIMEOUT_SECS`, read when the call is made.
+
+    A backend that keeps its session (:func:`keeps_session_on_unhelpful_compaction`)
+    has the turn ended before the bound's ``TimeoutError`` is raised, so the
+    process the caller keeps is free for the next prompt. When the cancel does not
+    end the turn, that process is stopped: it would answer nothing, and the
+    session's owner starts a new one for the next turn.
     """
-    await asyncio.wait_for(provider.compact(), timeout=COMPACT_PROMPT_TIMEOUT_SECS)
+    wait = COMPACT_PROMPT_TIMEOUT_SECS if timeout is None else timeout
+
+    def run() -> Awaitable[None]:
+        return provider.compact(context) if context else provider.compact()
+
+    if not keeps_session_on_unhelpful_compaction(provider):
+        await asyncio.wait_for(run(), timeout=wait)
+        return
+    try:
+        cancelled = await run_then_end_own_turn(run, provider, wait)
+    except CompactTurnStillRunning:
+        logger.warning(
+            "/compact did not end within %.0fs of its cancel — stopping the harness "
+            "process instead of keeping it",
+            COMPACT_CANCEL_ACK_SECS,
+        )
+        try:
+            await provider.shutdown()
+        except Exception:
+            logger.debug("Stopping the process after an unended /compact failed", exc_info=True)
+        raise asyncio.TimeoutError from None
+    if cancelled == "acked":
+        # shortcut: a turn that ended ``end_turn`` in the instant the cancel was
+        # written is reported as timed out though it compacted; ``provider.compact``
+        # hides the stop reason. Upgrade when it returns one.
+        raise asyncio.TimeoutError
 
 
 def clean_compact_focus(text: str, limit: int = COMPACT_FOCUS_LIMIT) -> str:

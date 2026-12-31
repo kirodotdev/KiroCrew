@@ -237,7 +237,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "destroy": ("function", True, "958babeb61c8", "teardown"),
     "destroy_if": ("function", True, "b2e16ab8f2dd", "teardown"),
     "detach_queue": ("function", False, "197b82a5019f", "claims"),
-    "discard_conversation": ("function", True, "882e8ae87fe9", "teardown"),
+    "discard_conversation": ("function", True, "1a0d5925f422", "teardown"),
     # Added confirm_teardown (bool) and unconfirmed_handle_out (list | None):
     # confirm_teardown=True makes shared-KAS close failures visible to callers
     # (trust-revocation path), unconfirmed_handle_out receives the runtime handle

@@ -258,6 +258,14 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "kind": {"type": "string", "description": "A kind id from list_change_kinds."},
                     "params": {"type": "object", "description": "Per the kind's params_schema."},
                     "reason": {"type": "string", "maxLength": 500},
+                    "after_restart_note": {
+                        "type": "string",
+                        "maxLength": 1000,
+                        "description": (
+                            "For a setting find_setting marks restart_required: what you "
+                            "will check and do after the restart. That turn starts with it."
+                        ),
+                    },
                 },
                 "required": ["kind", "params"],
             },

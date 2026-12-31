@@ -156,8 +156,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A worker report, the upgrade notice or an app's wake waits for
                 # the crewmate's thread to be free, reservation included.
                 ("mate_thread_wakes.py", "_idle"),
-                # So does the turn a finished terminal command starts.
-                ("terminal_run_wake.py", "_free"),
+                # So does the turn a finished terminal command or a change card's
+                # outcome starts.
+                ("gateway_wake.py", "free"),
                 # The app's Bot list reports a reserved thread as busy, like the
                 # owner's roster does.
                 ("handlers/members_app.py", "app_bot_list"),

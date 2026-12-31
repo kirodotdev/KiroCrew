@@ -263,8 +263,8 @@ def _script_hooks_capability_denied(
     The ``capabilities.script_hooks`` gate (default OFF in the catalog) lets a
     policy/profile forbid firing them. *agent* is the agent the hook belongs to
     (``hook_event_governance.hook_agent``) and *spec_origin* its spec's origin;
-    the gate is asked with each agent ``deciding_agents`` names, and any refusal
-    refuses.  Best-effort beyond the always-on
+    the gate is asked with each agent ``deciding_agents`` names, then as a workflow
+    step's agent and app (``governed_asks``), and any refusal refuses.  Best-effort beyond the always-on
     sandbox/redaction guards: a ``PlatformCompositionError`` propagates
     (fail-closed CPP); any other error degrades to "no opinion" (None) so a
     transient governance glitch cannot wedge every hook.
@@ -273,17 +273,23 @@ def _script_hooks_capability_denied(
 
     try:
         from kiro_crew.edition_locks import UNNAMED_REASON, follows_policy
-        from kiro_crew.hook_event_governance import PolicyRefusal, deciding_agents
+        from kiro_crew.hook_event_governance import (
+            PolicyRefusal,
+            ask_kwargs,
+            deciding_agents,
+            governed_asks,
+        )
         from kiro_crew.platform.governance_profiles import (
             governance_permits,
             pinned_profile_snapshot,
         )
 
         with pinned_profile_snapshot():
-            for asked in deciding_agents(agent, spec_origin):
+            # A workflow step's fire is also asked as its agent and app (``governed_as``).
+            for asked in governed_asks(deciding_agents(agent, spec_origin), session_key):
                 # item="" → the CapabilityGate's ``enabled`` flag is what is queried.
                 decision = governance_permits(
-                    "capabilities.script_hooks", "", session_key=session_key, agent=asked
+                    "capabilities.script_hooks", "", **ask_kwargs(session_key, asked)
                 )
                 if not getattr(decision, "permitted", True):
                     reason = getattr(decision, "reason", "script_hooks capability disabled")

@@ -73,7 +73,7 @@ from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP, is_claude_code  # noqa: F401
 from kiro_crew.agent_spec_format import iter_agent_spec_files, parse_agent_spec_text  # noqa: F401
 from kiro_crew.board_tag_grammar import is_grantable_tag_id
-from kiro_crew.clear_command import is_clear_command_row
+from kiro_crew.clear_command import is_replay_boundary_row
 from kiro_crew.config import live  # noqa: F401
 from kiro_crew.config.loader import KiroCrewConfig, workspace_dir_for
 from kiro_crew.config.paths import kiro_agents_dir  # noqa: F401
@@ -1306,12 +1306,18 @@ def _without_warm_task_brief_messages(messages: list[dict]) -> list[dict]:
     return [row for row in messages if not is_warm_task_brief_message(row)]
 
 
-def _rows_since_clear(rows: Iterator[dict]) -> Iterator[dict]:
-    """*rows* (newest first) a replay may carry, up to the newest ``/clear`` row."""
+def _rows_since_clear(
+    rows: Iterator[dict], session_key: str, boundary_out: list[bool] | None
+) -> Iterator[dict]:
+    """*rows* (newest first) a replay may carry, up to the newest ``/clear`` or reset row."""
+    if boundary_out is not None:
+        boundary_out.clear()  # An archive read can restart the walk.
     for row in rows:
         if is_warm_task_brief_message(row) or _replay.is_context_cap_notice(row):
             continue
-        if is_clear_command_row(row):
+        if is_replay_boundary_row(row, session_key):
+            if boundary_out is not None:
+                boundary_out.append(True)
             return
         yield row
 
@@ -1324,6 +1330,7 @@ def _replay_rows(
     pending_messages: list[dict] | None = None,
     current_message: dict | None = None,
     exclude_messages: list[dict] | None = None,
+    boundary_out: list[bool] | None = None,
 ) -> list[dict]:
     """Tail of the chain under per-role quotas, in chronological order.
 
@@ -1334,9 +1341,10 @@ def _replay_rows(
     without one is unchanged, and they stay out after the method is set back to
     ``native``.
 
-    Only rows after the newest ``/clear`` row are replayed: the clear kept the
-    transcript but not the agent's memory of it, so a later replay must not
-    hand the earlier turns back.
+    Only rows after the newest ``/clear`` row, or the row a landed
+    ``reset_conversation`` left, are replayed: both kept the transcript but not
+    the agent's memory of it, so a later replay must not hand the earlier turns
+    back.
     """
     if pending_messages is None and current_message is None:
         if conversation_log is None:
@@ -1344,12 +1352,12 @@ def _replay_rows(
 
         # Only the newest rows survive the quotas, so a long transcript is read
         # from its end rather than parsed whole.
-        roles = _replay._ReplayRoles(_REPLAY_CONVERSATION_MAX_ROWS)
+        roles = _replay._ReplayRoles(_REPLAY_CONVERSATION_MAX_ROWS, reset_boundary=True)
 
         def _newest(rows: Iterator[dict]) -> list[dict]:
             rows = itertools.islice(rows, max(0, exclude_last_n), None)
             return _replay._quota_tail_newest_first(
-                roles.over(_rows_since_clear(rows)),
+                roles.over(_rows_since_clear(rows, session_key, boundary_out)),
                 conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
                 inject_max=_REPLAY_INJECT_MAX_ROWS,
                 skip_rotation_notices=True,
@@ -1371,6 +1379,7 @@ def _replay_rows(
             conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
             inject_max=_REPLAY_INJECT_MAX_ROWS,
             newest_first=newest_first,
+            session_key=session_key,
         )
 
     log = conversation_log
@@ -1386,7 +1395,7 @@ def _replay_rows(
                 session_key,
                 functools.partial(_candidates, newest_first=True),
                 chained=True,
-                skip=lambda raw: history_archive_tail.other_role(raw, _replay.REPLAY_ROLES),
+                skip=lambda raw: history_archive_tail.other_role(raw, _replay.BOUNDARY_READ_ROLES),
             ),
             chained=True,
         )
@@ -1394,7 +1403,9 @@ def _replay_rows(
     messages = _without_warm_task_brief_messages(messages)
     messages = [row for row in messages if not _replay.is_context_cap_notice(row)]
     for i in range(len(messages) - 1, -1, -1):
-        if is_clear_command_row(messages[i]):
+        if is_replay_boundary_row(messages[i], session_key):
+            if boundary_out is not None:
+                boundary_out.append(True)
             messages = messages[i + 1 :]
             break
     return _replay._quota_tail(
@@ -1491,6 +1502,7 @@ def build_session_replay(
     render. Every other replay carries the newest row whole. Rotation notices are
     left out either way (``_replay_rows``).
     """
+    boundary: list[bool] = []
     messages = _replay_rows(
         conversation_log,
         session_key,
@@ -1498,9 +1510,11 @@ def build_session_replay(
         pending_messages=pending_messages,
         current_message=current_message,
         exclude_messages=exclude_messages,
+        boundary_out=boundary,
     )
     if not messages:
-        return None
+        # An intentionally empty history suppresses thread-history fallbacks.
+        return "" if boundary else None
 
     if clip_newest:
         # Redact and fold before the inject cap can cut through a credential or
@@ -1566,7 +1580,8 @@ def build_tool_pointers(conversation_log: "ConversationLog | None", session_key:
     Read through the guarded derivation seam with each key's rotated archive, so an id
     listed before a rotation stays fetchable, and a private or busy transcript lists
     nothing; see ``context_assembly.replay.tool_pointer_text``. Only rows after the
-    last ``/clear`` are listed: a call the person cleared away is not named again.
+    last ``/clear`` or landed reset are listed: a call the conversation dropped is not
+    named again.
     """
     from kiro_crew.history import TranscriptBusy, TranscriptWithheld
 
@@ -1577,7 +1592,7 @@ def build_tool_pointers(conversation_log: "ConversationLog | None", session_key:
     except (TranscriptBusy, TranscriptWithheld):
         return ""
     for i in range(len(rows) - 1, -1, -1):
-        if is_clear_command_row(rows[i]):
+        if is_replay_boundary_row(rows[i], session_key):
             rows = rows[i + 1 :]
             break
     text = _replay.tool_pointer_text(rows, session_key)

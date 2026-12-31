@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useRef } from 'react'
-import { cleanup, render, screen, fireEvent } from '@testing-library/react'
+import { cleanup, render, renderHook, screen, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { AcceptedWork } from '../../../api/sharedCrew'
 import { api } from '../../../api/client'
@@ -10,6 +10,7 @@ import { i18nT } from '../../../i18n/t'
 import { __resetGatewayConnectedForTests, setGatewayConnected } from '../../../utils/errorReport'
 import { QueuedSendLabel } from './QueuedSendLabel'
 import { queuedLabelRow, type QueuedLabelAnchor } from './queuedAdmissionRow'
+import { useQueuedLabel, type AdmissionFields } from './useQueuedLabel'
 
 vi.mock('../../../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: () => false }))
 
@@ -86,9 +87,17 @@ describe('where the Queued line label is mounted', () => {
       <QueryClientProvider client={qc}><Rows messages={sent} admissionQueued={admissionQueued} /></QueryClientProvider>
     )
     const { rerender } = render(view(true))
-    fireEvent.click(await screen.findByRole('button', { name: i18nT('sharedCrew.cancel_queued_send') }, { timeout: 3000 }))
+    fireEvent.click(await screen.findByRole('button', { name: i18nT('sharedCrew.cancel_work') }, { timeout: 3000 }))
     expect(await screen.findByText(i18nT('sharedCrew.cancel_conflict'))).toBeTruthy()
     rerender(view(false))
     expect(screen.getByTestId('row-t3').textContent).toContain(i18nT('sharedCrew.cancel_conflict'))
+  })
+
+  it('keeps the row, with no started state, once the turn it waited on leaves the queue', () => {
+    const fields = (queued: boolean): AdmissionFields => ({ queued, workId: 'w-1', queueKey: '', rowMid: '' })
+    const { result, rerender } = renderHook(({ f }) => useQueuedLabel(sent, 'tab-1', f), { initialProps: { f: fields(true) } })
+    expect(result.current).toEqual({ row: 2, workId: 'w-1' })
+    rerender({ f: fields(false) })
+    expect(result.current).toEqual({ row: 2, workId: 'w-1' })
   })
 })

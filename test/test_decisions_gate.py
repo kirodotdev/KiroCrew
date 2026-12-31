@@ -603,7 +603,6 @@ class TestPointName:
             "memory.recall",
             "nudge.wake",
             "browser.step",
-            "voice.addressed",
             "computer.task",
         )
 
@@ -633,8 +632,9 @@ class TestPointName:
         for name in DECISION_POINT_NAMES:
             assert is_enabled(name, config=_config()) is True
 
-    def test_the_retired_tool_risk_name_is_refused_like_any_unknown_one(
-        self, install_impl, log_home, monkeypatch
+    @pytest.mark.parametrize("retired", ["tool.risk", "voice.addressed"])
+    def test_a_retired_name_is_refused_like_any_unknown_one(
+        self, install_impl, log_home, monkeypatch, retired
     ):
         """A caller still naming the removed point sends nothing and writes no row.
 
@@ -643,9 +643,9 @@ class TestPointName:
         """
         oracle = install_impl(_ExplodingOracle())
         monkeypatch.setattr(consent_mod, "consented_tool_args", lambda *_a, **_kw: True)
-        assert asyncio.run(decide("tool.risk", "hi", QUESTIONS, config=_config())) is None
-        assert is_enabled("tool.risk", config=_config()) is False
-        assert "tool.risk" not in gate_mod.POINT_SCOPE_KEYS
+        assert asyncio.run(decide(retired, "hi", QUESTIONS, config=_config())) is None
+        assert is_enabled(retired, config=_config()) is False
+        assert retired not in gate_mod.POINT_SCOPE_KEYS
         assert oracle.entered is False
         assert log_home() == []
         assert is_enabled("skills.select", config=_config()) is True

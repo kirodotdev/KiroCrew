@@ -1000,6 +1000,9 @@ class AcpEvent:
     notice_proven: bool = False  #: The frame proves the adapter wrote it (``TextNotice.proven``).
     #: On ``EVENT_STEER_CONSUMED``: the steer is a background job's notice, not a message.
     job_notice: bool = False
+    #: On ``EVENT_STEER_CONSUMED``: the engine's notice about work that runs beside the turn (a
+    #: job, a workflow's step or end). It is read only once the text before it is complete.
+    side_notice: bool = False
     #: True when this ``agent_message_chunk`` named no ``messageId``. Provenance
     #: only, and only meaningful for a harness in
     #: ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``: there model text always names

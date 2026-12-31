@@ -702,7 +702,8 @@ def _parse_kv_args(tokens: list[str]) -> dict[str, Any]:
             raise ValueError(f"expected key=value, got {token!r}")
         if key in parsed:
             raise ValueError(f"{key} given twice")
-        parsed[key] = _coerce(raw)
+        # A text for an app stays as it is: a number would lose the line break after it.
+        parsed[key] = raw if key in (tools.ARG_TEXT, tools.ARG_VALUE) else _coerce(raw)
     return parsed
 
 

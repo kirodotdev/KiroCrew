@@ -107,7 +107,7 @@ describe('transcript polish: never on a hands-free capture', () => {
     await act(async () => { await view.result.current.startVoice({ duplex: true }) })
     await act(async () => { deliver('did you see the game', 'slot-a', 'batch') })
     expect(inputRef.current).toBe('did you see the game')
-    // Words a hands-free session hears go to no model before its addressee check.
+    // Words a hands-free session hears go to the agent as they are.
     expect(sttPolish).not.toHaveBeenCalled()
 
     sttPolish.mockResolvedValue({ ok: true, changed: false, text: 'hello', original: 'hello' })

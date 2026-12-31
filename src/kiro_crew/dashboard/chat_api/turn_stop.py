@@ -1230,6 +1230,10 @@ async def api_chat_slot_stop(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     force = request.query.get("force", "").lower() == "true"
+    if not request_app and request.get("internal_auth") is not True:
+        from kiro_crew.computer_use import desktop_agent
+
+        desktop_agent.end_drawings("the person pressed Stop", f"dashboard:{slot.key}")
     # The audit has to name who asked: ``stop_slot_turn`` defaults its
     # ``source`` to ``dashboard`` and logs it as the SEL line's ``via``, so the
     # default would audit an app's stop — soft, force or the escalated second
@@ -1287,7 +1291,7 @@ async def stop_slot_turn_for_person(
     # So do the terminal commands the person ran: their ends start no turn.
     runs_held = terminal_run_wake.hold(state, slot) if person else []
     # What the stopped turn, or one before it, put off with `wait` is called off too.
-    pauses = kept_pause.hold(state, slot) if person else []
+    pauses = kept_pause.hold(state, slot) if person else None
     before_stop = (slot._stop_generation, slot._stop_state)
     stop = stop_slot_turn(state, slot, **stop_kwargs)
     try:
@@ -1312,7 +1316,7 @@ async def stop_slot_turn_for_person(
             stop_report_hold.undo(slot, held)
         terminal_run_wake.undo(runs_held)
         kept_pause.undo(state, pauses)
-        pauses = []
+        pauses = None
     if held is not None and len(slot._queue) < len(held):
         # An open dashboard still shows the reports the Stop set aside as queued.
         state.push_slots_update()
