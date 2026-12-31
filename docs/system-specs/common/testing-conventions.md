@@ -99,6 +99,8 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   `unallocatable_pids()` in `kiro_crew.testing.ids`). A substring absence check over
   a payload that carries random ids first replaces each id, matched by its exact
   shape, with a fixed stand-in: a short fragment turns up inside a random id by chance.
+  When the test picks the "must not appear" value itself, pick one no random id can
+  hold (a space, or a letter past `f`), never a short run of digits or hex.
   [Class 1](#1-nondeterministic-input).
 - **D7. No upper bound on a measured duration, rate or sample count, except a lost-run
   bound or a lower bound.** Assert the work, the schedule or the order. A wait's
@@ -4641,6 +4643,16 @@ and do not lengthen the fragment: the half is the scenario. Prove it by pinning 
 source to a value holding the fragment
 (`monkeypatch.setattr(reveal_store, "new_handle", lambda: handle)`), and assert that
 handle reaches the payload, so the test fails if the id stops being sent.
+
+When the test picks the value that must not appear, the cheaper fix is a value no id
+can hold. An approval id is `apr_` and `secrets.token_hex(16)`: a four-digit string is
+inside one in about 2,200, so `test_crew_api_approvals.py` saw a flag reason that
+quoted `1234` "leak" when it was only the id (`apr_...234cfdf80`). The reason now
+quotes `QUOTED = "rm the quoted call"`: its spaces and its letters past `f` fit no
+hex, uuid or url-safe id. Keep the stand-in replacement above for a value the scenario
+fixes, such as a credential half. `kirocrew.test-hex-fragment-absent-from-dump`
+(`semgrep/test-determinism.yaml`) refuses a new `assert "<1-8 hex chars>" not in
+json.dumps(...)`.
 
 **The host is an input too, and a PID is the one that catches people.** `999999` is
 not an impossible PID: Linux `pid_max` is 4194304, so on a long-running host it names

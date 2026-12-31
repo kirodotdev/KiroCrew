@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import datetime
 import importlib
+import json
 import os
 import random
 import sys
@@ -190,6 +191,17 @@ def test_randomness():
     random.seed(20261005)
     # ok: kirocrew.test-unseeded-random
     random.Random(20261005).randint(1, 6)
+
+
+def test_absence_in_a_dump(row):
+    # ruleid: kirocrew.test-hex-fragment-absent-from-dump
+    assert "1234" not in json.dumps(row)
+    # ruleid: kirocrew.test-hex-fragment-absent-from-dump
+    assert "cafe" not in json.dumps(row), row
+    # ok: kirocrew.test-hex-fragment-absent-from-dump
+    assert "rm the quoted call" not in json.dumps(row)
+    # ok: kirocrew.test-hex-fragment-absent-from-dump
+    assert "1234cafe0" not in json.dumps(row)
 
 
 def test_shared_tmp_dir_mkdtemp(tmp_path, np):
