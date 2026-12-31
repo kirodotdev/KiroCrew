@@ -1,4 +1,4 @@
-"""``GET /api/spawn/{id}`` for a run memory no longer holds, with the Runtime Fabric on.
+"""``GET /api/spawn/{id}`` for a run only the disk still holds, with the Runtime Fabric on.
 
 A finished run gets its tombstone when its answer reaches the parent. Until then
 ``state.json`` alone records that the answer on disk is whole.

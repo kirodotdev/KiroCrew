@@ -209,6 +209,7 @@ async def test_a_start_a_person_waits_for_is_not_held_behind_that_person(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
 async def test_a_persons_claim_joined_to_a_pre_warm_lifts_its_hold(on, monkeypatch):
+    from kiro_crew.agent_sdk.start_tries import StartEnd
     from kiro_crew.session_allocation_parts.joined_start import _wait_for_joined_start
 
     (
@@ -216,7 +217,7 @@ async def test_a_persons_claim_joined_to_a_pre_warm_lifts_its_hold(on, monkeypat
         if on
         else monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
     )
-    started, go = asyncio.Event(), asyncio.Event()
+    started, go = StartEnd(), asyncio.Event()
 
     async def prewarm() -> bool:
         cpu_lane.set_priority(StartPriority.BACKGROUND)
