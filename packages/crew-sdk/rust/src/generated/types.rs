@@ -8794,12 +8794,37 @@ pub struct OwnerApprovalCrew {
     #[doc = "The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it, and when the list leaves the chat out or the chat was cleared or closed since."]
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub chat: ::std::option::Option<::std::string::String>,
+    #[doc = "Amendment, 2026-12-31, proposed: what the approval card warns of beside the tool. Show it before you ask for an answer. Null when the card warns of nothing. A gateway from before this field leaves it out, so read its absence as null."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub marks: ::std::option::Option<OwnerApprovalCrewMarks>,
     pub options: ApprovalOptions,
     pub options_truncated: ApprovalOptionsTruncated,
     #[doc = "The engine's id of the tool call that waits on this approval, the `crew.tool_call_id` of its mcp_call item. Null when the engine named none, for a request no chat turn raised, and when another call of the turn was already seen whose id redacts to the same text. Null too past the first 512 calls of the turn, and for an id over 1,024 bytes."]
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub tool_call_id: ::std::option::Option<::std::string::String>,
     pub tool_call_id_truncated: ApprovalCallTruncated,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Amendment, 2026-12-31, proposed: what the approval card warns of beside the tool. Show it before you ask for an answer. Null when the card warns of nothing. A gateway from before this field leaves it out, so read its absence as null."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerApprovalCrewMarks {
+    #[doc = "The first use of an AWS account and role, which `arguments.input` names."]
+    pub aws_first_use: bool,
+    #[doc = "Why the cloud command cannot be undone. Null for any other call."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub cannot_be_undone: ::std::option::Option<::std::string::String>,
+    #[doc = "The engine's own safety check found the call unsafe and left it to the person. Why is only on the chat's own card, since those words quote the call."]
+    pub safety_flagged: bool,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
