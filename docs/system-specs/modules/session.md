@@ -2805,7 +2805,7 @@ the account the newest caller read.
   is built, so the kept session arms the one-shot re-injection flag as
   the KAS arm above does; a reported `failed` arms nothing.
 
-  The claude arm (`session_compaction_kept_session.compact_kept_session`, any
+  The claude arm (`session_compaction_in_turn.compact_kept_session`, any
   backend with `keeps_session_across_compaction`) has **no clock of its own**.
   The harness compacts inside the `/compact` prompt turn, so that turn's end is
   the result, and the arm waits for it as a manual `/compact` does: the harness

@@ -44,7 +44,7 @@ from kiro_crew.session_compaction_kas_budget import (
     failed_by_timeout,
     timeout_backoff_declines,
 )
-from kiro_crew.session_compaction_kept_session import compact_kept_session
+from kiro_crew.session_compaction_in_turn import compact_kept_session
 from kiro_crew.session_compaction_methods import COMPACTION_METHOD_NATIVE
 from kiro_crew.session_compaction_retry import CooldownRetry
 from kiro_crew.session_idle_compaction import (
@@ -222,7 +222,7 @@ class CompactionDeps:
     #: or ``None`` when Crew cannot know it (``session_idle_compaction``).
     prompt_cache_lifetime_secs: Callable[[Any], float | None] = provider_prompt_cache_lifetime
     #: The longest a ``/compact`` may run on a harness that ends it inside the prompt
-    #: turn (``session_compaction_kept_session``); ``None``, the default, sets no limit.
+    #: turn (``session_compaction_in_turn``); ``None``, the default, sets no limit.
     compact_run_limit_secs: Callable[[], float | None] = lambda: None
     #: The idle timers' monotonic clock and scheduler; ``None`` schedules on the
     #: running loop.
