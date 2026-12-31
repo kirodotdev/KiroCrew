@@ -92,6 +92,20 @@ def test_a_caller_that_asks_for_the_full_check_gets_it_after_wal_growth(store, c
     assert checks["checks"] == 2
 
 
+def test_a_full_caller_never_reuses_a_pass_that_skipped_quick_check(store, checks):
+    path, writer = store
+    _commit(writer, "a")
+    read_member_database_identity(path)
+    _commit(writer, "b")
+    read_member_database_identity(path)  # WAL-only: no quick_check, cached
+    assert checks["checks"] == 1
+
+    assert read_member_database_identity(path, full=True) == _IDENTITY
+    assert checks["checks"] == 2, "an adoption reused a pass that skipped quick_check"
+    assert read_member_database_identity(path, full=True) == _IDENTITY
+    assert checks["checks"] == 2
+
+
 def test_a_wal_that_appears_runs_the_full_check(tmp_path, checks):
     path = tmp_path / "memory.db"
     create_member_database(path, member_id=_IDENTITY[0], store_id=_IDENTITY[1])
@@ -190,6 +204,9 @@ def test_a_damaged_database_still_fails_after_wal_growth(store, checks):
 # Every caller of read_member_database_identity, and whether it judges a copy, a
 # backup, a restore or an adoption (so it must ask for the full check).
 _CALLERS = {
+    # Runtime admission in the gateway. `kirocrew memory export` also passes here
+    # (`cli_commands_memory._admitted_store_path`), but in its own CLI process,
+    # whose cache starts empty, so its one lookup is always the full check.
     ("memory_stores.py", "require_memory_store"): False,
     ("execution_context.py", "validate_execution"): False,
     ("memory_stores.py", "_is_stripped_member_declaration"): True,
