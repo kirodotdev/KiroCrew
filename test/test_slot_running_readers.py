@@ -156,8 +156,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A worker report, the upgrade notice or an app's wake waits for
                 # the crewmate's thread to be free, reservation included.
                 ("mate_thread_wakes.py", "_idle"),
-                # So does the turn a finished terminal command starts.
-                ("terminal_run_wake.py", "_free"),
+                # So does the turn a finished terminal command or a change card's
+                # outcome starts.
+                ("gateway_wake.py", "free"),
                 # The app's Bot list reports a reserved thread as busy, like the
                 # owner's roster does.
                 ("handlers/members_app.py", "app_bot_list"),
@@ -169,9 +170,14 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A cron run opens no stream record in a tab running a turn of its
                 # own, reserved included.
                 ("crew_api_chat_stream.py", "open_run"),
-                # A routine is skipped while a desktop chat has a turn, or a send that
-                # reserved one.
-                ("desktop_routine.py", "_in_use"),
+                # A routine waits while a desktop chat has a turn, or a send that reserved one.
+                ("desktop_routine.py", "in_use"),
+                # Its run is open for a card alone once no turn of its chat works or is to.
+                ("desktop_run_end.py", "waits_at_card"),
+                # The live voice steers a turn or a send that reserved one, and closes a chat it
+                # made only while nothing holds it.
+                ("live_voice_tasks.py", "Desk._message"),
+                ("live_voice_tasks.py", "Desk._unused_closes"),
                 # A summon starts the panel's chat ahead only while no send has
                 # reserved it: that send starts the session itself.
                 ("handlers/computer_use_desktop_agent.py", "_start_ahead"),
@@ -458,6 +464,12 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         **{
             site: both
             for site in {
+                # Through session_activity: whether the voice's task still works.
+                ("live_voice_tasks.py", "Desk._runs_by_itself"),
+                ("live_voice_tasks.py", "Desk._can_be_stopped"),
+                # And what of a task a pause of all left going works beside its turn.
+                ("live_voice_tasks.py", "Desk._goes_on_beside"),
+                ("live_voice_tasks.py", "Desk._state_of"),
                 # Status readers share the activity snapshot: admission and
                 # execution both keep a session working, and its `turn` kind
                 # reports the model-turn fact in their response.

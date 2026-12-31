@@ -117,6 +117,11 @@ export type CostRow = {
   turns: number
   per_turn: number
   share_pct: number
+  /**
+   * The row's credits over the window's total before either is rounded: null when the
+   * window has no spend, absent from an older gateway.
+   */
+  share_ratio?: number | null
   // Absent for a name with no spend in the preceding period: there is no
   // percentage change from zero, and rendering one would invent a number.
   delta_pct?: number | null

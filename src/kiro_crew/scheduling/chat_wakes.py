@@ -61,12 +61,8 @@ LATEST_SECS = 365 * 86400
 STORE_DIRNAME = "scheduling-store"
 #: What names a conversation's inbox, so the store's other inboxes are left alone.
 _KEY_PREFIX = "wakes:"
-#: A chat with no transcript this long after its wake-up was due is a deleted one.
-_GONE_SECS = 86400
 #: A due time from 3000-01-01 UTC on is none: Windows converts no time after that year.
 _DUE_MAX = 32_503_680_000
-#: The longest file name, in bytes, that the usual file systems take.
-_FILE_NAME_MAX = 255
 #: How long before the run's deadline a fire stops waiting, so it ends on its own terms.
 _DEADLINE_MARGIN_SECS = 30
 #: The shortest a fire waits for its turn.
@@ -271,8 +267,15 @@ class Reader(Protocol):
     def reading(self, chat: Conversation | str) -> bool:
         """Whether a reader of *chat*'s inbox runs now."""
 
-    def bot_is_deleted(self, chat: Conversation) -> bool:
-        """Whether *chat* is a deleted Bot's own chat, which nothing wakes again. Blocking."""
+    async def reclaim(self, *, locked: bool = False) -> int:
+        """Remove the inboxes of chats that are gone for good, telling Scheduling and Event
+        to forget each first: how many went. *locked*: the caller holds the sends' lock
+        (:meth:`ChatWakes.send`, refused as ``full``)."""
+
+    async def may_send(self, chat: Conversation) -> bool:
+        """Whether a send may go to *chat*'s inbox, and so make it again: no only while the
+        Receiver removed it as gone and the chat is still gone. Asked under the sends'
+        lock, so no send makes an inbox again between that removal and its marker."""
 
     def news_for(self, chat: Conversation | str) -> asyncio.Event | None:
         """What marks a new event for *chat*'s reader."""
@@ -307,8 +310,11 @@ class NoReader:
     def reading(self, chat: Conversation | str) -> bool:
         return False
 
-    def bot_is_deleted(self, chat: Conversation) -> bool:
-        return False
+    async def reclaim(self, *, locked: bool = False) -> int:
+        return 0
+
+    async def may_send(self, chat: Conversation) -> bool:
+        return True
 
     def news_for(self, chat: Conversation | str) -> asyncio.Event | None:
         return None
@@ -380,7 +386,8 @@ class ChatWakes:
             return
         await self._start_engine()
 
-    async def _start_engine(self) -> None:
+    async def _start_engine(self, *, locked: bool = False) -> None:
+        """*locked*: the caller holds the sends' lock (:meth:`_engine_for_write`)."""
         from kiro_crew.cron import CronService
 
         directory = store_dir()
@@ -418,60 +425,13 @@ class ChatWakes:
         self.reader.start()
         await self.cron.start()
         try:
-            await self.reclaim()
+            await self.reader.reclaim(locked=locked)
         except Exception:  # noqa: BLE001 - tried again when an inbox is refused as full
             logger.warning("chat wakes: could not reclaim the inboxes of gone chats", exc_info=True)
         try:
             await self._forget_stops()
         except Exception:  # noqa: BLE001 - the next start does; one kept too long is a few bytes
             logger.warning("chat wakes: could not clear the old stops", exc_info=True)
-
-    async def reclaim(self) -> int:
-        """Remove the inboxes of chats that are gone for good, so they stop counting toward
-        the account's inboxes: only one with nothing waiting in it, no schedule and no
-        subscription. The store refuses one in which a row waits. How many went."""
-        state = self._orch.dashboard_state
-        if state is None or self.cron is None:
-            return 0
-        source = getattr(state, "_resource_events", None)
-        kept = await source.addresses() if source is not None else set()
-        if kept is None:
-            return 0  # The subscriptions cannot tell what they need yet: delete nothing.
-        port = await asyncio.to_thread(self._open)
-        gone, after = 0, None
-        while True:
-            page = await asyncio.to_thread(port.backlog, after=after)
-            for box in page["inboxes"]:
-                chat = conversation_in(box.get("key", ""))
-                if chat is None or _holds(box) or chat.inbox in kept:
-                    continue
-                loops = self.loops.jobs_of(chat)
-                if self._jobs_of(chat) or any(job.enabled for job in loops):
-                    continue
-                if self.reader.reading(chat) or not await asyncio.to_thread(
-                    _is_gone, state, chat, _GONE_SECS
-                ):
-                    continue
-                if loops:
-                    # Kept only by stopped loops of a chat gone for good, which send nothing
-                    # that would find it gone: they go with it, unless its transcript is in
-                    # Trash.
-                    await self._forget(chat, state, _GONE_SECS)
-                    if self.loops.jobs_of(chat):
-                        continue
-                try:
-                    await asyncio.to_thread(port.forget, address=box["address"])
-                except Fault as exc:
-                    if exc.code != "busy":
-                        raise
-                    continue
-                gone += 1
-            after = page["next"]
-            if after is None:
-                break
-        if gone:
-            logger.info("chat wakes: removed %d inbox(es) of gone chats", gone)
-        return gone
 
     # ── When: the cron engine's fire ──
 
@@ -746,11 +706,14 @@ class ChatWakes:
 
         key = chat.inbox if isinstance(chat, Conversation) else chat
         async with self._lock:
+            if isinstance(chat, Conversation) and not await self.reader.may_send(chat):
+                # Its inbox was removed as gone: a send still on its way makes none again.
+                raise Fault("forbidden")
             port = await asyncio.to_thread(self._open)
             try:
                 address = await asyncio.to_thread(lambda: port.ensure(key=key)["address"])
             except Fault as exc:
-                if exc.code != "full" or not await self.reclaim():
+                if exc.code != "full" or not await self.reader.reclaim(locked=True):
                     raise
                 # The inboxes of gone chats went: once more.
                 address = await asyncio.to_thread(lambda: port.ensure(key=key)["address"])
@@ -761,16 +724,14 @@ class ChatWakes:
                 # Also when the answer was lost: the store may have taken it.
                 self.reader.watch(chat, address)
 
-    async def _forget(self, chat: Conversation, state: Any, late: float) -> None:
-        """Remove the repeating schedules of *chat* when it is gone for good. A transcript in
-        Trash may come back, but not to a deleted Bot."""
-        if self.cron is None:
-            return
-        if not await asyncio.to_thread(self.reader.bot_is_deleted, chat):
-            if await asyncio.to_thread(_is_trashed, chat):
-                return
-            if not await asyncio.to_thread(_is_gone, state, chat, late):
-                return
+    async def forget(self, to: str) -> list[str]:
+        """Remove what the address *to* still has here: its repeating schedules and its loop
+        jobs, with their idle and loop rows. A one-shot stays: its own fire ends it. It
+        decides nothing (the Receiver tells it the chat is gone) and touches no other
+        address; a second call removes nothing more. The ids removed."""
+        chat = conversation_in(to)
+        if self.cron is None or chat is None:
+            return []
         from kiro_crew.cron_service.removed_runs import end_removed_runs
 
         removed: list[str] = []
@@ -791,6 +752,7 @@ class ChatWakes:
             if self.idle is not None and [job for job in removed if self.idle.forget(job)]:
                 await self._save_idle()
             await self.loops.forget(removed)
+        return removed
 
     def quiet_state(self, chat: Conversation, event_id: object) -> str | None:
         """For an id that names a quiet-time job (:func:`.idle.job_of`): ``live`` while that
@@ -1137,6 +1099,10 @@ class ChatWakes:
                 raise ValueError("Kiro Crew is stopping. Nothing was set.")
             if len(self._jobs_of(chat)) >= WAKES_MAX:
                 raise ValueError(f"This chat has {WAKES_MAX} schedules already. Cancel one first.")
+            # A chat that schedules is back: an inbox of it removed as gone may come again.
+            # One the Receiver still finds gone (deleted while this call ran) gets none.
+            if not await self.reader.may_send(chat):
+                raise ValueError("This chat was deleted. Nothing was set.")
             at_ts = when.get("at_ts")
             # Built, signed and saved in one write, so no runnable job is ever on disk
             # without its grant (as ``add_job_async`` saves its own fields).
@@ -1182,7 +1148,7 @@ class ChatWakes:
             async with self._lock:
                 if self.cron is None and not self._stopping:
                     try:
-                        await self._start_engine()
+                        await self._start_engine(locked=True)
                     except OSError as exc:
                         logger.warning("chat wakes: the store cannot be made: %s", exc.strerror)
                         raise ValueError(
@@ -1304,110 +1270,6 @@ def _when_of(job: CronJob, said: str) -> str:
     if job.schedule.kind == "every" and said.startswith("every "):
         return f"after {said[len('every ') :]} quiet"
     return said
-
-
-def _older_names(history: str) -> tuple[str, ...]:
-    """The file names an older build may have saved the dashboard chat *history* under, with
-    ``dashboard_`` once or twice more. Its tab opens from such a file, so *born* can be the
-    time of that one while the file named *history* is missing or began later. No folder
-    scan: only these names are looked at. A name too long for a file is left out, as asking
-    for it raises."""
-    prefix = "dashboard_"
-    if not history.startswith(prefix):
-        return ()
-    names = (prefix + history, prefix * 2 + history)
-    return tuple(name for name in names if len(f"{name}.jsonl".encode()) <= _FILE_NAME_MAX)
-
-
-def _is_gone(state: Any, chat: Conversation, late: float) -> bool:
-    """Whether *chat*, with an event *late* seconds past its time, never comes back: another
-    conversation has its transcript's name, or that was deleted. A transcript that cannot be
-    read, under any name the chat may have, is a no. Blocking."""
-    from kiro_crew.history_files import transcript_lock_stems
-
-    log = state.conversation_log
-    if log is None:
-        return False
-    # A Slack thread may be saved under its older name.
-    names = transcript_lock_stems(chat.history)
-    began: dict[str, Any] = {}
-    for name in (*names, *_older_names(chat.history)):
-        meta, readable = log.get_metadata_status(name)
-        if not readable or meta.get("created_at") == chat.born:
-            return False
-        began[name] = meta.get("created_at")
-    # Another chat's file under an older name says nothing about this one, either way.
-    return any(began[name] for name in names) or (
-        late >= _GONE_SECS and all(_was_deleted(state, name) for name in names)
-    )
-
-
-def is_deleted(state: Any, chat: Conversation) -> bool:
-    """Whether *chat* is deleted for good, however short ago. One in the trash is not: it can
-    be restored. Any doubt is a no. Blocking."""
-    return _is_gone(state, chat, _GONE_SECS) and not _is_trashed(chat)
-
-
-def saved_meta(state: Any, chat: Conversation) -> dict[str, Any]:
-    """What the saved transcript of *chat* says of itself, or nothing. Blocking."""
-    from kiro_crew.history_files import transcript_lock_stems
-
-    log = getattr(state, "conversation_log", None)
-    if log is None:
-        return {}
-    for name in (*transcript_lock_stems(chat.history), *_older_names(chat.history)):
-        meta, readable = log.get_metadata_status(name)
-        if readable and meta.get("created_at") == chat.born:
-            return dict(meta)
-    return {}
-
-
-def _is_trashed(chat: Conversation) -> bool:
-    """Whether a restorable transcript of *chat* is in Session Storage's trash.
-
-    Any filesystem doubt keeps the schedules: restoring a chat must not restore it without
-    the schedules it had when it was moved to Trash.
-    """
-    from kiro_crew.history_files import transcript_lock_stems
-    from kiro_crew.session_storage import STAGE_CREW_LEAF, trash_root
-
-    try:
-        batches = list(trash_root().iterdir())
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    stems = (*transcript_lock_stems(chat.history), *_older_names(chat.history))
-    for batch in batches:
-        for stem in stems:
-            try:
-                (batch / STAGE_CREW_LEAF / f"{stem}.jsonl").stat()
-            except (FileNotFoundError, NotADirectoryError):
-                continue
-            except OSError:
-                return True
-            else:
-                return True
-    return False
-
-
-def _was_deleted(state: Any, history: str) -> bool:
-    """Whether the transcript *history* is gone for good. Any doubt is a no. Blocking."""
-    from kiro_crew.dashboard import chat_persistence
-
-    log = state.conversation_log
-    if chat_persistence._transcripts_may_be_remote_only():
-        return False
-    try:
-        path = log._path(history)
-        try:
-            path.stat()
-            return False
-        except FileNotFoundError:
-            # With no other transcript beside it, the disk may be the one that is gone.
-            return any(other.is_file() for other in path.parent.glob("*.jsonl"))
-    except OSError:
-        return False
 
 
 def entry_error(entry: object) -> str:

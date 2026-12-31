@@ -398,9 +398,9 @@ class ResourceSubscriptionService:
         #: True only after the startup snapshot has been loaded and published.
         self._started = False
         #: The daily wake budget the sink enforces (0 = no limit), set by whoever
-        #: builds the sink; None while unknown, and then the listing infers no
-        #: budget pause. The config key is restart-scoped, so this, not the live
-        #: config, is the budget in force.
+        #: builds the sink and again when the config changes it; None while unknown,
+        #: and then the listing infers no budget pause. This, not the config, is the
+        #: budget in force.
         self.wakes_per_day: Optional[int] = None
         #: (session, server, uri) of a subscribe the server accepted and this
         #: service has not saved yet, and the event kind that arrived for it

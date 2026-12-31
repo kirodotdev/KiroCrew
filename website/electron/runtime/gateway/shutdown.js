@@ -110,7 +110,7 @@ function createShutdown({
           httpMod: http,
           fsMod: fs,
           pathMod: path,
-          restart: true,
+          restart: options.restart,
         });
         return Promise.all([stopInFlight, told.catch(() => false)]).then(() => {});
       }

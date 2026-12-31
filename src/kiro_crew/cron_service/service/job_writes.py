@@ -33,7 +33,6 @@ from kiro_crew.cron_service.fields import (
 )
 from kiro_crew.cron_service.identity import agent_sequence_dispatches, bind_cron_memory
 from kiro_crew.cron_service.model import CronJob
-from kiro_crew.cron_service.schedule import runs_more_than_once_a_day
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -155,10 +154,6 @@ def add_job(
     # Only MCP ``cron_add`` knows this. A key, not a flag: a moved session_key voids it.
     if person_owner:
         job.person_owner_key = job.session_key
-    if works_in_apps and runs_more_than_once_a_day(job.schedule):
-        raise ValueError(
-            "a routine that works in apps runs at most once a day: every run opens a chat"
-        )
     job.works_in_apps = works_in_apps
     job.owner_member_id, job.owner_approval_mode = owner_grant
     self._persist_add_locked(job)

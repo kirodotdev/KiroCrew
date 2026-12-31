@@ -315,10 +315,10 @@ async def test_a_first_schedule_during_shutdown_leaves_nothing_running(
     engine_start = wakes._start_engine
     exits: list[asyncio.Task[None]] = []
 
-    async def start_while_stopping() -> None:
+    async def start_while_stopping(**kw: Any) -> None:
         exits.append(asyncio.create_task(wakes.stop()))  # the gateway's exit, meanwhile
         await async_wait_until(lambda: wakes._stopping)
-        await engine_start()
+        await engine_start(**kw)
 
     monkeypatch.setattr(wakes, "_start_engine", start_while_stopping)
     with pytest.raises(ValueError, match="stopping"):

@@ -73,6 +73,7 @@ from kiro_crew.config.loader import (  # noqa: F401 -- patch seams the owners re
     config_dir,
     data_home,
     published_config_timezone,
+    published_config_timezone_history,
 )
 from kiro_crew.constants import env_flag_enabled
 from kiro_crew.cron_history import CronHistoryStore, CronRunRecord  # noqa: F401 -- re-exported
@@ -709,6 +710,8 @@ class CronService:
         # job in the folder its manifest names on install. None during gateway
         # startup and in processes that do not own ``cron_folders.json``.
         self.folder_creator: Callable[[str], Awaitable[tuple[str, str | None]]] | None = None
+        # What a routine that works in apps waits for before its run (set_routine_gate).
+        self._routine_gate: Any = None
         # What starts the app that owns a job, before its run begins (set_app_starter).
         self._app_starter: Callable[[str], Awaitable[bool] | None] | None = None
         # What runs a hook job's app hook (set_app_hook_runner): the gateway's alone.
@@ -856,6 +859,7 @@ class CronService:
     run_teardown = _run_registry.run_teardown
     set_refresh_callback = _run_registry.set_refresh_callback
     set_app_starter = _run_registry.set_app_starter
+    set_routine_gate = _run_registry.set_routine_gate
     set_app_hook_runner = _run_registry.set_app_hook_runner
     set_timeout_alert = _run_registry.set_timeout_alert
     set_changed_script_alert = _run_registry.set_changed_script_alert
@@ -952,6 +956,8 @@ class CronService:
         # Not a field: the session making this write, recorded on the
         # auto-pause-limit audit row (see CronJob.audit_auto_pause_limit_change).
         audit_actor = kwargs.pop("audit_actor", "") or ""
+        # Not a field: the owner's own hand on the Schedule page made this change.
+        by_owner = kwargs.pop("by_owner", False) is True
         # Resolved before the lock, as build_job does on create: the check probes
         # the filesystem, and a slow drive must not hold every other cron write
         # behind it.
@@ -986,14 +992,16 @@ class CronService:
                 previous_limit = job.auto_pause_after_failures
                 staged = copy.copy(job)
                 prior = dict(staged.__dict__)
-                apply_job_update(staged, kwargs, chat_folder_out, resolved_project_path)
+                apply_job_update(
+                    staged, kwargs, chat_folder_out, resolved_project_path, by_owner=by_owner
+                )
                 edits = {
                     name: value
                     for name, value in staged.__dict__.items()
                     if name not in prior or prior[name] is not value
                 }
-                if job.works_in_apps and not staged.works_in_apps:
-                    self._save_ended_routine(job, staged)
+                if job.works_in_apps:  # one that waits reads its times and its settings
+                    self._save_changed_routine(job, staged)
                     staged.audit_auto_pause_limit_change(previous_limit, audit_actor)
                     logger.info("Updated cron job %s", job_id)
                     return staged
@@ -1015,10 +1023,10 @@ class CronService:
                 return job
         return None
 
-    def _save_ended_routine(self, job: CronJob, changed: CronJob) -> None:
+    def _save_changed_routine(self, job: CronJob, changed: CronJob) -> None:
         """Save *changed*, what a change makes of the routine *job*, and list it in its place.
 
-        MUST hold the store lock. A run of the routine that goes on keeps *job*, as it does when
+        MUST hold the store lock. A run of the routine that waits or goes on keeps *job*, as it does when
         another process makes the change: what it writes on it is not the changed job's, and a
         change that could not be saved never showed.
         """
@@ -1260,7 +1268,7 @@ class CronService:
                         if record is job:
                             self._save()
                         elif job.works_in_apps and not record.works_in_apps:
-                            self._save_ended_routine(job, record)
+                            self._save_changed_routine(job, record)
                             job = record
                         else:
                             self._save([record if held is job else held for held in self._jobs])
