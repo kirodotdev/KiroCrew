@@ -75,6 +75,10 @@ gave. The other ``crew_tool_data.FIELDS`` are always ``null`` here: no row keeps
 only the live stream gives them. A teammate is given none of ``crew_tool_data.FIELDS``
 and no ``arguments`` or ``output`` (``crew_api_teammate.for_teammate``).
 
+A file attached to a ``user`` message is given by its name, ``File: a.pdf`` or
+``Image: shot.png``, and never by its path on this host
+(``crew_api_chat_files.without_paths``).
+
 Logs and audit rows carry ids, counts and ``found=yes/no/busy``; never a text.
 """
 
@@ -89,7 +93,12 @@ from typing import Any, Final
 
 from aiohttp import web
 
-from kiro_crew.dashboard import crew_api_chat_rows, crew_api_teammate, tab_waits
+from kiro_crew.dashboard import (
+    crew_api_chat_files,
+    crew_api_chat_rows,
+    crew_api_teammate,
+    tab_waits,
+)
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_chat_names import ID_PREFIX, ITEMS_PATH
 from kiro_crew.dashboard.crew_api_conversation_lists import _page, _paging
@@ -309,7 +318,10 @@ def _message(row: dict[str, Any], owner: bool) -> dict[str, Any] | None:
     speech = is_speech_row(role, row.get("content"), row.get("meta"), variants=row.get("variants"))
     if not speech or is_file_changes_row(row):
         return None
-    text = _redacted(_content(row, owner), owner=owner, field=str(role))
+    content = _content(row, owner)
+    if role == "user" and isinstance(content, str):
+        content = crew_api_chat_files.without_paths(content, row.get("meta"))
+    text = _redacted(content, owner=owner, field=str(role))
     part: dict[str, Any] = (
         {"type": "input_text", "text": text}
         if role == "user"

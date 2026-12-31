@@ -100,6 +100,7 @@ from kiro_crew.config.resolution import (
     _fail_closed_project_skills_config,
     _mark_file_degraded,
     log_unread_config,
+    whole_file_marks,
 )
 from kiro_crew.config.section_builders import (
     _build_computer_use_config,
@@ -407,6 +408,9 @@ class ConfigDocument:
     base_stat: tuple = ()
     #: ``config.local.json`` was present but unreadable or not a JSON object.
     overlay_unreadable: bool = False
+    #: The host was too short of descriptors or memory to read one of the two files.
+    #: Such a document is never cached, so only a disk read sets it.
+    host_shortage: bool = False
     #: ``config.json`` or ``config.local.json`` exists as a name (``lstat`` finds it)
     #: but reads as absent: a link whose target is gone. Only a default-on preview
     #: reads it (``edition_locks._previews_unread``); every other setting loads as
@@ -432,6 +436,16 @@ class ConfigDocument:
     #: still names in the file, so the build marks ``agents`` degraded for this load
     #: only: a crewmate it drops must not read as deleted.
     agents_repaired: bool = False
+
+    @property
+    def unread_marks(self) -> frozenset[str]:
+        """The whole-file ``degraded_sections`` keys of THIS read, sticky or not."""
+        marks: frozenset[str] = frozenset()
+        if self.base_unreadable:
+            marks |= whole_file_marks(loosening_provenance.LEAF_CONFIG)
+        if self.overlay_unreadable:
+            marks |= whole_file_marks(loosening_provenance.LEAF_CONFIG_LOCAL)
+        return marks
 
 
 def _overlay_keeping_previews_off(base: dict, overlay: dict) -> dict:
@@ -531,6 +545,7 @@ def read_config_document() -> ConfigDocument:
     legacy_lazy_stamp: str | None = None
     base_unreadable = False
     overlay_unreadable = False
+    host_shortage = False
     layer_unread = False
     # Capture the invalidation generation BEFORE disk I/O. A successful
     # write advances it, so this read cannot repopulate pre-write data
@@ -566,7 +581,7 @@ def read_config_document() -> ConfigDocument:
         base_unreadable = True
         digestible = False
         log_unread_config(logger, f"Failed to load config from {path}", e)
-        _mark_file_degraded(path)
+        host_shortage = _mark_file_degraded(path, e)
     if base_doc is None and not base_unreadable and os.path.lexists(path):
         # Present as a name that reads as absent (a link whose target is gone): every
         # setting loads as for an absent file, but a default-on preview reads off, and
@@ -654,7 +669,7 @@ def read_config_document() -> ConfigDocument:
         overlay_unreadable = True
         digestible = False
         log_unread_config(logger, "Failed to load config.local.json", e)
-        _mark_file_degraded(local_path)
+        host_shortage |= _mark_file_degraded(local_path, e)
     if local_doc is None and not overlay_unreadable and os.path.lexists(local_path):
         # As for the base file.
         layer_unread = True
@@ -728,6 +743,7 @@ def read_config_document() -> ConfigDocument:
             content_digest=_content_digest_of(read_parts) if digestible else None,
             base_unreadable=base_unreadable,
             overlay_unreadable=overlay_unreadable,
+            host_shortage=host_shortage,
             layer_unread=layer_unread,
         )
 
@@ -905,6 +921,7 @@ def read_config_document() -> ConfigDocument:
         base_bytes=base_doc,
         base_stat=fp[0],
         overlay_unreadable=overlay_unreadable,
+        host_shortage=host_shortage,
         layer_unread=layer_unread,
         base_shadow=base_shadow,
         overlay=local_data,
@@ -1003,7 +1020,8 @@ def build_config(
 ) -> KiroCrewConfig:
     """Build the :class:`KiroCrewConfig` a :class:`ConfigDocument` describes.
 
-    No filesystem I/O. Reads *doc* and the process-wide sticky degraded set, and
+    No filesystem I/O. Reads *doc* (its ``unread_marks`` included) and the process-wide
+    sticky degraded set, and
     extends that set. Every section is extracted through ``_coerced_section``, so a
     present section that is not an object is recorded -- in the returned config's
     ``degraded_sections`` and in the sticky set -- and logged, then built from its
@@ -1038,7 +1056,8 @@ def build_config(
         # security gate: "the operator configured nothing" versus "we
         # could not read what they configured". Carry the observation
         # through so the caller can tell them apart.
-        cfg = config_cls(_degraded_sections=frozenset(_OBSERVED_DEGRADED_SECTIONS))
+        observed = _OBSERVED_DEGRADED_SECTIONS | doc.unread_marks
+        cfg = config_cls(_degraded_sections=frozenset(observed))
         cfg._read_degraded_sections = frozenset()
         # An absent key, so an edition's ``default_stt()`` applies here too.
         cfg.stt.provider = _sections.default_stt_provider()
@@ -1051,11 +1070,9 @@ def build_config(
         setattr(cfg.agent, KIRO_CLI_PICK_STORED_ATTR, False)
         cfg._base_unreadable = doc.base_unreadable
         cfg._overlay_unreadable = doc.overlay_unreadable
+        cfg._host_shortage = doc.host_shortage
         cfg._config_layer_unread = doc.layer_unread
-        if (
-            DEGRADED_WHOLE_CONFIG in _OBSERVED_DEGRADED_SECTIONS
-            or "dashboard" in _OBSERVED_DEGRADED_SECTIONS
-        ):
+        if DEGRADED_WHOLE_CONFIG in observed or "dashboard" in observed:
             cfg.dashboard.default_memory_mode = "temporary"
         cfg.skills.project_skills_enabled = (
             _sections.SectionReader(SkillsConfig, data.get("skills", {})).get(
@@ -1142,11 +1159,12 @@ def build_config(
     # genuinely omits this field. If the dashboard section or either config
     # file was unreadable, the missing value may have been a privacy choice
     # we could not recover, so new chats must fail closed to Temporary until
-    # the operator fixes the file and restarts the gateway.
+    # the operator fixes the file and restarts the gateway. A read that only ran
+    # out of descriptors or memory closes this load alone.
     if (
         "dashboard" in _degraded
         or "dashboard" in _OBSERVED_DEGRADED_SECTIONS
-        or DEGRADED_WHOLE_CONFIG in _OBSERVED_DEGRADED_SECTIONS
+        or DEGRADED_WHOLE_CONFIG in _OBSERVED_DEGRADED_SECTIONS | doc.unread_marks
     ):
         dashboard_data["default_memory_mode"] = "temporary"
     stt_data = _coerced_section(data, "stt", _degraded)
@@ -1540,7 +1558,7 @@ def build_config(
         ),
         connections_ui=top.read("connections_ui", _safe_bool),
         app_updates=app_updates,
-        _degraded_sections=frozenset(_degraded | _OBSERVED_DEGRADED_SECTIONS),
+        _degraded_sections=frozenset(_degraded | _OBSERVED_DEGRADED_SECTIONS | doc.unread_marks),
         timezone=top.get("timezone"),
         snapshot_dir=top.get("snapshot_dir"),
         registries=[
@@ -1604,6 +1622,7 @@ def build_config(
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable
+    cfg._host_shortage = doc.host_shortage
     cfg._config_layer_unread = doc.layer_unread
     if (doc.base_unreadable or doc.overlay_unreadable) and (
         "sandbox_allow_unsandboxed_exec" not in agent_data

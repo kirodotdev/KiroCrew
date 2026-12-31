@@ -579,6 +579,8 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
                 mode_scope.note_own_pick(state, owner, True)
             owner._trust = True
             owner._trust_owner_set = card_owner_set
+            if card_owner_set and not delegated:
+                mode_scope.keep_own_mode(state, owner, "trust")
             # A person chose this slot's mode: its creator's changes stop reaching it.
             owner._posture_inherited = False
             # A conductor card's "Trust this worker" is marked: it is not kept across a
@@ -852,6 +854,9 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
         chat_trust_restart.note_mode_pick(state, owner, "trust_reads")
         if card_owner_set:
             mode_scope.note_own_pick(state, owner, True)
+            if not delegated:
+                # The turn turns Reads on once it takes the answer.
+                mode_scope.keep_own_mode(state, owner, "trust_reads")
     # Persist resolved state into the permission message so it survives tab
     # switches — on the owner slot, whose messages hold the permission card.
     # Flagging the slot dirty is required for it to survive a RESTART too: the

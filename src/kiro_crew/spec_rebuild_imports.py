@@ -26,6 +26,7 @@ import kiro_crew.apps.crew_api_grant  # noqa: F401
 import kiro_crew.apps.github_cli_commands  # noqa: F401
 import kiro_crew.apps.unattended_grant  # noqa: F401
 import kiro_crew.connections.alias_record  # noqa: F401
+import kiro_crew.connections.renewal_tasks  # noqa: F401
 import kiro_crew.platform.policy_distribution  # noqa: F401
 import kiro_crew.platform.server_pattern_reach  # noqa: F401
 import kiro_crew.security._child_realpath  # noqa: F401

@@ -536,7 +536,7 @@ def read_active_monitor_loops() -> Optional[int]:
     service = get_instance()
     if service is None:
         return None
-    return sum(1 for loop in list(service._loops.values()) if loop.active)
+    return sum(1 for loop in service.list_all() if loop.active)
 
 
 def _read_installed_skills_uncached() -> "int | _Pending":

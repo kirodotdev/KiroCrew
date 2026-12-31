@@ -80,6 +80,16 @@ def _autonudge_loaded(service: Any) -> dict[str, dict[str, Any]] | None:
     return loaded
 
 
+def _autonudge_jobs(service: Any) -> list[dict[str, Any]]:
+    """Every loop the AutoNudge service reads (``list_all``), whether or not
+    ``autonudge.json`` loaded: a loop on another store (a bridge's) runs on that store.
+    ``collect`` lists those the file does not hold. Read on the event loop."""
+    if service is None:
+        return []
+    fields = ("id", "slot_key", "banner", *_LIVE_LOOP_FIELDS)
+    return [{name: getattr(loop, name) for name in fields} for loop in service.list_all()]
+
+
 def _heartbeat_running(state: object) -> bool:
     """Whether the heartbeat service runs: the gateway starts it only after memory
     preparation completes, and hands it to the dashboard then."""
@@ -144,6 +154,7 @@ async def api_automations(request: web.Request) -> web.Response:
         "cron_running": _cron_running(state),
         "autonudge_running": _autonudge_running(nudges),
         "autonudge_loaded": _autonudge_loaded(nudges),
+        "autonudge_jobs": _autonudge_jobs(nudges),
         "heartbeat_running": _heartbeat_running(state),
     }
     payload = await asyncio.to_thread(_snapshot, live)

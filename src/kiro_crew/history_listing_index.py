@@ -40,9 +40,13 @@ index lists the scan's rows or none. Four signals keep the rows current:
   answers from the rows it holds. The reconcile stats every transcript outside the
   index lock, re-reads only files whose stamp moved, and swaps the result in under the
   lock, keeping any row a listing re-read meanwhile. Such a change therefore shows on
-  the first listing after the reconcile that follows it.
+  the first listing after the reconcile that follows it. A reader in another process
+  than the writers runs one before each listing (:meth:`SessionListingIndex.reconcile_now`).
 * A read that failed with an I/O error is retried on every listing, as the scan
   retries it.
+* A row whose file was not searched for the chat's state yet (``_Entry.unsearched``)
+  lists without a close time and is never saved. A background thread reads it again once
+  its file was searched: the search after a start, or else a reconcile.
 
 No transcript is read without a limit, because a pass holds the lock every listing waits
 for: one that gives no answer (:mod:`kiro_crew.history_patience`) is not listed, makes the
@@ -73,9 +77,10 @@ import threading
 import time
 import weakref
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import history_patience
+from kiro_crew import history_patience, history_state_places
 from kiro_crew.history_files import CacheIdentity, _safe_key
 from kiro_crew.history_listing_store import SavedHead, SavedHeads, is_saved_mode
 from kiro_crew.history_listing_store import save as save_heads
@@ -89,6 +94,11 @@ logger = logging.getLogger(__name__)
 #: Least time between two stat reconciles, in seconds: the longest a write by another
 #: process goes unseen, plus one listing and the reconcile's own run.
 RECONCILE_SECS = 5.0
+
+#: Longest a :meth:`SessionListingIndex.reconcile_now` caller waits for a pass already
+#: running before it lists the rows held. Guards a hang: every pass ends on its own,
+#: since a transcript that gives no answer is skipped (``history_patience``).
+RECONCILE_WAIT_SECS = 60.0
 
 #: Most transcripts a directory may hold for the index to keep rows for it. It bounds
 #: the row count only; :data:`MAX_RETAINED_BYTES` bounds what the rows hold.
@@ -220,7 +230,17 @@ def _submit_to_maintenance_pool(job: Callable[[], None]) -> None:
 class _Entry:
     """One transcript's listing state, as one read left it."""
 
-    __slots__ = ("status", "row", "volatile", "stamp", "canon", "has_messages", "size", "tab_id")
+    __slots__ = (
+        "status",
+        "row",
+        "volatile",
+        "stamp",
+        "canon",
+        "has_messages",
+        "size",
+        "tab_id",
+        "unsearched",
+    )
 
     def __init__(
         self,
@@ -232,6 +252,7 @@ class _Entry:
         has_messages: bool | None,
         size: int,
         tab_id: str | None = None,
+        unsearched: bool = False,
     ) -> None:
         self.status = status
         self.row = row
@@ -245,15 +266,19 @@ class _Entry:
         self.size = size
         #: The tab the metadata line names (``ListingRow.tab_id``); None when unread.
         self.tab_id = tab_id
+        #: The row leaves the chat's state out (``ListingRow.unsearched``).
+        self.unsearched = unsearched
 
 
 def _head_of(entry: _Entry) -> SavedHead | None:
     """*entry* as the file holds it, or None for one that is never written.
 
+    Every saved row comes from here. A row without its chat's state is never one: only the
+    read that brought the state makes an entry that can be saved.
     A row whose metadata line was not read lists as persistent by default, so
     ``tab_id`` None, which says so, keeps it out whatever its mode reads.
     """
-    if entry.row is None or entry.stamp is None or entry.volatile:
+    if entry.row is None or entry.stamp is None or entry.volatile or entry.unsearched:
         return None
     if entry.tab_id is None or not is_saved_mode(entry.row):
         return None
@@ -275,6 +300,12 @@ class SessionListingIndex:
         self._submit = submit
         self._base = os.fspath(log._dir)
         self._lock = threading.Lock()
+        #: A reconcile pass is running now (``_reconciling`` is set from the moment one is
+        #: scheduled). Signalled through ``_reconciled`` when it ends.
+        self._running = False
+        self._reconciled = threading.Condition(self._lock)
+        #: Passes started so far, so a waiting caller can tell one that started after it.
+        self._reconcile_starts = 0
         self._entries: dict[str, _Entry] = {}
         #: File stems in the directory order of the last pass. A stem a re-read found
         #: gone stays here until the next pass; the snapshot skips it.
@@ -370,6 +401,7 @@ class SessionListingIndex:
             due = (
                 self._built
                 and not self._reconciling
+                and not self._running
                 and now - self._last_reconcile >= RECONCILE_SECS
             )
             if due:
@@ -463,6 +495,34 @@ class SessionListingIndex:
 
     # ------------------------------------------------------------- reconcile
 
+    def reconcile_now(self) -> None:
+        """Reconcile on the calling thread, for a reader in another process than the
+        writers, so the listing that follows sees every change made before this call.
+
+        A pass already running may have stated a file before the change, so the caller
+        waits for it, then runs its own unless one started after the caller came. It
+        counts as the periodic reconcile, so a listing right after it schedules none.
+        A failure is logged and leaves the rows as they were, as the periodic one does.
+        """
+        with self._lock:
+            seen = self._reconcile_starts
+            deadline = self._clock() + RECONCILE_WAIT_SECS
+            while self._running:
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    logger.warning("Session listing reconcile still running; listing held rows")
+                    return
+                self._reconciled.wait(remaining)
+            if not self._built or self._reconcile_starts > seen:
+                return
+            self._start_pass()
+        try:
+            self._pass()
+        finally:
+            with self._lock:
+                self._last_reconcile = self._clock()
+                self._end_pass()
+
     def reconcile(self) -> bool:
         """Stat every transcript and re-read those whose stamp moved.
 
@@ -524,6 +584,28 @@ class SessionListingIndex:
             return self._within_budget()
 
     def _run_reconcile(self) -> None:
+        """The periodic reconcile a listing scheduled; skipped while another pass runs."""
+        with self._lock:
+            if self._running:
+                self._reconciling = False
+                return
+            self._start_pass()
+        try:
+            self._pass()
+        finally:
+            with self._lock:
+                self._reconciling = False
+                self._end_pass()
+
+    def _start_pass(self) -> None:
+        self._running = True
+        self._reconcile_starts += 1
+
+    def _end_pass(self) -> None:
+        self._running = False
+        self._reconciled.notify_all()
+
+    def _pass(self) -> None:
         try:
             self.reconcile()
             if self._keeps_file and self._clock() - self._last_save >= SAVE_SECS:
@@ -532,9 +614,6 @@ class SessionListingIndex:
             logger.warning("Session listing reconcile failed", exc_info=True)
             with self._lock:
                 self._touched = None
-        finally:
-            with self._lock:
-                self._reconciling = False
 
     # ------------------------------------------------------------------ file
 
@@ -544,9 +623,13 @@ class SessionListingIndex:
         From the first call on, a reconcile also writes them, at most every
         :data:`SAVE_SECS`. Writes nothing while the index is not built or is over a
         bound, when nothing changed since the file was read or written, and when a
-        build holds the index lock.
+        build holds the index lock. Where the state lines are is saved with them
+        (``history_state_places``): a build looks for them in every transcript.
         """
+        if not self._keeps_file:
+            history_state_places.drop_gone(self._log._dir)
         self._keeps_file = True
+        history_state_places.save(self._log._dir)
         changes: int | None = None
 
         def rows() -> list[tuple[str, SavedHead]] | None:
@@ -573,6 +656,37 @@ class SessionListingIndex:
         with self._lock:
             self._saved_changes = changes
         return True
+
+    def search_state_lines(self, should_stop: Callable[[], bool]) -> None:
+        """Find the state lines a start put off, read each row that waits for one, and save.
+
+        A row that comes without its state after this is read again by a reconcile.
+        """
+        try:
+            history_state_places.search_rest(self._log._dir, self._read_searched, should_stop)
+            with self._lock:
+                waiting = [stem for stem, entry in self._entries.items() if entry.unsearched]
+            for stem in waiting:
+                if should_stop():
+                    return
+                self._read_searched(stem)
+            if not should_stop():
+                self.save()
+        except Exception:  # noqa: BLE001 -- the next start searches the rest
+            logger.warning("The search for state lines ended early", exc_info=True)
+
+    def _read_searched(self, stem: str) -> None:
+        """Read *stem*'s row again if it lacks the chat's state. The read holds no lock."""
+        old = self._entries.get(stem)
+        path = os.path.join(self._base, f"{stem}.jsonl")
+        if old is None or not old.unsearched or not history_state_places.may_find(Path(path)):
+            return  # what a failed search left is for a reconcile
+        entry = self._make_entries([(path, stem, None)])[stem]
+        if entry.status != "row" or entry.volatile or entry.unsearched:
+            return
+        with self._lock:
+            if self._entries.get(stem) is old:  # else its read is newer
+                self._install(stem, entry, old)
 
     def _saved_entries(self) -> dict[str, _Entry]:
         """The entries the last run left, for :meth:`_stat_pass` to check one by one."""
@@ -612,8 +726,9 @@ class SessionListingIndex:
     ) -> tuple[list[str], dict[str, _Entry]]:
         """The directory order, and a fresh entry for each file *known* does not match.
 
-        A row whose stamp still matches costs one stat and no read; a link that is
-        still a link costs nothing. Fresh entries that alone hold more than
+        A row whose stamp still matches costs one stat and no read, unless it lacks the
+        chat's state and a read can bring it now; a link that is still a link costs
+        nothing. Fresh entries that alone hold more than
         :data:`MAX_RETAINED_BYTES` raise :class:`_OverCeiling` before the next read.
         *should_stop* is called before each :data:`_STOP_CHECK_EVERY` entries, and
         :class:`_Stopped` is raised when it answers True. A file that gives no answer is
@@ -629,7 +744,10 @@ class SessionListingIndex:
                 raise _Stopped
             stem = _jsonl_stem(de.name)
             old = known.get(stem)
-            if old is not None and not old.volatile:
+            again = old is not None and (
+                old.volatile or (old.unsearched and history_state_places.find_again(Path(de.path)))
+            )
+            if old is not None and not again:
                 link = de.is_symlink()
                 if link and old.status == "link":
                     return None
@@ -894,6 +1012,7 @@ class SessionListingIndex:
             read.has_messages,
             _retained_bytes(read.row),
             read.tab_id,
+            read.unsearched,
         )
 
     def _make_entries(

@@ -24,8 +24,8 @@ def _utf8_len(text: str) -> int:
     return len(text.encode("utf-8", "surrogatepass"))
 
 
-def _stored_trace(tmp_path: Path, trace: str) -> str:
-    store = CronHistoryStore(base_dir=tmp_path, cron_trace_cap_kb=_CAP_KB)
+def _stored_trace(tmp_path: Path, trace: str, cap_kb: int = _CAP_KB) -> str:
+    store = CronHistoryStore(base_dir=tmp_path, cron_trace_cap_kb=cap_kb)
     record = CronRunRecord(
         run_id="r1",
         job_id="daily-report",
@@ -72,3 +72,11 @@ def test_an_ascii_trace_is_cut_at_exactly_the_cap(tmp_path: Path) -> None:
 )
 def test_a_trace_within_the_cap_is_unchanged(tmp_path: Path, trace: str) -> None:
     assert _stored_trace(tmp_path, trace) == trace
+
+
+@pytest.mark.parametrize(
+    "trace", ["ok\n" * 100, "x" * (200 * 1024)], ids=["short", "over-the-default-cap"]
+)
+def test_a_zero_trace_cap_keeps_every_trace_whole(tmp_path: Path, trace: str) -> None:
+    # 0 means no limit, as it does on the record caps (``_trim_file`` skips at 0).
+    assert _stored_trace(tmp_path, trace, cap_kb=0) == trace

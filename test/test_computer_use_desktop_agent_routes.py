@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import inspect
 from dataclasses import replace
 from pathlib import Path
@@ -68,6 +69,7 @@ STATE_KEYS = {
     "preview",
     "duplex_voice",
     "voice_input",
+    "routine_due",
     "slot",
     "session_key",
     "run",
@@ -99,6 +101,9 @@ class _State:
         slot.created_at = f"2026-12-15T00:00:{n:02d}+00:00"
         self._slots[slot.key] = slot
         return slot
+
+    def suspend_slots_push(self) -> Any:
+        return contextlib.nullcontext()
 
     def push_slots_update(self) -> None:
         self.slot_pushes += 1
@@ -919,6 +924,7 @@ def test_the_request_entry_names_the_app_window_and_screen_mode(monkeypatch) -> 
         mod.DESKTOP_AGENT_SESSIONS_ROUTING,
         mod.DESKTOP_AGENT_DRAWING,
         mod.DESKTOP_AGENT_HELPERS,
+        mod.DESKTOP_AGENT_ROUTINES,
     ]
     assert "when the person asks" in lines[8] and "for no other answer" in lines[8]
 
@@ -1041,6 +1047,36 @@ async def test_stop_with_no_turn_running_closes_the_run(panel: _Panel, monkeypat
     assert [args[1].key for args in calls] == [asked["slot"]]
     run = panel.agent.hold.snapshot()
     assert (run.turn_open, run.session_key) == (False, asked["session_key"])
+
+
+@pytest.mark.asyncio
+async def test_resume_all_does_not_continue_the_turn_on_screen_a_stop_ended(
+    panel: _Panel, monkeypatch
+) -> None:
+    from kiro_crew.dashboard import chat_handlers
+
+    _s, asked = await panel.call("POST", f"{BASE}/ask")
+    slot = panel.state._slots[asked["slot"]]
+    sources: list[str] = []
+
+    async def stop_slot_turn(_state: Any, _slot: Any, **kwargs: Any) -> dict[str, Any]:
+        sources.append(kwargs["source"])
+        return {"ok": True}
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", stop_slot_turn)
+    await panel.call("POST", f"{BASE}/stop")  # ends the run, so the panel owns no turn now
+    crew_pause.forget_stop(slot)
+    sources.clear()
+    await panel.call("POST", f"{BASE}/stop")  # a pause may have stopped its turn already
+    assert sources == [] and crew_pause.stop_pressed(slot)
+    crew_pause.forget_stop(slot)
+    slot._task = asyncio.get_running_loop().create_future()  # type: ignore[assignment]
+    try:
+        status, _body = await panel.call("POST", f"{BASE}/stop")
+    finally:
+        slot._task = None
+    assert status == 200 and sources == ["desktop_agent"]
+    assert crew_pause.stop_pressed(slot)
 
 
 @pytest.mark.asyncio

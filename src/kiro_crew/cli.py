@@ -461,6 +461,10 @@ def main() -> None:
         if args.list_chats:
             cli_chat_runs.print_runs()
             return
+        if args.message == "":
+            # `_chat` takes an empty message for none and would open the interactive chat.
+            print("Error: the message is empty; nothing was sent", file=sys.stderr)
+            sys.exit(_headless_usage)
         try:
             message = resolve_chat_message(args.message)
         except StdinMessageError as exc:
@@ -1070,13 +1074,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.env import git_build_info  # noqa: F401
     from kiro_crew.executors import size_path_resolver_for_gateway  # noqa: F401
     from kiro_crew.gateway_entry import (  # noqa: F401
+        _DESKTOP_HOSTED,
+        _INSTALL_RECORD,
         _LIVE_TARGET_FILE,
         _LIVE_TARGET_HANDED_OVER,
         _NO_LIVE_TARGET,
+        _WINDOWS_INSTALLER_DIST,
         _restart_args,
         _serve_sign_in_first,
         _sign_in_after_refusal,
         disarm_inherited_alarm,
+        end_start_during_install,
         maybe_reexec,
         slim_gateway,
         start,

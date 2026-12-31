@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from restore_window_helpers import no_search_after_the_restore
 
 from kiro_crew import history_first_lines
 from kiro_crew.atomic_write import replace_with_retry
@@ -126,6 +127,7 @@ class TestFirstLines:
                 opened[Path(file).stem] += 1
             return real_open(file, *a, **k)
 
+        no_search_after_the_restore(monkeypatch)
         _build_index_first(state, monkeypatch)
         with monkeypatch.context() as m:
             m.setattr(builtins, "open", counting)

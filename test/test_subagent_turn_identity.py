@@ -192,6 +192,11 @@ def test_spawn_diagnostics_have_no_payload(error, reason):
     assert "PRIVATE" not in json.dumps(spawn_progress_summary(state))
 
 
+def test_a_persons_no_keeps_its_diagnostic_label():
+    summary = spawn_progress_summary({"done": True, "error": "", "start_rejected": True})
+    assert summary["terminal_reason"] == "spawn_rejected"
+
+
 def test_terminal_spawn_failure_does_not_wait_for_missing_file(tmp_path):
     class Client:
         def get(self, route):

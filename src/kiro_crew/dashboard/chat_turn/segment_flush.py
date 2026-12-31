@@ -862,7 +862,10 @@ def _flush_segment(
             segment_start = i
         else:
             break
-    head = slot.messages[:segment_start]
+    # A row of any other kind (a notice, say) posted while the segment streamed ends
+    # the walk early. It and the rows above it keep their place, but a chunk row up
+    # there is still this segment's: only the open segment has any.
+    head = [m for m in slot.messages[:segment_start] if m.get("role") != "chunk"]
     tail = slot.messages[segment_start:]
     trailing_stop_events = [m for m in tail if _is_stop_event(m)]
     # Keep the tool-group rows of this segment in place; drop its chunk rows

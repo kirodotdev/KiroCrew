@@ -44,7 +44,10 @@ export interface CrewOptions {
 /** A refusal: the status, and the error body the spec documents when it parses. */
 export class CrewApiError extends Error {
   readonly status: number;
-  /** The Crew API error code. The set is open: fall back on status. */
+  /**
+   * The Crew API error code, the OAuth error name, or the code a refusal sends beside
+   * its message in `error`. The set is open: fall back on status.
+   */
   readonly code: string | undefined;
   readonly type: string | undefined;
   readonly requestId: string | undefined;
@@ -54,13 +57,25 @@ export class CrewApiError extends Error {
   readonly response: Response;
 
   constructor(response: Response, body: unknown) {
-    const inner = (body as { error?: unknown } | undefined)?.error;
+    const refusal = body as { error?: unknown; code?: unknown; error_description?: unknown } | null | undefined;
+    const inner = refusal?.error;
     let code: string | undefined;
     let type: string | undefined;
     let message: string | undefined;
     let requestId: string | undefined;
     if (inner && typeof inner === 'object') {
       ({ code, type, message, request_id: requestId } = inner as Record<string, string | undefined>);
+    } else if (typeof inner === 'string') {
+      if (typeof refusal?.code === 'string' && refusal.code !== inner) {
+        // A gateway refusal outside the contract: a message, and its code beside it.
+        code = refusal.code;
+        message = inner;
+      } else {
+        // The OAuth error body (the local authorization routes repeat `error` as `code`).
+        code = inner;
+        type = 'oauth_error';
+        if (typeof refusal?.error_description === 'string') message = refusal.error_description;
+      }
     }
     super(`${response.status}${code ? ` ${code}` : ''}${message ? `: ${message}` : ''}`);
     this.name = 'CrewApiError';

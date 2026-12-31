@@ -37,7 +37,7 @@ describe('SttRetentionNote', () => {
     expect(link.getAttribute('href')).toBe(AI_OPT_OUT_POLICY_URL)
     expect(link.getAttribute('rel')).toBe('noopener noreferrer')
     const detail = i18nT('pages.settings.sttSettings.retention_transcribe_detail')
-    expect(detail).toContain("no transcription job or file is created in your account")
+    expect(detail).toContain("No transcription job or file is created in your account")
     expect(note.querySelector(`[title="${detail}"]`)).toBeTruthy()
   })
 

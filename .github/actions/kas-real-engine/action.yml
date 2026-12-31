@@ -1,0 +1,87 @@
+name: Crew against the real pinned KAS engine
+description: >-
+  Install the pinned KAS engine from its published, sha-pinned bundle, then run
+  test/test_kas_real_engine.py inside a loopback-only network namespace. Shared by
+  the "KAS Real Engine" job in ci.yml (every backend pull request) and the nightly
+  run in kas-real-engine-nightly.yml. Needs a hosted Linux VM: the CodeBuild
+  container refuses the user namespace the network block is made from. Expects the
+  checkout and the Python install (with the dev group) to have run.
+inputs:
+  fresh:
+    description: >-
+      "true" installs into an empty root with no cache, so the run proves the
+      published bundle still installs (the nightly run sets it).
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    # The pin's own digest is the key, so a pin bump is always a fresh install and
+    # an unchanged pin never downloads twice. A fresh install checks the manifest
+    # against the pin and every artifact against the manifest; a cache hit checks
+    # only the install record and the file sizes, which is why the nightly run
+    # skips the cache.
+    - name: Cache the pinned engine
+      if: inputs.fresh != 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/kas-engines
+        key: kas-real-engine-${{ runner.os }}-${{ hashFiles('src/kiro_crew/acp/kas_pin.py') }}
+
+    # The only step with network beyond loopback: the public engine bundle (three
+    # tries on a failed download, none on a hash mismatch). No secret, no sign-in.
+    - name: Install the pinned engine
+      shell: bash
+      run: python test/kas_real/engine_root.py install "$RUNNER_TEMP/kas-engines"
+
+    - name: Allow unprivileged user namespaces
+      shell: bash
+      run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+    # The system block, shown before the engine starts: inside the namespace a
+    # plain connect to an outside address finds no route. The test file proves it
+    # again from Node and from a child process.
+    - name: Prove the namespace has no route out
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The outside probe below passes on ANY failure, so first show the
+        # namespace itself starts; otherwise "no route" could mean "no namespace".
+        if ! test/kas_real/loopback_netns.sh true; then
+          echo "::error::the loopback-only network namespace could not be made on this runner"
+          exit 1
+        fi
+        if test/kas_real/loopback_netns.sh python3 -c 'import socket; socket.create_connection(("203.0.113.1", 443), 5)'; then
+          echo "::error::the loopback-only namespace reached an outside address"
+          exit 1
+        fi
+
+    - name: Run Crew against the real engine
+      shell: bash
+      env:
+        KIROCREW_E2E_REQUIRE: "1"
+      run: |
+        set -euo pipefail
+        echo "::remove-matcher owner=python::"
+        export KIROCREW_KAS_REAL_ENGINE_ROOT="$RUNNER_TEMP/kas-engines"
+        test/kas_real/loopback_netns.sh python -m pytest -v -n0 --no-cov \
+          -m real_adapter --junitxml="$RUNNER_TEMP/kas-real-results.xml" \
+          test/test_kas_real_engine.py
+
+    # KIROCREW_E2E_REQUIRE turns an absent precondition into a failure; this reads
+    # the report too, so a run where that variable never arrived cannot pass by
+    # skipping.
+    - name: Require that no case was skipped
+      shell: bash
+      run: |
+        python3 - "$RUNNER_TEMP/kas-real-results.xml" <<'PY'
+        import sys
+        import xml.etree.ElementTree as ET
+
+        root = ET.parse(sys.argv[1]).getroot()
+        cases = list(root.iter("testcase"))
+        skipped = [c.get("name") for c in cases if c.find("skipped") is not None]
+        if not cases or skipped:
+            sys.exit(f"KAS real-engine run: {len(cases)} cases, skipped: {skipped}")
+        print(f"KAS real-engine run: {len(cases)} cases, none skipped")
+        PY

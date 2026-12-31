@@ -417,6 +417,51 @@ ACP_BACKENDS_HARNESS_OWNED_SESSIONS = frozenset(
     }
 )
 
+# Backends where a FINISHED subagent run is shown to go on with its context: the
+# set behind the card's "A subagent chat can be picked up later" line. Crew keeps a
+# finished run and ``spawn_continue`` restores it on the dedicated arm with
+# ``session/load`` (``session/resume`` for ``ACP_BACKENDS_RESUME_WITHOUT_LOAD``):
+# from Crew's transcript for the kiro family, from the harness's own records for
+# ``ACP_BACKENDS_HARNESS_OWNED_SESSIONS``. So every member is one of those two, and a
+# member is admitted only on a run that showed the restore working.
+#
+# Deliberately not ``ACP_BACKENDS_SESSION_SHARING``: that set says which harnesses
+# host several subagents on one process, which says nothing about whether a
+# finished one goes on.
+#
+# kiro, kas and codex: the shared-arm continuation is driven end to end with the
+# runtime process dead (``subagent_manager.run_turn``), and codex's restore after
+# close is ``test_real_codex_acp_load_after_close_restores``.
+# claude: the real claude-agent-acp adapter restored a finished session by id in a
+# second process, against a stand-in model.
+# copilot, mimocode, opencode, pi, strands: a second process restored the first
+# one's session by id
+# (``test/fixtures/acp_frames/<harness>/session-load-live.jsonl``).
+# antigravity: a second process answered ``session/load`` for the same session after
+# replaying its completed turns (``antigravity/handshake-live-1.5.2.jsonl``).
+#
+# deepseek and goose are not members for want of evidence, not of capability: Crew
+# sends them the restore (deepseek advertises ``sessionCapabilities.resume``, goose
+# ``loadSession``), but there is no driven capture of either bringing a finished
+# conversation back. goose's ``session-load-live.jsonl`` restores a session's mode
+# and sends no prompt, so it shows no conversation surviving. The card shows them as
+# not measured. Once both are measured and join, every harness is a member and the
+# line can be dropped.
+ACP_BACKENDS_SUBAGENT_CONTINUATION = frozenset(
+    {
+        ACP_BACKEND_KIRO,
+        ACP_BACKEND_KAS,
+        ACP_BACKEND_CODEX,
+        ACP_BACKEND_CLAUDE,
+        ACP_BACKEND_COPILOT,
+        ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_MIMOCODE,
+        ACP_BACKEND_OPENCODE,
+        ACP_BACKEND_PI,
+        ACP_BACKEND_STRANDS,
+    }
+)
+
 # Backends whose SUCCESSFUL ``session/load`` result carries no ``modes`` block.
 # The kiro family and claude return one, and its absence on those harnesses is how
 # a load that did not really take is told apart from one that did. OpenCode's

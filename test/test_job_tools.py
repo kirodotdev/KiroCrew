@@ -95,9 +95,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # for ``guidance`` on ``work_dispatch``, served in every build but LTS since worker
     # guidance left Feature previews (88 measured: 9,089 -> 9,177, the next 50 up);
     # then cut by the prompt diet (2026-12, -202 tokens: 9,177 -> 8,975, the next 50
-    # up), from ``resource_status``, ``session_status`` and ``wait``.
-    "kirocrew-pipeline-conductor": 9_000,
-    "kirocrew-security-conductor": 9_000,
+    # up), from ``resource_status``, ``session_status`` and ``wait``; then +50 for
+    # ``deliver`` on ``monitor_start``, its one-line description cut to the minimum (38
+    # measured: 8,990 -> 9,028, the next 50 up).
+    "kirocrew-pipeline-conductor": 9_050,
+    "kirocrew-security-conductor": 9_050,
     # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
     # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
     # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
@@ -107,10 +109,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # and ``session_status`` (8,379 -> 9,194, the next 50 up); then +50 for the same
     # served limits (45 measured: 9,196 -> 9,241, the next 50 up); then +100 for the
     # same ``guidance`` field (88 measured: 9,249 -> 9,337, the next 50 up); then cut
-    # by the prompt diet (2026-12, -202 tokens: 9,337 -> 9,135, the next 50 up).
-    "kirocrew-conductor": 9_150,
-    "kirocrew-ledger-conductor": 9_150,
-    "kirocrew-team-lead": 9_150,
+    # by the prompt diet (2026-12, -202 tokens: 9,337 -> 9,135, the next 50 up); then
+    # +50 for the same ``deliver`` argument (38 measured: 9,150 -> 9,188, the next 50 up).
+    "kirocrew-conductor": 9_200,
+    "kirocrew-ledger-conductor": 9_200,
+    "kirocrew-team-lead": 9_200,
 }
 
 

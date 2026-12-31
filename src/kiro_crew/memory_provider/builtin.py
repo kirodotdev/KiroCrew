@@ -21,10 +21,12 @@ import hashlib
 import json
 import logging
 import math
+import re
 import sqlite3
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from kiro_crew.memory_provider.contract import (
@@ -58,6 +60,12 @@ _EPISODE_PREFIX = "episode:"
 #: ``jsonl`` is Global V1's lessons file and ``document`` its Markdown memory
 #: (preferences, projects, history); both are authoritative beside the index.
 _SECTIONS = ("lesson", "jsonl", "fact", "episode", "document")
+#: The sections whose key can be a BLOB in a store restored from elsewhere; their cursor
+#: then names it in hex (a lesson's key is read only when it is text).
+_BLOB_KEY_SECTIONS = ("fact", "episode")
+_HEX = re.compile(r"(?:[0-9a-f]{2})*")
+#: The cursor key :func:`_file_page` writes in the lessons-file section.
+_FILE_KEY = re.compile(r"[1-9][0-9]*\|[0-9a-f]{16}")
 #: The largest integer the index binds as a ``LIMIT``/``OFFSET`` (SQLite's signed 64 bits).
 _MAX_LIST_OFFSET = 2**63 - 1
 _DOCUMENT_PREFIX = "doc:"
@@ -65,6 +73,7 @@ _JSONL_PREFIX = "lesson:jsonl."
 _HISTORY_PREFIX = "doc:history."
 #: Global V1's two Markdown documents, in the order a page lists them.
 _DOCUMENT_NAMES_ORDERED = ("preferences", "projects")
+_HISTORY_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _EPISODE_KINDS = frozenset(("episode", "summary", "note"))
 _FACT_KINDS = frozenset(("preference", "fact", "index"))
 
@@ -177,6 +186,120 @@ def _cursor_offset(raw: str) -> int | None:
     except ValueError:
         return None
     return offset if offset <= _MAX_LIST_OFFSET else None
+
+
+def _list_cursor(cursor: str | None) -> tuple[str, str | bytes]:
+    """The section a list cursor resumes in and the key it resumes after (``""``: the start).
+
+    ``<section>><key>`` names the last row a page read, and ``<section>#<hex>`` one whose
+    key SQLite holds as a BLOB (:func:`_keyset_cursor`), which resumes as bytes. A
+    ``<section>:<offset>`` cursor from before lists paged by key reads its section again
+    from the start, since rows edited or deleted since it was saved make the offset name
+    another row; a move replays the key of a row it reads twice. Any other string lists
+    the first page, as an offset the index could not take always did, and so does a key
+    SQLite cannot bind (a lone surrogate from the route's query string), a lessons-file
+    key that is not one :func:`_file_page` could write, or a document key that is not a
+    document's id.
+    """
+    if not cursor:
+        return _SECTIONS[0], ""
+    name, mark, after = cursor.partition(">")
+    file_key = _FILE_KEY.fullmatch(after) and _cursor_offset(after.partition("|")[0])
+    keys = {"jsonl": file_key, "document": _is_document_id(after)}
+    well_formed = not after or keys.get(name, True)
+    if mark and name in _SECTIONS and _bindable(after) and well_formed:
+        return name, after
+    name, mark, raw = cursor.partition("#")
+    if mark and name in _BLOB_KEY_SECTIONS and _HEX.fullmatch(raw):
+        return name, bytes.fromhex(raw)
+    name, _, raw = cursor.partition(":")
+    if name in _SECTIONS and _cursor_offset(raw) is not None:
+        return name, ""
+    return _SECTIONS[0], ""
+
+
+def _bindable(text: str) -> bool:
+    """Whether SQLite can bind *text*: ``sqlite3`` sends it as strict UTF-8."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _file_page(
+    file: list[tuple[MemoryItem, bool]], after: str, page: int
+) -> tuple[list[MemoryItem], str]:
+    """One page of the lessons-file section after *after*, and the key its cursor resumes from.
+
+    *file* is every row of the lessons file in file order, each with whether the
+    section lists it (a row the index holds is listed from the index instead). Crew's
+    writers keep that order: they rewrite a row in place (under a new id, since the id
+    digests the row), append one, or remove one. The key counts the file's rows read so
+    far, listed or not, and holds a digest of their ids, each with how many identical
+    rows the file holds, ``<count>|<digest>``. So the index taking a row or letting one
+    go changes nothing a key holds, and removing one copy of a row read, whose twin then
+    takes its id, does. A page resumes after those rows while they are as read. When
+    they changed (a row among them edited or removed, or a copy of one added or
+    removed), the ids alone cannot show where the rows read now end, so it reads the
+    section again from its start: a move replays the rows it already sent, and an
+    export drops the ones it already wrote (:func:`migration.iter_items`).
+    """
+    ids = [item.id for item, _listed in file]
+    # An id less its copy number names the row's content; ``copies`` counts its rows.
+    contents = [i.removeprefix(_JSONL_PREFIX).partition(".")[0] for i in ids]
+    copies = Counter(contents)
+    checked = [f"{i}*{copies[c]}" for i, c in zip(ids, contents)]
+    count, _, digest = after.partition("|")
+    start = _cursor_offset(count) or 0
+    if start and _ids_digest(checked[:start]) != digest:
+        start = 0
+    rows: list[MemoryItem] = []
+    end = start
+    for item, listed in file[start:]:
+        if len(rows) == page:
+            break
+        end += 1
+        if listed:
+            rows.append(item)
+    if len(rows) < page:
+        return rows, ""
+    return rows, f"{end}|{_ids_digest(checked[:end])}"
+
+
+def _ids_digest(ids: list[str]) -> str:
+    return hashlib.sha256("\n".join(ids).encode()).hexdigest()[:16]
+
+
+def _keyset_cursor(section: str, last: str | bytes) -> str:
+    """The cursor after the row keyed *last*, a BLOB key in hex so it binds as a BLOB again."""
+    return f"{section}#{last.hex()}" if isinstance(last, bytes) else f"{section}>{last}"
+
+
+def _is_document_id(key: str) -> bool:
+    """Whether *key* is an id the document section lists: a document's name or a real day."""
+    if key.removeprefix(_DOCUMENT_PREFIX) in _DOCUMENT_NAMES_ORDERED:
+        return key.startswith(_DOCUMENT_PREFIX)
+    day = key.removeprefix(_HISTORY_PREFIX)
+    if not key.startswith(_HISTORY_PREFIX) or not _HISTORY_DAY.fullmatch(day):
+        return False
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        return False
+    return True
+
+
+def _document_rank(item_id: str) -> tuple[int, int, str]:
+    """Where the document section lists *item_id*: the two documents, then the days by date.
+
+    A document's id is its name and a day's is its date, so neither moves on an edit,
+    and a page resumes after the last id read even when that document was removed.
+    """
+    name = item_id.removeprefix(_DOCUMENT_PREFIX)
+    if name in _DOCUMENT_NAMES_ORDERED:
+        return 0, _DOCUMENT_NAMES_ORDERED.index(name), ""
+    return 1, 0, item_id
 
 
 def _legacy_lesson(row: dict) -> dict | None:
@@ -588,59 +711,81 @@ class BuiltinMemoryProvider(BlockingProvider):
         status: str | None,
         updated_after: float | None = None,
     ) -> Page:
-        """One page: lessons, then facts, then episodes, then documents.
+        """One page: lessons, then the lessons file, facts, episodes and documents.
 
-        The cursor is ``<section>:<offset>``. Crew's own memory lists live rows only, so
-        ``status=retired`` lists nothing and ``all`` lists what ``active`` does.
+        Lessons and facts list by key, episodes by id and documents by theirs (a
+        document's name, then each day's date, :func:`_document_rank`), keys no edit
+        changes; the lessons-file section keeps the file's order (:func:`_file_page`).
+        The cursor is ``<section>>`` plus the key or id of the last row a page read, or
+        in the lessons-file section the count and a digest of the rows read (see
+        :func:`_list_cursor`), so a move that resumes after rows were edited or deleted
+        still reads every row that was there when it paused and still is. Crew's own
+        memory lists live rows only, so ``status=retired`` lists nothing and ``all``
+        lists what ``active`` does.
         """
         if status not in (None, "", "active", "all"):
             return Page(())
         vectors = self._vectors(scope)
         wanted = kinds or frozenset(KINDS)
-        section, offset = "lesson", 0
-        if cursor:
-            name, _, raw = cursor.partition(":")
-            spelled = _cursor_offset(raw)
-            if name in _SECTIONS and spelled is not None:
-                section, offset = name, spelled
+        section, after = _list_cursor(cursor)
         page = CAPABILITIES.max_page
         while True:
             if section == "lesson" and wanted & LESSON_KINDS:
-                rows = vectors.get_lessons(limit=page, offset=offset)
+                rows = vectors.get_lessons(limit=page, after_key=after)
+                last = rows[-1]["key"] if rows else ""
                 items = [i for i in map(_lesson_item, rows) if i and i.kind in wanted]
             elif section == "fact" and wanted & _FACT_KINDS:
-                rows = vectors.get_all_semantic(limit=page, offset=offset, exclude_lessons=True)
+                # The section's start ("") sets no bound, so a legacy fact keyed "" is read
+                # too; an empty BLOB key (b"") bounds the read like any other key.
+                rows = vectors.get_all_semantic(
+                    limit=page, after_key=None if after == "" else after, exclude_lessons=True
+                )
+                last = rows[-1]["key"] if rows else ""
                 items = [i for i in map(_fact_item, rows) if i.kind in wanted]
             elif section == "episode" and wanted & _EPISODE_KINDS:
-                rows = vectors.get_episodic_list(limit=page, offset=offset, tag_filter=None)
+                rows = vectors.get_episodic_list(limit=page, tag_filter=None, after_id=after)
+                last = rows[-1]["id"] if rows else ""
                 items = [i for i in map(_episode_item, rows) if i.kind in wanted]
             elif section == "jsonl" and wanted & LESSON_KINDS:
-                rows = self._jsonl_lessons(scope, vectors)[offset : offset + page]
+                file = [(item, listed) for item, _r, _n, listed in self._jsonl_file(scope, vectors)]
+                rows, last = _file_page(file, after if isinstance(after, str) else "", page)
                 items = [i for i in rows if i.kind in wanted]
             elif section == "document":
-                rows = self._documents(scope, vectors)[offset : offset + page]
+                floor = _document_rank(after) if isinstance(after, str) and after else (-1, 0, "")
+                ranked = sorted(self._documents(scope, vectors), key=lambda i: _document_rank(i.id))
+                rows = [i for i in ranked if _document_rank(i.id) > floor][:page]
+                last = rows[-1].id if rows else ""
                 items = [i for i in rows if i.kind in wanted]
             else:
-                rows, items = [], []
+                rows, last, items = [], "", []
             items = [i for i in items if _newer_than(i, updated_after)]
             if len(rows) == page:
-                return Page(tuple(items), f"{section}:{offset + page}")
+                return Page(tuple(items), _keyset_cursor(section, last))
             following = _SECTIONS.index(section) + 1
             if following >= len(_SECTIONS):
                 return Page(tuple(items), None)
             if items:
-                return Page(tuple(items), f"{_SECTIONS[following]}:0")
-            section, offset = _SECTIONS[following], 0
+                return Page(tuple(items), f"{_SECTIONS[following]}>")
+            section, after = _SECTIONS[following], ""
 
     def _jsonl_lessons(self, scope: ProviderScope, vectors: Any) -> list[MemoryItem]:
         """Global V1's file lessons the index does not already hold, in file order."""
         return [item for item, _row, _n in self._jsonl_rows(scope, vectors)]
 
     def _jsonl_rows(self, scope: ProviderScope, vectors: Any) -> list[tuple[MemoryItem, Any, int]]:
-        """Each listed file lesson with its stored row and which equal copy it is.
+        """Each listed file lesson with its stored row and which equal copy it is."""
+        return [
+            (item, row, n) for item, row, n, listed in self._jsonl_file(scope, vectors) if listed
+        ]
+
+    def _jsonl_file(
+        self, scope: ProviderScope, vectors: Any
+    ) -> list[tuple[MemoryItem, Any, int, bool]]:
+        """Every row of the lessons file in file order, and whether the section lists it.
 
         The id is a digest of the whole stored row plus that copy number, never a file
-        position, so deleting one row leaves every other listed id naming its own row.
+        position, so deleting one row leaves every other id naming its own row. A row
+        the index already holds is not listed, since the index lists it.
         """
         if getattr(vectors, "algorithm_version", "") == "v2":
             return []
@@ -655,7 +800,7 @@ class BuiltinMemoryProvider(BlockingProvider):
         indexed = {_lesson_identity(i) for i in map(_lesson_item, vectors.get_lessons()) if i}
         lessons = ContextBuilder.get_lessons_for(memory_store=store or None).load_all()
         copies: dict[str, int] = {}
-        rows: list[tuple[MemoryItem, Any, int]] = []
+        rows: list[tuple[MemoryItem, Any, int, bool]] = []
         for lesson in lessons:
             body = json.dumps(asdict(lesson), sort_keys=True, default=str)
             digest = hashlib.sha256(body.encode()).hexdigest()[:16]
@@ -663,9 +808,7 @@ class BuiltinMemoryProvider(BlockingProvider):
             copies[digest] = n + 1
             item_id = f"{_JSONL_PREFIX}{digest}" + (f".{n}" if n else "")
             item = _jsonl_item(item_id, lesson)
-            if _lesson_identity(item) in indexed:
-                continue
-            rows.append((item, lesson, n))
+            rows.append((item, lesson, n, _lesson_identity(item) not in indexed))
         return rows
 
     def _memory(self, scope: ProviderScope) -> Any:

@@ -89,6 +89,7 @@ from kiro_crew.context_assembly import member as _member  # noqa: F401 - loaded 
 from kiro_crew.context_assembly import member_gates as _member_gates
 from kiro_crew.context_assembly import output_contract as _output_contract  # noqa: F401
 from kiro_crew.context_assembly import replay as _replay
+from kiro_crew.context_assembly import scratch_moved as _scratch_moved  # noqa: F401
 from kiro_crew.context_assembly import sections as _sections  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import session_start as _session_start  # noqa: F401
 from kiro_crew.context_assembly import store_admission as _store_admission  # noqa: F401
@@ -1175,16 +1176,17 @@ def _project_steering_delivered(
     the declared resources, so the folder carries the trees minus the
     documents in the launch record); a harness Crew loads the spec's steering
     for (``acp_driver.crew_loads_spec_steering``: the Claude Code seam,
-    Codex, OpenCode and Pi) receives the explicit ``[Steering resources]`` load in
+    Codex, OpenCode, Pi and Antigravity) receives the explicit ``[Steering resources]`` load in
     ``build_message``, but only for the Kiro Crew default agent: that load
     sends nothing for a custom *agent*, so there the folder still carries the
     trees (``None`` is the default agent); KAS reports ``native_steering`` on
-    its session provider. Every other harness -- Goose, DeepSeek and
-    the rest -- has NO path for those trees today, so a folder that declares one
-    of them must deliver its documents itself rather than skip them as "already
-    delivered" with nothing arriving in their place. A harness that is not
-    named (``None``) is not assumed to be kiro-cli: it matches no path here, so
-    the folder carries the trees whole. The opt-out is read only
+    its session provider. Every other harness -- Goose, DeepSeek, Copilot,
+    Strands and MiMo Code -- has NO path for those trees today,
+    so a folder that declares one of them must deliver its documents itself
+    rather than skip them as "already delivered" with nothing arriving in
+    their place. A harness that is not named (``None``) is not assumed to be
+    kiro-cli: it matches no path here, so the folder carries the trees whole.
+    The opt-out is read only
     on the kiro-cli disjunct: a kiro-cli setting changes nothing on another
     harness. The driver is asked directly, with no admission check on
     *project*: this path also serves non-member sessions and must not raise.

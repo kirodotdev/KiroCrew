@@ -620,6 +620,9 @@ class CallerContext:
     #: a shared backend from its own environment, so the per-session env token
     #: never reaches it. Never forwarded to a third-party backend.
     session_token: str = ""
+    #: This ``cron_add`` is the person's own request in the desktop agent's panel for a routine
+    #: that works in apps. Only the gateway's own route sets it.
+    works_in_apps: bool = False
     #: Why gatewayd withheld ``session_token`` from a backend spawned under one
     #: of Kiro Crew's OWN server names (the ``_deny_control_plane`` reason:
     #: "spawned '/opt/local/bin/kirocrew' is not the spec's '…'"). Set only
@@ -932,6 +935,8 @@ def heartbeat_fields(phase: str) -> dict[str, str]:
 # would have forced a context with an empty ``session_key`` into existence, and
 # every ``if caller is not None`` in the tree reads that as "identity known".
 _CURRENT_TENANT_NONCE: ContextVar[str] = ContextVar("kirocrew_current_tenant_nonce", default="")
+#: The ``params._meta`` of the call in flight as it came, for what is no identity.
+CURRENT_CALL_META: ContextVar[Any] = ContextVar("kirocrew_current_call_meta", default=None)
 
 
 def set_current_tenant_nonce(nonce: str) -> None:

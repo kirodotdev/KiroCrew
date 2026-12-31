@@ -282,10 +282,16 @@ def _register_config_watch(
 
     def _recheck_owner_wakes(change: ConfigChange) -> None:
         # A Bot that was deleted, lost its approval mode or has another chat now ends the
-        # wakes it holds.
+        # wakes it holds: the first two at once, the last as the flush next looks.
         from kiro_crew.dashboard.crew_api_owner_bot_wake import recheck
 
-        recheck(state)
+        recheck(state, change.old, change.new)
+
+    async def _follow_profile_mode(change: ConfigChange) -> None:
+        # A Bot's approval mode written into the file: its open chats take a stricter one.
+        from kiro_crew.dashboard import crewmate_approval
+
+        await crewmate_approval.follow_changed_profiles(state, change)
 
     async def _apply_terminal_enabled(change: ConfigChange) -> None:
         # Off the applier, like the provider switch: ending a shell can wait seconds
@@ -442,6 +448,13 @@ def _register_config_watch(
         task.add_done_callback(state._background_tasks.discard)
         await asyncio.shield(task)
 
+    async def _settle_decision_cards(change: ConfigChange) -> None:
+        # The decision cards preview turned on, from whichever writer: settle a card
+        # left ``sending`` while it was off, as startup does.
+        from kiro_crew.dashboard import decision_cards_gate
+
+        decision_cards_gate.on_preview_change(state, change)
+
     def _count_chat_runtime_sharing_toggle(change: ConfigChange) -> None:
         # Adoption telemetry: one count per on/off flip of the preview, from
         # whichever writer flipped it. A synthesized change has no old document.
@@ -583,6 +596,10 @@ def _register_config_watch(
         memory_index_install.schedule(state, change.new)
 
     subs = [
+        # First, so no other applier's wait comes between the read and these: a wake
+        # accepted meanwhile would be judged by the older read.
+        live.subscribe("agents", callback=_recheck_owner_wakes, name="owner_bot_wakes"),
+        live.subscribe("agents", callback=_follow_profile_mode, name="crewmate.approval_mode"),
         live.subscribe(
             "agent.acp_backend",
             "agent.member_acp_backend",
@@ -590,7 +607,6 @@ def _register_config_watch(
             callback=_alarm_crewmate_harness_fallback,
             name="crewmate.harness_fallback",
         ),
-        live.subscribe("agents", callback=_recheck_owner_wakes, name="owner_bot_wakes"),
         live.subscribe(
             "dashboard.browser_local_origins",
             "browser",
@@ -623,6 +639,11 @@ def _register_config_watch(
             "agents",
             callback=_stop_ended_installed_turns,
             name="dashboard.installed_app_crew_api",
+        ),
+        live.subscribe(
+            "dashboard.feature_previews",
+            callback=_settle_decision_cards,
+            name="dashboard.decision_cards_settle",
         ),
         live.subscribe(
             "dashboard.feature_previews",

@@ -38,6 +38,7 @@
   "components.agentImportFlow.category_count",
   "components.agentImportFlow.found_count",
   "components.agentImportFlow.items_selected_count",
+  "components.agentImportFlow.skills_came_over",
   "components.agentImportFlow.source_item_count",
   "components.agentSkillsEditor.mapping_unresolved_count",
   "components.agentTemplateDetail.changes_count",
@@ -104,6 +105,8 @@
   "pages.channelPage.agent_joining",
   "pages.channelPage.reply_2",
   "pages.chat.assistantMessage.needs_earlier_history_count",
+  "pages.chat.assistantMessage.fork_into_new_folder_changed",
+  "pages.chat.assistantMessage.fork_into_new_folder_changed_capped",
   "pages.chat.collapsibleToolGroup.tool_call",
   "pages.chat.sessionSummary.open_items",
   "pages.chat.sideChat.context_from_turns_ago",
@@ -530,5 +533,8 @@
   "pages.mcpServers.staged",
   "pages.mcpServers.own_add_many",
   "pages.mcpServers.own_ignored",
-  "pages.connectionsPage.copy_addresses"
+  "pages.connectionsPage.copy_addresses",
+  "components.frontmatterCard.heading",
+  "components.wakeupsList.title",
+  "components.wakeupsList.chip_count"
 ]

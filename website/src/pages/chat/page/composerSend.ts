@@ -14,7 +14,7 @@ import { appendSessionRefLinks, formatSessionRefLink, mergeSessionRefs, sanitize
 import { sanitizePasteBlocks } from '../../../utils/chatPasteDrafts'
 import type { PickedFileTokens } from './composerFileMentions'
 import { queuedSendStash } from '../../../hooks/useQueuedMessageActions'
-import { syncSlotRunningFromServer, capturePendingAskId, createSlot, appendMessage, selectComposerBusy, selectSlotTurnRunning, startLocalTurn, endLocalTurn, appendSlotMessage, setSlotRunning, selectPendingTurn, selectSendConfirmed, selectSlotRunEpoch, selectSlotStreamState, markSendUnconfirmed, confirmOptimisticSend, resolveOptimisticSteer, recordSendAttempt, ageFolderSuggestion } from '../../../store/chatSlice'
+import { syncSlotRunningFromServer, capturePendingAskId, createSlot, appendMessage, selectComposerBusy, selectSlotTurnRunning, startLocalTurn, endLocalTurn, appendSlotMessage, setSlotRunning, selectPendingTurn, selectSendConfirmed, selectSlotRunEpoch, selectSlotStreamState, markSendUnconfirmed, confirmOptimisticSend, resolveOptimisticSteer, recordSendAttempt, ageFolderSuggestion, selectNewChatOpening } from '../../../store/chatSlice'
 import { confirmedDelivered } from '../../../utils/sendDelivery'
 import { warnDeliveryUnconfirmed } from '../../../utils/deliveryWarning'
 import { forgetSendRecovery, markSendRecoveryResent } from '../../../utils/sendRecoveryStore'
@@ -376,6 +376,12 @@ export function useComposerSend({
       // Voice auto-submit relies on this send to stop a streaming dictation
       // (see `useComposerVoice.onEndpoint`); nothing re-fires when the hold
       // clears, so end it here or later speech keeps appending to the draft.
+      composerRef.current?.voice()?.disarmForSend()
+      return false
+    }
+    // The person asked for a new chat and it is still being made. What they typed since moves there
+    // when it opens (create-carry in composerDrafts.ts); a send now would go to the chat they are leaving.
+    if (!isolated && !optionText && activeSendSlot && selectNewChatOpening(store.getState())) {
       composerRef.current?.voice()?.disarmForSend()
       return false
     }
