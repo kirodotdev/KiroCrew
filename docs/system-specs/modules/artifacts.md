@@ -3528,7 +3528,12 @@ pop-out channels (`shell/appShell.tsx`). An app pop-out's intent can also carry
 the query to replay (`search`), the store's `pendingInput`, staged error prompts
 (`errorHandoffs`) and an App SDK launch (`chatLaunch`); the main window re-stages
 each before it navigates, and publishes a forwarded `pendingInput` only on that
-navigation's own commit (`takeDeferredPendingInput`). When no main window claims
+navigation's own commit (`takeDeferredPendingInput`). A window that shows no chat
+(`handTextToMain`) keeps its text as the new session's stored draft and sends an intent
+without it over the file pop-out's channel, which has the same handler, and with
+`leaveSplit`: the main window leaves Split View for that session. A Remote Crew
+in front makes way for the page that a forwarded navigation opens, once the page on screen
+may be left. When no main window claims
 an intent within `NAV_CLAIM_MS`, the engine's fallback (`navFallbackUrl` in
 `utils/popoutController.ts`) opens the destination in a new tab under the build
 base, with the session as `?sid=` and the first prompt in a one-time localStorage
