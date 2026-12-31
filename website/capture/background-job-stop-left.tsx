@@ -30,7 +30,7 @@ import { createTranscriptRenderers } from '../src/pages/chat/transcriptRenderers
 import RunBackgroundJobs from '../src/components/RunBackgroundJobs'
 import AgentSwitchNoticeBanner from '../src/components/AgentSwitchNoticeBanner'
 import ActivityDock from '../src/pages/chat/backgroundTasks/ActivityDock'
-import { useBgQueryClient } from '../src/pages/chat/backgroundTasks/backgroundTasksData'
+import { refetchAllBackgroundTasks, useBgQueryClient } from '../src/pages/chat/backgroundTasks/backgroundTasksData'
 import type { ChatMessage } from '../src/types'
 import '../src/index.css'
 
@@ -47,7 +47,7 @@ const job = (id: string, description: string): BackgroundTask => ({
   description,
   status: 'running',
   stop_reason: null,
-  started_at: '2026-12-31T02:00:00.000Z',
+  started_at: new Date(Date.now() - 60_000).toISOString(),
   ended_at: null,
   duration_ms: null,
   exit_code: null,
@@ -65,18 +65,25 @@ const STOP_ANSWERS: Record<string, unknown> = {
   job_unchecked: { task_id: 'job_unchecked', confirmed: false, left_unchecked: true },
 }
 const stub = api as unknown as Record<string, unknown>
-stub.runBackgroundJobs = async () => ({ enabled: true, jobs: RUN_JOBS })
-stub.runBackgroundJobStop = async (_source: string, _id: string, taskId: string) => STOP_ANSWERS[taskId]
+// A stopped job reads as stopped on the next list read, as the gateway's list does.
+const stopped = new Set<string>()
+const ended = (t: BackgroundTask): BackgroundTask =>
+  stopped.has(t.id) ? { ...t, status: 'cancelled', ended_at: new Date().toISOString(), duration_ms: 60000, can_cancel: false } : t
+stub.runBackgroundJobs = async () => ({ enabled: true, jobs: RUN_JOBS.map(ended) })
+stub.runBackgroundJobStop = async (_source: string, _id: string, taskId: string) => {
+  stopped.add(taskId)
+  return STOP_ANSWERS[taskId]
+}
 const DOCK_JOB = job('toolu_dock', 'setsid ./serve-docs.sh')
 stub.backgroundTasks = async () => ({
   slot: 'main',
   enabled: true,
   backend: 'kas',
   actions: { cancel: true, move: true, output: true },
-  tasks: [DOCK_JOB],
+  tasks: [ended(DOCK_JOB)],
   wake_paused_until: null,
 })
-stub.backgroundTaskCancel = async () => ({
+stub.backgroundTaskCancel = async () => (stopped.add('toolu_dock'), setTimeout(() => refetchAllBackgroundTasks(dockClient), 50), {
   results: [{ task_id: 'toolu_dock', was_running: true, confirmed: false, left_running: [{ pid: 5150, cmd: 'serve-docs' }], left_running_total: 1 }],
 })
 
@@ -84,7 +91,7 @@ const row = (content: string, meta: Record<string, unknown>): ChatMessage =>
   ({ role: 'notice', content, cls: 'msg msg-warn', meta: { kind: 'background_tasks', ...meta } }) as unknown as ChatMessage
 const CHAT_ROWS: ChatMessage[] = [
   row(
-    '⚠ The background job "setsid python3 -m http.server 8080 &" was stopped, but 1 process(es) it may have started in a session of its own still run: pid 4242 (python3). Kiro Crew did not stop them. If one is not meant to keep running, end it with `kill <pid>`.',
+    '⚠ The background job "setsid python3 -m http.server 8080 &" was stopped, but 1 process(es) it may have started in a session of its own still run: pid 4242 (python3). Kiro Crew did not stop them. If one is not meant to keep running, end it with kill <pid>.',
     { notice: 'background_job_left_running', notice_args: { description: 'setsid python3 -m http.server 8080 &', processes: 'pid 4242 (python3)', count: 1 } },
   ),
   row(
@@ -114,11 +121,13 @@ initI18n(lang)
 // names processes and an unchecked session together.
 const CLOSE_MESSAGE = [
   i18nT('utils.agentSwitchFeedback.session_closed_tasks_left', { processes: '4242 (python3), 4243 (node), +3' }),
-  i18nT('utils.agentSwitchFeedback.session_closed_tasks_left_unchecked'),
+  i18nT('utils.agentSwitchFeedback.session_closed_tasks_left_also_unchecked'),
 ].join(' ')
 
+let dockClient: Parameters<typeof refetchAllBackgroundTasks>[0]
 function Scenes() {
   const client = useBgQueryClient()
+  dockClient = client
   return (
     <QueryClientProvider client={client}>
       <div style={{ background: 'var(--bg)', color: 'var(--text)', padding: 16, width: 640, display: 'grid', gap: 24 }}>
@@ -135,7 +144,7 @@ function Scenes() {
           <ActivityDock slot="main" showSubagents={false} showTasks />
         </section>
         {/* The banner is fixed to the window; a transform keeps it inside this box. */}
-        <section data-scene="close" style={{ transform: 'translateZ(0)', minHeight: 300 }}>
+        <section data-scene="close" style={{ transform: 'translateZ(0)', minHeight: 220 }}>
           <div className="font-mono text-[11px] text-muted mb-1">Close notice ({lang})</div>
           <AgentSwitchNoticeBanner notice={{ message: CLOSE_MESSAGE }} />
         </section>

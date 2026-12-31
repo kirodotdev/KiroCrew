@@ -10487,7 +10487,7 @@
         "program_wake_failed": "이 봇이 프로그램의 요청(ref: {{ref}})을 처리하지 못했으며 다시 시도하지 않습니다. 이미 수행한 작업을 확인한 다음 프로그램에서 요청을 다시 보내세요.",
         "decision_card_save_failed": "‘{{title}}’에 대한 답이 이 봇에게 전달되지 않았고 이 채팅을 저장하지 못했습니다. 설정 > 개발자 > 시스템에서 디스크에 여유 공간이 있는지 확인하고, 카드가 돌아오면 다시 답해 주세요.",
         "background_job_memory_stopped": "메모리가 매우 부족해 {{productName}}이(가) 이 채팅의 백그라운드 작업 ‘{{description}}’을(를) 중지하고 있습니다. 이 작업은 메모리를 가장 많이 사용한 백그라운드 작업 중 하나였습니다({{mb}} MB).",
-        "background_job_left_running": "백그라운드 작업 ‘{{description}}’이(가) 중지되었지만, 별도 세션에서 시작했을 수 있는 프로세스가 아직 실행 중입니다: {{processes}}. {{productName}}은(는) 이 프로세스들을 중지하지 않았습니다. 계속 실행할 필요가 없는 프로세스는 `kill <pid>`로 종료하세요.",
+        "background_job_left_running": "백그라운드 작업 ‘{{description}}’이(가) 중지되었지만, 별도 세션에서 시작했을 수 있는 프로세스가 아직 실행 중입니다: {{processes}}. {{productName}}은(는) 이 프로세스들을 중지하지 않았습니다. 계속 실행할 필요가 없는 프로세스는 kill <pid>로 종료하세요.",
         "background_job_left_unchecked": "백그라운드 작업 ‘{{description}}’이(가) 중지되었습니다. {{productName}}은(는) 이 작업이 별도 세션에서 시작한 프로세스가 아직 실행 중인지 확인하지 못했습니다.",
         "worker_stop_unsaved": "크루원을 중지했지만 이 중지는 아직 저장되지 않았습니다. 재시작 후 작업이 다시 시작되면 중지하세요.",
         "queue_removal_unsaved": "대기 중인 메시지를 제거했지만 이 제거는 아직 저장되지 않았습니다. 재시작 후 실행되면 중지하세요.",
@@ -21891,6 +21891,7 @@
       "session_closed_tasks_stopped_other": "세션을 닫았습니다. 실행 중인 백그라운드 작업 {{count}}개를 중지했습니다.",
       "session_closed_tasks_left": "세션을 닫았습니다. 백그라운드 작업은 중지했지만, 작업이 별도 세션에서 시작했을 수 있는 프로세스가 아직 실행 중입니다: {{processes}}. 계속 실행되면 안 되는 프로세스는 kill <pid>로 종료하세요.",
       "session_closed_tasks_left_unchecked": "세션을 닫았습니다. 백그라운드 작업은 중지했습니다. {{productName}}이(가) 작업이 별도 세션에 실행 중인 프로세스를 남겼는지 확인하지 못했습니다.",
+      "session_closed_tasks_left_also_unchecked": "{{productName}}이(가) 다른 작업은 확인하지 못했습니다.",
       "undo_close": "실행 취소"
     },
     "channelOrigin": {

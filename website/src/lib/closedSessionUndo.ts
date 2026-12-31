@@ -46,9 +46,10 @@ function nameStoppedTasks(dispatch: AppDispatch, getState: () => RootState, ref:
   const shown = getState().chat.agentSwitchNotice
   if (!count || (ref ? shown?.undoClose !== ref : shown)) return
   const processes = left.join(', ') + (total > left.length ? `, +${total - left.length}` : '')
+  // "Session closed." once: with processes named, the unchecked case is only a clause.
   const messages = []
   if (left.length) messages.push(i18nT('utils.agentSwitchFeedback.session_closed_tasks_left', { processes }))
-  if (unchecked) messages.push(i18nT('utils.agentSwitchFeedback.session_closed_tasks_left_unchecked'))
+  if (unchecked) messages.push(i18nT(left.length ? 'utils.agentSwitchFeedback.session_closed_tasks_left_also_unchecked' : 'utils.agentSwitchFeedback.session_closed_tasks_left_unchecked'))
   const message = messages.length ? messages.join(' ') : i18nT('utils.agentSwitchFeedback.session_closed_tasks_stopped', { count })
   dispatch(setAgentSwitchNotice({
     message,

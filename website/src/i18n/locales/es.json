@@ -10975,7 +10975,7 @@
         "program_wake_failed": "Este bot no pudo completar la solicitud de tu programa (ref: {{ref}}) y no volverá a intentarlo. Revisa lo que ya hizo y haz que tu programa la envíe de nuevo.",
         "decision_card_save_failed": "Tu respuesta a «{{title}}» no llegó a este bot y no se pudo guardar este chat. Comprueba si queda espacio libre en el disco en Configuración > Desarrollador > Sistema y responde de nuevo cuando vuelva la tarjeta.",
         "background_job_memory_stopped": "La memoria está en un nivel crítico, así que {{productName}} está deteniendo la tarea en segundo plano \"{{description}}\" de este chat. Era una de las tareas en segundo plano que más memoria usaban ({{mb}} MB).",
-        "background_job_left_running": "Se detuvo el trabajo en segundo plano \"{{description}}\", pero siguen ejecutándose procesos que pudo haber iniciado en una sesión propia: {{processes}}. {{productName}} no los detuvo. Si alguno no debe seguir ejecutándose, termínalo con `kill <pid>`.",
+        "background_job_left_running": "Se detuvo el trabajo en segundo plano \"{{description}}\", pero siguen ejecutándose procesos que pudo haber iniciado en una sesión propia: {{processes}}. {{productName}} no los detuvo. Si alguno no debe seguir ejecutándose, termínalo con kill <pid>.",
         "background_job_left_unchecked": "Se detuvo el trabajo en segundo plano \"{{description}}\". {{productName}} no pudo comprobar si sigue ejecutándose algún proceso que inició en una sesión propia.",
         "worker_stop_unsaved": "Se detuvo un worker, pero esto aún no se ha guardado. Si su trabajo vuelve a empezar tras un reinicio, detenlo.",
         "queue_removal_unsaved": "Se quitó un mensaje en cola, pero esto aún no se ha guardado. Si se ejecuta tras un reinicio, detenlo.",
@@ -22937,6 +22937,7 @@
       "session_closed_tasks_stopped_other": "Sesión cerrada. Se detuvieron {{count}} tareas en segundo plano en ejecución.",
       "session_closed_tasks_left": "Sesión cerrada. Sus tareas en segundo plano se detuvieron, pero los procesos que pudieron iniciar en una sesión propia siguen en ejecución: {{processes}}. Si alguno no debe seguir en ejecución, termínalo con kill <pid>.",
       "session_closed_tasks_left_unchecked": "Sesión cerrada. Sus tareas en segundo plano se detuvieron. {{productName}} no pudo comprobar si dejaron un proceso en ejecución en una sesión propia.",
+      "session_closed_tasks_left_also_unchecked": "{{productName}} no pudo comprobar las demás tareas.",
       "undo_close": "Deshacer"
     },
     "channelOrigin": {

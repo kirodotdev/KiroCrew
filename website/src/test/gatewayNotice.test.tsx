@@ -545,7 +545,7 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       description: 'build', processes: 'pid 42 (sleep)', count: 1,
     }), [], 0)).toEqual({
       card: 'notice', tone: 'warn',
-      text: 'The background job "build" was stopped, but processes it may have started in a session of its own still run: pid 42 (sleep). Kiro Crew did not stop them. If one is not meant to keep running, end it with `kill <pid>`.',
+      text: 'The background job "build" was stopped, but processes it may have started in a session of its own still run: pid 42 (sleep). Kiro Crew did not stop them. If one is not meant to keep running, end it with kill <pid>.',
     })
     expect(resolveGatewayNotice(row('notice', 'background_job_left_unchecked', {
       description: 'build',

@@ -448,9 +448,7 @@ def test_a_kiro_crew_hook_process_is_not_a_leftover(monkeypatch, tmp_path):
     hook, job = tmp_path / "41", tmp_path / "42"
     hook.mkdir()
     job.mkdir()
-    (hook / "environ").write_bytes(
-        b"KIRO_SESSION_ID=test-hook\0KIROCREW_HOOK_EVENT=postToolUse\0"
-    )
+    (hook / "environ").write_bytes(b"KIRO_SESSION_ID=test-hook\0KIROCREW_HOOK_EVENT=postToolUse\0")
     (job / "environ").write_bytes(b"KIRO_SESSION_ID=test-hook\0")
     monkeypatch.setattr(jl.os, "readlink", lambda path: "/usr/bin/sleep")
     monkeypatch.setattr(

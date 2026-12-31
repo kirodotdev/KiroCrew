@@ -210,7 +210,8 @@ export function assertStopConfirmed(answer: unknown): string {
 /** The line under a Stop that stopped its job but left a process running. */
 export function StopLeftNotice({ text, testId }: { text: string; testId: string }) {
   if (!text) return null
-  return <div className="text-[11px] text-muted break-words" role="status" data-testid={testId}>{text}</div>
+  // The strong text colour: the dock's glass tint washes out the muted and plain ones.
+  return <div className="text-[11px] text-text-strong break-words" role="status" data-testid={testId}>{text}</div>
 }
 
 /** Whether the chat runs a turn the agent started for a finished task now. */

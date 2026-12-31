@@ -10975,7 +10975,7 @@
         "program_wake_failed": "Ce bot a échoué sur la demande de ton programme (ref : {{ref}}) et ne réessaiera pas. Vérifie ce qu'il a déjà fait, puis demande à ton programme de la renvoyer.",
         "decision_card_save_failed": "Ta réponse à « {{title}} » n'est pas parvenue à ce bot et ce chat n'a pas pu être enregistré. Vérifie l'espace disque libre dans Paramètres > Développeur > Système, puis réponds de nouveau quand la carte est revenue.",
         "background_job_memory_stopped": "La mémoire est presque épuisée, donc {{productName}} arrête la tâche en arrière-plan « {{description}} » de ce chat. C’était l’une des tâches en arrière-plan qui utilisaient le plus de mémoire ({{mb}} Mo).",
-        "background_job_left_running": "La tâche en arrière-plan « {{description}} » a été arrêtée, mais des processus qu’elle a pu lancer dans une session distincte sont toujours actifs : {{processes}}. {{productName}} ne les a pas arrêtés. Si l’un d’eux ne doit pas continuer, termine-le avec `kill <pid>`.",
+        "background_job_left_running": "La tâche en arrière-plan « {{description}} » a été arrêtée, mais des processus qu’elle a pu lancer dans une session distincte sont toujours actifs : {{processes}}. {{productName}} ne les a pas arrêtés. Si l’un d’eux ne doit pas continuer, termine-le avec kill <pid>.",
         "background_job_left_unchecked": "La tâche en arrière-plan « {{description}} » a été arrêtée. {{productName}} n’a pas pu vérifier si un processus qu’elle a lancé dans une session distincte est toujours actif.",
         "worker_stop_unsaved": "Un worker a été arrêté, mais ce n’est pas encore enregistré. Si son travail reprend après un redémarrage, arrête-le.",
         "queue_removal_unsaved": "Un message en file d’attente a été retiré, mais ce n’est pas encore enregistré. S’il s’exécute après un redémarrage, arrête-le.",
@@ -22937,6 +22937,7 @@
       "session_closed_tasks_stopped_other": "Session fermée. {{count}} tâches en arrière-plan en cours arrêtées.",
       "session_closed_tasks_left": "Session fermée. Ses tâches en arrière-plan ont été arrêtées, mais des processus qu'elles ont pu lancer dans une session à part tournent encore : {{processes}}. Si l'un d'eux ne doit pas continuer, arrête-le avec kill <pid>.",
       "session_closed_tasks_left_unchecked": "Session fermée. Ses tâches en arrière-plan ont été arrêtées. {{productName}} n'a pas pu vérifier si elles ont laissé un processus en cours dans une session à part.",
+      "session_closed_tasks_left_also_unchecked": "{{productName}} n'a pas pu vérifier les autres tâches.",
       "undo_close": "Annuler"
     },
     "channelOrigin": {

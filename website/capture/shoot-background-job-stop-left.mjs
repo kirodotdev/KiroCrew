@@ -46,7 +46,8 @@ for (const theme of ['dark', 'light']) {
     const dock = page.locator('[data-scene="dock"]')
     await dock.locator('[data-testid="background-task-stop"]').first().click()
     await dock.locator('[data-testid="background-tasks-stop-left"]').waitFor({ timeout: 10000 })
-    await page.waitForTimeout(400)
+    // The run panel reads its list every 4 s: the next read shows the stopped jobs.
+    await page.waitForTimeout(4600)
     for (const scene of ['run-panel', 'chat-rows', 'close', 'dock']) {
       const path = `${OUT}/${scene}-${lang}-${theme}.png`
       await page.locator(`[data-scene="${scene}"]`).screenshot({ path })

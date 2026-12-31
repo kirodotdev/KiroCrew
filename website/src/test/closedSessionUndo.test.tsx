@@ -155,7 +155,9 @@ describe('Undo after closing a session', () => {
     await waitFor(() => {
       const text = screen.getByTestId('agent-switch-notice').textContent
       expect(text).toContain('still run: 4242 (sleep), +3.')
-      expect(text).toContain('could not check whether they left a process running')
+      expect(text).toContain('could not check the other tasks.')
+      // One "Session closed." for both cases.
+      expect(text?.split('Session closed.').length).toBe(2)
     })
     expect(undoButton()).toBeTruthy()
   })

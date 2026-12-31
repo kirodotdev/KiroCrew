@@ -39,7 +39,7 @@ _TOLD_MAX = 1024
 _LEFT_NOTICE = (
     '⚠ The background job "{description}" was stopped, but {count} process(es) it may '
     "have started in a session of its own still run: {named}. Kiro Crew did not stop "
-    "them. If one is not meant to keep running, end it with `kill <pid>`."
+    "them. If one is not meant to keep running, end it with kill <pid>."
 )
 _UNCHECKED_NOTICE = (
     '⚠ The background job "{description}" was stopped. Kiro Crew could not check '
