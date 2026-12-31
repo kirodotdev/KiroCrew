@@ -918,11 +918,18 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             {/* The Crewmates page has no overflow menu to carry the update,
                 and this cell holds only the bell there, so the pill itself
                 goes first: still two controls. It keeps its text on the
-                phone, since a bare download glyph does not say "update". */}
+                phone, since a bare download glyph does not say "update".
+                With a Bot's thread open, the Bot's header joins the bar and
+                its search and panel openers leave no room beside the centred
+                name chip, so the pill hangs under the bell instead, in the
+                band the name chip already holds below the bar
+                (`.tb-members-update`, shell-chrome.css). */}
             {membersRoute && updatePillShown && (
-              <Suspense fallback={null}>
-                <UpdatePill showLabel />
-              </Suspense>
+              <span className="tb-members-update flex items-center">
+                <Suspense fallback={null}>
+                  <UpdatePill showLabel />
+                </Suspense>
+              </span>
             )}
             <NotificationsBellButton hidden={tabStripOnly} dndBadge={false} />
             <div id="mobile-topbar-trail-slot" data-testid="mobile-topbar-trail-slot" className="flex items-center empty:hidden" style={tabStripOnly ? { display: 'none' } : undefined} />

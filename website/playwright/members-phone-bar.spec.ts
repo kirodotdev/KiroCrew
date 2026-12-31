@@ -162,6 +162,59 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
       }
     }
 
+    // An available update puts the labelled update pill in the shell's trailing
+    // cell, which narrows the bar's middle track and moves the search and panel
+    // openers in toward the centred name chip. The chip must still clear every
+    // control, the pill included, and the pill stays on screen.
+    for (const crews of ['none', 'one'] as const) {
+      const label = crews === 'none' ? 'no remote crew' : 'one remote crew'
+      for (const length of ['short', 'long'] as const) {
+        test(`the identity stack clears the side controls with the update pill, ${length} Bot name, ${label}`, async ({ page, request }) => {
+          const suffix = randomUUID().slice(0, 6)
+          const name = await bot(request, length === 'short' ? `Ivy${suffix}` : `phone-bar-long-bot-name-${suffix}`)
+          await stubInstances(page, crews === 'one' ? [CREW] : [])
+          await page.route(url => url.pathname === '/api/status', async route => {
+            const response = await route.fetch()
+            await route.fulfill({ response, json: { ...(await response.json()), update_available: true } })
+          })
+          await page.goto(`/members?member=${encodeURIComponent(name)}`)
+          await expect(page.getByTestId('member-identity-pill')).toBeVisible({ timeout: 20_000 })
+          await expect(page.getByTestId('member-pill-name')).toHaveText(name)
+          await expect(page.getByTestId('member-back')).toBeVisible()
+          await expect(page.getByTestId('member-header-search')).toBeVisible()
+          await expect(page.getByTestId('member-panel-toggle')).toBeVisible()
+          const updatePill = page.getByTestId('update-pill')
+          await expect(updatePill).toBeVisible()
+          if (crews === 'one') await expect(page.locator('.tb-crew-active-chip')).toBeVisible()
+          await expect.poll(async () => {
+            const { chip, controls } = await barBoxes(page)
+            const pill = await updatePill.boundingBox()
+            const all = pill
+              ? [...controls, { id: 'update-pill', box: { left: pill.x, right: pill.x + pill.width, top: pill.y, bottom: pill.y + pill.height } }]
+              : controls
+            return all.filter(c => overlap(chip, c.box) > 0).map(c => `${c.id} overlaps the name chip by ${overlap(chip, c.box).toFixed(0)}px²`)
+          }).toEqual([])
+          // Every control is still on screen and takes its own tap.
+          for (const id of ['member-back', 'member-header-search', 'member-panel-toggle', 'update-pill']) {
+            const target = page.getByTestId(id)
+            const box = (await target.boundingBox())!
+            expect(box.x, `${id} starts on screen`).toBeGreaterThanOrEqual(0)
+            expect(box.x + box.width, `${id} ends on screen`).toBeLessThanOrEqual(viewport.width)
+            const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('[data-testid]')?.getAttribute('data-testid'), [box.x + box.width / 2, box.y + box.height / 2])
+            expect(hit, `a tap on ${id} reaches it`).toBe(id)
+          }
+          // The side panel sheet opens under the bar: the hung pill steps out
+          // with the identity stack, and comes back when the sheet closes.
+          const host = page.locator('.tb-members-update')
+          await page.getByTestId('member-panel-toggle').click()
+          await expect(host).toHaveCSS('opacity', '0')
+          await expect(host).toHaveCSS('pointer-events', 'none')
+          await page.getByTestId('member-panel-toggle').click()
+          await expect(host).toHaveCSS('opacity', '1')
+        })
+      }
+    }
+
     // B039: pinned crews widen the switcher, which pushed the drawer toggle into
     // the name chip. The chip row now stops short of it, and on a phone it holds
     // whole chips only: a chip with no room is dropped from sight and its menu

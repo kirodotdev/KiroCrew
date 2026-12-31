@@ -103,6 +103,15 @@
    the header's own overflow would otherwise square it off. */
 .topbar.topbar-phone.topbar-single{grid-template-columns:auto minmax(0,1fr) auto;gap:0}
 .topbar.topbar-phone.topbar-single .tb-trail{padding:6px 6px 0 0;margin:-6px -6px 0 0}
+/* The Bots page's update pill, while a Bot's header is in the bar: the search
+   and panel openers then sit beside the centred name chip, and the labelled
+   pill in this cell pushed them under it. The pill hangs under the bell in the
+   band the identity stack already holds below the bar, right of the name chip
+   at every phone width, and steps out with the stack while a sheet is open
+   under the bar. With no Bot open the bar has room, so it stays in the row. */
+.topbar-single:has([data-testid="member-thread-header"][data-in-topbar]) .tb-members-update{position:absolute;top:calc(100% + 4px);right:6px}
+.topbar-single:has([data-testid="member-thread-header"][data-in-topbar][data-covered]) .tb-members-update{opacity:0;pointer-events:none}
+.topbar-single:has([data-testid="member-thread-header"][data-in-topbar][data-covered]) .tb-members-update *{pointer-events:none}
 
 /* Each side group is a size-query container. Inline-size containment also stops
    the group contributing its content width to the track it sits in, which is

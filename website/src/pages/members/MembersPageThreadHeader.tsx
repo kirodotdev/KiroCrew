@@ -180,6 +180,9 @@ export function MembersPageThreadHeader({
         : 'absolute top-0 inset-x-0 z-20 grid grid-cols-[1fr_minmax(0,auto)_1fr] items-start gap-2 pl-rail-offset-3 pr-rail-offset-3 py-2 pointer-events-none'}
       data-testid="member-thread-header"
       data-in-topbar={headerInBar ? '' : undefined}
+      // A sheet is open under the bar: what hangs below it steps out with the
+      // identity stack (the shell's update pill, shell-chrome.css).
+      data-covered={stackStepsOut ? '' : undefined}
     >
       {/* Fade behind the three controls: rows scrolling up into the
           band dissolve toward the page colour before they reach the
