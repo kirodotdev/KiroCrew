@@ -205,16 +205,19 @@ async def test_a_sign_in_does_not_blame_the_setting_while_a_host_is_down(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_a_setting_that_never_answers_or_is_too_long_leaves_the_mark(tmp_path, monkeypatch):
+async def test_a_setting_that_never_answers_leaves_the_mark(tmp_path, monkeypatch):
     class _Stuck(_Resp):
         async def __aenter__(self):
             await asyncio.Event().wait()
 
-    monkeypatch.setattr(device_code_setting, "READ_TIMEOUT_SECS", 0.01)
+    monkeypatch.setattr(device_code_setting, "READ_TIMEOUT_SECS", 0)
     plane = _ControlPlane([_p(_US, "US", _OFF)], {_US: _Stuck(200, {})})
     _, _, result = await _approved(tmp_path, monkeypatch, plane)
     assert result["code"] == "device_code_sign_in_off"
-    monkeypatch.setattr(device_code_setting, "READ_TIMEOUT_SECS", 10)
+
+
+@pytest.mark.asyncio
+async def test_a_setting_that_is_too_long_leaves_the_mark(tmp_path, monkeypatch):
     monkeypatch.setattr(device_code_setting, "_MAX_ANSWER_BYTES", 20)
     plane = _ControlPlane([_p(_US, "US", _OFF)], {_US: _setting(True)})
     _, _, result = await _approved(tmp_path, monkeypatch, plane)
