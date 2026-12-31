@@ -1699,7 +1699,9 @@
         "crew_api_scope_artifacts_read": "Kendi yapıtlarını, bunların sürümlerini ve üzerlerindeki yorumları okur",
         "crew_api_scope_artifacts_write": "Kendi yapıtlarını oluşturur, değiştirir ve siler; bunlara yorum yapar",
         "crew_api_scope_bots_chat": "Bu uygulamanın sayfasında “{{card}}” altında işaretlediğiniz Bot'lara iş verir ve yanıtlarını okur. Bir Bot kendi araçlarını kullanır, her çağrı sizin yanıtınızı bekler; belleğini değiştirmeden okur",
+        "crew_api_scope_bots_chat_writes": "Bu uygulamanın sayfasında “{{card}}” altında işaretlediğiniz Bot'lara iş verir ve yanıtlarını okur. Bir Bot kendi araçlarını kullanır, her çağrı sizin yanıtınızı bekler; belleğini okur ve kaydeder",
         "crew_api_scope_bots_chat_unasked": "Bu uygulamanın sayfasında “{{card}}” altında işaretlediğiniz Bot'lara iş verir ve yanıtlarını okur. Bir Bot kendi araçlarını kullanır; belleğini değiştirmeden okur. Bu uygulamanın sormadan kullanabildiği araçlar orada da sormaz",
+        "crew_api_scope_bots_chat_unasked_writes": "Bu uygulamanın sayfasında “{{card}}” altında işaretlediğiniz Bot'lara iş verir ve yanıtlarını okur. Bir Bot kendi araçlarını kullanır; belleğini okur ve kaydeder. Bu uygulamanın sormadan kullanabildiği araçlar orada da sormaz",
         "crew_api_scope_bots_read": "İşaretlediğiniz Bot'ları hedefleri ve raporlarıyla birlikte görür",
         "crew_api_scope_conversations_read": "Kendi sohbetlerini, bunların yanıtlarını ve bekledikleri araç onaylarını okur",
         "crew_api_scope_github_run": "Onayladığınız gh komutlarını bu bilgisayarın GitHub oturumunuzla çalıştırmasını sağlar. Uygulama GitHub belirtecinizi hiçbir zaman almaz",
@@ -1846,6 +1848,12 @@
         "risk_high": "Yüksek risk: “Tüm araçlara güven” veya YOLO ile senin yerine onaylanır",
         "risk_owner_types": "Sen yazarsın: hiçbir onay modu senin yerine yanıtlamaz",
         "risk_no_question": "Sormadan çalışır"
+      },
+      "botMemoryChoice": {
+        "heading": "Bot belleği",
+        "read": "Yalnızca okuma (varsayılan). Bot’ları belleklerini okur ama içine bir şey kaydetmez. Bu uygulama için Bot mesajlaşma kapalı kalır.",
+        "read_write": "Okuma ve yazma. Bot’ları belleklerini okur ve kaydeder, uygulama da Bot mesajlaşmayı kullanabilir.",
+        "saved": "Bot belleği kaydedildi."
       }
     },
     "artifactBody": {

@@ -255,6 +255,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/file-office-deck"): RouteAccess("files.office_deck.read", UNSTABLE),
     # Owner or the session itself.
     ("PUT", "/api/lessons/trigger"): RouteAccess("lessons.trigger", UNSTABLE),
+    # Owner dashboard only, the read too (apps/routes_bot_memory.py).
+    ("GET", "/api/apps/{name}/bot-memory"): RouteAccess("apps.bot_memory.read", UNSTABLE),
+    ("PUT", "/api/apps/{name}/bot-memory"): RouteAccess("apps.bot_memory.write", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.

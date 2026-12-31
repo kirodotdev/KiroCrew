@@ -1069,7 +1069,9 @@
         "crew_api_scope_conversations_read": "Read its own chats, their answers and the tool approvals they wait on",
         "crew_api_scope_instance_read": "Watch {{productName}}'s status events; an installed App gets none of them yet",
         "crew_api_scope_bots_chat": "Give work to the Bots you tick under “{{card}}” on this App's page and read their answers. A Bot uses its own tools, each call waiting for your answer, and reads its memory without changing it",
+        "crew_api_scope_bots_chat_writes": "Give work to the Bots you tick under “{{card}}” on this App's page and read their answers. A Bot uses its own tools, each call waiting for your answer, and reads and saves its memory",
         "crew_api_scope_bots_chat_unasked": "Give work to the Bots you tick under “{{card}}” on this App's page and read their answers. A Bot uses its own tools and only reads its memory. Tools this App may use without asking run without asking there too",
+        "crew_api_scope_bots_chat_unasked_writes": "Give work to the Bots you tick under “{{card}}” on this App's page and read their answers. A Bot uses its own tools and saves to its memory. Tools this App may use unasked run unasked there too",
         "crew_api_scope_bots_read": "See the Bots you tick, with their goals and reports",
         "crew_api_scope_artifacts_read": "Read its own artifacts, their versions and the comments on them",
         "crew_api_scope_artifacts_write": "Create, change and delete its own artifacts, and comment on them",
@@ -1234,6 +1236,12 @@
         "risk_high": "High risk: approved for you under “Trust all tools” or YOLO",
         "risk_owner_types": "You type it: no approval mode answers it for you",
         "risk_no_question": "Runs without asking"
+      },
+      "botMemoryChoice": {
+        "heading": "Bot memory",
+        "read": "Read only (default). Its Bots read their memory but save nothing to it. Bot messaging stays off for this app.",
+        "read_write": "Read and write. Its Bots read and save their memory, and the app can use Bot messaging.",
+        "saved": "Bot memory saved."
       }
     },
     "artifactBody": {

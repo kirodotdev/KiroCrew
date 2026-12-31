@@ -9,6 +9,11 @@ The record names the install it belongs to (the install record's ``installedAt``
 reinstall under the same name reaches no Bot until the owner ticks again, and uninstall
 removes the record (:func:`remove_granted_bots`).
 
+The record also keeps the Bot memory the owner gave the app's Crew API ``bots:chat``
+grant (``memory``): ``read`` unless the owner picked ``read_write``, on the install
+approval or the App's page. The grant is made from it when the App is turned on
+(``crew_api_grant.after_enable``).
+
 The Bot scopes the owner approved (``permissions.bots``) are not kept here: they are one
 family of the app's approved set, in the same protected store as its other permissions
 (``apps.protected_app_state``).
@@ -40,6 +45,9 @@ _RECORD_MAX_BYTES = 64 * 1024
 #: Longest ``installedAt`` a record keeps (shared with the memory consent record).
 _INSTALLED_AT_MAX_CHARS = INSTALLED_AT_MAX_CHARS
 
+#: The Bot memory a record may keep; the first is what a record without one means.
+BOT_MEMORY_CHOICES = ("read", "read_write")
+
 
 def _read_bot_grants(value: Any) -> list[str]:
     """A ticked Bot list: valid member slugs, each once, capped. Anything else is none."""
@@ -70,39 +78,71 @@ def grants_path(app_name: str) -> Path:
     return target
 
 
+def _read_record(app_name: str, installed_at: str) -> tuple[list[str], str]:
+    """The ticked slugs and the Bot memory of this install's record; none and ``read``
+    when there is none, or it is another app's or another install's. An unreadable or
+    malformed record raises, so the caller grants nothing rather than guessing."""
+    path = grants_path(app_name)
+    try:
+        raw = read_bytes_with_retry(path, max_bytes=_RECORD_MAX_BYTES)
+    except FileNotFoundError:
+        return [], BOT_MEMORY_CHOICES[0]
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"bot grants record for {app_name!r} is not an object")
+    if data.get("app") != app_name or data.get("installedAt") != installed_at:
+        return [], BOT_MEMORY_CHOICES[0]
+    bots = data.get("bots")
+    if not isinstance(bots, list):
+        raise ValueError(f"bot grants record for {app_name!r} has no list of Bots")
+    memory = data.get("memory", BOT_MEMORY_CHOICES[0])
+    if memory not in BOT_MEMORY_CHOICES:
+        raise ValueError(f"bot grants record for {app_name!r} has an unknown Bot memory")
+    return _read_bot_grants(bots), memory
+
+
 def read_granted_bots(app_name: str, installed_at: str) -> list[str]:
     """The slugs the owner ticked for this install of *app_name*; ``[]`` when none.
 
     A record for another app name or another install reads as none. An unreadable or
     malformed record raises, so the caller grants nothing rather than guessing.
     """
-    path = grants_path(app_name)
-    try:
-        raw = read_bytes_with_retry(path, max_bytes=_RECORD_MAX_BYTES)
-    except FileNotFoundError:
-        return []
-    data = json.loads(raw.decode("utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError(f"bot grants record for {app_name!r} is not an object")
-    if data.get("app") != app_name or data.get("installedAt") != installed_at:
-        return []
-    bots = data.get("bots")
-    if not isinstance(bots, list):
-        raise ValueError(f"bot grants record for {app_name!r} has no list of Bots")
-    return _read_bot_grants(bots)
+    return _read_record(app_name, installed_at)[0]
+
+
+def read_bot_memory(app_name: str, installed_at: str) -> str:
+    """The Bot memory the owner gave this install of *app_name*: ``read`` unless they
+    picked ``read_write``. Raises as :func:`read_granted_bots` does."""
+    return _read_record(app_name, installed_at)[1]
 
 
 def write_granted_bots(app_name: str, installed_at: str, slugs: Iterable[str]) -> list[str]:
     """Store the owner's ticked list for this install; the list as stored.
 
-    Invalid slugs are dropped by the same reader every read uses. An empty list removes
-    the record. Raises ``OSError`` when the write does not land, and ``ValueError`` when
-    the record would not read back, so the owner is told.
+    Invalid slugs are dropped by the same reader every read uses. The Bot memory the
+    record keeps stays as it is. Raises ``OSError`` when the write does not land, and
+    ``ValueError`` when the record would not read back, so the owner is told.
     """
     ticked = _read_bot_grants(list(slugs))
-    if not ticked:
+    _write_record(app_name, installed_at, ticked, read_bot_memory(app_name, installed_at))
+    return ticked
+
+
+def write_bot_memory(app_name: str, installed_at: str, memory: str) -> str:
+    """Store the owner's Bot memory choice for this install; the ticked Bots stay as
+    they are. Raises ``ValueError`` for a choice not in :data:`BOT_MEMORY_CHOICES`, and
+    as :func:`write_granted_bots` does."""
+    if memory not in BOT_MEMORY_CHOICES:
+        raise ValueError("memory must be read or read_write")
+    _write_record(app_name, installed_at, read_granted_bots(app_name, installed_at), memory)
+    return memory
+
+
+def _write_record(app_name: str, installed_at: str, ticked: list[str], memory: str) -> None:
+    """Write this install's record; a record with no Bot and the default memory is removed."""
+    if not ticked and memory == BOT_MEMORY_CHOICES[0]:
         _unlink(grants_path(app_name))
-        return []
+        return
     if not isinstance(installed_at, str) or len(installed_at) > _INSTALLED_AT_MAX_CHARS:
         raise ValueError(f"install record of {app_name!r} has an unusable installedAt")
     path = grants_path(app_name)
@@ -113,13 +153,15 @@ def write_granted_bots(app_name: str, installed_at: str, slugs: Iterable[str]) -
             platform_compat.restrict_dir_to_owner(directory)
         except OSError:
             pass
-    text = json.dumps({"app": app_name, "installedAt": installed_at, "bots": ticked}) + "\n"
+    record: dict[str, Any] = {"app": app_name, "installedAt": installed_at, "bots": ticked}
+    if memory != BOT_MEMORY_CHOICES[0]:
+        record["memory"] = memory
+    text = json.dumps(record) + "\n"
     if len(text.encode("utf-8")) > _RECORD_MAX_BYTES:
         raise ValueError(f"bot grants record for {app_name!r} is too large to read back")
     atomic_write(path, text, fsync=True)
     fsync_dir(path.parent)
     fsync_dir(path.parent.parent)
-    return ticked
 
 
 def _unlink(path: Path) -> None:
@@ -137,9 +179,12 @@ def remove_granted_bots(app_name: str) -> None:
 
 __all__ = [
     "APP_BOT_GRANTS_KIND",
+    "BOT_MEMORY_CHOICES",
     "MAX_BOT_GRANTS",
     "grants_path",
+    "read_bot_memory",
     "read_granted_bots",
     "remove_granted_bots",
+    "write_bot_memory",
     "write_granted_bots",
 ]

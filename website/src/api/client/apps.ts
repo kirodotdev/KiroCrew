@@ -69,6 +69,11 @@ export type ExternalRegistryRow = {
 }
 
 /** `GET/PUT /api/apps/{name}/bot-grants`: the ticked Bot slugs and the Bot scopes. */
+/** `GET/PUT /api/apps/{name}/bot-memory`: the Bot memory the owner gives an app's
+ * `bots:chat` grant. `read` unless the owner picks `read_write`; bot messaging serves
+ * the app only at `read_write`. 404 `no_bots_chat_grant` while it holds no such grant. */
+export type AppBotMemory = 'read' | 'read_write'
+
 export interface AppBotGrants {
   bots: string[]
   /** Names of the Bots the app made itself and can use through the Crew API with no tick. */
@@ -189,6 +194,8 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
     revokeOwnerActionGrant: (id: string) => post('/api/owner-actions/grants/revoke', { id }).then(j) as Promise<{ ok: boolean; revoked: number }>,
     getAppBotGrants: (name: string) => fetch('/api/apps/' + encodeURIComponent(name) + '/bot-grants').then(j) as Promise<AppBotGrants>,
     setAppBotGrants: (name: string, bots: string[]) => put('/api/apps/' + encodeURIComponent(name) + '/bot-grants', { bots }).then(j) as Promise<AppBotGrants>,
+    getAppBotMemory: (name: string) => fetch('/api/apps/' + encodeURIComponent(name) + '/bot-memory').then(j) as Promise<{ memory: AppBotMemory }>,
+    setAppBotMemory: (name: string, memory: AppBotMemory) => put('/api/apps/' + encodeURIComponent(name) + '/bot-memory', { memory }).then(j) as Promise<{ memory: AppBotMemory }>,
     // The pages an app's own agent may browse (`permissions.browserSites` and the
     // owner's own edits). The change is owner-only on the gateway.
     getAppBrowserSites: (name: string) => fetch('/api/apps/' + encodeURIComponent(name) + '/browser-sites').then(j) as Promise<AppBrowserSites>,

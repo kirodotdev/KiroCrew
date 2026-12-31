@@ -2027,7 +2027,9 @@
         "crew_api_scope_conversations_read": "Leer sus propios chats, sus respuestas y las aprobaciones de herramientas que esperan",
         "crew_api_scope_instance_read": "Recibir los eventos de estado de {{productName}}; una app instalada aún no recibe ninguno",
         "crew_api_scope_bots_chat": "Dar trabajo a los Bots que marques en «{{card}}», en la página de esta app, y leer sus respuestas. Un Bot usa sus propias herramientas, cada llamada espera tu respuesta, y lee su memoria sin cambiarla",
+        "crew_api_scope_bots_chat_writes": "Dar trabajo a los Bots que marques en «{{card}}», en la página de esta app, y leer sus respuestas. Un Bot usa sus propias herramientas, cada llamada espera tu respuesta, y lee y guarda su memoria",
         "crew_api_scope_bots_chat_unasked": "Dar trabajo a los Bots que marques en «{{card}}», en la página de esta app, y leer sus respuestas. Un Bot usa sus propias herramientas y lee su memoria sin cambiarla. Las herramientas que esta app puede usar sin preguntar tampoco preguntan ahí",
+        "crew_api_scope_bots_chat_unasked_writes": "Dar trabajo a los Bots que marques en «{{card}}», en la página de esta app, y leer sus respuestas. Un Bot usa sus propias herramientas y lee y guarda su memoria. Las herramientas que esta app puede usar sin preguntar tampoco preguntan ahí",
         "crew_api_scope_bots_read": "Ver los Bots que marques, con sus objetivos e informes",
         "crew_api_scope_artifacts_read": "Leer sus propios artefactos, sus versiones y los comentarios en ellos",
         "crew_api_scope_artifacts_write": "Crear, cambiar y eliminar sus propios artefactos, y comentarlos",
@@ -2256,6 +2258,12 @@
         "risk_high": "Riesgo alto: se aprueba por ti con “Confiar en todas las herramientas” o YOLO",
         "risk_owner_types": "Lo escribes tú: ningún modo de aprobación lo responde por ti",
         "risk_no_question": "Se ejecuta sin preguntar"
+      },
+      "botMemoryChoice": {
+        "heading": "Memoria Bot",
+        "read": "Solo lectura (predeterminado). Sus Bots leen su memoria pero no guardan nada en ella. La Mensajería Bot queda desactivada para esta app.",
+        "read_write": "Lectura y escritura. Sus Bots leen y guardan su memoria, y la app puede usar la Mensajería Bot.",
+        "saved": "Memoria Bot guardada."
       }
     },
     "artifactBody": {

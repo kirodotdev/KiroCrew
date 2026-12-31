@@ -1985,7 +1985,9 @@
         "crew_api_scope_conversations_read": "Die eigenen Chats, ihre Antworten und die Tool-Freigaben lesen, auf die sie warten",
         "crew_api_scope_instance_read": "Statusereignisse von {{productName}} empfangen; eine installierte App bekommt noch keine",
         "crew_api_scope_bots_chat": "Den Bots, die du auf der Seite dieser App unter „{{card}}“ ankreuzt, Arbeit geben und ihre Antworten lesen. Ein Bot nutzt seine eigenen Tools, jeder Aufruf wartet auf deine Antwort, und er liest sein Gedächtnis, ohne es zu ändern",
+        "crew_api_scope_bots_chat_writes": "Den Bots, die du auf der Seite dieser App unter „{{card}}“ ankreuzt, Arbeit geben und ihre Antworten lesen. Ein Bot nutzt seine eigenen Tools, jeder Aufruf wartet auf deine Antwort, und er liest und speichert sein Gedächtnis",
         "crew_api_scope_bots_chat_unasked": "Den Bots, die du auf der Seite dieser App unter „{{card}}“ ankreuzt, Arbeit geben und ihre Antworten lesen. Ein Bot nutzt seine eigenen Tools und liest sein Gedächtnis, ohne es zu ändern. Tools, die diese App ohne Rückfrage nutzen darf, fragen auch dort nicht nach",
+        "crew_api_scope_bots_chat_unasked_writes": "Den Bots, die du auf der Seite dieser App unter „{{card}}“ ankreuzt, Arbeit geben und ihre Antworten lesen. Ein Bot nutzt seine eigenen Tools und liest und speichert sein Gedächtnis. Tools, die diese App ohne Rückfrage nutzen darf, fragen auch dort nicht nach",
         "crew_api_scope_bots_read": "Die Bots sehen, die du ankreuzt, samt Zielen und Berichten",
         "crew_api_scope_artifacts_read": "Die eigenen Artefakte, ihre Versionen und die Kommentare dazu lesen",
         "crew_api_scope_artifacts_write": "Eigene Artefakte erstellen, ändern und löschen und sie kommentieren",
@@ -2214,6 +2216,12 @@
         "risk_high": "Hohes Risiko: unter „Allen Tools vertrauen“ oder YOLO für dich genehmigt",
         "risk_owner_types": "Du tippst es ein: kein Genehmigungsmodus beantwortet es für dich",
         "risk_no_question": "Läuft ohne Nachfrage"
+      },
+      "botMemoryChoice": {
+        "heading": "Bot-Gedächtnis",
+        "read": "Nur lesen (Standard). Seine Bots lesen ihr Gedächtnis, speichern aber nichts darin. Bot-Nachrichten bleiben für diese App aus.",
+        "read_write": "Lesen und schreiben. Seine Bots lesen und speichern ihr Gedächtnis, und die App kann Bot-Nachrichten nutzen.",
+        "saved": "Bot-Gedächtnis gespeichert."
       }
     },
     "artifactBody": {

@@ -2027,7 +2027,9 @@
         "crew_api_scope_conversations_read": "Leggere le proprie chat, le relative risposte e le approvazioni degli strumenti che attendono",
         "crew_api_scope_instance_read": "Ricevere gli eventi di stato di {{productName}}; un'app installata per ora non ne riceve",
         "crew_api_scope_bots_chat": "Affidare lavoro ai Bot che spunti in “{{card}}” nella pagina di questa app e leggerne le risposte. Un Bot usa i propri strumenti, ogni chiamata attende la tua risposta, e legge la sua memoria senza cambiarla",
+        "crew_api_scope_bots_chat_writes": "Affidare lavoro ai Bot che spunti in “{{card}}” nella pagina di questa app e leggerne le risposte. Un Bot usa i propri strumenti, ogni chiamata attende la tua risposta, e legge e salva la sua memoria",
         "crew_api_scope_bots_chat_unasked": "Affidare lavoro ai Bot che spunti in “{{card}}” nella pagina di questa app e leggerne le risposte. Un Bot usa i propri strumenti e legge la sua memoria senza cambiarla. Gli strumenti che questa app può usare senza chiedere non chiedono nemmeno lì",
+        "crew_api_scope_bots_chat_unasked_writes": "Affidare lavoro ai Bot che spunti in “{{card}}” nella pagina di questa app e leggerne le risposte. Un Bot usa i propri strumenti e legge e salva la sua memoria. Gli strumenti che questa app può usare senza chiedere non chiedono nemmeno lì",
         "crew_api_scope_bots_read": "Vedere i Bot che spunti, con i loro obiettivi e report",
         "crew_api_scope_artifacts_read": "Leggere i propri artefatti, le loro versioni e i commenti su di essi",
         "crew_api_scope_artifacts_write": "Creare, modificare ed eliminare i propri artefatti, e commentarli",
@@ -2256,6 +2258,12 @@
         "risk_high": "Rischio alto: approvato per te con “Fidati di tutti gli strumenti” o YOLO",
         "risk_owner_types": "Lo digiti tu: nessuna modalità di approvazione risponde al posto tuo",
         "risk_no_question": "Viene eseguito senza chiedere"
+      },
+      "botMemoryChoice": {
+        "heading": "Memoria dei Bot",
+        "read": "Sola lettura (predefinito). I suoi Bot leggono la loro memoria ma non vi salvano nulla. I Messaggi dei Bot restano disattivati per questa app.",
+        "read_write": "Lettura e scrittura. I suoi Bot leggono e salvano la loro memoria, e l’app può usare i Messaggi dei Bot.",
+        "saved": "Memoria dei Bot salvata."
       }
     },
     "artifactBody": {

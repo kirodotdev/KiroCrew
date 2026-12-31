@@ -77,6 +77,7 @@ REFUSED = {
     "data_sharing.consent": ("PUT", "/api/decisions/consent"),
     "project_code.trust": ("POST", "/api/skills/-/trust"),
     "app_bot_grants.write": ("PUT", "/api/apps/notes/bot-grants"),
+    "app_bot_memory.write": ("PUT", "/api/apps/notes/bot-memory"),
     "owner_credentials.consent": ("POST", "/api/aws/consent"),
     "saved_credentials.write": ("PUT", "/api/aws/project-profile"),
     "cron_secrets.grant": ("GET", "/api/crons/j1/secrets"),

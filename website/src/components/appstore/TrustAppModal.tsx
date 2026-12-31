@@ -42,6 +42,8 @@ import TrustAppHostDataBox from './TrustAppHostDataBox'
 import type { DesktopRequest } from './desktopRequest'
 import { i18nT } from '../../i18n/t'
 import { CrewApiScopeList, crewApiInstallEntries, reachesTickedBots } from './crewApiScopes'
+import BotMemoryChoice, { asksBotMemory } from './BotMemoryChoice'
+import type { AppBotMemory } from '../../api/client/apps'
 import { findReport, isGatewayConnected, subscribeGatewayConnected } from '../../utils/errorReport'
 import { safeHref } from '../../utils/safeHref'
 import { appHostCost } from '../../utils/appHostCost'
@@ -363,6 +365,12 @@ export function retryFailureCode(e: unknown): string {
  * travels WITH the target in one state object, so a confirm can never pair an
  * app with the wrong action.
  */
+/** What the owner chose on the consent modal beside the trust itself. */
+export interface TrustChoices {
+  /** The Bot memory of the app's Crew API `bots:chat` grant (`BotMemoryChoice`). */
+  botMemory?: AppBotMemory
+}
+
 export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
   // This hook mutates trust through `api.trustApp` / `api.untrustApp` directly
   // rather than a `useMutation`, so nothing invalidates the queries that render
@@ -434,7 +442,7 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
     setGranted(false)
   }, [])
 
-  const confirm = useCallback(async () => {
+  const confirm = useCallback(async (choices?: TrustChoices) => {
     if (!gate || pending) return
     setPending(true)
     setFailed(false)
@@ -459,6 +467,12 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
         setGranted(true)
       }
       await gate.retry(gate.app.name)
+      // The Bot memory the owner picked on this approval. `read` is what an install
+      // stores anyway, so only `read_write` is written. A save that fails leaves
+      // `read`, never more than the owner chose; the app's page shows what holds.
+      if (choices?.botMemory === 'read_write') {
+        await api.setAppBotMemory(gate.app.name, 'read_write').catch(() => undefined)
+      }
       refreshTrustViews()
       setGate(null)
     } catch (failure) {
@@ -837,7 +851,7 @@ export default function TrustAppModal({
   /** True when the grant was written and only the retried action failed. */
   granted: boolean
   onCancel: () => void
-  onConfirm: () => void
+  onConfirm: (choices?: TrustChoices) => void
 }) {
   const name = app ? (app.displayName || app.name) : ''
   // Only the verbs the gateway knows; anything else in a manifest grants nothing.
@@ -853,6 +867,10 @@ export default function TrustAppModal({
   const harnessRequirements = knownHarnessRequirements(app?.harnessRequirements)
   const githubCli = Array.isArray(app?.githubCli) ? app.githubCli.filter(cmd => typeof cmd === 'string') : []
   const crewApi = crewApiInstallEntries(Array.isArray(app?.crewApi) ? app.crewApi.filter(scope => typeof scope === 'string') : [], app?.members === true)
+  // Read unless the owner picks read and write here; a new app on the modal starts at read.
+  const [botMemory, setBotMemory] = useState<AppBotMemory>('read')
+  useEffect(() => { setBotMemory('read') }, [app?.name])
+  const choosesBotMemory = asksBotMemory(crewApi)
   const awsCli = Array.isArray(app?.awsCli) ? app.awsCli.filter(op => typeof op === 'string') : []
   const workflows = Array.isArray(app?.workflows) ? app.workflows.filter(id => typeof id === 'string') : []
   const browserRecipes = recipeLines(app?.browserRecipes)
@@ -914,7 +932,7 @@ export default function TrustAppModal({
             <Btn onClick={onCancel} disabled={pending}>
               {i18nT('components.appstore.trustAppModal.cancel')}
             </Btn>
-            <Btn primary onClick={onConfirm} disabled={pending || retryWaitsForGateway || trustHeld}>
+            <Btn primary onClick={() => onConfirm(choosesBotMemory ? { botMemory } : undefined)} disabled={pending || retryWaitsForGateway || trustHeld}>
               {/* Each path names what confirming runs. A first install only
                   installs (the app lands switched off), so its labels name the
                   trust alone, never "and enable"; an Update names the update.
@@ -1205,7 +1223,10 @@ export default function TrustAppModal({
                 <Terminal size={14} className="shrink-0" />
                 <span>{i18nT('components.appstore.trustAppModal.crew_api_heading')}</span>
               </div>
-              <CrewApiScopeList scopes={crewApi} testId="trust-crew-api-scopes" />
+              <CrewApiScopeList scopes={crewApi} testId="trust-crew-api-scopes" memoryWrites={choosesBotMemory && botMemory === 'read_write'} />
+              {choosesBotMemory && (
+                <BotMemoryChoice name="trust-bot-memory" value={botMemory} onChange={setBotMemory} disabled={pending} testId="trust-bot-memory" />
+              )}
               <p className="text-muted leading-relaxed">{i18nT(reachesTickedBots(crewApi) ? 'components.appstore.trustAppModal.crew_api_note' : 'components.appstore.trustAppModal.crew_api_note_own')}</p>
             </div>
           )}

@@ -2027,7 +2027,9 @@
         "crew_api_scope_conversations_read": "Ler os próprios chats, as respostas e as aprovações de ferramentas que eles aguardam",
         "crew_api_scope_instance_read": "Receber os eventos de status do {{productName}}; um app instalado ainda não recebe nenhum",
         "crew_api_scope_bots_chat": "Dar trabalho aos Bots que você marcar em “{{card}}” na página deste app e ler as respostas. Um Bot usa as próprias ferramentas, cada chamada aguarda sua resposta, e lê a memória sem alterá-la",
+        "crew_api_scope_bots_chat_writes": "Dar trabalho aos Bots que você marcar em “{{card}}” na página deste app e ler as respostas. Um Bot usa as próprias ferramentas, cada chamada aguarda sua resposta, e lê e salva a memória",
         "crew_api_scope_bots_chat_unasked": "Dar trabalho aos Bots que você marcar em “{{card}}” na página deste app e ler as respostas. Um Bot usa as próprias ferramentas e lê a memória sem alterá-la. As ferramentas que este app pode usar sem perguntar também não perguntam ali",
+        "crew_api_scope_bots_chat_unasked_writes": "Dar trabalho aos Bots que você marcar em “{{card}}” na página deste app e ler as respostas. Um Bot usa as próprias ferramentas e lê e salva a memória. As ferramentas que este app pode usar sem perguntar também não perguntam ali",
         "crew_api_scope_bots_read": "Ver os Bots que você marcar, com seus objetivos e relatórios",
         "crew_api_scope_artifacts_read": "Ler os próprios artefatos, suas versões e os comentários neles",
         "crew_api_scope_artifacts_write": "Criar, alterar e excluir os próprios artefatos, e comentá-los",
@@ -2256,6 +2258,12 @@
         "risk_high": "Risco alto: aprovado por você com “Confiar em todas as ferramentas” ou YOLO",
         "risk_owner_types": "Você digita: nenhum modo de aprovação responde por você",
         "risk_no_question": "Executa sem perguntar"
+      },
+      "botMemoryChoice": {
+        "heading": "Memória Bot",
+        "read": "Somente leitura (padrão). Seus Bots leem a memória, mas não salvam nada nela. As Mensagens Bot ficam desligadas para este app.",
+        "read_write": "Leitura e escrita. Seus Bots leem e salvam a memória, e o app pode usar as Mensagens Bot.",
+        "saved": "Memória Bot salva."
       }
     },
     "artifactBody": {

@@ -559,7 +559,15 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   App, gets 403 `owner_only`, and a grant whose Bot memory setting is not `read_write`
   gets 403 `memory_setting_refused` on every app route before any server call: an
   app's post starts a turn in the Bot's ordinary channel session, which reads and
-  writes the Bot's memory, and no channel session runs in the grant's own mode yet. Its posts go through `post_as_app`, never
+  writes the Bot's memory, and no channel session runs in the grant's own mode yet.
+  An install stores `read`. The owner gives `read_write` only by picking it: on the
+  install approval (`TrustAppModal`'s Bot memory choice, written once the approved
+  action lands) or on the App's page (`PUT /api/apps/{name}/bot-memory`, owner only,
+  `apps.routes_bot_memory`). The choice is kept with the ticked Bots
+  (`bot_grant_store`, keyed by the install), so the grant made when the App is turned
+  on takes it (`crew_api_grant.after_enable`), a live grant takes a change at once
+  (`local_authorization_installed.set_memory`), and a reinstall starts at `read`.
+  Setting it back to `read` refuses the routes again. Its posts go through `post_as_app`, never
   `post_as_person`, so no owner lead is announced and every Bot reads them as
   untrusted. A message the app posted is asked again with membership, before routing
   and at delivery (`bot_messaging_boot.app_sender_admitted`): its grant must still be

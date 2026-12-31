@@ -271,6 +271,7 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ),
     ),
     OwnerRule("app_bot_grants.write", Reason.SECURITY, ("/api/apps/{name}/bot-grants",)),
+    OwnerRule("app_bot_memory.write", Reason.SECURITY, ("/api/apps/{name}/bot-memory",)),
     # Answers an app's later owner actions for the owner. Ending one stays open.
     OwnerRule(
         "owner_actions.grant",

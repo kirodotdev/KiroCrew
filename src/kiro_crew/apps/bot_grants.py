@@ -112,6 +112,33 @@ def set_app_granted_bots(app_name: str, slugs: Iterable[str]) -> list[str] | Non
     return bot_grant_store.write_granted_bots(app_name, meta.installedAt, slugs)
 
 
+def read_app_bot_memory(app_name: str) -> str | None:
+    """The Bot memory the owner gave *app_name*'s ``bots:chat`` grant: ``read`` unless they
+    picked ``read_write``; ``None`` when it is not installed. Raises when the record, or
+    the install record, is there and cannot be read."""
+    from kiro_crew.apps.manager import INSTALLED_META_FILENAME, _read_installed, app_dir
+
+    meta = _read_installed(app_name)
+    if meta is None:
+        if (app_dir(app_name) / INSTALLED_META_FILENAME).exists():
+            raise OSError("the install record cannot be read")
+        return None
+    return bot_grant_store.read_bot_memory(app_name, meta.installedAt)
+
+
+@holds_app_record_locks
+def set_app_bot_memory(app_name: str, memory: str) -> str | None:
+    """Store the owner's Bot memory choice for *app_name*; it, or None if not installed.
+    Raises ``ValueError`` for a choice that is not ``read`` or ``read_write``."""
+    from kiro_crew.apps.manager import _read_installed
+
+    hold_app_record_lock(app_name)
+    meta = _read_installed(app_name)
+    if meta is None:
+        return None
+    return bot_grant_store.write_bot_memory(app_name, meta.installedAt, memory)
+
+
 __all__ = [
     "BOT_GRANT_FAMILY",
     "BOT_SCOPE_READ",
@@ -119,6 +146,8 @@ __all__ = [
     "BOT_SCOPE_WAKE",
     "app_bot_scopes",
     "app_granted_bots",
+    "read_app_bot_memory",
     "read_app_granted_bots",
+    "set_app_bot_memory",
     "set_app_granted_bots",
 ]

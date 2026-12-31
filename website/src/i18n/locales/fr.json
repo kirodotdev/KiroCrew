@@ -1901,6 +1901,12 @@
       "change_default_mode_link": "Changer le mode par défaut"
     },
     "appstore": {
+      "botMemoryChoice": {
+        "heading": "Mémoire Bot",
+        "read": "Lecture seule (par défaut). Ses Bots lisent leur mémoire sans rien y enregistrer. La Messagerie Bot reste désactivée pour cette app.",
+        "read_write": "Lecture et écriture. Ses Bots lisent et enregistrent leur mémoire, et l’app peut utiliser la Messagerie Bot.",
+        "saved": "Mémoire Bot enregistrée."
+      },
       "appListRow": {
         "desktop_app": "Application de bureau",
         "desktop_app_hint": "Tu peux l'activer d'ici, mais la fenêtre propre à l'app nécessite l'app de bureau {{productName}}.",
@@ -2027,7 +2033,9 @@
         "crew_api_scope_conversations_read": "Lire ses propres chats, leurs réponses et les validations d'outils qu'ils attendent",
         "crew_api_scope_instance_read": "Recevoir les événements d'état de {{productName}} ; une app installée n'en reçoit encore aucun",
         "crew_api_scope_bots_chat": "Confier du travail aux Bots que tu coches sous « {{card}} » sur la page de cette app et lire leurs réponses. Un Bot utilise ses propres outils, chaque appel attend ta réponse, et il lit sa mémoire sans la modifier",
+        "crew_api_scope_bots_chat_writes": "Confier du travail aux Bots que tu coches sous « {{card}} » sur la page de cette app et lire leurs réponses. Un Bot utilise ses propres outils, chaque appel attend ta réponse, et il lit et enregistre sa mémoire",
         "crew_api_scope_bots_chat_unasked": "Confier du travail aux Bots que tu coches sous « {{card}} » sur la page de cette app et lire leurs réponses. Un Bot utilise ses propres outils et lit sa mémoire sans la modifier. Les outils que cette app peut utiliser sans demander ne demandent pas non plus dans ce cas",
+        "crew_api_scope_bots_chat_unasked_writes": "Confier du travail aux Bots que tu coches sous « {{card}} » sur la page de cette app et lire leurs réponses. Un Bot utilise ses propres outils et lit et enregistre sa mémoire. Les outils que cette app peut utiliser sans demander ne demandent pas non plus dans ce cas",
         "crew_api_scope_bots_read": "Voir les Bots que tu coches, avec leurs objectifs et rapports",
         "crew_api_scope_artifacts_read": "Lire ses propres artefacts, leurs versions et les commentaires dessus",
         "crew_api_scope_artifacts_write": "Créer, modifier et supprimer ses propres artefacts, et les commenter",

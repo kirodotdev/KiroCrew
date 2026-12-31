@@ -459,6 +459,18 @@ class GrantUnwritten(NamedTuple):
     when: str
 
 
+def _bot_memory(name: str) -> str:
+    """The Bot memory the owner chose for *name* (``bot_grant_store``); ``read`` when it
+    cannot be read, so a grant never gets more than the owner chose."""
+    from kiro_crew.apps.bot_grants import read_app_bot_memory  # noqa: PLC0415
+
+    try:
+        return read_app_bot_memory(name) or "read"
+    except Exception:  # noqa: BLE001 - an unreadable choice gives the default
+        logger.warning("Bot memory of %r unreadable; giving read", name, exc_info=True)
+        return "read"
+
+
 def after_enable(name: str, *, create: bool = True) -> GrantUnwritten | None:
     """The owner turned *name* on: make, resume or update its grant to what is approved.
     *create* is false for an approval on an App already on: it only updates a grant that is
@@ -486,7 +498,7 @@ def after_enable(name: str, *, create: bool = True) -> GrantUnwritten | None:
         installed.turn_on(
             store,
             name,
-            installed.InstalledTerms(display, scopes, install),
+            installed.InstalledTerms(display, scopes, install, _bot_memory(name)),
             caller=_ENABLE_CALLER,
             create=create,
         )

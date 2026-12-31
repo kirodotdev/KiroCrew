@@ -69,9 +69,15 @@ export function runsToolsUnasked(scopes: string[]): boolean {
 }
 
 /** The plain line for *scope*; a scope this build does not know is shown as written.
- * *unasked*: the App also has tools that run without asking (`runsToolsUnasked`). */
-export function crewApiScopeLine(scope: string, unasked = false): string {
-  if (unasked && scope === 'bots:chat') return i18nT('components.appstore.trustAppModal.crew_api_scope_bots_chat_unasked', { card: i18nT('pages.appDetailPage.bots_title') })
+ * *unasked*: the App also has tools that run without asking (`runsToolsUnasked`).
+ * *memoryWrites*: the owner gives its Bots read and write memory (`BotMemoryChoice`). */
+export function crewApiScopeLine(scope: string, unasked = false, memoryWrites = false): string {
+  if (scope === 'bots:chat' && (unasked || memoryWrites)) {
+    const card = { card: i18nT('pages.appDetailPage.bots_title') }
+    if (unasked && memoryWrites) return i18nT('components.appstore.trustAppModal.crew_api_scope_bots_chat_unasked_writes', card)
+    if (unasked) return i18nT('components.appstore.trustAppModal.crew_api_scope_bots_chat_unasked', card)
+    return i18nT('components.appstore.trustAppModal.crew_api_scope_bots_chat_writes', card)
+  }
   const tool = unattendedTool(scope)
   if (tool) {
     const action = unattendedAction(tool)
@@ -84,7 +90,7 @@ export function crewApiScopeLine(scope: string, unasked = false): string {
 /** One row per scope: what it lets the App do, then the scope id. *approved*: what the
  * owner approved before, when *scopes* are only the ones that wait. *toolIds*: show a
  * tool's id beside its line; a banner leaves it to the card. */
-export function CrewApiScopeList({ scopes, approved = [], label, testId, toolIds = true }: { scopes: string[]; approved?: string[]; label?: string; testId: string; toolIds?: boolean }) {
+export function CrewApiScopeList({ scopes, approved = [], label, testId, toolIds = true, memoryWrites = false }: { scopes: string[]; approved?: string[]; label?: string; testId: string; toolIds?: boolean; memoryWrites?: boolean }) {
   if (scopes.length === 0) return null
   const unasked = runsToolsUnasked([...approved, ...scopes])
   return (
@@ -93,7 +99,7 @@ export function CrewApiScopeList({ scopes, approved = [], label, testId, toolIds
       <ul className="flex flex-col gap-1 mt-1" data-testid={testId}>
         {scopes.map(scope => (
           <li key={scope} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-text">
-            <span className="min-w-0 [overflow-wrap:anywhere]">{crewApiScopeLine(scope, unasked)}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">{crewApiScopeLine(scope, unasked, memoryWrites)}</span>
             {(toolIds || !unattendedTool(scope)) && <code className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-muted">{unattendedTool(scope) || scope}</code>}
           </li>
         ))}
