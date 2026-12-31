@@ -74,12 +74,9 @@ describe('ChatPanel settings – Link Previews toggle', () => {
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'))
   })
 
-  it('states the outbound-fetch tradeoff on the row, with the full sentence in its tip', async () => {
+  it('states the outbound-fetch tradeoff on the row', async () => {
     wrap(<ChatPanel />)
-    expect(await screen.findByText('Each linked site sees a request from your IP address.')).toBeInTheDocument()
-    expect(
-      screen.getByTitle(/fetches every link the model outputs.*request from this machine's IP address/),
-    ).toBeInTheDocument()
+    expect(await screen.findByText(/^Each linked site sees a request from the computer .+ runs on\.$/)).toBeInTheDocument()
   })
 
   it('reflects link_previews: true from the server', async () => {

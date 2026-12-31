@@ -153,8 +153,60 @@ def routed_entries(servers: dict[str, object]) -> dict[str, object]:
     return {i: entry for i, entry in servers.items() if _routes(i, entry, stubs)}
 
 
+def broker_restart_rows(routed: dict[str, object]) -> list[dict[str, str]]:
+    """The preview rows for the broker restart a save giving *routed* would run, if any.
+
+    *routed* as :func:`routed_entries` answers it for the entries the save would
+    write. Only a routed launch the running broker cannot take in place restarts it
+    (``launches_restarting_broker``), and that restart reaches every chat, so the
+    rows say so. Blocking.
+    """
+    from kiro_crew.config.component_restart import part_rows
+    from kiro_crew.mcp_gateway.overlay_refresh import launches_restarting_broker
+
+    if not routed or not launches_restarting_broker(routed):
+        return []
+    return part_rows("mcp_broker", gateway_wide=True)
+
+
+def proposed_routed(name: str, body: object) -> dict[str, object]:
+    """The routed servers a capabilities *body* would set in Bot *name*'s own file.
+
+    Each ``set`` of an ``mcpServers`` entry, as the save writes it: the sent value
+    over the entry the file holds (a kept transport field is not sent again).
+    Blocking.
+    """
+    from kiro_crew.mate_capabilities import _load_spec
+
+    ops = [
+        op
+        for op in (body.get("operations") or [] if isinstance(body, dict) else [])
+        if isinstance(op, dict)
+        and op.get("section") == "mcpServers"
+        and op.get("action") == "set"
+        and isinstance(op.get("id"), str)
+        and isinstance(op.get("value"), dict)
+    ]
+    if not ops:
+        return {}
+    try:
+        stored = _load_spec(name)[1].get("mcpServers") or {}
+    except Exception:  # noqa: BLE001 - the preview already read the file
+        stored = {}
+    return routed_entries(
+        {
+            op["id"]: {**(stored.get(op["id"]) or {}), **op["value"]}
+            for op in ops
+            if isinstance(stored.get(op["id"]) or {}, dict)
+        }
+    )
+
+
 async def save_and_refresh_overlays(
-    save: Callable[[], tuple[dict, dict]], *, before: Callable[[], None] | None = None
+    save: Callable[[], tuple[dict, dict]],
+    *,
+    before: Callable[[], None] | None = None,
+    may_restart_broker: bool = True,
 ) -> dict:
     """Run *save* under the overlay refresh, so the Bot's worker gets its new routed stub.
 
@@ -165,13 +217,23 @@ async def save_and_refresh_overlays(
     publish would publish a stub for a target the daemon does not hold. With no
     broker (or a refresh that failed before registering) it runs here instead.
     A routed server the refresh did not publish as a stub (it asked for a
-    restart, raised, found no broker, or the running broker does not serve that
-    server yet) is surfaced as ``gateway_restart_required`` on the result: the
-    change card and **Add abilities** say so. *before* is run on the event loop, with the
-    config lock held, right before *save*.
+    restart, raised, or the running broker does not serve that server yet) is taken
+    by the running broker in place (``restart_broker_after_agent_change``), so every
+    other server keeps running. Only a launch it cannot take in place restarts the
+    broker, and only when the save's preview named that restart
+    (:func:`broker_restart_rows`, the same rule): the gateway keeps running and every
+    open chat keeps its conversation. With *may_restart_broker* off (a save that
+    showed no preview: an app's ``members.create``) the broker never restarts.
+    A server neither brought up, or one with no broker, is surfaced as
+    ``gateway_restart_required`` on the result: the change card and **Add
+    abilities** say so. *before* is run on the event loop, with the config lock
+    held, right before *save*.
     """
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
-    from kiro_crew.mcp_gateway.overlay_refresh import refresh_after_agent_change
+    from kiro_crew.mcp_gateway.overlay_refresh import (
+        refresh_after_agent_change,
+        restart_broker_after_agent_change,
+    )
 
     box: list = []
 
@@ -201,6 +263,12 @@ async def save_and_refresh_overlays(
     result, routed = box[0]
     applied = isinstance(refreshed, dict) and refreshed.get("applied") is True
     served = refreshed.get("serving_stub_servers", ()) if applied else ()
+    pending = {i: entry for i, entry in routed.items() if not _routes(i, entry, served)}
+    if pending:
+        restart = may_restart_broker and bool(await asyncio.to_thread(broker_restart_rows, pending))
+        restarted = await restart_broker_after_agent_change(pending, in_place_only=not restart)
+        if isinstance(restarted, dict) and restarted.get("applied") is True:
+            served = restarted.get("stub_servers", ())
     if any(not _routes(i, entry, served) for i, entry in routed.items()):
         result["gateway_restart_required"] = True
     return result
@@ -322,6 +390,11 @@ async def api_member_capabilities(request: web.Request) -> web.Response:
                 raise CapabilityError("invalid_json", 400) from None
             if request.method == "POST":
                 result = await drained_to_thread(service.preview, name, body)
+                if result.get("mode") == "mate":
+                    # What pressing Save restarts beyond this Bot, before the press.
+                    result["restarts"] = await drained_to_thread(
+                        lambda: broker_restart_rows(proposed_routed(name, body))
+                    )
             else:
                 saved: SavedCapabilities[None] = await save_capabilities(
                     request,

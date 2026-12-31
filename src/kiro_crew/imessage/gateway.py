@@ -27,29 +27,16 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from kiro_crew.approval_mode_live import transport_approval_mode as _resolve_approval_mode
 from kiro_crew.imessage.client import IMessageClient
 from kiro_crew.imessage.transport import IMessageTransport
 from kiro_crew.imessage.transport_dispatch import IMessageDispatcher
-from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE
 from kiro_crew.platform_compat import IS_MACOS
 
 if TYPE_CHECKING:
     from kiro_crew.slack.gateway import GatewayOrchestrator
 
 logger = logging.getLogger(__name__)
-
-
-def _resolve_approval_mode(orch: "GatewayOrchestrator") -> str:
-    """Resolve the transport approval mode (mirrors the other channels).
-
-    YOLO -> auto-approve; otherwise the CLI ``--approval`` override or the
-    configured ``agent.approval_mode`` decides, collapsing anything that isn't
-    ``auto`` to interactive (deny-by-default unless a decider/hook approves).
-    """
-    if getattr(orch, "_approval_mode", None) == "yolo":
-        return APPROVAL_AUTO
-    mode = getattr(orch, "_approval_mode", None) or orch._cfg.agent.approval_mode
-    return APPROVAL_AUTO if mode == APPROVAL_AUTO else APPROVAL_INTERACTIVE
 
 
 async def maybe_start_imessage(orch: "GatewayOrchestrator") -> "IMessageClient | None":
@@ -92,7 +79,7 @@ async def maybe_start_imessage(orch: "GatewayOrchestrator") -> "IMessageClient |
             cfg=cfg,
             agent=None,
             conv_log=getattr(orch, "conv_log", None),
-            approval_mode=_resolve_approval_mode(orch),
+            approval_mode=lambda: _resolve_approval_mode(orch),
         )
         client = IMessageClient(
             db_path=cfg.imessage.db_path,

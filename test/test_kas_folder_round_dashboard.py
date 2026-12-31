@@ -56,7 +56,7 @@ async def _listing(project: Path, *, rule: dict | None = None) -> Any:
     )
     listing = AcpProvider._to_llm_event(asked[1])
     assert listing.title == "List Directory" and not listing.is_shell
-    assert listing.raw_tool_params == {"path": os.path.normcase(os.path.realpath(project))}
+    assert listing.raw_tool_params == {"path": os.path.realpath(project)}
     return listing
 
 
@@ -188,9 +188,33 @@ async def test_a_confirm_rule_for_list_directory_brings_the_card(tmp_path, proje
 @pytest.mark.asyncio
 async def test_a_blocking_hook_refuses_the_listing(tmp_path, project):
     listing = await _listing(project)
-    client, _, _, _ = await _decide(tmp_path, listing, hook_store=_blocking_hook_store())
+    client, slot, _, _ = await _decide(tmp_path, listing, hook_store=_blocking_hook_store())
     client.approve_tool.assert_not_called()
     client.reject_tool.assert_called_once()
+    _assert_the_refusal_marks_the_command(slot, listing)
+
+
+def _assert_the_refusal_marks_the_command(slot: Any, listing: Any) -> None:
+    """The refusal row sits under the command's own id: the folder round draws no row."""
+    refused = [
+        m.get("meta") or {}
+        for m in slot.messages
+        if m.get("role") == "tool" and str(m.get("content", "")).startswith("Refused:")
+    ]
+    assert refused
+    assert all(meta.get("tool_call_id") == listing.tool_call_id for meta in refused)
+    assert not any(meta.get("done") for meta in refused)
+
+
+@pytest.mark.asyncio
+async def test_a_deny_pattern_refusal_marks_the_command(tmp_path, project):
+    listing = await _listing(project)
+    client, slot, _, _ = await _decide(
+        tmp_path, listing, gate=HooksConfig(auto_deny_tools=["List Directory"])
+    )
+    client.approve_tool.assert_not_called()
+    client.reject_tool.assert_called_once()
+    _assert_the_refusal_marks_the_command(slot, listing)
 
 
 @pytest.mark.asyncio

@@ -224,7 +224,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.cron import stop_cron_before_restart  # noqa: F401
     from kiro_crew.dashboard import background_stop_notices  # noqa: F401
     from kiro_crew.dashboard import interrupted_job_turns  # noqa: F401
+    from kiro_crew.dashboard import kept_session_yeses  # noqa: F401
     from kiro_crew.dashboard import kept_wake_marks  # noqa: F401
+    from kiro_crew.dashboard import pending_restart  # noqa: F401
     from kiro_crew.dashboard import restart_resume  # noqa: F401
     from kiro_crew.dashboard import tab_restore  # noqa: F401
     from kiro_crew.dashboard.app_credential_cutoff import app_credential_issued_at  # noqa: F401

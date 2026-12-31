@@ -632,7 +632,7 @@ def test_browser_keeps_the_gate_takeover_and_ref_rules() -> None:
         browser,
         r"Public http\(s\) URLs only",
         r"loopback, private or link-local address are refused",
-        r"Local preview origins.*never add one yourself",
+        r"Browser → More → Local addresses.*never add one yourself",
         # A listed local page opens only for an agent that tries it, in a helper too: a
         # chat asked to have a helper open one otherwise answers that it is blocked.
         r"Do not guess whether one is listed: try `navigate`, or start the helper you were"

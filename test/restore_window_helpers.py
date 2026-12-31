@@ -84,8 +84,10 @@ def saved_home(tmp_path: Path, monkeypatch, *, focus: str = A) -> Path:
         write_chat(tmp_path, key)
         path = log._path(_history_key_for(key))
         first = first or path.stat().st_mtime_ns
-        # The newest one comes back first, and files written in a row can get one time.
-        os.utime(path, ns=(first + at * 1_000_000,) * 2)
+        # The newest one comes back first. Two seconds apart, so the order also holds on a volume
+        # that stores two-second stamps, and counted back from the first file's own time, so
+        # no chat is stamped after it.
+        os.utime(path, ns=(first + (at - 2) * 2_000_000_000,) * 2)
     registry = {"keys": [A, B, C], "ts": 0.0, "focus": focus}
     (tmp_path / "open_slots.json").write_text(json.dumps(registry), encoding="utf-8")
     return tmp_path

@@ -57,6 +57,8 @@ row. Put page-level buttons there rather than in the first `Card`.
 
 ### Settings groups: a heading over one box
 
+How much text a row may carry: [frontend-conventions § Settings pages](frontend-conventions.md#settings-pages-a-name-and-a-control).
+
 Every Settings group is a heading, an optional one-line description, then ONE
 rounded box whose direct children are rows split by hairlines. The page itself is
 never wrapped in a card. All groups share one content width

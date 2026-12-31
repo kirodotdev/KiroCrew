@@ -89,10 +89,21 @@ def _require_loopback(url: str) -> None:
         raise ValueError(f"a test engine may only be pointed at {LOOPBACK_PREFIX}<port>: {url!r}")
 
 
-def wrapper_script(node_bin: Path, service_url: str, net_log: Path) -> str:
-    """The ``node`` the wrapper root names, as POSIX shell text."""
+def wrapper_script(
+    node_bin: Path, service_url: str, net_log: Path, extra_ca: Path | None = None
+) -> str:
+    """The ``node`` the wrapper root names, as POSIX shell text.
+
+    *extra_ca* is a certificate the engine trusts on top of its own (a scenario's
+    loopback TLS listener).
+    """
     _require_loopback(service_url)
     guard = shlex.quote(str(GUARD))
+    trust = (
+        f"NODE_EXTRA_CA_CERTS={shlex.quote(str(extra_ca))}; export NODE_EXTRA_CA_CERTS\n"
+        if extra_ca is not None
+        else ""
+    )
     return (
         "#!/bin/sh\n"
         # Crew hands the engine its own cloud-config address; anything but loopback
@@ -105,13 +116,16 @@ def wrapper_script(node_bin: Path, service_url: str, net_log: Path) -> str:
         "done\n"
         f"KAS_E2E_NET_LOG={shlex.quote(str(net_log))}; export KAS_E2E_NET_LOG\n"
         f'NODE_OPTIONS="--require {guard}${{NODE_OPTIONS:+ $NODE_OPTIONS}}"; export NODE_OPTIONS\n'
+        f"{trust}"
         f'exec {shlex.quote(str(node_bin))} --require {guard} "$@" '
         f"--endpoint={shlex.quote(service_url)} "
         f"--control-plane-endpoint={shlex.quote(service_url)}\n"
     )
 
 
-def wrapper_root(engine, dest: Path, service_url: str, net_log: Path) -> Path:
+def wrapper_root(
+    engine, dest: Path, service_url: str, net_log: Path, extra_ca: Path | None = None
+) -> Path:
     """Write the wrapper engine root for *engine* (an installed record) under *dest*."""
     version_dir = dest / engine.version
     version_dir.mkdir(parents=True, exist_ok=True)
@@ -119,7 +133,9 @@ def wrapper_root(engine, dest: Path, service_url: str, net_log: Path) -> Path:
     if not link.exists():
         link.symlink_to(engine.root, target_is_directory=True)
     script = version_dir / WRAPPER_NAME
-    script.write_text(wrapper_script(engine.node_bin, service_url, net_log), encoding="utf-8")
+    script.write_text(
+        wrapper_script(engine.node_bin, service_url, net_log, extra_ca), encoding="utf-8"
+    )
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
     record = {
         "acp_server": f"{ENGINE_LINK}/{engine.acp_server.relative_to(engine.root).as_posix()}",

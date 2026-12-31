@@ -654,6 +654,11 @@ on another port with `KIROCREW_PORT`.
 
 ### Context window filling up
 
+To compact a chat yourself, open the context meter under the message box and
+press **Compact now**, or send `/compact`. Your messages stay on screen; the
+agent continues from a summary of them. The button is not shown on a backend
+that has no manual compaction, and it waits while a response is running.
+
 Kiro Crew auto-compacts at `session.autocompact_pct` context usage (70% by
 default for a new install — an existing `config.json` keeps whatever value it
 already stores, which for installs created before this default changed is

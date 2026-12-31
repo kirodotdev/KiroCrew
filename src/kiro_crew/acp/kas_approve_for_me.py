@@ -52,6 +52,18 @@ AUTO_APPROVAL_META_KEY = "autoApproval"
 #: What ``autoApproval.by`` may name.
 AUTO_APPROVAL_SOURCES = frozenset({"classifier", "preset"})
 
+#: What an opted-in process asks of the engine for a call it finds unsafe: with both
+#: limits at 0 it sends the call to the person instead of refusing it itself.
+ASK_WHEN_UNSAFE_SETTINGS = {"breakerConsecutiveSteps": 0, "breakerTotalBlocks": 0}
+
+#: The ``_meta.kiro`` key of the engine's own note on a call it left to a person.
+CLASSIFIER_NOTE_META_KEY = "trustClassifier"
+#: How that note starts when the engine reached no verdict; any other one flags the call.
+_NO_VERDICT_PREFIX = "Kiro couldn't approve"
+#: The most of the note that is kept, and what stands in for one with no text.
+_FLAG_MAX_CHARS = 600
+_FLAG_NO_REASON = "Kiro's safety check flagged this."
+
 #: SEL ``source`` of the rows this module writes.
 SEL_SOURCE = "kas_approve_for_me"
 
@@ -248,6 +260,8 @@ def with_checks_auto_approvals(
 
     Only a process :func:`apply_runtime_env` starts with ``enforce`` can make an
     auto-approval call, so every other handshake is left as the harness's constant.
+    The same process is told to ask the person about a call the engine finds unsafe
+    (:data:`ASK_WHEN_UNSAFE_SETTINGS`, read as :func:`flagged_reason`).
     Returns a copy; the constant is never changed.
     """
     from kiro_crew.acp.types import ACP_BACKENDS_APPROVE_FOR_ME
@@ -255,8 +269,13 @@ def with_checks_auto_approvals(
     if backend not in ACP_BACKENDS_APPROVE_FOR_ME or not wants_on(own_env):
         return capabilities
     meta = dict(capabilities.get("_meta") or {})
-    meta["kiro"] = {**(meta.get("kiro") or {}), CHECKS_AUTO_APPROVALS_CAPABILITY: True}
-    return {**capabilities, "_meta": meta}
+    kiro = dict(meta.get("kiro") or {})
+    kiro[CHECKS_AUTO_APPROVALS_CAPABILITY] = True
+    kiro["settings"] = {
+        **(kiro.get("settings") or {}),
+        APPROVE_FOR_ME_CONFIG_ID: dict(ASK_WHEN_UNSAFE_SETTINGS),
+    }
+    return {**capabilities, "_meta": {**meta, "kiro": kiro}}
 
 
 def auto_approval_by(params: object) -> str:
@@ -273,6 +292,34 @@ def auto_approval_by(params: object) -> str:
         return ""
     by = verdict.get("by")
     return by if isinstance(by, str) and by in AUTO_APPROVAL_SOURCES else ""
+
+
+def flagged_reason(params: object) -> str:
+    """The engine's own line on a permission request for a call it found unsafe, or ``""``.
+
+    ``_meta.kiro.trustClassifier`` is ``{"decision": "prompt", "reason": line}`` on a
+    call the engine judged and left to a person. A line saying it reached no verdict is
+    an ordinary ask. Every other one, worded in a way Crew does not know included,
+    counts as unsafe, so no rule of Crew's approves the call (``person_ask``). It can quote
+    the call, so credentials go out of the whole of it before it is cut.
+    """
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    kiro = meta.get("kiro") if isinstance(meta, dict) else None
+    note = kiro.get(CLASSIFIER_NOTE_META_KEY) if isinstance(kiro, dict) else None
+    if not isinstance(note, dict) or note.get("decision") != "prompt":
+        return ""
+    reason = note.get("reason")
+    line = reason.strip() if isinstance(reason, str) else ""
+    if line.startswith(_NO_VERDICT_PREFIX):
+        return ""
+    line = " ".join(redact_credentials(redact_exfiltration_urls(line)[0])[0].split())
+    if len(line) > _FLAG_MAX_CHARS:
+        kept = line[: _FLAG_MAX_CHARS - 1]
+        ends = max(kept.rfind(end) for end in (". ", "! ", "? ", "。"))
+        line = kept[: ends + 1] if ends > 0 else ""
+    return line or _FLAG_NO_REASON
 
 
 def classifier_approved(update: object) -> bool:

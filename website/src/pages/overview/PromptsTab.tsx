@@ -241,10 +241,10 @@ export default function PromptsTab() {
 
   const sf = useCallback(
     (p: Prompt) =>
-      !filter ||
+      !filter.trim() ||
       (p.name + ' ' + p.fullName + ' ' + p.description + ' ' + p.package)
         .toLowerCase()
-        .includes(filter.toLowerCase()),
+        .includes(filter.trim().toLowerCase()),
     [filter],
   )
 

@@ -20,6 +20,7 @@ key:
 | `route` | The finished link that opens and flashes the control |
 | `description` | Help text the row shows on screen, when it has any |
 | `hint` | Help text behind the row's info tip, when it has any; not shown on the row |
+| `searchWords` | What people call the setting. For finding the row only: the row shows none of it |
 | `configKey` | The config key the control writes, when it maps to exactly one |
 
 Many controls carry no `description` or `hint`, so treat them as bonus signals and
@@ -65,7 +66,7 @@ know the address.
 ## Matching a request to a control
 
 A user describes a setting the way it reads on screen, not the way it is keyed.
-Match their phrasing against `label` first, then `description` and `hint`, and prefer the
+Match their phrasing against `label` first, then `description`, `hint` and `searchWords`, and prefer the
 entry whose `tab` fits what they were talking about — "the sidebar looks wrong"
 points at `display` long before it points at `chat`.
 

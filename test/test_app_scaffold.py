@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import runpy
 import struct
 import zlib
 from pathlib import Path
@@ -665,6 +666,20 @@ class TestScaffold:
         assert (app_dir / "backend" / "server.py").is_file()
         m = AppManifest.from_json_file(app_dir / "app.json")
         assert m.backend.entryPoint == "backend/server.py"
+
+    def test_scaffolded_backend_answers_what_the_gateway_forwards(self, tmp_path, monkeypatch):
+        """The proxy sends /apps/routed-app/api/status?q=1 on as /api/status?q=1."""
+        monkeypatch.delenv("PORT", raising=False)  # server.py reads it when it loads
+        app_dir = scaffold_app(tmp_path, "routed-app", include_backend=True)
+        handler = runpy.run_path(str(app_dir / "backend" / "server.py"))["Handler"]
+        answers = {}
+        served = ("/health", "/health?q=1", "/api/status", "/api/status?q=a%20b+c")
+        for path in (*served, "/api/other", "http://[/health"):
+            request = handler.__new__(handler)
+            request.path = path
+            request._json = lambda code, _data, path=path: answers.update({path: code})
+            request.do_GET()
+        assert list(answers.values()) == [200, 200, 200, 200, 404, 404]
 
     def test_scaffold_without_backend(self, tmp_path):
         app_dir = scaffold_app(tmp_path, "no-backend")

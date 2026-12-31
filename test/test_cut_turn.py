@@ -1,12 +1,21 @@
 """A turn a restart cut still waits for Resume when only wake-ups ran after it."""
 
-from unittest.mock import MagicMock
+import asyncio
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
 
+from kiro_crew.dashboard import chat_handlers as ch
+from kiro_crew.dashboard.archived_prefix import request_marks
+from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.chat_handlers import _wait_over_refusal
-from kiro_crew.dashboard.chat_persistence import _display_tail
+from kiro_crew.dashboard.chat_persistence import (
+    _WINDOW_ROWS,
+    _display_tail,
+    _rehydrate_slot_from_history,
+    _save_slot_to_history,
+)
 from kiro_crew.dashboard.chat_resume_all import collect_interrupted_idle
 from kiro_crew.dashboard.handlers.notification_inbox import _offered
 from kiro_crew.dashboard.slot_persistence import turn_marker
@@ -41,6 +50,10 @@ WAKES = {
     "reminders_in_one_turn": [
         _row("user", "wake", inboxDeliveryId=["sch_a_1", "sch_b_1"]),
         _row("assistant", "ok"),
+    ],
+    "kept_pause": [
+        _row("user", "You waited for this", inboxDeliveryId="schp_a_1"),
+        _row("assistant", "read it"),
     ],
     "quiet_time": [_row("user", "wake", inboxDeliveryId="schq_a_1"), _row("assistant", "ok")],
     "webhook": [_row("inject", "build failed", injectKind="webhook"), _row("assistant", "ok")],
@@ -187,6 +200,145 @@ def test_a_pressed_resume_that_a_restart_cut_goes_on_with_its_own_turn(cut_turn)
     assert turn == rows[:5] and cut_turn.resume_meta(rows, turn) == {"cutTurn": "m1"}
 
 
+@pytest.mark.parametrize("below_wakes", [False, True], ids=["by_the_gateway", "by_a_person"])
+@pytest.mark.parametrize(
+    "cut",
+    [[], [CUT[1], {**CUT[2], "ts": "m1"}]],
+    ids=["cut_turn_gone", "interruption_in_window"],
+)
+def test_a_resume_of_a_resume_marked_past_the_window_keeps_the_mark_and_every_row(
+    cut_turn, cut, below_wakes
+):
+    # The mark names no opener and selects no rows, so the limits of the next Resume are
+    # read over the whole window, with the card's steer into the cut Resume.
+    steer = _row("user", "use blue", steer=True, **{CARD_ORIGIN_META_KEY: True})
+    rows = [*cut, *REMINDER, PRESSED, steer, CUT[2]]
+
+    turn = cut_turn.rows_to_continue(rows, below_wakes=below_wakes)
+    meta = cut_turn.resume_meta(rows, turn)
+
+    assert steer in turn and meta == {"cutTurn": "m1"}
+    resume = _row("inject", "continue", injectKind="recovery", **meta)
+    slot = MagicMock(_owed_cut_turn=("", ""))
+    assert cut_turn.cut_turn_preamble(slot, [*rows, resume], resume_row=resume, resumed=True) == ""
+
+
+def _steered_resume_cut_below_a_second_wake_up(cut_turn, above, first_mark):
+    """*above*, a restart, a reminder, a Resume marked *first_mark* with a card's steer into
+    it, another restart and another wake-up; then the person presses Resume again, and a
+    restart cuts that Resume too. The rows, the steer, the press's mark and the rows the
+    gateway's Continue of that Resume reads its limits from."""
+    steer = _row("user", "use blue", steer=True, **{CARD_ORIGIN_META_KEY: True})
+    rows = [
+        *above,
+        {**CUT[2], "ts": "k1"},
+        {**REMINDER[0], "ts": "rem1"},
+        REMINDER[1],
+        _row("inject", "continue", injectKind="recovery", cutTurn=first_mark),
+        steer,
+        {**CUT[2], "ts": "k2"},
+        _row("user", "wake", inboxDeliveryId="schq_a_1"),
+        _row("assistant", "ok"),
+    ]
+    meta = cut_turn.resume_meta(rows, cut_turn.rows_to_continue(rows, below_wakes=True))
+    resume = _row("inject", "continue", injectKind="recovery", **meta)
+    later = [*rows, resume, {**CUT[2], "ts": "k3"}]
+    return rows, steer, meta, cut_turn.rows_to_continue(later, below_wakes=False)
+
+
+def test_a_steered_resume_cut_below_a_second_wake_up_keeps_the_mark_past_the_window(cut_turn):
+    rows, steer, meta, continued = _steered_resume_cut_below_a_second_wake_up(
+        cut_turn, [CUT[1]], "k1"
+    )
+
+    assert meta == {"cutTurn": "k1"} and steer in continued
+    resume = _row("inject", "continue", injectKind="recovery", **meta)
+    slot = MagicMock(_owed_cut_turn=("", ""))
+    assert cut_turn.cut_turn_preamble(slot, [*rows, resume], resume_row=resume, resumed=True) == ""
+
+
+def test_a_card_steer_into_a_resume_keeps_its_limits_on_a_later_continue(cut_turn, tmp_path):
+    # The request is in the window: the second press does not take the opener's key, whose
+    # rows end above the first wake-up and would leave the card's steer out of the limits.
+    _, steer, _, continued = _steered_resume_cut_below_a_second_wake_up(
+        cut_turn, [{**CUT[0], "ts": "m1"}, CUT[1]], "m1"
+    )
+
+    slot = _make_state(tmp_path).get_or_create_slot("chat-1")
+    assert steer in continued and request_marks(reversed(continued), "", slot).is_card()
+
+
+def test_a_resume_cut_below_a_second_wake_up_names_the_cut_request_in_its_block(cut_turn):
+    # The press takes the first reminder's key, and the first Resume went on with the cut
+    # request below that reminder: the block is the request's, with the steer.
+    rows, _, meta, _ = _steered_resume_cut_below_a_second_wake_up(
+        cut_turn, [{**CUT[0], "ts": "m1"}, CUT[1]], "m1"
+    )
+    resume = _row("inject", "continue", injectKind="recovery", **meta)
+    slot = MagicMock(_owed_cut_turn=("", ""))
+
+    block = cut_turn.cut_turn_preamble(slot, [*rows, resume], resume_row=resume, resumed=True)
+
+    assert "count the files" in block and "use blue" in block
+    assert "note RED" not in block
+
+
+def _chain_of_cut_resumes(cut_turn):
+    """A cut request and a reminder; then twice a press of Resume, a steer into it, a
+    restart and a wake-up."""
+    rows = [{**CUT[0], "ts": "m1"}, CUT[1], {**CUT[2], "ts": "k1"}]
+    rows += [{**REMINDER[0], "ts": "rem1"}, REMINDER[1]]
+    for n, steer in enumerate(("use blue", "use red"), start=2):
+        meta = cut_turn.resume_meta(rows, cut_turn.rows_to_continue(rows, below_wakes=True))
+        rows += [
+            _row("inject", "continue", injectKind="recovery", **meta),
+            _row("user", steer, steer=True),
+            {**CUT[2], "ts": f"k{n}"},
+            {**_row("user", f"[Wake-up] note {n}", inboxDeliveryId=f"sch_{n}_1"), "ts": f"rem{n}"},
+            _row("assistant", "ok"),
+        ]
+    return rows
+
+
+def _block_of_a_press(cut_turn, rows):
+    meta = cut_turn.resume_meta(rows, cut_turn.rows_to_continue(rows, below_wakes=True))
+    resume = _row("inject", "continue", injectKind="recovery", **meta)
+    slot = MagicMock(_owed_cut_turn=("", ""))
+    return cut_turn.cut_turn_preamble(slot, [*rows, resume], resume_row=resume, resumed=True)
+
+
+def test_the_block_of_a_press_below_a_chain_of_cut_resumes_names_the_cut_request(cut_turn):
+    block = _block_of_a_press(cut_turn, _chain_of_cut_resumes(cut_turn))
+
+    assert "count the files" in block and "use blue" in block and "use red" in block
+    assert "[Wake-up]" not in block
+
+
+def test_a_chain_of_cut_resumes_whose_request_left_the_window_gets_no_block(cut_turn):
+    # A restart restores a window that starts after the cut request.
+    assert _block_of_a_press(cut_turn, _chain_of_cut_resumes(cut_turn)[1:]) == ""
+
+
+def test_a_wake_up_whose_retry_carries_its_own_key_keeps_its_block(cut_turn):
+    # A restart cuts the reminder's own turn, and the retry of its Resume carries the
+    # reminder's key, which names no turn above the reminder.
+    rows = [
+        *FIRST,
+        {**REMINDER[0], "ts": "rem1"},
+        _row("assistant", "half a note"),
+        {**CUT[2], "ts": "k1"},
+        RESUME,
+        _row("inject", "continue", injectKind="recovery", recoveryTurnId="t1", cutTurn="rem1"),
+        {**CUT[2], "ts": "k2"},
+    ]
+    resume = _row("inject", "continue", injectKind="recovery")
+    slot = MagicMock(_owed_cut_turn=("", ""))
+
+    block = cut_turn.cut_turn_preamble(slot, [*rows, resume], resume_row=resume, resumed=True)
+
+    assert "note RED" in block and "half a note" in block
+
+
 def test_no_offer_without_a_cut_turn_or_without_a_wake_up(cut_turn):
     assert cut_turn.cut_turn_end([*FIRST, *REMINDER]) is None
     # The newest turn itself is the cut one: ``is_turn_interrupted`` answers for it.
@@ -210,6 +362,40 @@ def test_the_prompt_of_the_resume_names_the_cut_request(cut_turn):
 
     assert "count the files" in preamble and "I start" in preamble
     assert "note RED" not in preamble
+
+
+def test_a_resume_of_a_turn_longer_than_the_window_names_it_and_ends_the_offer(
+    cut_turn, tmp_path, monkeypatch
+):
+    """The restored window starts after the cut request, so the press names the turn by the
+    row the restart left under it: no block is built from the reminder, and the answered
+    Resume ends the offer."""
+    monkeypatch.setattr(ch, "_start_next_queued_turn", AsyncMock(return_value=True))
+    monkeypatch.setattr(ch, "sel", MagicMock())
+    state = _make_state(tmp_path)
+    state.owner_id = ""
+    slot = state.get_or_create_slot("chat-1")
+    tools = [_row("tool", f"read {i}", done=True) for i in range(_WINDOW_ROWS)]
+    for row in [CUT[0], *tools, *CUT[1:], *REMINDER]:
+        slot.append(row["role"], row["content"], "msg", meta=row["meta"])
+    assert _save_slot_to_history(state, slot, force=True)
+    del state._slots["chat-1"]
+    slot = _rehydrate_slot_from_history(state, "chat-1")
+    assert CUT[0]["content"] not in [row["content"] for row in slot.messages]
+    assert slot.to_dict()["interrupted"] is True
+    (cut,) = [row for row in slot.messages if row["role"] == "error"]
+
+    asyncio.run(ch.continue_slot_turn(state, slot, directive_user_origin=True, below_wakes=True))
+
+    (entry,) = list(slot._queue)
+    assert entry["meta"].get("cutTurn") == cut["meta"]["mid"]
+    resume = slot.append(
+        "inject", entry["content"], "msg", meta={**entry["meta"], "injectKind": "recovery"}
+    )
+    rows = list(slot.messages)
+    assert cut_turn.cut_turn_preamble(slot, rows, resume_row=resume, resumed=True) == ""
+    slot.append("assistant", "there are 9 files", "msg msg-a")
+    assert slot.to_dict()["interrupted"] is False
 
 
 def test_the_retry_of_a_reminder_goes_on_with_the_reminder(cut_turn):
@@ -260,3 +446,13 @@ def test_the_kinds_and_ids_are_the_ones_the_writers_use(cut_turn):
         turn_marker._CLOSE_INTERRUPTION_KIND,
     }
     assert idle.ID_PREFIX in cut_turn._WAKE_ID_PREFIXES
+
+
+def test_every_prefix_of_a_chats_own_wake_up_is_known(cut_turn):
+    from types import SimpleNamespace
+
+    from kiro_crew.scheduling import chat_wakes
+
+    jobs = [("wake a", None), ("wake a", 60), (chat_wakes.PAUSE_PREFIX + "a", None)]
+    given = {chat_wakes._prefix_of(SimpleNamespace(name=name), every) for name, every in jobs}
+    assert given == set(cut_turn._WAKE_ID_PREFIXES)

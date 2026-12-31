@@ -15,7 +15,7 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Listener = (msg: Record<string, unknown>) => void
-const listeners: { message: Listener | null } = { message: null }
+const listeners: { message: Listener | null; chunk: ((text: string) => void) | null } = { message: null, chunk: null }
 // Rows the panel's history load answers. A test that sets none gets a load that
 // never answers, so nothing replaces the rows it emits.
 const history: { rows: Record<string, unknown>[] | null } = { rows: null }
@@ -26,6 +26,12 @@ vi.mock('../src/mochiApi', () => ({
       listeners.message = cb
       return () => {
         listeners.message = null
+      }
+    },
+    onChatChunk: (cb: (text: string) => void) => {
+      listeners.chunk = cb
+      return () => {
+        listeners.chunk = null
       }
     },
     getChatHistory: () =>
@@ -54,13 +60,14 @@ function bubbles(container: HTMLElement): string[] {
   return Array.from(container.querySelectorAll('.msg-bubble')).map((el) => el.textContent ?? '')
 }
 
-describe('mochi ChatPanel row patches', () => {
-  beforeEach(() => {
-    listeners.message = null
-    history.rows = null
-  })
-  afterEach(cleanup)
+beforeEach(() => {
+  listeners.message = null
+  listeners.chunk = null
+  history.rows = null
+})
+afterEach(cleanup)
 
+describe('mochi ChatPanel row patches', () => {
   it('puts a word given back after a tool call on the row it was cut from', () => {
     const { container } = render(<ChatPanel />)
     emit(assistant('m1', 'Let me check the '))
@@ -119,5 +126,36 @@ describe('mochi ChatPanel row patches', () => {
 
     expect(bubbles(container)).toEqual([expect.stringContaining('First')])
     expect(container.textContent).not.toContain('Changed')
+  })
+})
+
+async function stream(chunk: string): Promise<void> {
+  await act(async () => {
+    listeners.chunk?.(chunk)
+    await new Promise((r) => requestAnimationFrame(r))
+  })
+}
+
+describe('mochi ChatPanel while a reply streams', () => {
+  it('shows every piece of the text', async () => {
+    const { container } = render(<ChatPanel />)
+    for (const chunk of ['One ', 'two ', 'three ', 'four ', 'five.']) await stream(chunk)
+    expect(container).toHaveTextContent('One two three four five.')
+  })
+})
+
+describe('mochi ChatPanel and the note on a message the agent took mid-turn', () => {
+  it('shows no part of it while the reply streams, nor on the finished row', async () => {
+    const { container } = render(<ChatPanel />)
+    for (const chunk of ['Done.', '\n\n[ST', 'EERING steer-5657', 'a1: I left ', 'it alone.', ']']) {
+      await stream(chunk)
+      expect(container).toHaveTextContent('Done.')
+      expect(container).not.toHaveTextContent(/\[|STEER|alone/)
+    }
+
+    emit(assistant('m1', 'Done.\n\n[STEERING steer-5657a1: I left it alone.]'))
+    emit(assistant('m2', '[STEERING steer-5657a2: Took it.]'))
+    expect(bubbles(container)).toEqual([expect.stringContaining('Done.')])
+    expect(container).not.toHaveTextContent('STEERING')
   })
 })

@@ -134,7 +134,7 @@ def _interactive_approval(
     under a held Bot limit, a low-fidelity child request and a host whose policy
     denies ``trust`` still go to the prompt. The gateway sets it only for an app
     turn whose session runs one of that app's own agents. Resolved when the
-    callback is made; the mode takes effect at restart, as it does for every channel.
+    callback is made, from the live config, as every channel resolves it per turn.
     """
 
     is_background = source in _BACKGROUND_APPROVAL_SOURCES
@@ -347,6 +347,7 @@ def _interactive_approval(
             **({"person_only": True} if _person_term and not _mode_answers else {}),
             **person_ask.aws_card_mark(_person_term),
             **await person_ask.soft_card_mark(_person_term, event, _allowed),
+            **person_ask.flagged_mark(event),
         }
         # Under the chat's Trust a yes to a held limit or a dangerous cloud command
         # covers its kind for the chat's session, as on the chat's own card.

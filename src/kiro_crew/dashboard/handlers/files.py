@@ -496,8 +496,10 @@ from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
+    AliasCheckUnavailable,
     SandboxUnavailableError,
     cgroup_scope_argv,
+    credential_alias_refused,
     popen_limited,
     sandboxed_spawn_argv,
     wrap_argv,
@@ -531,6 +533,7 @@ from kiro_crew.validation import (  # noqa: F401
 )
 from kiro_crew.workbook_rows import _TITLE_MAX as _GREP_SHEET_TITLE_CHARS  # noqa: F401
 from kiro_crew.workbook_rows import read_workbook_rows  # noqa: F401
+from kiro_crew.workspace_copy import copy_workspace_tree, left_out_line  # noqa: F401
 from kiro_crew.zip_vet import WORKBOOK_MAX_EXPANDED_BYTES as _SHEET_MAX_EXPANDED_BYTES  # noqa: F401
 from kiro_crew.zip_vet import WORKBOOK_MAX_MEMBERS as _SHEET_MAX_MEMBERS  # noqa: F401
 from kiro_crew.zip_vet import (  # noqa: F401
