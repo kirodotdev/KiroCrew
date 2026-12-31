@@ -274,6 +274,22 @@ def _same(a: Any, b: Any) -> bool:
     return canonical(a) == canonical(b)
 
 
+def _without_pair_names(value: Any) -> Any:
+    """*value* with every env and headers row's entry names (``PAIR_NAMES_KEY``) removed."""
+    from kiro_crew.change_card_mcp_server import PAIR_NAMES_KEY
+
+    if isinstance(value, dict):
+        return {k: _without_pair_names(v) for k, v in value.items() if k != PAIR_NAMES_KEY}
+    if isinstance(value, list):
+        return [_without_pair_names(v) for v in value]
+    return value
+
+
+def _rows_match(rows: Any, stored: Any) -> bool:
+    """Whether *stored* is *rows*, or *rows* as a build before ``PAIR_NAMES_KEY`` stored them."""
+    return _same(rows, stored) or _same(_without_pair_names(rows), stored)
+
+
 def _legacy_preview(
     kind: str,
     rec: dict[str, Any],
@@ -284,7 +300,8 @@ def _legacy_preview(
     """The preview of a finished project-server card on the rows it was shown with.
 
     ``None`` for any other card, one still awaiting its approval (it is shown the
-    current rows), or one whose stored rows are not those legacy rows.
+    current rows), or one whose stored rows are not those legacy rows (as this build
+    or one before ``PAIR_NAMES_KEY`` stored them: :func:`_rows_match`).
     """
     if kind != catalog.KIND_PROJECT_MCP_SERVER or rec.get("status") not in FINISHED_STATUSES:
         return None
@@ -292,7 +309,7 @@ def _legacy_preview(
         preview = catalog.build_preview(kind, params, before, context, legacy=True)
     except Exception:
         return None
-    return preview if _same(preview.get("changes"), rec.get("changes")) else None
+    return preview if _rows_match(preview.get("changes"), rec.get("changes")) else None
 
 
 def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
@@ -332,7 +349,7 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
         # awaiting its approval is shown the current rows, so it is dropped.
         from kiro_crew.change_card_project_mcp import legacy_changes
 
-        if not _same(fields["changes"], rec.get("changes")) and _same(
+        if not _same(fields["changes"], rec.get("changes")) and _rows_match(
             legacy_changes(params, before), rec.get("changes")
         ):
             fields["changes"] = rec["changes"]
@@ -340,8 +357,12 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
         # A card stored before it said the server lands switched off is the same
         # card without that row: it is kept, and shows the current rows.
         shown = [r for r in fields["changes"] if r.get("field") != "enabled"]
-        if _same(shown, rec.get("changes")):
+        if _rows_match(shown, rec.get("changes")):
             rec = {**rec, "changes": fields["changes"]}
+    # A card stored before its env and headers rows named their entries is the
+    # same card without ``PAIR_NAMES_KEY``: it is kept, and shows the current rows.
+    if _rows_match(fields["changes"], rec.get("changes")):
+        rec = {**rec, "changes": fields["changes"]}
     # ``risk`` is re-derived rather than compared: a build that reclassifies a
     # setting would otherwise drop every authentic card on it, with its history
     # and Undo, and the record then carries the risk this build derives.

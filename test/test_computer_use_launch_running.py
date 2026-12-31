@@ -36,6 +36,7 @@ from kiro_crew.computer_use import backend as cu_backend
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import service
 from kiro_crew.computer_use import tools as cu_tools
+from kiro_crew.computer_use import what_changed
 from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     REFUSAL_DENIED_APP,
@@ -113,8 +114,10 @@ class TestTheRunningWindowIsShown:
         assert [name for name, _kw in files.calls] == ["launch_app", "snapshot"]
 
     def test_the_next_call_acts_on_an_index_from_that_tree(
-        self, files: FakeComputerUseBackend
+        self, files: FakeComputerUseBackend, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # Nothing changes here, so the refresh would be made again for a moment.
+        monkeypatch.setattr(what_changed, "WAIT_SECS", 0.0)
         _launch()
         out = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=_index_of("Save"))
         assert not out.startswith(ERROR_PREFIX), out

@@ -346,6 +346,10 @@ class DashboardState:
     # without mistaking a transient preparation fence for a failed turn.
     memory_startup_task: "asyncio.Task[None] | None" = None
 
+    # Gateway-owned built-in skill sync. Whole exports and Replace imports wait
+    # for it because both read or remove the skills tree after the page is ready.
+    builtin_skills_sync_task: "asyncio.Future[list[tuple[str, Path]]] | None" = None
+
     resume_channel_agents: "Callable[[], None] | None" = None
 
     def __init__(
@@ -371,6 +375,7 @@ class DashboardState:
         # defer restored channel agents until its memory task completes.
         self.ready: bool = False
         self.memory_startup_task: "asyncio.Task[None] | None" = None
+        self.builtin_skills_sync_task: "asyncio.Future[list[tuple[str, Path]]] | None" = None
         # Wired by server.py after the gateway-owned prerequisite service is
         # constructed. The central chat runner reads this latch so every turn
         # entry path is protected, including task/workflow continuations.
@@ -925,7 +930,10 @@ class DashboardState:
         self._bg_turns_running: int = 0
         self._bg_turns_waiting: int = 0
         self.no_crons: bool = False  # --no-crons flag: cron execution disabled
-        self.gateway_approval_mode: str = ""  # --approval, else agent.approval_mode
+        self.gateway_approval_mode: str = ""  # --approval; empty follows agent.approval_mode live
+        # The config this server booted with: what a live read keeps while a section of
+        # the document is degraded, as the gateway's readers keep its boot copy.
+        self.boot_config: Any = None
         self._hook_store: Any = None  # Lazy-init ScriptHookStore
         # Task refine state (background LLM spec generation)
         self._refine_status: str = "idle"  # idle, running, done, error, cancelled

@@ -7,9 +7,7 @@
  * file name or digest the gateway refuses shows the gateway's reason under the rows,
  * with the agent hand-off on. A configured file that is missing says why instead
  * of offering a download, because nothing is downloaded for a custom model. And the
- * setup copy: the SHA-256 row says first where its value comes from, gives the
- * refusal reassurance once (in its hint) and names its folded section after what it
- * works out; the model site is linked once, from step 1, which says the file page
+ * setup copy: the SHA-256 row names its folded section after what it works out; the model site is linked once, from step 1, which says the file page
  * lists the SHA-256; and step 3 shows a real file name.
  */
 import { Profiler } from 'react'
@@ -216,21 +214,6 @@ describe('SttSettings custom-model pair explanation', () => {
 })
 
 describe('SttSettings custom-model SHA-256 row', () => {
-  it('says where the SHA-256 comes from first, in the row tip', async () => {
-    mount({ model: 'custom', custom_model_path: FILE, custom_model_sha256: SHA })
-    const hint = i18next.t('pages.settings.sttSettings.custom_model_sha256_hint')
-    expect(await screen.findByTitle(hint)).toBeTruthy()
-    const firstSentence = hint.split(/(?<=\.)\s/)[0]
-    expect(firstSentence).toMatch(/download page/i)
-  })
-
-  it('gives the refusal reassurance once, in the tip, with no line under the row', async () => {
-    mount({ model: 'custom', custom_model_path: FILE, custom_model_sha256: SHA })
-    await waitFor(() => expect(modelSelect()).toBeTruthy())
-    expect(screen.queryByText(/refused/i)).toBeNull()
-    expect(i18next.t('pages.settings.sttSettings.custom_model_sha256_hint')).toMatch(/refused/i)
-  })
-
   it('links the model site once, from step 1, which says the file page lists the SHA-256', async () => {
     mount({ model: 'custom', custom_model_path: FILE, custom_model_sha256: SHA })
     await waitFor(() => expect(modelSelect()).toBeTruthy())

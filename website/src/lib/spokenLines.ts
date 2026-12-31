@@ -43,8 +43,9 @@ interface Audible {
   until: number | null
 }
 
-/** How many stretches of what played are kept. */
-const KEEP_AUDIBLE = 8
+/** How long a stretch that stopped is kept: as long as a phrase can last, since a stream ends
+ *  after 300 s. So a phrase is compared with every line that played over it. */
+export const KEEP_AUDIBLE_MS = 300_000
 
 let audible: readonly Audible[] = []
 
@@ -97,7 +98,7 @@ export function noteAudible(text: string | null, at: number = Date.now()): void 
     audible = [...audible.slice(0, -1), { ...last, until: at }]
   }
   if (!line) return
-  audible = [...audible.slice(1 - KEEP_AUDIBLE), { text: line, words: wordsOf.get(line), from: at, until: null }]
+  audible = [...audible.filter(({ until }) => until !== null && at - until <= KEEP_AUDIBLE_MS), { text: line, words: wordsOf.get(line), from: at, until: null }]
   if (current) current.heard = line
 }
 

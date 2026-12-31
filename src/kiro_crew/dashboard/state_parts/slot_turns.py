@@ -20,7 +20,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_hook_continuation_depth``, ``_last_enqueue_ts``, ``_last_turn_auth_required``,
 ``_last_turn_awaiting_permission``, ``_last_turn_children_announced``,
 ``_linked_session_busy``, ``_linked_session_provider``, ``_lock``,
-``_member_approval_seeded``, ``_member_approval_from``, ``_on_card_event``, ``_on_message``,
+``_member_approval_seeded``, ``_member_approval_from``, ``_named_origins``, ``_on_card_event``, ``_on_message``,
 ``_on_question_retired``, ``_on_row``, ``_pending``, ``_preparing_count``, ``_preparing_texts``, ``_pending_consumers``,
 ``_pending_context``, ``_pending_release_deferred``, ``_pending_variants``,
 ``_question_pending``, ``_queue``, ``_queue_persist_inflight``, ``_queue_persist_owed``,
@@ -35,7 +35,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_turn_generation``, ``_turn_in_flight_anchor``, ``_turn_in_flight_generation``,
 ``_turn_in_flight_prompt``, ``_turn_lineage``,
 ``_turn_project_pin``, ``_turn_reply_mids``, ``_turns_started``, ``_unsent_resends``, ``_unstarted_generation``,
-``_wake_starting_task``,
+``_wake_starting_task``, ``_session_starting``,
 ``_window_swap_applying``, ``_window_swap_epoch``, ``credential_evidence``,
 ``event``,
 ``linked_session_key``, ``segment_message_id``, ``segment_raw_text``,
@@ -271,6 +271,7 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._turn_admission_reserved = False
     self._desktop_stopping = False
     self._desktop_ask = None
+    self._named_origins = ()
     # Monotonic publication history for turn ownership. ``task`` returns to
     # None after teardown, so consumers that span awaits cannot distinguish
     # "stayed idle" from "ran and finished" by comparing task references.
@@ -332,6 +333,8 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # says it. A refused wake leaves its finished task here, which matches no
     # later ``task``.
     self._wake_starting_task = None
+    # The running turn waits for a slow session start (``slot_preparing.slow_start_shown``).
+    self._session_starting = False
     # The directory the running turn's process works in, with the
     # ``_turn_generation`` it belongs to. A project pick made mid-reply moves
     # ``project`` at once, so the summary's ``turn_project`` reads this
@@ -397,6 +400,7 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._deferred_approvals = {}
     self._late_answers = {}
     self._card_answers_out = 0  # answers the agent is still to be told
+    self._cards_refused = 0  # those cards that ended with no yes, ever
     self._trust = False  # auto-approve tools for this slot
     # True when ``_trust`` came from a Crew Mode conductor's approval card
     # ("Trust this crew member"). It covers what any Trust does, the sessions this slot

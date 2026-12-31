@@ -1507,7 +1507,7 @@ and the install prompt says so.
   longer pending) or `failed`, each with the sentence the dashboard's approval card shows.
   An approval object you built yourself decides nothing.
 - A `pendingApproval` with `rejectOnly: true` is a first-use AWS card, whose account and
-  role only the chat's own card shows. Offer Reject only, and send the person to the
+  role only the chat's own card shows, or a call that Kiro's safety check flagged. Offer Reject only, and send the person to the
   session to approve it: an approve sends nothing and resolves to `reject-only`, with a
   sentence that says so, while a reject is sent as usual. An older host's approval has no
   `rejectOnly`, so test `rejectOnly === true`.
@@ -2228,7 +2228,7 @@ marker — the exact failure the module exists to prevent. Apps get functions; t
 |---|---|---|
 | `parseOptions(content)` | function | split prose from choices; returns `ParsedOptions` |
 | `deriveFollowUpOptions(messages, isStreaming)` | function | the choices that still apply to the conversation |
-| `extractSteeringAcks(content)` | function | pull `[STEERING …]` out, returning `{ cleaned, acks }` |
+| `extractSteeringAcks(content, { hidePartial }?)` | function | pull `[STEERING …]` out, returning `{ cleaned, acks }`. Pass `hidePartial: true` while the reply streams, so the part of one still arriving is left out too. A credential that a note stood inside is covered |
 | `stripPartialOptionMarker(text)` | function | hide a half-streamed marker |
 | `isStatusRow(message)` | function | true for a row the gateway wrote (a notice or a completion envelope), not the agent; seam level 15 |
 | `ParsedOptions` | type | `{ text, options, multi }` |

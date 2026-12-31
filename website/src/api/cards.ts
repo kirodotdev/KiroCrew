@@ -84,6 +84,9 @@ export interface CardChange {
   memory_kind?: 'fact' | 'episode' | 'directive'
   action?: 'delete' | 'edit' | 'send'
   included?: boolean
+  /** A `restarts_part` / `restart_interrupts` row: the backend's name of the part a
+   *  setting's change restarts (`config/component_parts.py::PARTS`). */
+  part?: string
 }
 
 /** One thing a capabilities card gives a crewmate's worker. */

@@ -2075,10 +2075,13 @@ caller class:
 - **A start the model asks for** (an `X-Internal-Secret` caller on the four launch
   routes: the `workflow_run` and `workflow_rerun_subtree` tools) is held to the
   sub-agent spawn ladder while the gateway's approval mode
-  (`DashboardState.gateway_approval_mode`: `--approval`, else
-  `agent.approval_mode`, which `service_boot` passes to `start_dashboard` and
-  `start_api_server`; each sets it on its state as soon as it builds it, before its
-  runner serves a request) is `interactive` or `reads`
+  (`DashboardState.gateway_approval_mode` holds the `--approval` flag, which
+  `service_boot` passes to `start_dashboard` and `start_api_server`; each sets it on
+  its state as soon as it builds it, before its runner serves a request; with no flag
+  the start reads `agent.approval_mode` live through
+  `approval_mode_live.configured_approval_mode`, keeping the boot copy
+  `DashboardState.boot_config` while the `agent` section is degraded, as every
+  reader of the mode does) is `interactive` or `reads`
   (`dashboard/handlers/workflow_start_ask.model_start_refusal`). It runs after the
   route's body, memory-scope and folder checks and before admission reserves
   capacity. The rungs are `subagent_manager/admission/start_rungs.admitting_rung`,
@@ -2368,7 +2371,9 @@ transcript. A tool's output is not kept.
 Every attempt the stream carries stays, in order (a `schema=` re-ask, a transient
 retry, a dependency re-run), and the first reply or reasoning chunk after an attempt
 ends (`close()`) opens an entry of its own, so a re-ask's reply never reads as the
-end of the rejected one. Memory only, in one table keyed by (run id, call id): a
+end of the rejected one. So do the first chunk after a model fallback or a completion
+(a timed-out prompt's continuation) and the CLI's notice of an interrupted tool: a steering
+note cut before them does not take them in. Memory only, in one table keyed by (run id, call id): a
 transcript joins at its first entry, so a call still queued for a slot holds no room;
 the table keeps `MAX_STEPS` (100) across all runs, each to its latest
 `MAX_CHARS` (50,000, a sub-agent's `STREAMING_TEXT_MAX_CHARS`; each entry counts one

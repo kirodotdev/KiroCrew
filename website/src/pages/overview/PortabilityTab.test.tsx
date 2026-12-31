@@ -699,11 +699,22 @@ describe('PortabilityTab chat history', () => {
     expect(input.disabled).toBe(false)
   })
 
+  it('says in the open Mode menu what Merge and Replace do, and shows the name alone when closed', async () => {
+    await preview({})
+    const mode = screen.getByRole('combobox', { name: 'Mode' })
+    expect(mode).toHaveTextContent(/^Merge$/)
+    fireEvent.keyDown(mode, { key: 'ArrowDown' })
+    expect(await screen.findByRole('option', { name: 'Merge Adds to what you have. Overwrites nothing.' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('option', { name: 'Replace Backs up this install, then overwrites its data.' }))
+    expect(mode).toHaveTextContent(/^Replace$/)
+    await waitForMenuFocusRestore()
+  })
+
   it('marks the Skills row not imported under Merge, and not under Replace', async () => {
     await preview({ skill_count: 2 })
     expect(screen.getByTestId('portability-preview-skills-held').textContent).toBe(' (not imported)')
     fireEvent.keyDown(screen.getByRole('combobox', { name: 'Mode' }), { key: 'ArrowDown' })
-    fireEvent.click(await screen.findByRole('option', { name: 'Replace', exact: true }))
+    fireEvent.click(await screen.findByRole('option', { name: /^Replace / }))
     expect(screen.queryByTestId('portability-preview-skills-held')).toBeNull()
     await waitForMenuFocusRestore()
   })
@@ -788,7 +799,7 @@ describe('PortabilityTab replace-import confirmation', () => {
     const importButton = screen.getByRole('button', { name: /^import$/i })
     await waitFor(() => expect(importButton).toBeEnabled())
     fireEvent.keyDown(screen.getByRole('combobox', { name: 'Mode' }), { key: 'ArrowDown' })
-    fireEvent.click(await screen.findByRole('option', { name: 'Replace', exact: true }))
+    fireEvent.click(await screen.findByRole('option', { name: /^Replace / }))
     if (options.includeSettings) {
       fireEvent.click(await screen.findByRole('checkbox', { name: i18nT('pages.overview.portabilityTab.import_include_settings') }))
     }
@@ -821,7 +832,7 @@ describe('PortabilityTab replace-import confirmation', () => {
   it('imports with the mode and memory selection captured before confirmation', async () => {
     const { fetchMock } = await askToReplace()
     fireEvent.keyDown(screen.getByRole('combobox', { name: 'Mode' }), { key: 'ArrowDown' })
-    fireEvent.click(await screen.findByRole('option', { name: 'Merge', exact: true }))
+    fireEvent.click(await screen.findByRole('option', { name: /^Merge / }))
     const memoryOnly = screen.getByRole('checkbox', { name: i18nT('pages.overview.portabilityTab.import_memory_only') })
     await waitFor(() => expect(memoryOnly).toBeEnabled())
     fireEvent.click(memoryOnly)
@@ -842,7 +853,7 @@ describe('PortabilityTab replace-import confirmation', () => {
       const box = screen.getByRole('checkbox', { name: i18nT('pages.overview.portabilityTab.import_include_settings') })
       expect(box).not.toBeChecked()
       fireEvent.keyDown(screen.getByRole('combobox', { name: 'Mode' }), { key: 'ArrowDown' })
-      fireEvent.click(await screen.findByRole('option', { name: 'Merge', exact: true }))
+      fireEvent.click(await screen.findByRole('option', { name: /^Merge / }))
       expect(screen.queryByRole('checkbox', { name: i18nT('pages.overview.portabilityTab.import_include_settings') })).toBeNull()
       expect(fetchMock.mock.calls.some(([url]) => url.includes('/import'))).toBe(false)
       await waitForMenuFocusRestore()

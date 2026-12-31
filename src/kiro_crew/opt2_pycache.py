@@ -33,6 +33,10 @@ runs in its own process group, which a timeout, an error and the gateway's exit 
 (:func:`stop_fill`) kill whole. A ``.complete`` file inside the directory, written
 before the directory is renamed into place, records what it was compiled from; a
 later start refills only when that differs. Other versions' directories are deleted.
+
+The same fill then records the dataclass methods and patterns the servers' boot compiles,
+into one more file there (:mod:`kiro_crew.helper_codegen`) the servers answer those
+compiles from.
 """
 
 from __future__ import annotations
@@ -68,6 +72,11 @@ _FILL_SCRIPT = Path(__file__).with_name("opt2_fill.py")
 
 #: Upper bound on one fill; a normal one takes about 20 s.
 _FILL_TIMEOUT_SECS = 240
+
+#: The recorder of the servers' dataclass methods and patterns, and its bound; it takes
+#: about 2 s.
+_CODEGEN_MODULE = "kiro_crew.helper_codegen_record"
+_CODEGEN_TIMEOUT_SECS = 60
 
 _STAGING = ".fill-"
 _COMPLETE = ".complete"
@@ -232,6 +241,10 @@ def _fill(python: str, target: Path, fingerprint: str) -> None:
     staging = root / f"{_STAGING}{os.getpid()}"
     log = root / f"{_STAGING}{os.getpid()}.log"
     try:
+        # Private before the compiler writes into it: under a loose umask (0002) its
+        # bytecode is group-writable, and the recorder imports from it below.
+        shutil.rmtree(staging, ignore_errors=True)  # a leftover from a reused pid
+        staging.mkdir(mode=0o700)
         returncode = _compile.run(
             [python, "-s", "-P", str(_FILL_SCRIPT), _package_dir()],
             env={
@@ -255,6 +268,12 @@ def _fill(python: str, target: Path, fingerprint: str) -> None:
                 )
             return
         staging.mkdir(exist_ok=True)
+        _record_codegen(python, staging, root)
+        if _compile.stopping:  # the gateway's exit ended the recording: fill again next start
+            return
+        # Readable by the servers; only its owner may swap what they load (helper-codegen.bin).
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- a directory the servers must list, writable by its owner only
+        os.chmod(staging, 0o755)
         (staging / _COMPLETE).write_text(json.dumps({"fingerprint": fingerprint}), encoding="utf-8")
         if target.exists():  # an outdated cache: swap it out
             rename_with_retry(target, root / f"{_STAGING}{os.getpid()}-old")
@@ -264,3 +283,50 @@ def _fill(python: str, target: Path, fingerprint: str) -> None:
         shutil.rmtree(staging, ignore_errors=True)
         with contextlib.suppress(OSError):
             os.unlink(log)
+
+
+def _record_codegen(python: str, staging: Path, root: Path) -> None:
+    """Add the servers' compiled dataclass methods and patterns (:mod:`kiro_crew.helper_codegen`).
+
+    Run with the servers' own flags, over the bytecode just compiled, which it never
+    writes to: only the fill's own compile, which never reads through a link, adds
+    bytecode. A recording that fails leaves no file: the servers then compile that
+    text themselves, as before.
+    """
+    from kiro_crew import platform_compat  # noqa: PLC0415  the fill only
+    from kiro_crew.helper_codegen import FILE_NAME  # noqa: PLC0415  same
+
+    log = root / f"{_STAGING}{os.getpid()}-codegen.log"
+    try:
+        # The servers' own launch (``kirocrew_launcher``), so a user-site install
+        # resolves the same package.
+        argv = platform_compat.isolated_python_argv(
+            "-B",  # it reads the bytecode just compiled, never adds to it
+            "-OO",
+            "-X",
+            NO_DEBUG_RANGES,
+            "-X",
+            f"pycache_prefix={staging}",
+            "-P",
+            "-m",
+            _CODEGEN_MODULE,
+            str(staging / FILE_NAME),
+            executable=python,
+        )
+        returncode = _compile.run(
+            argv,
+            env=dict(os.environ),
+            cwd=str(root),
+            log=log,
+            timeout=_CODEGEN_TIMEOUT_SECS,
+        )
+        if returncode != 0 and not _compile.stopping:
+            logger.warning("chat servers' codegen not recorded (%s): %s", returncode, log_tail(log))
+    except (OSError, subprocess.SubprocessError):
+        logger.warning("chat servers' codegen not recorded", exc_info=True)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(log)
+        for leftover in staging.glob(f"{FILE_NAME}.*.tmp"):  # a recorder that died writing
+            with contextlib.suppress(OSError):
+                os.unlink(leftover)

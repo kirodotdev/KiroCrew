@@ -375,6 +375,15 @@ class CardStore:
         ):
             # The same for an Undo that stopped between two of its steps.
             out["undo_resume"] = {"step": len(undo_done), "responses": copy.deepcopy(undo_done)}
+        before = rec.get("before")
+        if rec.get("kind") == catalog.KIND_SETTING_CHANGE and isinstance(before, dict):
+            # The part the press restarts, as this build words it: built here, never
+            # stored, so a stored card rebuilds to the rows it already holds.
+            if before.get("store") == catalog.STORE_KIROCREW:
+                from kiro_crew.config.component_restart import part_restart_rows
+
+                rows = part_restart_rows(str(before.get("key") or ""))
+                out["changes"] = [*(out.get("changes") or []), *rows]
         return out
 
     def pending(self, slot_key: str | None) -> list[dict[str, Any]]:
@@ -1475,7 +1484,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         REPORTED_STATUSES,
         _legacy_preview,
         _param_text_refusal,
+        _rows_match,
         _same,
+        _without_pair_names,
         check_param_text,
         clean_reason,
         status_in,

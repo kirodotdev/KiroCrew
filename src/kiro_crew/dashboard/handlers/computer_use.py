@@ -1088,7 +1088,7 @@ async def apply_enable_change(request: web.Request) -> tuple[bool, int]:
             computer_use_turned_off,
         )
 
-        computer_use_turned_off()
+        computer_use_turned_off(request.app.get("state"))
 
     async with _get_config_lock():
         spec_rewritten = await asyncio.to_thread(rebuild_agent_spec, "computer-use enable change")

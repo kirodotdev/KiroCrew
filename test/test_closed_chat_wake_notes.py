@@ -299,7 +299,7 @@ async def test_a_deleted_bots_reminder_reaches_the_person_and_nothing_waits(
     monkeypatch.setattr(chat_gone, "is_trashed", lambda _chat: True)
     job = SimpleNamespace(id="j", schedule=SimpleNamespace(kind="cron"))
     removed = AsyncMock(return_value=False)
-    wakes.cron = SimpleNamespace(remove_job_async=removed)
+    wakes.cron = SimpleNamespace(remove_job_async=removed, get_job=lambda _id: None)
     monkeypatch.setattr(wakes, "_jobs_of", lambda _chat: [job])
     monkeypatch.setattr(wakes.loops, "jobs_of", lambda _chat: [])
     await type(wakes.reader)._forget(wakes.reader, chat, bell, 0)

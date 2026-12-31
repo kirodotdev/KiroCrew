@@ -261,6 +261,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
     "mcp_broker": (
         ("_init_mcp_discovery", "method", "(self) -> 'None'"),
         (
+            "_on_mcp_subscription_config_change",
+            "async method",
+            "(self, change: 'ConfigChange') -> 'None'",
+        ),
+        (
             "_schedule_mcp_launch_approval_persist",
             "method",
             "(self, approvals: 'LaunchApprovals') -> 'None'",
@@ -339,7 +344,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_apply_mcp_stub",
             "async method",
-            "(self, *, launch_approved: 'bool' = False, servers: 'Collection[str]' = ()) -> 'dict'",
+            "(self, *, launch_approved: 'bool' = False, servers: 'Collection[str]' = (), "
+            "restart: 'bool' = False, in_place_only: 'bool' = False) -> 'dict'",
         ),
         ("_wire_mcp_gateway_dashboard", "method", "(self) -> 'None'"),
     ),
@@ -983,6 +989,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, change: 'ConfigChange') -> 'None'",
         ),
         ("_register_config_appliers", "method", "(self) -> 'None'"),
+        (
+            "_on_channel_servers_config_change",
+            "async method",
+            "(self, change: 'ConfigChange') -> 'None'",
+        ),
         (
             "_start_channel_transports",
             "async method",

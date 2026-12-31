@@ -65,7 +65,7 @@ export interface AttentionInputs {
   summons: number
   /** A summons now is for the field, not for the microphone. */
   typing: boolean
-  /** A run is live, a send on its way included. */
+  /** A run is live, a send on its way included, or a request waits for its turn. */
   live: boolean
   /** A pointer over the icon shows its face. Not where that would bring a
    *  button under it: there a press does. */

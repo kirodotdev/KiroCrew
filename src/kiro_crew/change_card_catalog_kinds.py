@@ -289,6 +289,9 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "mcp_gateway.resource_subscriptions.enabled": (False, True),
     "mcp_gateway.resource_subscriptions.event_service": (False, True),
     "channel_servers.webhook_inbox": (False, True),
+    # On, a waiting schedule wake is judged when the chat takes it, and an older build
+    # that takes it runs it unjudged.
+    "channel_servers.wake_policy_at_claim": (False, True),
     # How many live sessions one creator may hold: a higher number lets an agent
     # that opens sessions hold more of them without asking.
     "session.max_per_creator": tuple(range(MAX_PER_CREATOR_MIN, MAX_PER_CREATOR_MAX + 1)),
@@ -302,7 +305,8 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
 #: what an agent may do: models, efforts, timeouts, budgets, display and
 #: background-work switches (``skills.extra_paths`` is the one entry listed for
 #: completeness only; see its note). Every editable path is in exactly one of this set,
-#: ``_SETTING_ORDER`` or ``_CODE_EXEC_SETTINGS``, so a new path is classified
+#: ``_SETTING_ORDER``, ``_CODE_EXEC_SETTINGS`` or ``change_card_catalog_plans``'s
+#: ``_EITHER_WAY_WIDENS_SETTINGS``, so a new path is classified
 #: before a card can show it.
 _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
     {

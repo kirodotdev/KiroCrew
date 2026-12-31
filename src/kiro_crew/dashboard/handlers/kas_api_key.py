@@ -28,8 +28,10 @@ config lock and the cross-process key-save lock the terminal saves take too
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
+from collections.abc import AsyncIterator
 from typing import Any
 
 from aiohttp import web
@@ -215,6 +217,25 @@ def _restore_agent_settings(before: dict[str, Any]) -> None:
     update_config_locked(mutate=_mutate)
 
 
+@contextlib.asynccontextmanager
+async def _engines_left_to_route() -> AsyncIterator[None]:
+    """The block a key route writes the sign-in in, then the watcher's cycle for it.
+
+    The route knows the sign-in before and after its write, so it retires the engines
+    itself, and only when that moved; the ``kas_engines`` restarter leaves a change
+    dispatched in here to it (``engines_retired_by_caller``). The cycle runs on the way
+    out, after the locks entered inside this block are released: one sweep per save.
+    """
+    from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
+    from kiro_crew.part_restarters import engines_retired_by_caller
+
+    with engines_retired_by_caller():
+        try:
+            yield
+        finally:
+            await _hot_apply_after_write()
+
+
 async def _commit(values: dict[str, bool | str], env: dict[str, str | None]) -> web.Response | None:
     """Write config, then ``.env``; undo config on failure under the shared lock."""
     from kiro_crew.dashboard.handlers import key_save_txn
@@ -273,7 +294,7 @@ async def api_kas_api_key_save(request: web.Request) -> web.Response:
         )
     key = (raw or "").strip()
     values = sign_in_values(first if isinstance(first, bool) else None)
-    async with agents._get_config_lock(), key_save_txn.held_async():
+    async with _engines_left_to_route(), agents._get_config_lock(), key_save_txn.held_async():
         # Only the settings this save writes: a pinned one it leaves alone refuses nothing.
         refusal = await asyncio.to_thread(_settings_refusal, tuple(values))
         if refusal is not None:
@@ -330,7 +351,7 @@ async def api_kas_api_key_remove(request: web.Request) -> web.Response:
     denied = await kas_login._require_machine_owner(request, operation)
     if denied is not None:
         return denied
-    async with agents._get_config_lock(), key_save_txn.held_async():
+    async with _engines_left_to_route(), agents._get_config_lock(), key_save_txn.held_async():
         refusal = await asyncio.to_thread(_settings_refusal)
         if refusal is not None:
             return refusal

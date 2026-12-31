@@ -325,6 +325,9 @@ declare global {
     /** The panel is in the person's view again: its window shows and no lock
      *  covers it. Absent in an app that predates it. */
     onPanelShown?: (cb: () => void) => () => void
+    /** Whether the panel is in the person's view now: the app also loads its page hidden,
+     *  before the person opens it. Absent in an app that predates it. */
+    isPanelShown?: () => Promise<boolean>
     /** Where the click that activated the panel's window went down (`down`), then came
      *  up, in CSS pixels: the page gets no event of the press. Absent in an app that
      *  predates it. */

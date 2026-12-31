@@ -767,6 +767,48 @@ What follows for this spec is that the substrate is not a new subsystem to build
 beside the loop. It is a change to what that one field holds and to which
 readers may look inside it.
 
+### A plain dashboard loop runs on the quiet-time schedule
+
+With `channel_servers.loops_on_schedule` on (off by default; Settings > Developer > Feature
+previews; read as the gateway started, `dev_switches_at_start.started_on`), a plain prompt loop
+(no `monitor`, `gate=False`, no judge, no watch, no default patrol) on a
+dashboard tab whose transcript is saved runs on the quiet-time schedule while it runs, not on
+the timers above: `AutoNudgeService.add` sends it there (`autonudge_service/schedule_bridge.route`),
+as a loop job (`scheduling/loops.py`, the "Loop jobs" bullet of `channel-host.md`), and every
+reader and writer of the service answers for it (the `schedule_bridge` row of
+`learn-cron-dashboard.md`). Its right is who armed it: the popover's Start, the owner's route,
+follows the chat's mode; `monitor_start` takes the right of its turn,
+read when the directive reaches the authorizer (`wake_rights.setter_follows`: the chat's mode,
+a listed sender's own right, or none); a workflow's `ctx.nudge` takes whether its run's start
+still follows the chat (`RunLaunch.follows_now`). Each is asked again once the grant is
+signed, and a right lost meanwhile stores the loop with none. The quiet time is clamped to
+15 s to 86400 s, as the timers' own arm and edit clamp it. One loop per chat holds across
+both engines, for the old engine's prompt and structured arms too
+(`schedule_bridge.occupant`): a loop job holds the chat, and a row this build hides holds
+none and goes in the next arm's save. At start, each running
+plain dashboard loop of `autonudge.json` with a saved transcript is carried there, with its
+id, text, quiet time, caps, count, start and deadline; its row stays, stopped
+`moved_to_schedule`, which an older build shows as paused and this build reads around; it
+goes when its job is removed. The row's stop shares the job's id, so the carry tells the service's watchers the job last (`ScheduleBridge.carry`): an open dashboard shows the carried loop running, not Paused; a job that ended or went meanwhile gets no running frame. A carried loop keeps `self_armed` only when its trust record
+confirms it, as the old fire reads both. A row a person, a fire or a bound watch changes while it is
+copied keeps that change and stays (the copy goes, the row's trust record with it stays), and
+a loop waking at start moves at the next one. A row whose stop did not land wakes nothing
+beside its job (`carried_own`); the next start stops it, and copies nothing of it over the
+job unless it ran or was edited again since it was carried (`LoopRow.legacy_mark`, so a
+Resume on an older build gives the job that build's count, zero included, once: the copy
+writes the row's new mark in the same write). Clearing such a
+loop, or closing its tab, removes the row first. A loop job's removal revokes its self-arm
+record, as the old engine's removal does. A loop its stop file ended resumes once the file is
+gone. The approval-hold, release and turn hooks (`timers.py`) read the slot's own shown loop (`schedule_bridge.own_by_slot`), so a moved or replaced row never shadows its job. `monitor_armed.py` (the prepare-pr skill) reads the loop jobs as well as `autonudge.json`. A
+channel loop, a gated, judged, watched or patrol loop, a tab with no saved transcript, and
+every arm while schedules are off stay on the timers above. With the switch off, every new arm
+stays on the timers with the rights it has there, and a start carries nothing; it only
+finishes a row carried already whose stop did not land. A loop job already on the schedule
+runs, shows and edits there until it ends or is cleared, with the right it was armed with, and
+still holds its chat's one loop: a new arm in that chat replaces it on the timers or, create-only,
+is refused. Tests: `test/test_quiet_loops_switch.py` (on) and
+`test/test_quiet_loops_switch_off.py` (off, and on to off to on across restarts).
+
 ## The seven layers
 
 A monitoring loop is seven concerns, and each one has exactly one owner. The
@@ -1075,7 +1117,11 @@ watch; the same pull request and interval with other settings is refused
 (`settings_differ`). A wake's turn is known by the wake's own inbox id: only the turn
 that took it settles it, and a head change or a one-tick edge not yet decided on
 survives a later page. The runtime budget reads awake time, as the loop's does, and
-runs before the first read too. The wake is the `[Monitor wake]` envelope (`format_monitor_wake`) from the
+runs before the first read too. Its anchor is taken at arming (`pr_watch.ARMED`, kept in
+the new row's state, as `restart_runtime_clock` anchors a new loop), so a host suspend
+before the first poll spends none of it; the same arming again keeps the live row's state
+and its clock, and a refused one stores nothing. After a restart the stamp is another
+process's and is ignored: the first read takes the anchor from the wall clock, as before. The wake is the `[Monitor wake]` envelope (`format_monitor_wake`) from the
 event's facts. The wake turn's start and end come from one dashboard turn observer
 (`dashboard/mcp_watch_turns.py`, keyed on the wake's inbox delivery id: a turn that
 took several rows' events is the turn of the one watch whose wake in flight it names)
@@ -1122,7 +1168,9 @@ never a quiet tick, and a delivered short reading keeps the blockers the owner w
 shown. The wake is the loop's own text, `[auto-nudge cycle N]` and the body the loop's composer
 builds (`compose_nudge_body`, passed in by the gateway as `McpSource(compose_wake=...)`,
 since Event imports nothing of the dashboard: the session-ledger snapshot when the chat has
-one and it fits,
+one, it fits and it comes back within `COMPOSE_SECS_MAX` (it is composed under the row's
+lock; a slower one sends the plain message, and while it still runs no wake of that chat
+starts a second),
 then the message), passed through the same two redactors as the message, since it is stored
 in the outbox and the inbox, after the `[monitor finished]` line on the final turn of a merged or
 closed pull request; its header and the runtime budget read one awake-time clock, the loop's
@@ -1168,17 +1216,57 @@ row's failed write stops no other row's fact. A turn's end not yet stored on its
 kept in the file `mcp-watch-turn-ends.jsonl` beside `events.db`, one end per line and
 every kept end written (written atomically, off the event loop, under the HIDDEN `events`
 leaf), and replayed at the next bind; a torn, overlong or unknown line is passed over on
-its own, and an end its row already stored changes nothing, so it counts once. A failed read resets the quiet streak, as the gate does. A turn that
-errors or times out counts toward the five-in-a-row stand-down (one the owner stops counts
-neither way), with the cause the chat turn tells (`slot._last_turn_cause`), as the loop reads
-it: a turn that never got a model session counts toward its own five-in-a-row stand-down
-(`session_start_failures`), a spent usage limit stands the watch down at once
-(`consecutive_failures`), and a refused one stops it as `model_refused`; a cause counts only
-on a failed turn, so one the owner stopped or one held for an approval counts neither way.
+its own, and an end its row already stored changes nothing, so it counts once. A failed read resets the quiet streak, as the gate does. A wake
+turn counts only by the cause its exception arm leaves (`slot._last_turn_cause`), and the
+loop's own report reads the same predicate (`recovery.cycle_failure_kind`, asked by
+`_note_cycle_failure` and by both terminal arms of `turn_failures`), so the two cannot count differently: a turn that
+reached a session and then died (`failed`: a backend error after retries, a prompt timeout)
+counts toward the five-in-a-row stand-down (`consecutive_failures`), a turn that never got a
+model session toward its own (`session_start_failures`), a spent usage limit stands the watch
+down at once, a structural rejection stops it at once (`structural_terminal`, as the loop's
+fire guard stops a loop), and a refused one stops it as `model_refused`. A fault before
+dispatch (`memory_unavailable`, `materialization_changed`, read from the error row's meta)
+counts neither way, and so does a turn with no cause, whatever its stop reason: one the
+owner stopped, one held for an approval, and one left for an empty-response retry or a
+recovery. Both streaks start again only from the branch of
+`stop_recovery._turn_persist_and_settle` that tells the loop a turn landed
+(`notify_cycle_landed`), which no turn with a cause reaches except a refused one, so no turn
+both clears and counts. That branch leaves a mark for the turn's conversation
+(`mcp_watch_turns.landed`); any landed turn there counts, a person's too, and a tab that
+shows another conversation now clears none of the first's. While MCP event subscriptions
+are on (read as the broker reads them, `config_in_force`) and a live gated row (the kind
+with streaks) wakes that conversation, the turn waits for the mark to be in the kept-ends
+file, at most `LANDED_WRITE_SECS` (2 s); it never waits for a row lock or a row write,
+which the next flush makes. Past the limit, or when the write fails, the turn goes on, a
+warning is logged, and the mark stays in memory for the next flush to write. The file has
+one writer task, which every caller awaits shielded, so a waiter timed out or cancelled
+never cuts a write short and no second write can start beside it. No other wait of a
+chat turn reaches that file: a turn's admission (`mcp_watch_turns.admitted`) stores only a
+wake turn's own start on its rows, and leaves every other kept fact, and the file, to the
+background flush, which keeps their order; a turn that took no wake waits for nothing
+there. Each conversation keeps
+its turn ends and marks in one list, in the order they happened
+(`mcp_watch_turns._FACTS`, numbered by one process counter, `mcp_watch_rows.next_seq`, never
+by a clock), applied strictly in that order and only up to the first entry that cannot be
+stored yet; two marks merge only when no end lies between them, the newer as a new entry,
+so a flush still applying the older one cannot take the newer away. A refusal counted under
+the sender's row lock applies the newest mark of its chat first (a row that refuses has no
+end waiting: its flight would still be held). The list is kept in
+`mcp-watch-turn-ends.jsonl`, one line per end or mark (`{"landed": <inbox>}`) in that order,
+and a restart reads it back in that order, in front of anything of the new process (the
+previous reader passes a mark's line over). At start the source reads its rows, then stores
+the kept list before any row polls or sends (`WatchRows.journal`); a conversation whose list
+cannot be stored yet holds back only its own watch rows (an ordinary subscription there
+polls and sends), and is tried again every `RESUME_RETRY_SECS` until it is stored: then
+every send it held back goes, a stopped row's last one too, whether or not a row of that
+chat polls again. None
+while MCP event subscriptions are off, and none for a conversation no live row wakes.
+One limit stays: a hard kill after a mark is applied but before the file is rewritten
+replays it at the next start, which can clear a failure stored in between (the watch stops
+a little later).
 The start-failure stand-down tells its owner in its own words (the loop's stop notice has
 none for it), and that notice waits on the person (`waits_on_person`, `loop_waits`) as every
-other stop of the loop does, since the watch stays stopped until someone arms it again. Any landed turn in the conversation the row wakes, a person's too, clears both
-streaks; a tab that shows another conversation now clears none of them. Unlike the loop, a start failure defers no
+other stop of the loop does, since the watch stays stopped until someone arms it again. Unlike the loop, a start failure defers no
 next wake: the row wakes only at a tick, which already waits its interval. A tool approval left unanswered in the row's chat holds the row
 (`pr_watch_gated.hold`), as `timers.notify_approval_stalled` holds a gated loop: held, it
 fires nothing and spends neither its cycle cap nor its runtime budget, reads its pull

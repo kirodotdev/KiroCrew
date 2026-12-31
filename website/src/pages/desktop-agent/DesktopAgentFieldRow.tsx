@@ -75,13 +75,13 @@ export interface RequestFieldProps {
 /** The request field: its words are the request, typed or heard. Enter
  *  sends them, but not while other words stand in its place (*hidden*): it
  *  takes what is typed there, and sends nothing the person cannot see, and
- *  the mark tells the shortcut so (`fieldInView`, which also reads a face that
- *  waits out of view for the window's room). While a session listens,
+ *  the mark tells the shortcut so (`fieldInView`). On a face that waits out of view for the
+ *  window's room, Enter waits with it (`panel.enter`). While a session listens,
  *  its placeholder says whether a reply is read aloud. */
 export function RequestField({ panel, className, fieldRef, hidden = false }: RequestFieldProps) {
   const ime = useImeGuard()
   const { listening, speaking } = panel
-  const placeholder = i18nT(listening ? (speaking ? 'desktopAgent.panel.status_speaking' : 'desktopAgent.panel.status_listening') : 'desktopAgent.ask')
+  const placeholder = i18nT(listening ? (speaking ? (panel.handsFree.talk ? 'desktopAgent.talk.talking' : 'desktopAgent.panel.status_speaking') : 'desktopAgent.panel.status_listening') : 'desktopAgent.ask')
   return (
     <Input
       ref={fieldRef ?? panel.fieldRef}
@@ -90,12 +90,12 @@ export function RequestField({ panel, className, fieldRef, hidden = false }: Req
       placeholder={placeholder}
       value={panel.text}
       onChange={e => {
-        panel.setText(e.target.value)
-        panel.voice.noteComposerValue(e.target.value)
+        panel.edited(e.nativeEvent, e.target.value)
+        panel.handsFree.typedIn()
       }}
       onBeforeInput={() => panel.voice.noteUserInput()}
       {...ime.bindEnter<HTMLInputElement>({
-        onEnter: () => { if (panel.fieldInView() && !panel.wordsWait) void panel.submit() },
+        onEnter: panel.enter,
       })}
       {...(hidden ? OUT_OF_VIEW : undefined)}
       tabIndex={hidden ? -1 : undefined}

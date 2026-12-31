@@ -788,6 +788,19 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         # a landed turn proves recovery worked, so the next shared death
         # starts its own count instead of inheriting one.
         runtime_death.clear_shared_deaths(slot.key)
+        # The same landed turn clears the failure streaks of the pull request watches on
+        # MCP events that wake this conversation. Looked up, never imported: with MCP
+        # events off the module is not loaded. It waits only for its mark's small journal
+        # write, bounded and only while a live watch wakes this chat, never for a row
+        # lock; a failure is logged and never fails this turn.
+        from sys import modules as _loaded
+
+        _watch_turns = _loaded.get("kiro_crew.dashboard.mcp_watch_turns")
+        if _watch_turns is not None:
+            try:
+                await _watch_turns.landed(slot)
+            except Exception:
+                logger.debug("a watch's landed turn was not noted", exc_info=True)
         # A turn that LANDED proves this session can start, so clear any
         # start-failure streak a monitoring loop bound to this slot recorded.
         # Any landed turn counts, a human's as much as a cycle's: the streak
