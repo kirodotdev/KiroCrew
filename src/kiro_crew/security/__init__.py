@@ -1214,7 +1214,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         write_protected_home_paths,
         write_protected_home_targets,
     )
-    from .paths_disk_targets import read_gate_disk_targets
+    from kiro_crew.security.paths_disk_targets import read_gate_disk_targets  # noqa: F401
     from kiro_crew.security.redaction import (  # noqa: F401
         _B64_CHUNK_RE,
         _BARE_SECRET_RUN_RE,
