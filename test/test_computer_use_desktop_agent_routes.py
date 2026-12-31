@@ -56,7 +56,6 @@ ROUTES = (
     ("POST", f"{BASE}/pause"),
     ("POST", f"{BASE}/resume"),
     ("POST", f"{BASE}/panel-input"),
-    ("POST", f"{BASE}/addressed"),
     ("GET", f"{BASE}/settings-window"),
 )
 ON = mod.Facts(computer_use_on=True, screenshots=False, speak_replies=True, preview=True)
@@ -70,6 +69,7 @@ STATE_KEYS = {
     "duplex_voice",
     "voice_input",
     "routine_due",
+    "timed_stop",
     "slot",
     "session_key",
     "run",
@@ -199,7 +199,6 @@ def _app(who: _Who, state: _State, *, macos: bool = True) -> web.Application:
     app.router.add_post(f"{BASE}/pause", mod.api_desktop_agent_pause)
     app.router.add_post(f"{BASE}/resume", mod.api_desktop_agent_resume)
     app.router.add_post(f"{BASE}/panel-input", mod.api_desktop_agent_panel_input)
-    app.router.add_post(f"{BASE}/addressed", mod.api_desktop_agent_addressed)
     app.router.add_get(f"{BASE}/settings-window", settings_window.api_desktop_agent_settings_window)
     mod.bind_desktop_agent(app, is_macos=lambda: macos)
     return app

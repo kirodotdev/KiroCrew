@@ -74,12 +74,26 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
     def unreadable(source: str) -> None:
         held.append(Holder(work_holders.UNREADABLE, source))
 
+    # A chat's turn shows at its provider, at its slot's task and at its session's
+    # task: the first one counts it. A turn with no session key always counts. A wake's
+    # task is its slot's and, under the bare slot key, its session's too, so a task is
+    # known by itself as well.
+    counted: set[str] = set()
+    seen_tasks: set[int] = set()
+
+    def turn(session_key: str, name: str) -> None:
+        if session_key in counted:
+            return
+        if session_key:
+            counted.add(session_key)
+        held.append(Holder(work_holders.TURN, name, turn=True))
+
     state = self.dashboard_state
     slot_names = work_holders.slot_names(state)
     if state is not None:
         try:
             providers = state.sessions.active_providers()
-            names = work_holders.provider_names(state.sessions, slot_names)
+            keys = work_holders.provider_sessions(state.sessions)
             # A sub-agent run's own session is sub-agent work, not a chat turn.
             runs = work_holders.subagent_providers(state.sessions)
             for provider in providers:
@@ -89,8 +103,12 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
                     continue
                 try:
                     if checker():
-                        kind = work_holders.SUBAGENT if id(provider) in runs else work_holders.TURN
-                        held.append(Holder(kind, names.get(id(provider), ""), turn=True))
+                        key = keys.get(id(provider), "")
+                        name = work_holders.session_name(key, slot_names)
+                        if id(provider) in runs:
+                            held.append(Holder(work_holders.SUBAGENT, name, turn=True))
+                        else:
+                            turn(key, name)
                 except Exception:
                     logger.warning("in-flight count: provider turn state failed", exc_info=True)
                     unreadable("provider")
@@ -100,17 +118,17 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
 
         slots = getattr(state, "_slots", None)
         if isinstance(slots, dict):
-            seen_slot_tasks: set[int] = set()
+            session_of = {name: key for key, name in slot_names.items()}
             for slot_key, slot in list(slots.items()):
                 task = getattr(slot, "task", None)
                 if task is not None:
                     marker = id(task)
-                    if marker in seen_slot_tasks:
+                    if marker in seen_tasks:
                         continue
-                    seen_slot_tasks.add(marker)
+                    seen_tasks.add(marker)
                     try:
                         if not task.done():
-                            held.append(Holder(work_holders.TURN, str(slot_key), turn=True))
+                            turn(session_of.get(str(slot_key), ""), str(slot_key))
                     except Exception:
                         logger.warning("in-flight count: dashboard slot task failed", exc_info=True)
                         unreadable("slot task")
@@ -146,9 +164,8 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
             unreadable("kas workflows")
 
     for session_key, task in list(self._session_tasks.items()):
-        if not task.done():
-            name = work_holders.session_name(session_key, slot_names)
-            held.append(Holder(work_holders.TURN, name, turn=True))
+        if id(task) not in seen_tasks and not task.done():
+            turn(str(session_key), work_holders.session_name(session_key, slot_names))
 
     sessions = self.sessions
     if sessions is not None:
@@ -441,7 +458,7 @@ def _unresumable_work(self: GatewayOrchestrator) -> int:
     reminder's send included), message run (``_cron_runs_holding``) and claimed
     run (``CronService.claimed_run_count``, a jitter wait included) is counted too, and so is every cut chat the record does not resume, whether a
     census holder names it or not. So work of a kind nothing here names waits;
-    it is never cut. One item can be counted twice: only zero lets it restart.
+    it is never cut. Only zero lets it restart.
     """
     from kiro_crew.dashboard import restart_resume
     from kiro_crew.dashboard.slot_retention import RESTORE_SLOT_BUDGET

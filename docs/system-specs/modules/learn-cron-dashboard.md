@@ -1219,7 +1219,7 @@ ran. The `wakesCrew` grouping above is unchanged: a member-captured sequence sti
 - Cron expression type: `schedule.validate_cron_expr` reads a non-string as invalid, so `PATCH /api/crons/{id}` with a number, list or object `cron` answers 400 `Invalid cron expression` and writes nothing. Pinned by `test/test_cron_patch_cron_expr_type.py`.
 - Random cron fields: croniter draws a fresh value for an `R` field (`R`, `R(0-29)`, `R/15`) on every read, so an unpinned `R 9 * * *` ran at a different minute on each check. `schedule.pin_random_cron_fields(expr, job_id)` replaces each `R` field with croniter's `H` hash of the job id (a bare `R` day of the month hashes within 1-28, a day every month has), so the expression is still accepted, the same job always gets the same pick, and two jobs with one expression can still differ. `fields.build_job` and `fields.apply_job_update` store the pick, and the store load applies it to a job already stored with `R`, so the due check, the preview and the once-a-day gate agree. A schedule change card previews an update's pick with the target job's id, and a create card shows no next run for an `R` field, since the new job's id does not exist yet. A caller comparing an incoming expression with a stored job (`onboarding_import._same_schedule` for import dedup, `apps.bridges_crons._overwritten_fields` for an app re-sync, `change_card_catalog_plans.build_preview` for a schedule update card) pins the incoming one with that job's id first, so the same `R` schedule matches. An expression without `R` (month and day names included) is unchanged. Pinned by `test/test_cron_random_field_pinned.py`.
 - Stored ack list: `store._job_from_record` loads a non-list `acked_items` (null, a number, a string, an object) as no items, as it already loads `acked_item_ids`, so a later ack builds on an empty list instead of answering 500. A list loads as stored. Pinned by `test/test_cron_acked_items_load_guard.py`.
-- History rows the routes serve: each run record stores its job's `job_name` as well as its `job_id`. A job that removed itself (a one-time job after its run, a script job whose run returned Done) keeps its runs in History on purpose, among the newest runs the index keeps, so `GET /api/crons/history` and `kirocrew cron history --all` name a run by the live job's name, else by the name the run stored (`cron_history.history_job_name`), else by its id (a row written before the field). Pinned by `test/test_cron_history_removed_job_name.py`. The three `CronHistoryStore` readers (`get_job_history`, `get_all_history`, `get_run_detail`) skip a row whose `job_name`, `summary`, `error` or `trace` is present but not a string, as they skip a line that is not JSON, because the history routes redact those fields with string scanners. The rewrite paths (trim, delete) still parse with `parse_json_object_line`, so no such row is dropped from disk. Pinned by `test/test_cron_history_non_string_text.py`. `get_all_history(job_ids=None)` serves the shared index, leaving out a row whose `job_id` or `run_id` is set to something other than a string (a `null` reads as unset), which `GET /api/crons/history` and `kirocrew cron history --all` would otherwise fail on when they name the row's job (pinned by `test/test_cron_history_all_non_string_job_id.py`); given `job_ids` it serves each job's own file merged with that job's index rows (one row per `run_id`, a row whose `job_id` or `run_id` is not a string left out, `trace` dropped, newest first by `finished_at`, filtered before paging), so a job whose runs a busier job pushed out of the capped index still lists every run its file keeps. A job id that escapes the directory or names `_index` adds no file rows. Pinned by `test/test_cron_history.py` (`test_job_filtered_history_serves_runs_that_left_the_index`) and `test/test_cron_history_non_string_text.py` (`test_a_non_string_id_row_is_left_out_of_the_job_filtered_history`). `kirocrew cron history` reads through the same three readers and applies the routes' redaction. `get_run_detail` (and `has_run_sync`, which start-up's stall breaker calls) decodes only the lines that hold the run id's text, so opening one run does not decode the other runs' traces; from the first line holding a `\u00XX` escape of one of the id's characters, and for an id with a character other than printable ASCII or with `"`, `\` or `/` from the start, every line is decoded in order, so the row served is always the first match a full scan finds. Pinned by `test/test_cron_history.py` (`test_a_run_detail_decodes_only_the_row_that_holds_its_id`, `test_a_run_detail_answers_as_a_full_scan_does`).
+- History rows the routes serve: each run record stores its job's `job_name` as well as its `job_id`. A job that removed itself (a one-time job after its run, a script job whose run returned Done) keeps its runs in History on purpose, among the newest runs the index keeps, so `GET /api/crons/history` and `kirocrew cron history --all` name a run by the live job's name, else by the name the run stored (`cron_history.history_job_name`), else by its id (a row written before the field). A row of `GET /api/crons/history` also says in `job_exists` whether its job is still stored, so the Executions view does not call a check-in deleted that the job list leaves out. Pinned by `test/test_cron_history_removed_job_name.py`. The three `CronHistoryStore` readers (`get_job_history`, `get_all_history`, `get_run_detail`) skip a row whose `job_name`, `summary`, `error` or `trace` is present but not a string, as they skip a line that is not JSON, because the history routes redact those fields with string scanners. The rewrite paths (trim, delete) still parse with `parse_json_object_line`, so no such row is dropped from disk. Pinned by `test/test_cron_history_non_string_text.py`. `get_all_history(job_ids=None)` serves the shared index, leaving out a row whose `job_id` or `run_id` is set to something other than a string (a `null` reads as unset), which `GET /api/crons/history` and `kirocrew cron history --all` would otherwise fail on when they name the row's job (pinned by `test/test_cron_history_all_non_string_job_id.py`); given `job_ids` it serves each job's own file merged with that job's index rows (one row per `run_id`, a row whose `job_id` or `run_id` is not a string left out, `trace` dropped, newest first by `finished_at`, filtered before paging), so a job whose runs a busier job pushed out of the capped index still lists every run its file keeps. A job id that escapes the directory or names `_index` adds no file rows. Pinned by `test/test_cron_history.py` (`test_job_filtered_history_serves_runs_that_left_the_index`) and `test/test_cron_history_non_string_text.py` (`test_a_non_string_id_row_is_left_out_of_the_job_filtered_history`). `kirocrew cron history` reads through the same three readers and applies the routes' redaction. `get_run_detail` (and `has_run_sync`, which start-up's stall breaker calls) decodes only the lines that hold the run id's text, so opening one run does not decode the other runs' traces; from the first line holding a `\u00XX` escape of one of the id's characters, and for an id with a character other than printable ASCII or with `"`, `\` or `/` from the start, every line is decoded in order, so the row served is always the first match a full scan finds. Pinned by `test/test_cron_history.py` (`test_a_run_detail_decodes_only_the_row_that_holds_its_id`, `test_a_run_detail_answers_as_a_full_scan_does`).
 - Idle runs: a script run that ends in `Skip()` sets the runtime-only `CronJob.idle_run`, and its history row carries `idle: true` (only when the run's status is `success`; older rows have no `idle` and read as not idle). `GET /api/crons/{id}/history?hide_idle=1` drops idle rows whose `trigger` is not `manual` before paging, so `total` counts what is shown and `idle_hidden` counts what was dropped; without the parameter every row is served and `idle_hidden` is 0. A script job's Logs tab (`JobLogsView`, `canHideIdle`) offers a **Hide idle runs** checkbox, off by default and remembered per browser under `kc-cron-logs-hide-idle`, and shows the hidden count beside it. Pinned by `test/test_cron_history_hide_idle.py` and `website/src/test/JobLogsView.hideIdle.test.tsx`.
 - Script run output: `run_script_sandboxed` returns what the script printed as `output` (absent when it printed nothing) on every outcome that reached the child's exit, and on a timeout from what the post-kill drain (`cron_script_procs._drain_after_kill`, which returns the streams) read, or, when the launcher had already exited (**Timeout** below), from what was read up to the timeout and what its pipes still held then: its stdout without the launcher's status line, then its stderr under `stderr:`, granted values scrubbed over the whole capture and each stream kept as its redacted last `_MAX_SCRIPT_OUTPUT_TAIL` chars (`cron_script_redaction._output_tail`: a cut is marked `...` within the limit and starts at a line, unless the kept end is one line longer than the limit). The gateway's script callback puts it on the runtime-only `CronJob.run_output`, reset at each run start before the jitter wait, and the run's history row carries it as its `trace` ahead of any `Done`/`Report` message, so the Logs tab's run detail shows it for a successful and a failed run alike; the row's `summary` is unchanged. An ungranted run's pipes are read as bytes, and `cron_script._script_text` reads each line whole: as UTF-8, else in the locale's encoding (`locale.getencoding`, the ANSI code page on Windows), else as UTF-8 with U+FFFD in place of what UTF-8 cannot read. A line holding both the script's UTF-8 and a program's ANSI bytes is not split; it takes the first of those reads that succeeds. A granted run is read in text mode with no encoding given: UTF-8 when the gateway runs in Python's UTF-8 mode, else the locale's encoding. Pinned by `test/test_cron_script_run_output.py` and `test/test_cron_script_output_encoding.py`.
 - Full disk: a command cron whose shell probe could not start for lack of space (`ENOSPC`, `EDQUOT`) says that the disk is full. The probe is not remembered as failed, so the next run after space is free works, and a job counts at most one such failure toward its auto-pause per `cron_script._POSIX_STRICT_RETRY_SECS`.
@@ -2907,6 +2907,10 @@ shape they were written with and the next trim applies the new retention.
 `cron_trace_cap_kb` is re-multiplied on the way in rather than copied, because the
 attribute the store compares against is in bytes. The directory decision above is
 NOT re-run — usability is a property of the filesystem, not of these caps.
+
+**A run's text keeps its messages apart.** `stream_and_collect` puts a blank line where the
+model goes on after a tool call, unless a line already ends there, so a summary does not
+run the last sentence before the call into the first one after it.
 
 **The summary cut keeps the facts (`truncate_summary`).** `append()` is the ONE
 place a summary is truncated: the run recorder in `cron.py` passes the full
@@ -5413,7 +5417,8 @@ click. The call runs after the steer RPC returns, so
 the backend already holds the steer when the rejection wakes the runner. A
 peer's, an app's, a channel's or an automation's steer leaves the card open,
 and so does a Shared Crew teammate's, who cannot decide approvals on the card
-either. A steer already consumed never settles a card opened after it, and a
+either. A hands-free phrase of the desktop agent (`meta.spoken`) leaves an approval card
+open and cancels only a question. A steer already consumed never settles a card opened after it, and a
 steer taken back after it was written leaves its card settled. The rejection
 covers the rest of the batch the card was in, and no later call: the group ends
 when the backend reports the steer read (`EVENT_STEER_CONSUMED`) and no call of
@@ -5827,20 +5832,23 @@ Contract:
   So does a `schedule` the conductor sets itself, and a pause whose step a later `wait` or an
   early request already did: its turn looks back at each step by itself, finds this one settled,
   and ends with a line when none is open. The text also has the turn `cancel` a one-time
-  `schedule` that asks only for one of its steps and is still to come.
+  `schedule` that asks only for one of its steps and is due within about a minute of it, as that
+  one stands for the same pause; one for another time stays.
   A `wait` with an `until_pid` is not kept, since it can end before its time. A person's Stop
-  of the chat calls all kept pauses off once it takes (`hold`, `drop`), one whose event already
-  waits for a running turn included; a Stop that a compaction declines leaves them (`undo`). A
-  turn that a Stop is still ending keeps nothing new (`crew_pause.stopping`). The Stop
-  answers once they are off the disk, or after 1 s (`dropped`). An event that waits in the inbox
-  already is held back from memory only: when Kiro Crew ends before the inbox takes it, the
-  wake-up can still come once after the restart.
+  of the chat calls off every kept pause that began before it, one whose event already waits
+  for a running turn included: from its first moment none starts a turn (`hold`), and once it
+  takes, its time is written down (`drop`, [channel-host](channel-host.md), "A kept pause"), so
+  that holds over a restart too. The Stop answers once that is on the disk, or after 1 s
+  (`dropped`). The jobs leave the schedules' store afterwards, and nothing waits for that. A
+  Stop that a compaction declines leaves the pauses (`undo`). A turn that a Stop is still ending
+  keeps nothing new (`crew_pause.stopping`), and one that is being stored counts from the
+  moment its `wait` ended.
   Pause all, a closed chat, a busy chat and a restart treat it as any wake-up. The text asks for
   one short line when the step is done or called off already. When it cannot be
   stored within 3.5 s (schedules are off, the chat has 20, the store refuses) the text sends
-  the conductor back to `wait`. Only a conductor's: any other chat is told to use `schedule`.
-  The agent is the one the provider runs, or the session's own record on a harness whose
-  provider names none.
+  the conductor back to `wait`. Only a chat in Conductor mode (`crew_mode.runs_crew_mode`):
+  any other is told to use `schedule`.
+  The agent, its kind, the mode and the Conductor mode stamp are the chat's own.
 - **`until_pid`** (optional int) ends the sleep when that process exits. A
   negative pid is refused; 0 and 1, which agents send when they have no process to
   watch, are taken and ignored, so the sleep runs its plain duration. The
@@ -6348,7 +6356,8 @@ this sends no `preview` and opens at once. **A page over 300px tall is refused**
 `decision_card_checks.EVIDENCE_MAX`) before anything is saved, so there is no card and no draft, and the refusal says how
 tall it is and how much to take out. A drawing is measured in its picture, at a phone's width and at a computer's, on
 every open, the second one and one without `preview` too; `DRAWN_SLACK` (8px) allows for the other fonts of the person's
-browser. A drawing with no picture cannot be measured, so it opens and scrolls inside the card. A plain page is refused
+browser. The whole drawn card is measured there too, its question and answers laid out with the tray's sizes: over
+680px (`CARD_MAX`, the tray's `OPEN_MAX_H`) and the same 8px it is refused, and the refusal says what each part takes. A drawing with no picture cannot be measured, so it opens and scrolls inside the card. A plain page is refused
 by a height worked out from its lines, with 40px allowed (`PLAIN_SLACK`). Pictures, a chart and what the answers say
 have limits of their own and are not measured. A stored card is never measured again. Tests:
 `test_decision_card_picture.py`, `test_decision_card_height.py`.
@@ -6474,7 +6483,8 @@ roll nothing back: their change stays pending for the next write.
 **Real pictures.** `images` (1 to 4 of `{path, caption? ≤ 24 units}`, a caption on each from two on) shows real
 pictures, and an answer's `picture` may be a path too. The Bot's own tool process reads each file
 (`mcp_mate_decision_cards._read_picture`: an absolute path, first through the read gate a chat's pictures use,
-`hooks.safe_read_file_bytes_nolink`, then no link; 15 MB each, 20 MB a card), so the gateway gets bytes and never opens a path a Bot wrote.
+`hooks.safe_read_file_bytes_nolink`, then no link; 15 MB each, 20 MB a card; on a shared server the Bot's own stub
+reads it, `mcp_sent_file`, see [mcp](../../architecture/mcp.md), "Files a call names"), so the gateway gets bytes and never opens a path a Bot wrote.
 `decision_card_images.take` tells each by its first bytes, refuses one over 16 million pixels from its header (the Bot is
 told to shrink it first, and to what size), and writes it
 again as a WebP of at most 6 million pixels (1 million on an answer) and 4 MB, turned as its camera says, on white, with none
@@ -6933,8 +6943,8 @@ that fills the window) the pill stands in the tray's own slot (`data-place="page
 dialogs, 6 px under the first of these on screen (`pageTitle`) and on its centre line: the Bot's name chip, the chat's title row, the
 page's title (`PageHeader`), the top bar, the window's top. Where a field or a button stands right under a page's title and none
 beside it, the pill stands beside the title, under the bar. It follows a title that moves or scrolls away, and never goes above the bar.
-What a minimized tray has to say (a list that could not be read, a refused answer) stands under the top bar too, and a pill that
-hangs stands under that.
+What a minimized tray has to say (a list that could not be read) stands under the top bar too, as a refused answer's line
+always does, and a pill that hangs stands under that.
 
 On a phone's Bots page the pill hangs under the Bot's name chip (`data-bar-hangs`) at every width, with all its
 faces. A chat's bar has little room (`fitIcon`): there the pill drops faces, the last one first, until the
@@ -6968,6 +6978,12 @@ than 420) and the card on it, so the
 cards beside it move in the same frames; a card the row's end would cut scrolls the row,
 pushing the cards on its left to the left. On a narrow phone it stands centred, an edge of the card before and
 after it showing at 0.94; on a wider one the next card stands whole beside it (`phoneRow`, `phoneCentre`).
+An open card is at most 680 px high (`OPEN_MAX_H`) and stays under the page's title. Its share of the window follows the
+window's height (`openShare`): 62% up to 640 px, 85% from 800 px on, and evenly between.
+On a phone an open card keeps the window it opened in while the browser's bars come and go (`TrayStand.openHeight`), and
+takes the new one when the phone is turned or a keyboard makes the window shorter. A drawing with a `viewBox` that
+misses that room by a little is drawn up to a tenth smaller, never smaller than on the narrowest card (`CardScroll`), so
+it shows whole; past that, and in a card with no more room than a low window gives, it scrolls at its own size.
 In a window too short for a card's answers, such as a phone on its side, the card is 336 px high
 (`OPEN_ANSWERS_H`), over the page's title too. On a phone a switch to a card further away than
 the one beside slides the whole row through the cards between, each drawn as its open face
@@ -7089,7 +7105,7 @@ eight days after the last change, when no card that old is open. They go out as 
 answer does, under the answer id `_typed`, which no Bot's answer can have: the send's `message`
 is then the answer, sent on exactly as typed after the card's tag (`decision_cards_gate.turn_text`).
 In the chat the answered card then marks none of its answers and shows the words as "Your reply"
-(`AnsweredCard`). A row whose pick is none of its answers, as a Later pressed while cards had one, shows its text. It is drawn from the row's
+(`AnsweredCard`). An answered card marks the picked answer "Chosen" and no answer "Recommended". A row whose pick is none of its answers, as a Later pressed while cards had one, shows its text. It is drawn from the row's
 `meta.decisionCardFace` (`decision_card_face.answered_face`): every part of the card's record but
 those `NOT_SHOWN` names and the answers' `send` texts, so a part a card gains later is kept with no
 change there. The same marks ride the `steer_push` and `queue_pop` frames (`frame_card_meta`), so a
@@ -7112,8 +7128,8 @@ person unless the card marks an answer `recommended`; that answer is picked firs
 the name's room. The name keeps the chip's full width and wraps to two lines before it is
 cut; a screen reader reads the whole name. A stored card longer than
 the limits still draws and can be answered. An open card grows to at most
-`min(62vh, 540px)` and the room above the row, and scrolls inside with the answer row in
-view.
+680px, its share of the window (`openShare`) and the room above the row, and scrolls inside
+with the answer row in view.
 
 An answer goes to the card's own chat and Bot from any page, whether or not that chat is
 open: the `POST /api/chat` send above. The gateway answers only into a thread it holds, so a
@@ -7126,8 +7142,11 @@ card stays in its place and says so at once: the pressed button reads "Sending�
 takes a press, and a card closed meanwhile (another card opened, Escape) says "Sending…" in
 its subtitle's place. It stays there while a newer gateway list no longer holds it. The tray
 says "Sent" only once the gateway took that card's answer. A refused card never moved: it is
-answerable again with its pick kept, and a line says why, inside the card while it stands
-open (it covers the line over the tray), else over the tray; when a newer list had
+answerable again with its pick kept, and a line says why: inside the card while it stands
+open, else under the top bar with the card's title, until it is closed or an answer is pressed.
+A tall card open beside it makes room for that line (`readPage`). In a short window the line scrolls
+inside itself, and on a phone on its side it stands over the top bar, so the card's answers stay in
+reach (`refusedBox`). When a newer list had
 dropped it, it keeps its place until the list read after the refusal says whether it is still
 open. One refused as withdrawn or already answered leaves as such a card does. The open is
 matched by `card_id` and `open_id`, so a new open of the same card shows, ready to answer.
@@ -7790,6 +7809,13 @@ not ownership evidence: only a canonical slot carrying the persisted
 as `research-notes`, and user-created canonical lookalikes such as
 `research-deadbeef`, are ordinary dashboard slots and retain remove-on-stop
 behavior.
+
+**`/goal` and the message limit.** `/goal` puts its own instructions around the goal and arms
+the loop without the authorizer, so it holds the message it built against the same
+`MAX_NUDGE_MESSAGE_CHARS`. Over it, no loop is armed, a goal that runs stays as it was, its
+stop file included, and the reply says how many characters to cut from the goal. A goal typed
+in a linked Slack thread gets this refusal in the thread too, unless replies to that thread are
+paused; the other `/goal` replies stay in the dashboard's chat.
 
 **AutoNudge owners** (`autonudge.py` and `autonudge_service/`): `AutoNudgeService`
 is defined in `autonudge.py`, which stays the import and patch surface — every name it

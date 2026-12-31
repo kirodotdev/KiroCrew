@@ -1,7 +1,8 @@
 /**
  * A decision card after it was answered, as the chat keeps it: a record of what was asked, on
  * what evidence, every answer, and the one picked. It is the open card's face with nothing to
- * press, as tall as all of it: the chat scrolls, not the card.
+ * press, as tall as all of it: the chat scrolls, not the card. It does not mark what the
+ * Bot recommended: beside the owner's pick the two read as one.
  *
  * It draws the snapshot the gateway stamped on the answer's row (`meta.decisionCardFace`), since
  * the card itself is gone once it is answered. A row without one shows its text as before.
@@ -13,7 +14,7 @@ import { Check, Trash2 } from 'lucide-react'
 import { BotFace, useBots } from './BotFace'
 import { DECLINED_ANSWER_ID, TYPED_ANSWER_ID, answerPictures, answeredPageQuery, answeredPictureUrl, cardImages, type BigReading, type CardChartData, type CardImage, type CardLook, type CardPage } from '../api/decisionCards'
 import { useOptionalTheme } from '../hooks/useTheme'
-import { PictureFace, effectInk, hasEffects, pictureGrid, pictureTile, recommendedTag, says } from './AnswerChoice'
+import { PictureFace, effectInk, hasEffects, pictureGrid, pictureTile, says } from './AnswerChoice'
 import { pressSends } from './CardActions'
 import { CardArt } from './CardFrame'
 import { CardImages } from './CardImages'
@@ -146,7 +147,6 @@ function Answered({ face, meta, ts, slotKey }: AnsweredCardProps) {
                   </span>
                 )}
                 hint={says(a)}
-                tag={a.recommended === true && <span className={recommendedTag}>{t('decisionCards.recommended')}</span>}
               />
             </li>
           ) : rows ? (
@@ -157,7 +157,6 @@ function Answered({ face, meta, ts, slotKey }: AnsweredCardProps) {
                 <span className="flex flex-wrap items-center gap-x-2 max-w-full min-w-0">
                   <span className="max-w-full break-words font-semibold">{a.label}</span>
                   {picked && <span className="text-[11px] text-text">{t('decisionCards.chosen')}</span>}
-                  {a.recommended === true && <span className={recommendedTag}>{t('decisionCards.recommended')}</span>}
                 </span>
                 {says(a) && <span data-testid="decision-answer-effect" className={`${effectInk} break-words`}>{says(a)}</span>}
               </span>
@@ -168,9 +167,7 @@ function Answered({ face, meta, ts, slotKey }: AnsweredCardProps) {
                 {picked && <Check className={`lucide-inline ${tick} mr-1`} aria-hidden />}
                 {a.label}
               </span>
-              {picked
-                ? <span className="text-[11px] text-text">{t('decisionCards.chosen')}{a.recommended === true && ` · ${t('decisionCards.recommended')}`}</span>
-                : a.recommended === true && <span className="text-[11px] text-muted">{t('decisionCards.recommended')}</span>}
+              {picked && <span className="text-[11px] text-text">{t('decisionCards.chosen')}</span>}
             </li>
           )
         })}

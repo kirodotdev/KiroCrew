@@ -2772,6 +2772,30 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   whose mark or record cannot be read are refused, each with a denial row
   ([app-kit-platform § 56](app-kit-platform.md#56-an-app-deletes-only-the-artifacts-it-created-no-seam-level)). It does not change what
   `/api/artifacts/*` admits or what the owner may delete.
+- **Widget kit.** A chat `<mcwidget>` fragment opts in with a `kc` root class
+  (`<div class="kc">…</div>`); a fragment without it renders exactly as before,
+  and only the chat widget frame (`WidgetFrame`, inline and popped out) turns the
+  kit on (`buildSrcdoc({ widgetKit })`), so artifacts, a Bot's Dashboard, a
+  report and Mochi do not. The first kit fragment loads the kit's own chunk
+  (`website/src/lib/widgetKitAssets.ts`), and the frame shows its placeholder
+  until then; a failed load builds the frame without the kit. A kit document
+  gets the stylesheet (`widgetKit.css`: type scale, spacing, components and a
+  chart palette, every rule under `.kc` in the `components` cascade layer, every
+  colour derived from the theme vars) and the `KC` runtime (`widgetKitRuntime.js`:
+  `KC.chart`, `KC.bind`, `[data-tooltip]`, `[data-tabs]`, `[data-stepper]`) as a
+  host script ahead of the fragment. Opt-in requires a case-sensitive `kc` class
+  token on a parsed element, not text in a markup example. List rows use
+  `.list-row`, without overriding Tailwind display utilities. Tooltips support
+  hover and keyboard focus inside the kit root. Tabs and steppers can occupy
+  the root itself. The runtime sends nothing to the parent,
+  stores nothing and fetches nothing; the frame's own height reporter sizes it.
+  Only a kit fragment that names `KC.chart` or `Plot.` also gets d3 and
+  Observable Plot as same-origin `<script src>` (`/vendor/d3.min.js`,
+  `/vendor/plot.umd.min.js`, emitted from the npm packages like the Tailwind
+  runtime), and its CSP `script-src` gains exactly those two files. The sandbox,
+  the origin model and `connect-src 'none'` are unchanged. A published widget
+  (`publish_sync.wrap_widget_html`) gets neither the kit nor the chart libraries
+  yet: it draws a kit fragment with Tailwind only, and a chart stays empty.
 - **A `data-action` button in an html or widget artifact fills the composer of the
   chat on the same page**, on the artifact page (Agent chat open beside it) and in
   the side panel, and never sends. Only the artifact in view may do it, not a hidden
@@ -3486,13 +3510,13 @@ the command palette and browser Back cannot discard it; `beforeunload` covers
 only a real unload. The registry needs a synchronous answer, so the guard
 refuses the exit and opens the page's async discard dialog (`useConfirm`, not
 `window.confirm`). An exit that passes a resume to the ask (the sidebar row,
-the command palette's navigate, every `useGuardedLeave` handler) is carried out
-once the discard is confirmed, after the page's other guards are asked again;
-any other exit (browser Back, a forwarded intent, a native menu entry) still
+the command palette's navigate, every `useGuardedLeave` handler, an intent
+forwarded from a popout) is carried out once the discard is confirmed, after the
+page's other guards are asked again; any other exit (browser Back) still
 needs the user to repeat it. A navigation intent forwarded from a popout ("Ask agent to
 address", timeline session links, send-to-session) runs that same check in the
 main window before `applyNavIntentInMain` stages a prefill, switches slot or
-navigates, and a refusal drops the whole intent. The append-to-open-composer
+navigates, and a refusal without that discard drops the whole intent. The append-to-open-composer
 branch leaves no page, so it does not ask. The desktop app's native
 menu entries (Settings…, About) and the Companion's "Open session" run the
 same check before they navigate; `applyNavIntentInMain` takes the check as a

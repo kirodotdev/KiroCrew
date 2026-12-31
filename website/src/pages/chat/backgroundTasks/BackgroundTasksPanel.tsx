@@ -11,6 +11,7 @@ import { CornerDownRight, Eye, FileText, Hand } from 'lucide-react'
 import type { BackgroundTask } from '../../../api/client/backgroundTasks'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { closeActivityPanel, openActivityToTool, selectSlotMessages } from '../../../store/chatSlice'
+import { COMMAND_WRAP, CommandText, CuedScrollBox } from '../../../components/chat-input/CuedScrollBox'
 import ErrorNotice from '../../../components/ErrorNotice'
 import InfoTip from '../../../components/InfoTip'
 import { Btn, PanelSectionHeader } from '../../../components/ui'
@@ -21,7 +22,7 @@ import { useFocusMode, useFocusModeOffered } from '../../../hooks/useFocusMode'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import type { ChatMessage } from '../../../types'
 import { isEndUnknown, isTaskRunning, useBackgroundTaskOutput, useBackgroundTasks, useBackgroundTasksRead, useBgQueryClient, useLiveWakeTurn } from './backgroundTasksData'
-import { StopLeftNotice, StopTaskBtn, TaskKindIcon, TaskStatusBadge, WakePausedNotice, smallBtn, stopAllTasks, taskLabel, taskRunMs, taskStopCause, useStopTask, useTick, useWakeRunning } from './BackgroundTaskParts'
+import { StopLeftNotice, StopTaskBtn, TaskKindIcon, TaskStatusBadge, WakePausedNotice, smallBtn, stopAllTasks, taskLabel, taskRunMs, taskStopCause, useStopTask, useTaskCommands, useTick, useWakeRunning } from './BackgroundTaskParts'
 import { pendingWakeApproval, promptBeforeTool } from './wakeTurns'
 import { clearTaskFocus, useTaskFocus } from './taskFocus'
 import { useDockRestore } from './dockHidden'
@@ -92,10 +93,12 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   )
 }
 
-const TaskCard = memo(function TaskCard({ slot, task, now, prompt, approvalToolCallId, outputOpen, onToggleOutput, onStop, onJump, cardLoaded, reveal, stopping }: {
+const TaskCard = memo(function TaskCard({ slot, task, now, command, prompt, approvalToolCallId, outputOpen, onToggleOutput, onStop, onJump, cardLoaded, reveal, stopping }: {
   slot: string
   task: BackgroundTask
   now: number
+  /** The whole command a shell task runs, when the chat holds it (`taskCommand`). */
+  command: string | null
   prompt: string | null
   approvalToolCallId: string | null
   outputOpen: boolean
@@ -132,6 +135,11 @@ const TaskCard = memo(function TaskCard({ slot, task, now, prompt, approvalToolC
           </Btn>
         )}
       </div>
+      {command && (
+        <CuedScrollBox testId="background-task-command" label={i18nT('pages.chat.backgroundTasks.kind_shell')} className={`max-h-56 rounded-md bg-bg-hover px-2 py-1.5 font-mono text-[11px] leading-4 text-text whitespace-pre-wrap ${COMMAND_WRAP}`}>
+          <CommandText text={command} />
+        </CuedScrollBox>
+      )}
       <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px]">
         {ms !== null && <Field label={i18nT('pages.chat.backgroundTasks.run_time')}><span className="font-mono tabular-nums">{fmtElapsed(ms, { wholeSeconds: true })}</span></Field>}
         {task.exit_code !== null && (
@@ -197,6 +205,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
   // stopped, and the gateway stops only a turn the agent started for a job.
   const stopAll = useMutation({ mutationFn: () => stopAllTasks(slot ?? '', true), networkMode: 'always' }, client)
   const tasks = useMemo(() => list?.tasks ?? [], [list])
+  const commands = useTaskCommands(slot, tasks)
   const running = tasks.filter(isTaskRunning)
   const ended = tasks.filter(t => !isTaskRunning(t))
   const now = useTick(running.some(t => !isEndUnknown(t)))
@@ -253,6 +262,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false, onClose
       slot={slot}
       task={t}
       now={now}
+      command={commands.get(t.id) ?? null}
       prompt={promptBeforeTool(messages, t.tool_call_id)}
       approvalToolCallId={approval?.taskId === t.id ? approval.toolCallId : null}
       outputOpen={openOutput === t.id}

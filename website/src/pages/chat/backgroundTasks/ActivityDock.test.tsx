@@ -22,6 +22,7 @@ vi.mock('../../../api/client', () => ({
 
 import { api } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
+import { sanitizeLlmOutput } from '../../../utils/sanitize'
 import ActivityDock from './ActivityDock'
 import BackgroundTasksPanel from './BackgroundTasksPanel'
 import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks, useBackgroundTaskForToolCall, useBackgroundTasks, useLiveWakeTurn } from './backgroundTasksData'
@@ -680,5 +681,127 @@ describe('BackgroundTasksPanel', () => {
     await flush()
     expect(api.backgroundTaskCancel).not.toHaveBeenCalled()
     expect(api.backgroundTaskCancelAll).not.toHaveBeenCalled()
+  })
+})
+
+describe('the command a task runs', () => {
+  const ENV_JOB = 'gh pr checks 1234 --watch --interval 60'
+  const ENV_CMD = [
+    'export PATH=$HOME/.local/bin/shim:$HOME/.local/share/fnm/node-versions/v24.24.0/installation/bin:$PATH',
+    'export NODE_OPTIONS=--max-old-space-size=8192',
+    'export npm_config_cache=$HOME/.cache/npm',
+    'export GH_PAGER=cat',
+    ENV_JOB,
+  ].join(' && ')
+  const LOOP_JOB = 'npx playwright test --grep @smoke --retries 0'
+  const LOOP_CMD = `cd /srv/build/worktrees/release-candidate-integration-merge/packages/dashboard-website/test/end-to-end/playwright/specs/background-tasks/nightly; for i in $(seq 1 30); do ${LOOP_JOB} && break; sleep 60; done`
+  // The gateway sends a task's name as one line cut at 200 characters.
+  const cut = (command: string) => command.slice(0, 200)
+  const row = (command: string, id = 'toolu_1') => ({ role: 'tool', content: 'Tool: execute_bash', cls: '', meta: { tool_call_id: id, input: JSON.stringify({ command }, null, 2) } })
+  const logEntry = (input: string) => ({ type: 'tool', text: 'execute_bash', tool_call_id: 'toolu_1', input })
+  // The saved transcript row (a reload) and the live tool log (the turn that ran it).
+  const SHAPES = [
+    { shape: 'an env-var prefix', command: ENV_CMD, job: ENV_JOB, chat: { messages: [row(ENV_CMD)] } },
+    { shape: 'a cd and a loop', command: LOOP_CMD, job: LOOP_JOB, chat: { toolLog: [logEntry(JSON.stringify({ command: LOOP_CMD }, null, 2))] } },
+  ]
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: false })
+    vi.setSystemTime(NOW)
+    vi.clearAllMocks()
+    vi.mocked(api.backgroundTasks).mockReset()
+    vi.mocked(api.backgroundTaskCancel).mockReset().mockResolvedValue({ results: [] })
+    vi.mocked(api.backgroundTaskCancelAll).mockReset().mockResolvedValue({ results: [] })
+    localStorage.clear()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    localStorage.clear()
+    clearWakeTurn(SLOT)
+  })
+
+  it.each(SHAPES)('the side panel card shows the whole command behind $shape', async ({ command, job, chat }) => {
+    expect(cut(command)).not.toContain(job)
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ description: cut(command) })]))
+    mount(<BackgroundTasksPanel slot={SLOT} />, false, new QueryClient(), chat as never)
+    await flush()
+    expect(screen.getByTestId('background-task-command').textContent).toBe(command)
+  })
+
+  it.each(SHAPES)('the bar row\'s hover title holds the whole command behind $shape', async ({ command, chat }) => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ description: cut(command) })]))
+    mount(<ActivityDock slot={SLOT} showSubagents showTasks />, false, new QueryClient(), chat as never)
+    await flush()
+    expect(screen.getByTestId('background-task-row-name').getAttribute('title')).toBe(`${cut(command).trim()}\n${command}`)
+  })
+
+  it('keeps a written name and shows the command it stands for', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ description: 'Watch the PR checks' })]))
+    mount(<><ActivityDock slot={SLOT} showSubagents showTasks /><BackgroundTasksPanel slot={SLOT} /></>, false, new QueryClient(), { messages: [row(ENV_CMD)] } as never)
+    await flush()
+    const card = screen.getByTestId('background-task-card')
+    expect(card.textContent).toContain('Watch the PR checks')
+    expect(screen.getByTestId('background-task-command').textContent).toBe(ENV_CMD)
+    expect(screen.getByTestId('background-task-row-name').getAttribute('title')).toBe(`Watch the PR checks\n${ENV_CMD}`)
+  })
+
+  it('draws a hidden character in the command as its code, in the bar\'s title and the card', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ description: 'Tail the log' })]))
+    mount(<><ActivityDock slot={SLOT} showSubagents showTasks /><BackgroundTasksPanel slot={SLOT} /></>, false, new QueryClient(), { messages: [row('tail -f app\u202e.log')] } as never)
+    await flush()
+    expect(screen.getByTestId('background-task-row-name').getAttribute('title')).toBe('Tail the log\ntail -f app[U+202E].log')
+    expect(screen.getByTestId('background-task-command').textContent).toBe('tail -f app[U+202E].log')
+  })
+
+  it('masks a credential in the command as the name is masked, in the bar\'s title and the card', async () => {
+    // Assembled at run time, so no source line holds a whole credential-shaped literal.
+    const token = `${['xox', 'b-'].join('')}1234567890-abcdefghij`
+    const masked = sanitizeLlmOutput(`SLACK_TOKEN=${token} ./notify.sh`)
+    expect(masked).not.toContain(token)
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ description: 'Notify the channel' })]))
+    mount(<><ActivityDock slot={SLOT} showSubagents showTasks /><BackgroundTasksPanel slot={SLOT} /></>, false, new QueryClient(), { messages: [row(`SLACK_TOKEN=${token} ./notify.sh`)] } as never)
+    await flush()
+    expect(screen.getByTestId('background-task-command').textContent).toBe(masked)
+    expect(screen.getByTestId('background-task-row-name').getAttribute('title')).toBe(`Notify the channel\n${masked}`)
+  })
+
+  it('reads the saved input when the live copy does not parse, past a newer row with none', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ description: cut(ENV_CMD) })]))
+    // A replayed row reuses the call's id and carries no input.
+    const replayed = { role: 'tool', content: 'Tool: execute_bash', cls: '', meta: { tool_call_id: 'toolu_1' } }
+    mount(<BackgroundTasksPanel slot={SLOT} />, false, new QueryClient(), {
+      messages: [row(ENV_CMD), replayed],
+      toolLog: [logEntry(JSON.stringify({ command: ENV_CMD }).slice(0, 120))],
+    } as never)
+    await flush()
+    expect(screen.getByTestId('background-task-command').textContent).toBe(ENV_CMD)
+  })
+
+  it('reads an earlier saved command past a newer empty input for the same call', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ description: cut(ENV_CMD) })]))
+    const approved = { role: 'tool', content: 'Approved: execute_bash', cls: '', meta: { tool_call_id: 'toolu_1', input: '' } }
+    mount(<BackgroundTasksPanel slot={SLOT} />, false, new QueryClient(), {
+      messages: [row(ENV_CMD), approved],
+    } as never)
+    await flush()
+    expect(screen.getByTestId('background-task-command').textContent).toBe(ENV_CMD)
+  })
+
+  it('draws a short command under its own name in the bar\'s title, and in the card\'s box', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ description: 'npm run build' })]))
+    mount(<><ActivityDock slot={SLOT} showSubagents showTasks /><BackgroundTasksPanel slot={SLOT} /></>, false, new QueryClient(), { messages: [row('npm run build')] } as never)
+    await flush()
+    const name = screen.getByTestId('background-task-row-name')
+    expect(name.textContent).toBe('npm run build')
+    expect(name.getAttribute('title')).toBe('npm run build\nnpm run build')
+    expect(screen.getByTestId('background-task-command').textContent).toBe('npm run build')
+  })
+
+  it('keeps the name alone as the title when the chat does not hold the call', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ description: cut(ENV_CMD) })]))
+    mount(<><ActivityDock slot={SLOT} showSubagents showTasks /><BackgroundTasksPanel slot={SLOT} /></>, false, new QueryClient())
+    await flush()
+    expect(screen.getByTestId('background-task-row-name').getAttribute('title')).toBe(cut(ENV_CMD).trim())
+    expect(screen.queryByTestId('background-task-command')).toBeNull()
   })
 })

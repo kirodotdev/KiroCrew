@@ -231,6 +231,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _discard_failed_prompt,
         _ended_well,
         _join_continued,
+        _paragraph_break,
         _without_retried_stalls,
         retry_refused_model,
         stream_and_collect,

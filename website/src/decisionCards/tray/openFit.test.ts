@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { GAP, OPEN_ANSWERS_H, OPEN_MAX_H, OPEN_TOP_ROOM, OPEN_W, PEEK_SCALE, RIDER, TRAY_PAD, TRAY_SIDE } from './constants'
-import { openGeometry, phoneCentre, phoneRow, pinOffset, type PageRead } from './openFit'
+import { openGeometry, phoneCentre, phoneRow, pinOffset, readPage, refusedBox, type PageRead } from './openFit'
 
 // Every size the open card derives from the tray's area, one row per page change. The page
 // here is a 1280 px window whose area is 920 px wide at x 360; the numbers follow the tray's
@@ -38,9 +38,53 @@ describe('the open card\'s geometry, derived from the tray\'s area', () => {
     expect(g.room).toBeLessThanOrEqual(OPEN_MAX_H)
   })
 
+  // A phone's window, its browser's bars taken off, and the tray's place in it; the card holds more than fits.
+  const phoneOf = (viewW: number, viewH: number) => page({ areaLeft: 0, areaRight: viewW, areaInner: viewW - 2 * TRAY_SIDE, trayLeft: TRAY_SIDE, trayWidth: viewW - 2 * TRAY_SIDE, narrow: true, viewW, viewH, trayBottom: viewH - 40, mainTop: 0, titleBottom: 42, faceH: 2000 })
+  it.each([
+    ['a low phone: as before, the page stays in sight', 359, 460, 336],
+    ['a phone with large text: as before', 466, 597, 597 * 0.62],
+    ['the last low window', 390, 640, 640 * 0.62],
+    ['390x844 without its browser\'s bars', 390, 664, 664 * 0.6545],
+    ['between', 430, 740, 740 * 0.76375],
+    ['360x800', 360, 800, 680],
+    ['430x932', 430, 932, 680],
+  ])('its height follows the window\'s: %s', (_name, w, h, want) => {
+    const p = phoneOf(w, h), g = openGeometry(p, null)
+    const under = p.trayBottom - TRAY_PAD.bottom - 42 - OPEN_TOP_ROOM + RIDER.openTop
+    expect(g.H).toBeCloseTo(Math.min(want, under), 6)
+  })
+
+  it('no height of the window makes the card jump', () => {
+    const at = (h: number) => openGeometry(phoneOf(390, h), null).H
+    for (let h = 400; h < 900; h++) {
+      const grew = at(h + 1) - at(h)
+      expect(grew).toBeGreaterThanOrEqual(0)
+      expect(grew).toBeLessThan(2.5)
+    }
+  })
+
   it('stays under a pinned prompt opened out over the page', () => {
     const p = page({ mainTop: 42, viewH: 600, trayBottom: 580, faceH: 2000, titleBottom: 320 })
     expect(p.trayBottom - TRAY_PAD.bottom - openGeometry(p, null).H).toBeGreaterThanOrEqual(320)
+  })
+
+  it('stays under the line about another card\'s refused answer, in a short window too', () => {
+    const line = document.body.appendChild(document.createElement('div'))
+    onTestFinished(() => { line.remove() })
+    line.dataset.refusedNotice = ''
+    line.getBoundingClientRect = () => new DOMRect(0, 52, 320, 83)
+    const short = (notice?: HTMLElement) => ({ ...readPage(document.body, false, null, notice), mainTop: 42, viewH: 390, trayBottom: 376, faceH: 2000 })
+    const g = openGeometry(short(line), null)
+    expect(376 - TRAY_PAD.bottom - g.H + RIDER.openTop).toBeGreaterThanOrEqual(135)
+    expect(g.room).toBe(g.H)
+    // Only the tray's own line counts, whatever an element on the page calls itself.
+    expect(readPage(document.body, false)).toMatchObject({ titleBottom: null, noticeBottom: undefined })
+    expect(openGeometry(short(), null).H).toBe(OPEN_ANSWERS_H)
+  })
+
+  it.each([390, 430, 479, 480, 560, 640])('a window %i px high: under that line at its tallest an open card keeps the room a long question and its answers need', viewH => {
+    const box = refusedBox(viewH)
+    expect(openGeometry(page({ mainTop: 42, viewH, trayBottom: viewH - 26, faceH: 2000, noticeBottom: box.top + box.maxHeight }), null).H).toBeGreaterThanOrEqual(260)
   })
 
   it('a phone on its side: a card has the height its answers need, over the page\'s title, and no more than the window has', () => {

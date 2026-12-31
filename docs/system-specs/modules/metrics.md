@@ -1763,9 +1763,16 @@ child counts once, in that session. `cost_breakdown` therefore carries
 `credits_subagents` beside each session's `credits`, and a window `credits_subagents`
 beside its `credits`, summed over every session of the window, not only the listed
 ones, through `telemetry_subagent_credits.subagent_credit_parts(slots)`. A row's slot
-is mapped to the name its crew log is filed under (`chat_utils.crew_log_slots_for`, the
-first name with a unit), since a cron row says `cron:<job>` while its log says
-`cron-<job>`. The fold is read with `read_slot_projection(..., "usage", cold=False)`, so
+is mapped to the names its crew logs are filed under (`chat_utils.crew_log_slots_for`),
+since a cron row says `cron:<job>` while its log says `cron-<job>`. Outside cron every
+name with a unit is read and summed, since a workflow result tab published for a chat
+files its own log beside the chat's; a cron key reads only its first name with a unit.
+A per-run key with a live tab or persisted `cron_run: tab` marker never falls back to
+its job tab's log, even when its own log has no units. Runs delivered to the job chat
+still resolve to the job log, whose part is claimed once in caller order. Existence
+checks use `projection.session_units_for_slot`, not succession ordering, so they do
+not read every retained unit's opening record. A log whose last fold was too big
+to keep (`slot_fold_over_ceiling`) reads `null` and is not primed again. The fold is read with `read_slot_projection(..., "usage", cold=False)`, so
 a polled request never folds a session cold: a cell with nothing warm asks one
 `slot_prime.schedule`, and while that prime is queued or running the answer is left out
 of the cache, since the shard fingerprint cannot see the prime land. Several rows can
@@ -2082,6 +2089,42 @@ correct value, not a gap. Webhook-session rows are currently unstamped and
 therefore invisible to app callers; if webhook sessions gain app ownership,
 that write site must stamp too. Same independence from the
 `telemetry.enabled` switch as the context trace.
+
+**One chat's spend since its first turn.** `handlers/telemetry_chat_spend.py` serves
+`GET /api/usage/chat-spend?slot=<session key>` to the Crew log tab's Spend section
+(`pages/chat/ChatSpendSection.tsx`). It reads the same per-turn rows with no window,
+through `usage_rows.slot_rows` (the walk under `slot_turn_rows`): from one day before
+the second a `chat-<seq>-<epoch>` key names, or ten years back for a key that names
+none, so a total covers every turn since the chat began, across resets, model switches
+and compactions, which the crew-log `usage` fold does not. `slot_rows` passes each
+whole row to its predicate so the reader also matches the persisted `transcript`
+identity, using the live tab's `slot_history_key` when available and falling back to
+name-only resolution by `slot_transcript_key` only when it is absent. The tab's
+`linked_session_key` is normalized alongside it. A reused tab name therefore does
+not include an old conversation's transcript when the live transcript differs.
+Thus an ordinary dashboard tab named `slack_notes` includes its
+`dashboard:slack_notes` transcript even though its name resembles a channel stem.
+A named link such as `planning` resolves to `dashboard:planning`; a namespaced link
+is already a transcript key. Thus a workflow result tab and its originating chat
+include the same transcript's rows, while older rows still match their slot keys
+through `spend_key_for_slot` and the linked chat's bare name. A linked `cron:<job>`
+takes a run's `cron:<job>:<run>` rows only when the run has neither its own live tab
+nor a persisted `cron_run: tab` marker. The unit is
+`cost_breakdown`'s choice: `usd` only when the chat's turns billed dollars and no
+credits (`usage_cost._billed`). A chat billed in both is the credits view with its
+dollars beside it: `usd` holds the dollar total and each split row its own `usd`, so
+every turn is counted once and every amount has a row. Each amount is kept by the
+Spend tab's own rule for its view (`usage_cost._skip_spend_row`): a turn is counted
+when either view keeps it, a row neither view keeps is dropped, and models and purposes are named as the Spend tab names them. The response
+carries `credits`, `turns`, `credits_subagents` (the crew-log fold parts of every row
+key the chat's turns carry, summed; `None` when none was reported) with `subagents_pending` while a first read of any of those folds is in flight, the measured part shown meanwhile (the
+section asks again each second until it lands), the four token sums with
+`tokens_reported`, and `by_model`, `by_agent` and `by_purpose` ranked by `rank_spend`,
+every row of each. The route is dashboard-only: an app caller is refused with `404`
+and SEL-audited, as the context trace refuses one. The project (sidebar folder) roll-up
+the Spend tab's Folder grouping shows is not part of this answer. Turn-end and manual
+spend refreshes use `refreshDashboardReads`: a refresh during an in-flight read owes
+one more read after it settles, including during the first fetch.
 
 **Where it renders.** The breakdown is a **per-session side-panel tab**
 (`ViewKind` `context`, opened from the panel's `+` menu directly under Logs), not
@@ -3502,6 +3545,10 @@ Shared attributes (`metrics/usage_attrs.py`):
 | `kirocrew.app.present` | counter | `app` and `entity_version`, as on `kirocrew.app.installed`; `status`: `enabled` / `disabled` / `other`; `backend`: `none` (the manifest runs no `backend.entryPoint`), `running` / `stopped` (this gateway's tracked process), `other` | once per installed app per UTC day, from the gateway's background task `metrics/app_present.py`: first pass 10 minutes after start, then a check hourly and just after each UTC midnight; the day last recorded is the stamp `app_present_last_sent` beside the beacon's, so restarts the same day record once. While a network destination is attached the stamp is written when an export that carried the rows succeeds (`app_present.watch_exporter`, set on each network exporter by `provider._build_otlp_reader`), so a lost export is recorded again on the next hourly pass the same day, up to `MAX_PASSES_PER_DAY` passes, the last of which stamps at once; with no network destination it is written at once. No pass and no stamp while the recorder is off. Never on a request path |
 | `kirocrew.app.opened` | counter | `app` and `entity_version`, resolved on the server from the app's name as on `kirocrew.app.installed` (never a version the page sent); `surface`: `page` / `popout` / `desktop` / `shortcut` / `other` | **owner views only**: `POST /api/telemetry/app-view` (`event=opened`), owner-gated like `ui-control`, once per mount of an app's page (`useAppViewMetrics`), once per Library `openCommand` launch (`desktop`), and once per press of one of the app's `desktop.shortcuts` that the desktop shell delivers (`shortcut`, `website/electron/app-window-host.js`; an app whose windows load from another crew is not reported). A non-owner's tabs are not counted, and neither are a Shared Crew teammate's: the gate admits them, but the route answers `204` without recording unless `is_host_owner_dashboard_request`. Unlike `session.started` |
 | `kirocrew.app.foreground_time` | counter, unit `s` | `app` and `entity_version` as on `opened`; `surface`: `page` / `popout` / `other`; `duration`: the span's bucket, `le_10s` / `le_1m` / `le_5m` / `le_15m` / `le_1h` / `le_4h` / `gt_4h` / `other` | **owner views only**: the same route (`event=foreground`), once per span the page was visible (Page Visibility, and not behind another Crew's pane: `useLocalCrewHidden`), sent when it ends (hidden, another Crew in front, a zero-size viewport such as a `display:none` remote Crew pane frame, unmount, `pagehide`) with `keepalive`; adds the span's whole seconds, cut to 24 h; a span under 1 s adds nothing. A tab that is killed or crashes before `pagehide` sends nothing for its last span, so this undercounts and never overcounts |
+| `kirocrew.app.active` | counter | `app` and `entity_version` as on `kirocrew.app.installed`; `use`: `first` (the first day this home counted the app) / `again` | at most once per app per UTC day, when the app is opened or shown, or a session or turn of its own runs (`metrics/app_days.py`), so a sum over one day is the number of installs that used the app |
+| `kirocrew.app.viewer_active` | counter | `app`, `entity_version` | at most once per app per UTC day, on the owner's view of it (the `app.opened` and `app.foreground_time` sites) |
+| `kirocrew.app.active_week` | counter | `app`, `entity_version` | at most once per app per ISO week (Monday, UTC) of use |
+| `kirocrew.app.turns` | counter | `app`, `entity_version`; `outcome`: the `kirocrew.turn.completed` values | `emit_turn_duration`, for every finished turn of a session with a trusted `owning_app`, with or without a duration; also a dashboard turn that ends without a completion event and is not replayed (`_count_abnormal_app_turn`, at teardown). An abnormal end that queues a replay is not counted; the replay is. Side Chat and reply-thread turns are not counted, as they carry no `owning_app` |
 | `kirocrew.channel.message.received` | counter | `channel`, `admitted`, `automation` | `run_channel_turn`, once admission decides |
 | `kirocrew.approval_mode.turns` | counter | `mode`: `normal` / `trust_reads` / `approve_for_me` / `trust` / `yolo` / `other` | each admitted dashboard chat turn, in `_turn_dispatch_gates` beside the composition counters, so a refused dispatch is not counted. `mode` is the approval mode picked for that turn, read in the tool gate's order (`_turn_approval_mode`): `normal` for a Dashboard card's turn, which takes no grant, then `yolo` when a live grant reaches the chat, `trust` (the person's Trust or a live scoped grant), `trust_reads`, `approve_for_me` while the person's Approve for me pick is on and the engine supports it (the owner check is not re-run here, since its profile part reads files, so a turn that check holds off still counts as `approve_for_me`), else `normal`; `other` when the mode could not be read. A turn that passes the gates again (a refusal retry, a recovery, a replay) is counted again, as the composition counters beside it are. A turn in a channel-only session has no dashboard chat and is not counted |
 | `kirocrew.ui.control.clicked` | counter | `control` (8 values) | `POST /api/telemetry/ui-control`, owner only, from the dashboard's option chips, question card and follow-up card |
@@ -3516,7 +3563,7 @@ Shared attributes (`metrics/usage_attrs.py`):
 Recording is an in-memory add after the measured action commits, and a recording
 failure never changes that action's result.
 
-The attributes above are what the emit sites pass. The nine `kirocrew.app.*` lifecycle, session,
+The attributes above are what the emit sites pass. The thirteen `kirocrew.app.*` lifecycle, session,
 run-time, credits, presence and view rows, the `kirocrew.onboarding.step` row and the `kirocrew.tips.feedback`, `kirocrew.feature_video.status` and `kirocrew.milestone.*` rows are the behavioral metrics (`BEHAVIORAL_METRICS` in `metrics/behavioral_metrics.py`, a
 subset of `PRODUCT_METRICS`). On the live provider `MetricsRecorder` creates them on
 a second meter with scope `kiro.crew` (every other metric uses `kiro_crew`) and
@@ -3526,6 +3573,15 @@ reshapes their attributes on the way in, so every sink sees: `Feature` (`tips`,
 `milestone` / `app` / `step`. Other keys are kept. The reshape renames keys and adds constants only,
 so it cannot add a value the emit site did not close. A collector can then admit
 user behavior by scope with no per-metric rule.
+
+The once-per-period app rows keep their dates in the owner-only
+`metrics_app_days.json` under the data home, keyed by the app's local name, which
+never leaves the machine. Nothing is written or sent while usage data is off, and
+a point is sent only after its date is on disk, so a lost write or export
+undercounts. An install off UTC or restored from a backup follows the same limits
+as [feature days](#feature-days). Two uses on either side of midnight UTC that
+leave in one export are one delta point of value 2, which a reader of sums reads
+as two installs. Two gateways on one data home can each count the same day.
 
 ### Recommendation attribution
 

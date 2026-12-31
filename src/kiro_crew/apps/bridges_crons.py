@@ -1314,12 +1314,29 @@ async def reconcile_app_crons_for_execution(cron_service: Any) -> list[str]:
         _judge_job_owners, cron_owner_names if owners_known else None
     )
 
-    def _record_unreadable(name: str) -> bool:
+    def _has_record(name: str) -> bool:
         from kiro_crew.apps.manager import app_enabled_state
 
-        return (
-            Path(name).name == name and not name.startswith(".") and app_enabled_state(name) is None
-        )
+        if Path(name).name != name or name.startswith("."):
+            return False
+        enabled = app_enabled_state(name)
+        if enabled is None:
+            return True
+        # Written after the listing: judged as a listed app is (``_judge_job_owners``).
+        return enabled and not _cron_restore_denied(name)
+
+    def _not_orphaned(names: list[str]) -> set[str]:
+        """Those with a record after all, or whose cut update is still open.
+
+        An update another process runs clears its own record once the app's is written, so
+        the app's is looked at last: one that ends just now is seen on one of the two sides.
+        """
+        if not names:
+            return set()
+        from kiro_crew.apps.interrupted_updates import recorded_updates
+
+        open_updates = recorded_updates()
+        return {n for n in names if n in open_updates or _has_record(n)}
 
     async def _pause_app_crons(name: str) -> int:
         owner = f"app:{name}"
@@ -1345,10 +1362,11 @@ async def reconcile_app_crons_for_execution(cron_service: Any) -> list[str]:
     # unlisted: never an orphan. Admission cannot be confirmed without the
     # record, so a denied owner's jobs are paused rather than removed: nothing
     # fires (the timer runs enabled jobs only, and a repaired record re-enables
-    # nothing) and the person's job settings survive. A readable record is an
-    # ordinary owner below.
+    # nothing) and the person's job settings survive. A readable record of an app
+    # that is off or may not run is an ordinary owner below.
+    # So is one whose killed update could not be undone yet (``apps.interrupted_updates``).
     candidates = sorted(cron_owner_names - installed_names)
-    unreadable = await asyncio.to_thread(lambda: {n for n in candidates if _record_unreadable(n)})
+    unreadable = await asyncio.to_thread(_not_orphaned, candidates)
     for app_name in candidates:
         if app_name in unreadable:
             if await asyncio.to_thread(_cron_restore_denied, app_name):

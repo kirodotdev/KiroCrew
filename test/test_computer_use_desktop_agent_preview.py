@@ -23,7 +23,7 @@ from kiro_crew.dashboard.handlers import computer_use_desktop_agent as mod
 from kiro_crew.edition_locks import effective_previews
 
 OWNER = "owner-subject"
-NEW_ASKS = ("summon", "ask", "addressed")
+NEW_ASKS = ("summon", "ask")
 
 
 @pytest.fixture

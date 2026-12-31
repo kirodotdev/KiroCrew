@@ -51,6 +51,7 @@ from kiro_crew.config.loader import workspace_dir_for
 from kiro_crew.monitoring.limits import validate_runtime_secs
 from kiro_crew.monitoring.models import (
     MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
+    MAX_NUDGE_MESSAGE_CHARS,
     MONITOR_REPLACE_IN_FLIGHT,
     MONITOR_STATE_VERSION,
     MonitorCreationSurface,
@@ -924,8 +925,8 @@ async def authorize_and_update_nudge(
     if message is not None:
         if not isinstance(message, str):
             return _deny("message must be a string", 400)
-        if len(message) > 8000:
-            return _deny("message too long (max 8000 chars)", 400)
+        if len(message) > MAX_NUDGE_MESSAGE_CHARS:
+            return _deny(f"message too long (max {MAX_NUDGE_MESSAGE_CHARS} chars)", 400)
         # A client that RE-SUBMITS the served projection has not edited the message, so
         # applying it would destroy the stored instruction with no error and no warning.
         try:
@@ -1577,8 +1578,8 @@ async def authorize_and_add_nudge(
             return _slack_routable() and not is_restricted(slot_key)
 
         admission_check = _slack_admission
-    if len(message) > 8000:
-        return _deny("message too long (max 8000 chars)", 400)
+    if len(message) > MAX_NUDGE_MESSAGE_CHARS:
+        return _deny(f"message too long (max {MAX_NUDGE_MESSAGE_CHARS} chars)", 400)
     if monitor is None:
         get_by_slot = getattr(svc, "get_by_slot", None)
         existing = get_by_slot(slot_key) if callable(get_by_slot) else None

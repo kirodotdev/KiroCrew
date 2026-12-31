@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 from real_adapter_gate import require_real_adapter
 
+from kiro_crew import platform_compat
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,33 +44,56 @@ import engine_root  # noqa: E402
 import fake_service  # noqa: E402
 
 #: The driver's own bounds add up to about 570 s (spawn, session, turn, kill), and
-#: its process deadline is half this file's timeout.
+#: its process deadline is half this file's timeout. The load scenario runs two
+#: engines in turn, about 1,200 s, so it gets twice both.
 DRIVER_DEADLINE_SECS = 600.0
-#: One worker holds the file, so every check reads the same single engine run.
+
+
+def _deadline(scenario: str) -> float:
+    """The driver's process deadline: the load scenario runs two engines in turn."""
+    return DRIVER_DEADLINE_SECS * (2.0 if scenario == "load" else 1.0)
+
+
+#: One worker holds the file, so the checks of a scenario all read its one engine run.
 pytestmark = [
     pytest.mark.timeout(2 * DRIVER_DEADLINE_SECS),
     pytest.mark.xdist_group("kas-real-engine"),
 ]
 
-_RUN: dict = {}
+_RUNS: dict[str, dict] = {}
 
 
-def _run(tmp_path_factory: pytest.TempPathFactory) -> dict:
-    """One driver run for the whole file; a failed run fails every later test at once."""
-    if "failed" in _RUN:
-        pytest.fail(f"the shared driver run failed: {_RUN['failed']}")
-    if _RUN:
-        return _RUN
+def _stop(driver: subprocess.Popen) -> tuple[str, str]:
+    """Kill the driver and everything it started, then reap it.
+
+    The engines start in sessions of their own, so a group kill would miss them:
+    the descendants are read from one snapshot before anything is killed.
+    """
+    for pid in [driver.pid, *platform_compat.process_descendants(driver.pid)]:
+        try:
+            platform_compat.kill_pid(pid, platform_compat.SIGKILL)
+        except OSError:
+            pass
+    return driver.communicate(timeout=FALLBACK_TIMEOUT_SECS)
+
+
+def _run(tmp_path_factory: pytest.TempPathFactory, scenario: str = "plain") -> dict:
+    """One driver run per scenario; a failed run fails that scenario's later tests at once."""
+    run = _RUNS.setdefault(scenario, {})
+    if "failed" in run:
+        pytest.fail(f"the shared {scenario} driver run failed: {run['failed']}")
+    if run:
+        return run
     try:
-        _RUN.update(_drive(tmp_path_factory))
+        run.update(_drive(tmp_path_factory, scenario))
     except BaseException as exc:
         if not isinstance(exc, pytest.skip.Exception):
-            _RUN["failed"] = f"{type(exc).__name__}: {exc}"[:500]
+            run["failed"] = f"{type(exc).__name__}: {exc}"[:500]
         raise
-    return _RUN
+    return run
 
 
-def _drive(tmp_path_factory: pytest.TempPathFactory) -> dict:
+def _drive(tmp_path_factory: pytest.TempPathFactory, scenario: str) -> dict:
     # Absolute, because the driver runs in the scratch directory, not the checkout.
     configured = os.environ.get(engine_root.ENGINE_ROOT_ENV, "")
     if configured:
@@ -81,7 +105,7 @@ def _drive(tmp_path_factory: pytest.TempPathFactory) -> dict:
         install="python test/kas_real/engine_root.py install <root>, then set "
         f"{engine_root.ENGINE_ROOT_ENV}=<root>",
     )
-    root = tmp_path_factory.mktemp("kas-real")
+    root = tmp_path_factory.mktemp(f"kas-real-{scenario}")
     home, crew, kiro, work = root / "home", root / "crew", root / "kiro", root / "work"
     for path in (home, crew, kiro, work, root / "tmp"):
         path.mkdir()
@@ -108,22 +132,34 @@ def _drive(tmp_path_factory: pytest.TempPathFactory) -> dict:
         "DO_NOT_TRACK": "1",
         "KIROCREW_SKIP_KAS_ENGINE_INSTALL": "1",
         "KIRO_DISABLE_TELEMETRY": "1",
+        "KAS_E2E_SCENARIO": scenario,
         engine_root.ENGINE_ROOT_ENV: configured,
     }
-    completed = subprocess.run(
+    driver = subprocess.Popen(
         [sys.executable, str(KAS_REAL / "drive_kas.py"), "kas", str(root)],
         env=env,
         cwd=str(work),
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         encoding="utf-8",
         errors="replace",
-        timeout=DRIVER_DEADLINE_SECS,  # flake-ok: sized to a real engine's spawn and turn, half the file timeout
     )
+    try:
+        stdout, stderr = driver.communicate(
+            timeout=_deadline(
+                scenario
+            )  # flake-ok: sized to a real engine run, under the file timeout
+        )
+    except subprocess.TimeoutExpired:
+        stdout, stderr = _stop(driver)
+        pytest.fail(f"driver past {_deadline(scenario):.0f} s\n{stdout[-3000:]}\n{stderr[-3000:]}")
+    except BaseException:
+        _stop(driver)
+        raise
     out_file = root / "out.json"
     if not out_file.exists():
         pytest.fail(
-            f"no out.json, exit {completed.returncode}\n"
-            f"{completed.stdout[-3000:]}\n{completed.stderr[-3000:]}"
+            f"no out.json, exit {driver.returncode}\n" f"{stdout[-3000:]}\n{stderr[-3000:]}"
         )
     return json.loads(out_file.read_text(encoding="utf-8"))
 
@@ -209,3 +245,45 @@ def test_the_system_block_holds():
     server.listen(1)
     socket.create_connection(server.getsockname(), FALLBACK_TIMEOUT_SECS).close()
     server.close()
+
+
+@pytest.mark.real_adapter
+def test_a_stdio_server_gets_its_env_value_and_no_file_keeps_it(tmp_path_factory):
+    """Scenario c: the user's stdio server runs with its ``env``; the raw value is in no
+    session file or log the engine writes, and in no request to the fake."""
+    run = _run(tmp_path_factory, "stdio-env")
+    assert run["ok"], run.get("traceback") or run.get("error")
+    assert "shutdown_error" not in run, run["shutdown_error"]
+    assert run["server_listed"], "the user's stdio server never answered tools/list"
+    assert run["env_tool_in_catalogue"], "the engine listed no env tool to the model"
+    assert run["env_tool_called"], run["operations"]
+    assert run["env_hash_in_history"], "the tool result did not carry the value's hash"
+    assert run["env_search_saw_session"], "the search never reached the engine's session store"
+    assert run["env_raw_value_files"] == [], run["env_raw_value_files"]
+    assert not run["env_raw_value_in_requests"], "the raw value reached a request to the fake"
+    assert run["stop_reason"] == "end_turn", run
+    assert run["net_node"] == [] and run["net_py"] == [], (run["net_node"], run["net_py"])
+    assert run["unexpected"] == [], run["unexpected"]
+
+
+@pytest.mark.real_adapter
+@pytest.mark.timeout(2 * _deadline("load"))
+def test_a_loaded_session_keeps_its_history_and_its_tools(tmp_path_factory):
+    """Scenario d: turn one, the engine closed, the session loaded in a new engine
+    (which must replay it), then turn two: its request holds turn one, and a call to
+    the user's stdio tool still works."""
+    run = _run(tmp_path_factory, "load")
+    assert run["ok"], run.get("traceback") or run.get("error")
+    assert run["first_stop_reason"] == "end_turn", run
+    assert "first_shutdown_error" not in run, run["first_shutdown_error"]
+    assert run["first_turn_in_later_requests"], "turn two's request did not carry turn one"
+    assert run["server_listed"], "the user's stdio server never answered tools/list"
+    assert run["env_tool_called"], run["operations"]
+    assert run["env_hash_in_history"], "the tool result did not carry the value's hash"
+    assert run["env_search_saw_session"], "the search never reached the engine's session store"
+    assert run["env_raw_value_files"] == [], run["env_raw_value_files"]
+    assert not run["env_raw_value_in_requests"], "the raw value reached a request to the fake"
+    assert run["stop_reason"] == "end_turn", run
+    assert "shutdown_error" not in run, run["shutdown_error"]
+    assert run["net_node"] == [] and run["net_py"] == [], (run["net_node"], run["net_py"])
+    assert run["unexpected"] == [], run["unexpected"]
