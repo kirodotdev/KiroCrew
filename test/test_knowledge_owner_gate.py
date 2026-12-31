@@ -267,16 +267,16 @@ async def test_a_bot_adds_to_its_own_library_with_the_switch_off(monkeypatch, sc
     [
         ("member-a", {"dashboard:x"}, 403, "restricted_session"),
         ("member-a", set(), 200, None),
-        (None, {"dashboard:x"}, 200, None),
+        (None, {"dashboard:x"}, 403, "restricted_session"),
+        (None, set(), 200, None),
     ],
-    ids=["bot", "persistent-bot", "plain-chat"],
+    ids=["bot", "persistent-bot", "plain-chat", "persistent-plain-chat"],
 )
 async def test_a_live_incognito_chat_with_the_switch_on(
     monkeypatch, member, restricted, status, code
 ):
-    """A bot chat the dashboard tracks as incognito adds nothing, also when its
-    execution record does not say so; a persistent bot chat adds. A plain chat is
-    under the switch alone."""
+    """A chat the dashboard tracks as incognito adds nothing, a bot's or a plain
+    one, also when its execution record does not say so; a persistent chat adds."""
 
     async def scope_of(_request):
         return _member_scope("dashboard:x", True, member)

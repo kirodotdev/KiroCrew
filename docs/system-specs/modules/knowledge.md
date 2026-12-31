@@ -357,11 +357,15 @@ leave it out. All rows share one database file, so that is a search filter, not 
 secret. `add_agent_document_route` reads the whole body first and decides after it, so a grant lost or a chat turned incognito during the
 upload stops the write (`test_a_right_lost_during_the_upload_adds_nothing`):
 `knowledge_writer`, so a session it cannot vouch for gets 409
-`member_identity_unavailable`; then 403 `restricted_session` for a bot's incognito
-or temporary session, a worker or child it started included, read from the attested
-execution's `memory_mode` and the live `_is_restricted_session` test; then the switch,
-only for a caller that is no bot. An incognito chat that is no bot's keeps following
-the switch alone: that is a choice, not a gap.
+`member_identity_unavailable`; then 403 `restricted_session` for any incognito or
+temporary session, a bot's or not, a worker or child it started included, read from
+the attested execution's `memory_mode` and the live `_is_restricted_session` test
+(`_session_keeps_nothing`): a private chat learns nothing new, so it files nothing in
+either library (#52383); then the switch, only for a caller that is no bot. The check
+is the shared restricted-session test and recognizes no session of its own, so a key
+the gateway never saw is under the switch alone, as on the other knowledge routes. A
+user who wants a private chat's document kept adds it from the Library. Searching is
+unchanged: an incognito chat still reads the library.
 A bot with no member id has no row of its own: its documents go to the Global row and
 obey the switch, and its prompt says nothing of a library of its own.
 **Nothing registers a file or folder on its own.**
