@@ -1087,7 +1087,7 @@ async def api_teams_activity(request: web.Request) -> web.Response:
     # unknown JWT ``kid`` sends the validator to the Bot Framework JWKS endpoint,
     # so a flood buys a remote fetch plus an audit write per request. Slowed
     # rather than answered at line rate; the real boundary remains the JWT.
-    # That is the cost of a POST that carries a bearer. One with no bearer hands
+    # A POST with no bearer hands
     # the validator no token, so it reaches no ``kid`` lookup; its 401 is left
     # uncounted below.
     #

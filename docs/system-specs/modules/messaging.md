@@ -6756,12 +6756,15 @@ the internet:
   throttle is skipped for a proxied request (`is_proxied_request`) because it would
   otherwise key every caller onto the proxy, and two of the three documented
   topologies are proxied. So it is NOT what bounds the JWKS refetch.
+  The clause above, "an anonymous flood cannot spend one SEL row per request",
+  does not cover requests with no bearer: they are an exception to it.
   A 401 for a request with no bearer (`crew_api_auth.bearer_credential` returns
   `None` or `""`) leaves these counters untouched: the count is per address and
   shared with the hooks webhook routes, so counting it lets ten such requests block
   a valid webhook token from that address. Such a 401 costs a body read under
   `TEAMS_MAX_ACTIVITY_BYTES`, a verifier call with no token and the client's
-  audit write.
+  audit call. In a test run, twelve such requests from one address drew twelve
+  401s and twelve audit calls, and no address was held.
 - **JWKS refetch damper.** `PyJWKClient.get_signing_key_from_jwt` answers an unknown `kid`
   with an unconditional `refresh=True` fetch and has no rate limit of its own, so
   each bogus-kid POST would buy one outbound HTTPS GET. `JwtValidator._get_signing_key`
