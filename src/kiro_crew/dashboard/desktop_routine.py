@@ -451,7 +451,8 @@ def in_use(agent: Any, past: int = 0) -> bool:
     its = agent.run_slot(run) if run.run_id == past and run.state == RUN_RUNNING else None
     goes_on = (run.turn_open or run.helpers) and not (its is not None and waits_at_card(its))
     since = asyncio.get_running_loop().time() - _ASK_SECS
-    return bool(goes_on) or any(
+    # A request of the person's that waits goes first.
+    return bool(goes_on or len(agent.line)) or any(
         slot.running or (slot._desktop_ask is not None and slot._desktop_ask.at > since)
         for slot in agent.desktop_slots()
     )

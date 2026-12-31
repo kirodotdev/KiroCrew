@@ -125,9 +125,10 @@ async def api_chat(request: web.Request) -> web.StreamResponse:
     background (``record_crew_steer_later``), and a failed one reaches the composer
     over the socket, so it never shows a recorded steer that was only delivered.
     """
-    from kiro_crew.dashboard import decision_cards_gate
+    from kiro_crew.dashboard import decision_cards_gate, desktop_run
 
     resp = await decision_cards_gate.settle_after(request, _api_chat_send)
+    await desktop_run.settle(request, resp)
     pending = request.get(_CREW_PERSON_STEER)
     # Only an accepted send is a steer; its receipt is always a plain 200.
     if not pending or resp.status != 200:
@@ -743,6 +744,11 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # answers (`/knowledge`, `/effort`, `/plan`, `/rewind`) are not on it and steer, on purpose:
     # what they mean depends on the chat's backend and the person's own quick prompts.
     _cmd = not _text_injected and is_harness_slash_command(message.split()[0], cc_provider=False)
+    from kiro_crew.dashboard import desktop_run
+
+    _panel_waits = desktop_run.waits(state, slot, user_meta)
+    if _panel_waits:
+        steer = None  # a turn of its own, never words for the one that runs
     _locked = _composer_locked_answer(request, state, slot, steer and not _cmd)
     if _locked is not None:
         return _locked
@@ -776,10 +782,13 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         message = decision_cards_gate.turn_text(request, message, card_tag)
 
     from kiro_crew import crew_pause
-    from kiro_crew.dashboard import desktop_run, responsive_chat
+    from kiro_crew.dashboard import responsive_chat
 
-    # A request of the desktop panel never waits in the chat: it starts now, or goes back.
-    _panel_request = desktop_run.is_request(slot, {"meta": user_meta})
+    # A request of the desktop panel starts now, or goes back, unless its ask was told that it
+    # waits its turn: then its words stand in the queue until the desktop agent is free.
+    _panel_request = not _panel_waits and desktop_run.is_request(slot, {"meta": user_meta})
+    if _panel_waits and (_again := desktop_run.sent_again(state, slot, user_meta)) is not None:
+        return _again
     # Conductor mode "Pause all" holds this session: a send is queued, not started,
     # and waits for Resume all (or the session's own Continue). A decision card's answer
     # waits behind the turn Resume all still owes, as its queued entry does.
@@ -792,6 +801,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         _person_send
         and not card_origin
         and not _crew_paused
+        and not _panel_waits
         and (body.get("responsive") is True or steer)
     ):
         _responsive_eligible = responsive_chat.eligible(
@@ -1087,6 +1097,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 await _sc_entry.cancel_parked(_queued_admission)
                 return _unsaved
             decision_cards_busy.commit(request)
+        # The same words, sent twice at once, can have come in the waits above.
+        if _panel_waits and (_again := desktop_run.sent_again(state, slot, user_meta)) is not None:
+            await _sc_entry.cancel_parked(_queued_admission)
+            return _again
         qid = queue_for_next_turn(
             state,
             slot,
@@ -1130,6 +1144,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             queued_work=_queued_admission,
             text_injected=_text_injected or card_origin,
         )
+        if _panel_waits:
+            desktop_run.hold_words(state, slot, user_meta, qid)
         decision_cards_busy.drop_saved(request, state)
         retire_answered_card(state, slot, _answers)
         channel_prompt.stamp_queued(slot, qid, body)
@@ -1186,7 +1202,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     from kiro_crew.dashboard.chat_utils_injected_rows import signout_gate
     from kiro_crew.dashboard.queue_edit_hold import edit_hold_blocks_user_turn
 
-    _edit_held = edit_hold_blocks_user_turn(slot)
+    # The panel's next request passes those that wait behind it, and no open editor.
+    _next_up = "next" if desktop_run.is_next(slot, user_meta) else None
+    _edit_held = edit_hold_blocks_user_turn(slot, selected=_next_up)
     _so_held = signout_gate(slot, message)
     _signout_queued = _so_held and not slot.running
     # A card never queues or steers: any state that would queue this send instead of
@@ -1206,7 +1224,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     ):
         return desktop_run.refused(slot)
     if ((not (steer and not _agent_origin) or _dc_answer) and (_held or _behind_parked)) or (
-        _teardown_hold or _edit_held or _signout_queued
+        _teardown_hold or _edit_held or _signout_queued or _panel_waits
     ):
         # circular import: session_control imports this package's modules at module level.
         from kiro_crew.dashboard.session_control import containment_meta
@@ -1291,6 +1309,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # answer's authority (decision_cards_busy).
             _hold_meta = decision_cards_busy.saved_meta(request) or _hold_meta
             decision_cards_busy.commit(request)
+        # The same words, sent twice at once, can have come in the waits above.
+        if _panel_waits and (_again := desktop_run.sent_again(state, slot, user_meta)) is not None:
+            await _sc_entry.cancel_parked(_held_admission)
+            return _again
         qid = slot.queue_append(
             message,
             meta=_hold_meta,
@@ -1298,6 +1320,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             directive_owner_origin=_host_owner_sent and not _dc_answer,
             directive_teammate_origin=NO_SENDER if _dc_answer else _teammate_sent,
         )
+        if _panel_waits:
+            desktop_run.hold_words(state, slot, user_meta, qid)
         decision_cards_busy.drop_saved(request, state)
         retire_answered_card(state, slot, _answers)
         if _sender_outside:

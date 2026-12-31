@@ -30,7 +30,6 @@ from typing import Any
 from kiro_crew import mcp_cleanup
 from kiro_crew.acp import kas_settings_mcp as files_mod
 from kiro_crew.acp import kas_settings_mcp_env as shadows_mod
-from kiro_crew.acp.default_crew_servers import kas_server_exclusion
 
 logger = logging.getLogger(__name__)
 
@@ -115,29 +114,6 @@ def declared_by_crew(
         }
 
     return [one(entry) for entry in batch]
-
-
-def parked_without_files(parked: dict[str, Any], load: dict[str, Any]) -> dict[str, Any]:
-    """*parked*, a session's own agent as the load that parks it in the start agent sends it
-    (``kas_start_agent.parking_load``), with every server that load takes out excluded.
-
-    A declaration also keeps the engine from starting an ``mcp.json`` server of that name.
-    Without it KAS starts each one the agent's ``tools`` reach, opt-in or not, with no
-    session scope, and one whose session is freed while it connects outlives it (0.66.179).
-    An exclusion keeps it from starting. Only the parking load carries it: *load*, the one
-    that follows, sends the agent whole.
-    """
-    block = load["_meta"]["kiro"]["customAgents"][0].get("mcpServers")
-    taken = {n for n in (block if isinstance(block, dict) else ()) if isinstance(n, str)}
-    for element in load.get("mcpServers") or ():
-        if isinstance(element, dict) and isinstance(element.get("name"), str):
-            taken.add(element["name"])
-    held = parked.get("excludedTools")
-    exclusions = [
-        *(held if isinstance(held, list) else []),
-        *(kas_server_exclusion(name) for name in sorted(taken)),
-    ]
-    return {**parked, "excludedTools": list(dict.fromkeys(exclusions))}
 
 
 def connected_from_files(handle: Any) -> tuple[str, ...]:
@@ -258,5 +234,4 @@ __all__ = [
     "count_reached",
     "crew_can_declare",
     "declared_by_crew",
-    "parked_without_files",
 ]

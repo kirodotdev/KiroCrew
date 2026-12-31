@@ -6192,6 +6192,18 @@ first claim then answers the crew log's slot predecessor without listing the sto
 (`crew_log_attribution._slot_predecessor_store`; why and its one accepted limit:
 `crew-log-emitter.md`, "Identity").
 
+**Where a new chat runs:** a slot minted with a workspace keeps it, and
+`get_or_create_slot()` names `default` when its caller says nothing. A route that
+serves a signed-in person and makes up the chat's name passes `workspace=None`
+instead: `/v1/chat/completions` with no `id`, and the owner's `/v1/responses`, Bot wake
+and schedule run.
+The first turn of such a chat then takes the workspace and the directory of the Bot
+it runs, once, in `chat_turn/bot_workspace.py`. A workspace set before that turn
+wins, `default` included. Every other caller's chat stays in the workspace its caller
+named, and so does one whose name the caller gave (`/api/chat`, a completion with an
+`id`): that name can be a closed chat's, which has a workspace already. The mark is
+never saved, so a restored chat keeps the workspace it ran in.
+
 **Slot-key filename normalization:** `get_or_create_slot()` folds every
 caller-provided slot name to the `_safe_key()` filename charset
 (`[A-Za-z0-9_\-.]`, via `_normalize_slot_key()` — `dashboard:`/`dashboard_`

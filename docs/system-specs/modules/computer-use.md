@@ -9809,13 +9809,13 @@ streaming, approvals and History work as for any chat.
 The turn that those words start takes the ask, which goes off the chat once that turn has started
 its run or could not, and starts the run before it reads them
 as a command (`desktop_run.begin`, `DesktopAgent.begin`). Another message, a message in another
-chat and one that is not the owner's own find no ask. A request of the panel never waits in the
+chat and one that is not the owner's own find no ask. A request of the panel whose
+ask did not say that it may wait ("A request that waits" below) never waits in the
 chat: wherever `api_chat` would queue them (a turn runs or is about to, a queued card's editor
 is open, a Stop still goes on, a crew is paused, a conversation reset or a sign-in is due,
 messages wait there already), it keeps nothing and answers 409 `desktop_agent_not_taken`
 (`desktop_run.refused`). `why` names what the person can end (`editor`, `stopping`, `paused`,
-`sign_in`), and the words are back in the field. A request that waits would start at a moment
-nobody chose, also after a Stop. The panel's guidance for a running turn is no request: it is
+`sign_in`), and the words are back in the field. The panel's guidance for a running turn is no request: it is
 a steer as from any composer, and what the turn did not read becomes a waiting message of the
 chat by the chat's own rules, with its mark where it may have been delivered. It starts an
 ordinary turn, which starts no run. So with the run over that turn has no desktop
@@ -9897,7 +9897,8 @@ that turn over and sub-agents of the run still at work, an ask joins their run (
 run and its helpers" below), and one for a new chat is refused with
 `desktop_agent_busy`, since they would be left with no run to act in. So is the ask of an
 older panel, since it stops the run when its words are not sent. So is every ask
-until a Stop has ended all that it stops. The entry also tells the
+until a Stop has ended all that it stops. An ask with `"waits": true` waits in each of these cases
+instead ("A request that waits" below). The entry also tells the
 agent to give a separate job, asked for while it works, to a sub-agent: words sent
 during a turn steer that turn. `DesktopAgent.start` is the only caller of `start_run`.
 
@@ -10147,8 +10148,35 @@ the chat's own Stop (`stop_slot_turn_for_person`), so one press and a second one
 they do in the chat, but a message the chat took after the first press stays queued. When it failed, or a compaction declined it, it is tried again, never as
 a second press (`escalate=False`). The answer waits `STOP_WAIT_SECS`; past it the `State` says
 `stopped` with `helpers: true`, which the panel shows as Stopping and the app's tray keeps its
-Stop for, and every ask answers `desktop_agent_busy`. A second press joins the same work. The
+Stop for, and every ask that does not wait answers `desktop_agent_busy`. A second press joins the same work. The
 hold refuses all desktop acts from the first moment.
+
+**A request that waits** (`dashboard/desktop_queue.py`). The desktop agent does one request at a
+time, and the next one waits for it. An ask with `"waits": true` is never `desktop_agent_busy`
+for a run that goes on, its helpers, a desktop chat's turn or a Stop that has not ended all it
+stops: it answers `waits: true` too. The words that the panel sends next, under the ask's `send_id`,
+stand in their chat's queue (a new chat with New, else the current one) with `WAITS_KEY` on the
+entry, which holds the chat as an open editor does. They start by themselves, one request at a
+time and in the order asked, once `Line.in_use` finds nothing more and no pause stands: a run that is
+paused shows Resume also once it is over, and only that starts the next one. Pause everything of the live voice pauses them too with no
+run going on (`Line.pause`), while a task of its own asks a question, which stays open, and as soon as a Stop that goes on has ended the run before them. The line keeps a pause of its own (`Line.pauses`), until Resume or the person's next Stop, whatever becomes of the run before: that run then reads as paused, with that Resume. So it does when the person takes an app back just before an end that nobody can read (`Line.keep_paused`, from `desktop_run_end`). A Stop that is sent again leaves it. A pause also keeps the request whose card is about to leave the queue: the drain reads its hold last. An ask that can not wait is `desktop_agent_busy` while one waits. The front app and the
+selection go along as they were at the ask. The
+panel's chat stays that of the run that goes on until then. A try that starts nothing, as while the gateway
+holds the queue, tells the pages, which may have read the chat as working, and the next one comes after
+`RETRY_SECS`. The `State` counts them as `waiting`. Run now
+leaves such a card where it is and stops no turn for it (409 `queue_item_unavailable`); on another card of that chat, or with none named and another one at the head (a restored one too), it runs that card
+alone (`PASSES_KEY`, `queue_edit_hold.head_passes`), also where waiting messages are merged, and the request keeps its place. With none named and no request there yet, the card that the turn's end starts next (`next_card`, never a restored one) stays before a request that joins while the turn stops. Turning Computer Use off ends the requests that wait as a Stop does. One that waits also goes before a
+later ask that could join the run's sub-agents, and before a routine that waits, whichever came first (`desktop_routine.in_use`), and a conversation that is still to be cleared is cleared first. An open editor in its chat keeps it as it keeps any message; one that is taken back, or
+whose chat is closed, or whose words did not come within `ASK_SECS` (30 s), leaves the line. An ask sent again under its
+`send_id` before then, since its answer was lost, is that same ask: same chat, same selection (`Line.asked`). One that a Stop ended meanwhile is `desktop_agent_stopped`, also after a later Stop. Its words sent twice at once are one card, and both answers name it (`desktop_run.sent_again`). At most
+`MAX_WAITING` (20) wait; the next ask is `desktop_agent_busy`. No other message is merged into the words of a panel request. What a
+summon read is forgotten in the line too, after its 10 minutes or at the panel's word (`Line.forget`): the words then start
+without it, and the agent is told that nothing came along. The
+person's Stop ends all of it at the press: the `State` says how many in `cleared` (one whose words had not come yet counts once they stand there), until the next ask or the next run, and the words of each
+stand in their chat with the line that they were not started (`desktop_replies.not_begun`), also after a second Stop, which ends
+the turn before them alone. Words that the chat refuses leave the line at once and hold up no later request (`Line.not_taken`). A Stop of the app (`?pressed`) ends what was asked for before its press, and no request since. A Stop on the chat page ends its own
+chat's turn alone, as the live voice's ends its own run (`RUN_KEY`), and the next request starts. The line is in memory: after a restart the words are a card in their chat, as any
+message that waited, and nothing starts by itself.
 
 **Routines** (`dashboard/desktop_routine.py`). A routine is a scheduled job that works in
 apps as a run of the desktop agent (`CronJob.works_in_apps`). Only `cron_add` with
@@ -10181,7 +10209,7 @@ its model ends it as anyone's does. A run that goes on keeps the words it began 
 were not done (`execution.routine_reworded`).
 
 When one is due, the scheduler hands it over (`cron_fire._cron_callback`). **It waits for what
-ends by itself**: a request or another routine that goes on, is paused or is being stopped, and a locked screen. An open card
+ends by itself**: a request or another routine that goes on, is paused or is being stopped, a request that waits, and a locked screen. An open card
 ends by no time of its own, so where it alone keeps an earlier run open, and that run is not paused, it holds back no other routine: that run is
 set aside ("The run and its helpers" above), and its card can still be allowed. Only the same routine waits for
 its own card, with "an earlier run was still waiting for your OK": one that runs every hour would else ask the
@@ -10443,7 +10471,7 @@ so no capture reaches a live view. A failed read withholds.
 
 **The state and its frame.** Every route answers the `State`
 (`available`, `reason` of `""`, `not_macos` or `computer_use_off`, `screenshots`,
-`speak_replies`, `preview`, `duplex_voice`, `voice_input`, `routine_due`, `slot`, `session_key`, `run`), with its disk reads off the
+`speak_replies`, `preview`, `duplex_voice`, `voice_input`, `routine_due`, `waiting`, `slot`, `session_key`, `run`), with its disk reads off the
 loop. Each change of the run or its session pushes
 `{"type": "desktop_agent_state", "data": State}` to the host owner's sockets only
 (`deliver_ws_host_owners`, the envelope every owner frame uses); a teammate's socket
@@ -10567,6 +10595,17 @@ face: `Sending…` on the status line, the sending ring and the working ghost, a
 `Sending…` in the place of Send and the switch, and no `Stopped` of the run before. Another ending keeps its row, since it may not be read yet.
 The send itself reads so too until the State knows of the new run. With no such words it says at
 once how that run ended.
+
+**The panel while a request waits.** Each ask of the panel says `waits: true`. While that request waits its turn, the panel stays with the run that
+goes on: no row of a turn, no change of its chat. One muted line says how many wait (the `State`'s `waiting`), and
+after a Stop how many of those it ended (`cleared`), until the next request or New. Stop stays while one waits, also with no run
+going on: the run before it then reads as it ended, with its reply, and Stop stands beside that line with the name "Stop queued" (`stoppable`, where `live` is a run that goes on). The panel reports it to the app as `live`, so the tray and the shortcut have it too, and a Stop that the shell sends is done only once none waits
+(`run-stop.js` `requestWaits`). What is asked behind the panel's own Stop
+goes out after that Stop was answered, and behind two after both; when each of them failed, nothing is asked and the words are back in the field. What is typed while any Stop goes on,
+also one from before the panel was loaded or one of a turn that the chat page started (`stopping` on the chat's row), is an ask and never a steer of the turn that ends. A waiting request whose answer came too late
+counts as sent by its own card or row, not by the turn before it. A run after that Stop is the
+next request's, so it reads as Working with its cards open. A gateway from before answers
+`desktop_agent_busy`, and the words are back in the field. Words said while a run's turn works still steer it.
 What it does and one way back stand in one line (`DesktopAgentHide.tsx`): `Hide.`, or `Stop and
 hide.` while the panel listens or reads aloud, then `Open it again with` the shortcut the app
 holds now, else `Open it again from the menu bar.` while its icon is shown, else no second
@@ -11184,19 +11223,19 @@ Electron shell's (`runtime/desktop-agent/index.js` `shellStop`, sent by
 `run-stop.js`). The shell sends `desktop-agent:shell-stop` to the panel, which then
 only ends its own listening, its unanswered sends and the reply being read aloud
 (`stopLocally`). The shell keeps one stop in flight: a press while it is out joins it,
-and a quit while it is out sends none. The one it sends by itself for a panel that went away says so
+and a quit while it is out sends none. The one it sends by itself, for a panel that went away or at a quit, says so
 (`?lost=1`), since nobody pressed: what is drawn on the screen stays. A stop with no such mark is taken
 for the person's, also one of an older app: a person's Stop must always end the drawings. A stop by the
 live voice is for one run: it ends the drawings of that run's chat alone, and does nothing once that
 run's turn is over. A press while that one is out is
 the person's own Stop, and goes out once it settled. A Stop of the person's the gateway has not
-answered stays theirs (`pressedStop`), whatever becomes of the panel since, and goes out again at each read. The first try stops
-whatever runs or is asked for. One sent again says when it was pressed (`?pressed=`, by the computer's clock): what was asked for
-later (`DesktopAgent.asked_at`, not when its run began) is not stopped by it, and what was drawn later stays.
-When its run has ended by itself meanwhile, only the part for what is drawn goes out (`?drawn=1`, `clearDrawn`), to a gateway whose
+answered stays theirs (`pressedStop`), whatever becomes of the panel since, and goes out again at each read. Each says when it was pressed (`?pressed=`, by the computer's clock), since
+the app signs in first: what was asked for
+later (`DesktopAgent.asked_at`, not when its run began) is not stopped by it. An ask that joins a run whose sub-agents still work is of that run: the Stop ends both. Of Stops that come in while an ask is still read, the newest press counts (`RunState.pressed`), in whatever order they come, also of one that leaves a later run going (`Hold.stop_pressed`). The first try is the press itself (`?fresh=1`) and ends all that is drawn. For one that goes out later, again or once a lost panel's settled, what was drawn later stays.
+When its run has ended by itself meanwhile, only the part for what waited and what was drawn at the press goes out (`?drawn=1`, `clearDrawn`), to a gateway whose
 State has `timed_stop`; one from before would take it for a whole Stop. A press after it answered is another Stop; a
-second stop while the first is pending is `stop_slot_turn`'s hard kill, which only a
-second press reaches, as in the chat. While only sub-agents of the run work, the
+second stop while the first is pending is `stop_slot_turn`'s hard kill, which drops what waits in the chat and which only a
+second press reaches, as in the chat: a stop with `?lost`, or with `?pressed` and no `?fresh`, never does (`escalate`). While only sub-agents of the run work, the
 panel does not listen and the run's card is not on screen (nor while its line still covers it),
 the panel's report says `askFirst`: then a press gives the panel the keys and sends
 `desktop-agent:open-field`. The page marks that press as input on the panel, as it does the
@@ -12444,7 +12483,7 @@ words cancelled one of several tasks: then the person hears which one from the g
 | "wait", "先别改", and a bare "stop" with no voice to stop | Every task at work is paused |
 | "cancel that", "算了" | The task at work. With more than one, the one the person last started, wrote to or resumed; the others go on, and the person hears which it was. A cancelled task can be resumed |
 | Other words that the model takes for "cancel all" | Every task and the panel's run are paused at once, but one that waits for an answer (its crew and its jobs are named as still at work), and nothing is ended. Nobody is asked: the voice says in one sentence that all of it has stopped and that "go on" continues it. "Go on" (`resume_task` with `all`) goes on with each task whose work a pause of everything or "wait" interrupted, and with the panel's run, each as by its own name, and gives their single answers. What the person did in the chat or the panel since stands: a Stop, a message, a resume, a pause of their own. So does a pause of a task by its name. A chat with only a job left had nothing to interrupt. Ending all of them for good is done in the app, or task by task |
-| "stop everything", "全部停下来"; "pause everything", "全部暂停" | Every task, and what the panel does, are paused, as for "cancel all" below: nothing is ended, and "go on" brings it back. A panel request that is about to start is paused as it opens; one that takes more than 5 s to open does not start any more. What the pause did not reach is told |
+| "stop everything", "全部停下来"; "pause everything", "全部暂停" | Every task, and what the panel does, are paused, as for "cancel all" below: nothing is ended, and "go on" brings it back. A panel request that is about to start is paused as it opens; one that takes more than 5 s to open does not start any more. One that waits its turn stays where it is until "go on" or Resume. What the pause did not reach is told |
 
 **One conversation over many sessions** (`dashboard/live_voice.py`). `Memory` holds what was said
 (40 entries of 900 characters), the tasks and news not told yet: in memory only, for the owner and
@@ -13221,6 +13260,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `dashboard/handlers/computer_use_live.py` | The live stream's two owner-only routes, visibility and ack, and the hub's binding to the dashboard |
 | `dashboard/handlers/computer_use_desktop_agent.py` | The desktop agent panel's eight owner-only routes, its `State`, the identity lookups it installs and the state frame it pushes |
 | `dashboard/desktop_run_end.py` | When the desktop agent's run is over (its turn, its sub-agents, their reports), the watch that ends it where no turn does, and what the one Stop ends |
+| `dashboard/desktop_queue.py` | The person's next requests, which wait for the desktop agent, and what a Stop ends of them |
 | `dashboard/desktop_routine.py` | A scheduled job that works in apps: who may make one, what a run waits for, and the run in its own panel chat |
 | `subagent_manager/spawn_tree.py` | One chat's whole spawn tree: what of it still has work, and a stop of all of it |
 | `dashboard/handlers/computer_use_settings_window.py` | The desktop agent's ninth route, System Settings' window frame for the permission guide, behind the same gate and the keystone |

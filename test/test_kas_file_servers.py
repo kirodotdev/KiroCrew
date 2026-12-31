@@ -301,19 +301,15 @@ def test_no_env_or_header_value_reaches_a_log_the_wire_or_an_engines_key(
     assert not [value for value in (env, header, dropped) if value in seen]
 
 
-def _excluded(params: dict[str, Any]) -> list[str]:
-    return params["_meta"]["kiro"]["customAgents"][0].get("excludedTools", [])
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("focus", [False, True], ids=["typed", "opened"])
 @pytest.mark.parametrize("fabric", ["1", "0"])
-async def test_a_reopen_parks_the_chat_with_the_servers_it_takes_out_excluded(
+async def test_a_reopen_parks_the_chat_with_no_server_in_reach(
     tmp_path, monkeypatch, _no_pooled_stub_read, focus, fabric
 ):
     """Every reopen a person waits on goes this way: a resumed chat, one in a new gateway,
     one whose servers move to the front. The parking load drops the agent's declarations,
-    and an ``mcp.json`` server of the name would then be the engine's to start."""
+    and an ``mcp.json`` server of a name its ``tools`` reach would be the engine's to start."""
     monkeypatch.setenv(RUNTIME_FABRIC_ENV, fabric)
     stub = {"name": "pooled", "command": "stub", "args": [], "env": []}
     monkeypatch.setattr(
@@ -331,20 +327,8 @@ async def test_a_reopen_parks_the_chat_with_the_servers_it_takes_out_excluded(
         focus_resume=focus,
     )
     parked, real = (p for m, p in wire.sent if m == METHOD_SESSION_LOAD)
-    assert "mcpServers" not in parked["_meta"]["kiro"]["customAgents"][0]
-    taken = {"@github", "@jira", "@pooled"}
-    assert (taken <= set(_excluded(parked))) is (fabric == "1")
+    own = parked["_meta"]["kiro"]["customAgents"][0]
+    assert "mcpServers" not in own and own["tools"] == []
     # The load that follows sends the agent whole again.
-    assert not taken & set(_excluded(real))
-    assert real["_meta"]["kiro"]["customAgents"][0]["mcpServers"].keys() == {"github", "jira"}
-
-
-def test_the_parked_agent_keeps_its_own_exclusions_and_the_callers_load_is_not_changed():
-    own = {"id": "a", "excludedTools": ["@x/y"], "mcpServers": {"mcp": {}, "files": {}}}
-    load = {"mcpServers": [], "_meta": {"kiro": {"customAgents": [own]}}}
-    before = json.dumps(load)
-    bare = {"id": "a", "excludedTools": ["@x/y"], "includeMcpJson": False}
-    out = ours.parked_without_files(bare, load)
-    # ``@mcp`` would be every MCP tool to the engine.
-    assert out == {**bare, "excludedTools": ["@x/y", "@files", "@mcp/*"]}
-    assert json.dumps(load) == before and bare["excludedTools"] == ["@x/y"]
+    own = real["_meta"]["kiro"]["customAgents"][0]
+    assert own["mcpServers"].keys() == {"github", "jira"} and own["tools"]

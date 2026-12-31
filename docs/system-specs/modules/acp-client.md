@@ -3058,7 +3058,8 @@ that way) is not it: it declares what its author gave it, servers included.
 three requests, none of which starts a server of the session's own agent:
 `session/load` with
 `kas_start_agent.parking_load` (the session's own agent without `mcpServers` and
-with `includeMcpJson: false`, an empty session-level array), `session/set_mode`
+with `includeMcpJson: false` and no `tools`, since KAS itself starts an `mcp.json`
+server that `tools` names; an empty session-level array), `session/set_mode`
 to the start agent, which makes it the stored mode, and the release verb. That
 `set_mode` is the one the runtime sends outside
 `runtime_mode_activation._activate_mode_bracketed`: the start agent is Kiro
@@ -3123,7 +3124,8 @@ kiro-cli uses the model from their own agent config file.
 the `availableModels` its own `session/new` answered as `available_models()`.
 That answer is captured once, and a lookup racing a token refresh can return the
 free tier. Two paths heal it through the runtime's `probe_advertised_models`,
-which opens a throwaway minimal session (no MCP servers, no mode) on the same
+which opens a throwaway minimal session (no MCP servers; on KAS in the start
+agent, since `vibe` starts every `mcp.json` server) on the same
 process and ends it before returning (or, when its `session/new` outlives the
 probe's budget or its caller is cancelled, once the late answer lands):
 `refresh_available_models` before an

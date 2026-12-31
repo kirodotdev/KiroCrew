@@ -70,6 +70,8 @@ STATE_KEYS = {
     "voice_input",
     "routine_due",
     "timed_stop",
+    "waiting",
+    "cleared",
     "slot",
     "session_key",
     "run",
@@ -1141,8 +1143,8 @@ async def test_a_stop_with_no_run_open_ends_no_work_of_an_earlier_one(
     _s, second = await panel.call("POST", f"{BASE}/ask", body)
     _s, state = await panel.call("POST", f"{BASE}/stop")
     assert (state["run"]["state"], "helpers" in state["run"]) == ("stopped", False)
-    slot = panel.state._slots[second["slot"]]
-    assert await _begins(panel, slot, slot._desktop_ask) is None
+    # The ask is gone, so its words, still on their way, start nothing.
+    assert panel.state._slots[second["slot"]]._desktop_ask is None
 
 
 @pytest.mark.asyncio

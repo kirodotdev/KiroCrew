@@ -717,7 +717,8 @@ class Desk:
         return {"done": "all", "state": PAUSED, **still, **unread, "note": note}
 
     async def _pause_panel(self) -> "list[str]":
-        """Pause what the panel does for no task of here, once it has begun when it is about to.
+        """Pause what the panel does for no task of here, once it has begun when it is about to,
+        and what waits there.
         One that takes too long to begin does not begin then: the hold sees to that. The answer
         names it when something of it still works."""
         clock = asyncio.get_running_loop().time
@@ -727,7 +728,10 @@ class Desk:
             await asyncio.sleep(0.05)
         run = self._agent.hold.snapshot()
         slot = self._agent.run_slot(run) if run.turn_open else None
-        if not (run.turn_open or ask) or (slot is not None and slot.key in self._live_slots()):
+        ours = slot is not None and slot.key in self._live_slots()
+        if ours:  # that task has a pause of its own, or is left since it asks
+            self._agent.line.pause(REASON_VOICE, run=False)
+        if ours or not (run.turn_open or ask or len(self._agent.line)):
             return []
         took = await self._quietly(self._panel_verb("pause", run.run_id))
         goes_on = slot is not None and self._goes_on_beside(slot)
@@ -737,10 +741,13 @@ class Desk:
         """Go on with each thing that a pause of all or "wait" interrupted, as by its own name."""
         answers: "list[dict[str, Any]]" = []
         tasks, run = list(self._book.tasks.values()), self._agent.hold.snapshot()
-        ours = {task.run for task in tasks if not task.ended}
-        if (run.state, run.reason) == (RUN_PAUSED, REASON_VOICE) and run.run_id not in ours:
+        ours, line = {task.run for task in tasks if not task.ended}, self._agent.line
+        # What waits is paused by itself, but for a task whose own go on lets go of both.
+        waits = len(line) > 0 and not (run.turn_open and run.state == RUN_PAUSED)
+        paused = line.pauses or (run.reason if run.state == RUN_PAUSED else "")
+        if paused == REASON_VOICE and (run.run_id not in ours or waits):
             took = await self._quietly(self._panel_verb("resume", run.run_id))
-            state = RUNNING if run.turn_open else OVER
+            state = RUNNING if run.turn_open or waits else OVER
             answers.append({"task_id": "the panel", "state": state if took else PAUSED})
         for task in tasks:
             if self._state_of(task)[0] == PAUSED and task.go_on:

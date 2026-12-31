@@ -53,6 +53,7 @@ from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_agents_session_hoist import waited_start_secs
 from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on, moves_long_calls
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
+from kiro_crew.acp.kas_start_agent import in_start_agent
 from kiro_crew.acp.mcp_projection_fingerprint import projection_fingerprint
 from kiro_crew.acp.mcp_prune import PruneResult, prune_session_servers, record_pruned
 from kiro_crew.acp.mcp_reattempt import retried_over_loopback
@@ -1856,10 +1857,8 @@ async def probe_advertised_models(
     account state it holds at that instant — a lookup racing a token refresh
     or a cold start can answer with the default (free-tier) set. A long-lived
     session holding such an answer refuses models the account actually has,
-    and nothing ever corrects it. This re-asks the question on the SAME live
-    process with a throwaway minimal session (only project-server refusal stubs,
-    no mode activation), terminated before returning, or, when its ``session/new``
-    outlives the probe's budget or its caller, once the late answer lands.
+    and nothing ever corrects it. This re-asks on the SAME live process with a bare session
+    (refusal stubs only, on KAS in the start agent), ended before returning or on a late answer.
 
     Single-flight + short TTL, on TWO clocks. A non-empty SUCCESS is replayed
     for :data:`_ENTITLEMENT_PROBE_TTL_SECS` (its result clock); an empty or
@@ -1936,6 +1935,7 @@ async def probe_advertised_models(
                     build_session_new_params(await self._session_work_dir(), mcp_servers=[]),
                     agent_version=self._agent_version,
                 )
+                params = in_start_agent(self.acp_backend, params)
                 sending = self._send_and_await(
                     METHOD_SESSION_NEW, params, timeout=_ENTITLEMENT_PROBE_TIMEOUT
                 )

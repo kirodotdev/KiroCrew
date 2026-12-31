@@ -34,7 +34,6 @@ kiro_crew.acp.kas_mcp_lazy_sign_in	deliver_mid_session_consent	fe9b76869fa31552	
 kiro_crew.acp.kas_mcp_lazy_sign_in	settle_mid_session_sign_in	e4215cf5bc4d3435	main	L5b-1		kiro_crew.acp.kas_mcp_lazy_sign_in:settle_mid_session_sign_in	e4215cf5bc4d3435	e3b0c44298fc1c14
 kiro_crew.acp.kas_native_batch	native_batch	cea2a0b056fd7eb0	shaped	L1	P1: engine_subagents_on() is read only in an on branch; off `live.adopted()` is main's `KiroCrewConfig.load()` (config/live.py:1511-1519); re-read at main c2f779a9a4c2 (#58285): main's edit is merged whole and our lines against main are the same	kiro_crew.acp.kas_native_batch:native_batch	1e968f64ef755171	dce6c9ea630c537b
 kiro_crew.acp.kas_refused_sign_in	_checked	f845d43cedd09a2b	main	?		kiro_crew.acp.kas_refused_sign_in:_checked	f845d43cedd09a2b	e3b0c44298fc1c14
-kiro_crew.acp.kas_start_agent	parking_load	14b6664b89f4c156	main	?		kiro_crew.acp.kas_start_agent:parking_load	14b6664b89f4c156	e3b0c44298fc1c14
 kiro_crew.acp.kas_subagent_sharing	parent_places_capped	62ab8deba89d2d64	shaped	L3	P3: a helper whose off branch returns main's literal (a new helper that returns the literal `True` off)			
 kiro_crew.acp.launch	launch	82b225b5e6fb0095	main	L3		kiro_crew.acp.launch:launch	82b225b5e6fb0095	e3b0c44298fc1c14
 kiro_crew.acp.liveness	LivenessOracle.__new__	6ff8a78007b3b323	shaped	L6a	P3: a helper whose off branch returns main's literal (a new helper whose off body is `return super().__new__(cls)`: main's constant, main's call, or its input unchanged)			

@@ -1596,7 +1596,15 @@ process and MCP counts, and the number of co-tenants, are withheld. A run not ye
 measured reads as unmeasured, never 0. The route runs its own
 `SessionMemorySampler` without `get_slot`, so titles are never resolved and the
 Sessions panel's history and CPU baselines are untouched; one sample is reused by
-every caller for `_SAMPLE_REUSE_SECS`, behind a lock. Any failure prints one
+every caller for `_SAMPLE_REUSE_SECS`, behind a lock. The caller check and the sample
+run on the route's own two-worker `mc-memscope` pool (`dashboard/memory_scope_pool.py`,
+built off the event loop on first use), not on `subprocess_executor` or the default executor: `resource_status` waits 8 s, and
+on a busy host spawns and teardowns hold those pools' workers for longer. The `workers`
+rows stay on the default executor, so a worker project on a stalled mount cannot take
+the route's workers from every caller, and the route waits at most
+`_WORKER_ROWS_SECS` (4 s) for them: rows not read by then are left out of that answer,
+which carries `workers_unread_secs`, and the block prints `Your workers: not shown, the
+read took longer than 4 s` in their place. Any failure prints one
 `unavailable` line and the rest of `resource_status` still answers. Pinned by
 `test_session_memory_scope.py` and, for the `workers` rows, `test_host_posture_wake.py`.
 

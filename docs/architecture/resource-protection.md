@@ -1057,6 +1057,10 @@ itself and the injection works as described above.
   `mc-sysmetrics` pool (`executors.system_metrics_executor`): a busy host can hold every
   worker of either one for longer than a proxy in front of the dashboard waits, and the
   route's lock already runs one collection at a time (`test/test_system_metrics_pool.py`).
+  `resource_status`'s own-memory route, `GET /api/spawn/session-memory`, runs its caller
+  check and host sample off both pools for the same reason, on its own two-worker `mc-memscope` pool
+  (`dashboard.memory_scope_pool.memory_scope_executor`): its caller waits 8 s
+  (`test/test_session_memory_scope.py::TestBusyHost`).
   The artifact routes' store calls (`artifacts_parts/route_plumbing._run_off_loop`, which
   runs their reads, writes and listings, and its folder-reference resolver) run on their
   own four-worker `mc-artifacts` pool (`artifact_store_pool.artifact_store_executor`), and

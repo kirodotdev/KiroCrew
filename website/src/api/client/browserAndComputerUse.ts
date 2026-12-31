@@ -139,6 +139,10 @@ export interface DesktopAgentState {
   slot: string
   session_key: string
   run: DesktopAgentRun
+  /** How many requests wait for the run that goes on. Absent with none. */
+  waiting?: number
+  /** How many of them the last Stop ended, until the next request or run. Absent with none. */
+  cleared?: number
 }
 
 /** What "this" can mean in the app a summon named: whether text is selected there, and
@@ -164,10 +168,11 @@ export interface DuplexVoiceChoice {
 }
 
 /** The answer to `POST /api/computer-use/desktop-agent/ask`: the slot the panel
- *  sends to, or the 409 `error` code (`desktop_agent_busy`, `computer_use_off`,
+ *  sends to (`waits`: the words start there once the requests before them are over), or
+ *  the 409 `error` code (`desktop_agent_busy`, `computer_use_off`,
  *  `desktop_agent_stopped`). */
 export type DesktopAgentAskResult =
-  | { ok: true; slot: string; session_key: string; stops: number }
+  | { ok: true; slot: string; session_key: string; stops: number; waits?: true }
   | { ok: false; error: string }
 
 /** The answer to a live view visibility post. `session_key` is the gateway's own
@@ -306,15 +311,15 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: Clie
      *  the person did not say them, such as a card's answer, so no fast run takes them.
      *  *context*: what the panel showed of the front app and the person left in. */
     askDesktopAgent: async (fresh: boolean, sendId: string, clicked?: boolean, context?: DesktopAgentContext): Promise<DesktopAgentAskResult> => {
-      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true, send_id: sendId, clicked: clicked === true, ...(context && { context: { id: context.id, selection: context.selection, document: context.document !== '' } }) })
+      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true, send_id: sendId, clicked: clicked === true, waits: true, ...(context && { context: { id: context.id, selection: context.selection, document: context.document !== '' } }) })
       if (r.status === 409) {
         const body: unknown = await r.json().catch(() => null)
         const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined
         return { ok: false, error: typeof error === 'string' ? error : '' }
       }
-      const data = await j(r) as { slot?: unknown; session_key?: unknown; stops?: unknown }
+      const data = await j(r) as { slot?: unknown; session_key?: unknown; stops?: unknown; waits?: unknown }
       const slot = typeof data?.slot === 'string' ? data.slot : ''
-      return slot ? { ok: true, slot, session_key: typeof data.session_key === 'string' ? data.session_key : '', stops: typeof data.stops === 'number' ? data.stops : 0 } : { ok: false, error: '' }
+      return slot ? { ok: true, slot, session_key: typeof data.session_key === 'string' ? data.session_key : '', stops: typeof data.stops === 'number' ? data.stops : 0, ...(data.waits === true ? { waits: true } : {}) } : { ok: false, error: '' }
     },
     stopDesktopAgent: () => post('/api/computer-use/desktop-agent/stop', {}).then(j) as Promise<DesktopAgentState>,
     pauseDesktopAgent: () => post('/api/computer-use/desktop-agent/pause', {}).then(j) as Promise<DesktopAgentState>,
