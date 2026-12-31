@@ -31,6 +31,7 @@ import { RAIL_SCROLLER_TOUCH_CLS, keepRailScrollLeftAtZero } from './railScrolle
 import { useState } from 'react'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { AccountAvatar, ACCOUNT_AVATAR_RAIL_PX, ACCOUNT_AVATAR_TOUCH_PX } from '../../components/AccountAvatar'
+import { useRailEmptyClick } from './useRailEmptyClick'
 
 /** Whether the expanded rail's Apps section shows its rows. Absent reads as
  *  open, so nothing changes for a person who never clicks the header. */
@@ -136,6 +137,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
     ) : renderNavRow(n)
   )
 
+  const railClick = useRailEmptyClick({ collapsed: effectiveCollapsed, toggleNav })
   const rowLayoutKey = `${effectiveCollapsed}|${discoverInRail}|${advertisedNavItems.map(n => n.id).join(',')}|${sortedAppGroup.map(n => n.id).join(',')}`
 
   return (
@@ -497,8 +499,10 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
             )}
           </>
         ) : (
+          <>
           <nav
             ref={railPeekSurface}
+            {...railClick.navProps}
             className="rail focus-chrome-rail bg-app flex flex-col z-50 overflow-hidden"
             // Focus mode: same overlay treatment as the header. Width has to
             // become explicit — out of the grid there is no track to fill — and
@@ -518,7 +522,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                 transition: 'transform 200ms cubic-bezier(0.2, 0, 0, 1)',
                 pointerEvents: railPeek.open ? 'auto' : 'none',
               }
-              : { gridArea: 'nav', width: 'auto' }}
+              : { gridArea: 'nav', width: 'auto', ...railClick.navStyle }}
             role="navigation"
             aria-label={i18nT('app.main_navigation')}
             {...hiddenChromeProps(focusActive && !railPeek.open && focusChromeInert)}
@@ -526,6 +530,8 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
           >
             {navBody}
           </nav>
+          {railClick.tipNode}
+          </>
         )
       })()}
     </NavRowLayoutKey.Provider>
