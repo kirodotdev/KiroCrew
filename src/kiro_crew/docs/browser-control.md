@@ -9,7 +9,8 @@ Click the live view at any point to **take over** with your real mouse and
 keyboard; the same card grows and says "You are in control". Press Esc, or
 "Hand back", to give it back. That is how a sign-in, a CAPTCHA or a two-factor
 prompt gets handled: the agent stops, you do the step, it carries on. While you
-hold the browser, the agent waits.
+hold the browser, the agent waits. If you take longer than ten minutes, it says so and stops;
+when you hand back later, it goes on by itself, with nothing for you to write.
 
 As you hand back, a bar under the page lets you **tell the agent what you did**:
 pick one of a few answers (the agent's own, such as "I signed in", or Done,
@@ -221,13 +222,13 @@ there then run without a card while the tab stays on that site.
 With either, a file in a folder the strict sandbox hides (such as `~/.config/gh` or
 `~/.kube`) still asks, on Trust and YOLO too; in a run with nobody to ask, the step is
 refused. The field must be shown and enabled, and each
-file must be an ordinary file (not a link), at most 25 MiB, outside
+file must be an ordinary file (not a link), at most 200 MiB, outside
 the protected locations the agent can never read (credential folders, Kiro
 Crew's own keys and policy). The browser gets a copy taken at the moment the
 step was checked, kept in a folder only Kiro Crew can read, so the page sees the
 file's own name and the bytes that were checked. The security log records the
 path and size, never the content. A field that takes several files
-(`multiple`) can get up to 10 in one step, 25 MiB in all; each file is checked the
+(`multiple`) can get up to 100 in one step, 200 MiB in all; each file is checked the
 same way, and two files with the same name are refused.
 
 The step also takes a folder or a pattern. A folder (such as `~/Pictures/trip`)
@@ -236,7 +237,7 @@ picks a folder, where each file keeps its path under the folder's name, or to
 a drop zone; hidden files and folders (names starting with
 a dot) and links inside are skipped, never followed. A
 pattern such as `~/Pictures/*.png` sends the files it matches, as if each were
-listed. Either way one step is at most 100 files and 25 MiB, and a protected
+listed. Either way one step is at most 100 files and 200 MiB, and a protected
 file anywhere inside stops the whole step. For a page with no file field, the
 agent can ask for the file picker a button opens (`via: chooser`: it presses
 the button and fills the picker, which you never see) or drop the files on a
@@ -276,7 +277,10 @@ type, upload and run scripts", the same choice the upload card offers: it runs
 the script and stores that grant, so later scripts in the current tab and uploads
 on that site run without a card. A `js` that names another tab or frame, `cdp`
 and `http_get` never offer it. These cards have no box to type an answer in:
-press one of the choices. One Allow runs that one step. With no dashboard window open to
+press one of the choices. A long script scrolls in the card, up to about 20,000 characters,
+and the line under it says how many lines are still to come. A long run of empty lines
+is drawn as one marked row with their number.
+One Allow runs that one step. With no dashboard window open to
 answer it, the step is not run. The card says what the step can do:
 `cdp` can read every site's cookies and control every tab. They work only on the agent's own tabs: naming one of your tabs is
 refused, and a DevTools command that would hand the browser a file on your computer is
@@ -290,6 +294,11 @@ approve one when you would trust the agent with your browser itself.
 
 It **never types a password**. A password field is refused, and the live view
 masks one, so a sign-in is always your step through takeover.
+
+**You came back late.** When the agent asks you for something on the live card (a sign-in, a
+code, a robot check, a confirm), it waits ten minutes. After that the card says that there was
+no answer in time and offers **Ask me again**: press it, and the agent looks at the page and asks
+once more, then goes on.
 
 **Trust one site instead of every tool.** The default agent runs browser steps
 without asking. When your agent asks before each one, there is more than

@@ -895,10 +895,16 @@ async def _gate(
 
 async def api_desktop_agent_read(request: web.Request) -> web.Response:
     """GET /api/computer-use/desktop-agent: the ``State``. With ``?open=<id>`` the shell also
-    asks whether that ``open_in_app`` may show now (``open``)."""
+    asks whether that ``open_in_app`` may show now (``open``). With ``?presses=1`` the panel
+    asks only how often anything was pressed until now (``presses``, null when unknown): a
+    click waits for that answer, so no ``State`` is read for it."""
     agent, refused = await _gate(request, OP_READ)
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
+    if "presses" in request.query:
+        from kiro_crew.computer_use.desktop_agent.hold import presses_so_far
+
+        return web.json_response({"presses": await asyncio.to_thread(presses_so_far)})
     payload = await agent.payload()
     if open_id := request.query.get("open", ""):
         from kiro_crew.dashboard.handlers.desktop_agent_sessions_routes import may_still_open

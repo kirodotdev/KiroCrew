@@ -63,11 +63,17 @@ class TestLauncherRefusalClassification:
         line = "sandbox: BLOCKED -- hiding /home/dev/.aws failed: errno 5 (Input/output error)."
         assert sb.launcher_refusal(line) == ("no_backend", line, "")
 
-    def test_the_unshare_steps_classify_exactly_as_the_probe_does(self) -> None:
+    @pytest.mark.parametrize("container", [False, True])
+    def test_the_unshare_steps_classify_exactly_as_the_probe_does(
+        self, monkeypatch: pytest.MonkeyPatch, container: bool
+    ) -> None:
+        monkeypatch.setattr(sb, "is_docker_container", lambda: container)
         newns = "sandbox: unshare(NEWNS) failed: errno 1"
         newuser = "sandbox: unshare(NEWUSER) failed: errno 1"
 
-        assert sb.launcher_refusal(newns) == ("no_backend", newns, sb.REMEDY_APPARMOR_USERNS)
+        remedy = sb._remedy_for_step(sb._PROBE_STEP_NEWNS, errno.EPERM)
+        assert remedy.startswith("container_") is container
+        assert sb.launcher_refusal(newns) == ("no_backend", newns, remedy)
         assert sb.launcher_refusal(newuser) == ("no_backend", newuser, sb.REMEDY_USERNS_DENIED)
 
     @pytest.mark.parametrize(

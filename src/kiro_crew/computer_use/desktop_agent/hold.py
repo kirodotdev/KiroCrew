@@ -183,14 +183,18 @@ CG_EVENT_SCROLL_WHEEL = 22
 CG_EVENT_OTHER_MOUSE_DOWN = 25
 CG_EVENT_OTHER_MOUSE_DRAGGED = 27
 
-#: What pauses a run: the person pressing a key, a mouse button, or scrolling.
-TAKEOVER_EVENT_TYPES: tuple[int, ...] = (
+#: A key such as Shift that goes down or up. It is no key-down.
+CG_EVENT_FLAGS_CHANGED = 12
+
+#: A key or a mouse button that goes down.
+PRESS_EVENT_TYPES: tuple[int, ...] = (
     CG_EVENT_KEY_DOWN,
     CG_EVENT_LEFT_MOUSE_DOWN,
     CG_EVENT_RIGHT_MOUSE_DOWN,
     CG_EVENT_OTHER_MOUSE_DOWN,
-    CG_EVENT_SCROLL_WHEEL,
 )
+#: What pauses a run: the person pressing a key, a mouse button, or scrolling.
+TAKEOVER_EVENT_TYPES: tuple[int, ...] = PRESS_EVENT_TYPES + (CG_EVENT_SCROLL_WHEEL,)
 #: What refuses a pointer-moving verb: all of the above, and the mouse moving.
 POINTER_RULE_EVENT_TYPES: tuple[int, ...] = TAKEOVER_EVENT_TYPES + (
     CG_EVENT_MOUSE_MOVED,
@@ -302,6 +306,24 @@ def _read_idle(event_type: int) -> float:
     from kiro_crew.computer_use import macos_ffi
 
     return macos_ffi.seconds_since_input(event_type)
+
+
+def presses_so_far() -> "int | None":
+    """How often a key or a mouse button went down in this login session, or ``None``.
+
+    A key such as Shift counts as it comes up too. The panel compares two answers, to know
+    whether anything was pressed in between. A press the gateway posted itself is not told
+    apart, so it counts: the panel then takes the keyboard for gone. Never raises.
+    """
+    from kiro_crew.computer_use import macos_ffi
+
+    try:
+        return sum(
+            macos_ffi.inputs_so_far(one) for one in (*PRESS_EVENT_TYPES, CG_EVENT_FLAGS_CHANGED)
+        )
+    except Exception:
+        logger.debug("desktop agent press count failed", exc_info=True)
+        return None
 
 
 def _probe_frontmost(pid: int) -> "bool | None":
@@ -1025,6 +1047,7 @@ __all__ = [
     "POINTER_IDLE_SECS",
     "POINTER_RULE_EVENT_TYPES",
     "POLL_INTERVAL_SECS",
+    "PRESS_EVENT_TYPES",
     "REASON_COMPUTER_USE_OFF",
     "REASON_DONE",
     "REASON_NONE",
@@ -1050,4 +1073,5 @@ __all__ = [
     "Hold",
     "RunState",
     "get_hold",
+    "presses_so_far",
 ]

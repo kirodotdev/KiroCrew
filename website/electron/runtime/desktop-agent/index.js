@@ -730,6 +730,8 @@ function init({
       hidePanel: () => {
         if (!live || stopsOutside()) panel.hide();
       },
+      giveKeys: () => panel.giveKeys(),
+      pressAgain: () => panel.pressAgain(),
       passClicks: (on) => panel.passClicks(on),
       // Settings' Open: only while the panel could show, as the button reads it.
       openAskApp: async () => {

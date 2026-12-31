@@ -868,7 +868,8 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
             "refusal recovery follows" if _owed_refusal_reasons(turn) else "no recovery is owed",
         )
     elif _stop_reason == STOP_REASON_CANCELLED:
-        logger.info("Turn cancelled by user for slot %s", slot.key)
+        if not turn._quiet_repeat:
+            logger.info("Turn cancelled by user for slot %s", slot.key)
     elif (
         not _retrying_empty
         and not _recovering_promise

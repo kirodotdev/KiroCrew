@@ -997,10 +997,13 @@ async def _end_turn_tail(
     # gateway abort cannot leave a record behind to silence the next turn.
     slot._steer_audience_fences.clear()
     slot._steer_audience_fence_holders.clear()
-    # Before the marks go: a Continue of this turn rests on everyone it ran by its end.
+    # Before the marks go: a Continue of this turn rests on everyone it ran by its end, and
+    # so does what goes on by itself once the person is through with the browser.
+    from kiro_crew.dashboard import browser_continue
     from kiro_crew.shared_crew.turn_sender import row_noted_at_end
 
     row_noted_at_end(slot)
+    browser_continue.turn_ends(slot)
     if turn_exit.depth == 0:
         # A channel steer's narrowing of this turn's directive provenance ends
         # with the turn; the next turn's provenance is its own opener's.
@@ -1333,9 +1336,9 @@ async def _turn_record_outcome(turn: _ChatTurn) -> None:
     # cannot tell a read from a write, which made that label constant-true;
     # this is the same tuple the read-only-preparation check already reads,
     # so the names cost nothing extra to collect. None is retained: the
-    # service reduces them to one boolean and two numbers. A nudge turn
-    # labels its verdict only when its response lands; failed and cancelled
-    # turns keep the retry unlabelled.
+    # service reduces them to one boolean and two numbers. The landing includes
+    # a quiet repeat whose cancelled prompt the provider confirmed it kept.
+    # A synthetic completion settles the monitor but cannot label the verdict.
     turn_exit.outcome = _TurnOutcome(
         auth_required=turn._auth_required,
         memory_admitted=turn._memory_preparation_admitted,
