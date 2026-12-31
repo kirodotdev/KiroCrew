@@ -220,7 +220,8 @@ async def test_every_row_names_registered_routes(
 def test_the_actions_are_unique_and_each_row_covers_something() -> None:
     actions = owner_only_actions()
     assert len(actions) == len(set(actions)) == len(OWNER_RULES)
-    assert all(rule.paths or rule.config_roots for rule in OWNER_RULES)
+    # A row no path decides names the handler that holds it.
+    assert all(rule.paths or rule.config_roots or rule.held_in for rule in OWNER_RULES)
     assert {rule.reason for rule in OWNER_RULES} == set(Reason)
 
 

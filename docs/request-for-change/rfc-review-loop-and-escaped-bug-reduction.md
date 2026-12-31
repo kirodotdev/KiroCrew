@@ -576,6 +576,7 @@ because of either.
 | Rollout | Ships as a tool with a `--test` self-test. No shadow or enforce stage exists for it. |
 | Rollback | Delete the tool. Nothing depends on it. |
 | Owner (proposed) | Skill owners. |
+| After it shipped | The runner is now the profile's one gate, so a prepare-pr round runs it instead of 77 commands one after the other. It starts gates side by side inside a memory and processor limit, and its last gate is `scripts/local-gate.py` with a budget of 20 CPU minutes. `--check-body` also returns 26 to 31 for body rules CI already enforces (`references/scripts.md`). It stays advisory: none of the refusals above were added. |
 | Success metric | Adoption, report only: agent pushes with a proof or a coded skip, 0% today. Waste measures M1 to M3 (section 4.8) show the effect. Design F's targets for M1 to M3 assumed `require` and do not apply; set new ones after eight weeks of data. |
 
 ### 4.8 D8: measure whether it worked

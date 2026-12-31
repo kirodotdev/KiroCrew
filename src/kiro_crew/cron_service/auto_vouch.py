@@ -599,9 +599,10 @@ def strip_unvouched_jobs(store_dir: Path, raw: bytes, jobs: list[Any]) -> list[s
             job.approval_mode = ""
             job.owner_member_id = ""
             job.owner_approval_mode = ""
-            job.last_error = STRIPPED_NOTE
             if job.works_in_apps:
                 job.end_routine()
+            else:
+                job.last_error = STRIPPED_NOTE
             stripped.append(job.id)
     _log_stripped(stripped)
     return stripped
@@ -703,6 +704,8 @@ def strip_unvouched_records(
             record.pop("owner_approval_mode", None)
             if record.pop("works_in_apps", None):
                 record.update(enabled=False, user_paused=True, user_pause_requested=True)
+                record["routine_ended"] = record.get("user_pause_generation") or 0
+                record["consecutive_failures"] = 0
             stripped.append(str(record.get("id")))
     _log_stripped(stripped)
     return stripped

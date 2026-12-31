@@ -166,6 +166,13 @@ def resolve_setting(params: dict[str, Any]) -> dict[str, Any]:
     if "setting_id" in params:
         sid = params["setting_id"]
         entry = _registry_entry(sid)
+        if entry is None and _is_path(sid, editable):
+            # A dotted config key given where a find_setting id goes: name the parameter.
+            raise err(
+                "unknown_setting",
+                f"'{sid[:80]}' is a dotted setting key, not a find_setting id: "
+                "setting.change takes `path` (the dotted setting key); got `setting_id`",
+            )
         if entry is None:
             raise err("unknown_setting", f"no setting '{sid[:80]}'; search with find_setting")
         label = str(entry.get("label") or sid)
@@ -192,7 +199,21 @@ def resolve_setting(params: dict[str, Any]) -> dict[str, Any]:
         return _dashboard_target(path.split(".", 1)[1], path)
     if path.startswith("dashboard.") and path.split(".", 1)[1] in catalog.DASHBOARD_LIST_KEYS:
         return _dashboard_list_target(path.split(".", 1)[1], path)
+    if _registry_entry(path) is not None:
+        raise err(
+            "setting_not_editable",
+            f"'{path[:80]}' is a find_setting id, not a dotted setting key: "
+            "setting.change takes `setting_id` (the find_setting id); got `path`",
+        )
     raise err("setting_not_editable", f"'{path}' is not a dashboard setting")
+
+
+def _is_path(path: str, editable: dict[str, Any]) -> bool:
+    """Whether *path* is a dotted config key, the value ``setting.change`` takes as ``path``."""
+    if path in editable:
+        return True
+    suffix = path.split(".", 1)[1] if path.startswith("dashboard.") else ""
+    return suffix in catalog.DASHBOARD_KEYS or suffix in catalog.DASHBOARD_LIST_KEYS
 
 
 def read_setting_value(target: dict[str, Any]) -> Any:

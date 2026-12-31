@@ -127,7 +127,7 @@ async def _scheduled_cadences(request: web.Request, slug: str) -> set[str]:
     from kiro_crew.dashboard import goal_reminder
 
     crons = getattr(request.app.get("state"), "crons", None)
-    return set() if crons is None else await goal_reminder.live_cadences(crons, slug)
+    return set() if crons is None else await goal_reminder.running_cadences(crons, slug)
 
 
 def _read_public_view(slug: str, member: str) -> dict[str, Any]:
@@ -138,8 +138,8 @@ def _read_public_view(slug: str, member: str) -> dict[str, Any]:
 async def _view(request: web.Request, slug: str, rec: dict[str, Any]) -> dict[str, Any]:
     # Off the loop: the view scrubs every reading the record holds.
     view = await asyncio.to_thread(member_goals.public_view, rec)
-    # Each switch shows what will actually run: a schedule removed from the
-    # Schedule page reads as off, not as a promise nothing keeps.
+    # Each switch shows what will actually run: a schedule removed or paused
+    # outside the tab reads as off, not as a promise nothing keeps.
     live = await _scheduled_cadences(request, slug)
     for cadence in member_goals.CADENCES:
         view["schedules"][cadence] = bool(view["schedules"][cadence] and cadence in live)
@@ -635,12 +635,21 @@ def _label(cfg: KiroCrewConfig, member: str) -> str:
     return name.strip() if isinstance(name, str) and name.strip() else member
 
 
-async def _sync_reminder(state: Any, slug: str, member: str, cfg: KiroCrewConfig) -> None:
+async def _sync_reminder(
+    state: Any,
+    slug: str,
+    member: str,
+    cfg: KiroCrewConfig,
+    resume: Sequence[str] = (),
+    hold: dict[str, str] | None = None,
+) -> None:
     """Make the check-in schedules match the record as it is stored NOW.
 
     Called with :func:`_schedule_lock` held, and reads the record again rather
     than trusting the caller's copy, so the schedules always end up as the
-    newest write left them.
+    newest write left them. *resume* names the switches the write turned on, so
+    a paused job of theirs runs again, and *hold* the jobs paused again
+    (:func:`goal_reminder.sync_schedule`).
     """
     from kiro_crew.dashboard import goal_reminder
 
@@ -648,7 +657,9 @@ async def _sync_reminder(state: Any, slug: str, member: str, cfg: KiroCrewConfig
     if crons is None:
         return
     rec = await asyncio.to_thread(member_goals.read_goals, slug, member)
-    await goal_reminder.sync_schedule(crons, slug, _label(cfg, member), rec["schedules"])
+    await goal_reminder.sync_schedule(
+        crons, slug, _label(cfg, member), rec["schedules"], resume, hold
+    )
 
 
 async def _turn_off_gone(
@@ -679,6 +690,46 @@ async def _turn_off_gone(
     return gone
 
 
+async def _expected_as_shown(
+    state: Any, slug: str, schedules: dict[str, Any], expected: Any
+) -> Any:
+    """*expected* compared with each paused switch as it is shown, not as stored.
+
+    The tab and a card show a switch whose job is paused as off (:func:`_view`),
+    while the record keeps it on so the job stays. For such a switch an expected
+    off is read as the record's on, and an expected on (shown before the pause)
+    as off, so a save planned before the pause is refused.
+    """
+    crons = getattr(state, "crons", None)
+    if crons is None or not isinstance(expected, dict):
+        return expected
+    from kiro_crew.dashboard import goal_reminder
+
+    jobs = [
+        (goal_reminder.cadence_of(j), j.enabled)
+        for j in await goal_reminder.reminder_jobs(crons, slug)
+    ]
+    # An unreadable store lists no jobs; that is not every check-in running.
+    crons.raise_if_store_unreadable()
+    paused = {c for c, _ in jobs if c} - {c for c, on in jobs if c and on}
+    shown = {
+        c: not expected[c]
+        for c in paused
+        if isinstance(expected.get(c), bool) and schedules.get(c) is True
+    }
+    return {**expected, **shown}
+
+
+async def _holds_listed(state: Any, slug: str, hold: dict[str, str]) -> bool:
+    """Whether each job *hold* names is still listed under its cadence."""
+    from kiro_crew.dashboard import goal_reminder
+
+    crons = getattr(state, "crons", None)
+    jobs = [] if crons is None else await goal_reminder.reminder_jobs(crons, slug)
+    listed = {(goal_reminder.cadence_of(j), j.id) for j in jobs}
+    return set(hold.items()) <= listed
+
+
 async def _sync_or_turn_off(
     state: Any,
     slug: str,
@@ -686,6 +737,7 @@ async def _sync_or_turn_off(
     cfg: KiroCrewConfig,
     rec: dict[str, Any],
     turned_on: list[str],
+    hold: dict[str, str] | None = None,
 ) -> bool:
     """Sync the schedules; True (the caller answers 503) once the switches
     *turned_on* are off again because they could not be scheduled.
@@ -696,7 +748,7 @@ async def _sync_or_turn_off(
     try:
         gone = await _turn_off_gone(state, slug, member, rec["schedules"], turned_on)
         rec = {**rec, "schedules": {**rec["schedules"], **gone}}
-        await _sync_reminder(state, slug, member, cfg)
+        await _sync_reminder(state, slug, member, cfg, turned_on, hold)
     except Exception:
         logger.warning("goal check-in schedule failed for %r", slug, exc_info=True)
         if turned_on:
@@ -731,8 +783,14 @@ async def api_member_goals_schedules(request: web.Request) -> web.Response:
     body = await _body(request)
     if isinstance(body, web.Response):
         return body
-    changes = {k: v for k, v in body.items() if k not in ("member", "expected")}
+    changes = {k: v for k, v in body.items() if k not in ("member", "expected", "hold")}
     expected = body.get("expected")
+    # A check-ins card's Undo of a resume: each cadence's job, by id, to pause again.
+    hold = body.get("hold") or {}
+    if not isinstance(hold, dict) or not all(
+        c in member_goals.CADENCES and isinstance(i, str) for c, i in hold.items()
+    ):
+        return _deny(400, "invalid_hold", "hold maps check-in switches to job ids")
     tz = changes.get("timezone")
     if tz is not None and (not isinstance(tz, str) or (tz and not is_valid_timezone(tz))):
         return _deny(400, "invalid_timezone", "unknown timezone")
@@ -752,6 +810,14 @@ async def api_member_goals_schedules(request: web.Request) -> web.Response:
             # whose job was removed as off, so their ``expected`` reads it off.
             stored = await asyncio.to_thread(member_goals.read_goals, slug, member)
             await _turn_off_gone(state, slug, member, stored["schedules"], ())
+            # A goal card's Undo compares with what its Apply wrote: a Heartbeat
+            # paused since is still the one it turned on.
+            if not held_is_done:
+                expected = await _expected_as_shown(state, slug, stored["schedules"], expected)
+            if hold and not await _holds_listed(state, slug, hold):
+                return _deny(
+                    409, "changed_meanwhile", "the check-in changed since this was applied"
+                )
         except member_goals.GoalsUnreadable:
             return _unreadable()
         except (OSError, ValueError):
@@ -773,7 +839,7 @@ async def api_member_goals_schedules(request: web.Request) -> web.Response:
         except member_goals.GoalsUnreadable:
             return _unreadable()
         turned_on = [c for c in member_goals.CADENCES if changes.get(c) is True]
-        if await _sync_or_turn_off(state, slug, member, cfg, rec, turned_on):
+        if await _sync_or_turn_off(state, slug, member, cfg, rec, turned_on, hold):
             return _deny(503, "schedule_failed", "the check-in could not be scheduled")
     return web.json_response(
         {"ok": True, "slug": slug, "member": member, **(await _view(request, slug, rec))}

@@ -8,6 +8,7 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster``,
+``_approved_shell_calls``,
 ``_awaiting_permission``, ``_between_turn_credits``, ``_cancel_ts``, ``_cancel_unacked``,
 ``_cancelled``, ``_codex_bare_failure``, ``_compaction_terminal_seen``, ``_counted_tool_call_ids``, ``_first_event_due_since``, ``_goose_active_run_id``,
 ``_goose_steers``, ``_held_steers_unanswered``, ``_host_refusals_dropped``, ``_input_wait_emitted``,
@@ -698,6 +699,7 @@ async def _run_turn(
     self._tool_call_input_redacted.clear()
     self._tool_call_is_shell.clear()
     self._tool_call_raw_params.clear()
+    self._approved_shell_calls.clear()
     self._skill_reads.clear()
     self._tool_call_diff_path.clear()
     self._tool_call_kind.clear()

@@ -8,6 +8,9 @@ import { SETTINGS_REGISTRY } from '../../components/commandPalette/settingsRegis
 import { localizedSettingLabel } from '../../components/commandPalette/settingsSearchCore'
 import { settingsSubtitle, settingsTabLabel } from '../../components/commandPalette/settingsTabLabel'
 import CommandBarOverlay from './CommandBarOverlay'
+import '../../surfaces/builtins'
+import { getPinnableSurfaces, surfaceLabel } from '../../surfaces/registry'
+import { PREVIEW_AUTOMATIONS, setPreviewFlag } from '../../utils/previewFlags'
 import { pressMouse } from '../../test/mousePress'
 
 /**
@@ -34,15 +37,19 @@ const storeState: {
   chat: { slotStatusDetail: {}, activeSlot: null },
 }
 
+/** One object for every render, like the real store: memos that depend on it hold. */
+const storeHandle = { getState: () => storeState }
+
 vi.mock('../../store', () => ({
   useAppDispatch: () => dispatch,
   useAppSelector: (fn: (s: unknown) => unknown) => fn(storeState),
   // The session rows read the active slot through a store HANDLE once their
   // switch settles; the same fixture state answers that read.
-  useAppStore: () => ({ getState: () => storeState }),
+  useAppStore: () => storeHandle,
 }))
 vi.mock('../../store/chatSlice', () => ({
   selectSlotStreamState: () => 'idle',
+  selectSubagentActivityCount: () => 0,
   createSlot: (arg: unknown) => ({ type: 'createSlot', arg }),
   setPendingInput: (text: string) => ({ type: 'setPendingInput', text }),
   // Mirrors the real thunk's `SwitchSlotArg`: a bare key, or an options object whose
@@ -311,6 +318,35 @@ describe('CommandBarOverlay rows', () => {
     pressMouse(rowByText(renderedTitle(channelsEntry)))
     expect(navigate).toHaveBeenCalled()
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('finds each tab of the Customize page by its name and opens it', async () => {
+    const onClose = mount()
+    const type = (value: string) => fireEvent.change(screen.getByRole('combobox'), { target: { value } })
+    const row = (tab: string) => screen.getAllByRole('option').find(o => o.textContent === `${tab}Customize`)
+    expect(screen.getAllByRole('option').filter(o => o.textContent?.endsWith('Customize'))).toEqual([])
+    for (const tab of [...getPinnableSurfaces().map(surfaceLabel), 'Custom agents', 'Kiro Powers']) {
+      type(tab)
+      expect(row(tab), tab).toBeDefined()
+    }
+    type('workflow')
+    expect(screen.getAllByRole('option')[0]).toBe(row('Workflows'))
+    for (const [name, tab] of [['Workflows', 'workflows'], ['Custom agents', 'templates'], ['Kiro Powers', 'powers']]) {
+      type(name)
+      await pressAndSettle(row(name)!, onClose)
+      expect(navigate).toHaveBeenLastCalledWith(`/capabilities?tab=${tab}`)
+    }
+  })
+
+  it('finds the Automations tab once its preview is switched on', () => {
+    mount()
+    act(() => { setPreviewFlag(PREVIEW_AUTOMATIONS, true) })
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'automations' } })
+    expect(screen.getAllByRole('option').map(o => o.textContent)).toContain('AutomationsCustomize')
+    // Another tab clears the storage, the switch with it: the row goes.
+    localStorage.clear()
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: null })) })
+    expect(screen.getAllByRole('option').map(o => o.textContent)).not.toContain('AutomationsCustomize')
   })
 
   it('Escape leaves a scope before it closes the bar', async () => {

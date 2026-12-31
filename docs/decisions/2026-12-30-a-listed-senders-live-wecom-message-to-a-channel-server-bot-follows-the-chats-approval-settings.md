@@ -16,6 +16,8 @@ How the pull request applies it, which the maintainer was not asked about in det
 - These stay untrusted: a sender who is not listed, a message the server reads back from its own file after a restart, a one-to-one chat under `*`, an entry that does not talk to WeCom itself, and every WeCom turn while the YOLO grant of the `--approval yolo` launch flag stands.
 - Group messages are not part of this entry. The server drops them, and with them the calls WeCom's AI assistant makes for a person and the posts of WeCom channels (频道), which WeCom sends as group messages.
 - The built-in WeCom channel, one AI bot shared by all Bots, is unchanged.
+- A Bot that already lists people gets this on upgrade, with no new question to its owner.
+- Known limit: a message WeCom sends again after the gateway or that one connection restarted runs a second time, with no card on Trust (https://github.com/kirodotdev/KiroCrew/issues/62662).
 
 ## Why
 
@@ -26,7 +28,7 @@ How the pull request applies it, which the maintainer was not asked about in det
 
 ## Evidence
 
-- https://github.com/kirodotdev/KiroCrew/issues/62585#issuecomment-8206661647 -- the record of this decision on GitHub (its rule 1).
+- https://github.com/kirodotdev/KiroCrew/issues/62585#issuecomment-8206661647 -- the record of this decision on GitHub, posted by the maintainer's agent (its rule 1).
 - https://developer.work.weixin.qq.com/document/path/101463 -- WeCom's long connection: the address, the sign-in, `from.userid` and `chattype`.
 - https://developer.work.weixin.qq.com/document/path/101903 -- WeCom's AI assistant calls a bot with `chattype` `group`.
 - `docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md`, `docs/decisions/2026-12-20-a-slack-message-a-channel-server-read-from-slack-in-its-current-run-is-proven-live.md`, `docs/decisions/2026-12-21-a-listed-id-a-bots-included-and-everyone-in-a-listed-channel-under-star-follow-a-slack-bots-trust.md` and `docs/decisions/2026-12-28-a-wake-up-a-listed-slack-senders-turn-sets-follows-the-chats-trust.md` -- the Slack entries this one follows, unchanged.

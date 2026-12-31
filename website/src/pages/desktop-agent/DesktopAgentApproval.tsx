@@ -4,10 +4,10 @@
  *
  * - An ordinary approval: the run's Stop in the slot, under it the request in
  *   full (never cut), then Deny and Allow at the last row's right end. 248 pt
- *   wide, growing to 340 for a longer request. It spans the face, so a notice
+ *   wide, growing to 352 for a longer request. It spans the face, so a notice
  *   under it that widens the face keeps Deny and Allow at the face's right
  *   end.
- * - An approval that would override a security rule: the 340 pt card. Its
+ * - An approval that would override a security rule: the 352 pt card. Its
  *   title is the rule family's line, so the command shows once, in its box.
  *   Under it the chat's own warning, compact (`DenyOverrideWarning`,
  *   `role=alert`): `It has not run.`, the command in mono, capped at 96 pt
@@ -200,7 +200,7 @@ function OverrideScopes({ arm, family, locked, open, onOpen, onPick, deny }: Ove
         </Btn>
       </div>
       {open && (
-        <div ref={box} id={list} role="group" aria-label={i18nT('components.denyOverride.override')} className="pr-2.5 pb-2 pl-18" data-testid="deny-override-scopes">
+        <div ref={box} id={list} role="group" aria-label={i18nT('components.denyOverride.override')} className="pr-2.5 pb-2 pl-(--da-words)" data-testid="deny-override-scopes">
           <ArmFade arm={arm} className="w-full flex-col gap-1">
             {scope('deny_override_once', CheckCircle, i18nT('components.denyOverride.allow_once'), 'deny-override-once')}
             {scope('deny_override_session', Clock, denyOverrideSessionLabel(family), 'deny-override-session')}
@@ -305,43 +305,43 @@ export function ApprovalCard({ approval, panel, lead }: ApprovalCardProps) {
     <div
       ref={arm.ref}
       {...CARD_ROOT}
-      className={`flex min-h-0 flex-col ${denyRule ? 'w-85 max-w-full' : 'max-w-full min-w-60'}`}
+      className={`flex min-h-0 flex-col ${denyRule ? 'w-88 max-w-full' : 'max-w-full min-w-[min(240px,var(--da-room-w,240px))]'}`}
       data-testid="desktop-agent-approval"
       data-deny-override={denyRule ? 'true' : 'false'}
       data-armed={arm.armed ? 'true' : 'false'}
       data-too-tall={tall ? 'true' : 'false'}
     >
-      {lead && <div className="flex h-9 shrink-0 items-center pr-2 pl-10" data-testid="desktop-agent-approval-head">{lead}</div>}
+      {lead && <div className="flex h-(--da-row) shrink-0 items-center pr-4 pl-(--da-slot)" data-testid="desktop-agent-approval-head">{lead}</div>}
       <div ref={setBody} className={`min-h-0 overflow-y-auto ${edgeMask(bodyEdges)}`} {...edgeAttrs(bodyEdges)} data-testid="desktop-agent-approval-body">
         <div ref={setContent}>
-          <p className={`${lead ? '' : 'pt-2.25 '}pr-2.5 pl-18 text-[13px] leading-4.5 font-medium break-words whitespace-pre-wrap ${denyRule ? 'text-warn-text' : 'text-text-strong'}`} data-testid="desktop-agent-approval-request">
+          <p className={`${lead ? '' : 'pt-[calc((var(--da-row)-20px)/2)] '}pr-2.5 pl-(--da-words) text-[14px] leading-5 font-medium break-words whitespace-pre-wrap ${denyRule ? 'text-warn-text' : 'text-text-strong'}`} data-testid="desktop-agent-approval-request">
             {approvalTitle(approval)}
             {approvalCall(approval) && (
               <span className="block font-normal text-text" data-testid="desktop-agent-approval-call">{approvalCall(approval)}</span>
             )}
           </p>
-          {denyRule && <DenyOverrideWarning compact rule={denyRule} family={family} detail={detail} command={command} irreversible={approval.approvalDenyIrreversible} className="pt-0.5 pr-2.5 pb-1.5 pl-18 leading-4" />}
+          {denyRule && <DenyOverrideWarning compact rule={denyRule} family={family} detail={detail} command={command} irreversible={approval.approvalDenyIrreversible} className="pt-0.5 pr-2.5 pb-1.5 pl-(--da-words) leading-4" />}
           {boxes.map(({ name, text }) => (
-            <div key={name} className="pt-1 pr-2.5 pl-18">
+            <div key={name} className="pt-1 pr-2.5 pl-(--da-words)">
               {/* Two boxes say which is which; the box itself carries the name. */}
               {(boxes.length > 1 || denyRule) && <span aria-hidden="true" className="block pb-0.5 text-[11px] leading-4 text-muted first-letter:uppercase">{name}</span>}
               <CompactCommandBox command={text} label={name} />
             </div>
           ))}
           {helper?.whole && (
-            <details className="pt-1 pr-2.5 pl-18 text-[12px]" data-testid="desktop-agent-approval-details">
+            <details className="pt-1 pr-2.5 pl-(--da-words) text-[12px]" data-testid="desktop-agent-approval-details">
               <summary className="w-fit cursor-pointer text-muted select-none">{i18nT('components.denyOverride.details')}</summary>
               <CompactCommandBox command={helper.whole} label={i18nT('components.chatInput.approval_input_label')} />
             </details>
           )}
-          {risky && <div role="alert" className="pt-1 pr-2.5 pl-18 text-[12px] leading-4 text-text" data-testid="desktop-agent-approval-risk"><HighRiskLine why={approval.approvalSoftConfirmWhy} session={!!covers} /></div>}
-          {approval.approvalSpawnReason && <p className="m-0 pt-1 pr-2.5 pl-18 text-[12px] leading-4 break-words text-warn-text" data-testid="desktop-agent-approval-spawn">{approval.approvalSpawnReason}</p>}
+          {risky && <div role="alert" className="pt-1 pr-2.5 pl-(--da-words) text-[12px] leading-4 text-text" data-testid="desktop-agent-approval-risk"><HighRiskLine why={approval.approvalSoftConfirmWhy} session={!!covers} /></div>}
+          {approval.approvalSpawnReason && <p className="m-0 pt-1 pr-2.5 pl-(--da-words) text-[12px] leading-4 break-words text-warn-text" data-testid="desktop-agent-approval-spawn">{approval.approvalSpawnReason}</p>}
           {denyRule && only ? (
             <OverrideAnswer arm={arm} only={only} words={only === 'once' ? i18nT('components.chatInput.allow_once') : denyOverrideSessionScope(family, approval.approvalDenySession)} locked={locked} onPick={decide} deny={tall ? null : denyButton} />
           ) : denyRule ? (
             <OverrideScopes arm={arm} family={family} locked={locked} open={scopes} onOpen={setScopes} onPick={decide} deny={tall ? null : denyButton} />
           ) : (
-            <div className="flex flex-wrap justify-end gap-1.5 pt-1 pr-2 pb-2 pl-18">
+            <div className="flex flex-wrap justify-end gap-1.5 pt-1 pr-2 pb-2 pl-(--da-words)">
               {!tall && denyButton}
               <ArmFade arm={arm} className={covers ? 'w-full justify-end' : 'gap-1.5'}>
                 <Btn primary={!risky} type="button" {...COMMITS} onClick={arm.press(() => decide('approved'))} disabled={locked} aria-disabled={waiting || undefined} className={cn(answer, covers && LONG_ANSWER, risky && CARD_BUTTON_TONE)} data-testid="desktop-agent-allow">
@@ -353,7 +353,7 @@ export function ApprovalCard({ approval, panel, lead }: ApprovalCardProps) {
         </div>
       </div>
       {tall && (
-        <div ref={foot} className="flex shrink-0 items-center justify-end gap-2 pt-1.5 pr-2 pb-2 pl-10" data-testid="desktop-agent-approval-foot">
+        <div ref={foot} className="flex shrink-0 items-center justify-end gap-2 pt-1.5 pr-2 pb-2 pl-(--da-slot)" data-testid="desktop-agent-approval-foot">
           {/* Two lines at most, no taller than Deny. */}
           {bodyEdges.bottom && <span className="min-w-0 flex-1 text-[11px] leading-3.5 text-muted" data-testid="desktop-agent-allow-at-end">{i18nT('desktopAgent.panel.allow_at_end')}</span>}
           {denyButton}
@@ -378,7 +378,7 @@ export function ApprovalNotices({ approval }: { approval: Approval }) {
     // No hand-off: the request field's unsent words (`panel.text`); the hand-off
     // would load the chat page over this window. The card stays pending for
     // another try.
-    <div className="shrink-0 pr-3 pb-2 pl-18">
+    <div className="shrink-0 pr-3 pb-2 pl-(--da-words)">
       <ErrorNotice variant="inline" message={failed} onDismiss={() => approval.setApprovalNotice(null)} testId="desktop-agent-approval-error" />
       {settled && <div className="text-[12px] text-muted" role="status" data-testid="desktop-agent-approval-status">{settled}</div>}
     </div>

@@ -1100,6 +1100,10 @@ async def read_state(
     kind: str, params: dict[str, Any], evidence: list[dict[str, Any]], *, state: Any, app: Any
 ) -> dict[str, Any]:
     """The gateway's read of what *params* replaces (or, with *evidence*, what it made)."""
+    if kind == catalog.KIND_RESTART_GATEWAY:
+        from kiro_crew.dashboard.pending_restart import snapshot
+
+        return await snapshot(params, state=state, app=app)
     if kind in (catalog.KIND_SCHEDULE_CREATE, catalog.KIND_SCHEDULE_UPDATE):
         job_id = params.get("id") if kind == catalog.KIND_SCHEDULE_UPDATE else None
         if kind == catalog.KIND_SCHEDULE_CREATE:
@@ -1176,18 +1180,22 @@ async def read_state(
 
 
 async def _mask_removed_check_ins(out: dict[str, Any], state: Any) -> None:
-    """Read a switch whose job was removed as off, as the Schedules tab shows it.
+    """Read a switch whose job was removed or paused as off, as the Schedules tab shows it.
 
-    The record keeps such a switch on until the next save turns it off; a card
-    planned from the record would think it on and leave it out of the write.
+    The record keeps such a switch on (a removed one until the next save turns it
+    off); a card planned from the record would think it on and leave it out of
+    the write. Each paused one is kept with its job id under
+    ``PAUSED_CHECK_INS_KEY``, so the card's Undo pauses that job again.
     """
     from kiro_crew import member_goals
+    from kiro_crew.change_card_catalog_kinds import PAUSED_CHECK_INS_KEY
     from kiro_crew.dashboard import goal_reminder
 
     crons = getattr(state, "crons", None)
     if crons is None:
         return
-    live = await goal_reminder.live_cadences(crons, str(out["slug"]))
+    jobs = await goal_reminder.reminder_jobs(crons, str(out["slug"]))
+    live = {c for j in jobs if j.enabled and (c := goal_reminder.cadence_of(j))}
     try:
         # An unreadable store lists no jobs; that is not every check-in removed.
         crons.raise_if_store_unreadable()
@@ -1195,10 +1203,13 @@ async def _mask_removed_check_ins(out: dict[str, Any], state: Any) -> None:
         raise catalog.CardCatalogError(
             "schedules_unreadable", "this Bot's check-in schedules cannot be read"
         ) from None
-    sched = out["schedules"]
+    sched, paused = out["schedules"], {}
     for c in member_goals.CADENCES:
         if sched.get(c) and c not in live:
             sched[c] = False
+            paused.update({c: j.id for j in jobs if goal_reminder.cadence_of(j) == c})
+    if paused:
+        out[PAUSED_CHECK_INS_KEY] = paused
 
 
 async def _import_state(

@@ -166,6 +166,10 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("POST", crew_api_chat_names.REOPEN_PATH): _pub(),
     # No scope yet: the machine owner alone stops a chat's turn.
     ("POST", crew_api_chat_names.CANCEL_PATH): _pub(),
+    # No scope yet: the machine owner alone reads and changes what waits in a chat.
+    ("GET", crew_api_chat_names.QUEUE_PATH): _pub(),
+    ("DELETE", crew_api_chat_names.QUEUED_PATH): _pub(),
+    ("POST", crew_api_chat_names.RUN_QUEUED_PATH): _pub(),
     # Bot messaging (crew_api_bot_messaging): owner only today, so no app reaches these.
     ("GET", "/v1/crew/bot-messaging/users"): _pub("bots:chat"),
     ("GET", "/v1/crew/bot-messaging/conversations"): _pub("bots:chat"),
@@ -283,6 +287,9 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("POST", "/v1/crew/owner/bots/{slug}/restart"): _own("bots:manage"),
     ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers"): _own("bots:manage"),
     ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): _own("bots:manage"),
+    ("POST", "/v1/crew/owner/bots/{slug}/mcp-servers"): _own("bots:manage"),
+    ("PATCH", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): _own("bots:manage"),
+    ("DELETE", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): _own("bots:manage"),
     ("GET", "/v1/crew/owner/bots/{slug}/goals"): _own("bots:manage"),
     ("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term"): _own("bots:manage"),
     ("DELETE", "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}"): _own("bots:manage"),

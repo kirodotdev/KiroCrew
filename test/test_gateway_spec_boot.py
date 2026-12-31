@@ -304,6 +304,11 @@ async def test_what_needs_the_specs_runs_after_them_in_order(tmp_path, monkeypat
     monkeypatch.setattr(
         overlay_prune, "set_aside_overlays", lambda _dir: order.append("overlays aside")
     )
+
+    async def recovered() -> None:
+        order.append("cut updates undone")
+
+    monkeypatch.setattr("kiro_crew.apps.interrupted_updates.recover_all", recovered)
     monkeypatch.setattr(orch, "_reconcile_app_crons", crons)
     monkeypatch.setattr(
         "kiro_crew.slack.gateway.build_provider_factory",
@@ -316,8 +321,15 @@ async def test_what_needs_the_specs_runs_after_them_in_order(tmp_path, monkeypat
     await await_until(ready, what="the specs to settle")
 
     # The rebuild reads the overlays it is about to lose; app admission reads the
-    # policy first-run setup seeds; the factory opens sessions, so it comes last.
-    assert order == ["installed", "overlays aside", "crons", "factory"]
+    # policy first-run setup seeds; an app whose update was cut has its record back before
+    # its jobs are judged; the factory opens sessions, so it comes last.
+    assert order == [
+        "installed",
+        "overlays aside",
+        "cut updates undone",
+        "crons",
+        "factory",
+    ]
 
 
 @pytest.mark.asyncio

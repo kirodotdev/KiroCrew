@@ -730,12 +730,13 @@ by pushing a `kiro-crew-rs-v<version>` tag; the run fails unless the tag version
 equals the `version` in `packages/crew-sdk/rust/Cargo.toml`. The `build` job,
 which holds only `contents: read`, runs the offline tests, copies the
 repository's `LICENSE` into the crate, beside the crate's own `NOTICE`, fails
-unless that copy is the only uncommitted file and the crate holds only the library sources, the
-spec stamp and the top-level files, packages it (which also builds the packaged
-copy), and records the `.crate`'s SHA-256. The `publish` job runs in the
+unless that copy is the only uncommitted file, writes the spec stamp
+(`src/generated/spec.sha256`, the SHA-256 of the bundled spec), fails unless the
+crate holds only the library sources, the spec stamp and the top-level files,
+packages it (which also builds the packaged copy), and records the `.crate`'s SHA-256. The `publish` job runs in the
 `crates-io` environment with `id-token: write`. It packages the same commit
-again with `--no-verify`, so no build script runs, fails unless the SHA-256
-matches, and only then trades its OIDC token for a 30-minute crates.io token
+again, stamp included, with `--no-verify`, so no build script runs, fails unless
+the SHA-256 matches, and only then trades its OIDC token for a 30-minute crates.io token
 through `rust-lang/crates-io-auth-action` and runs `cargo publish`. The action
 revokes the token when the job ends. crates.io refuses a version it already
 has, so a `workflow_dispatch` run on the same tag retries only a publish that

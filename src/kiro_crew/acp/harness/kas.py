@@ -101,6 +101,7 @@ from kiro_crew.acp.kas_steering import inheritance_off_notice, with_kas_steering
 from kiro_crew.acp.kas_subagent_targets import (
     _excluding_switched_off,
     deny_refused_targets,
+    note_spawn_instead,
     project_subagent_targets,
 )
 from kiro_crew.acp.kas_tool_limits import (
@@ -665,6 +666,7 @@ class KasHarness(MembershipHarness):
                     "started it cannot be applied and it was not started",
                     agent=agent,
                 )
+            note_spawn_instead(session_key, "", [], {})
             return SessionExtras(vault_identity=vault_identity)
 
         # Filled by the projection of the session's own agent, read after the build.
@@ -1163,6 +1165,21 @@ class KasHarness(MembershipHarness):
             # The own agents the mount left out, denied by name before its deny on
             # every name: the engine's refusal quotes the first deny that matches.
             custom_agents = name_left_out(custom_agents, agent, refused - listed, refused_why)
+            # Before the prompt is rendered, which reads it: the agents denied above
+            # that spawn_sub_agents runs as a session of their own. None on a remote
+            # workspace, which refuses a run on an agent with its own limits.
+            note_spawn_instead(
+                session_key,
+                agent,
+                custom_agents,
+                (
+                    {}
+                    if remote_workspace
+                    else {n: refused_why[n] for n in refused if n in refused_why}
+                ),
+                # The shared gateway's stubs, which the entry does not declare again.
+                session_servers=frozenset(stubbed - withdrawn),
+            )
             custom_agents = with_managed_stub(custom_agents, agent, spec, prompt_unread)
             custom_agents = with_rendered_prompt(
                 custom_agents, agent, session_key, PROVIDER_LABEL_KAS

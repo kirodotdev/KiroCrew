@@ -119,7 +119,11 @@ test("postShutdown says user_stop only for a stop the user chose", async () => {
     assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home }), true);
     // A stop before the app's own relaunch says so, so the chats it cuts resume.
     assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home, restart: true }), true);
-    assert.deepStrictEqual(bodies, ['{"user_stop":true}', "", '{"restart":true}']);
+    // The overnight update's relaunch says so too, so the gateway keeps the session yeses.
+    assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home, restart: "overnight" }), true);
+    assert.deepStrictEqual(bodies, [
+      '{"user_stop":true}', "", '{"restart":true}', '{"restart":true,"overnight":true}',
+    ]);
   } finally { server.close(); fs.rmSync(home, { recursive: true, force: true }); }
 });
 
