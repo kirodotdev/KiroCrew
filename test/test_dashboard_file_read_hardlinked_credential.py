@@ -476,7 +476,7 @@ class _StalledScan:
         self.workers.append(threading.current_thread())
         self.entered.set()
         self.release.wait()  # released in finish(), which every test calls
-        return [], []
+        return [], [], [], []
 
     def finish(self) -> None:
         # Let every scan return and give its slot back before the patches are undone. The
@@ -684,59 +684,6 @@ async def test_a_second_name_of_a_refused_file_is_refused_without_being_opened(
     assert status == 400, body
 
 
-def _settle(*folders) -> None:
-    # Back-date each folder so its listing counts as settled and can be kept.
-    for folder in folders:
-        os.utime(folder, (1_000_000_000, 1_000_000_000))
-
-
-def test_a_second_read_reuses_the_listings_of_settled_refused_folders(
-    tmp_path, monkeypatch, only_the_test_home
-):
-    ssh = only_the_test_home / ".ssh"
-    units = [ssh / f"unit{index}" for index in range(3)]
-    for unit in units:
-        unit.mkdir(parents=True)
-        (unit / "rows").write_text("x")
-    _settle(ssh, *units)
-    alias = _hard_linked_notes(tmp_path)
-    assert _refused(alias) is False
-    listed = []
-    real_listdir = os.listdir
-
-    def counting(path="."):
-        listed.append(str(path))
-        return real_listdir(path)
-
-    monkeypatch.setattr(sandbox_aliases.os, "listdir", counting)
-
-    assert _refused(alias) is False
-    assert not [p for p in listed if p.startswith(str(ssh))]
-
-
-def test_a_new_name_in_a_kept_folder_is_still_found(tmp_path, only_the_test_home):
-    ssh = only_the_test_home / ".ssh"
-    unit = ssh / "unit"
-    unit.mkdir(parents=True)
-    _settle(ssh, unit)
-    alias = _hard_linked_notes(tmp_path)
-    assert _refused(alias) is False  # the folder's listing is kept now
-
-    os.link(alias, unit / "planted")  # the folder changes, so its listing is read again
-
-    assert _refused(alias) is True
-
-
-def test_a_folder_changed_just_now_is_not_kept(tmp_path, monkeypatch, only_the_test_home):
-    ssh = only_the_test_home / ".ssh"
-    ssh.mkdir()
-    (ssh / "known_hosts").write_text("x")
-    alias = _hard_linked_notes(tmp_path)
-    assert _refused(alias) is False
-
-    assert (os.stat(ssh).st_dev, os.stat(ssh).st_ino) not in sandbox_aliases._LISTINGS
-
-
 def _volume_is_case_sensitive(folder) -> bool:
     probe = folder / "case-probe"
     probe.write_text("x")
@@ -762,11 +709,12 @@ def test_a_hard_link_to_a_case_variant_of_a_refused_name_is_refused(tmp_path, on
 def test_an_unlistable_fixed_wsl_users_folder_refuses_a_multi_linked_file(
     tmp_path, monkeypatch, only_the_test_home
 ):
+    # On 0.17 the gate answers an unreadable fixed folder with no profiles; this list cannot.
     from kiro_crew import sandbox_probe
     from kiro_crew.security import paths_wsl_profiles
 
     users = tmp_path / "mnt" / "c" / "Users"
-    users.mkdir(parents=True)
+    (users / "someone").mkdir(parents=True)
     monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
     monkeypatch.setattr(paths_wsl_profiles, "_WSL_WINDOWS_USERS", str(users))
     alias = _hard_linked_notes(tmp_path)
@@ -779,3 +727,39 @@ def test_an_unlistable_fixed_wsl_users_folder_refuses_a_multi_linked_file(
         users.chmod(0o755)
 
     assert refused is True
+
+
+@pytest.mark.asyncio
+async def test_a_name_added_after_the_first_check_is_refused_on_the_descriptor(
+    tmp_path, monkeypatch, mock_sel, only_the_test_home
+):
+    # The verdict before the open is not the last word: the descriptor is judged again.
+    from kiro_crew.dashboard import handlers
+
+    ssh = only_the_test_home / ".ssh"
+    ssh.mkdir()
+    alias = _hard_linked_notes(tmp_path)
+    real_open = handlers.files._open_rb_nofollow
+
+    def open_then_link(path):
+        fd = real_open(path)
+        os.link(path, ssh / "planted")
+        return fd
+
+    monkeypatch.setattr(handlers.files, "_open_rb_nofollow", open_then_link)
+
+    status, body = await _read(alias)
+
+    assert status == 400, body
+    assert "hello" not in body
+
+
+def test_a_temp_under_a_case_variant_of_a_keystone_parent_is_refused(tmp_path, only_the_test_home):
+    if not _volume_is_case_sensitive(only_the_test_home):
+        pytest.skip("needs a case-sensitive volume")
+    home = config_dir()
+    home.mkdir(parents=True, exist_ok=True)
+    variant = home.parent / home.name.upper()
+    alias = _link_out(variant / "tmpabc123.tmp", tmp_path)
+
+    assert _refused(alias) is True

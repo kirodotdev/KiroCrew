@@ -22,6 +22,10 @@ class ReadGateDiskTargets(NamedTuple):
     targets: tuple[str, ...]
     #: Directories whose direct ``.tmp`` / ``.lock`` children are refused.
     artifact_parents: tuple[str, ...]
+    #: Refused as themselves only: compared by identity, never walked.
+    file_targets: tuple[str, ...] = ()
+    #: Directories whose direct ``.tmp`` children (and no ``.lock``) are refused.
+    temp_parents: tuple[str, ...] = ()
 
 
 def read_gate_disk_targets() -> ReadGateDiskTargets:
@@ -50,7 +54,7 @@ def read_gate_disk_targets() -> ReadGateDiskTargets:
     profiles, drives, fenced = _paths._wsl_windows_profiles()
     if fenced:
         raise OSError(f"the Windows profiles under {fenced[0]} could not be listed")
-    _refuse_unlisted_fixed_users_folder()
+    profiles = _fixed_users_profiles(profiles)
     wsl_roots = [root for p, real in profiles for root in (p, real)]
     wsl_roots += [root for p, real, _reals in drives for root in (p, real)]
 
@@ -63,10 +67,10 @@ def read_gate_disk_targets() -> ReadGateDiskTargets:
 
     targets = anchored(leaves, list(_paths._SENSITIVE_HOME_DIRS))
     artifact_parents = anchored(parents, list(_paths._KEYSTONE_ARTIFACT_PARENTS))
-    targets.update(_machine_token_targets_on_disk())
+    files = set(_machine_token_targets_on_disk())
+    temp_parents: tuple[str, ...] = ()
     # The scratch root an override moves: its tree index and owners files are refused,
-    # and so are its ``.tmp`` children, listed here because the gate refuses no ``.lock``
-    # there (an artifact parent would compare both).
+    # and so are its direct ``.tmp`` children (the gate refuses no ``.lock`` there).
     from kiro_crew.config.paths import scratch_root_override_path_hint
 
     scratch = scratch_root_override_path_hint()
@@ -74,49 +78,36 @@ def read_gate_disk_targets() -> ReadGateDiskTargets:
         from kiro_crew.agent_scratch_trees import OWNERS_FILENAME, TREE_INDEX_FILENAME
 
         root = os.path.expanduser(str(scratch))
-        targets.update(os.path.join(root, name) for name in (TREE_INDEX_FILENAME, OWNERS_FILENAME))
-        try:
-            names = os.listdir(root)
-        except (FileNotFoundError, NotADirectoryError):
-            names = []
-        for name in names:
-            child = os.path.join(root, name)
-            # Only the child itself is refused, so a ``.tmp`` folder is not walked.
-            if name.casefold().endswith(".tmp") and _is_file_or_gone(child):
-                targets.add(child)
-    return ReadGateDiskTargets(tuple(sorted(targets)), tuple(sorted(artifact_parents)))
+        files.update(os.path.join(root, name) for name in (TREE_INDEX_FILENAME, OWNERS_FILENAME))
+        temp_parents = (root,)
+    return ReadGateDiskTargets(
+        tuple(sorted(targets)),
+        tuple(sorted(artifact_parents)),
+        tuple(sorted(files)),
+        temp_parents,
+    )
 
 
-def _refuse_unlisted_fixed_users_folder() -> None:
-    """Raise when the fixed WSL users folder is there but cannot be listed.
+def _fixed_users_profiles(listed: tuple) -> tuple:
+    """The fixed WSL users folder's profiles from a listing that raises when it fails.
 
-    The profile listing answers such a folder with no profiles and does not fence it, so
-    the targets under its profiles would be missing without a refusal. Off WSL, or with
-    no such folder, nothing is checked.
+    On 0.17 the profile listing answers a fixed folder it cannot read with no profiles, so
+    the targets under them would be missing without a refusal. This lists the folder itself
+    and raises on any failure but a missing folder; off WSL it returns *listed*.
     """
     from kiro_crew.sandbox_probe import is_wsl  # call time: patched by tests
 
     if not is_wsl():
-        return
+        return listed
     from kiro_crew.security import paths_wsl_profiles
 
     users = paths_wsl_profiles._WSL_WINDOWS_USERS
     try:
-        os.listdir(users)
+        return tuple(paths_wsl_profiles._profiles_under(users, None))
     except (FileNotFoundError, NotADirectoryError):
-        return
+        return ()
     except OSError as exc:
         raise OSError(f"the Windows profiles under {users} could not be listed") from exc
-
-
-def _is_file_or_gone(path: str) -> bool:
-    """Whether *path* is not a folder: a file, a link to one, or gone. Other errors raise."""
-    import stat as _stat
-
-    try:
-        return not _stat.S_ISDIR(os.stat(path).st_mode)
-    except (FileNotFoundError, NotADirectoryError):
-        return True
 
 
 def _machine_token_targets_on_disk() -> tuple[str, ...]:
