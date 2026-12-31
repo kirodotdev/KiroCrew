@@ -11,6 +11,7 @@ import asyncio
 import contextvars
 import itertools
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -109,6 +110,7 @@ def table(budget, monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "_sessions_dir_override", lambda: tmp_path / "sessions" / "cli")
     monkeypatch.setattr(engine_heap_fabric, "_engine_memory_mib", lambda _pid: 64 * 1024.0)
     monkeypatch.setattr(engine_heap_fabric, "_RESIDENT_REFRESH_SECS", 0.0)
+    monkeypatch.setattr(engine_heap_fabric, "_LOOK_WAIT_SECS", default_timeout())
     monkeypatch.setattr(engine_heap_fabric, "_MIB", _SMALL_MIB)
     monkeypatch.setattr(engine_heap_fabric, "_SMALL_FILE_BYTES", _SMALL_MIB)
     ro._reset_for_tests()
@@ -354,6 +356,66 @@ def test_rf_row_114_the_heap_limit_node_takes(memory, heap):
 async def test_rf_row_114_a_record_that_cannot_be_read_fails_no_start(table, start):
     first = await start("a", loads="sess_gone")
     assert (await start("b", loads="../../etc")).runtime is first.runtime
+
+
+@pytest.mark.asyncio
+async def test_a_look_reads_the_store_once_for_all_the_sessions_without_a_record(
+    table, start, record, monkeypatch
+):
+    """Hundreds of opened sessions wait for their first request with nothing on disk yet."""
+    for n in range(30):
+        await start(n)
+    record("other", _said(1))
+    listed: list[str] = []
+    scandir = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda at=".": listed.append(str(at)) or scandir(at))
+    await table.heap.measure(table._entries)
+    assert len([at for at in listed if "sessions" in at]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_new_chat_waits_for_no_slow_look_at_the_others(table, start, record, monkeypatch):
+    """The look at the sessions already open goes on in its thread, one at a time."""
+    monkeypatch.setattr(engine_heap_fabric, "_LOOK_WAIT_SECS", 0.0)
+    loop, begun, go = asyncio.get_running_loop(), asyncio.Event(), threading.Event()
+    looks: list[Path] = []
+    refresh = engine_heap_fabric._History.refresh
+
+    def held(history: engine_heap_fabric._History) -> None:
+        if slow in str(history.path):
+            looks.append(history.path)
+            loop.call_soon_threadsafe(begun.set)
+            assert go.wait(default_timeout())
+        refresh(history)
+
+    slow = record("slow", _said(2))
+    first = await start("a", loads=slow)
+    record("slow", _said(2), _said(3900))
+    monkeypatch.setattr(engine_heap_fabric._History, "refresh", held)
+    try:
+        for name in ("b", "c", "d"):
+            assert (await start(name)).runtime is first.runtime, "by the last readings"
+        await finished(begun.wait(), "the look began")
+        assert len(looks) == 1
+    finally:
+        go.set()
+    await finished(async_wait_until(lambda: table.heap._look is None), "the look ended")
+    assert (await start("e")).runtime is not first.runtime, "its readings count once it ends"
+
+
+@pytest.mark.asyncio
+async def test_a_look_that_fails_ends_and_the_next_one_reads(table, start, record, monkeypatch):
+    sid = record("a", _said(2))
+    first = await start("a", loads=sid)
+
+    def broken(*_args: object) -> None:
+        raise RuntimeError("no look")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(engine_heap_fabric, "_read_histories", broken)
+        assert (await start("b")).runtime is first.runtime
+    record("a", _said(2), _said(3900))
+    assert (await start("c")).runtime is not first.runtime
 
 
 @fabric

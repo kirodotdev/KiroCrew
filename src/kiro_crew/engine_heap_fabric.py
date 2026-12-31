@@ -19,7 +19,10 @@ higher limit left up to 1.3 GiB more resident after a burst.
 A history is the part of the engine's own ``messages.jsonl`` a compaction has not replaced
 (:class:`_History`); the whole file can be ten times that. Every history is read off the loop
 (:meth:`EngineHeap.measure`, awaited before a placement), so the placement itself reads
-memory only. Fabric-only: main's path never imports this module.
+memory only. A placement waits for the history its own start loads; the look at the sessions
+already open (:meth:`EngineHeap._look_at_all`) may take seconds on a busy gateway, so no
+placement waits for one past its first :data:`_LOOK_WAIT_SECS`: the last readings serve.
+Fabric-only: main's path never imports this module.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -49,8 +53,10 @@ TURN_MIB: Final = 12.0
 
 #: A history file up to this size counts whole, unread, at two heap bytes a byte.
 _SMALL_FILE_BYTES: Final = _MIB
-#: How often the histories of the sessions already on an engine are looked at again.
+#: How long after one look at the sessions already on an engine the next one may begin.
 _RESIDENT_REFRESH_SECS: Final = 5.0
+#: How far into such a look a placement waits for it: a look on a quiet host ends sooner.
+_LOOK_WAIT_SECS: Final = 0.5
 #: How long a start that holds no lease yet keeps its session named.
 _ARRIVING_SECS: Final = 600.0
 
@@ -158,14 +164,40 @@ class _History:
         return (2 * self.size if self.size <= _SMALL_FILE_BYTES else self.live) / _MIB
 
 
-def _find_record(session_id: str) -> Path | None:
-    """*session_id*'s ``messages.jsonl`` in the engine's store, one folder a workspace."""
+#: Session id -> its history; None for a session with no record on disk.
+_Histories = dict[str, "_History | None"]
+
+
+def _read_histories(known: dict[str, _History | None], reading: threading.Lock) -> _Histories:
+    """Each session's history as it is now; None where it has none on disk. Blocking.
+
+    The engine's store has one folder a workspace. They are listed once for all of *known*
+    and never searched: a session writes its record at its first request, so hundreds may
+    have none yet, and each entry listed gives up the interpreter lock."""
     from kiro_crew.config.paths import kiro_sessions_dir
 
-    if not session_id.startswith("sess_") or not session_id[5:].replace("-", "").isalnum():
-        return None
-    root = kiro_sessions_dir().parent
-    return next(root.glob(f"*/{session_id}/messages.jsonl"), None)
+    workspaces: list[str] | None = None
+    found: _Histories = {}
+    for session_id, history in known.items():
+        try:
+            if history is None and _is_session_id(session_id):
+                if workspaces is None:
+                    with os.scandir(kiro_sessions_dir().parent) as store:
+                        workspaces = [folder.path for folder in store]
+                records = (Path(at, session_id, "messages.jsonl") for at in workspaces)
+                if path := next((record for record in records if record.is_file()), None):
+                    history = _History(path)
+            if history is not None:
+                with reading:
+                    history.refresh()
+        except OSError:
+            history = None  # gone with its session, or no store yet
+        found[session_id] = history
+    return found
+
+
+def _is_session_id(session_id: str) -> bool:
+    return session_id.startswith("sess_") and session_id[5:].replace("-", "").isalnum()
 
 
 @dataclass
@@ -180,7 +212,9 @@ class EngineHeap:
     limits: dict[int, float] = field(default_factory=dict)
     #: Every history together: what :meth:`admits` asks first.
     _all_mib: float = 0.0
+    #: When the last look at every open session ended, or the one going on began.
     _looked_at: float = float("-inf")
+    _look: asyncio.Future[_Histories] | None = None
     #: The engines last answered full, so each is logged once.
     _full: set[int] = field(default_factory=set)
     #: One reader of a record at a time, in the worker threads.
@@ -199,31 +233,52 @@ class EngineHeap:
             self.arriving.pop(session_key, None)
         shared = [e for e in entries if _is_kas(e.runtime)]
         pids = {pid for e in shared if (pid := _pid(e.runtime))}
-        wanted = {session_id} if session_id else set()
-        if now - self._looked_at >= _RESIDENT_REFRESH_SECS:
-            self._looked_at = now
-            on = {key for e in shared for key in e.leases.values()}
-            self.arriving = {  # with no KAS engine too: another harness's starts name theirs
-                key: (sid, at)
-                for key, (sid, at) in self.arriving.items()
-                if key in on or now - at < _ARRIVING_SECS
-            }
-            wanted |= {sid for e in shared for sid in _sessions_on(e.runtime)}
-            wanted |= {sid for sid, _at in self.arriving.values()}
-            self.histories = {s: h for s, h in self.histories.items() if s in wanted}
-            self.limits = {p: v for p, v in self.limits.items() if p in pids}
-            self._full &= pids
-        unread = pids - self.limits.keys()
-        if not wanted and not unread:
+        if self._look is None and now - self._looked_at >= _RESIDENT_REFRESH_SECS:
+            self._look_at_all(shared, pids, now, session_id)
+        look, waited_until = self._look, self._looked_at + _LOOK_WAIT_SECS
+        for pid in pids - self.limits.keys():
+            memory = await asyncio.to_thread(_engine_memory_mib, pid)
+            self.limits[pid] = default_heap_mib(memory)
+        if session_id:
+            own = {session_id: self.histories.get(session_id)}
+            self._take(await asyncio.to_thread(_read_histories, own, self._reading))
+        if look is not None and (left := waited_until - time.monotonic()) > 0:
+            await asyncio.wait({look}, timeout=left)
+
+    def _look_at_all(self, shared: list[_Entry], pids: set[int], now: float, own: str) -> None:
+        """Begin one look at every session on an engine or on its way to one, but *own*, which
+        its start reads itself. It ends in :meth:`_looked` whether or not a placement still
+        waits for it."""
+        self._looked_at = now
+        on = {key for e in shared for key in e.leases.values()}
+        self.arriving = {  # with no KAS engine too: another harness's starts name theirs
+            key: (sid, at)
+            for key, (sid, at) in self.arriving.items()
+            if key in on or now - at < _ARRIVING_SECS
+        }
+        wanted = {sid for e in shared for sid in _sessions_on(e.runtime)}
+        wanted |= {sid for sid, _at in self.arriving.values()}
+        self.histories = {s: h for s, h in self.histories.items() if s in wanted}
+        self.limits = {p: v for p, v in self.limits.items() if p in pids}
+        self._full &= pids
+        if known := {sid: self.histories.get(sid) for sid in wanted if sid != own}:
+            loop = asyncio.get_running_loop()
+            self._look = loop.run_in_executor(None, _read_histories, known, self._reading)
+            self._look.add_done_callback(self._looked)
+
+    def _looked(self, look: asyncio.Future[_Histories]) -> None:
+        self._look, self._looked_at = None, time.monotonic()
+        if look.cancelled():
             return
-        known = {sid: self.histories.get(sid) for sid in wanted}
-        found, limits = await asyncio.to_thread(self._read, known, unread)
-        self.limits.update(limits)
-        for sid, history in found.items():
-            if history is None:
-                self.histories.pop(sid, None)
-            else:
-                self.histories[sid] = history
+        if (error := look.exception()) is not None:
+            logger.warning("the look at the open sessions' histories failed", exc_info=error)
+            return
+        self._take(look.result())
+
+    def _take(self, found: _Histories) -> None:
+        self.histories.update({sid: h for sid, h in found.items() if h is not None})
+        for sid in [sid for sid, history in found.items() if history is None]:
+            self.histories.pop(sid, None)
         self._all_mib = sum(h.mib for h in self.histories.values())
 
     def note_engine(self, runtime: Any) -> None:
@@ -232,22 +287,6 @@ class EngineHeap:
         if _is_kas(runtime) and (pid := _pid(runtime)):
             with contextlib.suppress(OSError, ValueError):
                 self.limits[pid] = default_heap_mib(_engine_memory_mib(pid))
-
-    def _read(
-        self, known: dict[str, _History | None], pids: set[int]
-    ) -> tuple[dict[str, _History | None], dict[int, float]]:
-        found: dict[str, _History | None] = {}
-        for session_id, history in known.items():
-            try:
-                if history is None and (path := _find_record(session_id)) is not None:
-                    history = _History(path)
-                if history is not None:
-                    with self._reading:
-                        history.refresh()
-            except OSError:
-                history = None  # gone with its session
-            found[session_id] = history
-        return found, {pid: default_heap_mib(_engine_memory_mib(pid)) for pid in pids}
 
     def _loads(self, session_key: str) -> str:
         return self.arriving.get(session_key, ("", 0.0))[0]
