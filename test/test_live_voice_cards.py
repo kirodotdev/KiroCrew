@@ -12,9 +12,12 @@ from typing import Any
 import pytest
 
 from kiro_crew import person_ask
+from kiro_crew.agent_sdk.project_config_gate import _INSTRUCTION_FILES
 from kiro_crew.dashboard import crew_api_approvals
 from kiro_crew.dashboard import live_voice_cards as mod
 from kiro_crew.dashboard.chat_turn.override_card import _flagged_card_meta
+from kiro_crew.heartbeat import HEARTBEAT_FILE
+from kiro_crew.memory import MEMORY_DIR_NAME, PREFERENCES_FILE, PROJECTS_FILE
 from kiro_crew.project_scan import MANIFESTS
 from kiro_crew.trust_patterns import path_trust_key
 
@@ -337,6 +340,218 @@ def test_what_is_no_plain_file_is_told_from_one(tmp_path: Path) -> None:
     assert mod.is_plain_file(str(file)) and mod.is_plain_file(str(new))
     assert not mod.is_plain_file(str(pipe)) and not mod.is_plain_file(str(home))
     assert not mod.is_plain_file(str(home / "a\0.md"))
+
+
+def _agent_loads(agent_home: Path, *resources: str, **more: Any) -> None:
+    """The definition that the program of the chat's agent starts with."""
+    spec = {"name": "kirocrew", "resources": list(resources), **more}
+    (agent_home / "agents").mkdir(parents=True, exist_ok=True)
+    (agent_home / "agents" / "kirocrew.json").write_text(json.dumps(spec))
+
+
+def _may_be_answered(path: Path, project: Path) -> bool:
+    """Whether a spoken yes can answer the card that asks to change *path*."""
+    if mod._asks(_edit(str(path)), str(project)) is None:
+        return False
+    return mod.is_as_read(mod.Card("s", "r", "m", "", "", path=str(path), project=str(project)))
+
+
+@pytest.fixture
+def homes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    """Kiro Crew's own folder, the agent program's, and a repository of the person's."""
+    home = Path(os.path.realpath(tmp_path))
+    monkeypatch.setenv("KIROCREW_HOME", str(home / "crew"))
+    monkeypatch.setenv("KIRO_HOME", str(home / "agent"))
+    _agent_loads(home / "agent", "file://.kiro/steering/**/*.md", "file://AGENTS.md")
+    return {"crew": home / "crew", "agent": home / "agent", "repo": home / "repo"}
+
+
+@pytest.mark.parametrize(
+    ("where", "project", "file"),
+    [
+        # By its name, in any project: the names are the ones that the code opens.
+        *[("repo", "", name) for name in (HEARTBEAT_FILE, "KIRO.md", *_INSTRUCTION_FILES)],
+        *[("repo", "", f"{MEMORY_DIR_NAME}/{name}") for name in (PREFERENCES_FILE, PROJECTS_FILE)],
+        ("repo", MEMORY_DIR_NAME, PREFERENCES_FILE),
+        ("repo", f"{MEMORY_DIR_NAME}/history", "today.md"),
+        ("repo", "", "steering/style.md"),
+        # By its place, in the folders of Kiro Crew and of the agent's program.
+        ("crew", "", "crons/nightly.py"),
+        ("crew", "", "skills/auto/run.py"),
+        ("crew", "", "apps/todo/server.py"),
+        ("crew", "", "workflows/ship.js"),
+        ("crew", "", "prompts/review.md"),
+        ("crew", "", "members/briefing.md"),
+        ("crew", "", "themes/persona.md"),
+        ("crew", "themes", "persona.md"),
+        ("crew", "", "notes.md"),
+        ("crew", "", "workspace.md"),
+        ("crew", "workspace", HEARTBEAT_FILE),
+        ("crew", f"workspace/{MEMORY_DIR_NAME}", PREFERENCES_FILE),
+        ("crew", f"workspace/{MEMORY_DIR_NAME}/history", "today.md"),
+        ("crew", "workspace/.kiro", "prompts/review.md"),
+        ("agent", "", "steering/style.md"),
+        ("agent", "", "prompts/review.md"),
+        ("agent", "", "hooks/after.py"),
+        ("agent", "", "agents/helper.md"),
+        # A project that is such a folder itself.
+        ("repo", ".kiro", "prompts/review.md"),
+        ("repo", ".kiro/hooks", "after.py"),
+        ("repo", ".claude", "commands/ship.md"),
+        ("repo", ".claude", "rules/style.md"),
+        ("repo", ".claude", "rules/worktrees/style.md"),
+        ("repo", "worktrees/fix/.claude", "rules/style.md"),
+    ],
+)
+def test_a_file_that_kiro_crew_loads_itself_needs_a_click(
+    homes: dict[str, Path], where: str, project: str, file: str
+) -> None:
+    folder = homes[where] / project
+    assert not _may_be_answered(folder / file, folder)
+    assert not _may_be_answered(folder / file.upper().replace(".MD", ".md"), folder)
+
+
+@pytest.mark.parametrize(
+    ("where", "project", "file"),
+    [
+        ("crew", "workspace", "report.md"),
+        ("crew", "workspace-ada", "src/app.py"),
+        ("crew", "workspace/worktrees/ada/app", "src/app.py"),
+        ("repo", "", "docs/memories.md"),
+        ("repo", "", "src/heartbeat.py"),
+        ("repo", "", "src/hooks/usePlan.ts"),
+        ("repo", "", "prompts/review.md"),
+        ("repo", ".claude/worktrees/fix", "src/app.py"),
+        ("repo", ".worktrees/fix", "src/app.py"),
+    ],
+)
+def test_the_work_of_a_chat_is_still_answered_by_voice(
+    homes: dict[str, Path], where: str, project: str, file: str
+) -> None:
+    folder = homes[where] / project
+    assert _may_be_answered(folder / file, folder)
+
+
+def test_an_ordinary_document_is_still_answered_by_voice(homes: dict[str, Path]) -> None:
+    """An existing one and a new one, in a repository and in a chat's workspace."""
+    for folder in (homes["repo"], homes["crew"] / "workspace"):
+        folder.mkdir(parents=True)
+        (folder / "README.md").write_text("one")
+        assert _may_be_answered(folder / "README.md", folder)
+        assert _may_be_answered(folder / "report.md", folder)
+
+
+@pytest.mark.parametrize("exists", [True, False])
+@pytest.mark.parametrize(
+    ("resource", "click", "voice"),
+    [
+        ("notes/*.md", "notes/team.md", "report.md"),
+        ("notes/**/*.md", "notes/api/team.md", "notes/app.py"),
+        ("notes/team.md", "notes/team.md", "notes/report.md"),
+        ("notes/*", "notes/app.py", "src/app.py"),
+        ("**/*.md", "report.md", "src/app.py"),
+    ],
+)
+def test_what_the_definition_of_the_agent_loads_needs_a_click(
+    homes: dict[str, Path], resource: str, click: str, voice: str, exists: bool
+) -> None:
+    """Also a file that is not there yet and that the next session would load."""
+    repo = homes["repo"]
+    _agent_loads(homes["agent"], f"file://{resource}")
+    for name in (click, voice) if exists else ():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("one")
+    assert not _may_be_answered(repo / click, repo)
+    assert _may_be_answered(repo / voice, repo)
+
+
+def test_the_prompt_of_the_agent_and_what_claude_md_brings_in_need_a_click(
+    homes: dict[str, Path],
+) -> None:
+    repo = homes["repo"]
+    (repo / "docs").mkdir(parents=True)
+    _agent_loads(homes["agent"], prompt=(repo / "docs" / "persona.md").as_uri())
+    (repo / "docs" / "rules.md").write_text("one")
+    (repo / "CLAUDE.md").write_text("Follow @docs/rules.md")
+    assert not _may_be_answered(repo / "docs" / "persona.md", repo)
+    assert not _may_be_answered(repo / "docs" / "rules.md", repo)
+    assert _may_be_answered(repo / "docs" / "report.md", repo)
+
+
+def test_what_claude_md_names_before_it_is_there_needs_a_click(homes: dict[str, Path]) -> None:
+    """The import works from the moment the file is there. A folder that is named is no import."""
+    repo = homes["repo"]
+    (repo / "notes").mkdir(parents=True)
+    (repo / "CLAUDE.md").write_text("Follow @notes/team.md and what is in @notes/ too")
+    (repo / "CLAUDE.local.md").symlink_to(repo / "notes" / "mine.md")
+    assert not _may_be_answered(repo / "notes" / "team.md", repo)
+    assert not _may_be_answered(repo / "notes" / "mine.md", repo)
+    assert _may_be_answered(repo / "notes" / "report.md", repo)
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_the_name_of_the_project_folder_is_no_pattern(homes: dict[str, Path], exists: bool) -> None:
+    """The loader looks for the entry's pattern below the folder, whatever that is called."""
+    project = homes["repo"] / "client[1]"
+    (project / "notes" / "api").mkdir(parents=True)
+    _agent_loads(homes["agent"], "file://notes/*.md", "file://notes/api/one.md")
+    names = ("notes/team.md", "notes/api/one.md", "notes/api/app.py", "report.md")
+    for name in names if exists else ():
+        (project / name).write_text("one")
+    assert [_may_be_answered(project / name, project) for name in names] == [
+        False,
+        False,
+        True,
+        True,
+    ]
+
+
+@pytest.mark.parametrize("exists", [True, False])
+@pytest.mark.parametrize(
+    ("link", "to"),
+    [
+        (".kiro/steering/style.md", "notes/team.md"),  # one of the entries that no spec names
+        ("AGENTS.md", "notes/team.md"),
+        ("rules/team.md", "notes/team.md"),
+        ("rules/shared", "notes"),
+    ],
+)
+def test_what_a_link_of_the_loader_leads_to_needs_a_click(
+    homes: dict[str, Path], link: str, to: str, exists: bool
+) -> None:
+    repo = homes["repo"]
+    (repo / "notes").mkdir(parents=True)
+    (repo / link).parent.mkdir(parents=True, exist_ok=True)
+    (repo / link).symlink_to(repo / to)
+    _agent_loads(homes["agent"], "file://rules/*.md", "file://rules/*/*.md")
+    for name in ("team.md", "app.py") if exists else ():
+        (repo / "notes" / name).write_text("one")
+    assert not _may_be_answered(repo / "notes" / "team.md", repo)
+    assert _may_be_answered(repo / "notes" / "app.py", repo)
+
+
+def test_a_definition_that_can_not_be_told_leaves_the_card_for_a_click(
+    homes: dict[str, Path],
+) -> None:
+    repo = homes["repo"]
+    assert _may_be_answered(repo / "report.md", repo)
+    own = repo / ".kiro" / "agents" / "kirocrew.json"  # the program reads this one first
+    own.parent.mkdir(parents=True)
+    own.write_text("{}")
+    assert not _may_be_answered(repo / "report.md", repo)
+    own.unlink()
+    (homes["agent"] / "agents" / "kirocrew.json").write_text("not a definition")
+    assert not _may_be_answered(repo / "report.md", repo)
+
+
+def test_the_folder_of_the_agents_program_counts_also_in_a_workspace(
+    homes: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = homes["crew"] / "workspace" / "agent"
+    monkeypatch.setenv("KIRO_HOME", str(folder))
+    _agent_loads(folder)
+    assert not _may_be_answered(folder / "prompts" / "review.md", folder)
+    assert _may_be_answered(folder.parent / "report.md", folder.parent)
 
 
 def test_two_files_of_one_name_are_told_apart() -> None:

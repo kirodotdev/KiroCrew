@@ -12778,7 +12778,16 @@ when it does not come within 25 s the card is told for a click.
   ending but that of a text or a program (a closed list), so a key, a setting and a build pipeline;
   one whose name or folder starts with a dot, says "secret", "credential", "password", "token" or
   "key", or is one that programs or agents obey (`_RESERVED`: `vite.config.ts`, `setup.py`,
-  `Package.swift`, `AGENTS.md`, `SOUL.md`, `sitecustomize.py`); a write that brings no text, since it empties the file or takes something out
+  `Package.swift`, `AGENTS.md`, `SOUL.md`, `HEARTBEAT.md`, `sitecustomize.py`) or lies in a `memory`
+  folder; one that Kiro Crew or an agent's program loads from a place of its own (`_is_crews_own`):
+  anything below `kiro_state_roots()` but a chat's work in a workspace, anything below a folder that starts
+  with a dot but a worktree, also when that folder is the chat's project; anything in a folder
+  that a chat folder names as `steering_dirs`; and a file that the chat's agent definition loads by its
+  `file://` resources or prompt, or that a `CLAUDE.md` brings in (`steering_plan.may_load`). Each is looked
+  for as its loader looks for it, so what a link of the loader leads to counts, and the project folder's own
+  name is no pattern. A new file is in no listing: it counts when a `CLAUDE.md` names it, or when it is below
+  the folder where an entry's wildcards start and has the entry's ending. When it can not be told which definition the agent has (a pinned one, or one in the
+  project), or the disk does not answer, every file needs a click. Any other document is an ordinary file; a write that brings no text, since it empties the file or takes something out
   (`own_text`, read from the call itself, since the card shows an edit as a diff). A file that is a folder, a pipe, a socket or a
   device, or is under a link, and a folder or a file that a command names and that is or is under a link, since another
   project's scripts can be behind it: looked at when the card is offered and again before a yes. A card with a mark this
