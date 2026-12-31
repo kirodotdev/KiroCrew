@@ -2504,10 +2504,10 @@ The dashboard's reply row keeps the frame, since the chat draws its summary as t
 "Steered" chip. So each other reader of that row or of its stream takes the frame out
 with one of these parsers: everything read aloud (`voice_reply.strip_markdown`, and
 `speechOf` in `voicePlayback.ts` before a streamed reply is cut into sentences), the
-desktop agent panel, the needs-me card's text, the reply an inbox choice is drawn under
+desktop agent panel, the Mochi panel, the needs-me card's text, the reply an inbox choice is drawn under
 (`prompt_preview`), a crew team's open question, a thread's parent and replies, a subagent's
 output, a workflow step's transcript, and the search in a chat and in the history. These
-still read the stored text: the Command Bar's session search, the Mochi panel, the choices
+still read the stored text: the Command Bar's session search, the choices
 the gateway, the chat's chips and a crew team's open question read out of a reply, and the
 `options` event of `kirocrew chat --headless`. Any other `kirocrew chat` and a task's refine turn wrap their
 stream in `driver.drop_steering_acks`, so the CLI's Stop hook and `--json` get the

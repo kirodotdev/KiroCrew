@@ -3,7 +3,6 @@ import { Play, Plus, Trash2, X } from 'lucide-react'
 import { SettingsSection, SettingsCard } from '../../components/settings'
 import { Btn, IconButton, Input } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
-import InfoTip from '../../components/InfoTip'
 import {
   CUSTOM_TONE_LIMITS, CUSTOM_FILE_LIMITS, validateCustomTone, validateCustomFile, allCustomSounds,
   loadSoundSettings, playPreset, playSoundFile, customSoundId, fileSoundId,
@@ -201,9 +200,6 @@ export function CustomSoundsSection({ customTones, customFiles, volume, enabled,
   }, [])
   const bad = checked ? tones.map(badFields) : []
   const hasRowProblem = bad.some(b => b.length > 0)
-  /** The form still holds the example it starts from, not a saved sound. */
-  const isStarter = rows.length === STARTER_ROWS.length
-    && rows.every((r, i) => (Object.keys(r) as Array<keyof ToneRow>).every(k => r[k] === STARTER_ROWS[i][k]))
 
   /** Any edit clears the hints, so "Add sound" is never off beside a stale one. */
   const edited = () => { setHints([]); setNameHints([]); setFailure(null); setSaved(null) }
@@ -310,7 +306,7 @@ export function CustomSoundsSection({ customTones, customFiles, volume, enabled,
   }
 
   return (
-    <SettingsSection title={i18nT('pages.settings.notificationsPanel.custom_sounds')} hint={i18nT('pages.settings.notificationsPanel.custom_sounds_description')}>
+    <SettingsSection title={i18nT('pages.settings.notificationsPanel.custom_sounds')}>
       <TitledCard title={i18nT('pages.settings.notificationsPanel.custom_sound_list_title')}>
         {names.length === 0 ? (
           <div className="text-[13px] text-muted py-1.5">{i18nT('pages.settings.notificationsPanel.custom_sound_none')}</div>
@@ -402,13 +398,7 @@ export function CustomSoundsSection({ customTones, customFiles, volume, enabled,
           </ul>
         </div>
         <fieldset className="flex flex-col gap-1.5 py-1.5" aria-describedby={hintsId}>
-          <legend className="flex items-center gap-1.5 text-[13px] font-semibold text-text">
-            {i18nT('pages.settings.notificationsPanel.custom_sound_tones')}
-            <InfoTip text={i18nT('pages.settings.notificationsPanel.custom_sound_tones_hint')} placement="top" />
-          </legend>
-          {isStarter && (
-            <div className="text-[12px] text-muted">{i18nT('pages.settings.notificationsPanel.custom_sound_starter')}</div>
-          )}
+          <legend className="text-[13px] font-semibold text-text">{i18nT('pages.settings.notificationsPanel.custom_sound_tones')}</legend>
           {rows.map((row, i) => {
             const rowBad = bad[i] ?? []
             const rowHintId = `${hintsId}-row-${i}`

@@ -6,7 +6,7 @@ const {
   createPermissionCheckHandler,
 } = require("../../permission-handler");
 const { isUntrustedContents } = require("../../browser-view");
-const { createCaptureTrust } = require("../../capture-trust");
+const { createCaptureTrust, isSuspendedCaptureRequest } = require("../../capture-trust");
 
 /**
  * The permission policy of every session a dashboard window uses: which
@@ -103,6 +103,7 @@ function createSessionSecurity({
         isTrustedRequest: createCaptureTrust({
           fromFrame: (frame) => webContents.fromFrame(frame),
         }),
+        isSuspendedRequest: isSuspendedCaptureRequest,
         getSources: () => desktopCapturer.getSources({
           types: ["screen", "window"],
         }),

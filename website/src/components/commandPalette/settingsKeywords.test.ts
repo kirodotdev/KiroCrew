@@ -102,6 +102,39 @@ describe('a renamed row is found by its earlier name, in the reader\'s language 
   })
 })
 
+describe('a row whose help text left the page is still found by what that text said', () => {
+  it.each([
+    ['favicon', 'chat.link-previews'],
+    ['IP address', 'chat.link-previews'],
+    ['xoxb-', 'channels.slack-bot-token-slack'],
+    ['OAuth & Permissions', 'channels.slack-bot-token-slack'],
+    ['system notification', 'notifications.notify-when-a-background-chat-finishes'],
+    ['Apple Account email', 'channels.allowed-handles-imessage'],
+    ['/kirocrew channels', 'channels.tracked-channels-slack'],
+    ['run in terminal', 'display.reuse-the-current-terminal'],
+    ['search palette', 'general.use-command-bar'],
+    ['xapp-', 'channels.slack-app-token-slack'],
+    ['clipboard', 'chat.copy-on-select'],
+    ['Mochi', 'general.hide-pets-from-screen-capture'],
+    ['Crew Companion', 'general.hide-pets-from-screen-capture'],
+    ['Firefox', 'general.reverse-trackpad-swipe'],
+    ['merge requests', 'chat.pr-and-issue-chips-on-session-cards'],
+    ['clipboard', 'display.copy-on-select'],
+    ['Modern Standby', 'chat.prevent-sleep-while-running'],
+    ['two-finger swipe', 'general.reverse-trackpad-swipe'],
+    ['powerline', 'display.font'],
+    ['~/.ssh/config', 'display.ssh-host'],
+    ['$SHELL', 'display.default-shell'],
+    ['Ctrl+K', 'general.use-command-bar'],
+    ['!conductor', 'channels.always-use-conductor-mode-slack'],
+    ['excalidraw', 'chat.mcp-apps-in-side-panel'],
+    ['rate-limited', 'chat.fallback-model'],
+    ['screen saver', 'computer-use.keep-the-screen-awake-while-computer-use-runs'],
+  ])('finds %j', (query, id) => {
+    expect(SETTINGS_REGISTRY.filter(e => scoreSettingEntry(query, e) !== null).map(e => e.id)).toContain(id)
+  })
+})
+
 describe('the Kiro Agent preview switches are found by their earlier KAS labels', () => {
   const hits = (query: string) =>
     SETTINGS_REGISTRY.filter(e => scoreSettingEntry(query, e) !== null).map(e => e.id)

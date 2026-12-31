@@ -233,6 +233,8 @@ export function SettingsSelect({ label, description, hint, value, options, optio
       optionLabels={optionLabels}
       optionSublines={optionSublines}
       wrapSublines={!!optionSublines}
+      // Room for every option with its line: no mode hides below a scroll arrow while the window has the space.
+      contentClassName={optionSublines && 'min-w-[min(20rem,calc(100vw-2rem))] max-h-[min(24rem,var(--radix-select-content-available-height))]'}
       triggerContent={optionSublines && selectedLabel}
       value={value}
       onChange={onChange}
