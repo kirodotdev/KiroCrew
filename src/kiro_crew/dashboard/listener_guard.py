@@ -167,8 +167,10 @@ async def http_probe(host: str, port: int, *, timeout: float) -> bool:
     try:
         reader, stream = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
         writer = stream
+        # Named as a client names it: a gateway that still starts answers no other name.
+        named = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
         request = (
-            f"GET {_PROBE_PATH} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+            f"GET {_PROBE_PATH} HTTP/1.1\r\nHost: {named}\r\nConnection: close\r\n\r\n"
         ).encode("ascii")
         stream.write(request)
         await asyncio.wait_for(stream.drain(), timeout)
@@ -732,12 +734,12 @@ class ListenerGuard:
         and :meth:`_notify` runs every hook in the executor. So both loop-owned
         things this touches are marshalled onto the loop rather than done inline.
 
-        * ``shutdown_event.set()`` off-loop reaches nothing. The process-wide event
-          binds an ``asyncio.Event`` to the loop that first touched it, and a
-          thread with no running loop only flips the proxy's pending flag while
-          the bound Event -- the one ``is_set()`` reads from the loop -- stays
-          clear. The shutdown would be requested and never observed, and nothing
-          revisits it, because this method is the last thing that runs.
+        * ``shutdown_event.set()`` off-loop wakes nobody. The process-wide event
+          binds an ``asyncio.Event`` to the loop that waits on it, and a thread
+          with no running loop only flips the proxy's flag while the bound Event,
+          the one the gateway's main task is parked on, stays clear. The shutdown
+          would be requested and never begin, and nothing revisits it, because
+          this method is the last thing that runs.
         * ``_detach_handler`` reads and replaces the loop's exception handler,
           which is not thread-safe either.
 

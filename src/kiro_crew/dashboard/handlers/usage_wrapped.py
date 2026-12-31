@@ -37,7 +37,7 @@ import logging
 import math
 import threading
 from collections import Counter, defaultdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -50,6 +50,7 @@ from kiro_crew.atomic_write import atomic_write
 from kiro_crew.dashboard.handlers import usage as _usage
 from kiro_crew.dashboard.handlers.usage_series import _credits_of, _row_from, _str_field
 from kiro_crew.jsonl_util import bounded_records
+from kiro_crew.usage_rows import _SHARD_DAY_MARGIN
 
 logger = logging.getLogger(__name__)
 
@@ -237,7 +238,8 @@ def _shard_subtotal(path: Path) -> tuple[Subtotal, bool]:
                     continue
                 if not isinstance(obj, dict):
                     continue
-                row = _row_from(obj)
+                # Only the row's instant is kept; its day is folded at each ask.
+                row = _row_from(obj, None)
                 if row is None:
                     continue
                 surface = obj.get("surface")
@@ -364,9 +366,26 @@ def _save_cache(shard_dir: Path, year: int, shards: dict[str, tuple[Stamp, Subto
     return True
 
 
+def _year_shards(shard_dir: Path, year: int) -> list[Path]:
+    """The shards that can hold a row of ``year``'s days, in name order.
+
+    The year's own, and the neighbouring years' days a shard named in another zone can
+    sit off by (``usage_rows._SHARD_DAY_MARGIN``); the folds keep rows by their own day.
+    """
+    if not shard_dir.is_dir():
+        return []
+    # Spelled, not computed: a date past year 1 or 9999 does not exist.
+    # shortcut: "10000-01-02" sorts before "9999-...", so year 9999 reads no shard;
+    # no real usage is dated there.
+    first = f"{year - 1:04d}-12-{32 - _SHARD_DAY_MARGIN:02d}"
+    last = f"{year + 1:04d}-01-{_SHARD_DAY_MARGIN:02d}"
+    names = (f"{year - 1:04d}-12-*.jsonl", f"{year:04d}-*.jsonl", f"{year + 1:04d}-01-*.jsonl")
+    return sorted(p for name in names for p in shard_dir.glob(name) if first <= p.stem <= last)
+
+
 def _year_subtotals(shard_dir: Path, year: int) -> list[Subtotal]:
     """Every shard's buckets for ``year`` in file order, reading only changed shards."""
-    paths = sorted(shard_dir.glob(f"{year:04d}-*.jsonl")) if shard_dir.is_dir() else []
+    paths = _year_shards(shard_dir, year)
     newest = paths[-1].name if paths else ""
     with _memo_lock:
         key = (str(shard_dir), year)
@@ -403,17 +422,17 @@ def _year_subtotals(shard_dir: Path, year: int) -> list[Subtotal]:
     return parts
 
 
-def _local_day(key: str, days: dict[str, str | None]) -> str | None:
-    """A bucket's LOCAL day under the zone in force now (memoised per fold)."""
+def _local_day(key: str, days: dict[str, str | None], zone: tzinfo | None) -> str | None:
+    """A bucket's usage day in *zone*, the one in force now (memoised per fold)."""
     if key in days:
         return days[key]
     if key.startswith("N"):
         # The same conversion usage_store._parse_row_day gives a naive stamp.
-        day: str | None = _usage._parse_row_day(key[1:])
+        day: str | None = _usage._parse_row_day(key[1:], zone)
     else:
         try:
-            moment = datetime.fromtimestamp(int(key), tz=timezone.utc).astimezone()
-            day = moment.strftime("%Y-%m-%d")
+            moment = datetime.fromtimestamp(int(key), tz=timezone.utc)
+            day = _usage.usage_day(moment, zone).isoformat()
         except (ValueError, OverflowError, OSError):
             day = None
     days[key] = day
@@ -502,6 +521,7 @@ _folds: dict[int, _Fold] = {}
 
 def _bucket_totals(year: int) -> dict[str, Any]:
     prefix = f"{year:04d}-"
+    zone = _usage.usage_zone()
     day_of: dict[str, str | None] = {}
     # Derived from the raw inputs at every ask, as usage_series._row_from
     # derives them from each row.
@@ -528,7 +548,7 @@ def _bucket_totals(year: int) -> dict[str, Any]:
     ms_by_week: dict[int, float] = defaultdict(float)
     folds: dict[int, _Fold] = {}
     for shard, part in enumerate(_year_subtotals(shard_dir, year)):
-        days = [_local_day(key, day_of) for key in part["buckets"]]
+        days = [_local_day(key, day_of, zone) for key in part["buckets"]]
         answers = (shard, prefix, channel_of, session_of, days)
         last = _folds.get(id(part))
         if (
@@ -611,9 +631,9 @@ def _rows_totals(year: int) -> dict[str, Any]:
     models: Counter[str] = Counter()
     slots_by_day: dict[str, set[str]] = defaultdict(set)
     ms_by_week: dict[int, float] = defaultdict(float)
+    zone = _usage.usage_zone()
     shard_dir = _usage._token_usage_dir()
-    paths = sorted(shard_dir.glob(f"{year:04d}-*.jsonl")) if shard_dir.is_dir() else []
-    for path in paths:
+    for path in _year_shards(shard_dir, year):
         try:
             with path.open("rb") as fh:
                 for line in bounded_records(fh, path, label="usage"):
@@ -623,7 +643,7 @@ def _rows_totals(year: int) -> dict[str, Any]:
                         continue
                     if not isinstance(obj, dict):
                         continue
-                    row = _row_from(obj)
+                    row = _row_from(obj, zone)
                     if row is None or not row.day.startswith(f"{year:04d}-"):
                         continue
                     if _is_housekeeping(obj, row.channel):

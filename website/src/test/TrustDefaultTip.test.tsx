@@ -9,7 +9,7 @@ vi.mock('../api/client', () => ({
   },
 }))
 
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import ApprovalModePicker from '../components/ApprovalModePicker'
@@ -18,6 +18,7 @@ import {
 } from '../components/trustDefaultTipRecord'
 import { createTestStore } from './helpers'
 import { setActiveSlot } from '../store/chatSlice'
+import { sseSlots } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { queryClient } from '../api/queryClient'
 import { sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
@@ -49,13 +50,13 @@ function renderPicker(slotKey: string, mode = 'normal', focusedKey: string | nul
   return {
     rerender: (key: string, m = 'normal') => { store.dispatch(setActiveSlot(key)); view.rerender(ui(key, m)) },
     focus: (key: string | null) => store.dispatch(setActiveSlot(key)),
+    slots: (rows: unknown[]) => act(() => { store.dispatch(sseSlots(rows as never)) }),
   }
 }
 
 const pickTrust = () => {
   fireEvent.click(screen.getByLabelText(/^Approval mode: /))
-  // The Trust row itself, not its All chats pill.
-  fireEvent.click(screen.getAllByRole('menuitem').find(i => i.textContent === 'Trust') as HTMLElement)
+  fireEvent.click(screen.getByTestId('approval-mode-row-trust'))
 }
 
 /** Switch three different dashboard chats to Trust through the real picker. */
@@ -118,12 +119,11 @@ describe('trust default tip on the picker', () => {
     expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
   })
 
-  it('shows to the owner after three chats and its button opens the mode menu with the All chats pill', async () => {
+  it('shows to the owner after three chats and its button opens the Default Approval Mode setting', async () => {
     await switchThreeChats()
     expect(await screen.findByText(TITLE)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Open setting' }))
-    expect(await screen.findByTestId('approval-mode-all-chats-trust')).toBeInTheDocument()
-    expect(screen.getByTestId('where').textContent).toBe('/')
+    fireEvent.click(screen.getByRole('button', { name: 'Change default mode' }))
+    expect(screen.getByTestId('where').textContent).toBe('/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode')
     expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
     expect(trustDefaultTipDue()).toBe(false)
     // It changed no setting: the only write was each chat's own mode.
@@ -182,6 +182,20 @@ describe('trust default tip on the picker', () => {
     view.focus(D)
     await waitFor(() => expect(screen.queryByText(TITLE)).not.toBeInTheDocument())
     view.focus(C)
+    expect(await screen.findByText(TITLE)).toBeInTheDocument()
+  })
+
+  it.each([
+    ["the chat's own", { key: D }],
+    ["a crew member's", { key: 'w1', crew_root: D }],
+    ["a Bot session's", { key: 'w1', mate_root: D }],
+  ])('waits while %s approval card is open', async (_whose, row) => {
+    const view = await switchThreeChats()
+    view.slots([{ ...row, pending_approval: true }])
+    view.rerender(D)
+    await waitFor(() => expect(queryClient.getQueryData(['dashboardConfig'])).toBeTruthy())
+    expect(screen.queryByText(TITLE)).toBeNull()
+    view.slots([{ ...row, pending_approval: false }])
     expect(await screen.findByText(TITLE)).toBeInTheDocument()
   })
 

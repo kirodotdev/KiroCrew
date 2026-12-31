@@ -123,3 +123,5 @@ class TestAgentPassthrough:
         call_kwargs = ctx.build_message.call_args
         agent_val = call_kwargs.kwargs.get("agent")
         assert agent_val is None, f"Expected None, got {agent_val!r}"
+        # A thread whose `!ta` agent was turned off must not be told that agent's prompt.
+        assert call_kwargs.kwargs.get("prompt_agent") == "kirocrew"

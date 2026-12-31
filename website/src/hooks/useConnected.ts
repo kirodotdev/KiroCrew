@@ -1,4 +1,4 @@
-import { useAppSelector } from '../store'
+import { useAppSelector, type RootState } from '../store'
 
 /**
  * Single source of truth for the dashboard↔gateway connection flag.
@@ -21,5 +21,8 @@ export function useConnected(): boolean {
  * later drop.
  */
 export function useGatewayConnecting(): boolean {
-  return useAppSelector(s => !s.dashboard.connected && s.dashboard.firstSocketPending)
+  return useAppSelector(selectGatewayConnecting)
 }
+
+/** The same, for a component that reads it together with more of the store. */
+export const selectGatewayConnecting = (s: RootState): boolean => !s.dashboard.connected && s.dashboard.firstSocketPending

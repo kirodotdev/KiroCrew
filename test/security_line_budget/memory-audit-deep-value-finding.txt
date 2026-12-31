@@ -1,0 +1,2 @@
++16
+The memory audit reports a stored value nested past the JSON decoder as a finding of its own row and keeps scanning (#58723): a marker type for such a value, the warning chooser the three row passes share, the depth branch of the matcher, the history pass showing a phrase before an undecoded value, and one digest helper that takes a match holding a lone surrogate.

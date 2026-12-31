@@ -25,6 +25,8 @@ from kiro_crew.dashboard.file_diff.formats_stream import (
     RecordEscaper,
     Sink,
     load_structured,
+    parse_json,
+    write_json,
 )
 from kiro_crew.zip_vet import (
     WORKBOOK_MAX_EXPANDED_BYTES,
@@ -131,13 +133,26 @@ def _write_attachments(cell: dict, sink: Sink) -> None:
 _JSON_MIME = re.compile(r"application/(?:[^/\s]*\+)?json")
 
 
+def _is_base64_mime(mime: str) -> bool:
+    """A media type whose notebook payload is always base64, so a line break in it is wrapping.
+
+    A fixed list: an image other than SVG, and PDF. Any other type may be text, where
+    a space is content: an ``audio/x-mpegurl`` playlist is text, so audio and video
+    keep every space (re-wrapping one shows as a change, which hides nothing).
+    """
+    if mime == "image/svg+xml":
+        return False
+    return mime.startswith("image/") or mime == "application/pdf"
+
+
 def _payload_digest(mime: str, value: Any) -> tuple[int, int]:
     """The size in bytes and the CRC-32 of a notebook payload, for an output or an attachment.
 
     The size is the bytes it holds (base64 decoded, text encoded). The CRC-32 of the
     stored form is what shows an edit that keeps the size, such as an SVG fill
-    changing from ``red`` to ``tan``; a base64 image is hashed without its line breaks,
-    so re-wrapping it is no change. The MIME type is read as its media type in lower case
+    changing from ``red`` to ``tan``; a base64 payload (:func:`_is_base64_mime`) is
+    hashed without its line breaks, so re-wrapping it is no change. The MIME type is
+    read as its media type in lower case
     (``IMAGE/SVG+XML; charset=utf-8`` is the SVG type), and only text, or lines of text,
     is hashed as text: any other value (a number, ``null``, an object, a list of
     numbers) is hashed as its JSON.
@@ -151,10 +166,13 @@ def _payload_digest(mime: str, value: Any) -> tuple[int, int]:
         # A JSON payload is data whatever its shape: ``[1, 23]`` and ``[12, 3]``, or
         # ``["ab", "c"]`` and ``["a", "bc"]``, join to the same text but differ.
         # Only lines of text under a text MIME are joined.
-        text = json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+        # Numbers are their exact tokens (``formats_stream.parse_json``).
+        pieces: list[str] = []
+        write_json(value, pieces.append, indent=None, sort_keys=True)
+        text = "".join(pieces)
     else:
         text = _joined(value)
-    if mime.startswith("image/") and mime != "image/svg+xml" and not is_data:
+    if _is_base64_mime(mime) and not is_data:
         text = "".join(text.split())
         size = max(0, len(text) * 3 // 4 - text[-2:].count("="))
     else:
@@ -247,7 +265,7 @@ def write_notebook(src: Path, sink: Sink, *, outputs: bool) -> None:
     plot shows as a changed size or checksum instead of a wall of base64.
     """
     try:
-        notebook = json.loads(load_structured(src))
+        notebook = parse_json(load_structured(src))
     except (ValueError, RecursionError) as exc:
         raise NormalizeStop("unreadable") from exc
     for index, cell in enumerate(_cells(notebook), 1):
@@ -585,7 +603,7 @@ def _write_sheets(
 
 def _office_format(fh: IO[bytes]) -> str:
     """``docx`` or ``pptx`` for the OOXML document open on *fh*, vetted; *fh* is rewound."""
-    if not fh.read(2) == b"PK":
+    if fh.read(2) != b"PK":
         raise NormalizeStop("unsupported")  # .doc, .ppt and other non-OOXML files
     fh.seek(0)
     vet_zip_handle(fh, max_members=OFFICE_MAX_MEMBERS)
@@ -624,23 +642,30 @@ def _extract_pdf(src: Path, deadline: float) -> str:
     return "\n".join(f"--- {label} ---\n{text}" for label, text in outcome.segments)
 
 
-def _extract_office(src: Path) -> str:
+def _extract_office(src: Path, deadline: float) -> str:
     """The text of a ``.docx`` or ``.pptx`` side, refused unless read whole.
 
     The side is staged under the masked ``file-diff-cache`` leaf, which the
     public ``doc_parser`` path screen refuses by design, so the handle opened
     and vetted here is parsed through ``doc_parser.parse_admitted_ooxml``: it
     skips only that screen and raises on any refusal. One character past the
-    cap is asked for, so a document the cap would cut is ``too_large``.
+    cap is asked for, so a document the cap would cut is ``too_large``. The
+    read stops at the engine's *deadline* with ``timeout``, which is checked
+    before the cap, and the parser checks the deck's own deadline before it
+    returns.
     """
     from kiro_crew import doc_parser
 
     with safe_open.open_read(src) as fh:
         fmt = _office_format(fh)
         try:
-            text = doc_parser.parse_admitted_ooxml(fmt, fh, max_chars=EXTRACT_MAX_CHARS + 1)
+            text = doc_parser.parse_admitted_ooxml(
+                fmt, fh, max_chars=EXTRACT_MAX_CHARS + 1, deadline=deadline
+            )
         except doc_parser.DocumentRefused as exc:
             raise NormalizeStop(exc.reason) from exc
+    if time.monotonic() >= deadline:
+        raise NormalizeStop("timeout")  # past the deadline, a text over the cap is no answer
     if len(text) > EXTRACT_MAX_CHARS:
         raise NormalizeStop("too_large")
     return text
@@ -653,6 +678,6 @@ def write_extracted(kind: str, src: Path, sink: Sink, *, deadline: float) -> Non
     time) stops the normalize; it is never written as empty or partial text.
     """
     sink.check()
-    text = _extract_pdf(src, deadline) if kind == "pdf" else _extract_office(src)
+    text = _extract_pdf(src, deadline) if kind == "pdf" else _extract_office(src, deadline)
     sink.check()
     sink.write(_block(text))

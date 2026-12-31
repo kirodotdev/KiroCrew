@@ -37,6 +37,13 @@ export type CancelWorkResult =
   | { ok: true; work: AcceptedWork | null }
   | { ok: false; conflict: true; current: AcceptedWork | null; code: string }
 
+/** A Start now answer. A refusal the button explains keeps its code; any other failure throws. */
+export type StartNowResult =
+  | { ok: true }
+  | { ok: false; code: 'start_now_limit' | 'memory_floor' | 'not_queued' }
+
+const START_NOW_REFUSALS: Record<string, number> = { not_queued: 409, start_now_limit: 429, memory_floor: 503 }
+
 export function createSharedCrewEndpoints({ get, post, put, del, j, jSharedCrewPreview }: ClientTransport) {
   const read = async <T,>(url: string): Promise<Maybe<T>> => {
     const r = await get(url)
@@ -73,6 +80,22 @@ export function createSharedCrewEndpoints({ get, post, put, del, j, jSharedCrewP
       if (r.status === 404) return null
       const body = await j(r) as { owner_ok?: unknown } | null
       return typeof body?.owner_ok === 'boolean' ? body.owner_ok : null
+    },
+    /** Whether the gateway admits this caller as a Shared Crew teammate now
+     *  (`/api/auth/me`'s `teammate_admitted`); `null` when not reported. */
+    viewerTeammateAdmitted: async (): Promise<boolean | null> => {
+      const r = await get('/api/auth/me')
+      if (r.status === 404) return null
+      const body = await j(r) as { teammate_admitted?: unknown } | null
+      return typeof body?.teammate_admitted === 'boolean' ? body.teammate_admitted : null
+    },
+    /** The actions this Crew keeps for its owner, for a viewer who is not the
+     *  owner (`/api/auth/me`'s `owner_only_actions`); `null` when not reported. */
+    viewerOwnerOnlyActions: async (): Promise<string[] | null> => {
+      const r = await get('/api/auth/me')
+      if (r.status === 404) return null
+      const body = await j(r) as { owner_only_actions?: unknown } | null
+      return Array.isArray(body?.owner_only_actions) ? body.owner_only_actions.map(String) : null
     },
     sharedCrewCapacity: () => read<CapacityResponse>('/api/shared-crew/capacity'),
     sharedCrewWork: (sessionKey: string) =>
@@ -145,6 +168,16 @@ export function createSharedCrewEndpoints({ get, post, put, del, j, jSharedCrewP
       const body = await j(r) as Partial<AcceptedWork> & { work?: AcceptedWork }
       const work = isAcceptedWork(body) ? body : isAcceptedWork(body.work) ? body.work : null
       return { ok: true, work }
+    },
+    /** Start the turn the tab shows as queued ahead of fair admission. Owner only. */
+    chatSlotStartNow: async (slotKey: string, workId: string): Promise<StartNowResult> => {
+      const r = await post('/api/chat/slots/' + encodeURIComponent(slotKey) + '/start-now', { work_id: workId })
+      if (Object.values(START_NOW_REFUSALS).includes(r.status)) {
+        const code = (await r.clone().json().catch(() => ({})) as { code?: unknown }).code
+        if (typeof code === 'string' && START_NOW_REFUSALS[code] === r.status) return { ok: false, code: code as 'start_now_limit' | 'memory_floor' | 'not_queued' }
+      }
+      await j(r)
+      return { ok: true }
     },
   }
   return { requests }

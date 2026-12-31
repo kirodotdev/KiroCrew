@@ -1,0 +1,2 @@
+#58673
+`useClaimChatLinks` also gets a plain click on a chat link in a chat message's text, such as a reply in the page's `ChatPanel`, before the dashboard opens it.

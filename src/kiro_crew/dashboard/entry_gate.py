@@ -24,8 +24,8 @@ deny-audit boundary and every barrier and auth layer inside it. On the entry por
 * serves the Crew API alone: any other path is answered 404;
 * requires ``Host`` to name this machine's loopback, so no other web origin the
   gateway serves by host name is reachable;
-* refuses every Owner route with 403: an approval or a grant is answered on the
-  machine;
+* refuses every Owner route with 403, except the ones listed for the owner's own
+  remote credential (:mod:`crew_api_owner_remote`), to that credential alone;
 * requires ``Authorization: Bearer``: no cookie is read as a credential. The one
   exception is ``POST /v1/crew/token``, where an app trades an entry grant's secret for
   its first token.
@@ -48,13 +48,23 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.dashboard.crew_api_auth import SECRET_EXCHANGE_ROUTES, bearer_credential
+from kiro_crew.dashboard import (
+    crew_api_owner_remote,
+    local_authorization,
+    local_authorization_entry,
+)
+from kiro_crew.dashboard.crew_api_auth import (
+    SECRET_EXCHANGE_ROUTES,
+    bearer_credential,
+    remote_audit,
+)
 from kiro_crew.dashboard.crew_api_errors import (
     contract_error,
     is_crew_api_path,
     is_owner_path,
     request_id_for,
 )
+from kiro_crew.dashboard.crew_api_scopes import route_key
 from kiro_crew.dashboard.kiro_relay.limits import LOCAL_CREDENTIAL_HEADERS
 from kiro_crew.dashboard.listener_guard import release_site
 from kiro_crew.dashboard.origin import ENTRY_REQUEST_KEY, _split_authority, is_proxied_request
@@ -334,6 +344,22 @@ def closed_reason(app: object) -> str:
     return ref.closed if isinstance(ref, GateRef) else ""
 
 
+def _named_remote(request: web.Request) -> tuple[str, str] | None:
+    """The caller and resources to audit when a working ``owner_remote`` credential sent
+    *request*, so a use refused here names it as one refused by token auth does."""
+    bearer = bearer_credential(request)
+    if not bearer:
+        return None
+    try:
+        found = local_authorization.gateway_local_authorization().verify(bearer)
+    except Exception:
+        logger.warning("Entry gate could not check whose token it refused")
+        return None
+    if found is None or found.kind != local_authorization.KIND_OWNER_REMOTE:
+        return None
+    return remote_audit(request, found)
+
+
 async def _refuse(
     request: web.Request,
     status: int,
@@ -346,12 +372,13 @@ async def _refuse(
     def write() -> None:
         from kiro_crew.sel import sel
 
+        caller, resources = _named_remote(request) or (request.remote or "", request.path)
         sel().log_api_access(
-            caller=request.remote or "",
+            caller=caller,
             operation="entry_gate",
             outcome="denied",
             source="entry_gate",
-            resources=request.path,
+            resources=resources,
             error=code,
             forwarded=is_proxied_request(request),
         )
@@ -378,6 +405,28 @@ def _is_owner_route(request: web.Request) -> bool:
     return is_owner_path(request.path) or (
         resource is not None and is_owner_path(resource.canonical)
     )
+
+
+async def _for_remote_owner(request: web.Request) -> bool:
+    """Whether token auth is to judge this Owner route in place of the 403 here.
+
+    Only for a route on the ``owner_remote`` list, called with an access token that local
+    authorization signed for such a grant. The owner's own session and every app's token
+    are refused here as before. Token auth answers an expired or revoked token of such a
+    grant 401, so its program knows to ask for the next token.
+    """
+    if route_key(request) not in crew_api_owner_remote.LISTED:
+        return False
+    bearer = bearer_credential(request) or ""
+    try:
+        return await asyncio.to_thread(
+            lambda: local_authorization_entry.signed_for_remote_owner(
+                local_authorization.gateway_local_authorization(), bearer
+            )
+        )
+    except Exception:
+        logger.warning("Entry gate could not check a token's signature")
+        return False
 
 
 @web.middleware
@@ -431,7 +480,7 @@ async def entry_gate_middleware(request: web.Request, handler: _Handler) -> web.
             "invalid_request",
             "On the entry port, Host must name 127.0.0.1, [::1] or localhost.",
         )
-    if _is_owner_route(request):
+    if _is_owner_route(request) and not await _for_remote_owner(request):
         return await _refuse(
             request, 403, "owner_only", "Owner routes are answered on the Crew's own computer."
         )

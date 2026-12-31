@@ -5,6 +5,8 @@
  *   ?scene=shell  -- `seq 500` at a prompt: plain scrollback
  *   ?scene=alt    -- a full-screen pager on the alternate screen (no scrollback)
  *   ?scene=mouse  -- the same pager with mouse tracking on (a TUI)
+ *   ?scene=pwsh   -- a PSReadLine-coloured command line on a light theme: the
+ *                    arguments are ANSI white, the panel's background there
  * Bytes the panel sends back are recorded on `window.__sent`, so a driver can
  * see wheel or arrow input reach the shell.
  */
@@ -17,9 +19,10 @@ import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
 const scene = params.get('scene') || 'shell'
-document.documentElement.setAttribute('data-theme', 'kiro-dark')
+document.documentElement.setAttribute('data-theme', scene === 'pwsh' ? 'kiro-light' : 'kiro-dark')
 
 function output(): string {
+  if (scene === 'pwsh') return 'PS C:\\> \x1b[93mtoolbox\x1b[37m install aim\x1b[0m'
   const seq = Array.from({ length: 500 }, (_, i) => String(i + 1)).join('\r\n')
   if (scene === 'shell') return `$ seq 500\r\n${seq}\r\n$ `
   const page = Array.from({ length: 60 }, (_, i) => `line ${i + 1} of the pager`).join('\r\n')

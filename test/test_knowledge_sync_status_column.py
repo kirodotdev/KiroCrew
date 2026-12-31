@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew.knowledge.ingestion import IngestionPipeline
+from kiro_crew.knowledge.ingestion import FileTooLargeError, IngestionPipeline
 from kiro_crew.knowledge.store import KnowledgeStore
 from kiro_crew.knowledge.sync import SyncScheduler
 from kiro_crew.knowledge.watcher import KnowledgeWatcher
@@ -131,6 +131,120 @@ class TestFolderPreScanSkip:
         walked = scan.await_args.args[0]
         assert walked["id"] == sid
         assert walked["uri"] == str(folder)
+
+
+def _changed_file(store, tmp_path, name: str, status: str) -> str:
+    """Register a local_file source the sweep sees as changed, at *status*."""
+    doc = tmp_path / name
+    doc.write_text(f"# {name}")
+    sid = store.add_source(
+        name, "local_file", str(doc), properties={"mtime": 1, "content_hash": "stale"}
+    )
+    store.db.execute("UPDATE sources SET sync_status = ? WHERE id = ?", (status, sid))
+    store.db.commit()
+    return sid
+
+
+class TestSingleFilePreScanSkip:
+    """The single-file loop has the folder loop's gate, on the same column."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", ["paused", "pending_confirmation"])
+    async def test_a_held_file_is_not_ingested(self, store, tmp_path, status):
+        """A changed file of a paused or unconfirmed source is not read."""
+        sid = _changed_file(store, tmp_path, "held.md", status)
+
+        watcher = _watcher(store)
+        watcher.pipeline.ingest_file = AsyncMock()
+        watcher._hash_file = MagicMock()  # type: ignore[method-assign]
+        await watcher._scan()
+
+        watcher.pipeline.ingest_file.assert_not_awaited()
+        watcher._hash_file.assert_not_called()
+        assert _status(store, sid) == status
+        assert "sweep_attempted_at" not in _props(store, sid), "a skipped row is not stamped"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", ["paused", "pending_confirmation"])
+    async def test_a_held_source_keeps_its_status_when_the_file_is_gone(
+        self, store, tmp_path, status
+    ):
+        """The 'missing' marker would end the pause: a returning file leaves
+        'missing' for 'synced', and the next edit is ingested."""
+        sid = _changed_file(store, tmp_path, "gone.md", status)
+        (tmp_path / "gone.md").unlink()
+
+        await _watcher(store)._scan()
+
+        assert _status(store, sid) == status
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", ["active", "synced", "error", "pending", "missing"])
+    async def test_every_other_status_is_still_swept(self, store, tmp_path, status):
+        """The gate rejects only the two states."""
+        sid = _changed_file(store, tmp_path, "open.md", status)
+
+        watcher = _watcher(store)
+        watcher.pipeline.ingest_file = AsyncMock()
+        await watcher._scan()
+
+        watcher.pipeline.ingest_file.assert_awaited_once()
+        assert watcher.pipeline.ingest_file.await_args.kwargs["source_id"] == sid
+
+    @pytest.mark.asyncio
+    async def test_a_pause_that_lands_mid_sweep_stops_the_rows_behind_it(self, store, tmp_path):
+        """The status under test comes from the snapshot at the top of the sweep,
+        and one ingest can run for minutes. A row paused since then is re-read
+        before its file is hashed."""
+        sids = [_changed_file(store, tmp_path, f"doc{i}.md", "synced") for i in range(2)]
+
+        def _pause_every_source(*_args, **_kwargs):
+            store.db.execute("UPDATE sources SET sync_status = 'paused'")
+            store.db.commit()
+
+        watcher = _watcher(store)
+        watcher.pipeline.ingest_file = AsyncMock(side_effect=_pause_every_source)
+        await watcher._scan()
+
+        watcher.pipeline.ingest_file.assert_awaited_once()
+        assert [_status(store, sid) for sid in sids] == ["paused", "paused"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("paused_meanwhile", [True, False])
+    async def test_an_oversized_file_does_not_end_a_pause_that_landed_while_it_was_hashed(
+        self, store, tmp_path, paused_meanwhile
+    ):
+        """The size guard's 'error' is the watcher's own write. Stamped over a
+        pause, it would put the row back in the sweep with nobody resuming it."""
+        sid = _changed_file(store, tmp_path, "big.md", "synced")
+        watcher = _watcher(store)
+        real_hash = watcher._hash_file
+
+        def _hash_then_pause(path):
+            if paused_meanwhile:
+                store.db.execute("UPDATE sources SET sync_status = 'paused' WHERE id = ?", (sid,))
+                store.db.commit()
+            return real_hash(path)
+
+        watcher._hash_file = _hash_then_pause  # type: ignore[method-assign]
+        watcher.pipeline.ingest_file = AsyncMock(side_effect=FileTooLargeError("too large"))
+        await watcher._scan()
+
+        watcher.pipeline.ingest_file.assert_awaited_once()
+        assert _status(store, sid) == ("paused" if paused_meanwhile else "error")
+
+    @pytest.mark.asyncio
+    async def test_a_paused_file_does_not_hold_back_the_file_behind_it(self, store, tmp_path):
+        held = _changed_file(store, tmp_path, "held.md", "paused")
+        swept = _changed_file(store, tmp_path, "open.md", "synced")
+
+        watcher = _watcher(store)
+        watcher.pipeline.ingest_file = AsyncMock()
+        await watcher._scan()
+
+        watcher.pipeline.ingest_file.assert_awaited_once()
+        assert watcher.pipeline.ingest_file.await_args.kwargs["source_id"] == swept
+        assert _status(store, held) == "paused"
 
 
 class TestSingleFileMissingMarker:

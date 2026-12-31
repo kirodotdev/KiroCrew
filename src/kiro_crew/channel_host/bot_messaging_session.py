@@ -1,4 +1,4 @@
-"""What a Bot's bot messaging channel session runs with: a chat prompt and the chat's tools.
+"""What a Bot's bot messaging sessions run with: a chat prompt and the chat's tools.
 
 A channel session is opened like the Bot's other sessions (``session_create`` with
 the Bot's own chat as the caller), so it carries the Bot's identity, memory and
@@ -14,6 +14,11 @@ channel session, and only for one:
 * :func:`essentials_template` (called where a turn's essentials are built) names
   no execution template, so the essentials hold the Bot's own template documents,
   the ones its own chat reads, and not the worker's prompt.
+
+A Bot's own chat answers its home channel (``home-<slug>``), so
+:func:`home_chat_spec` (called from ``bot_grant.bot_chat_spec``, the seam a Bot
+chat's spec goes through) mounts the chat's facade there too; its prompt is
+unchanged, since each home message carries how to answer it.
 
 Every read is of the host's own files (the routes, members and channels files under
 ``<data home>/channel-host/bot-messaging/``) and is blocking; none raises.
@@ -89,24 +94,65 @@ def channel_session_spec(spec: dict[str, Any], session_key: str) -> dict[str, An
     out = dict(spec)
     prompt = out.get("prompt")
     out["prompt"] = chat_prompt(prompt if isinstance(prompt, str) else "", bot, channel, members)
+    return _with_facade(out, bot) if mounted else out
+
+
+def _with_facade(spec: dict[str, Any], bot: str, only: str = "") -> dict[str, Any]:
+    """*spec* with the chat's facade for Bot *bot* mounted and its tools listed;
+    with *only*, a facade for that one conversation."""
+    out = dict(spec)
     servers = dict(out.get("mcpServers") or {})
     existing = servers.get(bot_messaging.SERVER)
     # The Bot's own spec has the last word: a disabled entry stays off, and a tool
     # selection it made for the server is kept, never widened to the whole server.
-    disabled = isinstance(existing, dict) and existing.get("disabled") is True
-    if mounted and not disabled:
-        kept = existing if isinstance(existing, dict) else {}
-        servers[bot_messaging.SERVER] = {**kept, **bot_messaging.facade(bot)}
-        out["mcpServers"] = servers
-        tools = list(out.get("tools") or [])
-        named = any(
-            t == f"@{bot_messaging.SERVER}" or str(t).startswith(f"@{bot_messaging.SERVER}/")
-            for t in tools
-        )
-        if "*" not in tools and not named:
-            tools.append(f"@{bot_messaging.SERVER}")
-        out["tools"] = tools
+    if isinstance(existing, dict) and existing.get("disabled") is True:
+        return out
+    kept = existing if isinstance(existing, dict) else {}
+    servers[bot_messaging.SERVER] = {**kept, **bot_messaging.facade(bot, only)}
+    out["mcpServers"] = servers
+    tools = list(out.get("tools") or [])
+    named = any(
+        t == f"@{bot_messaging.SERVER}" or str(t).startswith(f"@{bot_messaging.SERVER}/")
+        for t in tools
+    )
+    if "*" not in tools and not named:
+        tools.append(f"@{bot_messaging.SERVER}")
+    out["tools"] = tools
     return out
+
+
+def home_chat_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
+    """A Bot's own chat *spec* with the chat's tools, so it answers its home channel.
+
+    Mounted while this gateway runs bot messaging with the Bot among its bots (it
+    holds the Bot's keys), for its home channel alone (``--only-conversation``,
+    which the server holds to a channel whose stored ``home_of`` is the Bot, so one
+    that only carries the name is refused): everyone who reaches the Bot's chat
+    reaches its home channel, but not every channel the Bot is in, which stay with
+    their own channel sessions. A home opened after the chat started needs no
+    reload: the facade is there from the start. Each answer is recorded in
+    ``BotMessaging.mounted``, so a home post waits for a chat started without it
+    (a Bot made after this gateway started) to reload first. Any other session's
+    *spec* is returned unchanged, and so is every spec while bot messaging is off.
+    Blocking; never raises.
+    """
+    try:
+        chat = bot_messaging.running()
+        if chat is None or not _enabled():
+            return spec
+        from kiro_crew.members import member_identity_for_session
+
+        ident = member_identity_for_session(session_key)
+        name = ident["name"] if ident else ""
+        slug = next((s for s, n in dict(chat.bots).items() if n == name), "") if name else ""
+    except Exception:  # noqa: BLE001 - an unreadable identity mounts nothing
+        logger.warning("bot messaging: Bot chat %s unreadable", session_key, exc_info=True)
+        return spec
+    chat.mounted[session_key] = bool(slug)
+    chat.unrecorded.discard(session_key)
+    if not slug:
+        return spec
+    return _with_facade(spec, slug, bot_messaging.home_id(slug))
 
 
 def essentials_template(agent: str | None, session_key: str | None) -> str:

@@ -88,7 +88,7 @@ async def _note(manager: Any, kills: list[OomKill], unnamed: int) -> None:
     callback = getattr(manager, "on_memory_guard_stop", None)
     for item, kill in found:
         label = _safe_label(kill.comm.encode("ascii", errors="ignore"))
-        rss_mb = max(kill.anon_rss_mb, item.member.rss_mb)
+        rss_mb = max(kill.anon_rss_mb, int(item.member.rss_mb))
         sharers = list(item.told)
         logger.warning(
             "Memory guard: kernel OOM killer killed pid=%d cmd=%s rss_mb=%d session=%s "

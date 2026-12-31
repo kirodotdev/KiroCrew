@@ -28,6 +28,12 @@ DEFAULT_MAX_PARALLEL_STEPS = (
 )
 
 
+#: ``cron.max_workers``: how many script and command crons run at once.
+CRON_MAX_WORKERS_DEFAULT = 4
+CRON_MAX_WORKERS_MIN = 1
+CRON_MAX_WORKERS_MAX = 32
+
+
 @dataclass
 class TaskRunnerConfig:
     enabled: bool = field(
@@ -44,7 +50,7 @@ class TaskRunnerConfig:
         default=DEFAULT_MAX_PARALLEL_STEPS,
         metadata=_meta(
             "Max Parallel Steps",
-            "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized from available memory and agent.subagent_cost_gb, between 3 and agent.subagent_auto_max (3 when memory cannot be read). A positive value only *lowers* concurrency — it is capped at the auto maximum and can never exceed the host-safe limit.",
+            "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized from available memory and agent.subagent_cost_gb, between 3 and agent.subagent_auto_max (3 when memory cannot be read). A positive value only *lowers* concurrency — it is capped at the auto maximum and can never exceed the host-safe limit. A run that works in a git worktree of its own runs its steps one at a time.",
         ),
     )
     workspace_dir: str = field(
@@ -164,6 +170,28 @@ class CronConfig:
             "whose tools sign in with the host's credential holds a run.",
         ),
     )
+    max_workers: int = field(
+        default=CRON_MAX_WORKERS_DEFAULT,
+        metadata=_meta(
+            "Cron worker pool size",
+            "How many script and command crons run at the same time; more wait in line. "
+            f"From {CRON_MAX_WORKERS_MIN} to {CRON_MAX_WORKERS_MAX}: a value out of range "
+            "is held to the nearest end, and anything that is not a whole number reads as "
+            f"the default, {CRON_MAX_WORKERS_DEFAULT}. Agent crons are not counted here. "
+            "Takes effect at the next gateway start.",
+            restart=True,
+            min=CRON_MAX_WORKERS_MIN,
+            max=CRON_MAX_WORKERS_MAX,
+        ),
+    )
+
+    def __post_init__(self) -> None:
+        # A hand-edited value must not wedge cron dispatch: 0 workers runs nothing.
+        value = self.max_workers
+        if isinstance(value, bool) or not isinstance(value, int):
+            self.max_workers = CRON_MAX_WORKERS_DEFAULT
+        else:
+            self.max_workers = min(max(value, CRON_MAX_WORKERS_MIN), CRON_MAX_WORKERS_MAX)
 
 
 @dataclass
@@ -174,21 +202,23 @@ class CronHistoryConfig:
     )
     cron_trace_cap_kb: int = field(
         default=50,
-        metadata=_meta("Trace Cap KB", "Max kilobytes for run trace field."),
+        metadata=_meta("Trace Cap KB", "Max kilobytes for run trace field. 0 = no limit."),
     )
     cron_max_records_per_job: int = field(
         default=100,
-        metadata=_meta("Max Records Per Job", "Max history records kept per job file."),
+        metadata=_meta(
+            "Max Records Per Job", "Max history records kept per job file. 0 = no limit."
+        ),
     )
     cron_max_index_records: int = field(
         default=2000,
-        metadata=_meta("Max Index Records", "Max records in the global index."),
+        metadata=_meta("Max Index Records", "Max records in the global index. 0 = no limit."),
     )
 
     def __post_init__(self) -> None:
         # A negative cap is unreadable: ``trace[:-1024]`` drops the END of the trace and
-        # a negative summary cap does the same. Read it as the field default; 0 keeps its
-        # current meaning (``_trim_file`` skips trimming at 0).
+        # a negative summary cap does the same. Read it as the field default; 0 on the
+        # trace and record caps means no limit (``_fit`` and ``_trim_file`` skip at 0).
         for name in (
             "cron_summary_cap",
             "cron_trace_cap_kb",
@@ -352,6 +382,7 @@ class WatchdogConfig:
             "host without procfs, or a backend connection that is momentarily "
             "down. Its cost is wedge-recovery latency on a runtime that is "
             "already dead, never lost work.",
+            exclusive_min=0,
         ),
     )
     tool_stall_suspect_secs: float = field(
@@ -373,6 +404,7 @@ class WatchdogConfig:
             "warning, while one that merely exceeds agent.chat_turn_timeout_secs is "
             "warned about but left as set, because the same handle also serves "
             "callers that pass a larger prompt timeout (review and cron turns).",
+            exclusive_min=0,
         ),
     )
     tool_stall_hard_cap_secs: float = field(
@@ -390,6 +422,7 @@ class WatchdogConfig:
             "this cap is consulted and is bounded only by the turn's own ceiling. "
             "Default 2h, clamped against the transport's per-prompt timeout like "
             "the suspect window.",
+            exclusive_min=0,
         ),
     )
     model_silent_probe_secs: float = field(
@@ -401,6 +434,7 @@ class WatchdogConfig:
             "e.g. long xhigh thinks). Probing a live think cancels and regenerates "
             "it, so this window is deliberately generous: 30 min clears the long "
             "end of an extended-effort think.",
+            exclusive_min=0,
         ),
     )
     remote_flat_probe_secs: float = field(
@@ -593,9 +627,26 @@ def normalize_on_battery(value: object) -> str:
     return ON_BATTERY_NORMAL
 
 
+#: The highest ``power.low_battery_pct``; 0 turns the low-battery note off.
+LOW_BATTERY_PCT_MAX = 99
+
+
+def normalize_low_battery_pct(value: object) -> int:
+    """``power.low_battery_pct`` as a level from 1 to 99, else 0 (off).
+
+    A value this read cannot honour (a bool, a string, a number out of range)
+    reads as off: the setting only sends a note, so the safe reading of a bad
+    value is no note.
+    """
+    if type(value) is int and 1 <= value <= LOW_BATTERY_PCT_MAX:
+        return value
+    return 0
+
+
 @dataclass
 class PowerConfig:
-    """What Knowledge Library background sweeps do while this machine runs on battery."""
+    """What this machine does while it runs on battery: how Knowledge Library
+    background sweeps run, and whether a low charge sends a note."""
 
     on_battery: str = field(
         default=ON_BATTERY_NORMAL,
@@ -612,5 +663,19 @@ class PowerConfig:
             "for mains. A host that cannot report its power source counts as "
             "plugged in.",
             enum=list(ON_BATTERY_MODES),
+        ),
+    )
+    low_battery_pct: int = field(
+        default=0,
+        metadata=_meta(
+            "Low battery note",
+            "Send one notification when this machine runs on battery and its "
+            "charge drops to this percent or lower, for example 20. It sends "
+            "again after the machine has been back on wall power, or after "
+            "Kiro Crew restarts. 0, the default, turns it off. A machine with "
+            "no system battery, or one that cannot report its power source "
+            "(macOS today), never sends it.",
+            min=0,
+            max=LOW_BATTERY_PCT_MAX,
         ),
     )

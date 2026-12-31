@@ -54,17 +54,33 @@ def selection(pick: object, data: dict, sessions: Any) -> object:
     return backend_from_stored(pick)
 
 
-def own_runtime_runs(pick: object, resolved: str, sessions: Any) -> bool:
+def own_runtime_runs(pick: object, resolved: str, sessions: Any, *, gateway: bool = False) -> bool:
     """Whether the pool runs *resolved* on a KAS process of its own (``llm_pool_runtime``).
 
     For any selection that resolved to KAS (an explicit ``"kas"`` or ``"kiro"``
     pick, or none, which follows ``agent.acp_backend``), in the gateway (*sessions*
     is its session manager): there the background runtime may run another harness.
     This is where the pool once fell back to the removed Kiro CLI harness. A pool
-    without a session manager answers False. *pick* is kept for the callers.
+    without a session manager answers False, unless *gateway* says the question is
+    asked for the gateway's pool. *pick* is kept for the callers.
     """
     del pick
-    return sessions is not None and resolved == ACP_BACKEND_KAS
+    return (gateway or sessions is not None) and resolved == ACP_BACKEND_KAS
+
+
+def runs_on(pick: str) -> str | None:
+    """The harness the gateway's extraction pool runs a stored *pick* on, or ``None``.
+
+    ``llm_pool._get_acp_backend``'s answer for a pick in the gateway, through the
+    same decision (``llm_pool.pool_landing``) and without its refusal warnings, where
+    KAS runs on a process of the pool's own (:func:`own_runtime_runs`). ``None`` where
+    the pool refuses the pick. For the readers of which roles run what
+    (``crewmate_harness.configured_harness_choices``).
+    """
+    from kiro_crew.knowledge.llm_pool import pool_landing
+
+    resolved, refused = pool_landing(selection(pick, {}, None), pick, None, gateway=True)
+    return resolved if refused is None else None
 
 
 def worker_model(key: Optional[str]) -> str | None:

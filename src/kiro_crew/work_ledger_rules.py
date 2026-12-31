@@ -14,6 +14,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from kiro_crew import worker_ended
 from kiro_crew.work_ledger_records import (
     ACCEPTANCE_CHECK_NAME,
     ACCEPTANCE_CHECK_REF,
@@ -427,6 +428,7 @@ def is_stale(
     worker_closed: bool = False,
     worker_looping: bool = False,
     worker_loop_held: bool = False,
+    not_started: bool = False,
     now: datetime | None = None,
     window_secs: float = DEFAULT_STALE_WINDOW_SECS,
 ) -> bool:
@@ -448,6 +450,15 @@ def is_stale(
     report the window stays: a caller answers "closed" by failing to find a session, and
     before a first report that absence may just mean "not registered yet". Every other
     clause still holds. ``False`` means "unknown".
+
+    A worker a PERSON stopped or closed, and that has not run since, skips the window too
+    (:func:`kiro_crew.worker_ended.by_person`): the window waits for a worker that may
+    still be at work. Read here, not passed in, so that no two readers can disagree.
+
+    ``not_started`` says the worker's last turn ended before its prompt reached the
+    agent (``work_ledger_undelivered.not_started_at``). It skips the window: the window
+    waits for a worker that may still be at work, and this one never was. ``False``
+    means "unknown".
 
     The flag follows who owns the next move. A terminal item is never stale. A last
     report of ``done``, ``blocked`` or ``question`` already woke the conductor and hands
@@ -476,6 +487,8 @@ def is_stale(
         return False
     if worker_looping and not worker_closed:
         return False
+    if not_started or worker_ended.by_person(item) is not None:
+        return True
     if worker_closed and item.last_report_at:
         # An OPEN item whose next move is the worker's, and its worker is gone: the
         # window cannot change the answer. ``last_report_at`` is required because

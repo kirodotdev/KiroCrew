@@ -30,6 +30,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import platform_compat
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard.handlers_instances_gate import _audit
 from kiro_crew.dashboard.instance_pane_body_redaction import (
@@ -122,7 +123,15 @@ async def _valid_doc(request: web.Request, doc_cap: str) -> tuple[DocCapability 
     forward_path = _decode_tail(raw_tail)
     if forward_path is None or not entry.covers(forward_path, request.rel_url.raw_query_string):
         return None, "other path"
-    if await _mint_peer_key(request) != entry.peer:
+    peer = await _mint_peer_key(request)
+    # Both lives are judged again on a clock read after that await: a host that slept
+    # through the peer read may have outlived the doc capability or its pane capability.
+    now = platform_compat.deadline_now()
+    if now >= entry.expires_at:
+        return None, "unknown or expired"
+    if not store.is_live_digest(entry.pane_digest, now=now):
+        return None, "pane capability gone"
+    if peer != entry.peer:
         return None, "peer mismatch"
     mgr = getattr(request.app["state"], "instances_manager", None)
     status = mgr.status(entry.instance_id) if mgr is not None else None
@@ -220,6 +229,9 @@ async def _doc_response(request: web.Request, upstream: object, doc_cap: str) ->
     ):
         # The same credential pass every relayed text body gets
         # (instance_pane_body_redaction): a model-written document can hold one.
+        if status == 206:
+            # A slice can split a credential so the pass sees neither half.
+            return web.Response(status=502)
         try:
             raw = await read_bounded(getattr(upstream, "content", None))
         except BodyTooLarge:
@@ -228,8 +240,6 @@ async def _doc_response(request: web.Request, upstream: object, doc_cap: str) ->
         try:
             body = await asyncio.to_thread(redact_body, raw, up_headers.get("Content-Type"))
         except BodyUnredactable:
-            return web.Response(status=502)
-        if body != raw and status == 206:
             return web.Response(status=502)
         scanned = web.Response(status=status, body=body)
         _apply_doc_headers(scanned, up_headers)

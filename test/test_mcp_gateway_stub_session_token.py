@@ -65,6 +65,7 @@ from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.mcp_gateway.session_servers import (
     STUB_SESSION_TOKEN_ENV,
 )
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import await_until, finished
 
 pytestmark = [
@@ -1507,7 +1508,7 @@ class TestModuleFormShadowing:
         ours = Path(gw.kiro_crew.__file__).resolve().parent
         user_site = tmp_path / "user-site"
         user_site.mkdir()
-        (user_site / "kiro_crew").symlink_to(ours, target_is_directory=True)
+        make_dir_link(user_site / "kiro_crew", ours)
         monkeypatch.setattr(gw.site, "ENABLE_USER_SITE", True)
         monkeypatch.setattr(gw.site, "getusersitepackages", lambda: str(user_site))
 
@@ -1543,9 +1544,7 @@ class TestModuleFormShadowing:
         """Its own package lives there; switching user-site off would break it."""
         user_site = tmp_path / "user-site"
         user_site.mkdir()
-        (user_site / "kiro_crew").symlink_to(
-            Path(gw.kiro_crew.__file__).resolve().parent, target_is_directory=True
-        )
+        make_dir_link(user_site / "kiro_crew", Path(gw.kiro_crew.__file__).resolve().parent)
         monkeypatch.setattr(gw.site, "ENABLE_USER_SITE", True)
         monkeypatch.setattr(gw.site, "getusersitepackages", lambda: str(user_site))
         assert gw._user_site_holds_our_package() is True

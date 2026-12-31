@@ -83,6 +83,37 @@ def test_with_the_preview_on_one_note_reaches_the_bridge_and_not_the_bell():
     assert note_mod.ACTION_TOKEN_KEY not in note, "no binding, no buttons"
 
 
+@pytest.mark.parametrize(
+    ("fields", "carried"),
+    [
+        ({"action_token": "t", "approval_detail": "aws s3 rb s3://b", "approval_risk": "R"}, "R"),
+        ({"action_token": "t", "approval_detail": "aws s3 rb s3://b"}, None),
+        ({"action_token": "t", "approval_detail": "ls", "approval_risk": ""}, None),
+        ({"approval_detail": "aws s3 rb s3://b", "approval_risk": "R"}, None),
+        ({"action_token": "t", "approval_risk": "R"}, None),
+    ],
+    ids=["beside-a-bound-detail", "not-given", "empty", "no-token", "no-detail"],
+)
+def test_the_hosts_risk_line_is_a_field_of_its_own_beside_a_bound_detail(fields, carried):
+    state = _State()
+    note = note_mod.publish_pending_approval(
+        state,
+        _cfg(True),
+        slot_key="chat-1",
+        session_key="dashboard:chat-1",
+        request_id="7",
+        tool_title="execute_bash",
+        **fields,
+    )
+    assert note.get(note_mod.APPROVAL_RISK_KEY) == carried
+    # The detail is what the hand-off gave: the field is added, nothing is moved.
+    assert note.get(note_mod.APPROVAL_DETAIL_KEY) == (
+        fields["approval_detail"]
+        if "action_token" in fields and "approval_detail" in fields
+        else None
+    )
+
+
 def test_a_config_pending_review_note_is_not_a_tool_approval():
     assert not note_mod.is_pending_approval_note({"channel": "system.approval"})
 

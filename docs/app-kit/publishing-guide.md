@@ -180,7 +180,8 @@ names. Keep LFS objects on the same forge as the repository.
 
 Execution model:
 
-- Every script is wrapped as `/bin/bash -c "set -euo pipefail\n<script>"`, so an
+- Every script is wrapped as `/bin/bash -c "set -euo pipefail\n<script>"` (on a
+  host without `/bin/bash`, such as NixOS, the bash in its system directories), so an
   unset variable or any failing command in a pipeline aborts the script. Write
   scripts assuming bash, and prefer `bash script.sh` over `source script.sh` so
   the intent is explicit. Native Windows hosts without `/bin/bash` report the
@@ -263,8 +264,8 @@ Resolved dependencies are recorded in a reference-counting ledger at
 classified as removable (this app is its only recorded owner), shared (another
 app also owns it), or user-installed (absent from the ledger). Only removable
 entries are cleaned, and the uninstall request can override that:
-`keep_dependencies: true` skips cleanup entirely, `keep_specific: [...]` spares
-named entries.
+`keep_dependencies: true` keeps them all, `keep_specific: [...]` spares named entries.
+Once no app owns it, a kept dependency is the person's, even if they reinstall your app.
 
 ## 7. Platform and install mode
 
@@ -445,9 +446,8 @@ app. Every app, first-party included, lives in a dedicated GitHub repository
 listed in the official registry
 ([kirodotdev/KiroCrewApps](https://github.com/kirodotdev/KiroCrewApps)), and the
 official catalog row below is what lists it; the catalog repository holds listing
-data, never app code. The built-in apps that still ship inside the package are
-being moved out the same way, so do not copy one of them as a pattern for where a
-new app goes
+data, never app code. The 20 former built-in apps moved out the same way, so do not
+take what is left of them in the package as a pattern for where a new app goes
 ([decision](../decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md)).
 
 There are two listing surfaces, and they take different paths:
@@ -710,6 +710,9 @@ installed one.
   request from a terminal through a running gateway; it is not available on
   native Windows, which has no dashboard Unix socket, so use the Update button
   there.
+- A version that gains something the moment it lands (a `permissions` entry that no
+  approval on the app's page holds back, or a `desktop` window or shortcut) is listed
+  to the user, who is asked once before the update.
 - A user can let installed apps update themselves (Settings → About → Installed
   app updates, or per app on its page). The gateway checks every 6 hours. An
   automatic update takes the same steps once your app is idle: no session it

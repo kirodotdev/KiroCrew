@@ -29,28 +29,27 @@ function NewChannelAction({ before }: { before?: () => void }) {
   )
 }
 
-/** A failed channel list: the gateway's reason under the generic line (blocked by
- *  the channels policy, a failed start), with the refusal's own report for the
- *  agent hand-off. */
+/** A failed channel list, stacked so it reads at the narrowest roster: the title
+ *  beside its icon, the gateway's reason under it, the hand-off under that. */
 function ListFailed({ testId, askAgent, className }: { testId: string; askAgent: boolean; className?: string }) {
   const { t } = useTranslation()
   const error = useBotMessagingReadError(null)
   const reason = error?.message ?? ''
   return (
     <ErrorNotice
-      variant="inline"
+      impact="blocking"
       askAgent={askAgent}
       title={error && reason ? t('pages.botMessaging.list_failed') : undefined}
       message={error ? reason || t('pages.botMessaging.list_failed') : null}
       report={error ? reportForError(error) : undefined}
-      className={className}
+      className={`mt-1.5 ${className ?? ''}`}
       testId={testId}
     />
   )
 }
 
 function useChannels() {
-  return useConversations().filter(c => c.kind === 'channel')
+  return useConversations().filter(c => c.kind === 'channel' && !c.homeOf)
 }
 
 function RosterRows({ onOpened }: { onOpened?: () => void }) {
@@ -91,7 +90,7 @@ function SwitcherRows({ onPicked }: { onPicked: () => void }) {
         className="px-2.5 pt-1 pb-0.5"
         trailing={<NewChannelAction before={onPicked} />}
       />
-      <ListFailed testId="bot-messaging-switcher-error" askAgent={!draftHeld} className="mx-2.5" />
+      <ListFailed testId="bot-messaging-switcher-error" askAgent={!draftHeld} className="mx-2.5 mb-1" />
       {channels.map(c => (
         <div key={c.id} role="option" aria-selected={openId === c.id}>
           <ChannelRow c={c} bot={null} active={openId === c.id} onOpen={() => { onPicked(); botMessagingView.openChannel(c.id) }} />

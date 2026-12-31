@@ -30,7 +30,7 @@ function quiet(request: Request, events: object[] = []) {
   }), { headers: { 'content-type': 'text/event-stream' } });
 }
 
-beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }));
+beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] }));
 afterEach(() => vi.useRealTimers());
 
 describe('body failures after successful headers', () => {
@@ -308,7 +308,7 @@ describe('half-open event streams', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each(['completed', 'in_progress', 'read failure', 'stalled token'])(
+  it.each(['completed', 'in_progress', 'read failure', 'empty body', 'stalled token'])(
     'reads an idle response without stopping a live turn: %s', async (answer) => {
       let stream: Request | undefined;
       let reads = 0;
@@ -318,6 +318,7 @@ describe('half-open event streams', () => {
         'GET /v1/responses/resp_1': () => {
           reads += 1;
           if (reads === 1 && answer === 'read failure') return refusal(503, 'instance_unavailable');
+          if (reads === 1 && answer === 'empty body') return json(200, {});
           const status = reads === 1 && answer === 'in_progress' ? 'in_progress' : 'completed';
           return json(200, response('resp_1', status, [message('msg_1', 'done')]));
         },
@@ -347,4 +348,89 @@ describe('half-open event streams', () => {
       } finally { unmount(); }
     },
   );
+});
+
+describe('an idle read back beside the stream', () => {
+  /** A stream that has opened and stays open, and a read back that stalls or answers when told to. */
+  function idleTurn() {
+    let stream!: { request: Request; body: ReadableStreamDefaultController<Uint8Array> };
+    const reads: { request: Request; answer: (r: Response) => void }[] = [];
+    const site = gateway({
+      'POST /v1/responses': (request) => new Response(new ReadableStream<Uint8Array>({
+        start(body) {
+          stream = { request, body };
+          emit(opening[0]!);
+          request.signal.addEventListener('abort', () => body.error(new DOMException('aborted', 'AbortError')), { once: true });
+        },
+      }), { headers: { 'content-type': 'text/event-stream' } }),
+      'GET /v1/responses/resp_1': (request) => new Promise<Response>((answer, reject) => {
+        reads.push({ request, answer });
+        request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true });
+      }),
+    });
+    const emit = (event: object) => stream.body.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+    return { ...site, reads, emit, get stream() { return stream; } };
+  }
+  const completed = { type: 'response.completed', sequence_number: 1, response: response('resp_1', 'completed', [message('msg_1', 'streamed')]) };
+
+  it.each(['ends the turn', 'closes'])('does not hold the stream while a read stalls: the stream %s', async (then) => {
+    const turn = idleTurn();
+    const { result, unmount } = renderHook(() => useResponseStream(), { wrapper: turn.wrapper });
+    let done = false;
+    try {
+      act(() => { void result.current.send({ model: 'coder', input: 'hello' }).then(() => { done = true; }); });
+      await advance(STREAM_IDLE_MS);
+      expect(turn.reads).toHaveLength(1);
+      turn.emit({ type: 'response.output_item.added', sequence_number: 1, item: message('msg_1', 'part', 'in_progress') });
+      await advance(0);
+      expect(result.current.turn.items).toMatchObject([{ id: 'msg_1', text: 'part' }]);
+      if (then === 'ends the turn') {
+        turn.emit(completed);
+        await advance(0);
+      } else {
+        turn.stream.body.close();
+        await advance(500);
+        expect(result.current.turn.status).toBe('reconnecting');
+        expect(turn.reads).toHaveLength(2);
+        turn.reads[1]!.answer(json(200, response('resp_1', 'completed', [message('msg_1', 'streamed')])));
+        await advance(0);
+      }
+      expect(result.current.turn).toMatchObject({ status: 'completed', items: [{ text: 'streamed' }], error: undefined });
+      expect(done).toBe(true);
+      expect(turn.reads[0]!.request.signal.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { unmount(); }
+  });
+});
+
+describe('a system clock that is set back', () => {
+  const HOUR_MS = 3_600_000;
+
+  it('does not lengthen the wait for the first event', async () => {
+    const { wrapper } = gateway({ 'POST /v1/responses': (request) => quiet(request) });
+    const { result, unmount } = renderHook(() => useResponseStream(), { wrapper });
+    try {
+      act(() => { void result.current.send({ model: 'coder', input: 'hello' }); });
+      await advance(1_000);
+      vi.setSystemTime(Date.now() - HOUR_MS);
+      await advance(REQUEST_TIMEOUT_MS);
+      expect(result.current.turn).toMatchObject({ status: 'failed', error: { code: 'outcome_unknown' } });
+    } finally { unmount(); }
+  });
+
+  it('does not lengthen the two minutes of failed reads', async () => {
+    const { wrapper } = gateway({
+      'POST /v1/responses': () => sse(opening),
+      'GET /v1/responses/resp_1': () => refusal(503, 'instance_unavailable'),
+    });
+    const { result, unmount } = renderHook(() => useResponseStream(), { wrapper });
+    try {
+      act(() => { void result.current.send({ model: 'coder', input: 'hello' }); });
+      await advance(5_000);
+      expect(result.current.turn.status).toBe('reconnecting');
+      vi.setSystemTime(Date.now() - HOUR_MS);
+      await advance(120_000);
+      expect(result.current.turn).toMatchObject({ status: 'failed', error: { code: 'outcome_unknown' } });
+    } finally { unmount(); }
+  });
 });

@@ -5,6 +5,8 @@ import { renderWithProviders } from './helpers'
 import SchedulePage from '../pages/SchedulePage'
 import { NavigationLeaveGuardProvider, useMayLeaveForNavigation, useNavigationStakeNow } from '../components/NavigationLeaveGuard'
 import { ApiError } from '../api/apiError'
+import { ERROR_HANDOFF_KEY, attachReport, buildErrorReport } from '../utils/errorReport'
+import { triggerCronRefresh } from '../store/dashboardSlice'
 import type { CronJob } from '../types'
 
 // The Schedule page's job dialog while a save is in flight (#10307). A POST
@@ -102,6 +104,7 @@ describe('SchedulePage job dialog while a save is in flight', () => {
     await within(open).findByText('Name taken')
     expect(screen.queryByTestId('schedule-late-save-error')).toBeNull()
     fireEvent.click(within(open).getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard schedule' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
     for (const name of ['Morning digest', 'Evening digest']) {
@@ -134,6 +137,69 @@ describe('SchedulePage job dialog while a save is in flight', () => {
     fireEvent.change(within(dialog).getByLabelText('Name', { selector: 'input' }), { target: { value: 'Draft' } })
     fireEvent.click(screen.getByTestId('leave-probe'))
     expect(screen.getByTestId('leave-probe')).toHaveTextContent('stake=true leave=false')
+  })
+
+  it.each(['Escape', 'a press outside', 'Close', 'Cancel'])('asks before %s drops a typed job, and closes an untouched one at once', async way => {
+    renderWithProviders(<SchedulePage />)
+    const openForm = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /Add Job/ }))
+      const dialog = await screen.findByRole('dialog', { name: 'New Job' })
+      const name = within(dialog).getByLabelText('Name', { selector: 'input' })
+      // Radix hears a press outside from the task after its mount on.
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+      const leave = () => {
+        if (way === 'Escape') fireEvent.keyDown(name, { key: 'Escape' })
+        else if (way === 'a press outside') { fireEvent.pointerDown(document.body); fireEvent.click(document.body) }
+        else fireEvent.click(within(dialog).getByRole('button', { name: way }))
+      }
+      return { name, leave }
+    }
+    const { leave } = await openForm()
+    leave()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    const typed = await openForm()
+    typed.name.focus()
+    fireEvent.change(typed.name, { target: { value: 'Draft' } })
+    typed.leave()
+    expect(await screen.findByRole('dialog', { name: 'Discard the new schedule?' })).toHaveAccessibleDescription('The schedule you typed has not been saved and will be lost.')
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    await waitFor(() => expect(screen.queryByText('Discard the new schedule?')).toBeNull())
+    expect(typed.name).toHaveValue('Draft')
+    if (way === 'Escape') expect(typed.name).toHaveFocus()
+    typed.leave()
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard schedule' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('asks nothing when only somebody else changed the job under an untouched form', async () => {
+    const { api } = await import('../api/client')
+    const { store } = renderWithProviders(<SchedulePage />)
+    fireEvent.click(await screen.findByText('Nightly report'))
+    await screen.findByRole('dialog', { name: 'Nightly report' })
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob({ name: 'Renamed', message: 'other words' })] })
+    act(() => { store.dispatch(triggerCronRefresh()) })
+    const dialog = await screen.findByRole('dialog', { name: 'Renamed' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('asks before an edit is dropped, and asks nothing while its save is in flight', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).updateCron.mockImplementationOnce(() => new Promise(() => {}))
+    renderWithProviders(<SchedulePage />)
+    fireEvent.click(await screen.findByText('Nightly report'))
+    const dialog = await screen.findByRole('dialog', { name: 'Nightly report' })
+    const name = within(dialog).getByLabelText('Name', { selector: 'input' })
+    fireEvent.change(name, { target: { value: 'Nightly digest' } })
+    fireEvent.keyDown(name, { key: 'Escape' })
+    expect(await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })).toHaveAccessibleDescription('Your changes to this schedule have not been saved and will be lost.')
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Save' }))
+    await within(dialog).findByText("Closing won't cancel this — your changes may still be saved.")
+    fireEvent.keyDown(name, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
   it('keeps an edit on its form while the save is in flight, so its failure is shown there', async () => {
@@ -181,5 +247,37 @@ describe('SchedulePage job dialog while a save is in flight', () => {
     const notice = await screen.findByTestId('schedule-late-save-error')
     expect(notice).toHaveTextContent('“Nightly digest” wasn\'t saved.')
     expect(notice).toHaveTextContent('Bad schedule')
+  })
+
+  it.each(['create', 'edit'])('hands the agent the failed request when a late %s refusal is shown localized', async kind => {
+    const { api } = await import('../api/client')
+    sessionStorage.clear()
+    const call = kind === 'create' ? vi.mocked(api).createCron : vi.mocked(api).updateCron
+    let fail!: (e: unknown) => void
+    call.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    renderWithProviders(<SchedulePage />)
+    let dialog: HTMLElement
+    if (kind === 'create') dialog = await startCreate('Morning digest')
+    else {
+      fireEvent.click(await screen.findByText('Nightly report'))
+      dialog = await screen.findByRole('dialog', { name: 'Nightly report' })
+      // An edit that moves nothing sends no request, so the name is changed.
+      fireEvent.change(within(dialog).getByLabelText('Name', { selector: 'input' }), { target: { value: 'Nightly digest' } })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    }
+    fireEvent.click(await within(dialog).findByText('Close', { selector: 'button' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    const message = 'name: exceeds max length 500'
+    const detail = JSON.stringify({ error: message, code: 'invalid_name' })
+    const report = buildErrorReport({ source: 'api', message, status: 400, code: 'invalid_name', endpoint: '/api/crons', detail })
+    await act(async () => { fail(attachReport(new ApiError(400, message, detail), report)) })
+
+    const notice = await screen.findByTestId('schedule-late-save-error')
+    expect(notice).toHaveTextContent('The value for “Name” is too long or isn\'t valid.')
+    expect(within(notice).getByText(message)).toHaveClass('text-muted')
+    fireEvent.click(within(notice).getByText('Ask the agent'))
+    const staged = sessionStorage.getItem(ERROR_HANDOFF_KEY) ?? ''
+    for (const part of ['/api/crons -> HTTP 400', 'Code: invalid_name', message]) expect(staged).toContain(part)
   })
 })

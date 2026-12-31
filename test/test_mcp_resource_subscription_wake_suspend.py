@@ -49,12 +49,12 @@ STRETCH_SECS = 60.0
 START = datetime(2026, 10, 27, 20, 0, 0, tzinfo=timezone.utc)
 RESET = datetime(2026, 10, 28, 0, 0, 0, tzinfo=timezone.utc)
 NEW_DAY = "2026-10-28"
-#: Awake seconds from the end of the 60 s window (20:01) to the reset.
-DELAY_SECS = 14340.0
+#: Awake seconds from the first update (20:00), which fires at once, to the reset.
+DELAY_SECS = 14400.0
 #: More sleeps than any case here makes: a loop that reaches it does not end.
 RUNAWAY_SLEEPS = 1000
 #: One stretch fewer than the delay holds when it is cut into whole stretches.
-WHOLE_STRETCHES = 239
+WHOLE_STRETCHES = 240
 
 
 @pytest.fixture(autouse=True)
@@ -134,7 +134,7 @@ class _Host:
 
     @property
     def stretches(self) -> list[float]:
-        """Every sleep after the coalescing window's own."""
+        """Every sleep after the first update's zero-length one."""
         return self.requests[1:]
 
 
@@ -189,14 +189,14 @@ async def _spent_budget(tmp_path: Path, wake_state: Any, **seams: Any) -> AsyncI
 
 
 async def _until_the_delay_is_armed(world: _World) -> None:
-    """One update at 20:00, the window closes, and the spent budget owes the wake."""
+    """One update at 20:00 fires at once, and the spent budget owes the wake."""
     world.dispatcher.handle(_updated())
     await async_wait_until(
-        lambda: world.host.requests == [rw.COALESCE_WINDOW_SECS],
-        describe=lambda: f"window sleep not requested: {world.host.requests}",
+        lambda: world.host.requests == [0.0],
+        describe=lambda: f"leading sleep not requested: {world.host.requests}",
     )
-    await world.host.stay_awake(rw.COALESCE_WINDOW_SECS)
-    assert world.host.requests[0] == rw.COALESCE_WINDOW_SECS and len(world.host.requests) == 2
+    await world.host.stay_awake(0.0)
+    assert world.host.requests[0] == 0.0 and len(world.host.requests) == 2
     assert world.host.delivered_at == []
 
 
@@ -208,7 +208,7 @@ async def test_an_owed_wake_arrives_within_one_stretch_of_a_resume_past_the_midn
     async with _spent_budget(tmp_path, wake_state) as world:
         host = world.host
         await _until_the_delay_is_armed(world)
-        await host.stay_awake(3540.0)  # awake until 21:00
+        await host.stay_awake(3600.0)  # awake until 21:00
         host.suspend(suspend_secs)
         resumed = host.wall
         await host.stay_awake(8 * 3600.0)
@@ -234,11 +234,11 @@ async def test_a_suspend_before_the_owed_delay_starts_keeps_the_midnight_deadlin
         world.dispatcher._report_budget_pause = suspend_then_report  # type: ignore[method-assign]
         world.dispatcher.handle(_updated())
         await async_wait_until(
-            lambda: host.requests == [rw.COALESCE_WINDOW_SECS],
-            describe=lambda: f"window sleep not requested: {host.requests}",
+            lambda: host.requests == [0.0],
+            describe=lambda: f"leading sleep not requested: {host.requests}",
         )
-        resumed = START + timedelta(seconds=rw.COALESCE_WINDOW_SECS + 11 * 3600.0)
-        await host.stay_awake(rw.COALESCE_WINDOW_SECS)
+        resumed = START + timedelta(seconds=11 * 3600.0)
+        await host.stay_awake(0.0)
         await host.stay_awake(8 * 3600.0)
 
         assert len(host.delivered_at) == 1
@@ -322,7 +322,7 @@ async def test_a_clock_that_stands_still_ends_the_delay_by_its_stretches_adding_
         )
 
         assert not sleeper.runaway
-        assert sleeper.calls == [rw.COALESCE_WINDOW_SECS, *expected]
+        assert sleeper.calls == [0.0, *expected]
         assert len(world.host.delivered_at) == 1
 
 
@@ -354,7 +354,7 @@ async def test_windows_keeps_one_sleep_for_the_whole_delay(
         await _until_the_delay_is_armed(world)
         await host.stay_awake(8 * 3600.0)
 
-        assert host.requests == [rw.COALESCE_WINDOW_SECS, DELAY_SECS]
+        assert host.requests == [0.0, DELAY_SECS]
         assert host.delivered_at == [RESET]
     assert rw.WALL_CHECK_SECS == STRETCH_SECS
 

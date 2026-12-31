@@ -660,6 +660,268 @@ def without_substitutions(command: str) -> str:
         pos = _shell._matching_close_paren(command, hit + 2, quote_at[hit + 2])[0]
 
 
+def substitutions_read_out(command: str) -> str:
+    """:func:`_spans_read_out`, then each program word bare (:func:`_program_words_bare`)."""
+    return _program_words_bare(_spans_read_out(command))
+
+
+#: What bash removes or rewrites in a word before it runs it: a ``$(…)`` or backtick span
+#: (its output may be empty), a parameter (unset is empty) and an ANSI-C ``$'…'`` quote.
+_WORD_EXPANSION_RE = re.compile(
+    r"\$\([^()]*\)|`[^`]*`|\$\{[^{}]*\}|\$[A-Za-z_]\w*|\$'((?:[^'\\]|\\.)*)'"
+)
+
+
+def _bare_word(word: str, quote_blind: bool = False) -> str:
+    """*word* with each expansion bash may make empty dropped and each ``$'…'`` decoded.
+    A single-quoted or escaped ``$`` / backtick is literal and stays, unless *quote_blind*
+    (the rm prefilter, which also reads a nested script's spans)."""
+    from .shell_normalizer_escapes import _decode_ansi_c_body
+
+    def bare(m: "re.Match[str]") -> str:
+        return _decode_ansi_c_body(m.group(1)) if m.group(1) is not None else ""
+
+    if quote_blind:
+        return _WORD_EXPANSION_RE.sub(bare, word)
+    live = {
+        step.offset
+        for step in _shell._iter_shell_chars(word)
+        if step.char in "$`" and len(step.text) == 1 and step.state != 1
+    }
+    out, pos = [], 0
+    for m in _WORD_EXPANSION_RE.finditer(word):
+        if m.start() in live:
+            out.append(word[pos : m.start()] + bare(m))
+            pos = m.end()
+    return "".join(out) + word[pos:]
+
+
+def _program_words_bare(command: str) -> str:
+    """*command* with each command's program word (past assignments and the launchers the
+    rm floor walks, ``rm_floor._launched``) and, after the product CLI, its two subcommand
+    words read bare (:func:`_bare_word`): ``kiro${x}crew st${x}op`` is ``kirocrew stop``,
+    ``r$'\\x6d' -rf ~`` is ``rm -rf ~``. A word that holds no expansion stays as written, so
+    a floor reading this view as well as *command* only adds refusals. A shell's ``-c``
+    script is a payload the walks read on their own."""
+    if "$" not in command and "`" not in command:
+        return command
+    edits: list[tuple[int, int, str]] = []
+    for cmd in read_commands(command):
+        words = cmd.argv
+        i = 0
+        while i < len(words) and _ASSIGNMENT_START_RE.match(command, words[i].start):
+            i += 1
+        names = [_bare_word(command[w.start : w.end]).strip("'\"") for w in words[i:]]
+        from .rm_floor import _launched, _wrappers  # the rm floor imports this module
+
+        launched = _launched(names, _wrappers())
+        if not launched:
+            continue  # the launchers run no program
+        if launched == names[len(names) - len(launched) :]:
+            i += len(names) - len(launched)  # else ``env -S`` rebuilt the words: read the first
+        targets = [words[i]]
+        program = _bare_word(command[words[i].start : words[i].end]).strip("'\"")
+        if _shell._program_basename(program).lower() in ("kirocrew", "kiro-crew"):
+            targets += [w for w in words[i + 1 : i + 3]]
+        for word in targets:
+            raw = command[word.start : word.end]
+            if raw.startswith("-") or not ("$" in raw or "`" in raw):
+                continue  # an option's value is data, not a subcommand
+            bare = _bare_word(raw)
+            # a word that is only an expansion keeps it (it may print a program name), and
+            # a bare word that holds shell syntax is not spliced back as new syntax
+            if bare.strip("'\"") and not _SYNTAX_CHARS & set(bare):
+                edits.append((word.start, word.end, bare))
+    # a substitution's own command is listed too: keep only the outermost edit of a span
+    out, pos = [], 0
+    for start, end, text in sorted(edits):
+        if start >= pos:
+            out.append(command[pos:start] + text)
+            pos = end
+    return "".join(out) + command[pos:]
+
+
+#: What a bare word may not hold to be spliced back: it would read as new shell syntax.
+_SYNTAX_CHARS = frozenset(" \t\n;&|<>()`$")
+
+
+def _spans_read_out(command: str) -> str:
+    """*command* with each ``$(…)`` / backtick span whose output is known read as that
+    output: an empty body, ``true`` or ``:`` prints nothing (``$HOME$()``), one ``echo`` of
+    plain words prints them (``$(echo ~)``), and ``printf`` of one word prints it. A span in
+    a command's program word, double-quoted too, is dropped whatever it runs
+    (``r$(true; true)m``, ``r"$(true)"m``), since the word may then spell a program the
+    floors read. Any other span stays as written (``$(go env GOCACHE)/*`` names a real
+    folder), so a floor reading this view as well as *command* only adds refusals.
+    """
+    out: list[str] = []
+    pos = 0
+    quote_at: "dict[int, tuple[int, bool]] | None" = None
+    # the word holding a span, read in one pass over the text between spans: where it
+    # starts, and the last non-blank character before it
+    scanned, word_start, before_word, last_mark = 0, 0, "", ""
+    resume = 0  # the quote state past the last span: inside its double quotes, or none
+    while True:
+        steps = _shell._iter_shell_chars(command, resume, False, pos)
+        hit = next(
+            (
+                s.offset
+                for s in steps
+                if (s.active or s.state == 2)
+                and (s.char == "`" and s.active or command.startswith("$(", s.offset))
+                and not command.startswith("$((", s.offset)  # arithmetic prints a number
+            ),
+            None,
+        )
+        if hit is None:
+            return "".join(out) + command[pos:]
+        quote_at = quote_at or _walk._quote_states(command)  # once per call
+        for i in range(scanned, hit):
+            ch = command[i]
+            if ch in _WORD_ENDS:
+                word_start, before_word = i + 1, last_mark if ch in " \t" else ch
+            if ch not in " \t":
+                last_mark = ch
+        if command[hit] == "`":
+            end = _shell._backtick_closer(command, hit + 1) + 1
+            body = command[hit + 1 : end - 1]
+        else:
+            # bash reads a double-quoted ``"$(…)"`` from an unquoted start, as read_commands does
+            at = (0, False) if quote_at[hit + 2][0] == 2 else quote_at[hit + 2]
+            end, proven = _shell._matching_close_paren(command, hit + 2, at)
+            end, body = (end, command[hit + 2 : end - 1]) if proven else (0, "")
+        if end <= 0:  # no close: the rest is one open span, read as written
+            return "".join(out) + command[pos:]
+        quoted = quote_at.get(hit, (0, False))[0] == 2
+        # shortcut: a span after a leading ``~`` is read out too, so ``~$(true)`` reads as
+        # home although bash keeps that ``~`` literal; an over-refusal, kept on purpose
+        printed = None if quoted else _printed_words(body)
+        program_word = not before_word or before_word in _COMMAND_STARTS
+        if printed is None and program_word and not _ASSIGNMENT_START_RE.match(command, word_start):
+            printed = ""  # ``x=$(…)`` is an assignment, not the program word
+        out.append(command[pos:hit] + (command[hit:end] if printed is None else printed))
+        pos = scanned = end
+        last_mark = command[end - 1]
+        resume = 2 if quoted else 0
+
+
+#: What ends a word, and what may sit before a command's program word ("" is the start).
+_WORD_ENDS = frozenset(" \t\n;&|()")
+_COMMAND_STARTS = frozenset("\n;&|(")
+
+
+#: Plain word text an ``echo`` prints as written (no quote, glob or escape), which may
+#: open with ``$HOME`` / ``${HOME}``: the read-out keeps it, and the floor reads it as home.
+#: Any case, so a lower-cased walk reads the same frames as the line as written.
+_PLAIN_WORD_RE = re.compile(r"(?=.)(?i:\$HOME(?!\w)|\$\{HOME\})?[~\w./@%+=:,-]*")
+
+
+def _unquoted(word: str) -> "str | None":
+    """*word* as the program receives it when it is plain, or one quoted plain word: a
+    single-quoted one holding no ``~`` or ``$`` (literal text), a double-quoted one holding
+    no ``~`` (bash expands no tilde there). Else None."""
+    if len(word) > 1 and word[0] == word[-1] and word[0] in "'\"":
+        inner = word[1:-1]
+        if "~" in inner or word[0] == "'" and "$" in inner:
+            return None
+        word = inner
+    return word if _PLAIN_WORD_RE.fullmatch(word) else None
+
+
+def _printed_words(body: str) -> "str | None":
+    """What a one-line substitution *body* prints when that is known, else None: nothing
+    for an empty body, ``true``, ``:`` or ``printf ''``; the words of one ``echo`` of
+    plain words; the word of ``printf <word>`` or ``printf %s <word>`` (no ``%`` in it).
+    A word may be quoted (``printf '/'``, ``printf %s "$HOME"``) unless its quotes keep a
+    ``~`` literal (a printed ``'~'`` is a folder named ``~``, not home)."""
+    if "\n" in body.strip() or "\r" in body:
+        return None  # a second command on the next line
+    words = body.split()
+    if not words or words in (["true"], [":"], ["printf", "''"], ["printf", '""']):
+        return ""
+    if words[0] == "printf" and len(words) in (2, 3):
+        fmt = words[1][1:-1] if len(words) == 3 and words[1] in ("'%s'", '"%s"') else words[1]
+        word = words[2] if len(words) == 3 and fmt == "%s" else words[1]
+        if len(words) == 3 and fmt != "%s" or "%" in word:
+            return None
+        words = ["echo", word]
+    plain = [_unquoted(w) for w in words[1:]]
+    if words[0] != "echo" or any(w is None for w in plain):
+        return None
+    return None if any(w.startswith("-") for w in plain if w) else " ".join(map(str, plain))
+
+
+#: Stand-ins for a quoted ``{`` ``}`` ``,``, which no brace expansion reads.
+_BRACE_MASK = str.maketrans("{},", "\x03\x04\x05")
+_BRACE_UNMASK = str.maketrans("\x03\x04\x05", "{},")
+#: An assignment word: bash expands no brace group in its value.
+_ASSIGNMENT_START_RE = re.compile(r"[A-Za-z_]\w*\+?=")
+
+
+def brace_expanded(text: str, tokens_of: "Callable[[str], list[str]]") -> "list[str] | None":
+    """The words *tokens_of* reads from *text*, each unquoted brace group expanded as bash
+    does before any other expansion (``r{m,}`` is ``rm r``, ``{~,}`` is ``~``; an empty
+    result is no word), or None when *text* holds no unquoted group. A quoted or escaped
+    brace, or one in an assignment's value (``x=kiro{,}crew``, so not in what ``$x``
+    reads either), stays literal, so a floor reading this view as well as the words as
+    written only adds refusals."""
+    if "{" not in text:
+        return None
+    parts: list[str] = []
+    # an assignment is a word before the program word of its command (``a={1,2}`` after
+    # it is an argument bash expands), so assignment position ends at the first other word
+    word_start, in_assignment, leading = True, False, True
+    for step in _shell._iter_shell_chars(text):
+        edge = step.active and step.char in " \t\n;&|()"
+        if edge:
+            word_start, in_assignment = True, False
+            leading = leading or step.char != " " and step.char != "\t"
+        elif word_start:
+            word_start = False
+            in_assignment = leading and _ASSIGNMENT_START_RE.match(text, step.offset) is not None
+            leading = in_assignment
+        literal = not edge and (not step.active or in_assignment)
+        parts.append(step.text.translate(_BRACE_MASK) if literal else step.text)
+    masked = "".join(parts)
+    if "{" not in masked:
+        return None
+    from .argv_floor_ssh_operand import _brace_expansions
+
+    out: list[str] = []
+    for word in tokens_of(masked):
+        # shortcut: a word of many groups, or one whose expansion passes the cap, keeps its
+        # literal reading, so a self floor or the rm floor does not read inside it
+        many = "{" not in word or word.count("{") > _BRACE_GROUPS_READ
+        expansions = (None if many else _brace_expansions(_deduped_groups(word))) or [word]
+        out += [w for w in expansions if w] if expansions != [word] else [word]
+    out = [word.translate(_BRACE_UNMASK) for word in out]
+    return out if out != tokens_of(text) else None
+
+
+#: The brace groups of one word the readers expand; past it the word stays literal.
+_BRACE_GROUPS_READ = 64
+
+
+def _deduped_groups(word: str) -> str:
+    """*word* with each innermost brace group's repeated alternatives counted once, and a
+    group left with one alternative replaced by it (``{~,}{,}{,}`` is ``{~,}``), so stacked
+    repeats pass no expansion cap. The words it expands to are the same set."""
+    from .argv_floor_ssh_operand import _BRACE_GROUP_RE
+
+    def collapse(match: "re.Match[str]") -> str:
+        if "," not in match.group(1):
+            return match.group(0)
+        alternatives = list(dict.fromkeys(match.group(1).split(",")))
+        return alternatives[0] if len(alternatives) == 1 else "{" + ",".join(alternatives) + "}"
+
+    for _ in range(8):  # shortcut: nesting past 8 levels keeps its repeats
+        collapsed = _BRACE_GROUP_RE.sub(collapse, word)
+        if collapsed == word:
+            break
+        word = collapsed
+    return word
+
+
 def _heredocs(text: str) -> "list[HereDoc]":
     """Each here-document body :func:`read_commands` finds in *text*."""
     if "<<" not in text:

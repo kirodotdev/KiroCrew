@@ -166,6 +166,9 @@ export interface RemoteControlState {
   requested: boolean
   locked: boolean
   running: boolean
+  /** The relay's id for this Crew's endpoint, which a relay admin maps a Slack channel to.
+   *  Present only while connected. */
+  endpoint_id?: string
   /** Not connected yet but on its way (starting, or waiting for a host token): no restart needed. */
   connecting?: boolean
   /** On, but this gateway runs no relay client (turned on since it started), or config names
@@ -175,6 +178,9 @@ export interface RemoteControlState {
   /** A personal Crew on only by default that cannot host yet: nothing is connected. */
   cannot_host_yet?: boolean
   relayed?: boolean
+  /** This edition composed its own tunnel, so the Kiro relay never runs here and no restart
+   *  connects it. The card reads as `locked`. */
+  edition_tunnel?: boolean
   /** Why config keeps a requested relay from starting, in plain words; absent otherwise. */
   problem?: string
   /** Why the relay stopped and does not retry, as the Tunnel tile says it; absent otherwise. */

@@ -51,7 +51,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -75,7 +75,7 @@ from kiro_crew.agent_sdk.mcp_problems import MCP_STATUS_CAP
 from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs
 from kiro_crew.agent_sdk.tool_search import TOOL_SEARCH_LOADER_TOOL
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS, mcp_entry_is_muted
-from kiro_crew.mcp_provenance import is_withheld_mute
+from kiro_crew.mcp_provenance import is_missing_mute, is_withheld_mute
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
@@ -130,6 +130,8 @@ NOT_MOUNTED_REASON = "check the server's command, then start a new session"
 WITHHELD_REGISTRY = "registry"
 WITHHELD_SWITCHED_OFF = "switched_off"
 WITHHELD_FEATURE_OFF = "feature_off"
+#: The organization's policy refuses the server (``mcp_server_policy``).
+WITHHELD_POLICY = "policy"
 WITHHELD_INSECURE_URL = "insecure_url"
 WITHHELD_STUB_WITHDRAWN = "stub_withdrawn"
 #: The spec entry declares neither a ``command`` nor a ``url``.
@@ -149,6 +151,7 @@ WITHHELD_REASONS = frozenset(
         WITHHELD_REGISTRY,
         WITHHELD_SWITCHED_OFF,
         WITHHELD_FEATURE_OFF,
+        WITHHELD_POLICY,
         WITHHELD_INSECURE_URL,
         WITHHELD_STUB_WITHDRAWN,
         WITHHELD_NO_TRANSPORT,
@@ -954,6 +957,7 @@ class McpSessionReport:
     #: ``JsonRpcMessage.received_at`` of the frame that first reported each server up
     #: or failed in this attempt, for the start's MCP timing line: marked names only.
     settled_at: dict[str, float] = field(default_factory=dict)
+    start_failure_reason: Any = None  #: ``mcp_start_reason.StartReasons``, one per attempt
 
     def begin_session(self, servers: Any) -> None:
         """Start a report for a new session attempt, discarding any prior one.
@@ -981,7 +985,7 @@ class McpSessionReport:
         self.no_tools_omitted = 0
         self.pruned_omitted = 0
         self.crew_left_out = ()
-        self.generation += 1
+        self.generation, self.start_failure_reason = self.generation + 1, None
         self.declared = ()
         self.declared_omitted = 0
         self.switched_off = ()
@@ -1111,13 +1115,15 @@ class McpSessionReport:
 
         The other half of :meth:`record_declared`, read from the WHOLE spec: a
         muted server is never sent to the host, so a spec cut down to what was
-        sent does not name it. Set, not accumulated.
+        sent does not name it. Set, not accumulated. A server kept muted only
+        because its program was not found is not switched off: the drop record
+        names it as not found (``mcp_prune.spec_dropped_servers``).
         """
         servers = spec.get("mcpServers") if isinstance(spec, dict) else None
         muted = (
             raw
             for raw, entry in (servers.items() if isinstance(servers, dict) else ())
-            if mcp_entry_is_muted(entry)
+            if mcp_entry_is_muted(entry) and not is_missing_mute(entry)
         )
         self.switched_off, _ = self._keep("switched_off", _clean(muted))
         withheld = (
@@ -1425,6 +1431,11 @@ class McpSessionReport:
             self.crew_left_out = (*self.crew_left_out, clean)
         return changed
 
+    def record_pruned_late(self, reasons: Mapping[str, str]) -> None:
+        """:meth:`record_pruned` for servers learned of after the start, announced once."""
+        if any([self.record_pruned(name, reason) for name, reason in reasons.items()]):
+            self._announce()
+
     def has_reported(self, name: Any) -> bool:
         """True when the report holds a settled state for *name* (see :meth:`unreported`)."""
         return not self.unreported((sanitize_sink_text(str(name or ""), _NAME_CAP),))
@@ -1546,19 +1557,17 @@ class McpSessionReport:
         Non-registration frames and frames with no server name are ignored, so
         a caller can hand over every notification it drains without filtering.
 
-        ``owned`` is the caller's answer to "is this frame provably THIS
-        session's?", and it is required rather than defaulted because only the
-        caller knows its own transport. On an exclusive transport every frame
-        belongs to the one session by construction. On the shared multiplexed
-        runtime it does not: a frame naming no session is broadcast to every
-        registered queue, and the runtime marks it (``fanout_no_owner``) only
-        once MORE THAN ONE queue is registered — correct for a consumer that
-        merely measures its own activity, but not for this one. A lone
-        registered session would otherwise be handed a co-tenant's sessionless
-        frame unmarked and publish that server as its own, which is the exact
-        wrong answer in the one view whose whole purpose is to be the session's
-        own. So the multiplexed caller must require the frame to NAME it, not
-        merely to be unmarked.
+        ``owned`` is the caller's answer to "is this frame provably THIS session's?", and
+        it is required rather than defaulted because only the caller knows its own
+        transport. On an exclusive transport every frame belongs to the one session by
+        construction. On the shared multiplexed runtime it does not: a frame naming no
+        session is broadcast to every registered queue, and the runtime marks it
+        (``fanout_no_owner``) only once MORE THAN ONE queue is registered — correct for a
+        consumer that merely measures its own activity, but not for this one. A lone
+        registered session would otherwise be handed a co-tenant's sessionless frame
+        unmarked and publish that server as its own, the exact wrong answer in the one
+        view whose whole purpose is to be the session's own. So the multiplexed caller
+        must require the frame to NAME it, not merely to be unmarked.
         """
         if not owned:
             return False
@@ -1583,8 +1592,7 @@ class McpSessionReport:
             said_blocked = (snapshot.blocked, snapshot.identity_provider)
             changed_blocked = said_blocked != (self._blocked, self._identity_provider)
             self._blocked, self._identity_provider = said_blocked
-            # A status frame is the host's whole list, so what it calls dropped,
-            # disabled or pending replaces what the last one said.
+            # A status frame is the host's whole list: its dropped, disabled, pending replace.
             said = (snapshot.dropped, snapshot.disabled, snapshot.pending)
             changed = changed_blocked or said != (
                 self.registry_dropped,
@@ -1622,7 +1630,7 @@ class McpSessionReport:
                     changed = self._failures.pop(name, None) is not None or changed
                     self._mark_reported(name)
                     continue
-                changed = self._record(action, name, error) or changed
+                changed = self._record(action, name, error, explain=True) or changed
                 self._mark_reported(name)
                 if action != _ACTION_OAUTH and name in self._reported:
                     self.settled_at.setdefault(name, msg.received_at)
@@ -1654,7 +1662,7 @@ class McpSessionReport:
             params = msg.params if isinstance(msg.params, dict) else {}
             error = sanitize_sink_text(str(params.get("error") or ""), _ERROR_CAP)
         self._heard = True
-        changed = self._record(action, name, error)
+        changed = self._record(action, name, error, explain=True)
         self._mark_reported(name)
         if action != _ACTION_OAUTH and name in self._reported:
             self.settled_at.setdefault(name, msg.received_at)
@@ -1697,7 +1705,8 @@ class McpSessionReport:
         if not name:
             return False
         self._heard = self._heard or from_host
-        return self._record(action, name, sanitize_sink_text(str(error or ""), _ERROR_CAP))
+        error = sanitize_sink_text(str(error or ""), _ERROR_CAP)
+        return self._record(action, name, error, explain=from_host)
 
     def _refuse_report(self, name: str) -> bool:
         """Count a report of *name* that a full bucket kept out. True when it made the report partial.
@@ -1715,8 +1724,10 @@ class McpSessionReport:
         if name in self._sign_in_suspected:
             self._sign_in_suspected.remove(name)
 
-    def _record(self, action: str, name: str, error: str = "") -> bool:
-        """Move ``name`` into the bucket ``action`` implies, evicting the others."""
+    def _record(self, action: str, name: str, error: str = "", explain: bool = False) -> bool:
+        """Move ``name`` into ``action``'s bucket; a host's failed start (*explain*) is named."""
+        if explain and action == _ACTION_INIT_FAILURE and self.start_failure_reason:
+            error = self.start_failure_reason(name, error, name in self._ready)
         self._forget_sign_in_suspected(name)
         target = {
             _ACTION_INITIALIZED: self._ready,
@@ -1874,7 +1885,7 @@ class McpSessionReport:
             )
         if self.env_placeholder_refs and include_reasons:
             parts.append(
-                "stdio server env references a variable that is not set, so the server "
+                "stdio server env references a variable that is not filled in; the server "
                 "starts with the literal ${NAME} text: "
                 + _joined(list(self.env_placeholder_refs))
                 + (
@@ -1939,17 +1950,14 @@ class McpSessionReport:
     def payload(self) -> dict[str, Any] | None:
         """The serialized report, or ``None`` when no session has begun.
 
-        Three states, and collapsing any two of them is how the false all-clear
-        gets back in:
+        Three states, and collapsing any two of them is how the false all-clear gets back in:
 
-        * No session yet → ``None``. Absence of knowledge; the consumer keeps
-          showing configuration.
-        * A session began and nothing has been reported → a dict of EMPTY
-          buckets. This is the honest "no report from this session yet", and it
-          is NOT the same as the first case: on the kiro-cli path the wire roster
-          is empty by design (servers come via ``--agent``), so a session with no
-          frames yet would otherwise be indistinguishable from no session at all
-          and fall back to host-configured green dots.
+        * No session yet → ``None``. Absence of knowledge; the consumer keeps showing config.
+        * A session began and nothing has been reported → a dict of EMPTY buckets. This
+          is the honest "no report from this session yet", and it is NOT the same as the
+          first case: on the kiro-cli path the wire roster is empty by design (servers come
+          via ``--agent``), so a session with no frames yet would otherwise be
+          indistinguishable from no session at all and fall back to host-configured green dots.
         * Something was reported → populated buckets.
         """
         if self.empty and not self._started:

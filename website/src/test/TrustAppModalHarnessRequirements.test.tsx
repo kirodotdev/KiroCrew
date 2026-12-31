@@ -16,7 +16,8 @@ vi.mock('../i18n/t', () => ({
 
 import TrustAppModal, { type TrustAppTarget } from '../components/appstore/TrustAppModal'
 import { trustGrants } from '../components/appstore/trustGrants'
-import { hasPermissionsWaiting, stagedGrantsOf } from '../pages/appDetailPageStagedGrants'
+import { hasPermissionsWaiting } from '../components/appstore/stagedGrants'
+import { stagedGrantsOf } from '../pages/appDetailPageStagedGrants'
 import { HarnessRequirementsBox } from '../pages/AppDetailGrantBoxes'
 import type { AppInfo } from '../pages/appDetailPageTypes'
 

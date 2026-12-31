@@ -1,23 +1,30 @@
 /**
- * "Open in <editor>" for the paged diff view: the link that opens the CURRENT
- * file at a line in the viewer's editor. It builds no link of its own; it picks
- * between the two the dashboard already has:
+ * "Open in <editor>" for a file: the link that opens it at a line in the
+ * viewer's editor. It builds no link of its own; it picks between the two the
+ * dashboard already has:
  *
- * - `remoteEditorUrl` when `dashboard.remote_editor` names an editor and a host
- *   (the viewer's editor over the viewer's own SSH, as the panel's ⋯ menu);
+ * - `remoteEditorUrl` when `dashboard.remote_editor.host` is set (the viewer's
+ *   editor over the viewer's own SSH, as the panel's ⋯ menu);
  * - else `editorFileUrl`, the local `<editor>://file` link a modifier-click in
  *   a diff opens (`DiffBlock.tsx`), offered only once the desktop shell says
  *   this window's gateway runs on this machine, the same gate that click uses.
- *   Its editor is the setting's, `kiro` when unset.
+ *
+ * The SSH link needs the setting to name an editor. The local link uses it too and
+ * is Kiro IDE when it names none. `remote: false` skips the SSH link, for a path a
+ * transcript names, which may live on a machine other than the gateway's. Neither
+ * link is offered in the desktop agent's own windows, whose open handler refuses
+ * an editor link.
  *
  * null when neither link can be built: the caller then shows no action.
  */
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 import { useBranding } from '../../hooks/useBranding'
+import { appPathname } from '../../lib/basePath'
+import { isDesktopAgentWindowPath } from '../../lib/framedWindow'
 import { canPickFolderNatively } from '../../lib/electron'
-import { REMOTE_EDITORS, remoteEditorUrl } from '../../utils/remoteEditorUrl'
-import { WINDOWS_ABS_PATH_RE } from '../../utils/urlTransform'
-import { editorFileUrl, type LocalEditorScheme } from '../DiffBlock'
+import {
+  REMOTE_EDITORS, editorFileUrl, localEditorPathLinkable, remoteEditorUrl, type LocalEditorScheme,
+} from '../../utils/remoteEditorUrl'
 
 export interface OpenInEditor {
   /** The editor's brand name, for the action's label. */
@@ -29,32 +36,35 @@ export interface OpenInEditor {
   remote: boolean
 }
 
-/** A local path the `<editor>://file` link check accepts: absolute, with no
- *  `.`/`..` segment and no control character or (POSIX) backslash. */
-function localPathLinkable(path: string): boolean {
-  const drive = WINDOWS_ABS_PATH_RE.test(path)
-  if (!drive && !path.startsWith('/')) return false
-  const rest = drive ? path.slice(2).replace(/\\/g, '/') : path
-  if (/[\u0000-\u001f]/.test(rest) || (!drive && rest.includes('\\'))) return false
-  return !rest.split('/').some(s => s === '.' || s === '..')
-}
-
 function validLine(line: number | undefined): number | null {
   if (line === undefined) return 1
   return Number.isInteger(line) && line >= 1 ? line : null
 }
 
-export function useOpenInEditor(path: string | null | undefined): OpenInEditor | null {
+/** Whether the desktop shell confirms this window's gateway runs on this computer.
+ *  Asked once per mount, and only while a local link could be offered, so a menu
+ *  that never opens asks nothing. The answer is false until the shell has replied. */
+function useGatewayIsHere(enabled: boolean): boolean {
+  const [here, setHere] = useState(false)
+  useEffect(() => {
+    if (!enabled) return
+    let live = true
+    void canPickFolderNatively().then(answer => { if (live) setHere(answer) })
+    return () => { live = false }
+  }, [enabled])
+  return enabled && here
+}
+
+export function useOpenInEditor(
+  path: string | null | undefined,
+  { remote = true }: { remote?: boolean } = {},
+): OpenInEditor | null {
   const { remoteEditor, remoteEditorHost } = useBranding()
-  const remoteReady = !!path && Object.hasOwn(REMOTE_EDITORS, remoteEditor) && !!remoteEditorHost
+  const agentWindow = isDesktopAgentWindowPath(appPathname())
+  const remoteReady = remote && !agentWindow && !!path && Object.hasOwn(REMOTE_EDITORS, remoteEditor) && !!remoteEditorHost
     && remoteEditorUrl(remoteEditor, remoteEditorHost, path) != null
-  const { data: here = false } = useQuery({
-    queryKey: ['can-pick-folder-natively'],
-    queryFn: canPickFolderNatively,
-    enabled: !!path && !remoteReady,
-    staleTime: Infinity,
-  })
-  if (!path) return null
+  const here = useGatewayIsHere(!!path && !remoteReady && !agentWindow)
+  if (!path || agentWindow) return null
   if (remoteReady) {
     return {
       editorName: REMOTE_EDITORS[remoteEditor],
@@ -62,7 +72,7 @@ export function useOpenInEditor(path: string | null | undefined): OpenInEditor |
       hrefAt: line => remoteEditorUrl(remoteEditor, remoteEditorHost, path, 'file', line),
     }
   }
-  if (!here || !localPathLinkable(path)) return null
+  if (!here || !localEditorPathLinkable(path)) return null
   const scheme: LocalEditorScheme = remoteEditor === 'vscode' ? 'vscode' : 'kiro'
   return {
     editorName: REMOTE_EDITORS[scheme],

@@ -15,6 +15,7 @@ from typing import Callable
 
 from kiro_crew import pinned_fs
 from kiro_crew.config import loosening_provenance
+from kiro_crew.settings_swap import NEVER_ABSENT, install_settings_file
 
 #: Settings documents whose own writers create them owner-only. The config overlay can
 #: hold channel tokens and an MCP server's ``env`` and ``headers`` in ``mcp.json`` hold
@@ -37,10 +38,20 @@ def _endorse_restored(live: Path, read: Callable[[], bytes]) -> None:
         loosening_provenance.endorse_installed(live, read())
 
 
-def _read_at(dir_fd: int, name: str) -> bytes:
-    """The bytes of regular file *name* under the pinned *dir_fd*, never following a link."""
-    fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
+def _read_at(dir_fd: int | None, name: str) -> bytes:
+    """The bytes of regular file *name* under the pinned *dir_fd*, never following a link.
+
+    A file with a second name is refused, as the copy of every other core file refuses it.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(name, flags | getattr(os, "O_BINARY", 0), dir_fd=dir_fd)
     with os.fdopen(fd, "rb") as handle:
+        found = os.fstat(fd)
+        if not _stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
+            raise pinned_fs.PinnedPathRefusal(
+                f"refusing to restore {os.path.basename(name)!r}: the backup's copy is not a "
+                "plain file of its own."
+            )
         return handle.read()
 
 
@@ -52,13 +63,15 @@ def _restore_files_at(
     names: list[tuple[str, str]],
     installed: set[str] | None,
     sidecars: Callable[[str], tuple[str, ...]],
+    fill_only: frozenset[str] = frozenset(),
 ) -> None:
     """The pinned half of :func:`_backup_and_copy` for the files of one directory.
 
     *fds* are the snapshot, data-home and backup descriptors of that directory; each
     entry of *names* is ``(path relative to the data home, name in that directory)``.
     *sidecars* names the files that move aside with one (a database's ``-wal``); the
-    caller passes its own, so a patch of it there reaches this loop too.
+    caller passes its own, so a patch of it there reaches this loop too. A name in
+    *fill_only* is only created: a file found there is left alone, never moved aside.
     """
     src_fd, dst_fd, backup_fd = fds
     for f, name in names:
@@ -68,6 +81,19 @@ def _restore_files_at(
         # restored, reported as success. Asked through src_fd so a snapshot
         # root swapped after pinning cannot redirect the check.
         if not pinned_fs.is_regular_at(src_fd, name):
+            continue
+        fill = f in fill_only
+        if fill and pinned_fs.stat_at(dst_fd, name) is not None:
+            continue  # saved since the keep check: kept, not moved aside, not in the ledger
+        if f in NEVER_ABSENT:
+            install_settings_file(
+                live,
+                Path(name),
+                _read_at(src_fd, name),
+                fds=(dst_fd, backup_fd),
+                fill=fill,
+                reached=functools.partial((set() if installed is None else installed).add, f),
+            )
             continue
         # Same point as the fallback branch: past the skip, so this file is
         # about to be mutated and is recorded BEFORE the move. A file the
@@ -79,7 +105,7 @@ def _restore_files_at(
         # target), not skipped: skipping would let the copy write through it,
         # or leave the archive's file unrestored. os.rename through both pinned
         # descriptors cannot be redirected by a swapped ancestor, and is atomic.
-        live_st = pinned_fs.stat_at(dst_fd, name)
+        live_st = None if fill else pinned_fs.stat_at(dst_fd, name)
         try:
             if live_st is not None and _stat.S_ISLNK(live_st.st_mode):
                 print(f"⚠️  Moving symlinked core file aside during backup: {live}")
@@ -113,6 +139,12 @@ def _restore_files_at(
                 on_skip=pinned_fs.fatal_skip_reporter(f"restore of {f!r}"),
             )
         except FileExistsError as exc:
+            if fill:
+                # Created by someone else after the check above: theirs stays, nothing of
+                # ours was written, so recovery must not treat the name as reached.
+                if installed is not None:
+                    installed.discard(f)
+                continue
             raise pinned_fs.PinnedPathRefusal(
                 f"refusing to restore {f!r}: something still occupies that "
                 "name in the data home after the backup pass, so it is a "

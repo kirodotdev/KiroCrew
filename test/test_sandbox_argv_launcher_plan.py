@@ -105,6 +105,10 @@ def _payload_under(plan: sandbox_plan.ConfinementPlan, root: Path) -> dict:
         "required_mask_targets",
     ):
         data[key] = [path for path in data[key] if path.startswith(prefix)]
+    # The read-only layer (the installed-app seal included) is present only when set.
+    for key in ("operator_readonly_dirs", "operator_writable_dirs", "app_data_open"):
+        if key in data:
+            data[key] = [path for path in data[key] if path.startswith(prefix)]
     for key in ("sensitive_dir_ids", "private_dir_ids", "mask_occupants"):
         data[key] = {path: ident for path, ident in data[key].items() if path.startswith(prefix)}
     for key in ("expose_files", "fail_closed_file_masks", "crew_home_aliases"):

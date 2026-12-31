@@ -167,8 +167,9 @@ describe('Telegram destination in the job form', () => {
 
   it('leaves a saved pin out of an unrelated edit, and clears it when unpicked', () => {
     const pinned = parseJobDefaults(makeJob({ channel_type: 'telegram', target_id: 'topic:42:7' }))
-    expect(buildBody({ ...pinned, name: 'renamed' }, 'UTC', () => {}, true)).not.toHaveProperty('target_id')
-    expect(buildBody({ ...pinned, telegramTarget: '' }, 'UTC', () => {}, true)).toMatchObject({
+    const baseline = { ...pinned, tz: null }
+    expect(buildBody({ ...pinned, name: 'renamed' }, 'UTC', () => {}, baseline)).not.toHaveProperty('target_id')
+    expect(buildBody({ ...pinned, telegramTarget: '' }, 'UTC', () => {}, baseline)).toMatchObject({
       channel_type: '', target_id: '',
     })
   })

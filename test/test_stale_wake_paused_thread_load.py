@@ -1,6 +1,6 @@
 """A paused Bot's closed thread is not loaded again by the stale-fields wake.
 
-The wake (preview ``dashboard_stale_fields``) starts no turn for a Bot a crew pause
+The wake (``dashboard/stale_wake.py``) starts no turn for a Bot a crew pause
 holds. A paused Bot writes nothing, so its fields stay due on every ten-minute
 tick for the whole pause. The thread load (``goal_reminder._load_thread``, which
 reopens a closed Bot thread from its transcript) must therefore not run for a
@@ -42,7 +42,7 @@ def _setup(mp, tmp_path) -> tuple[FakeState, Any, list[str], list[str]]:
     slot = _thread(state, ORDINARY, user_sent=False)
     slot.task = None
     assert stale_wake.bots() == [(_slug(ORDINARY), ORDINARY, slot.key)]
-    mp.setattr(stale_wake, "switch_state", lambda: True)
+    mp.setattr(stale_wake, "enabled", lambda: True)
     mp.setattr(stale_wake, "data_home", lambda: tmp_path)
     mp.setattr(
         dashboard_agentic,

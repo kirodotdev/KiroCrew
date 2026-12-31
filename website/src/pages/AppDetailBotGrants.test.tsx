@@ -4,7 +4,7 @@
  * exactly the ticked list.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -18,6 +18,7 @@ vi.mock('../api/client', () => ({ api }))
 
 import AppDetailBotGrants from './AppDetailBotGrants'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
+import { newQueryClient } from '../api/queryClient'
 import { i18nT } from '../i18n/t'
 import { PREVIEW_BOT_CHAT_APP_TOOLS, setPreviewFlag } from '../utils/previewFlags'
 
@@ -67,6 +68,86 @@ describe('AppDetailBotGrants', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save bot access' }))
     await waitFor(() => expect(api.setAppBotGrants).toHaveBeenCalledWith('notes', ['writer', 'code-reviewer']))
     expect(await screen.findByRole('status')).toHaveTextContent('Saved.')
+  })
+
+  const CREATES = ['bots:chat', 'bots:create']
+  const text = (key: string) => i18nT(`pages.appDetailPage.${key}`)
+  const boxes = () => screen.getAllByRole('checkbox').map(box => box.getAttribute('aria-label'))
+
+  it('lists a Bot the app made in a read-only group, with no checkbox', async () => {
+    api.getAppBotGrants.mockResolvedValue({ bots: ['writer'], appCreatedBots: ['code-reviewer'], declaredScopes: [], scopes: [] })
+    render(wrap(<AppDetailBotGrants appName="notes" declared={undefined} crewApi={CREATES} />))
+    const group = await screen.findByRole('region', { name: text('bots_made_title') })
+    expect(group).toHaveTextContent('Reviewer')
+    expect(group).toHaveTextContent(text('bots_made_hint'))
+    expect(within(group).queryByRole('checkbox')).toBeNull()
+    expect(boxes()).toEqual(['writer'])
+    expect(screen.getByText(text('bots_pick_hint_made'))).toBeInTheDocument()
+    expect(screen.queryByText(text('bots_pick_hint'))).toBeNull()
+  })
+
+  it('keeps the checkbox of a Bot the app made when permissions.bots needs the tick', async () => {
+    api.getAppBotGrants.mockResolvedValue({ bots: [], appCreatedBots: ['code-reviewer'], declaredScopes: ['read'], scopes: ['read'] })
+    render(wrap(<AppDetailBotGrants appName="notes" declared={['read']} crewApi={CREATES} />))
+    const group = await screen.findByTestId('bots-made-by-app')
+    expect(group).toHaveTextContent('Reviewer')
+    expect(group).toHaveTextContent(text('bots_made_hint'))
+    const reviewer = screen.getByRole('checkbox', { name: 'Reviewer' })
+    expect(reviewer).not.toBeChecked()
+    fireEvent.click(reviewer)
+    fireEvent.click(screen.getByRole('button', { name: 'Save bot access' }))
+    await waitFor(() => expect(api.setAppBotGrants).toHaveBeenCalledWith('notes', ['code-reviewer']))
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved.')
+  })
+
+  it('shows a Bot that is both made by the app and ticked in both places, so the tick can go', async () => {
+    api.getAppBotGrants.mockResolvedValue({ bots: ['code-reviewer', 'writer'], appCreatedBots: ['code-reviewer'], declaredScopes: [], scopes: [] })
+    render(wrap(<AppDetailBotGrants appName="notes" declared={undefined} crewApi={CREATES} />))
+    const group = await screen.findByTestId('bots-made-by-app')
+    expect(group).toHaveTextContent('Reviewer')
+    expect(group).toHaveTextContent(text('bots_made_hint'))
+    const reviewer = screen.getByRole('checkbox', { name: 'Reviewer' })
+    expect(reviewer).toBeChecked()
+    fireEvent.click(reviewer)
+    // Unticked but not saved: the box stays, so the owner can change their mind.
+    expect(screen.getByRole('checkbox', { name: 'Reviewer' })).not.toBeChecked()
+    api.getAppBotGrants.mockResolvedValue({ bots: ['writer'], appCreatedBots: ['code-reviewer'], declaredScopes: [], scopes: [] })
+    fireEvent.click(screen.getByRole('button', { name: 'Save bot access' }))
+    await waitFor(() => expect(api.setAppBotGrants).toHaveBeenCalledWith('notes', ['writer']))
+    await waitFor(() => expect(boxes()).toEqual(['writer']))
+    expect(screen.getByTestId('bots-made-by-app')).toHaveTextContent('Reviewer')
+  })
+
+  it('has no hint and no Save when the app made every Bot', async () => {
+    api.getAppBotGrants.mockResolvedValue({ bots: [], appCreatedBots: ['code-reviewer', 'writer'], declaredScopes: [], scopes: [] })
+    render(wrap(<AppDetailBotGrants appName="notes" declared={undefined} crewApi={CREATES} />))
+    await screen.findByTestId('bots-made-by-app')
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save bot access' })).toBeNull()
+    expect(screen.queryByText(text('bots_pick_hint_made'))).toBeNull()
+    expect(screen.queryByText(text('bots_none'))).toBeNull()
+  })
+
+  it('has no group while the server names none, as for a paused, expired or revoked grant', async () => {
+    api.getAppBotGrants.mockResolvedValue({ bots: [], appCreatedBots: [], declaredScopes: [], scopes: [] })
+    render(wrap(<AppDetailBotGrants appName="notes" declared={undefined} crewApi={CREATES} />))
+    await waitFor(() => expect(boxes()).toEqual(['Reviewer', 'writer']))
+    expect(screen.queryByTestId('bots-made-by-app')).toBeNull()
+    expect(screen.getByText(text('bots_pick_hint'))).toBeInTheDocument()
+  })
+
+  it.each(['roster', 'app'])('names a Bot the app made after the page opened, once the %s changed', async (changed) => {
+    const client = newQueryClient()
+    render(<MemoryRouter><QueryClientProvider client={client}><AppDetailBotGrants appName="notes" declared={undefined} crewApi={['bots:chat', 'bots:create']} /></QueryClientProvider></MemoryRouter>)
+    const reviewer = await screen.findByRole('checkbox', { name: 'Reviewer' })
+    await waitFor(() => expect(reviewer).toBeEnabled())
+    expect(screen.getByText(i18nT('pages.appDetailPage.bots_pick_hint'))).toBeInTheDocument()
+    fireEvent.click(reviewer)
+    api.getAppBotGrants.mockResolvedValue({ bots: ['writer'], appCreatedBots: ['writer'], declaredScopes: [], scopes: [] })
+    if (changed === 'roster') await client.invalidateQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
+    else window.dispatchEvent(new Event('mc:apps-changed'))
+    expect(await screen.findByTestId('bots-made-by-app')).toHaveTextContent('writer')
+    expect(reviewer).toBeChecked()
   })
 
   it('names the first Bot as the roster shows it, not by its config key', async () => {

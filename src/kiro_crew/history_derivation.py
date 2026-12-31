@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, TypeVar
 
+from kiro_crew import history_archive_tail
 from kiro_crew.execution_context import MEMORY_MODES
 from kiro_crew.history_files import transcript_lock_stems
 from kiro_crew.history_locks import HistoryLockTimeout
@@ -240,6 +241,8 @@ def publication_hold(
     :class:`TranscriptBusy`. Callers must enter this off the event loop and
     must never keep the hold across a model call or an ``await``.
     """
+    # A chain a derivation rests on is read from the transcripts alone.
+    self._read_projection.forget_saved_tab_ids()
     keys = list(expected_keys) if expected_keys is not None else self.chained_keys(key)
     keys = keys or [key]
     stems = {stem for chained in keys for stem in transcript_lock_stems(chained)}
@@ -286,6 +289,29 @@ def derive_messages(self: ConversationLog, key: str) -> list[dict]:
         return self.read_messages(key)
 
 
+def _governed_rows_with_rotated_head(log: ConversationLog, key: str) -> list[dict]:
+    """*key*'s archived and live rows, or none when it has no live transcript.
+
+    The live file's line governs the archived rows too, so without that file
+    nothing says whether they may be derived from. Called inside the hold that
+    validated the line.
+    """
+    return log._read_messages_with_rotated_head(key) if log.has_log(key) else []
+
+
+def derive_messages_full(self: ConversationLog, key: str) -> list[dict]:
+    """Guarded twin of :meth:`derive_messages` led by *key*'s own rotated archive head.
+
+    The rows size rotation moved out of *key*'s transcript come first, read in the
+    hold that validates the line, so a rotation cannot land between the two reads.
+    A *key* with no live transcript has no rows here, archived ones included.
+    Raises ``OSError`` when the archive cannot be listed: its rows are unknown.
+    """
+    with self.derivation_hold(transcript_lock_stems(key)):
+        self._withhold_if_restricted(key)
+        return _governed_rows_with_rotated_head(self, key)
+
+
 def derive_messages_chained(self: ConversationLog, key: str) -> list[dict]:
     """Guarded twin of :meth:`read_messages_chained` (see :meth:`derive_messages`)."""
     rows, _keys = self.derive_messages_chained_with_keys(key)
@@ -303,7 +329,9 @@ def derive_messages_chained_full_with_keys(
     read. Returning the settled keys lets a publication revalidate the same
     chain after work derived from these rows is ready to commit.
     """
-    return self._derive_settled_chain_rows(key, self._read_messages_with_rotated_head)
+    return self._derive_settled_chain_rows(
+        key, lambda member: _governed_rows_with_rotated_head(self, member)
+    )
 
 
 def _read_messages_with_rotated_head(self: ConversationLog, key: str) -> list[dict]:
@@ -326,6 +354,8 @@ def _settled_chain_hold(self: ConversationLog, key: str) -> Iterator[list[str] |
     *key*. Every member's line has been validated before the body runs, and the
     body runs while every member is still locked.
     """
+    # A chain a derivation rests on is read from the transcripts alone.
+    self._read_projection.forget_saved_tab_ids()
     keys = self.chained_keys(key) or [key]
     stems = {stem for chained in keys for stem in transcript_lock_stems(chained)}
     with self.derivation_hold(stems):
@@ -408,7 +438,19 @@ def derive_recent(
     max_messages: int = 20,
     roles: AbstractSet[str] | None = None,
 ) -> list[dict]:
-    """Guarded twin of :meth:`recent` (see :meth:`derive_messages`)."""
+    """Guarded twin of :meth:`recent` (see :meth:`derive_messages`).
+
+    Rows size rotation archived complete a live file that holds fewer than
+    *max_messages*, read in the same hold. Raises
+    :class:`~kiro_crew.history_archive_tail.ArchivedRowsUnreadable`, which carries
+    the rows it did read, when the archive cannot complete them: a segment it needs
+    does not read, is gone, or holds fewer rows than were written to it.
+    """
     with self.derivation_hold(transcript_lock_stems(key)):
         self._withhold_if_restricted(key)
-        return self.recent(key, max_messages, roles)
+        rows, whole = history_archive_tail.recent(
+            self, key, max_messages, roles, 0, all_recorded=True
+        )
+    if not whole:
+        raise history_archive_tail.ArchivedRowsUnreadable(key, rows)
+    return rows

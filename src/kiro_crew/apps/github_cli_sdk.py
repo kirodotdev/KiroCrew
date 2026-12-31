@@ -38,11 +38,12 @@ or the input. Nothing here names an app, and nothing holds per-caller state.
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import subprocess
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 
 from kiro_crew.apps import github_cli_commands as commands
 from kiro_crew.apps import github_cli_ownership as ownership
@@ -91,7 +92,7 @@ class GithubCliResult:
 
     ``refused`` is ``""`` when the call was admitted, ``error`` is ``""`` when ``gh`` ran
     to an exit code. ``stdout`` and ``stderr`` are redacted. ``command`` is the matched
-    command id.
+    command id, ``branch_prefix`` the approved branch prefix the call was judged by.
     """
 
     returncode: int = -1
@@ -100,6 +101,7 @@ class GithubCliResult:
     command: str = ""
     refused: str = ""
     error: str = ""
+    branch_prefix: str = ""
 
     @property
     def ok(self) -> bool:
@@ -195,19 +197,54 @@ def _redacted(text: str | None) -> str:
     return redacted_for_app(text) if text else ""
 
 
+class _Refused(Exception):
+    """A call :meth:`GithubCliSDK._admit` does not let in: the reason, and the command
+    its audit row and result name."""
+
+    def __init__(self, reason: str, resource: str = "", command: str = "") -> None:
+        super().__init__(reason)
+        self.reason, self.resource, self.command = reason, resource, command
+
+
+@dataclass(frozen=True)
+class _Admitted:
+    """A call the app may make by its approval alone, before any read of a pull request."""
+
+    matched: commands.GhMatch
+    host: str
+    branch_prefix: str
+
+
 class GithubCliSDK:
     """``ctx.github_cli`` for one app, whose name the gateway gave its context.
 
     *audit_source* is every audit row's source: ``app_context`` for ``ctx.github_cli``,
     ``crew_api`` for the Crew API route that runs a command for an installed App.
+    *ask_again* is given the question why the call may not be made now, asked once more
+    after the gateway's own read of a pull request, and returns its answer; that route
+    adds whether the credential it let in still works. *on_denied* is given the write of
+    each ``denied`` row, which that route holds until its answer stands. Blocking.
     """
 
-    def __init__(self, app_name: str, *, audit_source: str = "app_context") -> None:
+    def __init__(
+        self,
+        app_name: str,
+        *,
+        audit_source: str = "app_context",
+        ask_again: Callable[[Callable[[], str]], str] = lambda why: why(),
+        on_denied: Callable[[Callable[[], None]], None] = lambda write: write(),
+    ) -> None:
         self._app = app_name
         self._source = audit_source
+        self._ask_again = ask_again
+        self._on_denied = on_denied
 
     def _denied(self, *, resource: str, reason: str) -> None:
-        _audit_denied(self._app, resource=resource, reason=reason, source=self._source)
+        self._on_denied(
+            functools.partial(
+                _audit_denied, self._app, resource=resource, reason=reason, source=self._source
+            )
+        )
 
     @property
     def app_name(self) -> str:
@@ -248,7 +285,57 @@ class GithubCliSDK:
         Never raises for a refusal or a failed run: ``refused`` and ``error`` say why.
         Call it off the event loop (``asyncio.to_thread``); it reads the grant and spawns.
         """
-        app = self._app
+        try:
+            admitted = self._admit(
+                args,
+                timeout=timeout,
+                input_text=input_text,
+                pin_host=pin_host,
+                command_id=command_id,
+            )
+        except _Refused as no:
+            self._denied(resource=no.resource, reason=no.reason)
+            return GithubCliResult(command=no.command, refused=no.reason)
+        matched, host, prefix = admitted.matched, admitted.host, admitted.branch_prefix
+        command = matched.command
+        call_timeout = min(float(timeout), MAX_TIMEOUT_SECS)
+        if command.id in ownership.OWNED_PULL_COMMANDS or command.id == ownership.EDIT_PULL:
+            # A pull request write runs only on the app's own pull request (an edit only
+            # once the app has an approved prefix), which the gateway checks itself,
+            # reading the pull request with its own fixed argv.
+            refusal = ownership.ownership_refusal(
+                matched,
+                input_text,
+                prefix,
+                lambda argv: self._read(command.id, argv, host, call_timeout),
+            ) or self._ask_again(
+                # The read took as long as GitHub did: what let the call in is asked again.
+                lambda: self._refusal_since(
+                    GithubCliResult(command=command.id, branch_prefix=prefix),
+                    args,
+                    timeout=timeout,
+                    input_text=input_text,
+                    pin_host=pin_host,
+                    command_id=command_id,
+                )
+            )
+            if refusal:
+                self._denied(resource=command.id, reason=refusal)
+                return GithubCliResult(command=command.id, refused=refusal, branch_prefix=prefix)
+        # gh runs the argv the check accepted (``matched.args``), never the app's own.
+        result = self._spawn(command.id, list(matched.args), host, call_timeout, input_text)
+        return replace(result, branch_prefix=prefix)
+
+    def _admit(
+        self,
+        args: Sequence[str],
+        *,
+        timeout: float,
+        input_text: str | None,
+        pin_host: str,
+        command_id: str,
+    ) -> _Admitted:
+        """The call as the app may make it now, or :class:`_Refused`. Blocking."""
         if (
             not _valid_args(args)
             or not isinstance(pin_host, str)
@@ -259,31 +346,25 @@ class GithubCliSDK:
             or (input_text is not None and not isinstance(input_text, str))
             or not isinstance(command_id, str)
         ):
-            self._denied(resource="", reason=INVALID_ARGUMENTS)
-            return GithubCliResult(refused=INVALID_ARGUMENTS)
-        refused, declared, approved = _granted(app)
+            raise _Refused(INVALID_ARGUMENTS)
+        refused, declared, approved = _granted(self._app)
         if refused:
-            self._denied(resource="", reason=refused)
-            return GithubCliResult(refused=refused)
+            raise _Refused(refused)
         if command_id and command_id not in declared:
-            self._denied(resource="", reason=COMMAND_NOT_ALLOWED)
-            return GithubCliResult(refused=COMMAND_NOT_ALLOWED)
+            raise _Refused(COMMAND_NOT_ALLOWED)
         matched = commands.match(args, [command_id] if command_id else declared)
         if matched is None:
             reason = INVALID_ARGUMENTS if command_id else COMMAND_NOT_ALLOWED
-            self._denied(resource=command_id, reason=reason)
-            return GithubCliResult(command=command_id, refused=reason)
+            raise _Refused(reason, command_id, command_id)
         command, hostname = matched.command, matched.hostname
         if command.id not in approved:
-            self._denied(resource=command.id, reason=COMMAND_NOT_APPROVED)
-            return GithubCliResult(command=command.id, refused=COMMAND_NOT_APPROVED)
+            raise _Refused(COMMAND_NOT_APPROVED, command.id, command.id)
         # A command reads stdin exactly when it was given some: with no input, gh's
         # ``--input -`` would read the gateway's own stdin.
         if (input_text is None) == command.reads_stdin or (
             input_text is not None and len(input_text.encode("utf-8")) > MAX_INPUT_BYTES
         ):
-            self._denied(resource=command.id, reason=INVALID_ARGUMENTS)
-            return GithubCliResult(command=command.id, refused=INVALID_ARGUMENTS)
+            raise _Refused(INVALID_ARGUMENTS, command.id, command.id)
         # Every call names its host: with neither spelling it is github.com, never the
         # default host gh would otherwise pick from its own login or environment.
         host = hostname or pin_host.lower() or GITHUB_COM
@@ -292,30 +373,39 @@ class GithubCliSDK:
             or (hostname and pin_host and hostname != pin_host.lower())
             or host not in _listed_hosts()
         ):
-            self._denied(resource=command.id, reason=HOST_NOT_ALLOWED)
-            return GithubCliResult(command=command.id, refused=HOST_NOT_ALLOWED)
-        call_timeout = min(float(timeout), MAX_TIMEOUT_SECS)
-        if command.id in ownership.OWNED_PULL_COMMANDS or command.id == ownership.EDIT_PULL:
-            # A pull request write runs only on the app's own pull request (an edit only
-            # once the app has an approved prefix), which the gateway checks itself,
-            # reading the pull request with its own fixed argv.
-            refusal = ownership.ownership_refusal(
-                matched,
-                input_text,
-                ownership.approved_branch_prefix(approved),
-                lambda argv: self._read(command.id, argv, host, call_timeout),
+            raise _Refused(HOST_NOT_ALLOWED, command.id, command.id)
+        prefix = ownership.approved_branch_prefix(approved)
+        return _Admitted(matched, host, prefix)
+
+    def _refusal_since(
+        self,
+        result: GithubCliResult,
+        args: Sequence[str],
+        *,
+        timeout: float = 45.0,
+        input_text: str | None = None,
+        pin_host: str = "",
+        command_id: str = "",
+    ) -> str:
+        """Why the app may not make the call that *result* answered now, by its approval
+        as it is now; ``""`` while it may. Reads no pull request, so an approved branch
+        prefix that changed since leaves the ownership unverified. Blocking."""
+        try:
+            now = self._admit(
+                args,
+                timeout=timeout,
+                input_text=input_text,
+                pin_host=pin_host,
+                command_id=command_id,
             )
-            if refusal:
-                self._denied(resource=command.id, reason=refusal)
-                return GithubCliResult(command=command.id, refused=refusal)
-        # gh runs the argv the check accepted (``matched.args``), never the app's own.
-        return self._spawn(
-            command.id,
-            list(matched.args),
-            host,
-            call_timeout,
-            input_text,
-        )
+        except _Refused as no:
+            return no.reason
+        if now.matched.command.id in ownership.OWNED_PULL_COMMANDS and not now.branch_prefix:
+            return ownership.BRANCH_PREFIX_MISSING
+        owned = now.matched.command.id in {*ownership.OWNED_PULL_COMMANDS, ownership.EDIT_PULL}
+        if owned and now.branch_prefix and now.branch_prefix != result.branch_prefix:
+            return ownership.OWNERSHIP_UNVERIFIED
+        return ""
 
     def _read(
         self, command: str, args: list[str], host: str, timeout: float

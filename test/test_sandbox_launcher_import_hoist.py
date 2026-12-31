@@ -6,8 +6,7 @@ drop and seccomp install run in the child AFTER ``unshare(NEWUSER)`` +
 unprivileged user namespaces that post-unshare read is denied: Ubuntu 24.04 with
 ``apparmor_restrict_unprivileged_userns=1`` killed ``import platform`` at
 seccomp-install time with ``ModuleNotFoundError``, so every sandboxed spawn died
-inside the launcher. The isolation probe in Auto-Improvement then read that crash
-as "push is not disabled".
+inside the launcher.
 
 The launcher is ``kiro_crew.sandbox_launcher_program``; a spawn runs that module's
 source with one plan line substituted. These tests run it:
@@ -21,8 +20,8 @@ source with one plan line substituted. These tests run it:
 * to each refusal its classifier keys on, so the probe's launcher-failure prefixes
   are prefixes of lines the launcher really emits.
 
-One structural rule stays read from the parsed source: every ``import`` is
-MODULE-LEVEL. Module scope runs before ``main`` forks, so a module-level import can
+One structural rule stays read from the parsed source: every ``import`` and every
+``class`` is MODULE-LEVEL. Module scope runs before ``main`` forks, so a module-level import can
 never hit the post-isolation denial; a run covers only the branches its tree takes,
 and the rule is what keeps a lazy import out of the others.
 """
@@ -83,6 +82,22 @@ def test_every_launcher_import_is_module_level() -> None:
         "after unshare()+mount isolation is denied on LSM-restricted hosts -- hoist them "
         "to module level:\n" + "\n".join(offenders)
     )
+
+
+def test_every_launcher_class_is_module_level() -> None:
+    """A class statement can import too, so it keeps to the rule above.
+
+    From Python 3.14 the first ``ctypes.Structure`` with ``_fields_`` imports
+    ``ctypes._layout``. The run below sees that on 3.14 only; this sees it on any version.
+    """
+    tree = ast.parse(sandbox_launcher.launcher_program_source())
+    module_level = {id(node) for node in tree.body}
+    nested = [
+        f"line {node.lineno}: class {node.name}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef) and id(node) not in module_level
+    ]
+    assert nested == []
 
 
 #: Loads the rendered launcher under a name other than ``__main__`` (so it defines its
@@ -312,11 +327,9 @@ _EMITTERS = {
 
 def test_every_probe_failure_marker_has_a_launcher_failure_behind_it() -> None:
     """The prefix list and the failures below are one set, so a new prefix gets one too."""
-    from kiro_crew.apps.builtins.auto_improvement.backend.clone_setup import (
-        _LAUNCHER_EXIT_PREFIXES,
-    )
+    from kiro_crew.sandbox import LAUNCHER_EXIT_PREFIXES
 
-    assert set(_EMITTERS) == set(_LAUNCHER_EXIT_PREFIXES)
+    assert set(_EMITTERS) == set(LAUNCHER_EXIT_PREFIXES)
 
 
 @pytest.mark.parametrize("prefix", sorted(_EMITTERS))
@@ -325,7 +338,7 @@ def test_probe_failure_markers_round_trip_against_the_launcher(
 ) -> None:
     """The probe's launcher-failure signature must track what the launcher emits.
 
-    ``clone_setup._LAUNCHER_EXIT_PREFIXES`` classifies a nonzero probe exit as a
+    ``sandbox.LAUNCHER_EXIT_PREFIXES`` classifies a nonzero exit as a
     launcher failure by the line it starts with; each prefix must start a line a real
     launcher failure writes, or the list has drifted and real launcher deaths fall back
     to the misleading push-isolation refusal this pairing exists to prevent.
@@ -336,41 +349,7 @@ def test_probe_failure_markers_round_trip_against_the_launcher(
     lines = output.splitlines()
     assert lines and lines[0].startswith(prefix), (
         f"no launcher failure line starts with the probe marker {prefix!r}: {output!r} -- "
-        "update clone_setup._LAUNCHER_EXIT_PREFIXES together with the launcher"
+        "update sandbox.LAUNCHER_EXIT_PREFIXES together with the launcher"
     )
     if prefix == "sandbox: BLOCKED":
         assert "errno %d" % errno.EPERM in output
-
-
-def test_the_traceback_marker_matches_the_launcher_filename() -> None:
-    """The traceback-frame marker keys on the launcher's on-disk filename.
-
-    A ROUND TRIP against a frame built from the two constants ``namespace_argv``'s
-    ``mkstemp`` is passed -- never a pin on how ``sandbox_argv.py`` spells that call, which
-    would fail on any refactor of the writer while real drift went unnoticed.
-    """
-    from kiro_crew.apps.builtins.auto_improvement.backend.clone_setup import (
-        _LAUNCHER_TRACEBACK_RE,
-    )
-    from kiro_crew.sandbox import (
-        _LAUNCHER_SCRIPT_SUFFIX,
-        _SANDBOX_ARTIFACT_PREFIX,
-        namespace_launcher_script_dir,
-    )
-
-    launcher_path = os.path.join(
-        namespace_launcher_script_dir(),
-        f"{_SANDBOX_ARTIFACT_PREFIX}4242_ab12cd{_LAUNCHER_SCRIPT_SUFFIX}",
-    )
-    frame = f'  File "{launcher_path}", line 1, in <module>'
-    assert _LAUNCHER_TRACEBACK_RE.search(frame) is not None, (
-        "the launcher's tempfile name does not match the traceback regex in "
-        f"clone_setup (_LAUNCHER_TRACEBACK_RE); frame was {frame!r}"
-    )
-    # And it is still a TRACEBACK-frame match, not a bare substring: a repository may
-    # legally be named after the prefix, which puts it in a clone path git echoes.
-    assert _LAUNCHER_TRACEBACK_RE.search(f"fatal: could not read {launcher_path}") is None
-    # The regex is keyed on THAT prefix and not on any crew-looking name, so a frame from
-    # a differently-named file is not classified as a launcher death.
-    other = launcher_path.replace(_SANDBOX_ARTIFACT_PREFIX, "kirocrew_other_")
-    assert _LAUNCHER_TRACEBACK_RE.search(f'  File "{other}", line 1, in <module>') is None

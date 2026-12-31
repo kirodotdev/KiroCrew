@@ -364,8 +364,11 @@ def apps_may_run(definition: dict[str, Any]) -> bool:
 
     Only a saved Python workflow whose current revision is the one the owner allowed
     (``set_apps_allowed``): an edit after the owner's tick is not allowed until the
-    owner ticks again. A built-in has no record to hold the tick, and a task plan runs
-    in Task Runner, which keeps no grant on its run.
+    owner ticks again. The source must still hash to the record's ``content_hash``:
+    a hand edit of the saved file that keeps the revision number is not the source
+    the owner ticked, and a record with no ``content_hash`` is not allowed either.
+    A built-in has no record to hold the tick, and a task plan runs in Task Runner,
+    which keeps no grant on its run.
     shortcut: built-ins and task plans stay owner-only; allow them when an app needs one.
     """
     allowed = definition.get(APPS_ALLOWED_KEY)
@@ -375,7 +378,24 @@ def apps_may_run(definition: dict[str, Any]) -> bool:
         and type(allowed) is int
         and allowed > 0
         and allowed == definition.get("revision")
+        and _source_matches_hash(definition)
     )
+
+
+def _source_matches_hash(definition: dict[str, Any]) -> bool:
+    """Whether the record's ``source`` still hashes to its ``content_hash``.
+
+    Every save stores both together, so a mismatch, a missing hash or a source
+    that cannot be encoded as UTF-8 means the file was changed by hand.
+    """
+    source = definition.get("source")
+    content_hash = definition.get("content_hash")
+    if not isinstance(source, str) or not isinstance(content_hash, str):
+        return False
+    try:
+        return content_hash == _source_hash(source)
+    except UnicodeEncodeError:
+        return False
 
 
 def command_ref(definition: dict[str, Any]) -> str:
@@ -769,6 +789,13 @@ class WorkflowDefinitionLibrary:
                 raise WorkflowRevisionMovedError(workflow_ref)
             if current.get("format", SOURCE_FORMAT_PYTHON) != SOURCE_FORMAT_PYTHON:
                 raise ValueError("only a Python workflow can be allowed for apps")
+            # A tick on source changed by hand would never let an app run it
+            # (``apps_may_run``), and that source never passed the save gate.
+            if allowed and not _source_matches_hash(current):
+                raise ValueError(
+                    "the saved source was changed outside the library;"
+                    " save it as a new revision, then allow it for apps"
+                )
             path = next(path for path, definition in entries if definition is current)
             updated = {k: v for k, v in current.items() if k != APPS_ALLOWED_KEY}
             if allowed:

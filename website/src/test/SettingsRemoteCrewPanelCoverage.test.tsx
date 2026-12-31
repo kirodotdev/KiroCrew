@@ -80,6 +80,7 @@ vi.mock('../utils/clipboard', () => ({
 }))
 
 import { api, ApiError } from '../api/client'
+import { getTransportOutage, noteTransportResponse } from '../api/transportHealth'
 import { copyToClipboard } from '../utils/clipboard'
 import { WARM_SET_CAP_AUTO_CEILING } from '../utils/remoteCrew'
 
@@ -748,8 +749,15 @@ describe('RemoteCrewPanel — AWS prerequisites', () => {
     renderWithProviders(<RemoteCrewPanel />)
     await openSetupTab(u)
 
-    await u.click(await screen.findByRole('button', { name: /Copy policy JSON/ }))
-    expect(await screen.findByText(/policy render failed/, undefined, { timeout: 5_000 })).toBeInTheDocument()
+    const failed = await screen.findByText(/policy render failed/, undefined, { timeout: 5_000 })
+    expect(screen.queryByRole('button', { name: /Copy policy JSON/ })).toBeNull()
+    vi.mocked(api.cloudIamPolicy).mockResolvedValue({ policy: '{}' })
+    // An outage holds every read for a minute; this Retry ends that wait before it reads.
+    await act(() => noteTransportResponse('/api/x', new Response('{"message":"Rate exceeded"}', { status: 429, headers: { 'retry-after': '60' } }), 0))
+    const heldUntil = getTransportOutage()?.retryAt as number
+    await u.click(within(failed.closest('li') as HTMLElement).getByRole('button', { name: 'Retry' }))
+    expect(getTransportOutage()?.retryAt).toBeLessThan(heldUntil)
+    expect(await screen.findByRole('button', { name: /Copy policy JSON/ }, { timeout: 5_000 })).toBeInTheDocument()
     expect(copyToClipboard).not.toHaveBeenCalled()
   })
 

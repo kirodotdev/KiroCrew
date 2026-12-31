@@ -22,14 +22,22 @@ from kiro_crew.config.loader import KiroCrewConfig
 
 
 def _fail_stat_on(monkeypatch: pytest.MonkeyPatch, targets: set[Path], code: int) -> None:
-    real_stat = Path.stat
+    """Make ``stat`` and ``lstat`` fail on *targets*, as they do on such a WSL file."""
+    real_stat, real_lstat = Path.stat, Path.lstat
 
     def fake_stat(self: Path, *args, **kwargs):
         if self in targets:
             raise OSError(code, "injected", str(self))
         return real_stat(self, *args, **kwargs)
 
+    def fake_lstat(self: Path):
+        if self in targets:
+            raise OSError(code, "injected", str(self))
+        return real_lstat(self)
+
     monkeypatch.setattr(Path, "stat", fake_stat)
+    # Patched on its own: on Python 3.14 ``Path.lstat`` does not go through ``Path.stat``.
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
 
 
 def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:

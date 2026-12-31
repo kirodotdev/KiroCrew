@@ -32,6 +32,7 @@ from kiro_crew.hooks import (
 )
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
+from kiro_crew.testing.links import make_dir_link
 
 
 @pytest.fixture(autouse=True)
@@ -387,19 +388,19 @@ def test_a_carried_dollar_anchored_deny_is_not_named_beside_an_uncarried_one() -
 
 
 def test_readable_entries_past_the_bound_are_named_as_not_refused() -> None:
-    """The record keeps the first 64; each readable entry after them is named."""
-    denied = [rf"docker\s+push img{i}" for i in range(66)]
+    """The record keeps the first 1024; each readable entry after them is named."""
+    denied = [rf"docker\s+push img{i}" for i in range(1026)]
     spec = {"toolsSettings": {"shell": {"deniedCommands": denied}}}
     _, grant = _project(**spec)
-    assert grant is not None and len(grant.denied_commands) == 64
+    assert grant is not None and len(grant.denied_commands) == 1024
     lost = kas_agents.spec_keys_without_carrier(
         {"name": "a", **spec}, translates_tools_settings=True
     )
     decoded = [json.loads(item)["deniedCommand"] for item in lost]
     past = [item for item in decoded if item["past_bound"]]
-    assert [item["entry"] for item in past] == [rf"docker\s+push img{i}" for i in (64, 65)]
+    assert [item["entry"] for item in past] == [rf"docker\s+push img{i}" for i in (1024, 1025)]
     assert all(not item["conditional"] for item in past)
-    assert len(lost) == 66
+    assert len(lost) == 1026
 
 
 def test_denied_commands_under_a_non_shell_key_stays_named() -> None:
@@ -541,7 +542,7 @@ def test_a_write_a_deny_covers_is_refused(tmp_path: Path) -> None:
 
 def test_a_write_through_a_link_into_a_denied_dir_is_refused(tmp_path: Path) -> None:
     (tmp_path / "autopilot" / "secret").mkdir(parents=True)
-    (tmp_path / "autopilot" / "door").symlink_to(tmp_path / "autopilot" / "secret")
+    make_dir_link(tmp_path / "autopilot" / "door", tmp_path / "autopilot" / "secret")
     out, grant = _project(str(tmp_path), **_write_spec(tmp_path))
     verdict = _judge(_write(tmp_path / "autopilot" / "door" / "key.txt"), out, grant)
     assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies")
@@ -612,6 +613,38 @@ def test_a_relative_deny_with_no_session_directory_grants_nothing(tmp_path: Path
     spec["toolsSettings"]["write"]["deniedPaths"] = ["secret/**"]
     out, grant = _project("", **spec)
     assert grant is None
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["autopilot/secret/key.txt", "slow/x", "gone/x"],
+    ids=["another-deny-stalls", "target-stalls", "target-gives-no-form"],
+)
+def test_a_write_a_deny_covers_is_refused_while_a_lookup_stalls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """A stalled link lookup, or one that gives no form, leaves unknown only a write no
+    spelling already in hand is denied by."""
+    from kiro_crew import security
+    from kiro_crew.platform import spec_denied_gate
+
+    slow, gone = tmp_path / "slow", tmp_path / "gone"
+
+    def stalls_under_slow(path: str, **_kwargs: bool) -> set[str]:
+        if Path(path) == slow or slow in Path(path).parents:
+            raise security.PathResolutionStalled(path, str(slow))
+        return set() if gone in Path(path).parents else {path}
+
+    (tmp_path / "autopilot" / "secret").mkdir(parents=True)
+    spec = _write_spec(tmp_path)
+    spec["toolsSettings"]["write"]["deniedPaths"] += [f"{tmp_path}/slow/**", f"{tmp_path}/gone/**"]
+    _, grant = _project(str(tmp_path), **spec)
+    assert grant is not None
+    denies, cwd = grant.denied_write_paths, str(tmp_path)
+    monkeypatch.setattr(security, "_resolved_forms_bounded", stalls_under_slow)
+    assert spec_denied_gate._path_denied(str(tmp_path / target), denies, cwd) is True
+    open_target = str(tmp_path / "autopilot" / "run-report.md")
+    assert spec_denied_gate._path_denied(open_target, denies, cwd) is None
 
 
 _windows_only = pytest.mark.skipif(

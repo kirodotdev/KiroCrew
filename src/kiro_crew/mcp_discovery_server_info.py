@@ -13,6 +13,7 @@ every name here; that module's comment lists the owners.
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -441,6 +442,13 @@ class McpServerInfo:
     # The entry's ``type`` (``stdio``, ``http``, ``sse``), empty when it declares
     # none. Read by ``is_remote`` only; never serialized.
     declared_type: str = ""
+    # Rises with every record built, so of two setups of one server the probe cache
+    # can tell which was read later. Never serialized.
+    read_seq: int = field(default_factory=itertools.count(1).__next__, compare=False, repr=False)
+    # Whether the url entry runs a ``headersHelper`` (the KAS bridge's own sign-in).
+    # The command itself is never kept here; ``to_dict`` sends only this flag, so
+    # routing, status and probe rows agree that the entry signs in by itself.
+    runs_headers_helper: bool = False
 
     @property
     def is_remote(self) -> bool:
@@ -501,6 +509,8 @@ class McpServerInfo:
                 d["clientId"] = self.client_id
             if self.oauth_withheld:
                 d["oauthWithheld"] = True
+            if self.runs_headers_helper:
+                d["runsHeadersHelper"] = True
             # Gated on ``auth_challenge`` being set, so an absent key means "this
             # probe learned nothing about authorization" and a present
             # ``authGrantPresent`` is always a real observation. A client that
