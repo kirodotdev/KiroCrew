@@ -322,6 +322,7 @@ class TestActivityRouteHardening:
     @staticmethod
     def _request(**kwargs: Any) -> _FakeRequest:
         state = kwargs.pop("state", None)
+        kwargs.setdefault("headers", {"Authorization": "Bearer wrong"})
         req = _FakeRequest(**kwargs)
         req.app = {"state": state}
         return req
@@ -485,6 +486,54 @@ class TestActivityRouteHardening:
         assert resp.body is not None and b"auth_throttled" in resp.body
         # Throttled before delegating: the point is to avoid the JWKS fetch.
         assert calls == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {},
+            {"Authorization": "Basic dXNlcjpwYXNz"},
+            {"Authorization": "Bearer"},
+            {"Authorization": "Bearer   "},
+            {"X-KiroCrew-Token": "wrong"},
+        ],
+    )
+    async def test_a_401_for_a_request_with_no_bearer_is_not_counted(
+        self, headers: dict[str, str]
+    ) -> None:
+        """Eleven 401s for a request with no bearer leave the failed-auth table empty."""
+
+        async def _unauthorized(request: Any) -> web.Response:
+            return web.Response(status=401)
+
+        state = _State(_unauthorized)
+        for _ in range(webhooks._AUTH_FAIL_LIMIT + 1):
+            req = self._request(state=state, headers=headers)
+            assert (await messaging.api_teams_activity(req)).status == 401
+        assert webhooks._auth_failures == {}
+        for _ in range(webhooks._AUTH_FAIL_LIMIT):
+            await messaging.api_teams_activity(self._request(state=state))
+        assert (await messaging.api_teams_activity(self._request(state=state))).status == 429
+        assert list(webhooks._auth_failures) == ["203.0.113.9"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("authorization", ["bearer wrong", " Bearer wrong"])
+    async def test_a_401_for_a_lowercase_or_blank_led_bearer_is_counted(
+        self, authorization: str
+    ) -> None:
+        """``bearer_credential`` reads a bearer in each: ten 401s, then the throttle's 429."""
+
+        async def _unauthorized(request: Any) -> web.Response:
+            return web.Response(status=401)
+
+        state = _State(_unauthorized)
+        headers = {"Authorization": authorization}
+        for _ in range(webhooks._AUTH_FAIL_LIMIT):
+            req = self._request(state=state, headers=headers)
+            assert (await messaging.api_teams_activity(req)).status == 401
+        req = self._request(state=state, headers=headers)
+        assert (await messaging.api_teams_activity(req)).status == 429
+        assert list(webhooks._auth_failures) == ["203.0.113.9"]
 
     @pytest.mark.asyncio
     async def test_throttle_is_per_source(self) -> None:
