@@ -6,7 +6,7 @@
   "src/pages/settings/AppSessionMuteSection.tsx": 1,
   "src/pages/settings/BotChannelPanel.tsx": 7,
   "src/pages/settings/BrowserLiveSection.tsx": 1,
-  "src/pages/settings/ChatPanel.tsx": 46,
+  "src/pages/settings/ChatPanel.tsx": 45,
   "src/pages/settings/ChatRuntimeSharingHarnessRows.tsx": 1,
   "src/pages/settings/ComputerUsePanel.tsx": 3,
   "src/pages/settings/DecisionsCard.tsx": 1,

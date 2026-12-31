@@ -956,7 +956,6 @@ describe('ChatPanel — Sessions', () => {
   })
 
   it.each([
-    ['History Expanded', 'historyExpanded', false],
     ['Confirm Before Closing Session', 'confirmCloseSession', true],
     ['Open Sessions in Their Own Tab', 'sidebarClickOpensTab', true],
   ])('stores %s locally when flipped', async (label, key, expected) => {
