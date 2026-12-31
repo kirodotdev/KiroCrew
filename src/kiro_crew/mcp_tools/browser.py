@@ -117,7 +117,7 @@ _NOT_INSTALLED_TEXT = (
 
 _URL_GATE_TEXT = (
     "Error: the browser tool only opens public http(s) URLs, plus local origins "
-    "the user listed under Settings -> Browser -> Local preview origins "
+    "the user listed under Settings -> Browser -> More -> Local addresses "
     "(dashboard.browser_local_origins, exact host:port such as localhost:5173, a "
     "dev name such as myapp.test:80, or a private-network IPv4 address such as "
     "10.0.0.1:80 for a router or NAS). "
@@ -130,16 +130,16 @@ _URL_GATE_TEXT = (
 
 _GATEWAY_PORT_GATE_TEXT = (
     "Error: port {port} is this dashboard's own address. The browser tool never "
-    "opens it, even when it is listed under Settings -> Browser -> Local preview "
-    "origins, so adding it there will not help. If the user wants to see this "
+    "opens it, even when it is listed under Settings -> Browser -> More -> Local "
+    "addresses, so adding it there will not help. If the user wants to see this "
     "page, ask them to open it in their own browser."
 )
 
 _PORT_UNKNOWN_GATE_TEXT = (
     "Error: the browser tool cannot open any local origin right now: it could not "
     "read the dashboard's own port, so it cannot rule out that this address is the "
-    "dashboard. Listing it under Settings -> Browser -> Local preview origins will "
-    "not help until the port can be read. Ask the user to open it in their own "
+    "dashboard. Listing it under Settings -> Browser -> More -> Local addresses "
+    "will not help until the port can be read. Ask the user to open it in their own "
     "browser, or try again later."
 )
 

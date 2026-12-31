@@ -318,7 +318,7 @@
     "components.globalChatSearch.who_me": "Option in the 'Written by' dropdown: only messages the person using the app wrote. First person, like 'Me'.",
     "components.guideLayer.error_ended": "Guide panel error line: a press on the guide was refused because the guide had already finished (completed, cancelled or expired).",
     "components.guideLayer.error_generic": "Guide panel error line: any other refusal of a press on the guide; the person can press again.",
-    "components.guideLayer.error_moved": "Guide panel error line: a press on the guide (Take over, Start) was refused because the guide had just changed in another tab; the guide has been re-read, so pressing again works.",
+    "components.guideLayer.error_moved": "Guide panel error line: a press on the guide (Take over, Start) was refused because the guide had just changed: by this tab's own earlier report, in another tab, by the agent, or because this tab was quiet too long; the guide has been re-read, so pressing again works.",
     "components.guideLayer.find_nothing_yet": "Guide panel line when the control the guide looks for is drawn only while there is something for it to act on (Clear all with no notifications) and it is absent. Says when it appears, instead of asking to open a menu.",
     "components.guideLayer.predicate_goal_loop_running": "Guide blocker before the goal button: no goal loop (auto-nudge) runs in the open chat, so its Pause is not there.",
     "components.guideLayer.predicate_has_schedules": "Guide panel blocker: what the person must do first because the Schedule page has no jobs yet, so the job table (and its Select all box) is not drawn. Completes a sentence like “To get there, …”, so it starts in lower case.",

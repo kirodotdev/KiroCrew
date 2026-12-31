@@ -3575,8 +3575,9 @@ whose kill failed (`…; kill failed: …`) keeps **Error**, a pattern kept in
 a **Cancelled** badge with the run's time (the reason shows in the job panel),
 and the app rail
 (`appRunState.ts`) and a crewmate's Schedules tab (`CrewScheduleList.tsx`) do
-not count the run as a failure. The backend status and every backend reader
-are unchanged. Nor does a cancel alert: when its kill makes the agent turn
+not count the run as a failure. The backend status is unchanged.
+`CronJob.health()` reads the same whole reason, so `kirocrew cron list` and
+`kirocrew doctor` report no failure either. Nor does a cancel alert: when its kill makes the agent turn
 raise, the turn's failure handler (`_cron_single_failure`) reads
 `CronService.run_teardown`, finds the run `cancelled`, and returns before it
 writes a tab row, sends the "Job failed" alert or charges the failure.

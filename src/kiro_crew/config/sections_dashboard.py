@@ -887,9 +887,9 @@ class DashboardConfig:
             "The port is required and matched exactly, so one entry opens one dev "
             "server and never the rest of the machine; the gateway's own port is "
             "refused even when listed. Entries in any other shape are dropped; at "
-            "most 32 are kept. Edited on Settings -> Browser -> Local preview, or by "
-            "the Preview tab's own Allow button. The agent cannot set this while its "
-            "sandbox is on: config.json is read-only inside the sandbox.",
+            "most 32 are kept. Edited on Settings -> Browser -> More -> Local "
+            "addresses, or by the Preview tab's own Allow button. The agent cannot set this "
+            "while its sandbox is on: config.json is read-only inside the sandbox.",
         ),
     )
     verbosity: str = field(

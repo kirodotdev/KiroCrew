@@ -836,7 +836,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "max_item_len": 253,
         "item_pattern": CREDENTIAL_DOMAIN_PATTERN,
     },
-    # The Preview tab's allowlist (Settings -> Browser -> Local preview). A list
+    # The Preview tab's allowlist (Settings -> Browser -> More -> Local addresses). A list
     # of `host:port` loopback origins, or owner-typed dev names (`myapp.test:80`)
     # and RFC 1918 IPv4 addresses (`10.0.0.1:80`, a router) for the agent's
     # browser only; `item_pattern` refuses any other shape at
