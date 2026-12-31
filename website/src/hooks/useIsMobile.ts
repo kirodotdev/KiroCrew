@@ -8,6 +8,8 @@ import { TOUCH_LAYOUT_CHANGED_EVENT, touchFirstForm } from '@/lib/touchLayoutFor
    label gate, which holds only while this form switch sits at or above it. */
 export const MOBILE_BREAKPOINT = 768
 const MOBILE_QUERY = `(max-width: ${MOBILE_BREAKPOINT - 1}px)`
+/** A fine pointer (mouse, trackpad) keeps the desktop layout down to here; below it, the phone form. */
+export const FINE_POINTER_DESKTOP_BREAKPOINT = 480
 
 // Lazy, cached on matchMedia's function identity: an import evaluated before matchMedia
 // exists must not latch null, and a consumer sharing this store keeps render-time swaps.
@@ -49,7 +51,14 @@ let attachedMql: MediaQueryList | null = null
 // listeners below re-read both, so a rotation or a desktop-site reload lands.
 function readLive() {
   if (viewportless()) return committed ?? touchFirstForm() ?? false
-  return touchFirstForm() ?? currentMql()?.matches ?? false
+  return touchFirstForm() ?? widthIsPhone()
+}
+
+/** The width rule alone: under 768px, but a fine primary pointer keeps the desktop form down to 480px. */
+export function widthIsPhone(): boolean {
+  if (!(currentMql()?.matches ?? false)) return false
+  if (window.innerWidth < FINE_POINTER_DESKTOP_BREAKPOINT) return true
+  return !(typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches)
 }
 
 // A document with no viewport at all reports 0x0 and matches the narrow query:
@@ -73,6 +82,10 @@ function markForm(phone: boolean) {
   if (typeof document === 'undefined') return
   const form = phone && !appPathname().startsWith('/embed/') ? 'phone' : 'desktop'
   if (document.documentElement.dataset.layoutForm !== form) document.documentElement.dataset.layoutForm = form
+  // The desktop form drawn for a fine pointer: Tailwind's `md:` then starts at 480px, not 768px.
+  const fine = form === 'desktop' && !appPathname().startsWith('/embed/') && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches
+  if (fine) document.documentElement.dataset.finePointerDesktop = ''
+  else delete document.documentElement.dataset.finePointerDesktop
 }
 markForm(readLive())
 

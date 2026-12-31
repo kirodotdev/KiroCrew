@@ -50,6 +50,7 @@
  * the phone form is drawn; these four keep Tailwind's own widths and order. */
 @custom-variant md {
   @media (width >= 768px) { &:where(:root:not([data-layout-form="phone"]) *) { @slot; } }
+  @media (width >= 480px) and (width < 768px) { &:where(:root[data-fine-pointer-desktop] *) { @slot; } }
 }
 @custom-variant lg {
   @media (width >= 1024px) { &:where(:root:not([data-layout-form="phone"]) *) { @slot; } }

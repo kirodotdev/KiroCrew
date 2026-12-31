@@ -33,6 +33,7 @@ import { GUIDE_GATE_TEXT_KEYS, GUIDE_SELECTION_TEXT_KEYS, isGate, isSelectionSco
 import { findKey, isFindRole, normalizeName, type FindQuery } from './findByName'
 import { isSensitiveSetting, isTrustRootLocationId, isTrustRootPath } from './findTargetPolicy'
 import { touchFirstForm } from '../lib/touchLayoutForm'
+import { widthIsPhone } from '../hooks/useIsMobile'
 import { APP_NAME_RE, APP_TARGET_ID_RE } from './appTargets'
 
 /** Stable `data-guide-anchor` values. A control opts in by carrying one. */
@@ -280,7 +281,7 @@ const PHONE_QUERY = '(max-width: 767px)'
 
 export function currentGuideViewport(): 'desktop' | 'mobile' {
   const mm = typeof window !== 'undefined' ? window.matchMedia : undefined
-  const phone = touchFirstForm() ?? (typeof mm === 'function' && mm.call(window, PHONE_QUERY).matches)
+  const phone = touchFirstForm() ?? (typeof mm === 'function' && widthIsPhone())
   return phone ? 'mobile' : 'desktop'
 }
 

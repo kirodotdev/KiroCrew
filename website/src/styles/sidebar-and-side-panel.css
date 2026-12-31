@@ -256,7 +256,7 @@
 
 /* The Bot page: the thread and its side panel are one container (MembersPage). The panel docks
    inside it with only its 1px left divider, no box of its own. */
-@media (min-width: 768px) {
+@media (min-width: 480px) {
   [data-container="bot"] [data-testid="side-panel-root"] { margin: 0; border-width: 0 0 0 1px; border-radius: 0; }
   [data-container="bot"] [data-testid="side-panel-strip"] { border-top-left-radius: 0; }
 }
@@ -268,22 +268,20 @@
 
 /* One view at a time (ChatPage, `data-work-view`, only while the work container is narrower than 720px):
    the chat is the default; the switch shows the panel or the list in its place. Nothing overlays the chat. */
-@media (min-width: 768px) {
-  [data-testid="dashboard-shell"]:has([data-container-frame][data-work-view="chat"]) {
-    & #activity-bar-slot, & [data-container-frame] > :has(.sidebar-inner) { display: none; }
-  }
-  [data-testid="dashboard-shell"]:has([data-container-frame][data-work-view="panel"]) {
-    & [data-container="chat"], & [data-container-frame] > :has(.sidebar-inner) { display: none; }
-    & #activity-bar-slot [data-testid="side-panel-column"],
-    & #activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] { width: var(--work-w) !important; max-width: none !important; }
-    & #activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] { margin: var(--g) !important; border-radius: var(--container-radius) !important; }
-    & #activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] [data-testid="side-panel-strip"] { border-top-left-radius: var(--container-radius); }
-  }
-  [data-testid="dashboard-shell"]:has([data-container-frame][data-work-view="list"]) {
-    & [data-container="chat"], & #activity-bar-slot { display: none; }
-    & [data-container-frame] > :has(.sidebar-inner) { flex: 1 1 auto; width: 100% !important; }
-    & [data-container-frame] > :has(.sidebar-inner) > *, & [data-container-frame] > :has(.sidebar-inner) > * > *, & [data-container-frame] .sidebar-inner { width: 100% !important; }
-  }
+[data-testid="dashboard-shell"]:has([data-container-frame][data-work-view="chat"]) {
+  & #activity-bar-slot, & [data-container-frame] > :has(.sidebar-inner) { display: none; }
+}
+[data-testid="dashboard-shell"]:has([data-container-frame][data-work-view="panel"]) {
+  & [data-container="chat"], & [data-container-frame] > :has(.sidebar-inner) { display: none; }
+  & #activity-bar-slot [data-testid="side-panel-column"],
+  & #activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] { width: var(--work-w) !important; max-width: none !important; }
+  & #activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] { margin: var(--g) !important; border-radius: var(--container-radius) !important; }
+  & #activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] [data-testid="side-panel-strip"] { border-top-left-radius: var(--container-radius); }
+}
+[data-testid="dashboard-shell"]:has([data-container-frame][data-work-view="list"]) {
+  & [data-container="chat"], & #activity-bar-slot { display: none; }
+  & [data-container-frame] > :has(.sidebar-inner) { flex: 1 1 auto; width: 100% !important; }
+  & [data-container-frame] > :has(.sidebar-inner) > *, & [data-container-frame] > :has(.sidebar-inner) > * > *, & [data-container-frame] .sidebar-inner { width: 100% !important; }
 }
 
 /* The bottom terminal is a Dock (container-types spec): a box of its own, outlined on all four sides,
