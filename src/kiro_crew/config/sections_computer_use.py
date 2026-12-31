@@ -179,7 +179,7 @@ class ComputerUseConfig:
     max_tree_nodes: int = field(
         default=_CU_DEFAULT_MAX_TREE_NODES,
         metadata=_meta(
-            "Max Tree Nodes",
+            "Controls read per window",
             "Accessibility nodes one window walk may return before truncating.",
         ),
     )
@@ -194,7 +194,7 @@ class ComputerUseConfig:
     attach_screenshot: bool = field(
         default=_CU_DEFAULT_ATTACH_SCREENSHOT,
         metadata=_meta(
-            "Attach Screenshots",
+            "Automatic screenshots in chats",
             "Capture the target window and relay the image path alongside the tree. "
             "The accessibility tree is always the primary channel.",
         ),

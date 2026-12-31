@@ -11778,7 +11778,9 @@ place's plain route, which the tab's own check already allowed. `GET /go/{kind}/
 serves the SPA shell, whose `/go` page runs the same press once the socket is up,
 only when the browser marked the load `Sec-Fetch-User: ?1` (a headless gateway
 refuses it like every dashboard entry); any other load is
-redirected to the plain route, or to `/` for a link the rules refuse. The same mark
+redirected to the plain route, or to `/` for a link the rules refuse. A renamed
+setting's old id is read as its id now before the rules run (`formerIds` in the
+packaged registry). The same mark
 gates the signed-out cold-start shell for `/go/` (`_is_spa_shell_request`), and the
 service worker leaves `/go/` to the browser, because its re-fetch would drop the mark. The settings
 generator writes the same rule's answer as `guidable` in the agent registry, and

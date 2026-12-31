@@ -63,20 +63,18 @@ await page.waitForTimeout(3000)
 await page.getByText('Computer Use', { exact: true }).first().click()
 await page.waitForTimeout(3500)
 
-// Wait for the BADGE rather than the heading: the heading text also matches the nav
-// item, so it is present even when the panel has not rendered.
+const FOCUS_LINE = 'When an agent types on your desktop, it takes your keyboard focus.'
+// Wait for the switch's focus line rather than the heading: the heading text also
+// matches the nav item, so it is present even when the panel has not rendered.
 try {
-  await page.getByText(/Focus \+ cursor|macOS only/).first().waitFor({ timeout: 20000 })
+  await page.getByText(FOCUS_LINE).first().waitFor({ timeout: 20000 })
   await page.waitForTimeout(1000)
 } catch {
-  console.log('  (platform badge not found — capturing the page as-is)')
+  console.log('  (focus line not found: capturing the page as-is)')
 }
 
-// The badge text is the assertion this screenshot exists to carry.
-for (const label of ['Focus + cursor', 'macOS only']) {
-  const count = await page.getByText(label, { exact: true }).count()
-  console.log(`  badge "${label}": ${count} node(s)`)
-}
+// That line is the assertion this screenshot exists to carry.
+console.log(`  "${FOCUS_LINE}": ${await page.getByText(FOCUS_LINE, { exact: true }).count()} node(s)`)
 
 await page.screenshot({ path: join(outDir, '03-settings-panel-windows.png'), fullPage: false })
 console.log('  wrote 03-settings-panel-windows.png')

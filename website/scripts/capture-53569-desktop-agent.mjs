@@ -472,9 +472,7 @@ const SETTINGS_FRAMES = [
     name: 'setup-card-first-run', tab: 'computer-use',
     bridge: { mic: 'not-determined' },
     check: async page => {
-      assert('Computer Use: Turn on', (await page.getByTestId('desktop-agent-turn-on-computer-use').innerText()) === 'Turn on')
-      const step = await page.getByTestId('desktop-agent-step-computer-use').innerText()
-      assert('the step says what it hands over', step.includes('Let Kiro Crew click and type in your apps'), step)
+      assert('Computer Use: a state, no button', (await page.getByTestId('desktop-agent-needs-computer-use').innerText()) === 'Needs Computer Use')
       assert('no switch to find', (await page.getByTestId('desktop-agent-show-switch').count()) === 0)
       assert('shortcut Off', (await page.getByTestId('desktop-agent-shortcut-off').innerText()) === 'Off')
       assert('shortcut: Turn on shortcut', (await page.getByTestId('desktop-agent-shortcut-turn-on').innerText()) === 'Turn on shortcut')
@@ -486,20 +484,7 @@ const SETTINGS_FRAMES = [
         const tip = await page.getByTestId(`permissions-hint-${grant}`).getByRole('button', { name: 'More information' }).getAttribute('title')
         assert(`${grant}: an info tip on its name`, tip === GRANT_HINT[grant], tip)
       }
-      assert('renamed switch', (await page.getByTestId('desktop-agent-card').innerText()).includes('Screenshots from Ask Kiro Crew requests'))
-    },
-  },
-  {
-    name: 'setup-card-screenshots-tip', tab: 'computer-use',
-    bridge: { mic: 'not-determined' },
-    act: async page => {
-      const row = page.getByTestId('desktop-agent-card').locator('[data-settings-hint]').first()
-      await row.hover()
-      await page.getByRole('tooltip').first().waitFor({ timeout: 5_000 })
-    },
-    check: async page => {
-      const tip = (await page.getByRole('tooltip').first().innerText()).trim()
-      assert('the tip says how it differs from Attach screenshots', tip.includes('Attach screenshots') && tip.includes('Ask Kiro Crew'), tip)
+      assert('renamed switch', (await page.getByTestId('desktop-agent-card').innerText()).includes('Screenshots in Ask Kiro Crew'))
     },
   },
   {
@@ -611,9 +596,7 @@ const SETTINGS_FRAMES = [
     bridge: { config: { enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true }, grants: GRANTED },
     config: { enabled: true, permissions: { accessibility: 'granted', screen_recording: 'granted', responsible: { kind: 'app', name: 'Kiro Crew' } } },
     check: async page => {
-      for (const id of ['desktop-agent-step-computer-use', 'desktop-agent-step-mic']) {
-        assert(`${id} done`, await isDone(page, id))
-      }
+      assert('mic done', await isDone(page, 'desktop-agent-step-mic'))
       for (const grant of ['accessibility', 'screen_recording']) {
         assert(`${grant} allowed`, (await page.getByTestId(`permissions-row-${grant}`).getAttribute('data-view')) === 'on')
       }
