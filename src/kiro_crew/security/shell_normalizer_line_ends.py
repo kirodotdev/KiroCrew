@@ -25,7 +25,13 @@ def _mid_bareword(text: str, at: int) -> bool:
     j = at - 1
     while j >= 0 and text[j] in _BAREWORD:
         j -= 1
-    return j < at - 1 and (j < 0 or text[j] in _TOKEN_START)
+    # The word must start like an argument word: ``=``, ``+`` or ``-`` there is an
+    # operator (``$a =#``, ``+=#``), after which PowerShell does start a comment.
+    return (
+        j < at - 1
+        and (j < 0 or text[j] in _TOKEN_START)
+        and (text[j + 1].isalnum() or text[j + 1] in "_./\\")
+    )
 
 
 def _here_opens(text: str, at: int) -> bool:

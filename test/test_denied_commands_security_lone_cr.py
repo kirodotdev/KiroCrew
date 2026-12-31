@@ -113,6 +113,9 @@ def test_a_carriage_return_inside_a_powershell_string_stays_data_on_windows(
         f'echo "${{"}}"\r{_PRODUCT} stop # "',
         f'echo ${{a`}}"}}\r{_PRODUCT} stop # "',
         f'echo $a#"\r{_PRODUCT} stop # "',
+        f'$a =#"\r{_PRODUCT} stop # "',
+        f'$a +=#"\r{_PRODUCT} stop # "',
+        f'echo -#"\r{_PRODUCT} stop # "',
     ],
     ids=[
         "subexpression",
@@ -124,6 +127,9 @@ def test_a_carriage_return_inside_a_powershell_string_stays_data_on_windows(
         "braced-variable-in-string",
         "braced-variable-escaped-brace",
         "hash-after-a-variable",
+        "hash-after-assignment",
+        "hash-after-compound-assignment",
+        "hash-after-a-dash",
     ],
 )
 def test_a_carriage_return_powershell_runs_past_is_a_statement_end_on_windows(
