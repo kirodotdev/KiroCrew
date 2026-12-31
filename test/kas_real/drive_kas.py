@@ -43,7 +43,8 @@ TURN_S = float(os.environ.get("KAS_E2E_TURN_S", "120"))
 STEP_S = 180.0
 KILL_S = 60.0
 #: ``plain`` (one turn, no user config), ``stdio-env`` (scenario_env.py),
-#: ``load`` (turn one, a session load in a new engine, then the stdio-env turn), or
+#: ``load`` (turn one, a session load in a new engine, then the stdio-env turn),
+#: ``registry`` (registry mode, scenario_registry.py), or
 #: ``oauth`` (a remote server's sign-in, scenario_oauth.py).
 SCENARIO = os.environ.get("KAS_E2E_SCENARIO", "plain")
 
@@ -58,6 +59,8 @@ def refuse_a_real_home() -> None:
         WORK,
         ROOT / "engine-wrap",
         ROOT / "out.json",
+        ROOT / "tls" / "registry-cert.pem",
+        ROOT / "tls" / "registry-key.pem",
         Path(os.environ["KIRO_HOME"]) / "settings" / "mcp.json",
     )
 
@@ -68,18 +71,20 @@ def tools_lists(name: str) -> int:
     return log.read_text(encoding="utf-8").count('"ev": "listed"') if log.exists() else 0
 
 
-async def wait_for_server(name: str, seen: int = 0) -> bool:
-    """Until server *name* answers a ``tools/list`` past the *seen* earlier ones."""
+async def _until(check) -> bool:
+    """Whether *check* turns true within the fallback bound."""
     from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
-    def listed() -> bool:
-        return tools_lists(name) > seen
-
     try:
-        await async_wait_until(listed, timeout=FALLBACK_TIMEOUT_SECS, off_loop=True)
+        await async_wait_until(check, timeout=FALLBACK_TIMEOUT_SECS, off_loop=True)
     except AssertionError:
         return False
     return True
+
+
+async def wait_for_server(name: str, seen: int = 0) -> bool:
+    """Until server *name* answers a ``tools/list`` past the *seen* earlier ones."""
+    return await _until(lambda: tools_lists(name) > seen)
 
 
 async def _prompt(handle, prompt: str, seen: dict, prefix: str = "") -> None:
@@ -110,7 +115,13 @@ async def _kill(runtime, seen: dict, key: str = "shutdown_error") -> None:
         seen[key] = repr(exc)[:300]
 
 
-async def one_turn(prompt: str, server: str | None) -> dict:
+def _report(handle) -> dict:
+    """The session's MCP report after a turn, so the engine's status frames are in it."""
+    report = handle.mcp_session_report()
+    return {"mcp_registry_dropped": sorted(report.registry_dropped), "mcp_report": report.payload()}
+
+
+async def one_turn(prompt: str, server: str | None, ready=None) -> dict:
     """One prompt through ``AcpRuntime``, the driver KAS sessions run on."""
     import drive as probe  # noqa: E402 - harness_probe/drive.py, same argv contract
 
@@ -125,7 +136,11 @@ async def one_turn(prompt: str, server: str | None) -> dict:
         )
         if server is not None:
             seen["server_listed"] = await wait_for_server(server)
+        if ready is not None:
+            seen["servers_ready"] = await _until(lambda: ready(handle))
         await _prompt(handle, prompt, seen)
+        if SCENARIO == "registry":
+            seen.update(_report(handle))
     finally:
         await _kill(runtime, seen)
     return seen
@@ -204,8 +219,10 @@ def main() -> None:
     import engine_root
     import fake_service
     import oauth_fake
+    import registry_fake
     import scenario_env
     import scenario_oauth
+    import scenario_registry
 
     from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
     from kiro_crew.testing.fake_kas_engine import seed_placeholder_sign_in
@@ -222,6 +239,13 @@ def main() -> None:
         server, responder = scenario_env.SERVER, scenario_env.responder
     elif SCENARIO == "oauth":
         fake, redirect = oauth_fake.OAuthFake(), ""
+    elif SCENARIO == "registry":
+        registry = registry_fake.RegistryFake(
+            [scenario_registry.SERVER, *scenario_registry.CREW_SERVERS]
+        )
+        registry.start(ROOT / "tls")
+        scenario_registry.write_config(Path(os.environ["KIRO_HOME"]), LOGS)
+        prompt, server, responder = scenario_registry.PROMPT, None, scenario_registry.responder
     elif SCENARIO != "plain":
         raise SystemExit(f"unknown KAS_E2E_SCENARIO {SCENARIO!r}")
     service = fake_service.FakeService(
@@ -234,14 +258,28 @@ def main() -> None:
         ],
         responder=responder,
         watch=value.encode("utf-8"),
+        answers=(
+            {"GetProfile": scenario_registry.profile_answer(registry.catalog_url)}
+            if SCENARIO == "registry"
+            else None
+        ),
     )
     try:
         engine = engine_root.installed(Path(os.environ[engine_root.ENGINE_ROOT_ENV]))
         if engine is None:
             raise RuntimeError(f"no pinned engine under ${engine_root.ENGINE_ROOT_ENV}")
         url = service.start()
-        seed_placeholder_sign_in(Path(os.environ["KIROCREW_HOME"]))
-        wrap = engine_root.wrapper_root(engine, ROOT / "engine-wrap", url, NET_NODE)
+        if SCENARIO == "registry":
+            from kiro_crew import kas_registry_loopback
+
+            scenario_registry.seed_organization_sign_in(Path(os.environ["KIROCREW_HOME"]))
+            # The stand-in for a gateway holding the registry loopback listener.
+            kas_registry_loopback.set_listening(True)
+            extra_ca = registry.cert
+        else:
+            seed_placeholder_sign_in(Path(os.environ["KIROCREW_HOME"]))
+            extra_ca = None
+        wrap = engine_root.wrapper_root(engine, ROOT / "engine-wrap", url, NET_NODE, extra_ca)
         os.environ[BUNDLED_KAS_DIR_ENV] = str(wrap)  # flake-ok: a driver process of its own
         os.environ["CLOUD_CONFIG_ENDPOINT"] = url  # flake-ok: a driver process of its own
         out["sandbox_stand_in"] = probe.stand_in_for_the_sandbox()
@@ -254,7 +292,8 @@ def main() -> None:
         elif SCENARIO == "load":
             turns = two_turns_across_a_load(LOAD_FIRST, scenario_env.PROMPT, server)
         else:
-            turns = one_turn(prompt, server)
+            ready = scenario_registry.ready(registry) if SCENARIO == "registry" else None
+            turns = one_turn(prompt, server, ready)
         out.update(asyncio.run(turns))
         out["ok"] = True
     except BaseException as exc:  # noqa: BLE001 - the test reports it
@@ -264,6 +303,8 @@ def main() -> None:
         service.stop()
         if SCENARIO == "oauth":
             fake.stop()
+        if SCENARIO == "registry":
+            registry.stop()
     out["operations"] = service.operations()
     out["unknown"] = service.unknown()
     out["unexpected"] = service.unexpected()
@@ -280,6 +321,8 @@ def main() -> None:
         )
     if SCENARIO == "oauth":
         out.update(scenario_oauth.findings(fake, redirect, Path(os.environ["KIROCREW_HOME"])))
+    if SCENARIO == "registry":
+        out.update(scenario_registry.findings(registry, service.calls, LOGS))
     if SCENARIO in ("stdio-env", "load"):
         out.update(scenario_env.findings(value, service.calls, ROOT))
     (ROOT / "out.json").write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")

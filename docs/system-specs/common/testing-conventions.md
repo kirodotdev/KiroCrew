@@ -6258,6 +6258,35 @@ the run rather than loosening a race. And its failure message quotes the elapsed
 and the last state the wait observed. It bounds a broken run; it never decides a passing
 one, so it is never the thing a fix tunes.
 
+**A loop that waits for a task set to empty must yield on every pass.** A task leaves a
+`task.add_done_callback(tasks.discard)` set one event loop pass after it finishes. On
+Python 3.12, awaiting a `gather` whose tasks are all done does not yield, also through
+`asyncio.wait_for`, and neither does awaiting one finished task. So a loop that starts in
+that gap never gives the callback its turn and spins forever. No `asyncio` timeout can
+end it, because the loop itself never runs; only pytest-timeout does (#63211,
+`Timeout >180.0s` on macOS shards).
+
+```python
+# WRONG: hangs when every task is done and still in the set
+while tasks:
+    await asyncio.gather(*list(tasks))
+
+# RIGHT: gather everything in the set, then yield
+while tasks:
+    await asyncio.gather(*list(tasks))
+    await asyncio.sleep(0)  # let the discard callbacks run
+
+# ONLY when the test observes task failures some other way
+while pending := [t for t in tasks if not t.done()]:
+    await asyncio.gather(*pending)
+```
+
+The second form leaves out a task that failed before the wait started, so its exception
+never reaches the test. Prefer the first.
+
+`kiro_crew.testing.wait.await_until(asyncio.gather(*tasks))` also yields: it waits
+through `asyncio.wait`.
+
 ### 7. Data order and timestamp ties
 
 Two records written back to back can carry the SAME stamp, and two directory entries or

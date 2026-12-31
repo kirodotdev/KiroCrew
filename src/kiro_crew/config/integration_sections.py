@@ -464,10 +464,12 @@ class ExternalRegistryConfig:
 class McpResourceSubscriptionsConfig:
     """``mcp_gateway.resource_subscriptions``: sessions holding MCP resource subscriptions.
 
-    ``rfc-mcp-resource-subscriptions.md`` §4.6 and §4.8. ``enabled`` decides at
-    broker start whether the service runs at all, so it needs a restart; a
-    subscribe also reads it per call, so turning it off refuses the next one at
-    once. ``max_pinned_backends`` is read per call from the live snapshot.
+    ``rfc-mcp-resource-subscriptions.md`` §4.6 and §4.8. ``enabled`` starts and
+    stops the service on the broker that runs it, or with none for remote
+    subscriptions alone (:mod:`kiro_crew.dashboard.mcp_subscription_switches`); a
+    subscribe also reads it per call, so turning it off refuses the next one at once.
+    A running service takes a new ``wake_window_secs`` and ``wakes_per_day`` in place.
+    ``max_pinned_backends`` is read per call from the live snapshot.
     """
 
     enabled: bool = field(
@@ -476,11 +478,9 @@ class McpResourceSubscriptionsConfig:
             "Resource Subscriptions",
             "Let a session keep an MCP resource subscription after its kiro-cli "
             "exits. Kiro Crew then holds one gateway connection per session and "
-            "server for it. Off, every subscribe is refused and stored "
-            "subscriptions are not resumed. Takes effect after a restart; a "
-            "subscribe made after turning it off is refused at once. Default "
-            "False -- opt-in.",
-            restart=True,
+            "server for it. Off, every subscribe is refused and the holders stop; "
+            "stored subscriptions are kept and resumed when it is turned on again. "
+            "Default False -- opt-in.",
         ),
     )
     event_service: bool = field(
@@ -491,9 +491,10 @@ class McpResourceSubscriptionsConfig:
             "durable inbox instead of straight into the chat, so a wake that is "
             "owed or waiting survives a gateway restart. Needs Resource "
             "Subscriptions on and the chat wake inbox (channel_servers.wakes) set. "
-            "A wake keeps today's rights. Takes effect after a restart. "
+            "A wake keeps today's rights. A change restarts resource subscriptions "
+            "alone. "
             "Default False -- opt-in.",
-            restart=True,
+            component="mcp_subscriptions",
         ),
     )
     max_pinned_backends: int = field(
@@ -515,9 +516,7 @@ class McpResourceSubscriptionsConfig:
             "Seconds a subscription's updates are folded into one wake. 0 removes "
             "the coalescing delay; text past the per-wake size limit is still "
             "folded, with a dropped-text notice. At most 86400 (one day); a larger "
-            "value is ignored. Read when the gateway starts, so a change takes "
-            "effect after a restart. Default 60.",
-            restart=True,
+            "value is ignored. A window already open keeps its length. Default 60.",
         ),
     )
     wakes_per_day: int = field(
@@ -525,9 +524,7 @@ class McpResourceSubscriptionsConfig:
         metadata=_meta(
             "Wakes Per Day",
             "How many wakes one subscription may deliver per UTC day before it "
-            "pauses until the next day. 0 means no daily limit. Read when the "
-            "gateway starts, so a change takes effect after a restart. Default 48.",
-            restart=True,
+            "pauses until the next day. 0 means no daily limit. Default 48.",
         ),
     )
     remote_enabled: bool = field(
@@ -543,9 +540,10 @@ class McpResourceSubscriptionsConfig:
             "never uses the chats' own sign-in. A server with neither is refused "
             "(not_signed_in). Needs Resource Subscriptions on; no stdio MCP server "
             "has to be routed through the gateway. "
-            "Takes effect after a restart; a subscribe made after turning it off "
+            "A change restarts resource subscriptions alone; a subscribe "
+            "made after turning it off "
             "is refused at once. Default False -- opt-in.",
-            restart=True,
+            component="mcp_subscriptions",
         ),
     )
 
@@ -599,7 +597,7 @@ class McpGatewayConfig:
             "mismatch, so every forwarded key is one all co-tenants of that "
             "backend declared identically. Turn it OFF to make an env-declaring "
             "server run unwrapped (no stub, no pooling) instead.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     socket_path: str = field(
@@ -610,7 +608,7 @@ class McpGatewayConfig:
             "$KIROCREW_HOME/mcp-gateway/gateway.sock. A unix socket at this path "
             "on POSIX; on Windows the path is not created, it only derives the "
             "named-pipe name and locates the lock file beside it.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     overlay_dir: str = field(
@@ -620,7 +618,7 @@ class McpGatewayConfig:
             "Directory of rewritten agent JSON. Broker stubs from these specs are "
             "injected into each kiro-cli session via ACP session/new. "
             "Empty -> $KIROCREW_HOME/mcp-gateway/agents.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     idle_timeout_secs: int = field(
@@ -629,8 +627,8 @@ class McpGatewayConfig:
             "Idle Timeout",
             "Seconds a refcount=0 MCP backend is kept before drain. Sizes the "
             "daemon's idle sweeper at startup, so it rides the broker's command "
-            "line and a change needs a broker restart.",
-            restart=True,
+            "line and a change restarts the shared MCP servers.",
+            component="mcp_broker",
         ),
     )
     resolve_once_refresh_hours: int = field(
@@ -662,7 +660,7 @@ class McpGatewayConfig:
             "agents with ~S servers each need N*S slots. Bounded by design: idle "
             "backends drain after idle_timeout_secs, so steady-state RAM tracks real "
             "concurrency, not this ceiling.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     spawn_concurrency_initial: int = field(
@@ -677,7 +675,7 @@ class McpGatewayConfig:
             "This is the starting value the adaptive controller moves between "
             "spawn_concurrency_min and spawn_concurrency_max. Distinct from "
             "max_backends, which bounds how many backends stay RESIDENT.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     spawn_concurrency_min: int = field(
@@ -686,7 +684,7 @@ class McpGatewayConfig:
             "Spawn Concurrency Floor",
             "Lowest value the adaptive controller may cut spawn concurrency to "
             "under host pressure. At least 1: something always makes progress.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     spawn_concurrency_max: int = field(
@@ -699,7 +697,7 @@ class McpGatewayConfig:
             "agent.subagent_auto_max when that is 0) when it is higher, so a "
             "fan-out the subagent cap admits is not queued behind backend "
             "initializations.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     spawn_queue_wait_secs: int = field(
@@ -718,7 +716,7 @@ class McpGatewayConfig:
             "constant to wait longer. A spent wait is reported to the session as a "
             "typed error naming the class and a retry hint, never as a crashed "
             "server.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     initialize_timeout_secs: int = field(
@@ -734,7 +732,7 @@ class McpGatewayConfig:
             "The effective deadline is floored at 90 seconds (a cold-start "
             "floor, the time a chat waits for a starting server): a configured "
             "value below it is lifted, a value above it is used as is.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     host_budget_max_procs: int = field(
@@ -746,7 +744,7 @@ class McpGatewayConfig:
             "broker cannot serve it, charged identically. 0 (default) derives it "
             "from this machine's memory (total RAM, or a container's memory limit "
             "when lower) at about 150 MB per backend, never below max_backends.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     host_budget_max_rss_mb: int = field(
@@ -755,7 +753,7 @@ class McpGatewayConfig:
             "Host Budget: Memory (MiB)",
             "Ceiling on the summed per-backend memory estimate the broker admits. "
             "0 (default) leaves memory to the process ceiling above.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     host_budget_max_fds: int = field(
@@ -765,7 +763,7 @@ class McpGatewayConfig:
             "Ceiling on the file descriptors the broker itself holds for backends "
             "(three pipes each). 0 (default) derives it from the broker's own "
             "open-file limit, leaving room for stub connections.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     stub_servers: list[str] = field(
@@ -780,7 +778,7 @@ class McpGatewayConfig:
             "broker, and an empty list means no broker runs at all. Whether "
             "stubbed servers SHARE one backend is the separate global switch "
             "(mcp_gateway.enabled). Managed from MCP Management.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     poolable_servers: list[str] = field(
@@ -793,7 +791,7 @@ class McpGatewayConfig:
             "so migrating it to the stub set preserves its behaviour. There is no "
             "per-server sharing switch any more — sharing is global over the "
             "stub set.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     stub_overrides: dict[str, bool] = field(
@@ -809,7 +807,7 @@ class McpGatewayConfig:
             "without pinning yourself to today's roster. Written by MCP "
             "Management when a toggle disagrees with the roster, and dropped "
             "again when you toggle it back to agree. Empty by default.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     cwd_use: dict[str, str] = field(
@@ -828,7 +826,7 @@ class McpGatewayConfig:
             "not_used, uses a secret:// reference, or the edition lists it; "
             "then the usual rules apply. "
             "A server missing here is unanswered. Written by MCP Management.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     cwd_use_launch: dict[str, str] = field(
@@ -840,7 +838,7 @@ class McpGatewayConfig:
             "with a different command or arguments, MCP Management asks the "
             "working-folder question again before routing it. An answer with no "
             "entry here keeps working as given. Written by MCP Management.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     #: The roster EXACTLY as the file states it, carried so a full-file rewrite
@@ -891,7 +889,7 @@ class McpGatewayConfig:
             "AWS_SECRET*, AWS_SESSION*, SSH_AUTH_SOCK*, GNUPGHOME*, "
             "GIT_ASKPASS*) are ignored here — that scrub is a separate, broader "
             "guard this setting does not lift. Empty by default.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     prewarm_count: int = field(
@@ -907,7 +905,7 @@ class McpGatewayConfig:
             "socket. A pool key has no channel dimension, so a prewarmed backend "
             "is reused by every later matching new-chat on any channel. 0 (default) "
             "disables prewarming — no hot-key file is read or written.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     keep_alive_servers: list[str] = field(
@@ -924,7 +922,7 @@ class McpGatewayConfig:
             "upgraded, only the build a chat reached last is kept; its older builds "
             "drain after idle_timeout_secs. The max_backends cap and a "
             "credential-file change can still restart it. Empty by default.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     read_buffer_limit_bytes: int = field(
@@ -934,7 +932,7 @@ class McpGatewayConfig:
             "Maximum bytes for a single MCP response line before asyncio drops it. "
             "Default 64 MiB. Responses exceeding this are fast-failed with -32000. "
             "Env override: KIROCREW_MCP_READ_LIMIT.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     response_spill_threshold_bytes: int = field(
@@ -946,7 +944,7 @@ class McpGatewayConfig:
             "a file path marker. Default 256 KiB. Set 0 to disable spilling. "
             "Env override: KIROCREW_MCP_SPILL_THRESHOLD. Read by the MCP broker "
             "when it starts, like every other field of this section.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     resource_subscriptions: McpResourceSubscriptionsConfig = field(
@@ -1001,10 +999,10 @@ class McpConfig:
             "everywhere. They also join the PATH of the broker daemon and every "
             "pooled MCP backend it spawns, so a wrapper script found here can "
             "exec a bare tool name; the daemon reads this when it starts, so a "
-            "change reaches it only once it is replaced. They do NOT join the "
+            "change restarts the shared MCP servers. They do NOT join the "
             "search for the agent runtime itself, which must not be shadowable "
             "by a configured directory.",
-            restart=True,
+            component="mcp_broker",
         ),
     )
     honour_auto_approve: bool = field(
@@ -1021,10 +1019,9 @@ class McpConfig:
             "own tool gate never runs for it. Turn this OFF to drop every verb no "
             "server spec declares, which puts those tools back through the gate. A "
             "governance ceiling strips the key whatever this says, and a verb a spec "
-            "declares is kept either way. Applies at restart, when the spec is "
-            "rebuilt, so a change does not retract or restore a grant already in the "
-            "file.",
-            restart=True,
+            "declares is kept either way. A change rewrites the agent config at "
+            "once; an open chat that applies MCP changes live takes it at its next "
+            "message.",
         ),
     )
     protect_kiro_permission_rules: bool = field(
@@ -1528,8 +1525,8 @@ class TunnelConfig:
             "person by the part before the @ when the relay sent no name. The whole "
             "domain must match, ignoring case, so a subdomain or a longer domain keeps "
             "the full address. Empty (the default) labels everyone by their full "
-            "address. Display only: it never changes who a person is or what they may do.",
-            restart=True,
+            "address. Display only: it never changes who a person is or what they may do. "
+            "A change labels the next request.",
         ),
     )
     relay_viewer_enabled: bool = field(

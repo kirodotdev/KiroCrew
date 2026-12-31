@@ -14,7 +14,7 @@ using. Its ``computer_*`` calls go through the same chokepoint as any other chat
   desktop caller unless the keystone ``desktop_agent_screenshots`` leaf is a literal
   ``true``;
 * :func:`approval_declined`: a desktop session's approval request is declined at once
-  when its run is not running or paused;
+  when its run is not running, paused or set aside at a card;
 * :func:`calling` and :func:`call_attested`: whether the call running on this thread
   came with an attested key, for the observation ceiling, which is asked by key alone.
 
@@ -173,18 +173,20 @@ def approval_declined(session_key: str) -> bool:
     *session_key* is the session the chat runner asks for, which the gateway named
     itself, so it is read as attested (:func:`desktop_caller`). ``False`` for a caller
     that is not a desktop caller. A desktop caller's request is asked only while the
-    run is running or paused for its own desktop chat; once the run is stopped or has
-    ended, or is another chat's, it is declined, and so it is when the hold cannot be
-    read.
+    run is running or paused for its own desktop chat, or is set aside at a card
+    (``Hold.is_aside``); once the run is stopped or has ended, or is another chat's, it is
+    declined, and so it is when the hold cannot be read.
     """
     caller = desktop_caller(session_key, attested=True)
     if not caller.desktop:
         return False
     try:
+        root = caller.root
+        if hold.get_hold().is_aside(root):
+            return False
         run = hold.get_hold().snapshot()
         if run.state not in (hold.RUN_RUNNING, hold.RUN_PAUSED):
             return True
-        root = caller.root
         return not (bool(run.session_key) and isinstance(root, str) and root == run.session_key)
     except Exception:
         logger.debug("desktop agent approval check failed", exc_info=True)

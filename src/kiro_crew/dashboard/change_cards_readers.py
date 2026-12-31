@@ -1439,6 +1439,14 @@ async def read_context(
         return {"next_run_at": when, "timezone": zone}
     if kind == catalog.KIND_CREWMATE_CAPABILITIES:
         from kiro_crew.agent_capabilities import CapabilityError
+        from kiro_crew.dashboard.handlers.agent_capabilities import (
+            broker_restart_rows,
+            proposed_routed,
+        )
+
+        def _broker_restart_rows(member: str, body: dict) -> list:
+            return broker_restart_rows(proposed_routed(member, body))
+
         from kiro_crew.dashboard.handlers.member_capability_catalog import masks_unresolved
 
         if masks_unresolved(p):
@@ -1491,6 +1499,9 @@ async def read_context(
             # A crewmate on its own file: the edit reaches its worker only, never
             # the conductor its chat runs on (``mate_worker``).
             "worker_kit": result.get("mode") == "mate",
+            # Whether the press restarts the shared MCP servers for every chat.
+            "broker_restart": result.get("mode") == "mate"
+            and bool(await asyncio.to_thread(_broker_restart_rows, p["member"], body)),
         }
     if kind == catalog.KIND_TEMPLATE_UPDATE:
         from kiro_crew.config.loader import KiroCrewConfig

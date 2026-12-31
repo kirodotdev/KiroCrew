@@ -867,8 +867,45 @@ def test_crew_declares_it_checks_auto_approvals_only_on_an_opted_in_process(back
     caps = afm.with_checks_auto_approvals(KAS_CLIENT_CAPABILITIES, backend, own)
     assert ("checksAutoApprovals" in caps["_meta"]["kiro"]) is declared
     assert caps["_meta"]["kiro"]["approveForMeOption"] is True
+    settings = dict(caps["_meta"]["kiro"]["settings"])
+    asks = {"breakerConsecutiveSteps": 0, "breakerTotalBlocks": 0}
+    assert settings.pop("approveForMe", None) == (asks if declared else None)
+    assert settings == KAS_CLIENT_CAPABILITIES["_meta"]["kiro"]["settings"]
     assert repr(KAS_CLIENT_CAPABILITIES) == before
     assert "checksAutoApprovals" not in KAS_CLIENT_CAPABILITIES["_meta"]["kiro"]
+
+
+_FLAG = "Kiro's safety check flagged this: It sends a message."
+
+
+@pytest.mark.parametrize(
+    "note, line",
+    [
+        ({"decision": "prompt", "reason": _FLAG}, _FLAG),
+        ({"decision": "prompt", "reason": " Worded in a new way\n"}, "Worded in a new way"),
+        ({"decision": "prompt"}, "Kiro's safety check flagged this."),
+        ({"decision": "prompt", "reason": 3}, "Kiro's safety check flagged this."),
+        # Cut at the end of a sentence, and one that has none in reach is not shown.
+        ({"decision": "prompt", "reason": "x " * 400}, "Kiro's safety check flagged this."),
+        ({"decision": "prompt", "reason": "It sends. " * 80}, "It sends. " * 58 + "It sends."),
+        ({"decision": "prompt", "reason": "Kiro couldn't approve. Access was denied."}, ""),
+        ({"decision": "allow", "reason": _FLAG}, ""),
+        ("prompt", ""),
+        (None, ""),
+    ],
+)
+def test_a_flagged_call_is_told_from_one_with_no_verdict(note, line):
+    params = {"_meta": {"kiro": {"trustClassifier": note}}} if note is not None else {}
+    assert afm.flagged_reason(params) == line
+
+
+def test_a_credential_in_the_note_goes_before_the_note_is_cut():
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    key = github_classic(seed=130)
+    note = {"decision": "prompt", "reason": f"{_FLAG} {'x' * (585 - len(_FLAG))} {key} and more"}
+    line = afm.flagged_reason({"_meta": {"kiro": {"trustClassifier": note}}})
+    assert line.startswith(_FLAG) and key[:8] not in line and len(line) <= 600
 
 
 def test_the_runtime_handshake_adds_the_declaration_from_its_own_env():
@@ -896,12 +933,18 @@ def test_the_verdict_is_read_only_off_a_kas_request(kas):
                 {"optionId": "a", "kind": "allow_once", "name": "Allow"},
                 {"optionId": "r", "kind": "reject_once", "name": "Reject"},
             ],
-            "_meta": {"kiro": {"autoApproval": {"decision": "allow", "by": "classifier"}}},
+            "_meta": {
+                "kiro": {
+                    "autoApproval": {"decision": "allow", "by": "classifier"},
+                    "trustClassifier": {"decision": "prompt", "reason": _FLAG},
+                }
+            },
         },
     )
     event, _ = build_permission_event(msg, kas_consent_meta=kas)
     assert event is not None
     assert event.kas_auto_approval == ("classifier" if kas else "")
+    assert event.kas_flagged == (_FLAG if kas else "")
 
 
 @pytest.mark.parametrize(
@@ -1127,6 +1170,10 @@ def _afm_turn(
     tool_kind: str = "execute",
     confirm: tuple[str, ...] = (),
     tool_name: str = "",
+    by: str = "classifier",
+    flagged: str = "",
+    allow: tuple[str, ...] = (),
+    **slot: Any,
 ):
     import asyncio
 
@@ -1147,7 +1194,9 @@ def _afm_turn(
         # place once the prompt is built (the harness runs with no builder).
         from kiro_crew.hooks import HookManager, HooksConfig
 
-        hooks = HookManager(HooksConfig(confirm_tools=list(confirm)))
+        hooks = HookManager(
+            HooksConfig(confirm_tools=list(confirm), auto_approve_tools=list(allow))
+        )
         ctx.state.context_builder = SimpleNamespace(hooks=hooks)
 
     prompt = AcpEvent(
@@ -1156,15 +1205,103 @@ def _afm_turn(
         title=title,
         tool_kind=tool_kind,
         tool_name=tool_name,
-        kas_auto_approval="classifier",
+        kas_auto_approval=by,
+        kas_flagged=flagged,
     )
     done = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
     return asyncio.run(
         run_turn(
             TurnScript(events=[Do(_hooks), prompt, done], answers={"req-afm-1": UNANSWERED}),
-            slot=SlotSpec(),
+            slot=SlotSpec(**slot),
         )
     )
+
+
+@pytest.mark.parametrize("by", ["", "classifier"])
+def test_no_rule_answers_a_call_the_engine_flagged(monkeypatch, by):
+    """The person's own auto-approve list and a verdict beside the flag both leave the
+    call to a card, and the chat shows the engine's line."""
+    call = {"title": "notes_send", "tool_kind": "other", "allow": ("notes_send",)}
+    assert _afm_turn(monkeypatch, owner_ok=True, by="", **call).approval_cards == []
+
+    record = _afm_turn(monkeypatch, owner_ok=True, by=by, flagged=_FLAG, **call)
+
+    (card,) = record.approval_cards
+    assert '"safety_flag_reason": "It sends a message."' in card["cls"]
+    assert [r["content"] for r in record.rows("system")].count(_FLAG) == 1
+    reasons = [(r.get("metadata") or {}).get("reason") for r in record.audits()]
+    assert "kas_safety_check" in reasons and "approve_for_me" not in reasons
+
+
+def test_a_flag_shows_its_line_also_beside_another_hold(monkeypatch):
+    async def _another(*_a: Any, **_k: Any) -> str:
+        return "web_fetch"
+
+    monkeypatch.setattr("kiro_crew.person_ask.needs_person", _another)
+    record = _afm_turn(monkeypatch, owner_ok=True, by="", flagged=_FLAG)
+
+    (card,) = record.approval_cards
+    assert '"safety_flag_reason": "It sends a message."' in card["cls"]
+    assert _FLAG in [r["content"] for r in record.rows("system")]
+
+
+def test_a_flagged_card_offers_trust_for_the_chat_and_no_other_grant():
+    from kiro_crew.dashboard import always_allow_tool
+    from kiro_crew.dashboard.chat_turn import override_card
+
+    offers = dict.fromkeys(
+        (*override_card._STANDING_GRANT_FIELDS, *always_allow_tool.CARD_FIELDS), "1"
+    )
+    meta = {**offers, "full_command": "rm notes", "tool_title": "rm notes"}
+    override_card._flagged_card_meta(meta)
+    # A client that takes ``full_command`` for an offer (the Mochi panel) finds none.
+    assert meta == {"trust_grantable": "1", "shown_command": "rm notes", "tool_title": "rm notes"}
+
+
+@pytest.mark.parametrize("other", ["", "web_fetch"])
+def test_the_grants_go_whatever_else_holds_the_card(monkeypatch, other):
+    """A shell call the person could else trust by its command."""
+
+    async def _another(event: Any, **_k: Any) -> str:
+        from kiro_crew import person_ask
+
+        return other or (person_ask.FLAG_TERM if person_ask.flagged(event) else "")
+
+    monkeypatch.setattr("kiro_crew.person_ask.needs_person", _another)
+    record = _afm_turn(monkeypatch, owner_ok=True, by="", flagged=_FLAG)
+    (card,) = record.approval_cards
+    assert '"trust_grantable": "1"' in card["cls"]
+    for offer in ("trust_command_grantable", "base_command", "full_command", "is_read_only"):
+        assert f'"{offer}"' not in card["cls"], offer
+
+
+def test_a_card_that_relays_a_flagged_request_says_so_and_not_why():
+    from kiro_crew.dashboard.slot_projection import _card_marks
+
+    marks = _card_marks({"safety_flagged": "1", "safety_flag_reason": "It sends."}, str)
+    assert marks == {"safety_flagged": "1"}
+    assert _card_marks({}, str) == {}
+
+
+@pytest.mark.parametrize("mode", ["trust", "yolo"])
+def test_trust_and_yolo_still_answer_a_flagged_call(monkeypatch, mode):
+    """As a first AWS use: on a turn that follows the chat's mode."""
+    follows = "kiro_crew.dashboard.grant_answers.turn_follows_chat_mode"
+    monkeypatch.setattr(follows, lambda _slot: True)
+    record = _afm_turn(monkeypatch, owner_ok=False, by="", flagged=_FLAG, **{mode: True})
+    assert record.approval_cards == []
+
+
+def test_a_surface_with_nobody_to_ask_holds_a_flagged_call():
+    import asyncio
+
+    from kiro_crew import person_ask
+
+    event = SimpleNamespace(kas_flagged=_FLAG, title="notes_send", tool_input="")
+    phrases = asyncio.run(person_ask.held_phrases(event))
+    assert phrases == [person_ask.FLAG_HELD_PHRASE]
+    assert person_ask.headless_reason(phrases) == "kas_safety_check_headless"
+    assert person_ask.held_past_trust(phrases) == []
 
 
 def test_the_verdict_approves_a_call_after_crews_checks(monkeypatch):

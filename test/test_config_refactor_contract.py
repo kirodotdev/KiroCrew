@@ -227,6 +227,7 @@ workspace_root write_config_atomically yolo_duration_to_secs
 # logger; every other config module logs as the loader did, so a relocated
 # warning keeps the record name operators filter on and ``caplog`` tests select.
 _OWN_LOGGER_MODULES = {
+    "kiro_crew.config.component_restart",
     "kiro_crew.config.live",
     "kiro_crew.config.paths",
     "kiro_crew.config.superseded_defaults",

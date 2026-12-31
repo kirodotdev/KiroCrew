@@ -20,6 +20,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.dashboard import tailnet_live
 from kiro_crew.dashboard.origin import check_origin, is_https_request, is_trusted_front_request
 from kiro_crew.dashboard.refresh_tokens import (
     MAX_REFRESH_TTL_SECS,
@@ -963,7 +964,7 @@ async def _verified_peer_key(request: web.Request, claimed_peer_key: str = "") -
     this rotate" cannot answer differently — a rotation admitted here that the
     rebind then could not pin is precisely the gap this pair closes.
     """
-    trust = request.app.get("tailnet_trust")
+    trust = tailnet_live.request_trust(request)
     if not (isinstance(trust, TailnetTrust) and trust.enforces_identity):
         return ""
     try:
@@ -1004,7 +1005,7 @@ async def _rebind_rotated_token_to_peer(
     address change precisely because their rotated token is unbound; that is a
     separate decision and does not belong in a change about phone sessions.
     """
-    trust = request.app.get("tailnet_trust")
+    trust = tailnet_live.request_trust(request)
     if isinstance(trust, TailnetTrust) and trust.enforces_identity:
         peer = await resolve_forwarded_peer(request, trust)
         if peer is not None:

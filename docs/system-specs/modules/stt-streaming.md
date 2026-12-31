@@ -159,8 +159,9 @@ connection. Codex selects the spoken language automatically, so its settings hid
 the language picker rather than offering an ineffective preference.
 
 Neither the gateway nor the user's AWS account keeps dictation audio, and
-**Settings -> Voice** answers "Is my audio kept?" in one line under the provider
-picker, with the detail in its info tip (`pages/settings/SttRetentionNote.tsx`).
+**Settings -> Voice** says where the audio goes in the one line of the provider
+row (`pages/settings/SttRetentionNote.tsx`); the detail is in the user guide
+(`src/kiro_crew/docs/configuration.md`, "Where your audio goes").
 
 - **Gateway.** The live socket never writes PCM to disk. The batch endpoint
   streams an upload to a temp file that its `finally` unlinks on every exit path.
@@ -330,9 +331,10 @@ option is named: where the resolver can read the backing device it reads
 `System default (<device>)` (`components.micSourceMenu.system_default_named`
 in the composer's `MicSourceMenu`, `pages.settings.sttSettings.system_default_named`
 in the Settings picker), both folding Chromium's `default` pseudo-device through
-`selectableMicrophones`/`defaultMicName` in `website/src/hooks/mic.ts`. Under the
-Settings picker a **Test microphone** strip (`website/src/components/MicTestStrip.tsx`)
-opens the selected input, or the system default, and shows its live level through
+`selectableMicrophones`/`defaultMicName` in `website/src/hooks/mic.ts`. Beside the
+Settings picker a **Test** button (`website/src/components/MicTestStrip.tsx`)
+opens the selected input, or the system default, and shows its live level in the
+picker's row through
 an `AnalyserNode` only -- no recorder, upload or transcription -- releasing
 capture on Stop, on a device change, and on unmount.
 

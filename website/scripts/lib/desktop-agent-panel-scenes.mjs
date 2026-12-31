@@ -8,7 +8,8 @@
  * more than 480 by 360, and a click lands on the panel exactly where something is
  * drawn: the round icon and the round pill. Everywhere else in the
  * window it goes to what is behind. `check-nothing-moves` reads each frame a pill comes,
- * changes and goes in, with full and with reduced motion.
+ * changes and goes in, with full and with reduced motion. `check-early-enter` presses Enter
+ * before the window has room for the field.
  */
 import { json } from './stub-dashboard-api.mjs'
 import { LANGS, speakIn } from './desktop-agent-languages.mjs'
@@ -87,6 +88,36 @@ export function panelScenes(kit) {
   const quiet = { unattended: true, ...WAYS }
   const running = { state: RUNNING, running: true, rows: [REQUEST, LAUNCHED, READ, CLICKED], ...quiet }
   const ended = reason => ({ state: 'idle', reason })
+  /** In a session, a phrase and then a noise that the recognizer took for the next one: the reply
+   *  that comes after it is read aloud at once, not after the longest wait. */
+  const noiseThenReply = () => {
+    let asked = 0
+    return {
+      name: 'check-noise-then-reply', shot: false, once: true, state: agentState({}, { speak_replies: true }), streaming: true, view0: 'pill', ...WAYS,
+      routes: (path, route, method) => {
+        if (method === 'POST' && path === '/api/computer-use/desktop-agent/ask') return json(route, { slot: SLOT, session_key: `dashboard:${SLOT}`, stops: 0 }).then(() => true)
+        if (method === 'POST' && path === '/api/voice/synthesize') asked ||= Date.now()
+        return speechPosts(path, route, method)
+      },
+      act: async (page, ctl) => {
+        // A microphone that hears nothing: the fake one beeps, which is a sound to wait for.
+        await page.evaluate(() => { navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream })
+        await listen(page)
+        await sttOpened(page, ctl)
+        ctl.hear('final', { text: 'Add milk to my groceries note' })
+        ctl.hear('endpoint', { complete: true, next_began: true })
+        await page.waitForTimeout(500)
+        ctl.push('chat_message', onSlot(REQUEST))
+        await page.waitForTimeout(2_500)
+        const came = Date.now()
+        ctl.push('chat_chunk', { slot: SLOT, content: 'I added milk to your list.', seq: 1 })
+        ctl.push('chat_done', { slot: SLOT })
+        for (let waited = 0; !asked && waited < 12_000; waited += 100) await page.waitForTimeout(100)
+        console.log('check-noise-then-reply', asked ? `speech asked for ${asked - came} ms after the reply` : 'no speech asked for')
+        assert('the reply is read aloud without the longest wait', asked && asked - came < 2_000, String(asked && asked - came))
+      },
+    }
+  }
   /** A run that ends while nobody looks, and then the pointer on the icon. */
   const looked = (rows, next, ending) => ({
     // The reply comes last: a run whose reply is in reads as over.
@@ -117,6 +148,33 @@ export function panelScenes(kit) {
       await text(page, 'error', line)
     },
   })
+
+  /** The shortcut, two letters and Enter while the window has no room for the field yet: nothing
+   *  goes until the field shows, and then the words go once. */
+  const earlyEnter = () => {
+    const sent = []
+    return {
+      name: 'check-early-enter', shot: false, once: true, state: agentState(), input: 'typing', ...quiet, view0: 'orb',
+      routes: (path, route, method) => {
+        if (method === 'POST' && path === '/api/computer-use/desktop-agent/ask') return json(route, { slot: SLOT, session_key: `dashboard:${SLOT}`, stops: 0 }).then(() => true)
+        if (method === 'POST' && path === '/api/chat') sent.push(route.request().postDataJSON().message)
+        return speechPosts(path, route, method)
+      },
+      act: async page => {
+        sent.length = 0
+        await page.evaluate(() => { window.__desktopAgentFixture.holdsSize = true })
+        await press(page)
+        await page.waitForFunction(() => document.activeElement?.dataset.testid === 'desktop-agent-field', null, { timeout: 10_000 })
+        await page.keyboard.type('ok')
+        await page.keyboard.press('Enter')
+        await page.waitForTimeout(400)
+        assert('the field is not in view yet, and nothing went', (await page.locator('[data-away] [data-testid="desktop-agent-field"]').count()) === 1 && !sent.length, JSON.stringify(sent))
+        await page.evaluate(() => window.__desktopAgentFixture.makeRoom())
+        await page.waitForTimeout(1_000)
+        assert('the words went once the field showed, and once', JSON.stringify(sent) === '["ok"]', JSON.stringify(sent))
+      },
+    }
+  }
 
   return [
     { name: 'panel-rest', state: agentState(), ...quiet, view0: 'orb', check: page => lacks(page, 'field', 'hide', 'run-label', 'stop') },
@@ -323,6 +381,7 @@ export function panelScenes(kit) {
         }
       },
     },
+    earlyEnter(),
     {
       // Every language: the run's row and the field's row stand whole inside the widest pill.
       name: 'check-languages', shot: false, once: true, ...running, view0: 'mark',
@@ -345,5 +404,6 @@ export function panelScenes(kit) {
         console.log('check-languages', got.join(', '))
       },
     },
+    noiseThenReply(),
   ]
 }

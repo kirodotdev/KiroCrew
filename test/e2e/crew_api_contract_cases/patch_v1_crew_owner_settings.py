@@ -21,10 +21,13 @@ def _change(settings: dict[str, Any]) -> Callable[[Any], dict[str, Any]]:
     return body
 
 
-def _saved_and_waits_for_a_restart(body: Any) -> None:
+def _saved_and_applied_by_the_gateway(body: Any) -> None:
     workers = body["settings"]["cron.max_workers"]
     assert (workers["value"], workers["saved"], workers["source"]) == (7, 7, "config"), body
-    assert workers["restart_pending"] is True, body
+    # The cron worker pool restarts with the new size by itself after the save, so the
+    # answer can come before or after it has.
+    assert workers["takes_effect"] == "now", body
+    assert isinstance(workers["restart_pending"], bool), body
     assert body["settings"]["timezone"]["value"] == "Europe/Paris", body
 
 
@@ -34,7 +37,7 @@ CASES = [
         OWNER,
         200,
         json=_change({"cron.max_workers": 7, "timezone": "Europe/Paris"}),
-        check=_saved_and_waits_for_a_restart,
+        check=_saved_and_applied_by_the_gateway,
     ),
     Case(
         "a setting that is not on the list is refused",

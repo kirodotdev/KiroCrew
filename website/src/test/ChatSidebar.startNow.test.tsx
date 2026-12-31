@@ -224,4 +224,11 @@ describe('chat sidebar, Start now on a queued row', () => {
     fireEvent.click(within(notice).getByRole('button', { name: 'Ask the agent' }))
     expect(store.getState().chat.activeSlot).toBeNull()
   })
+
+  it('keeps Ask the agent beside the sentence in the wide popover', async () => {
+    startNow.mockRejectedValue(new Error('start failed at runtime'))
+    const { getByTestId, findByTestId } = renderSidebar([queuedRow])
+    fireEvent.click(getByTestId('start-now'))
+    expect(await findByTestId('start-now-error')).not.toHaveClass('flex-wrap')
+  })
 })

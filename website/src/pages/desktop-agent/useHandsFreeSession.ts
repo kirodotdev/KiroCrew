@@ -539,12 +539,17 @@ export function useHandsFreeSession(host: HandsFreeHost) {
   // capture's endpoints, and the field now holds the person's own words.
   const edited = voice.voiceOwned && voice.voice.recording && voice.editedDuringCapture
   useEffect(() => { if (edited) close({ keepField: true }) }, [edited, close])
-  // A reply waits for the person's phrase while the capture hears them.
+  // A reply waits for the person's phrase while the capture hears them. A phrase that is only
+  // said to have begun counts as long as a sound with no words: a noise has no end to wait for.
   useEffect(() => {
     if (!open) return
-    setPersonSpeaks(() => phase.current === 'capturing' && (inProgress(Date.now()) || speech.current.hears(Date.now())))
+    setPersonSpeaks(() => {
+      const now = Date.now()
+      const said = begunBy.current !== null && now - begunBy.current < SOUND_WITHOUT_WORDS_MS
+      return phase.current === 'capturing' && (said || speech.current.hears(now))
+    })
     return () => setPersonSpeaks(null)
-  }, [open, inProgress])
+  }, [open])
   // A closed panel document listens to nothing.
   useEffect(() => () => {
     if (openRef.current) endVoiceSession()

@@ -36,7 +36,7 @@ async function select(): Promise<HTMLSelectElement> {
 }
 
 /** Each mode with its one line, as the open list has them. */
-const ROWS = ['Normal \u2014 Asks before making changes.', 'Reads \u2014 Also searches memory and past chats.', 'Approve for me \u2014 Approves routine actions. When unsure, asks or refuses.']
+const ROWS = ['Normal \u2014 Asks before making changes.', 'Reads \u2014 Also searches memory and past chats.', 'Approve for me \u2014 Approves routine actions. Asks when unsure.']
 
 const shownIn = (el: HTMLSelectElement) => el.selectedOptions[0].textContent
 const offered = (el: HTMLSelectElement) => Array.from(el.options).filter(o => !o.hidden).map(o => o.textContent)
