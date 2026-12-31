@@ -11469,7 +11469,7 @@ panel in compact faces on the panel's columns, answered as in the chat. A questi
 approval took the face of comes back at the first question still open, its answers kept
 (`useQuestionCard` `resumes`). The approval
 (`DesktopAgentApproval.tsx`) names a Computer Use call by what it does, to which control and where, in the words of the steps (`computerCallTitle`: `Click "Send" in Messages`; `Click in Messages, button or field not named` when the gateway has no name for it, see "The control a card names"), never by the tool's name alone, and so does the chat's card (a request whose server the gateway does not know, the chat's announcement and the cards outside the chat keep the title they get); the gateway's warning about a request it could not verify stays before the words, and a tool of the same name on another server keeps its own. It shows the request in `--text-strong`, in full and never
-cut, under a head row that holds the run's Stop and what the card is, `Needs your OK`
+cut (a command that is longer than a title, or has more than one line, is in its box alone, under the title `Run a command`; the reason of the engine's safety check stands first, right under the title, with three lines in view; a flagged call's boxes are as tall as what they hold, so its Allow comes after all of it, with the reason once more over it, in a line of its own, when the card is taller than the room; what the agent calls its command, `description`, is a plain line after the box that starts with `Agent says:`, and every other argument stays in one), under a head row that holds the run's Stop and what the card is, `Needs your OK`
 (`card_needs_ok`; `Stopping` once a Stop is on its way), so a request long enough to hide its answers below still says that one is wanted; then Deny and Allow at the last row's right end. The request and its
 answers are one body that scrolls, so Stop stays in view. A card taller than the room
 keeps Deny in view as well, in a row under the body, and Allow (or `Choose how to
@@ -11484,9 +11484,9 @@ titled by the rule family's line in the warning's color (`approvalTitle`, which 
 page also says as the card comes), since its request is the command. Under the
 title is the chat's own warning (`DenyOverrideDropdown.tsx` `DenyOverrideWarning`,
 `compact`, `role=alert`): `It has not run.`, the command in mono, the one place it
-shows, capped at 96 pt with its own scroll and never cut (a region named `Command
-waiting for your choice`), and the rule's Details, collapsed (`Technical details`:
-the rule's own description and `Rule: {id}`); `compact` leaves out the family line
+shows, whole, as is every other box of this card (a region named `Command
+waiting for your choice`), so that `Choose how to allow` comes after all of it, and
+the rule's Details, collapsed (`Technical details`: the rule's own description and `Rule: {id}`); `compact` leaves out the family line
 and the command's visible label, which the chat's card shows. Then Deny and `Choose
 how to allow` in one row. That control only shows the two scopes, Allow once and Allow for
 this session (named for the rule's family, as in the chat's menu), and hides them
