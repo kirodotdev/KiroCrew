@@ -57,6 +57,7 @@ async def run_shared_chat_turn(
     start_priority: StartPriority = StartPriority.BACKGROUND,
     inbound_route: InboundRoute | None = None,
     flat_dm: bool = False,
+    inbound_restricted: bool = False,
 ) -> None:
     """Run one tool-less turn for *user_id* and post the answer in the thread.
 
@@ -64,7 +65,9 @@ async def run_shared_chat_turn(
     person and answers a top-level message at the channel root, as the owner's DM does.
     *reactions_enabled* and *show_thinking* unset read the live Slack settings.
     *inbound_route* is what a shutdown refusal spools, so a message refused while
-    the gateway restarts is replayed rather than lost.
+    the gateway restarts is replayed rather than lost. *inbound_restricted* is the
+    originating thread's no-persistence setting (incognito or temporary): then the
+    message text is never spooled.
     """
     if reactions_enabled is None or show_thinking is None:
         from kiro_crew.config.loader import KiroCrewConfig
@@ -106,6 +109,7 @@ async def run_shared_chat_turn(
             user_display_name=user_display_name,
             start_priority=start_priority,
             inbound_route=inbound_route,
+            inbound_restricted=inbound_restricted,
         ),
         sessions=sessions,
         ctx_builder=context_builder,
@@ -126,6 +130,7 @@ async def served_as_chat_user(
     user_display_name: str | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
     inbound_route: InboundRoute | None = None,
+    inbound_restricted: bool = False,
 ) -> bool:
     """Whether *user_id* is a ``chat`` user, whose message the native path handed off.
 
@@ -158,5 +163,6 @@ async def served_as_chat_user(
         user_display_name=user_display_name,
         start_priority=start_priority,
         inbound_route=inbound_route,
+        inbound_restricted=inbound_restricted,
     )
     return True

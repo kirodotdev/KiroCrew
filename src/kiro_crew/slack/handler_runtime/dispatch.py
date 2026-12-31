@@ -90,6 +90,31 @@ def _is_control_message(text: str) -> bool:
     return _is_bang_command(cmd_text)
 
 
+async def refuse_shared_command(
+    slack: SlackClientOps,
+    channel: str,
+    reply_ts: str,
+    user_id: str,
+    text: str,
+    *,
+    modifiers: bool = True,
+) -> bool:
+    """Refuse a shared user's `/` command or privacy modifier (``shared_command_refused``):
+    audit it, tell them, and answer True. False, with nothing done, for any other text."""
+    if not shared_command_refused(user_id, text, modifiers=modifiers):
+        return False
+    sel().log_api_access(
+        caller=user_id,
+        operation="slack.owner_command",
+        outcome="denied",
+        source="slack",
+        resources=channel,
+        error="shared user command",
+    )
+    await slack.post_message(channel, SHARED_OWNER_ONLY_TEXT, reply_ts)
+    return True
+
+
 async def _dispatch_before_turn(turn: _SlackTurn) -> bool:
     """Answer a message that needs no turn: True when it goes on to start one.
 
@@ -130,20 +155,14 @@ async def _dispatch_before_turn(turn: _SlackTurn) -> bool:
     #    which would carry a `/` command into the owner's dashboard chat. ──
     # Judged on what the user typed: ingested text leads with an attachment's
     # absolute temp path and carries file contents (``spool_text``).
-    if shared_command_refused(
+    if await refuse_shared_command(
+        slack,
+        channel,
+        reply_ts,
         user_id,
         text if turn.spool_text is None else turn.spool_text,
         modifiers=interpret_commands,
     ):
-        sel().log_api_access(
-            caller=user_id,
-            operation="slack.owner_command",
-            outcome="denied",
-            source="slack",
-            resources=channel,
-            error="shared user command",
-        )
-        await slack.post_message(channel, SHARED_OWNER_ONLY_TEXT, reply_ts)
         return False
 
     # ── Linked thread intercept: route to dashboard slot if linked ──

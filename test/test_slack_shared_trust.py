@@ -704,3 +704,76 @@ def test_a_flat_dm_chat_user_keeps_one_session_and_answers_at_the_root(monkeypat
         )
     assert seen[0] == seen[1] == shared_chat_turn.chat_session_key(FRIEND, "D1", "dm")
     assert renderer.call_args.args[2] is None  # posted at the DM root
+
+
+def test_a_queued_chat_message_in_a_review_channel_reads_the_channels_activation(monkeypatch):
+    """A queued message passes no activation; the review channel's own still holds it."""
+    from kiro_crew.slack.shared_access import SHARED_CHAT_UNSERVED_TEXT
+
+    _install(monkeypatch, trust="chat")
+    from kiro_crew.config.loader_config import ChannelConfig
+    from kiro_crew.config.sections_slack import ACTIVATION_REVIEW
+
+    cfg = _cfg(trust="chat")
+    cfg.slack_channels = {"C1": ChannelConfig(activation=ACTIVATION_REVIEW)}
+    monkeypatch.setattr(handler, "_orch_cfg", cfg)
+    chat = AsyncMock()
+    monkeypatch.setattr(shared_chat_turn, "run_shared_chat_turn", chat)
+    slack = MagicMock(post_message=AsyncMock())
+    asyncio.run(handler.handle_message(slack, MagicMock(), "C1", "hi", None, KEY_TS, FRIEND))
+    chat.assert_not_awaited()
+    slack.post_message.assert_awaited_once_with("C1", SHARED_CHAT_UNSERVED_TEXT, KEY_TS)
+
+
+def test_the_native_path_refuses_a_chat_users_command_before_the_hand_off(monkeypatch):
+    from kiro_crew.slack.shared_access import SHARED_OWNER_ONLY_TEXT
+
+    _install(monkeypatch, trust="chat")
+    chat = AsyncMock()
+    monkeypatch.setattr(shared_chat_turn, "run_shared_chat_turn", chat)
+    monkeypatch.setattr(handler, "sel", MagicMock())
+    slack = MagicMock(post_message=AsyncMock())
+    asyncio.run(handler.handle_message(slack, MagicMock(), "C1", "/model x", None, KEY_TS, FRIEND))
+    chat.assert_not_awaited()
+    slack.post_message.assert_awaited_once_with("C1", SHARED_OWNER_ONLY_TEXT, KEY_TS)
+
+
+def test_a_chat_turn_carries_the_threads_no_persistence_setting(monkeypatch):
+    _install(monkeypatch, trust="chat")
+    chat = AsyncMock()
+    monkeypatch.setattr(shared_chat_turn, "run_shared_chat_turn", chat)
+    monkeypatch.setattr(handler, "_is_slack_restricted", lambda key: True)
+    asyncio.run(handler.handle_message(MagicMock(), MagicMock(), "C1", "hi", None, KEY_TS, FRIEND))
+    assert chat.await_args.kwargs["inbound_restricted"] is True
+    renderer = MagicMock()
+    monkeypatch.setattr(shared_chat_turn, "SlackRenderer", renderer)
+    seen: list = []
+
+    async def _drive(turn, *, sessions, ctx_builder):
+        seen.append(turn)
+
+    monkeypatch.setattr(shared_chat_turn, "drive_turn", _drive)
+    monkeypatch.setattr(shared_chat_turn, "run_shared_chat_turn", _real_chat_turn)
+    asyncio.run(
+        shared_chat_turn.run_shared_chat_turn(
+            MagicMock(), MagicMock(), "C1", "hi", None, KEY_TS, FRIEND, inbound_restricted=True
+        )
+    )
+    assert seen[0].inbound_restricted is True
+
+
+_real_chat_turn = shared_chat_turn.run_shared_chat_turn
+
+
+def test_removing_a_shared_user_drops_their_trust_override():
+    from kiro_crew.dashboard.slack_shared_access import drop_shared_user
+
+    section = {
+        "user_ids": [FRIEND, PAL],
+        "trust": "prompt",
+        "trust_by_user": {FRIEND: "owner", PAL: "chat"},
+    }
+    drop_shared_user(section, FRIEND)
+    assert section == {"user_ids": [PAL], "trust": "prompt", "trust_by_user": {PAL: "chat"}}
+    drop_shared_user(section, "UNOBODY001")
+    assert section["trust_by_user"] == {PAL: "chat"}

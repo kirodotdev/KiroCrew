@@ -592,6 +592,7 @@ async def handle_message_transport(
             start_priority=start_priority,
             inbound_route=inbound_route,
             flat_dm=_flat_key is not None,
+            inbound_restricted=_is_slack_restricted(session_key),
         )
         return
     _shared_asks_every_call = _shared_trust not in (None, SHARED_TRUST_OWNER)

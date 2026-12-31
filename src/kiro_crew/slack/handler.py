@@ -390,6 +390,7 @@ from kiro_crew.slack.handler_runtime.dispatch import (  # noqa: F401
     _is_control_message,
     _message_command_text,
     maybe_handle_keyword_command,
+    refuse_shared_command,
 )
 from kiro_crew.slack.handler_runtime.finalize import (  # noqa: F401
     _append_footer_actions,
@@ -1182,8 +1183,27 @@ async def handle_message(
     # A shared user at the ``chat`` trust level runs no tools: every entry here (a
     # queued message, an OPTIONS or modal answer) takes their own tool-less turn
     # instead, after the channel-governance gate and callback admission above.
+    from kiro_crew.config.sections_slack import SHARED_TRUST_CHAT
     from kiro_crew.slack.shared_chat_turn import served_as_chat_user
 
+    # A queued message passes no activation; read the channel's own, so a review
+    # channel's hold is never skipped.
+    _activation = (
+        channel_activation
+        if channel_activation is not None
+        else slack_cfg().channel_config(channel).activation
+    )
+    # A ``chat`` user's `/` command or privacy modifier is refused here as on the
+    # transport path: the hand-off below runs before the native pre-turn dispatch.
+    if shared_trust_of(user_id) == SHARED_TRUST_CHAT and await refuse_shared_command(
+        slack,
+        channel,
+        thread_ts or msg_ts,
+        user_id,
+        text if spool_text is None else spool_text,
+        modifiers=interpret_commands,
+    ):
+        return
     if await served_as_chat_user(
         slack,
         sessions,
@@ -1192,11 +1212,12 @@ async def handle_message(
         thread_ts,
         msg_ts,
         user_id,
-        review=channel_activation == ACTIVATION_REVIEW,
+        review=_activation == ACTIVATION_REVIEW,
         context_builder=context_builder,
         user_display_name=user_display_name,
         start_priority=start_priority,
         inbound_route=_inbound_route,
+        inbound_restricted=_is_slack_restricted(session_key),
     ):
         return
 
