@@ -679,6 +679,8 @@ def test_a_command_that_is_not_there_is_named_to_the_engine(tmp_path: Path) -> N
         text=True,
         encoding="utf-8",
         cwd=tmp_path,
+        # A PATH folder this user cannot search turns the answer into EACCES.
+        env={**os.environ, "PATH": str(tmp_path)},
         timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert ended.returncode == 127
