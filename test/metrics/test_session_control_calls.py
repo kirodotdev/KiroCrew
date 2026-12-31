@@ -430,7 +430,7 @@ class TestRouteOps:
 
         assert found, "no /api/session-control/ route was registered"
         # Review list: the routes counted as ``other`` on purpose. Every other route
-        # counts its own verb: the path's last segment, ``-`` written ``_``, is the op
+        # counts its own verb: the segment after the prefix, ``-`` written ``_``, is the op
         # or its leading word (``/read`` counts ``read_message``). So an op dropped
         # from SESSION_CONTROL_OPS, which folds its route into ``other``, fails here.
         folded_on_purpose = {
@@ -450,7 +450,7 @@ class TestRouteOps:
             path: op
             for path, op in found.items()
             if (op == scc.OP_OTHER) != (path in folded_on_purpose)
-            or (op != scc.OP_OTHER and not op.startswith(path.rsplit("/", 1)[1].replace("-", "_")))
+            or (op != scc.OP_OTHER and not op.startswith(path.split("/")[3].replace("-", "_")))
         }
         assert wrong == {}, f"route(s) that do not count their own verb: {wrong}"
         assert folded_on_purpose <= set(found), "a route recorded as folded is gone"

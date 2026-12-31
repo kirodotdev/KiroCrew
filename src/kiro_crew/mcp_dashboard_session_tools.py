@@ -177,6 +177,7 @@ def _session_tools() -> tuple[Tool, ...]:
                 "POST /api/chat/folders",
                 "POST /api/work-ledger/record",
                 "POST /api/session-control/create",
+                "POST /api/session-control/create/temporary",
                 "POST /api/session-control/close",
                 "POST /api/session-control/send",
             ),

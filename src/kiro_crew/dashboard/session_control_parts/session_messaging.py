@@ -58,7 +58,7 @@ from kiro_crew.validation import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from kiro_crew.dashboard.state import DashboardState
+    from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 # The module's original logger name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.session_control")
@@ -256,6 +256,7 @@ async def send_to_target(
     via: str = "session_send",
     outside_text: bool | None = None,
     sender_clean: bool = False,
+    newborn: "_ChatSlot | None" = None,
     _delivery_progress: "_DeliveryProgress | None" = None,
 ) -> dict[str, Any]:
     """Deliver *message* to *target* as its next agent turn.
@@ -372,6 +373,7 @@ async def send_to_target(
         target=target,
         operation="send",
         precomputed_ownership_fenced=caller_fenced,
+        newborn=newborn,
     )
 
     # A relay archive is read-only: the delivery below would run the crew's old

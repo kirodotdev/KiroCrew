@@ -256,6 +256,7 @@ def test_the_mark_is_counted_and_released():
     ("method", "path"),
     [
         ("POST", "/api/session-control/create"),
+        ("POST", "/api/session-control/create/temporary"),
         ("POST", "/api/session-control/fork"),
         ("POST", "/api/session-control/send"),
         ("POST", "/api/session-control/broadcast"),

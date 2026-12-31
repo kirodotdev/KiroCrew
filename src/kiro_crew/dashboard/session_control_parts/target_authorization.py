@@ -1135,6 +1135,7 @@ def authorize_target(
     skip_enabled_check: bool = False,
     precomputed_ownership_fenced: bool | None = None,
     allow_self: bool = False,
+    newborn: "_ChatSlot | None" = None,
 ) -> "_ChatSlot":
     """Resolve *target* and decide whether *caller* may act on it.
 
@@ -1183,6 +1184,9 @@ def authorize_target(
     itself acts on nothing but its own sidebar label. It waives nothing else -- an ephemeral, app-scoped or
     channel-linked caller is still refused, and a target that is not the caller is
     still judged by every rule above.
+
+    ``newborn`` is the slot this same request created: the one time a temporary session
+    may be sent to. After that only a close by its creator passes the memory-mode refusal.
     """
 
     deny = _deny_factory(caller_session_key=caller_session_key, operation=operation, target=target)
@@ -1209,7 +1213,13 @@ def authorize_target(
         raise deny("a session cannot control itself", "self_target")
     # Reads the verdict `prewarm_app_reach` resolved off the loop, never a file.
     app_reachable = app_admits_reach(slot, operation)
-    if (refusal := _live_target_refusal(slot, app_reachable=app_reachable)) is not None:
+    ephemeral_ok = slot is newborn or (
+        operation == "close"
+        and getattr(slot, "memory_mode", "persistent") == "temporary"
+        and getattr(slot, "_created_by", "") == caller_key
+    )
+    refusal = _live_target_refusal(slot, allow_ephemeral=ephemeral_ok, app_reachable=app_reachable)
+    if refusal is not None:
         raise deny(refusal[0], refusal[1])
     if _has_channel_mirror(state, slot):
         # Same boundary as the channel-link refusal, reached by the other

@@ -225,6 +225,7 @@ whatever the step would be refused on its own. It is not auto-approved.
 | `seed` | yes | The seed prompt, sent only after the bind succeeded |
 | `agent_kind`, `folder`, `model`, `reasoning_effort`, `backend`, `skills` | no | As `session_create` takes them |
 | **session_title** | no | The session's sidebar title; defaults to `title` |
+| `memory_mode` | no | `temporary` opens a worker that reads and saves no memory. It gets only the seed: you cannot send to it, read it or stop it, only close it, and its result comes only by `work_report`. A gateway restart ends a temporary worker; close its item and dispatch again |
 
 The reply names the `item_id` and `worker_session_key`. A failure names the step
 (`create`, `session_create`, `bind`, `seed`), the route's refusal code, and each
@@ -235,11 +236,12 @@ cleanup it ran:
 | `create` | none |
 | `session_create` | the item is closed `abandoned` |
 | `bind` | the session is closed, then the item |
-| `seed` | none: the item is bound and the session exists |
+| `seed` | none: the item is bound and the session exists. For a temporary worker this step includes the bind, and a failure closes the session, then the item |
 
 `outcome=outcome_unknown` means a reply was lost, not that the step was refused.
 After a lost `create` or `session_create` reply, read your board and sidebar
-before dispatching again. After a lost `seed` reply, read the session with
+before dispatching again. A temporary worker's item is then left open, because the
+worker may be running on it. After a lost `seed` reply, read the session with
 `session_read_message` before resending, or it may be seeded twice. To bind an
 existing session, use the four calls one at a time.
 

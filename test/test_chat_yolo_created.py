@@ -274,7 +274,7 @@ def test_closing_the_creator_tells_the_listeners_the_borrowing_ended(state):
     assert heard and not any(heard)
 
 
-@pytest.mark.parametrize("verb", ["create", "fork"])
+@pytest.mark.parametrize("verb", ["create", "create/temporary", "fork"])
 def test_the_route_links_what_it_opens(state, tmp_path, verb):
     route = routes.TestTheRoutesRequireTheInternalSecret()
     request = route._request(tmp_path, internal=True, path=f"/api/session-control/{verb}")
@@ -285,10 +285,11 @@ def test_the_route_links_what_it_opens(state, tmp_path, verb):
     request.headers = {**request.headers, "X-Session-Key": _key(creator)}
 
     async def _json():
-        return {"title": "worker", "source": creator.key}
+        task = {"message": "Judge it.", "bind_item": "it_0000abcd"} if "/" in verb else {}
+        return {"title": "worker", "source": creator.key, **task}
 
     request.json = _json
-    handler = getattr(handlers_sc, f"api_session_control_{verb}")
+    handler = getattr(handlers_sc, f"api_session_control_{verb.split('/')[0]}")
     response = asyncio.run(handler(request))
     _arm(creator)
 
