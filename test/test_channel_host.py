@@ -107,10 +107,10 @@ class TestConfig:
     def test_the_section_has_no_switch_of_its_own(self) -> None:
         assert not hasattr(build_channel_servers_config({"enabled": True}), "enabled")
 
-    def test_servers_need_a_restart(self) -> None:
+    def test_servers_apply_with_no_restart(self) -> None:
         from kiro_crew.config.schema import requires_restart
 
-        assert requires_restart("channel_servers.servers.chat")
+        assert not requires_restart("channel_servers.servers.chat")
 
 
 def _event(cursor: int, *, user: str = "U1", eid: str | None = None) -> dict[str, Any]:

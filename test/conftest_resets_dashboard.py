@@ -45,6 +45,23 @@ def _no_full_chat_lapse_timers():
 
 
 @per_test_guard
+def _no_live_voice_memory():
+    """No conversation of an earlier test: ``desktop_agent_voice`` keeps what was said and who
+    talks, by gateway, for some minutes after a socket closed."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.handlers.desktop_agent_voice")
+        for name in ("_memories", "_conversing"):
+            getattr(module, name, {}).clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_open_mcp_questions():
     """Clear ``full_chat_waits._OPEN_QUESTIONS`` before and after each test.
 

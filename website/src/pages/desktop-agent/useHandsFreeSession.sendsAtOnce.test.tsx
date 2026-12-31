@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from '@testing-library/react'
 import { deliver, disarmForSend, endHandsFreeSessionCase, field, flush, mount, openSession, replyPlayed, resetHandsFreeSessionCase, say, startsPlaying, stopsPlaying, stopVoice, voice } from '../../test/handsFreeSessionSetup'
 import { noteReplyComplete, noteSpoken, noteVoiceIdle, noteWords, PERSON_WAIT_MS, personPauses } from '../../lib/spokenLines'
-import { BARGE_IN_LEVEL, ECHO_TAIL_MS, LATE_WORDS_MS, ROLL_AFTER_MS, ROLL_LATEST_MS, SPEECH_ONSET_LEVEL } from './handsFree'
+import { BARGE_IN_LEVEL, ECHO_TAIL_MS, LATE_WORDS_MS, ROLL_AFTER_MS, ROLL_LATEST_MS, SOUND_WITHOUT_WORDS_MS, SPEECH_ONSET_LEVEL } from './handsFree'
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
@@ -116,6 +116,24 @@ describe('hands-free session: the agent\'s own voice is never sent by itself', (
     await flush()
     // Nothing of the voice comes later than that: it is the person who says them.
     expect(deliver).toHaveBeenCalledTimes(sent)
+  })
+
+  it('also when all of a long reply comes back as one phrase', async () => {
+    const view = mount()
+    await openSession(view)
+    // Each line has words of its own, so the last ones alone say little of the phrase.
+    const lines = Array.from({ length: 16 }, (_, n) => `alpha${n} beta${n} gamma${n} delta${n}.`)
+    act(() => voice.setLevel(BARGE_IN_LEVEL))
+    for (const line of lines) {
+      noteSpoken(line)
+      startsPlaying(view, line)
+      wait(2_000)
+    }
+    act(() => voice.setPartial(lines.join(' ')))
+    field.current = lines.join(' ')
+    act(() => view.result.current.onEndpoint())
+    await flush()
+    expect(deliver).not.toHaveBeenCalled()
   })
 
   it('a question another reply followed has no answer: that reply\'s echo is dropped', async () => {
@@ -365,6 +383,23 @@ describe('hands-free session: a reply waits for the person', () => {
     act(() => view.result.current.onEndpoint())
     await act(async () => { await vi.advanceTimersByTimeAsync(100) })
     expect(began).toHaveBeenCalledTimes(1)
+  })
+
+  it('not for a noise the recognizer took for the next phrase, once no word of it came', async () => {
+    const view = mount()
+    await openSession(view)
+    act(() => voice.setPartial('open Notes'))
+    field.current = 'open Notes'
+    act(() => view.result.current.onEndpoint(true))
+    act(() => voice.setPartial(''))
+    await flush()
+    wait(SOUND_WITHOUT_WORDS_MS - 1)
+    expect(personPauses()).not.toBeNull()
+    wait(1)
+    expect(personPauses()).toBeNull()
+    // Its words, when they come after all, count from then on.
+    act(() => voice.setPartial('and Mail'))
+    expect(personPauses()).not.toBeNull()
   })
 
   it('while a voice too quiet to stop a reply is heard, before its first words come', async () => {

@@ -287,7 +287,7 @@ async def whatsapp_config_save(request: web.Request) -> web.Response:
     # cannot land on the client being closed.
     await _hot_apply_after_write()
     # Per FIELD, not a blanket True: the schema's `restart=True` marks are the one
-    # source of truth (`whatsapp.db_path` today). `enabled` and the other
+    # source of truth (no WhatsApp field carries one). `enabled` and the other
     # connection fields are applied by the gateway restarting the channel in
     # process on the next config reload, so a save that touches them must not ask
     # for a gateway restart either.

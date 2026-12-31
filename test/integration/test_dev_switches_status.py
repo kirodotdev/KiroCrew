@@ -1,8 +1,8 @@
 """What ``/api/status`` says about the "Chats that act on their own" switches, on a real boot.
 
-The Developer page compares each saved switch with ``dev_switches_at_start`` and unlocks
-the rows that need a chat inbox from ``dev_switches_wake_inbox``. Both come from the
-config the gateway booted with (``dev_switches_at_start.record`` in ``orchestrator_init``).
+The Developer page compares each saved switch that waits for a gateway restart with
+``dev_switches_at_start`` and unlocks the rows that need a chat inbox from
+``dev_switches_wake_inbox``. Both come from the config the gateway booted with (``dev_switches_at_start.record`` in ``orchestrator_init``).
 """
 
 from __future__ import annotations
@@ -16,12 +16,9 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = pytest.mark.integration
 
-_KEYS = (
-    "mcp_gateway.event_subscriptions.enabled",
-    "mcp_gateway.resource_subscriptions.enabled",
-    "mcp_gateway.resource_subscriptions.event_service",
-    "channel_servers.webhook_inbox",
-)
+#: The switches that wait for a gateway restart. The three ``mcp_gateway`` switches
+#: apply on the running gateway, so the status reports none of them.
+_KEYS = ("channel_servers.webhook_inbox",)
 
 
 async def _status(gw) -> dict:
@@ -59,8 +56,5 @@ async def test_status_reports_the_switches_and_the_inbox_the_boot_started_with(
     _save(integration_home)
     async with gateway_boot() as gw:
         about = await _status(gw)
-        assert about["dev_switches_at_start"] == {
-            **{key: False for key in _KEYS},
-            "channel_servers.webhook_inbox": True,
-        }
+        assert about["dev_switches_at_start"] == {"channel_servers.webhook_inbox": True}
         assert about["dev_switches_wake_inbox"] is True

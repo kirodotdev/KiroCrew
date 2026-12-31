@@ -589,11 +589,11 @@ class SubagentManager:
         # bounds the RATE of starts, ``_max_concurrent`` the RUNNING population, and
         # :meth:`_startup_cap` how many admitted agents may be before their first
         # runtime/stream/turn at once, from the session-start gate's width alone.
-        # ``session_start_concurrency`` is boot-only (``restart=True``), so it is
-        # captured here and never re-read by ``apply_limits``: the bound must track
-        # the gate that exists. Neither this boot path nor the loop may probe the
-        # host for ``"auto"``: ``_startup_cap`` sizes it from the gateway's cached
-        # host reading, and uses the floor until that exists.
+        # ``session_start_concurrency`` is captured here and adopted again by
+        # ``apply_limits``, as the gate itself follows it on its next lookup, so
+        # the bound tracks the gate that exists. Neither this boot path nor the
+        # loop may probe the host for ``"auto"``: ``_startup_cap`` sizes it from
+        # the gateway's cached host reading, and uses the floor until that exists.
         # ``_session_start_concurrency`` stays None unless a test pins a width.
         try:
             self._session_start_configured: object = configured.session_start_concurrency
@@ -765,6 +765,12 @@ class SubagentManager:
         "agent.completion_keep",
         "agent.completion_keep_chars",
         "agent.subagent_queue_max_wait_secs",
+        "agent.session_start_concurrency",
+        "agent.admit_wait_secs",
+        "agent.task_dispatch_window",
+        "agent.recovery_backoff_base_secs",
+        "agent.recovery_backoff_max_secs",
+        "agent.approval_mode",
     )
 
     #: The subset of ``LIVE_CONFIG_PATHS`` that feeds :func:`resolve_max_subagents`.

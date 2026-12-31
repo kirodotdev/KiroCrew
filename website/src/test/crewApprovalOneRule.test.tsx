@@ -3,13 +3,13 @@
  * worker's pending tool approval, the ONLY place with decision buttons is the
  * conductor's approval card (`crewApprovalDecidableHere`).
  */
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
 import { CREW_APPROVAL_SURFACES, crewApprovalDecidableHere } from '../lib/crewMode'
-import { buildCommandCenter, crewWaitingApprovals, type CommandCenterSources } from '../pages/chat/command-center/model'
+import { buildCommandCenter, crewWaitingApprovals, fleetSources, type CommandCenterSources } from '../pages/chat/command-center/model'
 import AttentionCard from '../pages/chat/command-center/AttentionCard'
 import type { ChatSlot } from '../types'
 import { createTestStore } from './helpers'
@@ -66,6 +66,18 @@ describe('the one rule: a worker approval is decided only on the conductor card'
     const cleared = buildCommandCenter(sources({ root: null, slots: fleet, crewWaiting: crewWaitingApprovals(none) }))
     expect(cleared.attention.some(a => a.slot === 'root')).toBe(false)
     expect(cleared.nodes.find(n => n.slot === 'root')?.state).toBe('idle')
+  })
+
+  it.each([false, true])('says that the safety check flagged a worker\'s call, on its own item and on the conductor\'s total (%s)', bare => {
+    const flagged = crew().map(s => s.key === 'w2' ? { ...s, pending_approval_info: { ...s.pending_approval_info!, more: [{ ...s.pending_approval_info!, safety_flagged: '1' }] } } : s)
+    const slots = flagged.map(s => s.key === 'w1' ? { ...s, pending_approval_info: { ...s.pending_approval_info!, safety_flagged: '1' } } : s)
+    const store = createTestStore({ dashboard: { slots } } as never)
+    const own = buildCommandCenter(sources({ slots })).attention.find(a => a.slot === 'w1')!
+    const total = (rows: ChatSlot[]) => buildCommandCenter(sources({ root: null, ...fleetSources(rows) })).attention.find(a => a.slot === 'root')!
+    render(<QueryClientProvider client={new QueryClient()}><Provider store={store}><MemoryRouter>
+      {[own, total(flagged), total(crew())].map((item, at) => <AttentionCard key={at} item={item} title="Flag" bare={bare} />)}
+    </MemoryRouter></Provider></QueryClientProvider>)
+    expect(screen.getAllByTestId('crew-approval-notice').map(card => within(card).queryAllByTestId('safety-flag').length)).toEqual([1, 1, 0])
   })
 
   it('Z2: another root is not flagged by this root\'s workers', () => {

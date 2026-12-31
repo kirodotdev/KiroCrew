@@ -30,9 +30,9 @@ Design rules, each of which a test pins:
   ``agent.recovery_backoff_max_secs=120``) and :meth:`RecoveryPolicy.from_config`
   reads those keys, through ``getattr``, from a config object the CALLER holds.
   Which is why the configured schedule is installed from outside this package:
-  ``ladder.configure_default_ladder(cfg)`` at gateway start for every
-  ``default_ladder()`` consumer, ``taskq.dependency.coordinator_from_config``
-  for a dependency wait. Both derive from the same two keys, so a doctor run
+  ``ladder.configure_default_ladder(cfg)`` at gateway start and on each change
+  for every ``default_ladder()`` consumer, ``taskq.dependency.coordinator_from_config``
+  (then ``DependencyCoordinator.set_backoff`` on a change) for a dependency wait. Both derive from the same two keys, so a doctor run
   and a live retry cannot print different numbers for one knob.
 """
 

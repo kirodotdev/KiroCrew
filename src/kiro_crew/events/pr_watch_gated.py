@@ -91,6 +91,13 @@ RUNTIME_BUDGET_REASON = "runtime_budget"
 MONITOR_TERMINAL_REASON = "monitor_terminal"
 APPROVAL_STALL_REASON = "approval_stalled"
 CONSECUTIVE_FAILURE_REASON = "consecutive_failures"
+SESSION_START_FAILURE_REASON = "session_start_failures"
+MODEL_REFUSED_REASON = "model_refused"
+#: A wake turn's cause, as the chat turn tells it (``slot._last_turn_cause``): it never
+#: got a model session, the plan's usage limit was spent, or the model refused it.
+CAUSE_START_FAILURE = "start_failure"
+CAUSE_USAGE_LIMIT = "usage_limit"
+CAUSE_MODEL_REFUSED = "model_refused"
 #: The stop reasons a gated row shares with the gated loop, told in the loop's words.
 LOOP_STOP_REASONS = frozenset(
     {
@@ -99,6 +106,7 @@ LOOP_STOP_REASONS = frozenset(
         MONITOR_TERMINAL_REASON,
         APPROVAL_STALL_REASON,
         CONSECUTIVE_FAILURE_REASON,
+        MODEL_REFUSED_REASON,
     }
 )
 #: Failed turns in a row that stop the watch, as the loop's stand-down.
@@ -675,6 +683,31 @@ async def probe_admission() -> bool:
 read_admission = probe_admission
 
 
+def wake_refused(state: Mapping[str, Any], occurrence: str, *, now: float) -> Step | None:
+    """The inbox refused the wake *occurrence* for good before any turn took it: nothing
+    was charged, so every debt stays owed and the next tick retries it, as a refused fire
+    retries. It counts as a cycle that never got a session (``consecutive_start_failures``),
+    and :data:`FAILED_TURNS_STANDDOWN` of them in a row stop the watch, as they stand a
+    loop down. None when that is not the row's wake in flight."""
+    loop = _loop_of(state)
+    flight = state.get(FLIGHT)
+    if (
+        loop is None
+        or loop.monitor.outcome is not None
+        or not isinstance(flight, dict)
+        or flight.get("occurrence") != occurrence
+        or flight.get("chat")
+    ):
+        return None
+    loop.consecutive_start_failures += 1
+    loop.monitor.followup_ticks = rules._WAKE_FOLLOWUP_TICKS
+    # The last tick stays: a quiet page retries at the cadence, a change at once.
+    kept = {k: v for k, v in _kept(state, loop).items() if k != FLIGHT}
+    if loop.consecutive_start_failures >= FAILED_TURNS_STANDDOWN:
+        return _stopped(kept, loop, SESSION_START_FAILURE_REASON, MonitorOutcome.BLOCKED)
+    return Step(kept)
+
+
 def turn_reowned(state: Mapping[str, Any], occurrence: str, chat: str) -> Step:
     """*chat* started the wake *occurrence* again in this process, after a process that is
     gone started it (the inbox delivered it again, its receipt not saved): it was charged
@@ -734,10 +767,15 @@ def turn_ended(
     *,
     occurrence: str,
     now: float,
+    cause: str = "",
 ) -> Step:
     """The wake's turn ended: a failed one counts toward the stand-down, as it stops a
     loop. One whose approval went unanswered counts neither way: the row is held for it
-    (:func:`hold`), as the loop is, not stopped."""
+    (:func:`hold`), as the loop is, not stopped. With the turn's *cause*, as the loop
+    reads it: a turn that never got a model session counts toward its own stand-down
+    (``notify_cycle_start_failed``), a spent usage limit charges the whole streak
+    (``notify_cycle_failed(spent_limit=True)``), and a refused one stops the watch as
+    ``model_refused``."""
     loop = _loop_of(state)
     flight = state.get(FLIGHT)
     if (
@@ -750,8 +788,22 @@ def turn_ended(
     kept = _kept(state, loop)
     kept.pop(FLIGHT, None)
     kept[TURN_END] = now
+    # A cause counts only on a failed turn: one the owner stopped, or held for an
+    # approval, counts neither way whatever cause the slot was left with.
+    cause = cause if disposition is MonitorActionDisposition.FAILURE else ""
+    if cause == CAUSE_MODEL_REFUSED:
+        return _stopped(kept, loop, MODEL_REFUSED_REASON, MonitorOutcome.BLOCKED)
+    if cause == CAUSE_START_FAILURE:
+        loop.consecutive_start_failures += 1
+        if loop.consecutive_start_failures >= FAILED_TURNS_STANDDOWN:
+            return _stopped(kept, loop, SESSION_START_FAILURE_REASON, MonitorOutcome.BLOCKED)
+        return Step(_kept(kept, loop))
+    if cause == CAUSE_USAGE_LIMIT:
+        loop.consecutive_failed_cycles = FAILED_TURNS_STANDDOWN
+        return _stopped(kept, loop, CONSECUTIVE_FAILURE_REASON, MonitorOutcome.BLOCKED)
     if disposition is MonitorActionDisposition.SUCCESS:
         loop.consecutive_failed_cycles = 0
+        loop.consecutive_start_failures = 0
     elif disposition is MonitorActionDisposition.FAILURE:
         # A turn that errored or timed out, as the loop counts it
         # (``notify_cycle_failed``); a turn the owner stopped counts neither way.
@@ -759,6 +811,24 @@ def turn_ended(
         if loop.consecutive_failed_cycles >= FAILED_TURNS_STANDDOWN:
             return _stopped(kept, loop, CONSECUTIVE_FAILURE_REASON, MonitorOutcome.BLOCKED)
     return Step(_kept(kept, loop))
+
+
+def streak_of(state: Mapping[str, Any]) -> bool:
+    """Whether a gated row counts failed turns or failed starts in a row."""
+    raw = state.get(LOOP) if is_gated(state) else None
+    return isinstance(raw, dict) and bool(
+        raw.get("consecutive_failed_cycles") or raw.get("consecutive_start_failures")
+    )
+
+
+def streak_cleared(state: Mapping[str, Any]) -> Step | None:
+    """A turn landed in the row's chat: both failure streaks start again, as any landed
+    turn on a loop's slot clears them. None when there was none."""
+    loop = _loop_of(state)
+    if loop is None or loop.monitor.outcome is not None or not streak_of(state):
+        return None
+    loop.consecutive_failed_cycles = loop.consecutive_start_failures = 0
+    return Step(_kept(state, loop))
 
 
 def is_held(state: Mapping[str, Any]) -> bool:

@@ -183,8 +183,8 @@ again; the save reconnects with the thread intents.
   and OS sandbox still apply to them as they do to you. Only add people you would
   let run your tools. To have their calls that need approval denied, set
   `agent.approval_mode` to `interactive` and `discord.owner_id` to your own user
-  ID (it must also be on `allowed_user_ids`), then restart the gateway: you get
-  the prompt for your own calls, and theirs are denied.
+  ID (it must also be on `allowed_user_ids`). Both apply with no restart: you
+  get the prompt for your own calls, and theirs are denied.
 - **Two allow-lists for threads.** A server-thread turn runs only when both the
   sender and exact thread are approved. An empty user list denies all traffic;
   an empty thread list preserves DM-only behavior.

@@ -231,11 +231,13 @@ def ax_timed_out(err: int, elapsed_secs: float) -> bool:
 
 
 class AxReadScope:
-    """One snapshot's or lookup's reads: ``timed_out`` once any of them timed out."""
+    """One snapshot's or lookup's reads: ``timed_out`` once any of them timed out, or once the
+    monotonic time *ends* came."""
 
-    __slots__ = ("timed_out",)
+    __slots__ = ("ends", "timed_out")
 
-    def __init__(self) -> None:
+    def __init__(self, ends: "float | None" = None) -> None:
+        self.ends = ends
         self.timed_out = False
 
 
@@ -245,15 +247,17 @@ _READ_SCOPE: "ContextVar[AxReadScope | None]" = ContextVar("ax_read_scope", defa
 
 
 @contextmanager
-def ax_read_scope() -> Iterator[AxReadScope]:
-    """Stop every read in the block at its first timeout.
+def ax_read_scope(ends: "float | None" = None) -> Iterator[AxReadScope]:
+    """Stop every read in the block at its first timeout, and at the monotonic time *ends*,
+    which holds for a scope inside it too.
 
     Inside it, a read that :func:`ax_timed_out` classifies marks the scope, and every
     later read answers as unreadable (``-25204``, an empty value) without an AX call.
     An app that stopped answering would otherwise cost a full timeout per read: about
     five per node, over a walk of hundreds of nodes.
     """
-    scope = AxReadScope()
+    outer = _READ_SCOPE.get()
+    scope = AxReadScope(outer.ends if ends is None and outer is not None else ends)
     token = _READ_SCOPE.set(scope)
     try:
         yield scope
@@ -262,17 +266,27 @@ def ax_read_scope() -> Iterator[AxReadScope]:
 
 
 def ax_read_timed_out() -> bool:
-    """True when the calling thread's open read scope has met a timeout."""
+    """True when the calling thread's open read scope has met a timeout or its end."""
     scope = _READ_SCOPE.get()
+    if scope is not None and scope.ends is not None and time.monotonic() >= scope.ends:
+        scope.timed_out = True
     return scope is not None and scope.timed_out
 
 
 def _timed_call(call: Any, *args: Any) -> int:
-    """Run one AX C call and mark the open read scope if it timed out."""
-    started = time.monotonic()
+    """Run one AX C call on ``args[0]`` and mark the open read scope if it timed out.
+
+    In a scope with an end the call gets the time that is left: such a walk is dropped when
+    it is late, so a healthy read that is cut short costs nothing. The element has its usual
+    time again after it, for whoever asks it next."""
+    scope, started = _READ_SCOPE.get(), time.monotonic()
+    if scope is not None and scope.ends is not None:
+        left = min(AX_MESSAGING_TIMEOUT_SECS, max(0.01, scope.ends - started))  # 0 is no limit
+        _frameworks().ax.AXUIElementSetMessagingTimeout(args[0], c_float(left))
     err = int(call(*args))
+    if scope is not None and scope.ends is not None:
+        ax_bound(args[0])
     if err == AX_ERR_CANNOT_COMPLETE:
-        scope = _READ_SCOPE.get()
         if scope is not None and ax_timed_out(err, time.monotonic() - started):
             scope.timed_out = True
     return err
@@ -397,16 +411,18 @@ def ax_bool_opt(elem: Any, name: str) -> "bool | None":
         return cf_bool_value(value)
 
 
-def ax_switch_opt(elem: Any, name: str) -> "bool | None":
-    """Whether a switch is on by its attribute *name*: the number 1 or 0, or a boolean.
+def ax_switch_opt(elem: Any, name: str) -> "tuple[bool | None, bool]":
+    """Whether a switch is on by its attribute *name*, the number 1 or 0 or a boolean, and
+    whether it is in between, the 2 of a box that is ticked in part.
 
-    ``None`` for anything else: absent, a string, or the 2 of a box that is ticked in part.
+    ``(None, False)`` for anything else: absent, or a string.
     """
     with ax_owned_attr(elem, name) as (value, err):
         if err != AX_ERR_SUCCESS or value is None:
-            return None
+            return None, False
         said = cf_number_int(value)
-        return {0: False, 1: True}.get(said) if said is not None else cf_bool_value(value)
+        on = {0: False, 1: True}.get(said) if said is not None else cf_bool_value(value)
+        return on, said == 2
 
 
 def ax_is_settable(elem: Any, name: str) -> bool:
@@ -935,10 +951,10 @@ def ax_window_id(window: Any) -> int:
     if window is AX_NOT_GRANTED:
         return 0
     getter = ax_get_window_function()
-    if getter is None or not window:
+    if getter is None or not window or ax_read_timed_out():
         return 0
     out = c_uint32(0)
-    if int(getter(window, ctypes.byref(out))) != AX_ERR_SUCCESS:
+    if _timed_call(getter, window, ctypes.byref(out)) != AX_ERR_SUCCESS:
         return 0
     return int(out.value)
 
