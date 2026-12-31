@@ -131,6 +131,8 @@ class _ChatTurn:
     _from_composer: "bool"
     # A refusal of this turn already carries a cron fork offer (``cron_fork_offer``).
     _cron_fork_offered: "bool"
+    # Text that is not the person's was steered in (``guide_turn_origin.note_other_voice``).
+    _other_voice_steered: "bool"
     _prompt_on_channel: "bool"
     _mirror_reply_only: "bool"
     _goal_checkin: "bool"
@@ -479,6 +481,8 @@ class _ChatTurn:
     _tcid_collapsed: "set[str]"
     _tcid_first_source: "dict[str, str]"
     _terminal_directive_applied: "bool"
+    _held_quiet_calls: "dict[str, list[LLMEvent]]"
+    _quiet_repeat: "bool"
     # The text chunks since the turn read a background job's notice after its quiet end,
     # None when it read none. A reply or a tool call takes the quiet end back
     # (``leave_quiet_end``).
@@ -700,6 +704,7 @@ class _ChatTurn:
         self._card_origin = _card_origin
         self._from_composer = _from_composer
         self._cron_fork_offered = False
+        self._other_voice_steered = False
         self._prompt_on_channel = _prompt_on_channel
         self._mirror_reply_only = _mirror_reply_only
         self._goal_checkin = _goal_checkin
@@ -720,6 +725,8 @@ class _ChatTurn:
         self._current_message = _current_message
         self._agent_started = _agent_started
         self._event_stream = None
+        self._held_quiet_calls = {}
+        self._quiet_repeat = False
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False

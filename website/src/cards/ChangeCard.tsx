@@ -14,6 +14,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, LoaderCircle } from 'lucide-react'
 import { Btn } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
+import { OwnerOnlyNotice } from '../components/OwnerOnly'
 import { fmtNextRunIn } from '../components/NextRunIn'
 import { i18nT } from '../i18n/t'
 import { fmtUnit, toDate, type FormatUnit } from '../i18n/format'
@@ -30,8 +31,11 @@ import { ConnectionDraftHoldContext, useConnectionAppNeed } from './ConnectionAp
 import { useCardCorners } from './cardCorners'
 import { useCardAuthor } from './cardAuthor'
 import { ImportNameField, isImportNameEditable } from './ImportNameField'
+import { declinesOwnLines } from './RestartCardRows'
+import { useRestartCensus } from './RestartCardBody'
 import { MEMBER_GOALS_QUERY_PREFIX, MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
 import { useMeasuredHeight } from '../hooks/useMeasuredHeight'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { useAppDispatch } from '../store'
 import { stageToMainComposer } from '../store/chatSlice'
 
@@ -90,10 +94,14 @@ interface ChangeCardProps {
   store: (c: Card | null) => void
   refresh: () => void
   remove: (id: string) => void
+  /** The chat the card is drawn in: a restart card several chats asked for is
+   *  declined there only (`declinesOwnLines`). */
+  slot?: string
 }
 
-export default function ChangeCard({ card, store, refresh, remove }: ChangeCardProps) {
+export default function ChangeCard({ card, store, refresh, remove, slot }: ChangeCardProps) {
   const spec = specFor(card.kind)
+  const declineIn = declinesOwnLines(card, slot) ? slot : undefined
   const reduce = useReducedMotion()
   const corners = useCardCorners()
   const author = useCardAuthor()
@@ -210,8 +218,13 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   // reads `risk: 'code_exec'` while still expanding auto-approval. `risk ===
   // 'widen'` always implies the flag for every other kind.
   const widen = card.widen === true || card.risk === 'widen'
+  // Applying a widen card is the machine owner's (`OWNER_RULES` change_card.widen_press).
+  const widenHeld = useOwnerOnlyAction('change_card.widen_press') && widen
   const acknowledged = !widen || ackRevision === card.revision
-  const canApply = !!spec && !expired && !timePassed && !busy && acknowledged
+  // A restart card's Apply waits until it can say what the restart would cut.
+  const censusHeld = useRestartCensus(card).holdsApply
+  const canApply = !!spec && (spec.applies?.(card) ?? true) && !expired && !timePassed && !busy && acknowledged && !widenHeld
+    && !censusHeld
     && (card.status === 'pending' || card.status === 'failed' || stranded)
     && fields.every(f => (inputs[f] ?? '').trim().length > 0)
     && !(nameEditable && nameHeld)
@@ -307,8 +320,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
     acted.current = true
     setProblem(null)
     setInputs({})
-    cardsApi.cancel(card).then(store).catch(e => report(problemFrom(e)))
-  }, [card, store, report])
+    cardsApi.cancel(card, declineIn).then(store).catch(e => report(problemFrom(e)))
+  }, [card, declineIn, store, report])
 
   const dismiss = useCallback(() => {
     cardsApi.dismiss(card).then(() => remove(card.id)).catch(e => report(problemFrom(e)))
@@ -317,9 +330,12 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   // After a terminal refusal the card's one control: a refused press leaves the
   // card failed, a refused re-preview leaves it pending, which is declined first.
   const dismissCard = useCallback(() => {
-    const done = card.status === 'pending' ? cardsApi.cancel(card).then(c => cardsApi.dismiss(c ?? card)) : cardsApi.dismiss(card)
+    // Declined in one asking chat, a joined restart card goes on in the others.
+    const done = card.status === 'pending' && declineIn ? cardsApi.cancel(card, declineIn).then(store)
+      : card.status === 'pending' ? cardsApi.cancel(card).then(c => cardsApi.dismiss(c ?? card))
+      : cardsApi.dismiss(card)
     done.then(() => remove(card.id)).catch(e => report(problemFrom(e)))
-  }, [card, remove, report])
+  }, [card, declineIn, store, remove, report])
 
   const dispatch = useAppDispatch()
   const stageAsk = useCallback((text: string) => {
@@ -477,7 +493,9 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                   onHeldChange={setNameHeld}
                 />
               )}
-              <CardChanges changes={rest.filter(c => !nameEditable || c.field !== 'name')} />
+              {spec?.Rows
+                ? <spec.Rows card={card} changes={rest} slot={slot} />
+                : <CardChanges changes={rest.filter(c => !nameEditable || c.field !== 'name')} />}
               {/* Affects only when it says more than the title already does. */}
               {card.scope && !scopeRepeatsTitle(title, card.scope) && (
                 <CardRow label={i18nT('components.changeCards.scope_label')}>
@@ -553,6 +571,11 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
               </Btn>
             )}
 
+            {widenHeld && !expired && (card.status === 'pending' || card.status === 'failed') && (
+              <div className="mt-3" data-testid="change-card-owner-only">
+                <OwnerOnlyNotice message={i18nT('components.changeCards.refusal_owner_only')} />
+              </div>
+            )}
             {expired && <p className="mt-3 mb-0 text-[12px] text-muted" data-testid="change-card-expired">{i18nT('components.changeCards.expired', { name: author })}</p>}
 
             <p role="status" aria-live="polite" className="m-0 mt-2 text-[12px] text-muted empty:hidden" data-testid="change-card-status" data-time-passed={timePassed && !expired ? 'true' : undefined}>
@@ -574,7 +597,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                 disabled={busy}
                 data-testid="change-card-cancel"
               >
-                {spec?.decline?.() ?? i18nT('components.changeCards.cancel')}
+                {spec?.decline?.(card, slot) ?? i18nT('components.changeCards.cancel')}
               </Btn>
             )}
             {(card.status === 'failed' || expired) && (

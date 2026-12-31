@@ -803,7 +803,7 @@ def get_or_create_slot(
     self: DashboardState,
     name: str | None = None,
     agent: str = "",
-    workspace: str = "default",
+    workspace: str | None = "default",
     model: str = "",
     mode: str = "",
     memory_mode: str | None = None,
@@ -830,6 +830,11 @@ def get_or_create_slot(
     reasoning_effort: str = "",
 ) -> _ChatSlot:
     """Return existing slot or create a new one.
+
+    *workspace* ``None`` leaves the choice to the agent: a new slot whose first turn
+    runs a Bot starts in that Bot's workspace (``chat_turn.bot_workspace``). Only a
+    route that serves a signed-in person and makes up the chat's *name* passes it: a
+    name a caller gives can be a closed chat's, which has a workspace.
 
     *linked_session_key* binds a new slot to the session its conversation
     actually runs on (a channel thread, a cron job). It must be supplied
@@ -883,12 +888,13 @@ def get_or_create_slot(
     slot = _ChatSlot(
         name,
         agent=agent,
-        workspace=workspace,
+        workspace="default" if workspace is None else workspace,
         model=model,
         mode=mode,
         memory_mode=memory_mode or "persistent",
         reasoning_effort=reasoning_effort,
     )
+    slot._workspace_from_bot = workspace is None
     if requested_name and requested_name != name:
         # The caller asked for a human-readable name (e.g. "Artifact: My
         # Doc"); the key had to be folded, but the pretty form makes a

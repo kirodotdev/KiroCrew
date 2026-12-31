@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -17,6 +19,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
+import kiro_crew.executors as ex
 from kiro_crew.dashboard.handlers import session_memory_scope as scope_mod
 from kiro_crew.dashboard.handlers._shared import MemberScope
 from kiro_crew.dashboard.handlers.session_memory_scope import (
@@ -250,9 +253,11 @@ class TestCallerMemoryView:
             caller_memory_view(_payload(), "")
 
 
-def _request(*, internal: bool, scope: MemberScope | None = None) -> web.Request:
+def _request(
+    *, internal: bool, scope: MemberScope | None = None, state: object | None = None
+) -> web.Request:
     app = web.Application()
-    app["state"] = SimpleNamespace(sessions=object(), subagents=object())
+    app["state"] = state or SimpleNamespace(sessions=object(), subagents=object())
     request = make_mocked_request(
         "GET", "/api/spawn/session-memory", headers={"X-Session-Key": ME}, app=app
     )
@@ -351,7 +356,132 @@ class TestSampleReuse:
         assert sample.await_count == 2
 
 
+class _HeldPool(ThreadPoolExecutor):
+    """A shared pool a busy host holds: work handed to it would wait past the caller's
+    8 s, so here it fails the test at once instead of waiting."""
+
+    def submit(self, *_args: object, **_kwargs: object) -> Any:
+        raise AssertionError("the route queued work on a shared pool a busy host holds")
+
+
+class TestBusyHost:
+    @pytest.fixture(autouse=True)
+    def _attested(self, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
+        # The real attestation hop runs; only its two reads are answered here.
+        _floor_monkeypatch.setattr(
+            "kiro_crew.member_memory_auth.session_key_is_attested", lambda _r, _s: True
+        )
+        _floor_monkeypatch.setattr(
+            "kiro_crew.execution_context.read_session_execution", lambda _s: None
+        )
+
+    @staticmethod
+    def _state() -> SimpleNamespace:
+        return SimpleNamespace(sessions=SimpleNamespace(runtime_pids=lambda: []), subagents=None)
+
+    @pytest.mark.asyncio
+    async def test_the_route_answers_while_the_subprocess_pool_is_held(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A first call while the pool is free: the route's own pool is built once,
+        # on a borrowed subprocess worker.
+        warm = await api_spawn_session_memory(_request(internal=True, state=self._state()))
+        assert warm.status == 200
+        monkeypatch.setattr(scope_mod, "_last_sample", None)
+        monkeypatch.setattr(ex, "_subprocess_pool", _HeldPool())
+        resp = await api_spawn_session_memory(_request(internal=True, state=self._state()))
+        assert resp.status == 200
+        assert json.loads(resp.text)["runs"]["count"] == 0
+
+    @pytest.mark.asyncio
+    async def test_the_route_answers_while_the_default_executor_is_held(self) -> None:
+        # Only the bounded worker rows go there, and a failed rows read is left out.
+        asyncio.get_running_loop().set_default_executor(_HeldPool())
+        resp = await api_spawn_session_memory(_request(internal=True, state=self._state()))
+        assert resp.status == 200
+        body = json.loads(resp.text)
+        assert "workers" not in body
+        # A failed read is not reported as one that ran out of time.
+        assert "workers_unread_secs" not in body
+        assert body["runs"]["count"] == 0
+
+    @pytest.mark.asyncio
+    async def test_the_worker_rows_never_take_a_route_pool_worker(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A worker project on a stalled mount holds its row read's thread; on the
+        # route's own two workers, two such reads would stop every caller's check.
+        threads: list[str] = []
+
+        def rows(*_a: object, **_k: object) -> list[dict[str, object]]:
+            threads.append(threading.current_thread().name)
+            return []
+
+        monkeypatch.setattr(scope_mod, "caller_worker_rows", rows)
+        resp = await api_spawn_session_memory(_request(internal=True, state=self._state()))
+        assert resp.status == 200
+        assert len(threads) == 1
+        assert not threads[0].startswith("mc-memscope"), threads
+
+    @pytest.mark.asyncio
+    async def test_worker_rows_past_their_bound_are_left_out_not_the_answer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        release = threading.Event()
+
+        def slow_rows(*_a: object, **_k: object) -> list[dict[str, object]]:
+            assert release.wait(60), "the test never released the rows"
+            return [{"item_id": "B1", "rss_mb": 1.0}]
+
+        monkeypatch.setattr(scope_mod, "caller_worker_rows", slow_rows)
+        monkeypatch.setattr(scope_mod, "_WORKER_ROWS_SECS", 0)
+        try:
+            resp = await api_spawn_session_memory(_request(internal=True, state=self._state()))
+        finally:
+            release.set()
+        assert resp.status == 200
+        body = json.loads(resp.text)
+        assert "workers" not in body
+        assert body["workers_unread_secs"] == 0
+        assert body["runs"]["count"] == 0
+
+    @pytest.mark.asyncio
+    async def test_the_pool_is_built_off_the_event_loop(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Building it starts threads, which can take seconds on a host near its commit limit.
+        from kiro_crew.dashboard import memory_scope_pool as pool_mod
+
+        built_on: list[threading.Thread] = []
+
+        def build(**kwargs: Any) -> ThreadPoolExecutor:
+            built_on.append(threading.current_thread())
+            return ThreadPoolExecutor(**kwargs)
+
+        monkeypatch.setattr(pool_mod, "_pool", None)
+        monkeypatch.setattr(pool_mod, "_build", None)
+        monkeypatch.setattr(pool_mod, "EnqueueOnlyThreadPoolExecutor", build)
+        pool = await pool_mod.memory_scope_executor_off_loop()
+        try:
+            assert await pool_mod.memory_scope_executor_off_loop() is pool
+            assert len(built_on) == 1
+            assert built_on[0] is not threading.current_thread()
+        finally:
+            pool.shutdown(wait=True)
+
+
 class TestToolBlock:
+    def test_unread_worker_rows_say_so_and_print_no_rows(self) -> None:
+        view = caller_memory_view(_payload(), ME) | {"workers_unread_secs": 4.0}
+        lines = tool_mod.render_session_memory(view)
+        assert "  Your workers: not shown, the read took longer than 4 s" in lines
+        assert not any("Your workers (by item)" in line for line in lines)
+        unread = [line for line in lines if "Your workers" in line]
+        assert len(unread) == 1
+        # Without the marker the block carries no such line.
+        plain = tool_mod.render_session_memory(caller_memory_view(_payload(), ME))
+        assert not any("Your workers" in line for line in plain)
+
     def test_it_renders_counts_and_sizes(self) -> None:
         lines = tool_mod.render_session_memory(caller_memory_view(_payload(), ME))
         text = "\n".join(lines)

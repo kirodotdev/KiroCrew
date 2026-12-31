@@ -41,7 +41,7 @@ const { reportedTrayFace } = require("./tray-face");
 
 /** What `get-config` answers a sender it refuses, or when the read fails. */
 function refusedConfig() {
-  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false, owned: false, registered: "", menuBarIcon: false };
+  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false, owned: false, registered: "", menuBarIcon: false, stopsOutside: false };
 }
 
 /**
@@ -247,6 +247,16 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
       took = agent.reportState({ live, listening, tray, askFirst, show }) !== false;
     });
     return ran && took;
+  });
+
+  // Whether the person can see the panel, which its page asks as it comes: the app also
+  // loads it hidden, before the person opens it.
+  ipcMain.handle("desktop-agent:is-panel-shown", async (event) => {
+    let shown = false;
+    await fromPanel(event, "desktop-agent:is-panel-shown", () => {
+      shown = agent.isPanelShown() === true;
+    });
+    return shown;
   });
 
   ipcMain.on("desktop-agent:hide", (event, toDashboard) => fromPanel(event, "desktop-agent:hide", () => {

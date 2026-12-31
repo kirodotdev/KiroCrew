@@ -262,6 +262,9 @@ declare global {
     registered?: string
     /** Whether the app's menu bar icon is shown. Absent in an app that predates it. */
     menuBarIcon?: boolean
+    /** The shortcut or the menu bar can stop a run while the panel is hidden, and the app brings
+     *  such a panel back once neither can. Not said by an app from before that. */
+    stopsOutside?: boolean
   }
 
   /** Why the app refused a shortcut: `reserved` when another owner holds it,
@@ -322,6 +325,9 @@ declare global {
     /** The panel is in the person's view again: its window shows and no lock
      *  covers it. Absent in an app that predates it. */
     onPanelShown?: (cb: () => void) => () => void
+    /** Whether the panel is in the person's view now: the app also loads its page hidden,
+     *  before the person opens it. Absent in an app that predates it. */
+    isPanelShown?: () => Promise<boolean>
     /** Where the click that activated the panel's window went down (`down`), then came
      *  up, in CSS pixels: the page gets no event of the press. Absent in an app that
      *  predates it. */

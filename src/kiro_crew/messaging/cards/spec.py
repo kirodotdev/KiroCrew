@@ -5,14 +5,18 @@ stored spec rather than an edit of posted JSON. :func:`kiro_crew.messaging.cards
 render.render` turns a spec into a platform payload; nothing here knows a platform.
 
 The element set holds what the cards built from it use today: sections, context
-lines and button rows. It has no image, video, link preview or URL of any kind.
-The RFC's other elements and fits land with the first card that uses each one.
+lines, button rows, a confirm dialog on a button, and a link inside a text. It has
+no image, video, link preview or free URL: a link is a :class:`~kiro_crew.messaging.cards.links.Link`, which only
+a builder in ``links.py`` makes, from a URL the gateway resolved. The RFC's other
+elements and fits land with the first card that uses each one.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import ClassVar, Literal, Union
+
+from kiro_crew.messaging.cards.links import Link
 
 
 @dataclass(frozen=True)
@@ -40,11 +44,16 @@ Fit.KEEP = Fit("keep")
 @dataclass(frozen=True)
 class Text:
     """Display text in a small markdown subset the renderer translates
-    (``**bold**`` and ``_italic_``). The runs read as one string and are redacted
-    as one."""
+    (``**bold**`` and ``_italic_``). Consecutive string runs read as one string and
+    are redacted as one; a :class:`Link` run is shown as its label.
 
-    runs: tuple[str, ...]
+    A ``literal`` text is shown as written: no character in it is markup, so data a
+    card carries (a command, a value, an error) reads the same on every platform.
+    It holds no :class:`Link`."""
+
+    runs: tuple[Union[str, Link], ...]
     fit: Fit = Fit.REFUSE
+    literal: bool = False
 
 
 @dataclass(frozen=True)
@@ -60,17 +69,29 @@ class Context:
 
 
 @dataclass(frozen=True)
+class Confirm:
+    """A dialog the press opens first, sent only where the platform has one (Slack's
+    confirmation dialog); elsewhere the button is one press. Every part is plain text."""
+
+    title: str
+    text: str
+    confirm: str
+    deny: str
+
+
+@dataclass(frozen=True)
 class Button:
     """A press. ``action_id`` routes the click and is gateway-owned; ``value`` is a
     lookup key into state the process already holds, never authority, and is left
-    off the payload when None. ``fit`` covers the label, the action id and the
-    value."""
+    off the payload when None. ``fit`` covers the label, the action id, the value
+    and the *confirm* dialog's parts."""
 
     label: str
     action_id: str
     value: str | None = None
     style: Literal["default", "danger"] = "default"
     fit: Fit = Fit.REFUSE
+    confirm: Confirm | None = None
 
 
 @dataclass(frozen=True)

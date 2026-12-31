@@ -254,7 +254,7 @@ class WorkLedgerProbe(irq.Probe):
         #: Wakes this tick may still raise; reset by each ``observe``.
         self._room = irq._MAX_LIST
         #: A digest of each item's worker-owned report fields (``last_report_at``,
-        #: ``status``, ``summary``), read on the last successful observation, or
+        #: ``last_report_status``, ``summary``), read on the last successful observation, or
         #: ``None`` when nothing was read. The AutoNudge
         #: gate lengthens a work-ledger watch's quiet floor while it matches the one
         #: its last turn was delivered at. Only worker reports count: the
@@ -981,7 +981,7 @@ def worker_report_revision(items: list[work_ledger.WorkItem]) -> str:
     for item in items:
         if item.last_report_at:
             newest_report[item.item_id] = json.dumps(
-                [item.last_report_at, item.status, item.summary], default=str
+                [item.last_report_at, item.last_report_status, item.summary], default=str
             )
     return ledger_wake.revision(newest_report) or _NO_REPORTS
 

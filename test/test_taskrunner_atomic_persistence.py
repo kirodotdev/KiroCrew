@@ -159,9 +159,7 @@ class TestGitWorkspaceIdentitySurvivesRestart:
             "short-circuits and never validates the workspace"
         )
 
-    def test_a_legacy_entry_does_not_enable_git_without_an_identity(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_legacy_entry_does_not_enable_git_without_an_identity(self, tmp_path: Path) -> None:
         """An entry written before these fields were persisted carries none of
         them. `git_enabled` must NOT come back at its `True` default there: git
         ops enabled while nothing records which worktree they target is the one
@@ -470,7 +468,7 @@ class TestRegistryPerDataHome:
         """Drive the real run-entry re-read with ``taskrunner.workspace_dir`` set."""
         cfg = KiroCrewConfig()
         cfg.taskrunner.workspace_dir = str(workspace_dir)
-        runner._config_baseline = (0, "")
+        runner._config_baseline = (0, "", (), False)
         with patch("kiro_crew.taskrunner.live.snapshot", return_value=cfg):
             runner._refresh_from_config()
         assert runner._work_dir == workspace_dir.resolve()
@@ -1035,11 +1033,17 @@ class TestConcurrentPersist:
         older = json.dumps([{"task_id": "older"}])
 
         runner._commit_snapshot(5, newer)
-        assert json.loads((tmp_path / "runs.json").read_text(encoding="utf-8"))[0]["task_id"] == "newer"
+        assert (
+            json.loads((tmp_path / "runs.json").read_text(encoding="utf-8"))[0]["task_id"]
+            == "newer"
+        )
 
         # Older sequence arriving late is ignored.
         runner._commit_snapshot(3, older)
-        assert json.loads((tmp_path / "runs.json").read_text(encoding="utf-8"))[0]["task_id"] == "newer"
+        assert (
+            json.loads((tmp_path / "runs.json").read_text(encoding="utf-8"))[0]["task_id"]
+            == "newer"
+        )
 
     def test_apersist_snapshots_on_caller_thread(self, tmp_path: Path) -> None:
         """_apersist_runs must build the snapshot before offloading, so the
@@ -1081,7 +1085,9 @@ class TestAsyncMutationPersistence:
 
 class TestBackgroundStartAdmission:
     def test_concurrent_starts_are_serialized_and_get_unique_ids(
-        self, tmp_path: Path, monkeypatch,
+        self,
+        tmp_path: Path,
+        monkeypatch,
     ) -> None:
         """Persistence yields must not let starts overwrite task/run tracking."""
         spec = tmp_path / "same-spec.md"

@@ -177,6 +177,21 @@ describe('FirstRunHarnessSetup', () => {
     expect(screen.queryByTestId('harness-setup-recheck-error')).toBeNull()
   })
 
+  it('names the release a harness must be when its own cannot be read, with no green badge, and still takes it', async () => {
+    backends(strands, probe({ id: 'opencode', policy_id: 'opencode', required_version: '1.x' }))
+    renderStep()
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    const pick = await screen.findByRole('radio', { name: 'OpenCode' }, WAIT)
+    fireEvent.click(pick)
+    expect(await screen.findByTestId('first-run-harness-detail-other', {}, WAIT)).toHaveTextContent(
+      "OpenCode is installed, but Kiro Crew can't read its version here. Kiro Crew works only with version 1.x.",
+    )
+    const badge = (radio: HTMLElement) => within(radio.closest('label')!).getByText('Installed')
+    expect(badge(pick)).toHaveClass('text-warn-text')
+    expect(badge(screen.getByRole('radio', { name: /Strands/ }))).not.toHaveClass('text-warn-text')
+    await waitFor(() => expect(screen.getByTestId('harness-setup-continue')).toBeEnabled(), WAIT)
+  })
+
   it('saves another harness as itself and says what sign-in is left', async () => {
     const { onDone } = renderStep({ installed: true, authenticated: true })
     fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))

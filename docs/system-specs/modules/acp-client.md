@@ -3025,7 +3025,8 @@ that way) is not it: it declares what its author gave it, servers included.
 three requests, none of which starts a server of the session's own agent:
 `session/load` with
 `kas_start_agent.parking_load` (the session's own agent without `mcpServers` and
-with `includeMcpJson: false`, an empty session-level array), `session/set_mode`
+with `includeMcpJson: false` and no `tools`, since KAS itself starts an `mcp.json`
+server that `tools` names; an empty session-level array), `session/set_mode`
 to the start agent, which makes it the stored mode, and the release verb. That
 `set_mode` is the one the runtime sends outside
 `runtime_mode_activation._activate_mode_bracketed`: the start agent is Kiro
@@ -3090,7 +3091,8 @@ kiro-cli uses the model from their own agent config file.
 the `availableModels` its own `session/new` answered as `available_models()`.
 That answer is captured once, and a lookup racing a token refresh can return the
 free tier. Two paths heal it through the runtime's `probe_advertised_models`,
-which opens a throwaway minimal session (no MCP servers, no mode) on the same
+which opens a throwaway minimal session (no MCP servers; on KAS in the start
+agent, since `vibe` starts every `mcp.json` server) on the same
 process and ends it before returning (or, when its `session/new` outlives the
 probe's budget or its caller is cancelled, once the late answer lands):
 `refresh_available_models` before an
@@ -4700,18 +4702,56 @@ anything was sent, unless a Stop was pressed or the process serves another sessi
 Where all of the engine's first calls hang, the start does not wait them out
 (`acp/kas_hung_start.py`). The answer to Crew's one `getState`, sent right after
 `initialize`, waits for the call that names the signed-in user; it timed out in each of the
-3 slow starts seen on that Mac. With no answer after `HUNG_AFTER_SECS` (7s) while the first
-session is still starting, `unless_hung` marks the engine dead, the start's own cleanup
-ends the process, and `AcpProvider._start_kiro_runtime` runs the start once more, a resume
-as a resume. A process whose end is not confirmed gets no second one beside it here: the
-claim's second start above takes over. That
-second try, and the claim's own second start, wait as long as before (`agent_sdk/start_patience.py`), so
-a slow line still starts: at most those 7s and one process start later. The number sits
-between two times. The answer needs nine round trips and more, so on a slow line that works
+slow starts seen on that Mac. With no answer `HUNG_AFTER_SECS` (7s) after Crew asked (it reads the
+account's key first, which has the longer limit below), while the first session is still starting, `unless_hung` marks the engine dead and
+`AcpProvider._start_kiro_runtime` runs the start once more, a resume as a resume. A resume
+whose load failed first goes on as the new session with replay that it had become. Every try
+has a limit: a second try without one waited 22s in one new chat and over two minutes in
+another. A provider makes two tries; the chat's claim makes the third with
+`agent_sdk/start_tries.one_try`, so a turn itself gives up at most three engines, about a minute (two
+where a failed load went on as a new session, since the claim's start would load again), and
+then its error row says that Kiro gave no answer. The last try of a question, a cron run and a
+sub-agent waits `LAST_HUNG_AFTER_SECS` (40s). It is the provider's second one, unless the claim
+starts once more (`one_try(False)`), and the claim's own. A start ahead of the message has the
+40s on its second try too, but only while no claim waits for it (`claim_waits`), looked at once a
+second: a question that comes gets the 7s back, so it does not wait that try out. A claim that
+starts a session of its own beside it is none (`start_tries.StartEnd` counts those that wait).
+When the start ahead fails or is refused, the question has what is left of its three engines
+(`engines_spent`): the last try, or two more where that start gave up a single engine. A start ahead of the message whose last engine got no answer does not
+count toward the failures that stop a slot's background starts ([config.md](config.md)). A claim's second try whose
+load failed has the 40s from then on: it goes on as the replay, after which the claim makes no
+start. The answer needs nine round trips and more, so on a slow line that works
 it comes late: measured 1.5s where a round trip takes 0.16s, 3.4 to 5.2s at 0.26s, 4.3s at
-0.36s and 6.1s at 0.56s. And the engine itself gives the call up after 10s. The gateway log
-names the reason at info. A process shared with other chats, a remote session, a start still in
-the start queue and a new session after a failed load are left alone. A `GetProfile` that hangs by itself keeps the wait described above.
+0.36s and 6.1s at 0.56s. The 7s are above those. A slower line still starts, on the last try: the
+engine ends a call to Kiro after 10s, but only that call, and its start goes on. The view is an
+error then, since the engine has no name for the user. With 1000ms of delay added to a line it
+came after 10.0s and the session after 15 to 21s; with no line at all the start can hang there.
+So an error after more than 7s does not stop the clock of a start under way
+(`AccountRead.refused`); one that leaves the start queue after it has its time again from there. A
+view, which comes only once the user has a name, stops the clock however late. So does the engine's answer to
+the session's request, or its first `_kiro/mcp/status`, which it sends after its account call and,
+where the answer waits for a server, before that (`session_answered`): connecting the servers and
+setting the agent have limits of their own.
+The gateway log names the reason at info. A process shared with other chats, a remote session and a start still in
+the start queue are left alone. A `GetProfile` that hangs by itself keeps the wait described above.
+
+The next engine does not wait for the exit of the one given up (`end_given_up`), here and
+after a failed governance read. A hung engine sits out its SIGTERM, which cost 5s. Its kill runs beside the next
+start with the whole ladder of `AcpRuntime.kill`, but `GIVEN_UP_EXIT_SECS` (1s) before the
+SIGKILL, since it ran no command and mounted no server. The process stays on the PID record until
+it is gone, a kill that is not confirmed is kept as the provider's unconfirmed close, and
+the gateway's `close_all` waits for the ends under way beside the sessions'
+own shutdown and in its time, and `kirocrew chat` before each prompt, which blocks its loop. Two starts do wait: a resume, before
+its `session/load`, for the engine that was to load the same conversation (with its end not
+confirmed, this provider does not load, and in a chat the claim's start takes over); and a Bot chat with
+app tools, whose record of app servers names one start at a time, for the whole kill as before.
+
+A claim that starts a session for longer than `slot_preparing.SLOW_START_SECS` (7s, above a
+healthy start) raises `session_starting` on the slot's row while the claim is past its spawn door
+(`past_spawn_door`), so not while it waits for another turn, an ending or the allocator's start
+permit. The chat's status line, a grid
+pane's and the Ask Kiro Crew panel's then read "Starting session" in place of "Thinking" or
+"Working", until the session is there or the start failed.
 
 If the host names a required
 server before then (a re-read turned MCP back on), the ordinary wait continues
@@ -7050,7 +7090,7 @@ re-exports every name.
 Every `AcpRuntime.spawn()` enters one gateway-wide, event-loop-affine admission
 coordinator before subprocess preparation and holds the permit through
 `initialize`. It orders spawns by start priority; see § Session-start gate. The cap is
-`agent.runtime_spawn_concurrency` (`restart=True`): `"auto"` by default, which
+`agent.runtime_spawn_concurrency` (applies with no restart): `"auto"` by default, which
 `cold_start_sizing` resolves to half the effective `session_start_concurrency`
 width, at least 2 and at most 8, so 8 once that width reaches 16; an integer is
 clamped to 1..32. `SessionManager.__init__` publishes it for the process
@@ -7058,9 +7098,12 @@ clamped to 1..32. `SessionManager.__init__` publishes it for the process
 only, so `auto` is the floor until that reading exists; the gateway's post-bind
 sizing task reads the host in a worker thread and then republishes it
 (`SessionManager.widen_cold_start_queues`), and again whenever a later re-read
-raises the `auto` width (`start_gate_widening`). Every admission lookup grows the loop's
-admission to the published width (an int compare, never a shrink), so a spawn that
-ran before the manager published does not pin the loop at the floor. `spawn()`
+raises the `auto` width (`start_gate_widening`). A saved change of any of the three
+start widths republishes it too (`SessionManager._on_config_change`). Every admission
+lookup resizes the loop's admission to the published width (an int compare;
+`PrioritySemaphore.resize`, so a narrower width admits no new spawn until fewer than it
+hold a permit and cancels none), so a spawn that ran before the manager published does
+not pin the loop at the floor. `spawn()`
 takes no await before admission, so concurrent spawns queue in arrival order. A process that built no manager (an embedder's, a
 test's) keeps `_COLD_START_MAX_CONCURRENT` (2). This is
 the common backstop for interactive, authoring, background, shared, and unpooled
@@ -7123,22 +7166,29 @@ gate** bounds the other expensive start: `session/new` on an already-running
 runtime, which blocks while the backend initializes the session's MCP servers.
 `AcpRuntime.create_session` acquires the current loop's `SessionStartGate`
 (`agent.session_start_concurrency`, default `auto`, FIFO within a start priority,
-sized per loop from config; `restart=True`; `auto` resolves in
+sized per loop from config and following a saved change on its next lookup; `auto` resolves in
 `kiro_crew/session_start_sizing.py` to `clamp(min(cpus // 4, available_GB // 3), 2, 16)`,
 with cpus the affinity count capped by a cgroup v2 `cpu.max` quota and memory from the
 `resource_status` probe; the gateway resolves it in a worker thread at boot and logs the
 value in force with its inputs, and `kirocrew doctor` prints what `auto` picks for the
-host at the time it runs; an explicit integer wins and is fixed for the loop's life.
-An `auto` gate widens and never narrows: while memory, not the cores, sets the width,
+host at the time it runs; an explicit integer wins.
+A lookup that finds the setting changed resizes the gate in place
+(`_follow_live_setting`, `SessionStartGate.resize`, `PrioritySemaphore.resize`): a
+narrower gate admits no new start until fewer than its width hold a permit, and no
+start is cancelled; a change to `auto` is sized from the cached host reading. A host
+reading only widens an `auto` gate: while memory, not the cores, sets the width,
 the boot task re-reads available memory every 60 s (`start_gate_widening`), the cached
 reading's memory figure only rises (`refresh_host_capacity`), and each gate lookup
 grows the gate to the width that reading gives (`_widen_auto_gate`,
 `SessionStartGate.widen_to`), held permits and queued starts kept. What widens is
-decided by the settings in force when the gate and the session manager were built
-(`SessionStartGate.auto`, `SessionManager._cold_start_agent`), so an edit of one of
-the three `restart=True` settings changes no width before the restart; the
-subagent startup bound, which tracks the gate width, follows it) BEFORE `session/new` goes on
-the wire and releases it as soon as the answer arrives. The gate never narrows: the adaptive
+decided by the settings the gate and the session manager's queues were last sized from
+(`SessionStartGate.auto`, `SessionManager._cold_start_agent`), which a saved change of
+one of the three start widths moves. The 60 s re-read runs only for a gateway that
+booted on `auto`; one that booted on an integer and is switched to `auto` keeps the
+reading cached by then. The subagent startup bound, which tracks the gate width,
+follows the setting through `SubagentManager.apply_limits`) BEFORE `session/new` goes on
+the wire and releases it as soon as the answer arrives. Nothing but a saved setting
+narrows the gate: the adaptive
 loop is the gatewayd spawn gate plus the execution-cap controller, and two
 loops adapting one resource both ways oscillate. It is one gate for every harness
 (kiro-cli, KAS, a later Claude host), because every backend's session start
@@ -7958,9 +8008,15 @@ grace before it prunes the descendants. Without the wait the prune retains the
 agent as a survivor and a sub-agent reset's survivor check force-kills it with
 the reason `graceful reset hung`. The root's number cannot be reissued while its
 group has a member, so the probe reads this runtime's group. The wait sends no
-signal, and a member still there when the grace ends is left to the survivor
-tracking. Pinned by
-`test_acp_runtime_kill.py::test_kill_waits_for_the_group_a_root_that_dies_at_once_leaves`.
+signal. A member still there when the grace ends gets its `SIGKILL` by this
+spawn's instance token, and the kill then waits up to `_KILL_REAP_TIMEOUT` until it
+is reaped: read at once it would still count as a survivor, and a resume would not
+load beside it. One that is still there then is a survivor, also when no scan had listed it as
+the engine's child, and gets its line in the PID record. So is one whose signal the kernel
+refused after the root was gone: the group is read once more for it. Pinned by
+`test_acp_runtime_kill.py::test_kill_waits_for_the_group_a_root_that_dies_at_once_leaves`,
+`test_kill_waits_until_a_member_it_ended_is_reaped` and
+`test_a_member_whose_signal_was_refused_is_no_confirmed_end`.
 
 **What no signal reached still reads EOF.** Once its signal ladder has run,
 whatever that reached, the POSIX kill releases the gateway's write end of the

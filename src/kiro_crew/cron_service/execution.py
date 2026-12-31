@@ -214,11 +214,24 @@ def routine_changed(run: CronJob | None, listed: CronJob) -> bool:
     return run is not None and run.routine_at_start and not listed.works_in_apps
 
 
+def routine_reworded(run: CronJob, listed: CronJob) -> bool:
+    """Whether the owner gave the one-time routine that ``run`` fired other words since, and it
+    is still theirs. They were not done: the job is kept, paused, for the owner to resume."""
+    same_time = listed.schedule == run.schedule and run.schedule.kind == "at"
+    extra = run.run_before_due  # by hand before its time, which is still to come
+    began = run.routine_at_start and not run.run_never_started
+    return began and not extra and same_time and listed.message != run.message
+
+
 def changed_since_fire(run: CronJob, listed: CronJob) -> bool:
     """Whether another writer changed what ``run`` fired: ``listed``, the job as it is now, has
-    another schedule or is a routine no more. The fired one-shot's park and its consume are then
-    not this job's."""
-    return listed.schedule != run.schedule or routine_changed(run, listed)
+    another schedule, is a routine no more or has other words as one. The fired one-shot's park
+    and its consume are then not this job's."""
+    return (
+        listed.schedule != run.schedule
+        or routine_changed(run, listed)
+        or routine_reworded(run, listed)
+    )
 
 
 def one_shot_consume_owed(record: CronJob, listed: CronJob | None) -> bool:

@@ -1,11 +1,13 @@
 """The calls no rule may approve on its own, and which of them an approval mode answers.
 
-Four sources, asked together so a caller has one question to ask:
+Five sources, asked together so a caller has one question to ask:
 
 * an organisation's ``ask`` on a KAS call (``web_ask_rule``);
 * a call of the AWS access tool (``aws_vend.hold``);
 * a Kiro Agent workflow plan handoff (``kas_workflows.chat.needs_a_person``),
   because approving a plan is the person deciding what the run does next;
+* a call Kiro Agent's own safety check found unsafe under Approve for me
+  (``kas_approve_for_me.flagged_reason``);
 * a cloud CLI command that cannot be undone (``security.soft_confirm``), only when
   the caller passes ``soft_confirm=True``: a caller that can show a card and is not
   under YOLO. A caller with nobody to ask leaves it off, so the call runs as before.
@@ -14,8 +16,8 @@ Every place that can answer a permission request without a person asks this
 module beside the held Bot limits (``mate_held_rules.held_for``). A call named
 here takes the held path there: no rung approves it on its own, a surface with
 no approver refuses it, and its waiting card carries the person-only mark, so a
-Trust or YOLO grant's sweep of waiting cards leaves it open. A plan handoff and a first
-use of the AWS access tool are the exceptions there: every approval mode (a YOLO, an
+Trust or YOLO grant's sweep of waiting cards leaves it open. A plan handoff, a first
+use of the AWS access tool and a flagged call are the exceptions there: every approval mode (a YOLO, an
 ``auto`` mode, a Trust whoever set it) and the Trust and YOLO sweeps answer them
 as they answer any other request (:func:`held_past_trust`), in every kind of session.
 In a messaging conversation a first AWS use takes the owner's own Trust or YOLO, never
@@ -44,6 +46,21 @@ CARD_META_KEY = web_ask_rule.CARD_META_KEY
 #: What :func:`needs_person` answers for a plan handoff, which is also its audit reason.
 PLAN_TERM = "kas_plan_handoff"
 
+#: What :func:`needs_person` answers for a call Kiro Agent flagged, and its audit reason.
+FLAG_TERM = "kas_safety_check"
+
+#: What every surface but the chat says of a flagged call.
+FLAG_NOTICE = "Kiro's safety check flagged this step."
+
+#: How Kiro Agent's line on a flagged call starts, which a card says in its own words.
+_FLAG_LEAD = "Kiro's safety check flagged this: "
+
+#: The terms an approval mode answers with no card.
+MODE_TERMS = (aws_hold.TERM, FLAG_TERM)
+
+#: :func:`held_phrases`'s phrase for a flagged call.
+FLAG_HELD_PHRASE = "Kiro's safety check flagged this call"
+
 #: :func:`held_phrases`'s phrase for a plan handoff.
 PLAN_HELD_PHRASE = "this request hands a Kiro Workflows run its plan"
 
@@ -56,11 +73,17 @@ def plan_handoff(event: Any) -> str:
     return PLAN_TERM if needs_a_person(event) else ""
 
 
+def flagged(event: Any) -> str:
+    """Kiro Agent's line on a call its safety check found unsafe, else ``""``."""
+    line = getattr(event, "kas_flagged", "")
+    return line if isinstance(line, str) else ""
+
+
 async def needs_person(
     event: Any, *, soft_confirm: bool = False, allowed: frozenset[str] = frozenset()
 ) -> str:
-    """Why a person must approve *event* (the web term, :data:`PLAN_TERM`, the AWS or
-    the soft-confirm term), or ``""``.
+    """Why a person must approve *event* (the web term, :data:`PLAN_TERM`, the AWS term,
+    :data:`FLAG_TERM` or the soft-confirm term), or ``""``.
 
     One term per request: the first source that holds the call names it, so one
     card asks once. *allowed* are the cloud services whose dangerous commands the
@@ -68,9 +91,10 @@ async def needs_person(
     """
     return (
         web_ask_rule.needs_person(event)
-        or plan_handoff(event)
         or await aws_hold.first_use(event)
         or (await _soft.held(event, allowed) if soft_confirm else "")
+        or (FLAG_TERM if flagged(event) else "")
+        or plan_handoff(event)
     )
 
 
@@ -85,6 +109,8 @@ async def held_phrases(
         phrases = [*phrases, aws_hold.HELD_PHRASE]
     elif soft_confirm and await _soft.held(event, allowed):
         phrases = [*phrases, _soft.HELD_PHRASE]
+    if flagged(event):
+        phrases = [*phrases, FLAG_HELD_PHRASE]
     return phrases
 
 
@@ -92,11 +118,12 @@ def held_past_trust(phrases: list[str]) -> list[str]:
     """The *phrases* (:func:`held_phrases`, or the limits an approver reads inside
     ``mate_held_rules.held_call``) an approval mode still leaves to a person.
 
-    Every phrase but a plan handoff's and a first AWS use's: under YOLO, Trust or an
-    ``auto`` mode both go ahead like any other request, as on the dashboard chat path. A
-    hook rule, a grant or a default approval still leaves them to a person.
+    Every phrase but a plan handoff's, a first AWS use's and a flagged call's: under YOLO,
+    Trust or an ``auto`` mode they go ahead like any other request, as on the dashboard
+    chat path. A hook rule, a grant or a default approval still leaves them to a person.
     """
-    return [phrase for phrase in phrases if phrase not in (PLAN_HELD_PHRASE, aws_hold.HELD_PHRASE)]
+    answered = (PLAN_HELD_PHRASE, aws_hold.HELD_PHRASE, FLAG_HELD_PHRASE)
+    return [phrase for phrase in phrases if phrase not in answered]
 
 
 def only_limits(phrases: list[str]) -> list[str]:
@@ -116,21 +143,22 @@ def term_past_mode(term: str, mode: str) -> str:
     (``yolo``, ``trust`` or ``""``).
 
     It holds no plan handoff, which takes the path of any other request, and no first
-    AWS use while a mode answers.
+    AWS use or flagged call while a mode answers.
     """
-    return "" if term == PLAN_TERM or (mode and term == aws_hold.TERM) else term
+    return "" if term == PLAN_TERM or (mode and term in MODE_TERMS) else term
 
 
 def card_notice(term: str) -> str:
     """The chat line beside the approval card of a request :func:`needs_person` named.
 
-    None for a dangerous cloud command: its card says it, and what a yes covers.
+    None for a dangerous cloud command: its card says it, and what a yes covers. None for
+    a flagged call, which shows Kiro Agent's own line whatever holds it (:func:`flagged`).
     """
     if term == aws_hold.TERM:
         return aws_hold.CARD_NOTICE
     if term == PLAN_TERM:
         return f"Auto-approve not applied: {PLAN_HELD_PHRASE}, which a person approves."
-    if term == _soft.TERM:
+    if term in (_soft.TERM, FLAG_TERM):
         return ""
     return web_ask_rule.card_notice(term)
 
@@ -161,6 +189,19 @@ def aws_card_mark(term: str) -> dict[str, str]:
     return {"aws_first_use": "1"} if term == aws_hold.TERM else {}
 
 
+def flag_card_mark(event: Any) -> dict[str, str]:
+    """The card fields of a call Kiro Agent flagged, whatever else holds it; ``{}`` for any
+    other. ``safety_flagged`` says that it did, for every card. ``safety_flag_reason`` is why,
+    in the engine's words, which quote the call: for the chat's own cards alone."""
+    mark = flagged_mark(event)
+    return mark and {**mark, "safety_flag_reason": flagged(event).removeprefix(_FLAG_LEAD)}
+
+
+def flagged_mark(event: Any) -> dict[str, str]:
+    """:func:`flag_card_mark` without why, for a card outside the call's own chat."""
+    return {"safety_flagged": "1"} if flagged(event) else {}
+
+
 async def soft_card_mark(
     term: str, event: Any, allowed: frozenset[str] = frozenset()
 ) -> dict[str, str]:
@@ -184,7 +225,7 @@ async def soft_card_line(phrases: list[str], event: Any) -> str:
 
 def audit_reason(term: str) -> str:
     """The audit reason for an auto-approve withheld for *term*."""
-    return term if term in (aws_hold.TERM, PLAN_TERM, _soft.TERM) else "web_ask_rule"
+    return term if term in (aws_hold.TERM, PLAN_TERM, FLAG_TERM, _soft.TERM) else "web_ask_rule"
 
 
 def held_audit_reason(term: str, held: Iterable[str] = ()) -> str:
@@ -209,6 +250,8 @@ def decline_audit(term: str) -> tuple[str, str]:
         return f"{aws_hold.HELD_PHRASE}, so a person must approve it", aws_hold.TERM
     if term == PLAN_TERM:
         return f"{PLAN_HELD_PHRASE}, so a person must approve it", PLAN_TERM
+    if term == FLAG_TERM:
+        return f"{FLAG_HELD_PHRASE}, so a person must approve it", FLAG_TERM
     if term == _soft.TERM:
         return f"{_soft.HELD_PHRASE}, so a person must approve it", _soft.TERM
     return (
@@ -225,6 +268,8 @@ def headless_reason(phrases: list[str]) -> str:
         held = PLAN_TERM
     elif _soft.HELD_PHRASE in phrases:
         held = _soft.TERM
+    elif FLAG_HELD_PHRASE in phrases:
+        held = FLAG_TERM
     else:
         held = "web_ask_rule"
     return f"{held}_headless"

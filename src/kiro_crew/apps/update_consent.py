@@ -111,6 +111,7 @@ _BOOL_FIELDS = (
 #: manifest named that Kiro Crew does not know, which grant nothing either.
 _NOT_PERMISSIONS = (
     "bad_browser_sites",
+    "bad_browser_read_only",
     "bad_kiro_operations",
     "bad_browser_recipes",
     "bad_aws_cli",
@@ -197,6 +198,12 @@ def widened_permissions(old: Any, new: Any) -> list[str]:
     )
     if new_calls - old_calls:
         widened.append(CONNECTION_CALLS)
+    # ``browserReadOnly`` is a restriction: dropping it turns clicking and typing on.
+    # Its site approvals are held anyway (``browser_sites.grant_form``).
+    from kiro_crew.apps.browser_sites import read_only_declared  # noqa: PLC0415
+
+    if old is not None and read_only_declared(old) and not read_only_declared(new):
+        widened.append("browserReadOnly")
     new_launch = parsed_chat_launch(_get(new, "chatLaunch"))
     if new_launch is not None and (
         old is None or not new_launch.within(parsed_chat_launch(_get(old, "chatLaunch")))

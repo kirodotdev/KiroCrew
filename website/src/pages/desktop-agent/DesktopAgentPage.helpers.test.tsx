@@ -3,7 +3,7 @@
  * stays live with its Stop, the field's words join it, and it is done once they are.
  */
 import {
-  bridge, calls, enter, field, fx, mount, openField, openIsland, panelHidden, panelShown, press, reply, resetDesktopAgentPageCase, sendDispatched, shellStop, SLOT, state, summon, tool, type, viewIs,
+  bridge, calls, enter, field, fx, mount, openField, panelHidden, panelShown, press, reply, resetDesktopAgentPageCase, sendDispatched, shellStop, SLOT, state, tool, type, viewIs,
 } from '../../test/desktopAgentPageSetup'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -24,7 +24,7 @@ beforeEach(() => {
 /** The parent's turn ended with its reply in; *run* is what the State then says. */
 async function parentDone(run: DesktopAgentRun) {
   const view = mount(state('running'))
-  await viewIs('mark')
+  await viewIs(fx.attends ? 'island' : 'mark')
   const to = (next: DesktopAgentRun) => act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('running'), run: next }) })
   act(() => {
     view.store.dispatch(sseSubagentSpawn({ slot: SLOT, id: 'a1', task: 'tidy the notes', agent: 'kirocrew' }))
@@ -36,14 +36,14 @@ async function parentDone(run: DesktopAgentRun) {
 }
 
 describe('a run that a routine started', () => {
-  it('says so in the opened run, beside its Stop', async () => {
+  it('says so on its card, beside its Stop', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'notice', content: 'Routine: Weekday summary', cls: 'msg msg-info', meta: { routine: 'Weekday summary' } } }))
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
     })
-    await openIsland()
+    await viewIs('island')
     expect(screen.getByTestId('desktop-agent-routine')).toHaveTextContent(i18nT('desktopAgent.panel.routine', { name: 'Weekday summary' }))
     expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
   })
@@ -57,7 +57,7 @@ describe('a run that a routine started', () => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'notice', content: 'Routine: Weekday summary', cls: 'msg msg-info', meta: { routine: 'Weekday summary' } } }))
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
     })
-    await openIsland()
+    await viewIs('island')
     expect(screen.getByTestId('desktop-agent-routine')).toHaveTextContent('Weekday summary')
   })
 })
@@ -66,6 +66,7 @@ describe('a routine whose helpers work on', () => {
   it('is found by the first press like any run: its name, the field with its chips, and what the person asks there is theirs', async () => {
     const both = { id: 'c1', selection: true, document: 'budget.xlsx', read: 1 }
     vi.spyOn(api, 'summonDesktopAgent').mockResolvedValue({ front_app: { name: 'Notes', bundle_id: 'com.apple.Notes', context: both } })
+    fx.attends = false
     const view = mount(state('running'))
     await viewIs('mark')
     act(() => {
@@ -93,9 +94,9 @@ describe('a routine whose helpers work on', () => {
 })
 
 describe('a run that reads as done until the State says that helpers work on', () => {
-  it('shows its name, steps and reply again: they are its own, not an earlier run\'s', async () => {
+  it('is that run again, and its reply is its own at the end, not an earlier run\'s', async () => {
     const view = mount(state('running'))
-    await viewIs('mark')
+    await viewIs('island')
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'notice', content: 'Routine: Weekday summary', cls: 'msg msg-info', meta: { routine: 'Weekday summary' } } }))
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
@@ -105,9 +106,10 @@ describe('a run that reads as done until the State says that helpers work on', (
     await waitFor(() => expect(screen.queryByTestId('desktop-agent-stop')).toBeNull())
     act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('running'), run: { ...RUNNING, helpers: true } }) })
     await waitFor(() => expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument())
-    await openIsland()
+    await viewIs('island')
     expect(screen.getByTestId('desktop-agent-routine')).toHaveTextContent('Weekday summary')
-    expect(screen.getByText('A helper is on it.')).toBeInTheDocument()
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('running'), run: { state: 'idle', reason: 'done', target_app: 'Notes' } }) })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-reply')).toHaveTextContent('A helper is on it.'))
   })
 })
 
@@ -121,13 +123,13 @@ describe('a run whose helpers work on', () => {
     expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
     await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ live: true })))
     view.to({ state: 'idle', reason: 'done', target_app: 'Notes' })
-    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'done'))
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-slot')).toHaveAttribute('data-desktop-agent-slot', 'done'))
     expect(screen.queryByTestId('desktop-agent-stop')).toBeNull()
   })
 
   it('the field\'s words are a request that joins it, not a steer', async () => {
     await parentDone({ ...RUNNING, helpers: true })
-    await openIsland()
+    await viewIs('island')
     calls.length = 0
     expect(field()).toBeInTheDocument()
     type('also find the last message')
@@ -137,13 +139,11 @@ describe('a run whose helpers work on', () => {
     expect(fx.sendTurn.mock.calls[0][0]).not.toHaveProperty('steer')
   })
 
-  it('the shortcut opens the run with the field first: the app is told so while it is folded, and only then', async () => {
+  it('the shortcut opens the run with the field first: the app is told so while only the icon shows, and only then', async () => {
+    fx.attends = false
     const view = await parentDone({ ...RUNNING, helpers: true })
     const last = () => vi.mocked(bridge.reportState).mock.lastCall?.[0]
     await waitFor(() => expect(last()).toMatchObject({ live: true, askFirst: true }))
-    // The Ask app's link, which any program can open, opens no run.
-    act(() => summon())
-    await viewIs('mark')
     vi.mocked(api.noteDesktopAgentPanelInput).mockClear()
     calls.length = 0
     act(() => openField())
@@ -167,12 +167,14 @@ describe('a run whose helpers work on', () => {
   })
 
   it('the app is told that a press opens the field until the field is really on screen', async () => {
+    fx.attends = false
     await parentDone({ ...RUNNING, helpers: true })
     const last = () => vi.mocked(bridge.reportState).mock.lastCall?.[0]
     await waitFor(() => expect(last()).toHaveProperty('askFirst'))
-    // The opened run waits for the window's room, under the row it leaves.
+    // The run's card waits for the window's room, under the line it leaves.
     fx.held = true
-    await openIsland()
+    act(() => openField())
+    await viewIs('island')
     await act(async () => {})
     expect(last()).toHaveProperty('askFirst')
     fx.held = false
@@ -181,11 +183,12 @@ describe('a run whose helpers work on', () => {
     // The window hides with the run opened: nobody sees the field.
     act(() => panelHidden())
     await waitFor(() => expect(last()).toHaveProperty('askFirst'))
-    act(() => panelShown())
+    act(() => { panelShown(); openField() })
     await waitFor(() => expect(last()).not.toHaveProperty('askFirst'))
   })
 
   it('while the panel listens a press stops at once, as before: it would open nothing', async () => {
+    fx.attends = false
     await parentDone({ ...RUNNING, helpers: true })
     const last = () => vi.mocked(bridge.reportState).mock.lastCall?.[0]
     await waitFor(() => expect(last()).toHaveProperty('askFirst'))
@@ -205,18 +208,11 @@ describe('a run whose helpers work on', () => {
   it('ended because nobody could tell what still worked: Not done, and it says what to do', async () => {
     const view = await parentDone({ ...RUNNING, helpers: true })
     view.to({ state: 'idle', reason: 'activity_unreadable', target_app: 'Notes' })
-    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'not-done'))
-    const line = screen.getByText(i18nT('desktopAgent.panel.activity_read_failed'))
-    expect(screen.queryByText('Two helpers are on it.')).toBeNull()
-    // The line says to open it: a press on it opens the run, where the field is.
-    expect(screen.queryByTestId('desktop-agent-field')).toBeNull()
-    fireEvent.pointerDown(line, { button: 0, isPrimary: true })
-    fireEvent.pointerUp(line, { button: 0, isPrimary: true })
-    fireEvent.click(line)
-    expect(await screen.findByTestId('desktop-agent-field')).toBeInTheDocument()
-    // Open, it no longer asks to be opened, and "They are at it" is on neither face.
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-slot')).toHaveAttribute('data-desktop-agent-slot', 'notdone'))
     expect(screen.getByText(i18nT('desktopAgent.panel.activity_read_failed_open'))).toBeInTheDocument()
     expect(screen.queryByText(i18nT('desktopAgent.panel.activity_read_failed'))).toBeNull()
+    expect(field()).toBeInTheDocument()
+    // What it said before that is no longer how it is.
     expect(screen.queryByText('Two helpers are on it.')).toBeNull()
   })
 
@@ -224,7 +220,7 @@ describe('a run whose helpers work on', () => {
     fx.sendTurn.mockResolvedValueOnce({ status: 'transport-error', reason: 'offline' })
     await parentDone({ ...RUNNING, helpers: true })
     vi.spyOn(api, 'getDesktopAgentState').mockResolvedValue({ ...state('running'), run: { ...RUNNING, helpers: true } })
-    await openIsland()
+    await viewIs('island')
     type('also find the last message')
     enter()
     expect(await screen.findByText('offline')).toBeInTheDocument()
@@ -235,7 +231,7 @@ describe('a run whose helpers work on', () => {
 
   it('stopped, it reads Stopping and keeps its Stop until the last helper has ended', async () => {
     const view = await parentDone({ state: 'stopped', reason: 'person', target_app: 'Notes', helpers: true })
-    await openIsland()
+    await viewIs('island')
     await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(i18nT('desktopAgent.panel.status_stopping')))
     expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
     view.to({ state: 'stopped', reason: 'person', target_app: 'Notes' })
@@ -292,7 +288,7 @@ describe('Stop is on screen, and the tray has it, exactly while something is sti
     vi.spyOn(api, 'stopDesktopAgent').mockImplementation(async () => { if (pressed === 'failed') throw new Error('down'); return over })
     await screen.findByTestId('desktop-agent-panel')
     if (sent) {
-      if (run.state === 'paused' || run.state === 'running') await openIsland()
+      if (run.state === 'paused' || run.state === 'running') await viewIs('island')
       fx.sendTurn.mockImplementation(() => {
         if (sent === 'sending') return new Promise(() => {})
         return Promise.resolve({ status: { late: 'response-late', refused: 'refused' }[sent], body: {} })
@@ -318,7 +314,7 @@ describe('Stop is on screen, and the tray has it, exactly while something is sti
     await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ live: stop })))
     expect(screen.queryAllByTestId('desktop-agent-stop')).toHaveLength(stop ? 1 : 0)
     if (!stop) return
-    if (!screen.queryByTestId('desktop-agent-frame')?.contains(document.activeElement)) await openIsland().catch(() => {})
+    if (!screen.queryByTestId('desktop-agent-frame')?.contains(document.activeElement)) await viewIs('island').catch(() => {})
     expect(screen.queryByTestId('desktop-agent-resume') !== null).toBe(resume)
   })
 })

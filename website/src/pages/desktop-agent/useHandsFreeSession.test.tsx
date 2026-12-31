@@ -1,8 +1,7 @@
 /**
  * The desktop agent's hands-free session (`useHandsFreeSession.ts`) over a fake
  * voice input: when it opens and closes, the one capture it keeps across
- * utterances, who each utterance is judged to be for, the pulse and the press
- * that takes words judged none, words a send hands back, and barge-in over a
+ * utterances, what each utterance sends, words a send hands back, and barge-in over a
  * reply. Fake timers drive every wait. The fake voice and the field are
  * `test/handsFreeSessionSetup.tsx`'s; a decision still out when the session
  * would close is `useHandsFreeSession.decisions.test.tsx`'s, when an
@@ -11,10 +10,10 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from '@testing-library/react'
-import { addressed, cancelVoice, cutUtterance, deliver, disarmForSend, endHandsFreeSessionCase, fake, field, flush, fx, mount, onLost, openSession, rejectStart, replyPlayed, resetHandsFreeSessionCase, say, settleStart, shownError, START_ERROR, startsPlaying, startVoice, stopsPlaying, stopVoice, voice } from '../../test/handsFreeSessionSetup'
+import { cancelVoice, cutUtterance, deliver, disarmForSend, endHandsFreeSessionCase, fake, field, flush, fx, mount, onLost, openSession, rejectStart, replyPlayed, resetHandsFreeSessionCase, say, settleStart, shownError, START_ERROR, startsPlaying, startVoice, stopsPlaying, stopVoice, voice } from '../../test/handsFreeSessionSetup'
 import { setVoicePlaying } from '../../store/chatSlice'
 import { beginVoiceSession, endVoiceSession, setDuplexPicked } from '../../lib/duplexVoice'
-import { noteAudible, noteReplyComplete, noteSpoken, noteVoiceCut, noteVoiceIdle } from '../../lib/spokenLines'
+import { noteAudible, noteSpoken } from '../../lib/spokenLines'
 import {
   BARGE_IN_LEVEL,
   BARGE_IN_SPEECH_MS,
@@ -23,7 +22,7 @@ import {
   DOUBLE_ESCAPE_MS,
   ECHO_STRIKES,
   ECHO_TAIL_MS,
-  FOLLOW_UP_MS,
+  LATE_WORDS_MS,
   ROLL_AFTER_MS,
   ROLL_LATEST_MS,
   SESSION_IDLE_MS,
@@ -41,14 +40,12 @@ afterEach(() => {
   setDuplexPicked('')
   beginVoiceSession()
   endVoiceSession()
-  // A case may answer the addressee check itself; its answer ends with the case.
-  addressed.mockRestore()
   endHandsFreeSessionCase()
 })
 
-/** An utterance judged none, whose end the server said came once the next one
+/** An utterance whose end the server said came once the next one
  *  had begun: no sound goes on after it, and none of the next one's words came. */
-async function markedEndJudgedNone(view: ReturnType<typeof mount>) {
+async function markedEnd(view: ReturnType<typeof mount>) {
   act(() => voice.setLevel(BARGE_IN_LEVEL))
   act(() => voice.setPartial('did you see the game'))
   field.current = 'did you see the game'
@@ -135,7 +132,6 @@ describe('hands-free session: opening and the capture it keeps running', () => {
     expect(disarmForSend).toHaveBeenCalledTimes(1)
     expect(startVoice).toHaveBeenCalledTimes(2)
   })
-
   /** Past `ROLL_AFTER_MS`, an utterance's end the server said came once the
    *  next utterance had begun, with no sound going when it comes. */
   async function markedEndPastTheRoll(view: ReturnType<typeof mount>) {
@@ -172,10 +168,10 @@ describe('hands-free session: opening and the capture it keeps running', () => {
     act(() => { vi.advanceTimersByTime(ROLL_LATEST_MS - ROLL_AFTER_MS) })
     await flush()
     expect(startVoice).toHaveBeenCalledTimes(2)
-    replyPlayed(view, 'Which file should I open?')
-    act(() => { vi.advanceTimersByTime(ECHO_TAIL_MS + 100) })
-    await say(view, 'the second one')
-    expect(deliver).toHaveBeenLastCalledWith('the second one')
+    replyPlayed(view, 'Which should I open, Notes or Mail?')
+    act(() => { vi.advanceTimersByTime(ECHO_TAIL_MS - 100) })
+    await say(view, 'Mail')
+    expect(deliver).toHaveBeenLastCalledWith('Mail')
   })
 
   it(`speech that began just before ${ROLL_AFTER_MS / 1_000} s, with no words yet, keeps the capture until that utterance's end`, async () => {
@@ -189,22 +185,9 @@ describe('hands-free session: opening and the capture it keeps running', () => {
     field.current = 'what is the weather'
     act(() => view.result.current.onEndpoint())
     await flush()
-    expect(addressed).toHaveBeenCalledWith('what is the weather', 'Written last line', false)
+    expect(deliver).toHaveBeenLastCalledWith('what is the weather')
     expect(disarmForSend).toHaveBeenCalledTimes(1)
     expect(startVoice).toHaveBeenCalledTimes(2)
-  })
-
-  it('the addressee check is sent the last line that played, not a later one handed to speech that never played', async () => {
-    const view = mount()
-    await openSession(view)
-    noteSpoken('Which file should I open?')
-    act(() => noteAudible('Which file should I open?'))
-    act(() => noteAudible(null))
-    noteSpoken('🙂')
-    field.current = 'the second one'
-    act(() => view.result.current.onEndpoint())
-    await flush()
-    expect(addressed).toHaveBeenCalledWith('the second one', 'Which file should I open?', false)
   })
 
   it(`a sound with no words just before ${ROLL_AFTER_MS / 1_000} s holds the roll back only until it is forgotten`, async () => {
@@ -224,7 +207,7 @@ describe('hands-free session: opening and the capture it keeps running', () => {
   it.each([
     ['a partial in the field', 'and then the'],
     ['no partial yet', ''],
-  ])(`an utterance still in progress at ${ROLL_LATEST_MS / 1_000} s, with %s, ends with its capture as a draft, before the stream's cap, and the drain's last words are kept for a press`, async (_case, partialWords) => {
+  ])(`an utterance still in progress at ${ROLL_LATEST_MS / 1_000} s, with %s, ends with its capture as a draft, before the stream's cap, and the drain's last words are sent`, async (_case, partialWords) => {
     const view = mount()
     await openSession(view)
     act(() => voice.setLevel(BARGE_IN_LEVEL))
@@ -240,16 +223,12 @@ describe('hands-free session: opening and the capture it keeps running', () => {
     expect(stopVoice).toHaveBeenCalledTimes(1)
     expect(stopVoice).toHaveBeenCalledWith(undefined)
     expect(disarmForSend).not.toHaveBeenCalled()
-    expect(view.result.current.holding).toBe(false)
     field.current = 'and then the end'
     act(() => voice.setTranscribing(false))
     await flush()
     expect(field.current).toBe('')
-    expect(view.result.current.holding).toBe(true)
     expect(startVoice).toHaveBeenCalledTimes(2)
-    expect(deliver).not.toHaveBeenCalled()
-    act(() => { expect(view.result.current.takeHeard()).toBe(true) })
-    expect(deliver).toHaveBeenCalledWith('and then the end')
+    expect(deliver.mock.calls).toEqual([['and then the end']])
   })
 
   it('with no stream to cut, the capture ends, drains, and the next one starts', async () => {
@@ -267,7 +246,7 @@ describe('hands-free session: opening and the capture it keeps running', () => {
     expect(startVoice).toHaveBeenCalledTimes(2)
   })
 
-  it('a capture the voice ended by itself with no error takes its words out of the field, keeps them for a press, and the next one starts', async () => {
+  it('a capture the voice ended by itself with no error takes its words out of the field, sends them, and the next one starts', async () => {
     const view = mount()
     field.current = 'draft'
     await openSession(view)
@@ -278,9 +257,6 @@ describe('hands-free session: opening and the capture it keeps running', () => {
     expect(field.current).toBe('draft')
     expect(startVoice).toHaveBeenCalledTimes(2)
     expect(view.result.current.open).toBe(true)
-    expect(view.result.current.pulse).toBe(1)
-    expect(view.result.current.holding).toBe(true)
-    act(() => { expect(view.result.current.takeHeard()).toBe(true) })
     expect(deliver).toHaveBeenCalledWith('did you')
   })
 
@@ -421,15 +397,6 @@ describe('hands-free session: closing', () => {
     expect(cancelVoice).toHaveBeenCalledTimes(1)
   })
 
-  it('speech judged none does not hold the session open', async () => {
-    const view = mount()
-    await openSession(view)
-    await act(async () => { vi.advanceTimersByTime(SESSION_IDLE_MS - 1_000) })
-    await say(view, 'did you see the game')
-    act(() => { vi.advanceTimersByTime(1_000) })
-    expect(view.result.current.open).toBe(false)
-  })
-
   it('one Escape keeps it; two in a row close it', async () => {
     const view = mount()
     await openSession(view)
@@ -490,14 +457,13 @@ describe('hands-free session: closing', () => {
 
   describe('a capture that ended with a voice error', () => {
     /** The session closed on the error alone: the field as it stood, the error
-     *  still there to show, nothing kept for a press, no capture after the
+     *  still there to show, no capture after the
      *  first *starts* ones, not lost. */
     function closedOnTheError(view: ReturnType<typeof mount>, fieldNow: string, error: string, starts = 1) {
       expect(view.result.current.open).toBe(false)
       expect(field.current).toBe(fieldNow)
       expect(shownError).toBe(error)
       expect(startVoice).toHaveBeenCalledTimes(starts)
-      expect(view.result.current.holding).toBe(false)
       expect(onLost).not.toHaveBeenCalled()
     }
 
@@ -597,8 +563,7 @@ describe('hands-free session: closing', () => {
     })
   })
 
-  it('the idle timeout waits for the utterance in progress, which is judged before it closes', async () => {
-    addressed.mockResolvedValue('act')
+  it('the idle timeout waits for the utterance in progress, which is sent before it closes', async () => {
     const view = mount()
     await openSession(view)
     await act(async () => { vi.advanceTimersByTime(SESSION_IDLE_MS - 1_000) })
@@ -610,18 +575,18 @@ describe('hands-free session: closing', () => {
     act(() => view.result.current.onEndpoint())
     await flush()
     expect(deliver).toHaveBeenCalledWith('open Notes')
-    await act(async () => { vi.advanceTimersByTime(FOLLOW_UP_MS) })
+    await act(async () => { vi.advanceTimersByTime(LATE_WORDS_MS) })
     expect(view.result.current.open).toBe(true)
   })
 
-  it(`an utterance still in progress ${FOLLOW_UP_MS / 1_000} s past the idle timeout stays in the field when it closes`, async () => {
+  it(`an utterance still in progress ${LATE_WORDS_MS / 1_000} s past the idle timeout stays in the field when it closes`, async () => {
     const view = mount()
     field.current = 'draft'
     await openSession(view)
     await act(async () => { vi.advanceTimersByTime(SESSION_IDLE_MS - 1_000) })
     act(() => voice.setPartial('did you see'))
     field.current = 'draft did you see'
-    await act(async () => { vi.advanceTimersByTime(1_000 + FOLLOW_UP_MS - 1) })
+    await act(async () => { vi.advanceTimersByTime(1_000 + LATE_WORDS_MS - 1) })
     expect(view.result.current.open).toBe(true)
     await act(async () => { vi.advanceTimersByTime(1) })
     expect(view.result.current.open).toBe(false)
@@ -629,7 +594,7 @@ describe('hands-free session: closing', () => {
     expect(cancelVoice).not.toHaveBeenCalled()
   })
 
-  it('speech that began just before the idle timeout, with no words yet, keeps the capture: its words are judged', async () => {
+  it('speech that began just before the idle timeout, with no words yet, keeps the capture: its words are sent', async () => {
     const view = mount()
     await openSession(view)
     await act(async () => { vi.advanceTimersByTime(SESSION_IDLE_MS - 1_000) })
@@ -641,15 +606,18 @@ describe('hands-free session: closing', () => {
     field.current = 'what is the weather'
     act(() => view.result.current.onEndpoint())
     await flush()
-    expect(addressed).toHaveBeenCalledWith('what is the weather', 'Written last line', false)
+    expect(deliver).toHaveBeenLastCalledWith('what is the weather')
   })
 
-  it('an utterance the server said began before the last end, with no words yet, keeps the capture past the idle timeout: its words are judged', async () => {
+  it('an utterance the server said began before the last end, with no words yet, keeps the capture past the idle timeout: its words are sent', async () => {
     const view = mount()
     await openSession(view)
     await act(async () => { vi.advanceTimersByTime(SESSION_IDLE_MS - 1_000) })
-    await markedEndJudgedNone(view)
-    expect(addressed).toHaveBeenCalledWith('did you see the game', 'Written last line', false)
+    // The agent's own voice, which the idle timeout does not count.
+    startsPlaying(view, 'Did you see the game?')
+    stopsPlaying(view)
+    await markedEnd(view)
+    expect(deliver).not.toHaveBeenCalled()
     await act(async () => { vi.advanceTimersByTime(1_000) })
     expect(view.result.current.open).toBe(true)
     expect(cancelVoice).not.toHaveBeenCalled()
@@ -660,12 +628,15 @@ describe('hands-free session: closing', () => {
     expect(deliver).toHaveBeenCalledWith('open Notes')
   })
 
-  it(`an end the server marked that no utterance follows closes the session ${FOLLOW_UP_MS / 1_000} s past the idle timeout, its capture stopped as a draft`, async () => {
+  it(`an end the server marked that no utterance follows closes the session ${LATE_WORDS_MS / 1_000} s past the idle timeout, its capture stopped as a draft`, async () => {
     const view = mount()
     await openSession(view)
     await act(async () => { vi.advanceTimersByTime(SESSION_IDLE_MS - 1_000) })
-    await markedEndJudgedNone(view)
-    await act(async () => { vi.advanceTimersByTime(1_000 + FOLLOW_UP_MS - 1) })
+    // The agent's own voice, which the idle timeout does not count.
+    startsPlaying(view, 'Did you see the game?')
+    stopsPlaying(view)
+    await markedEnd(view)
+    await act(async () => { vi.advanceTimersByTime(1_000 + LATE_WORDS_MS - 1) })
     expect(view.result.current.open).toBe(true)
     await act(async () => { vi.advanceTimersByTime(1) })
     expect(view.result.current.open).toBe(false)
@@ -714,7 +685,7 @@ describe('hands-free session: closing', () => {
     }],
     ['streaming turned off', () => act(() => voice.setStreaming(false))],
   ]
-  it.each(closers)('%s takes the words nothing judged out of the field', async (_name, closeIt) => {
+  it.each(closers)('%s takes the words of the utterance in progress out of the field', async (_name, closeIt) => {
     const available = { current: true }
     const view = mount(available)
     field.current = 'draft'
@@ -855,318 +826,31 @@ describe('hands-free session: closing', () => {
   })
 })
 
-describe('hands-free session: who each utterance is for', () => {
-  it('the name sends the rest, with no decision asked for', async () => {
+describe('hands-free session: what each utterance sends', () => {
+  it('the name said first is taken out of what is sent', async () => {
     const view = mount()
     await openSession(view)
     await say(view, 'Kiro Crew, open Notes')
-    expect(deliver).toHaveBeenCalledWith('open Notes')
-    expect(addressed).not.toHaveBeenCalled()
+    expect(deliver.mock.calls).toEqual([['open Notes']])
   })
 
-  it('words the voice writes before text already in the field are the utterance, and the field\'s own address sends nothing', async () => {
-    const view = mount()
-    field.others('Kiro, open Notes')
-    await openSession(view)
-    act(() => voice.setLevel(BARGE_IN_LEVEL))
-    act(() => voice.setPartial('what time is it'))
-    field.write('Kiro, what time is it open Notes', 'what time is it')
-    act(() => view.result.current.onEndpoint())
-    act(() => voice.setLevel(0))
-    await flush()
-    expect(deliver).not.toHaveBeenCalled()
-    expect(addressed).toHaveBeenCalledTimes(1)
-    expect(addressed.mock.calls[0][0]).toBe('what time is it')
-    expect(field.current).toBe('Kiro, open Notes')
-  })
-
-  it('a bare name sends nothing and makes the next utterance a follow-up', async () => {
+  it('the name alone sends nothing', async () => {
     const view = mount()
     await openSession(view)
     await say(view, 'Kiro')
     expect(deliver).not.toHaveBeenCalled()
-    await say(view, 'open Notes')
-    expect(deliver).toHaveBeenCalledWith('open Notes')
-    expect(addressed).not.toHaveBeenCalled()
   })
 
-  it(`an utterance within ${FOLLOW_UP_MS / 1_000} s after a reply that asked a question played to its end is a follow-up`, async () => {
+  it('words the voice writes before text already in the field are the utterance, and the field\'s own words are not sent', async () => {
     const view = mount()
+    field.others('Kiro, open Notes')
     await openSession(view)
-    replyPlayed(view, 'I found two files.', 'Which file should I open?')
-    act(() => { vi.advanceTimersByTime(FOLLOW_UP_MS - 1_000) })
-    await say(view, 'the second one')
-    expect(deliver).toHaveBeenCalledWith('the second one')
-    expect(addressed).not.toHaveBeenCalled()
-  })
-
-  it('a quick answer just after a question played to its end is a follow-up, though it repeats the question', async () => {
-    const view = mount()
-    await openSession(view)
-    replyPlayed(view, 'Which should I open, Notes or Mail?')
-    act(() => { vi.advanceTimersByTime(ECHO_TAIL_MS - 100) })
-    await say(view, 'Mail')
-    expect(deliver).toHaveBeenCalledWith('Mail')
-    expect(addressed).not.toHaveBeenCalled()
-  })
-
-  it('words that repeat the voice, begun just after a reply with no question, are kept for a press', async () => {
-    const view = mount()
-    await openSession(view)
-    replyPlayed(view, 'Kiro Crew opened Notes for you.')
-    act(() => { vi.advanceTimersByTime(ECHO_TAIL_MS - 100) })
-    await say(view, 'opened Notes for you')
-    expect(deliver).not.toHaveBeenCalled()
-    expect(addressed).not.toHaveBeenCalled()
-    expect(view.result.current.pulse).toBe(1)
-    act(() => { expect(view.result.current.takeHeard()).toBe(true) })
-    expect(deliver).toHaveBeenCalledWith('opened Notes for you')
-  })
-
-  it('the follow-up window takes one utterance', async () => {
-    const view = mount()
-    await openSession(view)
-    replyPlayed(view, 'Which file should I open?')
-    await say(view, 'the second one')
-    await say(view, 'and the third one')
-    expect(deliver).toHaveBeenCalledTimes(1)
-    expect(addressed).toHaveBeenCalledTimes(1)
-  })
-
-  it(`an utterance that begins later than ${FOLLOW_UP_MS / 1_000} s after it is not a follow-up`, async () => {
-    const view = mount()
-    await openSession(view)
-    replyPlayed(view, 'Which file should I open?')
-    act(() => { vi.advanceTimersByTime(FOLLOW_UP_MS + 1) })
-    await say(view, 'the second one')
-    expect(addressed).toHaveBeenCalledTimes(1)
-  })
-
-  /** A question read aloud to its end before its turn is over, and the turn's
-   *  end (`chat_done`) *late* ms after its audio stopped. */
-  function questionEndsBeforeItsTurn(view: ReturnType<typeof mount>, late: number) {
-    noteSpoken('Which file should I open?')
-    startsPlaying(view, 'Which file should I open?')
-    stopsPlaying(view)
-    act(() => noteVoiceIdle())
-    act(() => { vi.advanceTimersByTime(late) })
-    noteReplyComplete()
-    act(() => noteVoiceIdle())
-  }
-
-  it(`a turn that ends over ${FOLLOW_UP_MS / 1_000} s after its question stopped playing opens no window then: the next utterance goes to the check`, async () => {
-    const view = mount()
-    await openSession(view)
-    questionEndsBeforeItsTurn(view, FOLLOW_UP_MS + 1)
-    await say(view, 'the second one')
-    expect(deliver).not.toHaveBeenCalled()
-    expect(addressed).toHaveBeenCalledTimes(1)
-  })
-
-  it('a turn that ends soon after its question stopped playing keeps the window that started at that stop', async () => {
-    const view = mount()
-    await openSession(view)
-    questionEndsBeforeItsTurn(view, 2_000)
-    act(() => { vi.advanceTimersByTime(FOLLOW_UP_MS - 3_000) })
-    await say(view, 'the second one')
-    expect(deliver).toHaveBeenCalledWith('the second one')
-    expect(addressed).not.toHaveBeenCalled()
-  })
-
-  it('a turn that ends soon after its question stopped playing gives no more than the window from that stop', async () => {
-    const view = mount()
-    await openSession(view)
-    questionEndsBeforeItsTurn(view, 2_000)
-    act(() => { vi.advanceTimersByTime(FOLLOW_UP_MS - 1_000) })
-    await say(view, 'the second one')
-    expect(deliver).not.toHaveBeenCalled()
-    expect(addressed).toHaveBeenCalledTimes(1)
-  })
-
-  it('a turn whose question was synthesized to no audio opens no window: the next utterance goes to the check', async () => {
-    const view = mount()
-    await openSession(view)
-    noteSpoken('@@ -1,2 +1,2 @@ ok?')
-    noteReplyComplete()
-    act(() => noteVoiceIdle())
-    await say(view, 'the second one')
-    expect(deliver).not.toHaveBeenCalled()
-    expect(addressed).toHaveBeenCalledTimes(1)
-    expect(addressed).toHaveBeenCalledWith('the second one', expect.any(String), false)
-  })
-
-  it('a reply that was stopped opens no follow-up, though its last line was a question', async () => {
-    const view = mount()
-    await openSession(view)
-    noteSpoken('Which file should I open?')
-    noteReplyComplete()
-    startsPlaying(view, 'Which file should I open?')
-    noteVoiceCut()
-    stopsPlaying(view)
-    act(() => noteVoiceIdle())
-    await say(view, 'the second one')
-    expect(addressed).toHaveBeenCalledTimes(1)
-  })
-
-  it('a reply whose early sentence was cut opens no follow-up, though its last question then played to its end', async () => {
-    const view = mount()
-    await openSession(view)
-    noteSpoken('I found two files.')
-    noteVoiceCut()
-    replyPlayed(view, 'Which should I open?')
-    await say(view, 'the second one')
-    expect(deliver).not.toHaveBeenCalled()
-    expect(addressed).toHaveBeenCalledTimes(1)
-  })
-
-  it('a question between two sentences of a reply opens no follow-up', async () => {
-    const view = mount()
-    await openSession(view)
-    noteSpoken('Which file should I open?')
-    startsPlaying(view, 'Which file should I open?')
-    stopsPlaying(view)
-    act(() => noteVoiceIdle())
-    await say(view, 'the second one')
-    expect(addressed).toHaveBeenCalledTimes(1)
-  })
-
-  it('an utterance that began before the reply ended is not a follow-up', async () => {
-    const view = mount()
-    await openSession(view)
-    act(() => voice.setPartial('the second'))
-    field.current = 'the second'
-    act(() => { vi.advanceTimersByTime(1_000) })
-    replyPlayed(view, 'Which file should I open?')
-    act(() => { vi.advanceTimersByTime(1_000) })
-    field.current = 'the second one'
+    act(() => voice.setPartial('what time is it'))
+    field.write('Kiro, what time is it open Notes', 'what time is it')
     act(() => view.result.current.onEndpoint())
     await flush()
-    expect(addressed).toHaveBeenCalledWith('the second one', 'Which file should I open?', true)
-  })
-
-  it('an utterance that began before the window opened leaves the window to the next one', async () => {
-    const view = mount()
-    await openSession(view)
-    act(() => voice.setPartial('the second'))
-    field.current = 'the second'
-    act(() => { vi.advanceTimersByTime(1_000) })
-    replyPlayed(view, 'Which file should I open?')
-    act(() => { vi.advanceTimersByTime(1_000) })
-    field.current = 'the second one'
-    act(() => view.result.current.onEndpoint())
-    await flush()
-    expect(addressed).toHaveBeenCalledTimes(1)
-    deliver.mockClear()
-    await say(view, 'the third one')
-    expect(deliver).toHaveBeenCalledWith('the third one')
-    expect(addressed).toHaveBeenCalledTimes(1)
-  })
-
-  it('a reply that played to its end while no session was open opens no follow-up', async () => {
-    const view = mount()
-    replyPlayed(view, 'Which file should I open?')
-    await openSession(view)
-    await say(view, 'the second one')
-    expect(addressed).toHaveBeenCalledTimes(1)
-  })
-
-  it('a new session forgets the last one\'s follow-up window', async () => {
-    const view = mount()
-    await openSession(view)
-    replyPlayed(view, 'Which file should I open?')
-    act(() => view.result.current.close())
-    await openSession(view)
-    await say(view, 'the second one')
-    expect(addressed).toHaveBeenCalledTimes(1)
-  })
-
-  it('anything else goes to the decision model, with the agent\'s last line and whether it spoke lately', async () => {
-    addressed.mockResolvedValue('act')
-    const view = mount()
-    await openSession(view)
-    await say(view, 'open Notes')
-    expect(addressed).toHaveBeenCalledWith('open Notes', 'Written last line', false)
-    expect(deliver).toHaveBeenCalledWith('open Notes')
-    replyPlayed(view, 'Done.')
-    addressed.mockResolvedValue('reply')
-    await say(view, 'thanks a lot')
-    expect(addressed).toHaveBeenLastCalledWith('thanks a lot', 'Done.', true)
-    expect(deliver).toHaveBeenLastCalledWith('thanks a lot')
-  })
-
-  it('the agent\'s own voice is never sent and asks no decision: it is kept, as a none is, for a press', async () => {
-    const view = mount()
-    await openSession(view)
-    noteSpoken('The weather in Seattle is rainy today.')
-    startsPlaying(view, 'The weather in Seattle is rainy today.')
-    await say(view, 'weather in Seattle is rainy')
-    expect(deliver).not.toHaveBeenCalled()
-    expect(addressed).not.toHaveBeenCalled()
-    expect(view.result.current.pulse).toBe(1)
-    expect(view.result.current.holding).toBe(true)
-    act(() => { expect(view.result.current.takeHeard()).toBe(true) })
-    expect(deliver).toHaveBeenCalledWith('weather in Seattle is rainy')
-  })
-
-  it('an answer begun over the end of a question, repeating its words, stops it and is kept for a press: not sent, not lost', async () => {
-    const view = mount()
-    await openSession(view)
-    noteSpoken('Two plus two is four.')
-    noteSpoken('Is there anything else?')
-    noteReplyComplete()
-    startsPlaying(view, 'Is there anything else?')
-    act(() => { vi.advanceTimersByTime(500) })
-    act(() => voice.setLevel(BARGE_IN_LEVEL))
-    act(() => { vi.advanceTimersByTime(BARGE_IN_SPEECH_MS + BARGE_IN_STOP_MS) })
-    expect(fx.stopSpeaking).toHaveBeenCalledTimes(1)
-    noteVoiceCut()
-    stopsPlaying(view)
-    act(() => noteVoiceIdle())
-    act(() => voice.setPartial('Anything else? Yes, there is.'))
-    field.current = 'Anything else? Yes, there is.'
-    act(() => view.result.current.onEndpoint())
-    await flush()
-    expect(deliver).not.toHaveBeenCalled()
-    expect(addressed).not.toHaveBeenCalled()
-    expect(field.current).toBe('')
-    expect(view.result.current.holding).toBe(true)
-    expect(view.result.current.pulse).toBe(1)
-    act(() => { expect(view.result.current.takeHeard()).toBe(true) })
-    expect(deliver).toHaveBeenCalledWith('Anything else? Yes, there is.')
-  })
-
-  it('a none is kept for a moment only: the ghost pulses, and a press in that time takes it', async () => {
-    const view = mount()
-    await openSession(view)
-    await say(view, 'did you see the game')
-    expect(deliver).not.toHaveBeenCalled()
-    expect(view.result.current.pulse).toBe(1)
-    expect(view.result.current.holding).toBe(true)
-    expect(view.result.current.heardUntil).toBe(Date.now() + FOLLOW_UP_MS)
-    act(() => { expect(view.result.current.takeHeard()).toBe(true) })
-    expect(deliver).toHaveBeenCalledWith('did you see the game')
-    expect(view.result.current.holding).toBe(false)
-  })
-
-  it(`a none not taken within ${FOLLOW_UP_MS / 1_000} s is gone`, async () => {
-    const view = mount()
-    await openSession(view)
-    await say(view, 'did you see the game')
-    act(() => { vi.advanceTimersByTime(FOLLOW_UP_MS) })
-    expect(view.result.current.holding).toBe(false)
-    act(() => { expect(view.result.current.takeHeard()).toBe(false) })
-    expect(deliver).not.toHaveBeenCalled()
-  })
-
-  it('an answer that comes after the session closed does nothing', async () => {
-    let answer: (v: 'act') => void = () => {}
-    addressed.mockImplementation(() => new Promise(resolve => { answer = resolve }))
-    const view = mount()
-    await openSession(view)
-    await say(view, 'open Notes')
-    act(() => view.result.current.close())
-    await act(async () => { answer('act') })
-    expect(deliver).not.toHaveBeenCalled()
+    expect(deliver.mock.calls).toEqual([['what time is it']])
+    expect(field.current).toBe('Kiro, open Notes')
   })
 })
 
@@ -1187,17 +871,16 @@ describe('hands-free session: words a send hands back', () => {
   it('after an end the server marked, before the next utterance\'s words came, they join the field at once, and that utterance is only its own words', async () => {
     const view = mount()
     await openSession(view)
-    await markedEndJudgedNone(view)
+    await markedEnd(view)
     act(() => { view.result.current.handBack('open Notes') })
     expect(field.current).toBe('open Notes')
     expect(cutUtterance).toHaveBeenCalledTimes(2)
     await say(view, ' and the score')
-    expect(addressed).toHaveBeenLastCalledWith('and the score', 'Written last line', false)
+    expect(deliver).toHaveBeenLastCalledWith('and the score')
     expect(field.current).toBe('open Notes')
   })
 
   it('during an utterance they wait for its end, and are neither sent with it nor taken out with it', async () => {
-    addressed.mockResolvedValue('none')
     const view = mount()
     await openSession(view)
     act(() => voice.setPartial('did you'))
@@ -1207,9 +890,8 @@ describe('hands-free session: words a send hands back', () => {
     field.current = 'did you see the game'
     act(() => view.result.current.onEndpoint())
     await flush()
-    expect(addressed).toHaveBeenCalledWith('did you see the game', 'Written last line', false)
+    expect(deliver.mock.calls).toEqual([['did you see the game']])
     expect(field.current).toBe('open Notes')
-    expect(deliver).not.toHaveBeenCalled()
   })
 
   it('during speech with no words yet they wait for its end, and the capture is not cut', async () => {
@@ -1223,7 +905,7 @@ describe('hands-free session: words a send hands back', () => {
     field.current = 'did you see the game'
     act(() => view.result.current.onEndpoint())
     await flush()
-    expect(addressed).toHaveBeenCalledWith('did you see the game', 'Written last line', false)
+    expect(deliver).toHaveBeenLastCalledWith('did you see the game')
     expect(field.current).toBe('open Notes')
   })
 
@@ -1295,7 +977,6 @@ describe('hands-free session: a field someone else wrote', () => {
     act(() => voice.setTranscribing(false))
     await flush()
     expect(field.current).toBe('')
-    expect(view.result.current.holding).toBe(false)
     expect(view.result.current.pulse).toBe(0)
     expect(startVoice).toHaveBeenCalledTimes(2)
     expect(view.result.current.open).toBe(true)
@@ -1309,7 +990,6 @@ describe('hands-free session: a field someone else wrote', () => {
     act(() => voice.setTranscribing(false))
     await flush()
     expect(field.current).toBe('draft did you')
-    expect(view.result.current.holding).toBe(false)
     expect(startVoice).toHaveBeenCalledTimes(2)
     // The send empties the field; the next utterance, written on that empty
     // field, takes the field back to it.
@@ -1322,7 +1002,7 @@ describe('hands-free session: a field someone else wrote', () => {
     expect(deliver).toHaveBeenCalledWith('open Notes')
   })
 
-  it('words typed while the capture drains stay as typed, and nothing is kept for a press', async () => {
+  it('words typed while the capture drains stay as typed, and nothing is sent', async () => {
     const view = mount()
     await draftAndSpeech(view)
     act(() => voice.setTranscribing(true))
@@ -1331,19 +1011,17 @@ describe('hands-free session: a field someone else wrote', () => {
     act(() => voice.setTranscribing(false))
     await flush()
     expect(field.current).toBe('draft did you, and the notes')
-    expect(view.result.current.holding).toBe(false)
     expect(startVoice).toHaveBeenCalledTimes(2)
     expect(view.result.current.open).toBe(true)
   })
 
-  it('a field emptied during an utterance stays empty at its end, and nothing is judged', async () => {
+  it('a field emptied during an utterance stays empty at its end, and nothing is sent', async () => {
     const view = mount()
     await draftAndSpeech(view)
     field.others('')
     act(() => view.result.current.onEndpoint())
     await flush()
     expect(field.current).toBe('')
-    expect(addressed).not.toHaveBeenCalled()
     expect(deliver).not.toHaveBeenCalled()
     expect(cutUtterance).toHaveBeenCalledTimes(1)
   })
@@ -1356,12 +1034,10 @@ describe('hands-free session: a field someone else wrote', () => {
     act(() => view.result.current.onEndpoint())
     await flush()
     expect(field.current).toBe('see the game')
-    expect(addressed).not.toHaveBeenCalled()
     expect(deliver).not.toHaveBeenCalled()
-    expect(view.result.current.holding).toBe(false)
   })
 
-  it('words someone else wrote into the field are not judged as speech at the endpoint, the name included', async () => {
+  it('words someone else wrote into the field are not sent as speech at the endpoint, the name included', async () => {
     const view = mount()
     await draftAndSpeech(view)
     field.others('Kiro, open Mail')
@@ -1369,7 +1045,6 @@ describe('hands-free session: a field someone else wrote', () => {
     await flush()
     expect(field.current).toBe('Kiro, open Mail')
     expect(deliver).not.toHaveBeenCalled()
-    expect(view.result.current.holding).toBe(false)
   })
 
   it('a close after someone else emptied the field leaves it empty', async () => {
@@ -1395,7 +1070,7 @@ describe('hands-free session: a field someone else wrote', () => {
 })
 
 describe('hands-free session: the agent\'s own voice across the stretches of a reply', () => {
-  it('an echo that began in one stretch and ends during the next is still the agent\'s own voice, kept for a press', async () => {
+  it('an echo that began in one stretch and ends during the next is still the agent\'s own voice, and dropped', async () => {
     const view = mount()
     await openSession(view)
     noteSpoken('Kiro Crew opened Notes for you.')
@@ -1413,8 +1088,7 @@ describe('hands-free session: the agent\'s own voice across the stretches of a r
     act(() => view.result.current.onEndpoint())
     await flush()
     expect(deliver).not.toHaveBeenCalled()
-    expect(addressed).not.toHaveBeenCalled()
-    expect(view.result.current.holding).toBe(true)
+    expect(view.result.current.pulse).toBe(1)
   })
 })
 
@@ -1435,20 +1109,19 @@ describe('hands-free session: a line still queued is not the voice\'s own sound'
     await queuedBehind(view)
     await say(view, 'Kiro, open Safari')
     expect(deliver).toHaveBeenCalledWith('open Safari')
-    expect(view.result.current.holding).toBe(false)
   })
 
   it.each([
     ['while it plays', () => {}],
     ['in its tail, after it stopped', (view: ReturnType<typeof mount>) => { stopsPlaying(view); act(() => { vi.advanceTimersByTime(ECHO_TAIL_MS - 100) }) }],
-  ])('once that line played, the same words begun %s are its echo, kept for a press', async (_when, after) => {
+  ])('once that line played, the same words begun %s are its echo, and dropped', async (_when, after) => {
     const view = mount()
     await queuedBehind(view)
     act(() => noteAudible(QUEUED))
     after(view)
     await say(view, 'Kiro, open Safari')
     expect(deliver).not.toHaveBeenCalled()
-    expect(view.result.current.holding).toBe(true)
+    expect(view.result.current.pulse).toBe(1)
   })
 
   it('a partial over the reply whose words only a queued line holds stops the reply', async () => {
@@ -1580,7 +1253,7 @@ describe('hands-free session: barge-in over a reply', () => {
       expect(fx.stopSpeaking).toHaveBeenCalledTimes(1)
     })
 
-    it('an utterance of its words that began while it played and ends after it is its echo, kept for a press', async () => {
+    it('an utterance of its words that began while it played and ends after it is its echo, and dropped', async () => {
       const view = mount()
       await longReply(view)
       act(() => voice.setLevel(BARGE_IN_LEVEL))
@@ -1592,8 +1265,7 @@ describe('hands-free session: barge-in over a reply', () => {
       act(() => view.result.current.onEndpoint())
       await flush()
       expect(deliver).not.toHaveBeenCalled()
-      expect(addressed).not.toHaveBeenCalled()
-      expect(view.result.current.holding).toBe(true)
+      expect(view.result.current.pulse).toBe(1)
     })
   })
 })
