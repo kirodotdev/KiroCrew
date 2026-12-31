@@ -42,7 +42,7 @@ import logging
 import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
-from typing import Callable, Iterator, NamedTuple, Sequence
+from typing import Callable, Final, Iterator, NamedTuple, Sequence
 
 from kiro_crew.computer_use import (
     apps_macos,
@@ -55,6 +55,7 @@ from kiro_crew.computer_use import (
     floors,
     keymap,
     launch_macos,
+    line_breaks,
     live_capture_macos,
     lookup_drift,
     macos_ffi,
@@ -72,6 +73,7 @@ from kiro_crew.computer_use import (
     snapshot_macos,
     structured,
     type_text_macos,
+    web_text_macos,
     window_name_macos,
     window_state_macos,
 )
@@ -136,9 +138,13 @@ from kiro_crew.computer_use.types import (
     SCROLL_LEFT,
     SCROLL_RIGHT,
     SCROLL_UP,
+    SURFACE_DOCUMENT,
+    SURFACE_NATIVE,
+    SURFACE_WEB,
     AppRef,
     BackendStatus,
     ClickRequest,
+    ComputerUseError,
     DragRequest,
     DriverResult,
     EffectFact,
@@ -230,6 +236,46 @@ _REASON_SKY_WINDOW_GONE = (
     "address. Click a dialog's controls by element_index; otherwise call "
     "computer_get_state again"
 )
+
+
+#: Text fields of one line, a search field and a web page's input included.
+_ONE_LINE_ROLES: Final = ("AXTextField", "AXComboBox")
+
+
+class _Keys(NamedTuple):
+    """What goes into a field, what the answer says of the rest, and how its line breaks go in."""
+
+    words: str
+    said: str
+    #: As one write of the whole field: a web page drops a typed one.
+    page: bool = False
+    #: As Option+Return: the character counts as Return in an app's own text view, which sends in
+    #: a chat. A document keeps the character: it sends nothing, and was measured to take it.
+    soft: bool = False
+
+
+def _to_type(app: AppRef, rec: ElementRec, element: object, text: str) -> _Keys:
+    if rec.role in _ONE_LINE_ROLES:
+        return _Keys(*line_breaks.for_one_line(text, rec.index))
+    if not line_breaks.any_in(text):
+        return _Keys(text, "")
+    if launch_macos.is_terminal(app.name, app.bundle_id):
+        words, said = line_breaks.without_edges(text, line_breaks.WHY_TERMINAL)
+        return _Keys(words, said + line_breaks.as_characters(words))
+    surface, lines = type_text_macos.surface(element), "\n" in text
+    if surface is None and lines:  # Option+Return runs a cell in some notebooks on a web page
+        raise ComputerUseError(line_breaks.ERR_PAGE_FIELD_UNREAD.format(index=rec.index))
+    if surface == SURFACE_WEB and lines:
+        return _Keys(text, "", page=True)
+    soft = surface == SURFACE_NATIVE
+    # The screen of a terminal inside an app is text nobody can write, and it has the role and the
+    # window of a text field. So only a field that says its text can be written gets one at an end.
+    if surface in (SURFACE_NATIVE, SURFACE_DOCUMENT) and macos_ffi.ax_is_settable(
+        element, AX_VALUE
+    ):
+        return _Keys(text, "", soft=soft)
+    words, said = line_breaks.without_edges(text, line_breaks.WHY_MAY_BE_KEY)
+    return _Keys(words, said + line_breaks.as_characters(words), soft=soft)
 
 
 class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
@@ -812,18 +858,31 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             # is layout-independent and can emit characters the US layout cannot
             # reach in one keystroke. Verified byte-identical round-trip.
             if rec is None:
-                type_text_macos.type_unaddressed(app, text)
+                words, left_out = line_breaks.without_edges(
+                    line_breaks.typed(text), line_breaks.WHY_LINES_UNKNOWN
+                )
+                type_text_macos.type_unaddressed(app, words)
                 return DriverResult(
                     ok=True,
-                    text=f"typed {len(text)} character(s) into the focused element",
+                    text=f"typed {len(words)} character(s) into the focused element"
+                    f"{left_out}{line_breaks.as_characters(words)}",
                     app=app,
                 )
             with (
                 _addressed(app, rec, budget) as element,
+                # Once the live element is known to be the one that was named, and before a
+                # window is shown: this can refuse.
+                nullcontext(
+                    _Keys("", "")
+                    if isinstance(element, DriverResult)
+                    else _to_type(app, rec, element, line_breaks.typed(text))
+                ) as keys,
                 window_state_macos.as_it_was(app, shown, show=_keys_need_screen(app, rec, element)),
             ):
                 if isinstance(element, DriverResult):
                     return element
+                words = keys.words
+                counted = line_breaks.counted(text, words)
                 # A web page is typed into without the window, unless another window of its
                 # app has the keys, or its window just came out of the Dock and takes no
                 # keys before it is the key window (measured).
@@ -832,7 +891,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                     or _keys_need_screen(app, rec, element)
                     or not other_space_macos.has_keys(app)
                 )
-                seen = type_text_macos.look(app, element, text, budget) if borrow else None
+                seen = type_text_macos.look(app, element, words, budget) if borrow else None
                 # Focus the addressed element first, so the keystrokes land
                 # where the model aimed rather than wherever the target app
                 # last had focus.
@@ -849,10 +908,23 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                         return _focus_failed(app, rec, aim.err)
                     focused = aim.wrote
                     # Inside both blocks: the element stays live for the reading.
-                    sent, note = type_text_macos.type_into(app, text, seen, aim.borrowed)
+                    try:
+                        if keys.page:
+                            note = web_text_macos.put(app, rec, element, words, aim.borrowed)
+                            sent = len(words)
+                        else:
+                            sent, note = type_text_macos.type_into(
+                                app, words, seen, aim.borrowed, soft_breaks=keys.soft
+                            )
+                    except ComputerUseError as cut:
+                        if counted:
+                            raise ComputerUseError(f"{cut} {counted}.") from cut
+                        raise
+            if counted and sent < len(words):
+                note += f". {counted}"
             return DriverResult(
                 ok=True,
-                text=f"typed {sent} character(s) into element {rec.index}{note}",
+                text=f"typed {sent} character(s) into element {rec.index}{keys.said}{note}",
                 app=app,
             )
 

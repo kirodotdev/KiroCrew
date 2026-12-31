@@ -1219,6 +1219,9 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
         # when a person's steer normally has its own row. Text held after a quiet end is
         # old too: it is replayed right after this. An echo that names no steer (no
         # text) or no session cuts nothing.
+        if turn._steer_break_owed is None:
+            # Only the first one read after the text says what that text is.
+            turn._answer_before_notice = event.side_notice
         turn._steer_break_owed = len(turn._echo_held) + len(turn._held_after_terminal)
     turn._user_authority_text, _authority_overflowed = extend_user_authority(
         turn._user_authority_text, (_s for _s in _user_steers if _s in _consumed)

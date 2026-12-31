@@ -88,6 +88,7 @@ from kiro_crew.config.sections import (
     validate_deepseek_env_patch,
     validate_strands_env_patch,
 )
+from kiro_crew.config.sections_computer_use import DESKTOP_AGENT_START_MODES
 from kiro_crew.config.service_sections import LOW_BATTERY_PCT_MAX, ON_BATTERY_MODES
 from kiro_crew.config.strands_providers import validate_strands_providers_patch
 from kiro_crew.context_management import RESULT_FILE_MAX_BYTES
@@ -259,6 +260,11 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "max_len": _MODEL_PIN_MAX_LEN,
         "pattern": _MODEL_PIN_PATTERN,
         "validate_fn": _validate_role_model,
+    },
+    # What a new Ask Kiro Crew chat starts on. The machine owner's alone (``OWNER_RULES``).
+    "computer_use.desktop_agent.start_mode": {
+        "type": "enum",
+        "values": list(DESKTOP_AGENT_START_MODES),
     },
     # New Ask Kiro Crew chats. "" is the shipped preference and "auto" the chat default.
     "agent.role_models.ask_panel": {

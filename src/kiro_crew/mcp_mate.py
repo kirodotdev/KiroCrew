@@ -418,6 +418,11 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
                 + ". Say so in one short line, and do not propose it again.",
             }
         )
+    if d.get("error"):
+        from kiro_crew.change_card_asks import refusal_for
+
+        if no_person := refusal_for(d):
+            return no_person
     refused = _error_for(name, d)
     if refused:
         return f"{refused}\nNo card was shown; answer in words."

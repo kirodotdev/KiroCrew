@@ -475,9 +475,9 @@ decodes and synthesis requests, and sets `voiceMutedRef`.
 The playback owner also notes the text of each line it reads aloud
 (`lib/spokenLines.ts` `noteSpoken`: every request `enqueueVoiceSynthesis` sends, and
 on `voice_start` a request made elsewhere) as a line of the current reply, in the
-renderer's memory only. The desktop agent's addressee check reads what the agent said
-last as the last of the reply's lines that played (`lastHeard`; the last handed to
-speech while none has played yet). Its self-echo guard reads only what
+renderer's memory only. A reply's first sentence is asked for only once the person is not in the
+middle of a phrase of an open hands-free session, and its first audio plays only then too (`personPauses`, 8 s at most; computer-use.md,
+"The hands-free voice session"). The desktop agent's self-echo guard reads only what
 played (`noteAudible`, which every playback path notes, read through `playedSince`):
 an utterance whose words are mostly lines that played is the reply's own sound, and a
 line still queued is not.

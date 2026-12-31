@@ -799,7 +799,7 @@ two reasons:
 
 | Reason | Actions |
 |---|---|
-| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `webhooks.connections` (reading the list is open), `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `members.dashboard_summary_on` (turning a page summary on; turning it off is open), `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `routines.start` (a job that works in the owner's apps: start it, resume it, set it on Trust; the agent of a turn that runs a teammate's words is refused too, and any other job is open), `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `chat_questions.answer` (reading, too, a question a chat waits on, through the Crew API), `gateway_settings.access` (reading, too, the gateway-wide settings through the Crew API), `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write`, `subagent.steer_keeps_chat_mode` (a steer stays open; the run it steers stops following its chat's mode, since a dashboard steer names no session the run belongs to) |
+| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `webhooks.connections` (reading the list is open), `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `members.dashboard_summary_on` (turning a page summary on; turning it off is open), `saved_credentials.write`, `yolo.acknowledge`, `change_card.widen_press` (applying a change card that widens what an agent may do; every other card, the restart card included, a teammate presses), `job_deny_rules.allow`, `routines.start` (a job that works in the owner's apps: start it, resume it, set it on Trust; the agent of a turn that runs a teammate's words is refused too, and any other job is open), `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `chat_questions.answer` (reading, too, a question a chat waits on, through the Crew API), `gateway_settings.access` (reading, too, the gateway-wide settings through the Crew API), `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write`, `subagent.steer_keeps_chat_mode` (a steer stays open; the run it steers stops following its chat's mode, since a dashboard steer names no session the run belongs to) |
 | It destroys something of the owner's that nothing here can restore | `session.delete`, `sessions.clear`, `session_trash.empty`, `bot.delete`, `artifact.delete`, `artifact_folder.delete_contents`, `library.delete` (skills, prompts, steering files, agent templates, knowledge), `app_data.delete` (an uninstall with `purge_data`), `remote_crew.delete` |
 
 An action with no row is a teammate's too. The second reason covers work and history: a
@@ -849,7 +849,10 @@ action. The owner gate reads the same table (`teammate_access.is_owner_only_for_
 so a handler that asks it gets the same answer. Two kinds of request pass on:
 
 * a row with `held_in`, whose handler refuses a teammate itself because the path cannot
-  decide it: `routes_invites._owner_refusal` also admits this machine's own tailnet user;
+  decide it: `routes_invites._owner_refusal` also admits this machine's own tailnet user,
+  and `change_card.widen_press` has no path at all, since a card's press rides the
+  settings routes every card uses (`change_cards_press_rules.press_refusal`, asked once
+  before the step is admitted, so the card waits for the owner);
 * `GET /api/terminal/sessions`, which answers a teammate `{"enabled": false}`, so their
   tab hides the Terminal.
 
@@ -869,7 +872,12 @@ step the teammate may not take is refused at its first step, so it never stops h
 on a job is left to the job's own handler (`ROUTINES_START` alone, no other row with
 `held_in`): the step is the teammate's own request, and only the handler knows whether the job
 is a routine. So an "Update schedule" card applies for them on any job, and no card can set
-Trust.
+Trust. The settings route's own key rule is asked up front too: `press_refusal` reads the key
+of every `PATCH /api/config/kirocrew` step against `owner_rule_for_config_key`, so a card
+whose plan writes a key that route keeps for the owner (a joined restart card included)
+is refused 403 `owner_only` before its first write, with the
+route's own reason (`teammate_access.owner_only_config_key_refusal`, which the route uses
+too), and waits for the owner. It adds no rule the route does not already hold.
 
 `PATCH /api/config/kirocrew` refuses a teammate 403 `owner_only` on a key
 `owner_rule_for_config_key` covers: `config.access` is the `dashboard.shared_crew`,

@@ -94,6 +94,8 @@ def test_a_substitution_body_reads_wrapper_options_as_written(cmd, refused):
         # body read a wrapper's options as written too: ``sudo -H`` and ``sudo -P`` take
         # no value, so the globs are the operands of the program after them.
         ("bash -c 'x=1; sudo -H ls s[s]h local*'", False),
+        ("BASH -c 'x=1; sudo -H ls s[s]h local*'", False),
+        ("BASH -c 'x=1; sudo -h ls s[s]h local*'", True),
         ("bash -c 'DIR=/srv/data; cd \"$DIR\" && sudo -H du -sh s* l*'", False),
         ("sh -c 'X=1; sudo -P ls -l s* l*'", False),
         ('echo "$(sudo -H ls s?h local*)"', False),
@@ -183,9 +185,9 @@ def test_the_tool_gate_reads_a_nested_line_under_its_display_title(cmd, action):
             " bash -c 'x=1; sudo -e s?h local* ID'",
             [None, None],
         ),
-        # A shell named in upper case is found only in the lowered line, and can carry a
-        # script that lowers to another's (here through an ANSI-C escape).
-        ("BASH -c 'x=1; sudo -H ls s[s]h local*'", [None]),
+        # A shell named in upper case is found in both lines, and can carry a script that
+        # lowers to another's (here through an ANSI-C escape).
+        ("BASH -c 'x=1; sudo -H ls s[s]h local*'", ["x=1; sudo -H ls s[s]h local*"]),
         (
             "BASH -c $'x=1;\\x20sudo -h ls s[s]h local*' ;"
             " bash -c 'x=1; sudo -H ls s[s]h local*'",

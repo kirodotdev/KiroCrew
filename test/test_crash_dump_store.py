@@ -399,24 +399,23 @@ def test_dump_first_stack_lines_fallback_without_thread_headers(dumps_dir: Path)
 # ── Age calculation ──
 
 
-def test_dump_age_seconds(dumps_dir: Path) -> None:
+def test_dump_age_seconds(dumps_dir: Path, monkeypatch) -> None:
     p = _create_stacked_dump(dumps_dir, f"{DUMP_PREFIX}20260717T010000Z{DUMP_SUFFIX}")
-    age = dump_age_seconds(p)
-    # Should be very small since we just created it
-    assert 0 <= age < 2.0
+    # The stamp and the clock are both the test's: the age is exact on any volume.
+    os.utime(p, (_T0, _T0))
+    monkeypatch.setattr(crash_dump_store, "time", SimpleNamespace(time=lambda: _T0 + 90.0))
+    assert dump_age_seconds(p) == 90.0
 
 
-def test_dump_age_never_negative_with_future_mtime(dumps_dir: Path) -> None:
+def test_dump_age_never_negative_with_future_mtime(dumps_dir: Path, monkeypatch) -> None:
     """A dump whose mtime rounds marginally AHEAD of ``time.time()`` (sub-microsecond
     float jitter on a just-written file, or higher-resolution FS timestamps) must
     report age 0.0 — never a negative, even when `assert 0 <= age` would fail
     with a tiny negative delta (~-2e-7)."""
-    import time
-
     p = _create_stacked_dump(dumps_dir, f"{DUMP_PREFIX}20260717T010000Z{DUMP_SUFFIX}")
-    st = p.stat()
-    # Force mtime clearly into the future to reproduce the jitter deterministically.
-    os.utime(p, (st.st_atime, time.time() + 5.0))
+    # A stamp six seconds ahead of the clock the function reads reproduces the jitter.
+    os.utime(p, (_T0 + 6, _T0 + 6))
+    monkeypatch.setattr(crash_dump_store, "time", SimpleNamespace(time=lambda: float(_T0)))
     assert dump_age_seconds(p) == 0.0
 
 

@@ -962,7 +962,9 @@ def enqueue_or_run_prompt(
     (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for;
     the mark of a wake-up (``session_deliver.WAKE_META_KEY``), which draws its row as a note;
     the out-of-memory mark of a *gateway_prompt_kind* prompt, which its row carries on
-    either arm; and a channel server's Slack sender (``slack_sender`` and
+    either arm; the change cards a *gateway_prompt_kind* prompt continues
+    (``chat_utils_injected_rows.CARD_IDS_META_KEY``), which admission reads off the
+    turn's row (``handlers.guide_turn_origin``); and a channel server's Slack sender (``slack_sender`` and
     ``sender_label.SENDER_META_KEY``), which the turn reads off its row. The
     containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
@@ -1002,8 +1004,10 @@ def enqueue_or_run_prompt(
 
     # circular import: chat_utils_injected_rows imports through state.
     from kiro_crew.dashboard.chat_utils_injected_rows import (
+        CARD_IDS_META_KEY,
         GATEWAY_PROMPT_INJECT_KINDS,
         TEXT_INJECTED_META_KEY,
+        card_ids_of,
     )
     from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 
@@ -1079,6 +1083,7 @@ def enqueue_or_run_prompt(
                 **({CARD_ORIGIN_META_KEY: True} if from_card else {}),
                 **({MESSAGE_AUTHOR_META_KEY: dict(author)} if author else {}),
                 **(with_out_of_memory(None) if is_out_of_memory({"meta": extra_meta}) else {}),
+                **({CARD_IDS_META_KEY: ids} if (ids := card_ids_of(extra_meta)) else {}),
             },
         )
         run_chat_coro = functools.partial(run_chat_coro, _current_message=row)

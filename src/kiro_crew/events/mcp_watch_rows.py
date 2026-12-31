@@ -109,6 +109,7 @@ class WatchRows:
                     self._events.take, row["id"], state=step.state, entries=entries, health=health
                 )
             )
+            self._note_flight(row, step.state)
             if entries:
                 self._send_soon(row["id"])
             await self._told(row, step)
@@ -140,9 +141,109 @@ class WatchRows:
                 logger.warning("events: the stop notice of %s failed", row["id"], exc_info=True)
         return True
 
+    @property
+    def _flights(self) -> dict[str, tuple[str, str, bool]]:
+        """Each live watch row's wake in flight ("" for none), chat and failure streak, by
+        row id, as this source last stored it; ``seeded`` once :meth:`_seed_flights` read
+        every row at start."""
+        found: dict[str, tuple[str, str, bool]] = self.__dict__.setdefault("_flights_map", {})
+        return found
+
+    def _seed_flights(self, rows: list[dict[str, Any]]) -> None:
+        """Note every live watch row of the store at start, then answer
+        :meth:`wake_live` for rows not listed: they are gone."""
+        for row in rows:
+            if _src().source_kind(row) == SOURCE_WATCH:
+                self._note_flight(row, row["state"], live=not _src()._terminal(row))
+        self.__dict__["_flights_seeded"] = True
+
+    def _note_flight(
+        self, row: dict[str, Any], state: dict[str, Any], *, live: bool = True
+    ) -> None:
+        """Keep :attr:`_flights` as watch row *row*'s stored *state* says, while it is
+        live: its wake in flight ("" for none), the conversation it wakes (its inbox
+        address), and whether a gated row has a failure streak a landed turn there clears
+        (:meth:`clear_streaks`)."""
+        from kiro_crew.events import pr_watch
+
+        if not live:
+            self._flights.pop(row["id"], None)
+            return
+        flight = pr_watch.flight_of(state)
+        occurrence = str((flight or {}).get("occurrence") or "")
+        self._flights[row["id"]] = (
+            occurrence,
+            str(row.get("to") or ""),
+            pr_watch_gated.streak_of(state),
+        )
+
+    def wake_live(self, row_id: str, occurrence: str) -> Optional[bool]:
+        """Whether the wake *occurrence* of watch row *row_id* is still the row's wake in
+        flight, as this source last stored it: a wake an ended or deleted row, a spent
+        budget or a newer wake left behind is not, so the chat drops it at delivery with no
+        turn (``dashboard.mcp_wake_held``). None until :meth:`start` has read every row:
+        the wake then waits, as it does while the source is away."""
+        found = self._flights.get(row_id)
+        if found is None and not self.__dict__.get("_flights_seeded"):
+            return None
+        return bool(occurrence) and found is not None and found[0] == occurrence
+
+    def streaked(self, chat: str) -> bool:
+        """Whether a live gated row that wakes the conversation whose inbox is *chat* has
+        a failure streak."""
+        return any(to == chat and streak for _, to, streak in self._flights.values())
+
+    async def clear_streaks(self, chat: str) -> None:
+        """A turn landed in the conversation whose inbox is *chat*: every live gated row
+        that wakes it starts its failure streaks again, as any landed turn on a loop's slot
+        clears them (``timers.notify_cycle_landed``). Matched by the conversation, not the
+        tab, so a tab that shows another conversation now clears none of the first's."""
+        for row_id, (_, to, streak) in list(self._flights.items()):
+            if to != chat or not streak:
+                continue
+            async with self._lock(row_id):
+                current = await asyncio.to_thread(self._events.get, row_id)
+                if current is None or _src()._terminal(current) or current["to"] != chat:
+                    continue
+                step = pr_watch_gated.streak_cleared(current["state"])
+                if step is not None:
+                    await self._apply_watch(current, step)
+
+    async def _wake_refused(
+        self, row: dict[str, Any], body: dict[str, Any], reason: str
+    ) -> dict[str, Any]:
+        """After the outbox entry *body* of *row* was sent, under the sender's row lock:
+        when the inbox refused its wake for good (*reason*, ``_send_one``), the flight
+        goes now, not at the completion deadline. A typed watch stops as a structured
+        monitor whose wake could not be dispatched does; a gated one retries at its next
+        tick and counts a start failure, as the loop does (``pr_watch.wake_refused``,
+        ``pr_watch_gated.wake_refused``). The row as it is now, so the sender does not
+        mark an ended row as retrying."""
+        from kiro_crew.events import pr_watch
+
+        wake = body.get("wake")
+        if not reason or not isinstance(wake, dict):
+            return row  # Stored, or not a wake: nothing to undo.
+        if _src().source_kind(row) != SOURCE_WATCH or _src()._terminal(row):
+            return row
+        occurrence = str(wake.get("occurrence") or "")
+        refused = (
+            pr_watch_gated.wake_refused
+            if pr_watch_gated.is_gated(row["state"])
+            else pr_watch.wake_refused
+        )
+        step = refused(row["state"], occurrence, now=self._now())
+        if step is None:
+            return row
+        logger.info("events: watch %s lost its wake: %s", row["id"], reason)
+        if await self._apply_watch(row, step):
+            return {**row, "health": HEALTH_GONE, "state": {**step.state, "ended": HEALTH_GONE}}
+        return {**row, "state": step.state}
+
     async def _watch_ended(self, row: dict[str, Any]) -> None:
         """Tell the gateway that the gated watch *row* (as it was while live) ended, so a
         note waiting on its hold can go. A failure is logged: the end is stored."""
+        self._flights.pop(row["id"], None)
         if self._on_watch_ended is None or not pr_watch_gated.is_gated(row.get("state") or {}):
             return
         try:
@@ -195,6 +296,7 @@ class WatchRows:
 
         if self._closed:
             raise SourceClosed("the event source is closed")
+        cause = str(ended[3]) if ended is not None and len(ended) > 3 else ""
         async with self._lock(row_id):
             current = await asyncio.to_thread(self._events.get, row_id)
             if (
@@ -228,7 +330,12 @@ class WatchRows:
                     pr_watch_gated.turn_started(current["state"], occurrence, chat, now=now)
                     if ended is None
                     else pr_watch_gated.turn_ended(
-                        current["state"], chat, ended[0], occurrence=occurrence, now=now
+                        current["state"],
+                        chat,
+                        ended[0],
+                        occurrence=occurrence,
+                        now=now,
+                        cause=cause,
                     )
                 )
             elif ended is None:
@@ -236,7 +343,7 @@ class WatchRows:
                     current["state"], occurrence, chat, now=now, billed=billed
                 )
             else:
-                disposition, input_tokens, output_tokens = ended
+                disposition, input_tokens, output_tokens = ended[:3]
                 step = pr_watch.turn_ended(
                     current["state"],
                     chat,

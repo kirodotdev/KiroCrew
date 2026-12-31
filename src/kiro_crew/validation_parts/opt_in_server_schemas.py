@@ -690,6 +690,7 @@ MCP_GUIDE_SCHEMAS: dict[str, ToolSchema] = {
             FieldSpec("kind", str, required=True, max_len=64),
             FieldSpec("params", dict, required=True),
             FieldSpec("reason", str, max_len=500),
+            FieldSpec("after_restart_note", str, max_len=1000),
         ],
     ),
     "get_change_status": ToolSchema(

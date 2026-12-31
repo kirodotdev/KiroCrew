@@ -320,7 +320,7 @@ describe('PendingQuestionCard compact: one question', () => {
     fireEvent.click(submit())
     vi.useRealTimers()
     const error = await screen.findByTestId('pending-question-error')
-    expect(error.parentElement).toHaveClass('pl-18')
+    expect(error.parentElement).toHaveClass('pl-(--da-words)')
     expect(card().compareDocumentPosition(error) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // The panel's inline notice, two lines at most, so a long error never
     // takes the card's room; the whole text is its tooltip.

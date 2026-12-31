@@ -199,7 +199,8 @@ runs the gateway, so a reserved chord can always be given back.
   or the tray's Ask with nothing live also calls `focus()`, so typing reaches
   the panel; a panel-type window takes
   key without activating the app (a click in the panel does activate it, and
-  `front-return.js` gives the front back as the panel hides). It loads the dashboard's `/desktop-agent`
+  `front-return.js` gives the front back as the panel hides, and keeps the app's
+  other windows from taking the keys meanwhile). It loads the dashboard's `/desktop-agent`
   route on the dashboard's own session, signed in as the dashboard window is,
   and is created on first use and reused. It hides when the agent is turned off
   or the gateway stops being this app's, except during a run, whose Stop stays

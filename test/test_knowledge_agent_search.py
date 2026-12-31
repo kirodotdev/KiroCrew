@@ -79,21 +79,28 @@ def _fill(store: KnowledgeStore, emb: _Embedder, chunks: int, seed: int = 7) -> 
     }
     sig = embedder_signature(emb)
     keys = list(ids)
-    for n in range(chunks):
-        words = " ".join(rng.choice(_WORDS) for _ in range(12))
-        sid = ids[keys[n % 3]]
-        title = f"doc {n} {words.split()[0]}"
-        item = store.add_item(
-            title,
-            f"{words} chunk {n}",
-            "chunk",
-            sid,
-            chunk_index=n,
-            embedding=floats_to_bytes(_vector(f"{title} {words}")),
-            namespace="ns-even" if n % 2 == 0 else "ns-odd",
-        )
-        store.db.execute("UPDATE items SET embedding_sig = ? WHERE id = ?", (sig, item))
-    store.db.commit()
+    # The rows are background, not the subject: each add_item is its own commit, and
+    # a WAL fsync per commit made 2000 rows outrun the 180 s timeout on a Windows shard.
+    durability = store.db.execute("PRAGMA synchronous").fetchone()[0]
+    store.db.execute("PRAGMA synchronous=OFF")
+    try:
+        for n in range(chunks):
+            words = " ".join(rng.choice(_WORDS) for _ in range(12))
+            sid = ids[keys[n % 3]]
+            title = f"doc {n} {words.split()[0]}"
+            item = store.add_item(
+                title,
+                f"{words} chunk {n}",
+                "chunk",
+                sid,
+                chunk_index=n,
+                embedding=floats_to_bytes(_vector(f"{title} {words}")),
+                namespace="ns-even" if n % 2 == 0 else "ns-odd",
+            )
+            store.db.execute("UPDATE items SET embedding_sig = ? WHERE id = ?", (sig, item))
+        store.db.commit()
+    finally:
+        store.db.execute(f"PRAGMA synchronous={int(durability)}")
     return ids
 
 
