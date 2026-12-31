@@ -664,6 +664,8 @@ def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
     # _flush_segment persists (and re-redacts) the full text. A run held at
     # an earlier tool call is settled into its row or into this segment.
     # The Crew API stream has no turn-end refresh, so it alone gets the tail.
+    # Text the stream read before the steer and still queues for its loop turn
+    # is no tail: it goes out first, ahead of the steer row (_send_queued_text).
     _drop_wire_tail(turn, keep_for_stream=True)
     if turn.assistant_text.strip():
         # The persisted row may hold text the redactor never broadcast (a

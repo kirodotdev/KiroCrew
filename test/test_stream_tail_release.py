@@ -3,7 +3,7 @@
 The live stream withholds the trailing run of credential-class characters, so a
 credential split across two chunks is never shown in parts. On the dashboard, in a
 managed sub-agent run's thinking stream, and in a workflow step's kept transcript, a
-run that is one plain word ending a sentence is released with its own chunk
+run that is one plain word ending a sentence is released with the text it came with
 (``StreamRedactor.release_sentence_end``):
 no later text can make such a word part of a credential, and text glued to it never
 shows more than it did. Every other run, and every other consumer of the stream (the
@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 from channel_turn_fakes import RecordingRenderer
-from turn_harness import Do, TurnContext, TurnRecord, TurnScript, run_turn
+from turn_harness import Do, TurnContext, TurnRecord, TurnScript, Wait, run_turn
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN, AcpEvent
 from kiro_crew.messaging import TurnDriver
@@ -163,6 +163,9 @@ class TestSentenceEndRelease:
 
 _DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
 _MARK = "tail_release_test_mark"
+#: The stream waits for its next chunk: the text it read so far is on the wire by then
+#: (``stream_chunks._send_queued_text``).
+_PAUSE = Wait(0)
 
 
 def _mark(ctx: TurnContext) -> None:
@@ -174,7 +177,7 @@ def _text(text: str) -> AcpEvent:
     return AcpEvent(kind=EVENT_TEXT_CHUNK, text=text)
 
 
-async def _run(*events: AcpEvent | Do) -> TurnRecord:
+async def _run(*events: AcpEvent | Do | Wait) -> TurnRecord:
     return await run_turn(TurnScript(events=list(events)))
 
 
@@ -200,14 +203,14 @@ def _saved(record: TurnRecord) -> list[str]:
 class TestTheDashboardTurn:
     @pytest.mark.asyncio
     async def test_a_plain_sentence_end_shows_with_its_own_chunk(self) -> None:
-        record = await _run(_text("All is done."), Do(_mark), _text(" More"), _DONE)
+        record = await _run(_text("All is done."), _PAUSE, Do(_mark), _text(" More"), _DONE)
 
         assert _before_mark(record) == "All is done."
         assert _wire(record) == "All is done. More"
 
     @pytest.mark.asyncio
     async def test_a_reply_that_ends_in_a_plain_sentence_is_whole_before_the_answer(self) -> None:
-        record = await _run(_text("All is"), _text(" done."), Do(_mark), _DONE)
+        record = await _run(_text("All is"), _text(" done."), _PAUSE, Do(_mark), _DONE)
 
         assert _before_mark(record) == "All is done."
         assert _wire(record) == "All is done."
@@ -216,7 +219,7 @@ class TestTheDashboardTurn:
     @pytest.mark.parametrize("tail", ["pong", "ready?", f"key {_HEAD}"])
     @pytest.mark.asyncio
     async def test_any_other_tail_waits_for_the_prompts_answer(self, tail: str) -> None:
-        record = await _run(_text(tail), Do(_mark), _DONE)
+        record = await _run(_text(tail), _PAUSE, Do(_mark), _DONE)
 
         assert tail.split()[-1] not in _before_mark(record)
         assert _wire(record) == tail
@@ -224,7 +227,9 @@ class TestTheDashboardTurn:
     @pytest.mark.asyncio
     async def test_a_secret_split_across_two_chunks_is_masked_whole(self) -> None:
         secret = github_classic()
-        record = await _run(_text(f"key {secret[:8]}"), _text(secret[8:]), Do(_mark), _DONE)
+        record = await _run(
+            _text(f"key {secret[:8]}"), _PAUSE, _text(secret[8:]), _PAUSE, Do(_mark), _DONE
+        )
 
         assert _before_mark(record) == "key "
         assert _wire(record) == f"key {_TAG}"
@@ -235,7 +240,7 @@ class TestTheDashboardTurn:
     async def test_two_chunks_reach_the_wire_as_the_redactor_alone_emits_them(
         self, head: str, rest: str
     ) -> None:
-        record = await _run(_text(head), _text(rest), _DONE)
+        record = await _run(_text(head), _PAUSE, _text(rest), _DONE)
 
         assert _wire(record) == _as_today(head, rest)
 

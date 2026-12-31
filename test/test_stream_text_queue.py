@@ -1,21 +1,33 @@
-"""The reply text goes out in the model's order, against every other frame of the turn.
+"""The reply text one loop turn reads goes out as one frame, in the model's order.
 
-Each text chunk's wire text goes through one queue to the live-stream redactor
-(``stream_chunks._send_queued_text``). Every event's arm, every reader of the live-stream
-redactor and every end of the turn sends what it holds first, so the text keeps its place
-against every other frame: a tool call after a held placeholder, a steer or notice cut
-made from another task, a Stop, a thinking chunk, a compaction's start.
+The dashboard turn queues the wire text of each chunk its stream loop reads and feeds
+what one loop turn queued to the live-stream redactor once
+(``stream_chunks._send_queued_text``), so a burst that KAS reads with no wait between
+its chunks costs one feed and one ``chat_chunk`` frame. A chunk read after a wait still
+goes out on its own, at the moment it arrives. Every event's arm, every reader of the
+live-stream redactor and every end of the turn sends the queued text first, so the text
+keeps its place against every other frame: a tool call after a held placeholder, a
+steer cut made from another task, a Stop. The redactor reads the same characters in the
+same order, so the wire never shows a raw secret.
 
-Driven through the real ``_run_chat`` (``turn_harness.run_turn``).
+Driven through the real ``_run_chat`` (``turn_harness.run_turn``), except the
+corpus differential, which feeds ``StreamRedactor`` the way the queue does.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import random
 
 import pytest
+from redaction_structured_cases import benign_cases, secret_cases
+from redaction_verifier_corpus import AMBIGUOUS, BENIGN, LEAKS
+from test_answer_before_notice import _SLOT as _NOTICE_SLOT
+from test_answer_before_notice import _read as _side_notice
 from turn_harness import Do, Raise, TurnContext, TurnRecord, TurnScript, Wait, run_turn
 
+from kiro_crew import redaction_seams
 from kiro_crew.acp.types import (
     EVENT_COMPACTION_STATUS,
     EVENT_COMPLETE,
@@ -27,7 +39,7 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.dashboard import chat_runner
-from kiro_crew.security import StreamRedactor
+from kiro_crew.security import StreamRedactor, redact, redaction_switch
 
 _DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
 #: A frame left on the wire at a point of the stream.
@@ -198,6 +210,40 @@ async def test_a_cut_from_another_task_between_queued_chunks_sends_them_once_bef
     assert [row for row in record.window if row.get("role") == "chunk"] == []
 
 
+def _github_secret_burst() -> tuple[str, str]:
+    _name, burst, _expected, _rules = next(
+        case for case in secret_cases() if case[0] == "github.classic"
+    )
+    return burst, burst.removeprefix("token ").removesuffix(" end")
+
+
+@pytest.mark.asyncio
+async def test_a_cut_from_another_context_keeps_the_turns_redaction_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(redaction_seams, "_redaction_off", True)
+
+    def _cut(ctx: TurnContext) -> None:
+        contextvars.Context().run(ctx.slot._steer_segment_cut)
+
+    burst, secret = _github_secret_burst()
+    record = await run_turn(TurnScript(events=[_text(burst), Do(_cut), _DONE]))
+
+    assert secret in "".join(_chunks(record))
+
+
+@pytest.mark.asyncio
+async def test_a_cut_from_an_owner_view_keeps_the_turns_redaction_on() -> None:
+    def _cut(ctx: TurnContext) -> None:
+        with redaction_switch.owner_view():
+            ctx.slot._steer_segment_cut()
+
+    burst, secret = _github_secret_burst()
+    record = await run_turn(TurnScript(events=[_text(burst), Do(_cut), _DONE]))
+
+    assert secret not in "".join(_chunks(record))
+
+
 @pytest.mark.asyncio
 async def test_a_run_held_at_a_cut_from_another_task_takes_the_queued_text_with_it() -> None:
     # The redactor withholds "abcdef" from the first loop turn; "ghij" is still queued
@@ -215,6 +261,84 @@ async def test_a_run_held_at_a_cut_from_another_task_takes_the_queued_text_with_
 
     assert _timeline(record, _MARK) == ["Run: ", " done."]
     assert [row["content"] for row in record.rows("assistant")] == ["Run: abcdefghij", " done."]
+
+
+def _marked(record: TurnRecord) -> list[tuple[str, bool]]:
+    """This turn's saved replies, each with whether it is marked as the answer a side
+    notice followed (``answer_before_notice``)."""
+    return [
+        (row["content"], (row.get("meta") or {}).get("answer_before_notice") is True)
+        for row in record.rows("assistant")
+        if row["content"] != "earlier answer"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_burst_before_a_side_notice_goes_out_before_its_marked_row() -> None:
+    # The notice's arm sends the queued answer; the report's first chunk then saves the
+    # answer as the row the notice followed.
+    answer = ["A lighthouse ", "warns ships ", "of rocks."]
+    report = ["Step a ", "is done."]
+    record = await run_turn(
+        TurnScript(events=[*map(_text, answer), _side_notice(), *map(_text, report), _DONE]),
+        slot=_NOTICE_SLOT,
+    )
+
+    assert _marked(record) == [("".join(answer), True), ("".join(report), False)]
+    assert _timeline(record, "chat_message", "assistant") == ["".join(answer), "".join(report), ""]
+
+
+@pytest.mark.asyncio
+async def test_text_queued_after_a_side_notice_goes_out_unmarked_before_a_tool_call() -> None:
+    # The report's first chunk clears the mark, and the call saves the report as its own
+    # row once its text went out.
+    report = ["Let me ", "check the run."]
+    call = AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="t1", title="read_file", tool_kind="read")
+    result = AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id="t1", tool_output="ok", tool_final=True)
+    record = await run_turn(
+        TurnScript(
+            events=[
+                _text("Done. "),
+                _side_notice(),
+                *map(_text, report),
+                call,
+                result,
+                _text("Finished."),
+                _DONE,
+            ]
+        ),
+        slot=_NOTICE_SLOT,
+    )
+
+    assert _marked(record) == [("Done. ", True), ("".join(report), False), ("Finished.", False)]
+    assert _timeline(record, "tool_call") == ["Done. " + "".join(report), "Finished."]
+    assert _timeline(record, "chat_message", "assistant")[:2] == ["Done. ", "".join(report)]
+
+
+@pytest.mark.asyncio
+async def test_text_queued_at_a_compaction_after_a_side_notice_is_saved_before_its_notice() -> None:
+    # The compaction saves the queued report, unmarked, after its text went out and
+    # before the compaction's own row.
+    report = ["Step a ", "is done."]
+    compacted = AcpEvent(kind=EVENT_COMPACTION_STATUS, text="completed", title="summary")
+    record = await run_turn(
+        TurnScript(
+            events=[
+                _text("Done. "),
+                _side_notice(),
+                *map(_text, report),
+                compacted,
+                _text("After."),
+                _DONE,
+            ]
+        ),
+        slot=_NOTICE_SLOT,
+    )
+
+    rows = _marked(record)
+    assert rows[:2] == [("Done. ", True), ("".join(report), False)]
+    assert rows[-1] == ("After.", False)
+    assert _timeline(record, "chat_message", "assistant")[:3] == ["Done. ", "".join(report), ""]
 
 
 def _stop_pressed(ctx: TurnContext) -> None:
@@ -271,3 +395,80 @@ async def test_a_proven_compaction_notice_never_reaches_the_queue_or_a_frame(
     assert queued == ["Before. ", "After."]
     assert _timeline(record, "chat_message", "compacting") == ["Before. ", "After."]
     assert all(notice not in str(frame.payload) for frame in record.ws_frames)
+
+
+# ── the redaction differential ─────────────────────────────────────────────────
+
+#: Every text the shared redaction corpora hold, and the exact secret values a leak holds.
+_CORPUS = (
+    [(f"secret:{name}", text, []) for name, text, _expected, _rules in secret_cases()]
+    + [(f"benign:{name}", text, []) for name, text in benign_cases()]
+    + [(iid, text, []) for iid, _cat, text in BENIGN]
+    + [(iid, text, list(values)) for iid, _cat, text, values in LEAKS]
+    + [(iid, text, []) for iid, _cat, text, _note in AMBIGUOUS]
+)
+
+
+def _in_bursts(chunks: list[str], sizes: list[int]) -> str:
+    """The wire for *chunks* read in bursts of *sizes*, each fed once as the queue does."""
+    redactor = StreamRedactor()
+    out, start = [], 0
+    for size in sizes:
+        out.append(redactor.feed("".join(chunks[start : start + size])))
+        out.append(redactor.release_sentence_end())
+        start += size
+    return "".join(out) + redactor.flush()
+
+
+def _groupings(count: int, rng: random.Random) -> list[list[int]]:
+    """One burst of everything, then seeded random cuts into two to five bursts."""
+    groupings = [[count]]
+    for bursts in range(2, 6):
+        if count < bursts:
+            break
+        cuts = sorted(rng.sample(range(1, count), bursts - 1))
+        bounds = [0, *cuts, count]
+        groupings.append([b - a for a, b in zip(bounds, bounds[1:])])
+    return groupings
+
+
+@pytest.mark.parametrize(("name", "text", "values"), _CORPUS, ids=[n for n, _t, _v in _CORPUS])
+def test_a_burst_fed_once_shows_no_raw_secret_and_masks_as_its_chunks_do(
+    name: str, text: str, values: list[str]
+) -> None:
+    """Read in bursts, the stream holds no secret the corpus names, and wherever the
+    same chunks one at a time write what one batch pass writes, so do the bursts."""
+    expected = redact(text)
+    rng = random.Random(name)
+    for size in (3, 17):
+        chunks = [text[i : i + size] for i in range(0, len(text), size)]
+        alone = "".join(_one_at_a_time(chunks))
+        for sizes in _groupings(len(chunks), rng):
+            merged = _in_bursts(chunks, sizes)
+            assert [value for value in values if value in merged] == [], (size, sizes)
+            if alone == expected:
+                assert merged == expected, (size, sizes)
+
+
+#: The first leak of each kind the verifier corpus holds.
+_FIRST_OF_KIND: dict[str, tuple[str, str, list[str]]] = {}
+for _iid, _cat, _leak, _values in LEAKS:
+    _FIRST_OF_KIND.setdefault(_cat, (_iid, _leak, list(_values)))
+_LEAK_KINDS = list(_FIRST_OF_KIND.values())
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [(text, values) for _iid, text, values in _LEAK_KINDS],
+    ids=[iid for iid, _text, _values in _LEAK_KINDS],
+)
+@pytest.mark.asyncio
+async def test_a_leak_streamed_as_a_burst_never_reaches_the_wire(
+    text: str, values: list[str]
+) -> None:
+    chunks = [text[i : i + 7] for i in range(0, len(text), 7)]
+    record = await run_turn(TurnScript(events=[*map(_text, chunks), _DONE]))
+
+    assert _wire(record) == _in_bursts(chunks, [len(chunks)])
+    sent = [str(frame.payload) for frame in record.ws_frames]
+    assert [value for value in values if any(value in frame for frame in sent)] == []

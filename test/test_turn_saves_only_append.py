@@ -180,6 +180,8 @@ async def test_a_periodic_save_while_the_reply_streams_does_not_cost_a_copy(chat
         nonlocal streamed
         yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="half ")
         yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="and ")
+        # The stream waits for more: what it read so far is in the window by then.
+        await asyncio.sleep(0)
         streamed = sum(m["role"] == "chunk" for m in chat.slot.messages)
         assert await asyncio.to_thread(chat.state.flush_slot_now, chat.slot)
         yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="whole")

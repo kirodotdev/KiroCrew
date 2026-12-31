@@ -811,9 +811,9 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
     (
         "Dashboard live stream",
         "dashboard/chat_turn/stream_chunks.py",
-        "Per-chunk StreamRedactor on the chat_chunk WebSocket stream — withholds a "
-        "trailing credential-class run so a secret split across chunks cannot cross "
-        "the wire.",
+        "StreamRedactor on the chat_chunk WebSocket stream, fed once per loop turn: it "
+        "withholds a trailing credential-class run so a secret split across chunks "
+        "cannot cross the wire.",
     ),
     (
         "Dashboard thinking stream",

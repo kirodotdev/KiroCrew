@@ -1,13 +1,15 @@
 """The dashboard turn's stream of text and thinking chunks: each chunk's live redaction (the
 live-stream and thinking-stream sinks' redactors) and the segment a text chunk extends
-(``_on_text_chunk``, ``_on_thinking_chunk``, ``_release_held_text``), the queue a chunk's wire
-text goes through to the live-stream redactor (``_send_queued_text``), the stream phases an event
-ends before its arm (``_end_stream_phases``), the hold that keeps the backend's alternation
-placeholder out of the reply (``_settle_echo_hold``), and what the stream still holds, settled
-before each event's arm (``_settle_held_before``)."""
+(``_on_text_chunk``, ``_on_thinking_chunk``, ``_release_held_text``), the text the stream reads
+in one loop turn, fed to the live-stream redactor once and sent as one frame
+(``_send_queued_text``), the stream phases an event ends before its arm (``_end_stream_phases``),
+the hold that keeps the backend's alternation placeholder out of the reply
+(``_settle_echo_hold``), and what the stream still holds, settled before each event's arm
+(``_settle_held_before``)."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import replace as _event_with_text
 from typing import TYPE_CHECKING
@@ -47,12 +49,19 @@ if TYPE_CHECKING:
 
 
 async def _on_text_chunk(
-    turn: _ChatTurn, event, *, released: bool = False, echo_checked: bool = False
+    turn: _ChatTurn,
+    event,
+    *,
+    released: bool = False,
+    echo_checked: bool = False,
+    queued: bool = False,
 ) -> None:
     """A chunk of the reply's text: its live redaction and the segment it extends.
 
     ``released``: a chunk ``_release_held_text`` replays, past the post-terminal drop.
     ``echo_checked``: a chunk ``_settle_echo_hold`` replays, past the placeholder hold.
+    ``queued``: a chunk the stream loop read, whose wire text waits for the rest of its
+    loop turn (``_send_queued_text``).
     """
     if turn._notices_held and not event.notice_proven:
         # Text after the held notices: a reply the adapter replays from a turn's
@@ -199,11 +208,17 @@ async def _on_text_chunk(
                 _echo_rest = _echo_rest[_echo_end:].lstrip()
             if _echo_rest:
                 await _on_text_chunk(
-                    turn, _event_with_text(event, text=_echo_rest), released=released
+                    turn,
+                    _event_with_text(event, text=_echo_rest),
+                    released=released,
+                    queued=queued,
                 )
             return None
+        # The held chunks go out with this one, so they wait as it does.
         for _echo_ev, _echo_rel in _echo_replay:
-            await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=True)
+            await _on_text_chunk(
+                turn, _echo_ev, released=_echo_rel, echo_checked=True, queued=queued
+            )
         return None
     if event.notice_proven:
         # The claude adapter's own compaction notice, proven by its frame and
@@ -286,9 +301,22 @@ async def _on_text_chunk(
     if not event.control_notice:
         # A backend's own notice ("Compacting...") is not the model reading the prompt.
         await _report_consumed(turn, irreversible=True)
-    # Stream to the wire through the rolling buffer (_send_queued_text).
+    # Stream to the wire through the rolling buffer (_send_queued_text). The
+    # stream loop's own chunk waits for the rest of its loop turn, so chunks read
+    # with no wait between them are fed once and go out as one frame; any other
+    # chunk is a replay the caller's own frame follows, so it goes out now. The
+    # queue keeps the turn's context: a steer or notice cut sends it from another
+    # task, and the redaction scope that applies is the turn's.
+    if not turn._wire_queue:
+        # Imported here: this function runs on chat_runner's globals.
+        from contextvars import copy_context
+
+        turn._wire_context = copy_context()
     turn._wire_queue.append(event.text)
-    _send_queued_text(turn)
+    if not queued:
+        _send_queued_text(turn)
+    elif turn._wire_send is None:
+        turn._wire_send = asyncio.get_running_loop().call_soon(_send_queued_text_soon, turn)
 
 
 def _send_queued_text(turn: _ChatTurn) -> None:
@@ -302,17 +330,48 @@ def _send_queued_text(turn: _ChatTurn) -> None:
     left withheld that is one plain word ending a sentence goes out at once: nothing
     after it can make it part of a credential. ``assistant_text`` still gets every chunk
     for the authoritative final redaction. The first output after a tool call or approval
-    prompt also settles the run held there (see _cut_segment)."""
+    prompt also settles the run held there (see _cut_segment). The feed runs in the context
+    the turn had when it queued the text, so a cut made from another task redacts that
+    text as the turn would."""
+    handle = turn._wire_send
+    if handle is not None:
+        turn._wire_send = None
+        handle.cancel()
     parts = turn._wire_queue
     if not parts:
         return
     text = "".join(parts)
     parts.clear()
-    _wsred = turn._wsred
-    wire = _wsred.feed(text) + _wsred.release_sentence_end()
-    if wire:
-        wire = _settle_held(turn, wire, continued=True)
-    _emit_wire(turn, wire)
+    context = turn._wire_context
+    turn._wire_context = None
+    assert context is not None  # set with the queue's first part (_on_text_chunk)
+
+    def _feed_and_emit() -> None:
+        _wsred = turn._wsred
+        wire = _wsred.feed(text) + _wsred.release_sentence_end()
+        if wire:
+            wire = _settle_held(turn, wire, continued=True)
+        _emit_wire(turn, wire)
+
+    context.run(_feed_and_emit)
+
+
+def _send_queued_text_soon(turn: _ChatTurn) -> None:
+    """Send the queued text once the turn yields: the loop callback ``_on_text_chunk`` sets.
+
+    It runs outside the turn, so a raise is logged here; what the redactor then holds goes
+    out with the turn's next feed or flush. A turn whose reply is saved sends nothing
+    more, as a frame after its end would open a new message on the clients."""
+    turn._wire_send = None
+    if turn._reply_flushed:
+        turn._wire_queue.clear()
+        return
+    try:
+        _send_queued_text(turn)
+    except Exception as exc:  # noqa: BLE001 - a loop callback must not raise
+        logger.warning(
+            "Queued reply text not sent on slot %s: %s", turn.slot.key, type(exc).__name__
+        )
 
 
 def _end_stream_phases(turn: _ChatTurn, event) -> None:

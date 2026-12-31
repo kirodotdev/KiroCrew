@@ -1621,7 +1621,7 @@ async def _run_chat(
                 if event.kind == EVENT_TEXT_CHUNK:
                     # An adapter notice rides a text chunk; it becomes a notice row.
                     if not _on_harness_notice(turn, event):
-                        await _on_text_chunk(turn, event)
+                        await _on_text_chunk(turn, event, queued=True)
                 elif event.kind == EVENT_THINKING_CHUNK:
                     await _on_thinking_chunk(turn, event)
                 elif event.kind == EVENT_TOOL_CALL:
