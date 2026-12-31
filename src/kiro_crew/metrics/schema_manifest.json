@@ -2,6 +2,57 @@
   "_comment": "The exported metric schema: every metric in PRODUCT_METRICS, its kind, unit, instrumentation scope, temporality, attribute keys and closed values. Rows, keys and values are only ever added; see docs/guides/telemetry-otlp-export.md (Metric schema contract). Regenerate with: python test/metrics_schema_helpers.py --write",
   "metrics": [
     {
+      "name": "kirocrew.app.active",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro.crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "Activity": {
+          "values": [
+            "active"
+          ]
+        },
+        "Entity": {},
+        "Feature": {
+          "values": [
+            "app"
+          ]
+        },
+        "entity_version": {},
+        "use": {
+          "values": [
+            "again",
+            "first",
+            "other"
+          ]
+        }
+      }
+    },
+    {
+      "name": "kirocrew.app.active_week",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro.crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "Activity": {
+          "values": [
+            "active_week"
+          ]
+        },
+        "Entity": {},
+        "Feature": {
+          "values": [
+            "app"
+          ]
+        },
+        "entity_version": {}
+      }
+    },
+    {
       "name": "kirocrew.app.credits",
       "kind": "counter",
       "unit": "credit",
@@ -249,6 +300,40 @@
       }
     },
     {
+      "name": "kirocrew.app.turns",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro.crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "Activity": {
+          "values": [
+            "turns"
+          ]
+        },
+        "Entity": {},
+        "Feature": {
+          "values": [
+            "app"
+          ]
+        },
+        "entity_version": {},
+        "outcome": {
+          "values": [
+            "cancelled",
+            "error",
+            "ok",
+            "stale_recover",
+            "stall_exhausted",
+            "timeout",
+            "tool_stall",
+            "unclassified"
+          ]
+        }
+      }
+    },
+    {
       "name": "kirocrew.app.uninstalled",
       "kind": "counter",
       "unit": "1",
@@ -303,6 +388,28 @@
             "store"
           ]
         }
+      }
+    },
+    {
+      "name": "kirocrew.app.viewer_active",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro.crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "Activity": {
+          "values": [
+            "viewer_active"
+          ]
+        },
+        "Entity": {},
+        "Feature": {
+          "values": [
+            "app"
+          ]
+        },
+        "entity_version": {}
       }
     },
     {

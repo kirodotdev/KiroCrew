@@ -23,7 +23,7 @@ from test_crewmate_mode_follow import _seen, _turn
 from test_crewmate_worker_approval import _set_mode, home  # noqa: F401
 from test_mate_worker_dispatch import _create, _fresh_create_budget, crewmate  # noqa: F401
 
-from kiro_crew import kept_grants
+from kiro_crew import _durable_vouch, execution_context, kept_grants
 from kiro_crew.dashboard import (
     chat_handlers,
     chat_trust_restart,
@@ -35,6 +35,7 @@ from kiro_crew.dashboard import (
 from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
 from kiro_crew.dashboard.chat_turn import approval_defer
 from kiro_crew.dashboard.chat_utils import effective_session_key
+from kiro_crew.members_parts import member_sessions
 from kiro_crew.testing.wait import LoopHop
 
 BOTH = pytest.mark.parametrize("kind", ["chat", "worker"])
@@ -78,6 +79,10 @@ async def _restart(state, slot, tmp_path):
 
 async def _start(slot, tmp_path):
     _new_process()
+    # A new process knows no worker by its key.
+    member_sessions._CREWMATE_WORKER_SLOTS.clear()
+    member_sessions._CREWMATE_WORKER_MEMBERS.clear()
+    execution_context._LIVE_EXECUTIONS.clear()
     state = _make_state(tmp_path)
     back = state.get_or_create_slot(slot.key, mode=slot.mode)
     back.agent, back.workspace, back.memory_store = slot.agent, slot.workspace, slot.memory_store
@@ -522,4 +527,102 @@ async def test_a_mode_the_owner_did_not_pick_there_keeps_no_bots_chat_from_its_s
     refused = await mode_scope.before_pick(state, "normal", None, owner_set=True, audit_caller=str)
     assert refused is None
     await asyncio.to_thread(_write_config, tmp_path, good)
+    assert await _runs_on(state, slot) == "trust"
+
+
+def _as_before_over(monkeypatch, *unkept: str) -> None:
+    """Write the record as a release from before ``over`` does, which keeps no mode in *unkept*."""
+    body_of = chat_trust_restart._chats_body
+
+    def _older(held):
+        body = body_of(held)
+        for chat in (body or {}).get("chats", ()):
+            if chat.pop("over") or chat["key"] in unkept:
+                chat["keep"] = False
+        return body
+
+    monkeypatch.setattr(chat_trust_restart, "_chats_body", _older)
+
+
+@BOTH
+@pytest.mark.parametrize(
+    "profile, picked, later, expected",
+    [
+        ("", "normal", "", "normal"),
+        ("", "trust_reads", "", "trust_reads"),
+        ("", "trust_reads", "normal", "normal"),
+        ("normal", "trust_reads", "normal", "normal"),
+        ("normal", "trust", "normal", "normal"),
+        ("trust", "normal", "trust", "normal"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_older_releases_record_gives_the_stricter_of_pick_and_profile(
+    home, monkeypatch, kind, profile, picked, later, expected
+):
+    state, slot, tmp_path = await _open(home, profile, kind)
+    with monkeypatch.context() as patched:
+        _as_before_over(patched)
+        await _pick(state, slot, picked)
+        await asyncio.to_thread(chat_trust_restart.record, state)
+    path = kept_grants.kept_dir() / kept_grants.CHATS_RECORD
+    written = await asyncio.to_thread(path.read_text, encoding="utf-8")
+    assert picked in written and '"over"' not in written
+    await asyncio.to_thread(_set_mode, tmp_path, later)
+    state, slot = await _start(slot, tmp_path)
+    assert await _runs_on(state, slot) == expected
+    state, slot = await _restart(state, slot, tmp_path)
+    assert await _runs_on(state, slot) == expected
+
+
+@pytest.mark.parametrize("mark", ["_posture_inherited", "_trust_card_scoped"])
+@pytest.mark.parametrize("mode", ["normal", "trust_reads", "approve_for_me"])
+@pytest.mark.asyncio
+async def test_an_older_releases_record_gives_no_other_chat_a_mode_it_did_not_keep(
+    home, monkeypatch, mark, mode
+):
+    """A worker that a code channel's change reached follows its creator and holds the
+    own-pick mark; that release wrote it as it wrote a Bot's chat."""
+    state, _slot, _execution, tmp_path = home
+    await asyncio.to_thread(chat_trust_restart.arm, state)
+    worker = state.get_or_create_slot("chat-worker")
+    await _apply(state, worker, mode, True)
+    if mode == "approve_for_me":
+        approve_for_me_keys(state).add(effective_session_key(worker))
+    worker._mode_own_pick = True
+    setattr(worker, mark, True)
+    _as_before_over(monkeypatch, worker.key)
+    await asyncio.to_thread(chat_trust_restart.record, state)
+    path = kept_grants.kept_dir() / kept_grants.CHATS_RECORD
+    (written,) = json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8"))["body"][
+        "chats"
+    ]
+    assert (written["mode"], written["keep"], written["own_pick"]) == (mode, False, True)
+    state, back = await _start(worker, tmp_path)
+    assert _mode(back) == "normal" and not back._mode_own_pick and not back._own_mode
+    assert effective_session_key(back) not in approve_for_me_keys(state)
+
+
+@pytest.mark.parametrize("vouch", ["missing", "unreadable", "another agent"])
+@pytest.mark.asyncio
+async def test_an_older_releases_record_needs_the_gateways_word_for_a_worker(
+    home, monkeypatch, vouch
+):
+    """The worker's own record names it a worker still, and counts for nothing."""
+    state, slot, tmp_path = await _open(home, "", "worker")
+    with monkeypatch.context() as patched:
+        _as_before_over(patched)
+        await _pick(state, slot, "trust_reads")
+        await asyncio.to_thread(chat_trust_restart.record, state)
+    path = _durable_vouch.durable_vouch_path(effective_session_key(slot))
+    stored = json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8"))
+    if vouch == "missing":
+        await asyncio.to_thread(path.unlink)
+    elif vouch == "unreadable":
+        await asyncio.to_thread(path.write_text, "{", encoding="utf-8")
+    else:
+        stored["execution"]["template_id"] = "kirocrew"
+        await asyncio.to_thread(path.write_text, json.dumps(stored), encoding="utf-8")
+    state, slot = await _start(slot, tmp_path)
+    assert _mode(slot) == "normal" and not slot._own_mode
     assert await _runs_on(state, slot) == "trust"

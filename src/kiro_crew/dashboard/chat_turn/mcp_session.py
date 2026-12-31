@@ -293,10 +293,14 @@ def _publish_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", prov
     # session's — so without the id a reader cannot tell a current answer from a
     # replaced session's, which is the leak every teardown patch chased.
     session_id = str(getattr(provider, "session_id", "") or "")
-    if slot.set_mcp_report(payload, session_id):
+    # Only the MCP panel reads a named start failure's row text and detail; the
+    # stored payload keeps the hint for every other reader (``/mcp``, workers).
+    shape = getattr(getattr(report, "start_failure_reason", None), "panel", None)
+    panel = shape(payload) if callable(shape) else payload
+    if slot.set_mcp_report(payload, session_id, *(() if panel is payload else (panel,))):
         state.broadcast_ws(
             "mcp_report_update",
-            {"slot": slot.key, "mcp_report": payload},
+            {"slot": slot.key, "mcp_report": panel},
         )
 
 

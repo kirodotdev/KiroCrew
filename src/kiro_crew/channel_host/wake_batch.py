@@ -238,6 +238,8 @@ class Owner(Protocol):
 
     def quiet_state(self, chat: Any, event_id: object) -> str | None: ...
 
+    def pause_state(self, chat: Any, event_id: object) -> str | None: ...
+
     def _created(self, job_id: str) -> float: ...
 
     def _retire(self, chat: Any, job_id: str) -> None: ...
@@ -267,6 +269,9 @@ class NoQuietTime:
     def quiet_state(self, chat: Any, event_id: object) -> str | None:
         return None
 
+    def pause_state(self, chat: Any, event_id: object) -> str | None:
+        return None
+
     def _created(self, job_id: str) -> float:
         return 0.0
 
@@ -292,7 +297,11 @@ def admits(rows: list[Row], wakes: Owner | None = None, chat: Any = None) -> Any
     from kiro_crew.dashboard.chat_utils import effective_session_key
 
     def live(row: Row) -> bool:
-        if wakes is None or chat is None or row.signed is None:
+        if wakes is None or chat is None:
+            return True
+        if wakes.pause_state(chat, row.event.get("id")):
+            return False  # A person's Stop came between the look and the turn.
+        if row.signed is None:
             return True
         return wakes.quiet_state(chat, row.id) in (None, "live") and not wakes.waits(chat, row.id)
 
@@ -667,9 +676,29 @@ class Batcher:
         ended, held_quiet = self._ended_runs(rows, now)
         unknown |= held_quiet
         ran |= stale | {row.id for row in self._older_runs(rows)} | ended
-        repeats = [row for row in rows if row.signed is not None and row.id in ran]
+        paused = {
+            row.delivery_id: self._wakes.pause_state(self._chat, row.event.get("id"))
+            for row in rows
+        }
+        on_hold = "held" in paused.values()
+        if on_hold:  # Set aside until the Stop took or was declined; looked at again then.
+            until = now + HOLD_LOOK_SECS
+            self._pause_until = min(until, self._pause_until or until)
+        repeats = [
+            row
+            for row in rows
+            if paused[row.delivery_id] == "off" or (row.signed is not None and row.id in ran)
+        ]
         # A wake whose subscription cannot be judged yet stays set aside; the rest go on.
-        todo = plan([row for row in rows if row.signed is None or row.id not in ran | unknown], now)
+        todo = plan(
+            [
+                row
+                for row in rows
+                if paused[row.delivery_id] is None
+                and (row.signed is None or row.id not in ran | unknown)
+            ],
+            now,
+        )
         left = False
         for row in [*repeats, *todo.replaced]:
             # Owed before the ack: a crash between the two loses no end. A row the drop
@@ -699,7 +728,7 @@ class Batcher:
             return True
         # Every row here is held by a refusal of its kind or waits on its subscription:
         # the next page is read, so a row behind them still starts.
-        return _REFUSED if todo.turns or unknown else None
+        return _REFUSED if todo.turns or unknown or on_hold else None
 
     async def _start(
         self, port: Port, address: str, receive: Receiver, turn: list[Row], held: dict[str, Row]

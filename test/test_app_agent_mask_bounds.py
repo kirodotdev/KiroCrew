@@ -369,7 +369,7 @@ def test_the_editions_masks_are_judged_at_the_tier_the_app_raises_to(
 def test_the_app_kit_level_names_the_enforcing_host():
     from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL, LEVEL_DIR
 
-    assert APP_SDK_LEVEL >= 130
-    text = (LEVEL_DIR / "130.txt").read_text()
+    assert APP_SDK_LEVEL >= 131
+    text = (LEVEL_DIR / "131.txt").read_text()
     assert "agentHomeMasks" in text and "agentWritableDirs" in text
     _ = asyncio  # the launch helper above runs its own loop

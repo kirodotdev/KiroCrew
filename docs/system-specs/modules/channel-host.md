@@ -1725,8 +1725,29 @@ it keeps; the time lives in cron instead of the inbox store.
   "remind me here" and "check this again here", once or repeating and in any language, in a
   dashboard chat to it (`mcp_cron_tool_list._wake_this_chat_hint`),
   because `schedule` starts the session's next turn in that chat, while an agent job's
-  results go to the bell or its own tab. The gateway's own
+  results go to the bell or its own tab. It names a `[Channel message]` as well (a Bot's
+  Slack conversation): "remind me in an hour" there is a `schedule` whose text names the
+  conversation, and the thread of a message in one, because a `cron_add` reminder rings the
+  bell and posts nothing in the chat app. The wake-up's own send is no reply, so
+  `reply_grant` does not cover it: on Normal it asks for a card, and on Trust it asks for
+  none only when the turn that set the schedule had the chat's Trust itself. A message its
+  server did not prove live (one read back from its own file after a restart) gives its
+  turn no such right, so a reminder set from it asks. The gateway's own
   name check of the cron tools (`_list_tool_names`) skips the config read this needs.
+- **A kept pause.** The gateway sets one such one-time schedule itself: the rest of a
+  conductor's `wait` that a queued message ended (`dashboard/kept_pause.py`,
+  [learn-cron-dashboard](learn-cron-dashboard.md), "A conductor's kept pause"). Its job is
+  named `pause …` and its event ids begin `schp_`; it is signed, sent, listed and cancelled as
+  any other, and it counts to the chat's 20. A person's Stop writes one time for the chat's
+  inbox to `pause-stops.json` beside the schedules' store (`scheduling/pause_stops.py`), and a
+  kept pause that began before it never starts a turn: the job's fire asks
+  (`PauseStops.state`), and so does the reader for a row that waits in the inbox
+  (`ChatWakes.pause_state`), signed or not, both when it looks and once more as the turn is
+  taken. A row that comes due while a Stop is still under way is set aside: the Stop may be
+  declined. A pause that a later one took in never starts one either: the same file names it.
+  So neither a restart nor a busy store brings a stopped or a replaced one back. A chat's time
+  and the names go at the next start once no schedule and nothing waiting needs them. An id
+  whose due time is longer than 15 digits names no pause: an outside sender can write it.
 - **When.** `scheduling/chat_wakes.py` runs a second cron engine (`CronService`) on a store of
   its own, `<data home>/channel-host/scheduling-store/`. Today's `<data home>/cron-store/crons.json` and
   its jobs are not read or written, an older build never opens the new store, and its jobs are
@@ -1809,7 +1830,7 @@ it keeps; the time lives in cron instead of the inbox store.
   than once per N; only a wake whose turn ran counts, and the job ends, with one bell note,
   after 24 wakes or 4 hours (today's `max_cycles` and `max_runtime_secs` defaults; the hours
   count once it woke the chat, so a quiet time over 4 hours still wakes once); at the limit
-  the job ends at once. Its event id begins `schq_` (any other schedule's `sch_`), under the
+  the job ends at once. Its event id begins `schq_` (a kept pause's `schp_`, any other schedule's `sch_`), under the
   signature. The reader drops a signed `schq_` wake whose job is gone, by the limit or by
   `cancel`, also one already waiting, as a stopped nudge loop's is; it asks again in the last
   check before the turn starts, and holds the wake while the job store is not loaded or could
@@ -1878,12 +1899,27 @@ it keeps; the time lives in cron instead of the inbox store.
   looser policy goes through; a one-shot is parked, stays in `list` and fires no more, so the
   chat cancels it and sets it again. An event a fire sent before the policy changed still
   comes once.
-- **Once.** The event id is `sch_<job>_<occurrence>`: the one-shot's time or the cron
+- **Once.** The event id is `sch_<job>_<occurrence>` (`schp_` for a kept pause): the one-shot's time or the cron
   minute. Its body is a pure function of that occurrence, so a send
   again after a crash is the same delivery (a `conflict` is logged and taken as stored). The
   chat's row carries the event id of every signed `kiro.*` event, so a store that hands it over
   again, also after its own 14-day window, starts no second turn. Other senders keep the
   delivery id, as above.
+- **Run now.** A person's Run now of a schedule (the engine's manual run, `run_trigger ==
+  "manual"`, from the nudge popover) is an occurrence of its own: its id ends in the time in
+  milliseconds (`manual_occurrence`, at or above `10**11`), which no scheduled occurrence (a
+  whole second) has, so a one-time schedule still wakes at its time and two presses in one
+  minute are two wakes. A quiet-time one comes at once (`released`), counts as a wake, and its
+  next deadline counts from its end, as a loop's Run now. While another wake of the job is
+  pending, a Run now sends no second event; when that one is a quiet-time wake still held
+  for quiet, the Run now releases it, so it comes at once. A Run now counts toward a
+  quiet-time schedule's wake limit. A one-time schedule's own time that comes while a Run now
+  of it is still pending sends that Run now again (its id, so the same delivery) and counts
+  as a skipped run before its time, so the schedule stays due for its own wake-up. A Run now's end
+  replaces the job's last ended id; a scheduled occurrence fired again after a restart then is
+  taken again by the inbox store's and the chat's dedupe, which keep the event id.
+  `ChatWakes.cancel` takes `actor` and `source` (the tool's are `agent`, `schedule tool`; the
+  popover's are the person and `dashboard`).
 - **Into the chat.** Each conversation (`Conversation`: the tab, its transcript and when that
   began) has an inbox, read by one task while something in it waits; after a start `backlog`
   says which. The reading is the Receiver's (`channel_host/wake_receiver.py`, `WakeReceiver`,

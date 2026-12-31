@@ -981,11 +981,19 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         # Its prompt is already in the transcript: Resume all must continue it,
         # whatever the pause's own Stop of this session answered.
         try:
-            owed = await asyncio.to_thread(crew_pause.owe_turn, slot.key)
+            owed = await asyncio.to_thread(
+                crew_pause.owe_turn, slot.key, asked=not turn._agent_started
+            )
         except Exception:
             owed = True  # end it, as the hold says; Continue still reaches it
             logger.warning("crew pause: could not record the turn owed to %s", slot.key)
-        if owed or crew_pause.holds_slot(slot) or _stop_pressed(turn):
+        ends = owed or crew_pause.holds_slot(slot) or _stop_pressed(turn)
+        if ends and turn._agent_started:
+            # The engine already runs it (the end of a job, one that the pause stopped
+            # included), so ending it here would let it work through the pause: its
+            # stream opens only to cancel it, as for a Bot's wake above.
+            turn._agent_cancel_owed = True
+        elif ends:
             crew_log_emit.on_turn_refused(
                 _crew_log_sid,
                 _crew_log_turn_no,
@@ -994,9 +1002,10 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
                 depth=_prompt_depth,
             )
             return _Flow.END
-        # Resume all lifted the hold before the obligation was written, so
-        # nothing would continue this turn: it runs now instead of ending.
-        logger.info("crew pause: lifted while %s waited at dispatch; running it", session_key)
+        else:
+            # Resume all lifted the hold before the obligation was written, so
+            # nothing would continue this turn: it runs now instead of ending.
+            logger.info("crew pause: lifted while %s waited at dispatch; running it", session_key)
     # The consume-seam supersession check ran at turn ENTRY, but the whole
     # preparation path (session acquisition, prompt assembly) is awaited
     # between there and this point. A correction the user queued during

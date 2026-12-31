@@ -2343,7 +2343,11 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     takes it lowered. Lowering alone can add such a frame: in
     `bash probe.sh <sha>; C=/w; M=$(git -C $C rev-parse HEAD)` the lowered `-c`
     reads as `bash`'s own command flag, and its value becomes a payload only the
-    lowered walk has. A line whose git or tar frames still differ keeps the
+    lowered walk has. The shared walk lowers a carrier's name (`eval`, `source`, `.`,
+    a shell before `-c` or `<<<`, `env` before `-S`, `xargs`, and `alias` with a
+    multi-word replacement) before it compares it, so a written `Source`, `EVAL` or
+    `Bash -c` opens the same payload frame in both walks (`echo Source $x` is two
+    frames on each side). A line whose git or tar frames still differ keeps the
     fail-closed reading below.
     So a local build step (`cd /w; G=<41 characters>; mkdir -p $G; (cd /w/src &&
     git ls-files -z | xargs -0 -I{} cp --parents {} /w/dst/)`) is allowed whatever
@@ -4314,6 +4318,8 @@ Config: `agent.sandbox` in `config.json` — `"auto"` (standard), `"strict"`, or
 **A per-harness floor, `agent.harness_sandbox`.** A map from a harness id to `"auto"` or `"strict"`, empty by default. `tool_gate.harness_sandbox_mode` raises a session's tier to its harness's floor, ranked on the governance `sandbox` scale through `_clamp_sandbox_mode_to_floor`, and only for an enforced harness (`is_enforced`): Kiro CLI, KAS and Claude Code keep `agent.sandbox`, and `"off"`, an absent entry or any other value sets no floor. It only raises, so it cannot lower `agent.sandbox` or a governance floor, and on native Windows, with no backend to apply the mask, it admits only the harnesses the [Windows harness mask](#windows-harness-mask) covers; every other enforced harness is still refused there. The tier is chosen once, where the backend is chosen (the provider factory in `config/loader_config.py`, the background runtime in `session_background.py` and the knowledge pool's ACP worker in `knowledge/llm_pool.py`), so the credential-mask preflight and the wrap read the same value and the preflight cannot pass on a tier the wrap does not apply. Codex dictation keeps its own rule (`stt/codex_rpc.sandbox_mode`: at least standard), which the floor does not reach. The surfaces that judge a harness before a session (the Agent Harness row, the `agent.acp_backend` PATCH, a crewmate pin, first-run setup) read the same tier through `configured_harness_sandbox_mode`. The key is in `_FACTORY_CONFIG_PATHS`, so a change rebuilds the factory and drains the warm pool, and it reaches sessions started after it. The background runtime's recycle compares its spawn tier against the floored tier of the configured background backend (`BackgroundSessionRuntime._configured_bg_tier`), so a raised floor replaces a looser background process as a stricter `agent.sandbox` does; a foreground session's recycle compares against `agent.sandbox` only, so raising a floor does not restart a chat already running. The scratch-cwd check that runs before a session starts (`_stored_cwd_is_hidden_scratch`) resolves the backend the provider factory will select for that session and reads that backend's floor, so an OpenCode floor masks a cwd for an OpenCode session only.
 
 **Callers must pass the configured tier explicitly.** `wrap_argv`'s `mode` parameter defaults to `"auto"`, which coincides with the shipped `agent.sandbox` default but is **not** the same thing: it ignores what the operator actually configured. Where `agent.sandbox` is an explicit `"off"` (isolation deferred to kiro-cli's internal sandbox), a spawn that omits `mode` requests isolation the operator did not ask for. Explicitly classified Windows Kiro spawns delegate at either tier, but the configured value still keeps every one-shot read from being *stricter* than the long-lived chat session it accompanies across platforms. The interactive ACP spawns thread the value through their `sandbox_mode` constructor argument; one-shot `kiro-cli` reads call `sandbox.configured_sandbox_mode()` (owning module: `sandbox_tiers.py`) instead of relying on the default. This is deliberately **not** a change to `wrap_argv`'s own default, which must stay fail-secure for callers that genuinely want a tier independent of config — the prerequisite probes' `strict`, the credential-free registry clones. See `modules/acp-client.md` for the affected sites and the user-visible symptoms.
+
+`wrap_argv` optionally appends the tier its Crew profile builds, or `"off"` at an explicit off exit, to `applied_tier_out`; delegation, nested passthrough and no-backend exits leave it unchanged, and `wrap_argv_async` forwards that output unchanged.
 
 Wired into the ACP launch tail (`acp.launch.launch`, which `AcpClient._spawn()` and `AcpRuntime._spawn_admitted()` both call) — all kiro-cli processes are sandboxed. Parent Kiro Crew process is unaffected. Zero new dependencies (stdlib + system binaries only).
 
@@ -6470,7 +6476,9 @@ known to send its verdict (`kas_approve_for_me.engine_supported`), no
 from the dashboard and an owner-sent turn with no channel text
 (`deny_override.slot_is_owners` / `turn_is_owners`), no governance profile
 (`resolve_active_scope`, also for the slot agent's task bind), no Trust, Reads or
-YOLO, no card turn). Anything else is the usual card. Each such approval gets an SEL
+YOLO, no card turn). The picker shows the pick itself (`approve_for_me.picker_shows`,
+the same check less who sent the running turn), so a job's or a card's turn, which asks as
+Normal does, does not make it read Normal. Anything else is the usual card. Each such approval gets an SEL
 row (`reason=approve_for_me`, `by=<classifier|preset>`, `crew_gate=ran`).
 The `approval_modes` policy decides `approve_for_me` by edition
 (`approval_mode_policy._ceiling_permits_approve_for_me`): an `oss` build permits it

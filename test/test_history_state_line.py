@@ -1049,8 +1049,9 @@ async def test_a_whole_start_ends_with_the_search(tmp_path, monkeypatch) -> None
     dash = await asyncio.to_thread(next_start, home)
     await restore(dash)
     assert {"chat-2", "chat-3", "chat-4"} & set(dash._slots) == {"chat-3"}
-    (search,) = [t for t in dash._background_tasks if t.get_name() == "state-line-search"]
-    await await_until(search, what="the search")
+    # None is left when it ended first. The list below is right only after it.
+    for search in [t for t in dash._background_tasks if t.get_name() == "state-line-search"]:
+        await await_until(search, what="the search")
     assert dash.conversation_log is not None
     listed = await asyncio.to_thread(_listed, dash.conversation_log)
     assert {key: listed[key] for key in _RIGHT} == _RIGHT

@@ -41,6 +41,7 @@ from kiro_crew.channel_host import inbox_worker, wake_rights
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.scheduling import idle as idle_timing
 from kiro_crew.scheduling import loops as loop_jobs
+from kiro_crew.scheduling import pause_stops
 from kiro_crew.scheduling import pending as pending_rows
 
 if TYPE_CHECKING:
@@ -76,7 +77,12 @@ _RECHECK_SECS = 30.0
 _ASK_GAP_SECS = 1.0
 #: How the event id of a one-time or cron schedule begins.
 _ID_PREFIX = "sch_"
+#: A person's Run now names its occurrence in milliseconds (:func:`manual_occurrence`), at
+#: or above this; every scheduled occurrence is a whole second below it.
+_MANUAL_FROM = 10**11
 _NAME_PREFIX = "wake "
+#: The name of the one-shot that keeps the rest of a `wait` (``dashboard.kept_pause``).
+PAUSE_PREFIX = "pause "
 _LOCAL = {"path", "account"}
 _REMOTE = {"url", "token"}
 
@@ -211,6 +217,13 @@ def occurrence(job: CronJob, now: float) -> int:
     return int(now // 60 * 60)
 
 
+def _prefix_of(job: CronJob, every: int | None) -> str:
+    """How the event ids of *job* begin; *every* is its quiet time."""
+    if every is not None:
+        return idle_timing.ID_PREFIX
+    return pause_stops.ID_PREFIX if job.name.startswith(PAUSE_PREFIX) else _ID_PREFIX
+
+
 def due_of(event: dict[str, Any], now: float) -> float:
     """When *event* was due, or *now* when it does not say a time a clock can show: an
     outside sender writes what it likes."""
@@ -329,12 +342,16 @@ class ChatWakes:
         self._ends: set[asyncio.Task[None]] = set()
         self._lock = asyncio.Lock()
         self._stopping = False
+        #: Which kept pauses a person's Stop called off (:mod:`.pause_stops`).
+        self.stops = pause_stops.PauseStops()
         self._port: Port | None = None
         self._port_lock = threading.Lock()
         #: The quiet-time schedules' last turn ends and wake counts (:mod:`.idle`).
         self.idle: idle_timing.IdleRows | None = None
         #: The loop jobs among the quiet-time schedules (:mod:`.loops`).
         self.loops = loop_jobs.Loops(self)
+        #: Held quiet-time wakes a person's Run now released (:meth:`released`).
+        self._run_now: set[str] = set()
 
     def idle_every(self, job_id: str | None) -> int | None:
         """The quiet time of the stored job *job_id* (:func:`quiet_every`), else None, also
@@ -386,6 +403,7 @@ class ChatWakes:
         if cron._load_failed:
             cron.quarantined_store = await asyncio.to_thread(cron._quarantine_unreadable_locked)
         await asyncio.to_thread(cron._history.prepare)
+        await asyncio.to_thread(self.stops.load, directory)
         self.cron = cron
         if not cron._load_failed:
             # The finished rows of jobs that went: one that waits for an end, maybe of a job
@@ -403,6 +421,10 @@ class ChatWakes:
             await self.reclaim()
         except Exception:  # noqa: BLE001 - tried again when an inbox is refused as full
             logger.warning("chat wakes: could not reclaim the inboxes of gone chats", exc_info=True)
+        try:
+            await self._forget_stops()
+        except Exception:  # noqa: BLE001 - the next start does; one kept too long is a few bytes
+            logger.warning("chat wakes: could not clear the old stops", exc_info=True)
 
     async def reclaim(self) -> int:
         """Remove the inboxes of chats that are gone for good, so they stop counting toward
@@ -469,9 +491,17 @@ class ChatWakes:
         if chat is None:
             job.last_status, job.last_error = "error", "this schedule names no chat"
             return None
+        if self._pause_state(chat, job) == "off":
+            return None  # Called off or replaced, and still in the store. A held one waits
+            # in the inbox: the Stop may still be declined.
         row = self.pending.row(job.id) if self.pending is not None else pending_rows.Row()
-        if loop is None and row.ended and not row.pending:
-            prefix = idle_timing.ID_PREFIX if every is not None else _ID_PREFIX
+        # A person's Run now of a schedule stands for no scheduled occurrence: no end of one
+        # makes it a run already done.
+        manual = (
+            loop is None and self.cron is not None and self.cron.run_trigger(job.id) == "manual"
+        )
+        if loop is None and not manual and row.ended and not row.pending:
+            prefix = _prefix_of(job, every)
             if row.ended == f"{prefix}{job.id}_{occurrence(job, time.time())}":
                 # This occurrence ran already, its end came after its fire's wait: the run
                 # takes that end's outcome, with no policy check and no send.
@@ -517,10 +547,12 @@ class ChatWakes:
         # Once its end came, the next fire stands for its own occurrence again. Chosen on
         # the row as it is on disk now, under the one writer: an end may have come during
         # the checks above.
-        prefix = idle_timing.ID_PREFIX if every is not None else _ID_PREFIX
+        prefix = _prefix_of(job, every)
         # A loop's Run now is an occurrence of its own, now.
         now = loop is not None and self.loops.running_now(job.id)
         at = int(time.time()) if now else occurrence(job, time.time())
+        if manual:
+            at = manual_occurrence(time.time())
         budget: float = max(effective_wake_budget(job) - _DEADLINE_MARGIN_SECS, _WAIT_FLOOR_SECS)
         # A loop's own waits before the send came out of the same time limit.
         stop_at = loop_stop_at or time.monotonic() + budget
@@ -534,6 +566,16 @@ class ChatWakes:
             return None
         if loop is not None:
             self.loops.sent(job.id, event_id)
+        # A Run now of a one-time schedule still pending at its own time: that Run now is
+        # what this fire sends again (the same id, so the same delivery), and the run counts
+        # as skipped and before its time, so the schedule stays due for its own wake-up.
+        behind = not manual and loop is None and job.schedule.kind == "at" and is_manual(event_id)
+        if manual and every is not None and not is_manual(event_id):
+            # A Run now found a quiet-time wake still held: that one comes now, one event.
+            self._run_now.add(event_id)
+            news = self.reader.news_for(chat)
+            if news is not None:
+                news.set()
         if ran:
             # This occurrence ran already: the chat holds its row, and its end's outcome
             # is this run's.
@@ -554,6 +596,9 @@ class ChatWakes:
             # The tries of the send came out of the same time limit.
             budget = max(stop_at - time.monotonic(), _WAIT_FLOOR_SECS)
         outcome = await self._end_of(chat, job.id, event_id, budget)
+        if behind:
+            job.run_skipped = job.run_before_due = True
+            return None
         if outcome is None:
             # The chat did not take it in time: the event stays and still comes. The run is
             # skipped, so the job's previous outcome stands, as for any skipped run.
@@ -568,17 +613,13 @@ class ChatWakes:
     ) -> None:
         """Send the pending *event_id* of *job*, and keep what the store answered beside it.
         Raises ``Fault`` when the store did not take it."""
-        follows = await asyncio.to_thread(
-            wake_rights.grant_follows,
-            job.header,
-            chat.inbox,
-            job.name,
-            [job.message, time_rule(job)],
-        )
+        follows = await self.rights_of(chat, job)
         try:
             due = float(event_id.rsplit("_", 1)[1])
         except (IndexError, ValueError):
             due = time.time()
+        if due >= _MANUAL_FROM:
+            due /= 1000
         event = await asyncio.to_thread(
             wake_rights.wake_event, chat.inbox, event_id, due, job.message, follows=follows
         )
@@ -781,8 +822,10 @@ class ChatWakes:
         return idle_timing.spent(wakes, self._created(job_id), now)
 
     def released(self, chat: Conversation, event_id: object) -> bool:
-        """Whether *event_id* skips its quiet release: a loop's Run now (:mod:`.loops`)."""
-        return self.loops.released(event_id)
+        """Whether *event_id* skips its quiet release: a loop's Run now (:mod:`.loops`), or a
+        person's Run now of a quiet-time schedule (:func:`manual_occurrence`, or the held wake
+        it found pending)."""
+        return self.loops.released(event_id) or is_manual(event_id) or event_id in self._run_now
 
     def waits(self, chat: Conversation, event_id: object) -> bool:
         """Whether *event_id* stays set aside while the rows behind it go on: a loop's wake
@@ -826,6 +869,7 @@ class ChatWakes:
             # Which jobs there are cannot be told now: the end stays owed.
             raise Fault("unavailable")
         self.loops.settled(event_id)
+        self._run_now.discard(event_id)
         named = _job_in(event_id)
         live = named is not None and cron.get_job(named) is not None
 
@@ -985,6 +1029,64 @@ class ChatWakes:
             if job.target_session_key == chat.inbox
         ]
 
+    def kept_pauses(self, chat: Conversation, *, off: bool = False) -> list[CronJob]:
+        """The kept pauses of *chat* in the store; without *off* only those that can still run."""
+        jobs = self._jobs_of(chat) if self.cron is not None else []
+        return [
+            job
+            for job in jobs
+            if job.name.startswith(PAUSE_PREFIX) and (off or self._pause_state(chat, job) is None)
+        ]
+
+    def _pause_state(self, chat: Conversation, job: CronJob) -> str | None:
+        """:meth:`.pause_stops.PauseStops.state` of *job*; None when it is no kept pause."""
+        if not job.name.startswith(PAUSE_PREFIX):
+            return None
+        return self.stops.state(chat.inbox, job.created_ts, job.id)
+
+    async def rights_of(self, chat: Conversation, job: CronJob) -> wake_rights.Follows:
+        """What the signed grant of *job* gives its wake-up."""
+        said = [job.message, time_rule(job)]
+        return await asyncio.to_thread(
+            wake_rights.grant_follows, job.header, chat.inbox, job.name, said
+        )
+
+    def pause_state(self, chat: Conversation, event_id: object) -> str | None:
+        """For an id that names a kept pause of *chat*: ``off`` when it never runs, ``held`` while
+        a Stop that may still be declined is under way, else None. It is asked of
+        an unsigned row too: this gateway sends those itself while it has no signing key, and
+        an outside sender who writes such an id only gets that message dropped. It goes by when
+        the pause was due, the one time the id tells: a row waits here only from then on."""
+        named = pause_stops.named_by(event_id)
+        if named is None:
+            return None
+        job_id, due = named
+        # A person's Run now of it names its time in milliseconds.
+        return self.stops.state(chat.inbox, due / 1000 if is_manual(event_id) else due, job_id)
+
+    async def save_stops(self) -> None:
+        await self.stops.save(store_dir())
+
+    async def _forget_stops(self) -> None:
+        """Forget the Stops of chats with no kept pause left, in either store."""
+        if not self.stops:
+            return
+        port, waiting, after = await asyncio.to_thread(self._open), set(), None
+        while True:
+            page = await asyncio.to_thread(port.backlog, after=after)
+            waiting |= {str(box.get("key", "")) for box in page["inboxes"] if _holds(box)}
+            after = page["next"]
+            if after is None:
+                break
+        jobs = self.cron.list_jobs(include_disabled=True) if self.cron is not None else []
+        if self.stops.keep_only(waiting, {job.id: job.target_session_key for job in jobs}):
+            await self.save_stops()
+
+    async def remove_pauses(self, ids: list[str]) -> None:
+        for job_id in ids:
+            if self.cron is not None:
+                await self.cron.remove_job_async(job_id, actor="system", source="kept pause")
+
     async def schedule(
         self,
         chat: Conversation,
@@ -993,11 +1095,13 @@ class ChatWakes:
         *,
         follows: wake_rights.Follows,
         lends: Callable[[], bool] = lambda: True,
+        pause_began: float | None = None,
     ) -> dict[str, Any]:
         """Store a schedule for *chat*: ``{id, next}``. *when* holds one of ``at_ts``,
         ``every_secs`` (a quiet-time schedule, :mod:`.idle`) or ``cron_expr``, with
         ``timezone``. *lends* is asked once the grant is signed: a no, for a turn that lost
-        the right *follows* meanwhile, stores the schedule with none. Raises ``ValueError``
+        the right *follows* meanwhile, stores the schedule with none. *pause_began* makes it a
+        kept pause (``dashboard.kept_pause``), one that began then. Raises ``ValueError``
         with words for the model when the schedule is not valid."""
         import sqlite3  # here: the tool listing imports this module and must not load it
 
@@ -1015,7 +1119,7 @@ class ChatWakes:
             raise ValueError(refused.removeprefix("Error: ") + ". Nothing was set.")
         # The store may be a service of somebody else.
         safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
-        name = _NAME_PREFIX + secrets.token_hex(6)
+        name = (_NAME_PREFIX if pause_began is None else PAUSE_PREFIX) + secrets.token_hex(6)
         # The chat's inbox exists before the schedule is confirmed, and before a first
         # schedule starts the engine: a store that is full or cannot be reached refuses it
         # now, with nothing set and no reader started.
@@ -1058,9 +1162,17 @@ class ChatWakes:
             )
             if not lends():
                 job.header = wake_rights.NO_GRANT
+            if pause_began is not None:
+                # Written down first: a Stop after a restart must know the chat has one.
+                job.created_ts = pause_began
+                self.stops.expect(chat.inbox)
+                await self.save_stops()
             await asyncio.to_thread(cron._persist_add_locked, job)
             cron._arm_timer()
-        milestones.record("scheduled-task")  # as ``add_job_async`` records it
+        if pause_began is not None:
+            self.stops.expect(chat.inbox)
+        else:
+            milestones.record("scheduled-task")  # as ``add_job_async`` records it
         return {"id": job.id, "next": compute_next_run_ts(job)}
 
     async def _engine_for_write(self) -> CronService:
@@ -1109,15 +1221,23 @@ class ChatWakes:
         found = await asyncio.to_thread(rows)
         return sorted(found, key=lambda row: row["next"] or float("inf"))
 
-    async def cancel(self, chat: Conversation, job_id: str) -> bool:
+    async def cancel(
+        self,
+        chat: Conversation,
+        job_id: str,
+        *,
+        actor: str = "agent",
+        source: str = "schedule tool",
+    ) -> bool:
         """Whether *job_id* was a schedule of *chat*, and is gone now. An event the last fire
         of a one-time or cron schedule sent still comes once; one of a quiet-time schedule is
-        dropped, as a stopped nudge loop's is (:mod:`.idle`)."""
+        dropped, as a stopped nudge loop's is (:mod:`.idle`). *actor* and *source* name who
+        removed it in the job store's audit."""
         if self.cron is None:
             return False
         if job_id not in {job.id for job in self._jobs_of(chat)}:
             return False
-        gone = await self.cron.remove_job_async(job_id, actor="agent", source="schedule tool")
+        gone = await self.cron.remove_job_async(job_id, actor=actor, source=source)
         if gone and self.idle is not None and self.idle.forget(job_id):
             await self._save_idle()
         return gone
@@ -1149,10 +1269,24 @@ def _job_in(event_id: object) -> str | None:
     """The job a schedule's event id names (``sch_<job>_<occurrence>``, or a quiet-time
     one's, :func:`.idle.job_of`), else None. Only the pending row it is checked against
     makes it count."""
-    if isinstance(event_id, str) and event_id.startswith(_ID_PREFIX):
-        job, _, occurrence = event_id[len(_ID_PREFIX) :].rpartition("_")
+    if isinstance(event_id, str) and event_id.startswith((_ID_PREFIX, pause_stops.ID_PREFIX)):
+        job, _, occurrence = event_id.partition("_")[2].rpartition("_")
         return job if job and occurrence.isdigit() else None
     return idle_timing.job_of(event_id)
+
+
+def manual_occurrence(now: float) -> int:
+    """The occurrence a person's Run now of a schedule stands for: *now* in milliseconds,
+    so its id is never a scheduled occurrence's, a cron minute in the same second included,
+    and two runs in one second are two."""
+    return int(now * 1000)
+
+
+def is_manual(event_id: object) -> bool:
+    """Whether *event_id* is a schedule's Run now (:func:`manual_occurrence`)."""
+    if not isinstance(event_id, str) or _job_in(event_id) is None:
+        return False
+    return int(event_id.rpartition("_")[2]) >= _MANUAL_FROM
 
 
 def quiet_every(job: CronJob) -> int | None:

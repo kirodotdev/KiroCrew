@@ -733,6 +733,13 @@ def _parse_chats(chats: Any, *, signed: bool) -> tuple[HeldMode, ...]:
         raw_session = chat.get("session") if signed else ""
         session = raw_session if isinstance(raw_session, str) else ""
         over = str(chat.get("over") or "")
+        if "over" not in chat and mode != "trust" and chat.get("keep") is False:
+            # A release from before that field kept no pick in a Bot's chat, and named no
+            # Profile mode with it: the stricter of the two holds. A Trust is not taken.
+            # It wrote a worker that follows its creator the same way, own-pick mark and
+            # all: that mode is not the worker's own, and stays lost.
+            older_pick = chat.get("own_pick") is True and _bots_session(session) is True
+            over = UNREAD_PROFILE_MODE if older_pick else ""
         keep = signed and (chat.get("keep") is True or bool(over)) and bool(session)
         held[
             HeldMode(
@@ -754,12 +761,31 @@ def _recorded_wake_clean(chat: dict[str, Any], session: str) -> bool:
     such key: an owner's chat comes back clean, and a Bot's, where others write, marked."""
     if "wake_clean" in chat:
         return chat["wake_clean"] is True
+    return _bots_session(session) is False
+
+
+def _bots_session(session: str) -> bool | None:
+    """Whether *session* is a Bot's chat or its worker's; ``None``: not known."""
     try:
         from kiro_crew.dashboard.background_tasks import is_bot_session
 
-        return not is_bot_session(session)
-    except Exception:  # noqa: BLE001 -- unknown: marked
-        return False
+        return is_bot_session(session) or _vouched_worker(session)
+    except Exception:  # noqa: BLE001 -- the callers take the stricter answer
+        return None
+
+
+def _vouched_worker(session: str) -> bool:
+    """Whether the gateway recorded *session* as a Bot's worker when it was made. A start
+    knows no worker by its key yet, and the session's own record is not proof: this copy
+    (``_durable_vouch``) is in a directory no agent reaches. None there: no."""
+    from kiro_crew._durable_vouch import read_durable_vouch
+    from kiro_crew.execution_context import EXECUTION_CONTEXT_KEY, execution_from_record
+    from kiro_crew.mate_worker import is_own_worker_execution
+
+    record = read_durable_vouch(session)
+    return record is not None and is_own_worker_execution(
+        execution_from_record({EXECUTION_CONTEXT_KEY: record})
+    )
 
 
 def _take_legacy() -> tuple[HeldMode, ...]:

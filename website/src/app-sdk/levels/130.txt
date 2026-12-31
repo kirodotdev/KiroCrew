@@ -1,2 +1,2 @@
-#62131
-app.json agentHomeMasks (home paths hidden from the app's own agents) and agentWritableDirs (the only home folders they write) are enforced; a host below 130 ignores both keys and runs the agents without them.
+#55519
+The chat slots' open takes sandbox, a creation-time immutable floor at least as strict as the gateway; an existing chat only accepts a request covered by its saved floor. Status reports sandbox_level, the live process's recorded tier (empty before launch, after exit or when unknown).

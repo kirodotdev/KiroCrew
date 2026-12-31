@@ -4306,6 +4306,38 @@ jobs:
           print(f"{len(cases)} real-adapter contract tests executed, none skipped: {names}")
           PY
 
+  # Crew against the REAL pinned KAS engine (test/test_kas_real_engine.py): the
+  # engine from its published, sha-pinned bundle, a placeholder sign-in, and a
+  # loopback fake for every service it calls, inside a network namespace that has
+  # only loopback. No account, no secret. Every backend pull request runs it, for
+  # the reason real-adapter-contract gives (any projection change can move what the
+  # engine does), and a pin bump always does, since it changes kas_pin.py. The steps
+  # live in .github/actions/kas-real-engine, shared with the nightly run.
+  kas-real-engine:
+    name: KAS Real Engine
+    needs: [changes, await-fast-gate, lint-gate]
+    if: ${{ !cancelled() && needs.lint-gate.result == 'success' && needs.changes.outputs.only_frontend != 'true' }}
+    # Hosted is the requirement, as for e2e-private-namespace: the network block is
+    # an unprivileged user namespace, which the CodeBuild container refuses.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            setup.cfg
+      - name: Install dependencies
+        run: uv pip install --system -e "." --group dev
+      - uses: ./.github/actions/kas-real-engine
+
   coverage-combine:
     name: Coverage Combine
     needs: [backend-test, backend-test-ipv6, backend-test-kernel-lock-owner, changes]

@@ -2681,9 +2681,9 @@ namespace. This applies whatever `agent.sandbox` says: when it is `off`, that sp
 runs at the `standard` tier for it. A session that is not one of your app's agents is
 not changed.
 
-- Hosts at App Kit seam level 130 or later enforce this key and `agentWritableDirs`.
+- Hosts at App Kit seam level 131 or later enforce this key and `agentWritableDirs`.
   An older host ignores both and runs your agents without them, so an app that relies
-  on them requires level 130 (read `ctx.sdk_level`).
+  on them requires level 131 (read `ctx.sdk_level`).
 - `hide` lists at most 32 paths: no leading `/`, no `.`, `..` or empty part, no
   backslash or colon, and nothing at or beneath `.kiro` or `.kirocrew`.
 - A listed path that does not exist when the agent starts is not hidden until its next
