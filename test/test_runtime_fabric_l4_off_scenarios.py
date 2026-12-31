@@ -544,7 +544,7 @@ def _handlers_case() -> dict[str, Any]:
     from kiro_crew.dashboard.handlers import spawn_resume
 
     with patch("kiro_crew.resource_status.adaptive_state", return_value={}):
-        resp = asyncio.run(spawn_resume.api_spawn_adaptive(MagicMock()))
+        resp = asyncio.run(spawn_resume.api_spawn_adaptive(None))  # type: ignore[arg-type]
     out["adaptive"] = [resp.status, sorted(json.loads(resp.text))]
     return out
 

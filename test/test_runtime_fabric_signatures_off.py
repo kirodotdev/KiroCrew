@@ -178,20 +178,36 @@ def _guard_calls() -> list[tuple[str, ast.Call, ast.AST]]:
     return found
 
 
+def _empty_off(tree: ast.AST, name: str) -> bool:
+    """Whether every assignment of *name* is ``(...) if runtime_fabric_on() else ()``."""
+    values = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == name for t in node.targets)
+    ]
+    return bool(values) and all(
+        isinstance(value, ast.IfExp)
+        and _is_switch_read(value.test)
+        and isinstance(value.orelse, ast.Tuple)
+        and not value.orelse.elts
+        for value in values
+    )
+
+
 def test_a_session_start_hands_the_guard_mains_arguments() -> None:
-    """E4: the runtime guard's ``ref_scope`` is passed only by keyword and only under the
-    switch, so off each session start calls it with main's five arguments, which a test
-    double written for main's signature accepts."""
+    """E4: the runtime guard's ``ref_scope`` goes out only as one unpacked tuple that is
+    empty with the switch off, so off each session start calls it with main's five
+    arguments, which a test double written for main's signature accepts."""
     calls = _guard_calls()
     assert calls, "no call to the guard: re-point this pin"
+    scoped = set()
     for rel, node, tree in calls:
-        assert len(node.args) <= 5 and not any(kw.arg is None for kw in node.keywords), rel
-        if any(kw.arg == "ref_scope" for kw in node.keywords):
-            assert _guarded_by_the_switch(tree, node), rel
-    assert _keyword_callers("_guard_unresolved_mcp_refs", "ref_scope") == {
-        "acp/runtime_session_create.py",
-        "acp/runtime_session_load.py",
-    }
+        extra = [arg for arg in node.args if isinstance(arg, ast.Starred)]
+        assert len(node.args) - len(extra) <= 5 and not node.keywords, rel
+        for arg in extra:
+            assert _empty_off(tree, getattr(arg.value, "id", "")), rel
+            scoped.add(rel)
+    assert scoped == {"acp/runtime_session_create.py", "acp/runtime_session_load.py"}
 
 
 def test_a_leaving_session_reads_no_workflow_step_map() -> None:

@@ -1181,7 +1181,7 @@ OFF_ALL_ADDED: dict[str, frozenset[str]] = {
     "kiro_crew.sandbox": frozenset(
         {"background_scope_argv", "scope_parent_slice_name", "scope_slice_of"}
     ),
-    "kiro_crew.session_allocation": frozenset({"runtime_fabric_on"}),
+    "kiro_crew.session_allocation": frozenset({"registry_lock", "runtime_fabric_on"}),
     "kiro_crew.validation": frozenset(
         {"FABRIC_MAX_BROADCAST_TARGETS", "max_broadcast_targets", "runtime_fabric_on"}
     ),
