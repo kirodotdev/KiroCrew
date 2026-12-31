@@ -35,7 +35,7 @@ jobs:
     name: Tool concurrency bench (run ${{ matrix.run }})
     # GitHub's standard hosted runner: free for a public repository, 4 cores.
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -133,9 +133,11 @@ jobs:
           KIROCREW_SKIP_MODEL_DOWNLOAD: ""
         run: .venv/bin/python test/perf/tool_concurrency/make_store.py "$BENCH_BASE/store"
 
-      # Throwaway A/B: base (main) and head (the identity fix), in one
-      # job, order rotated by run. Only src/ changes between arms (editable install).
-      - name: Run the bench, two arms
+      # Throwaway recall-only A/B: base (main) and head (the identity fix) in 4
+      # blocks A B B A per job, A and B rotated by run. Each block runs the same
+      # phases, then memory_recall x20 for 25 rounds (500 calls) with per-call
+      # samples. Only src/ changes between arms (editable install).
+      - name: Run the bench, four blocks
         env:
           HOME: ${{ env.BENCH_BASE }}/home
           KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
@@ -149,27 +151,27 @@ jobs:
           cp test/perf/tool_concurrency/benchtrace.py "$site/benchtrace.py"
           echo "import benchtrace" > "$site/zz_benchtrace.pth"
           case "${{ matrix.run }}" in
-            1) arms="base head" ;;
-            2) arms="head base" ;;
-            *) arms="base head" ;;
+            2) blocks="head base base head" ;;
+            *) blocks="base head head base" ;;
           esac
-          for arm in $arms; do
+          block=0
+          for arm in $blocks; do
+            block=$((block + 1))
             if [ "$arm" = base ]; then sha="$BASE_SHA"; else sha="$head_sha"; fi
             git restore --source="$sha" --worktree -- src
-            trace="$BENCH_BASE/out/trace-${{ matrix.run }}/$arm"
+            trace="$BENCH_BASE/out/trace-${{ matrix.run }}/b$block-$arm"
             mkdir -p "$trace"
             echo "$trace" > "$site/benchtrace.dir"
-            if [ "$arm" = paused ]; then touch "$trace/PAUSE"; fi
-            result="$BENCH_BASE/out/result-${{ matrix.run }}-$arm.json"
-            echo "arm $arm src $sha cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg)"
+            result="$BENCH_BASE/out/result-${{ matrix.run }}-b$block-$arm.json"
+            echo "block $block arm $arm src $sha cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg)"
             .venv/bin/python test/perf/tool_concurrency/bench.py \
               --store-copy "$BENCH_BASE/store/memory.db" \
               --member slack-bench --store member-slack-bench \
               --models "$BENCH_BASE/crew/models" --index-mode on \
               --shapes per-session --levels 1,5,20 \
-              --tools learn_add,memory_recall --min-single 30 --recall-during 6 \
-              --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}-$arm.log"
-            echo "arm $arm load after $(cut -d' ' -f1-3 /proc/loadavg)"
+              --tools learn_add,memory_recall --min-single 30 --recall-x20-rounds 25 \
+              --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}-b$block-$arm.log"
+            echo "block $block arm $arm load after $(cut -d' ' -f1-3 /proc/loadavg)"
           done
           git restore --source="$head_sha" --worktree -- src
           rm -f "$site/zz_benchtrace.pth"
@@ -177,10 +179,10 @@ jobs:
       - name: Write this run's table
         if: always()
         run: |
-          for arm in base head; do
-            if [ -f "$BENCH_BASE/out/result-${{ matrix.run }}-$arm.json" ]; then
-              echo "### $arm" >> "$GITHUB_STEP_SUMMARY"
-              .venv/bin/python test/perf/tool_concurrency/summary.py "$BENCH_BASE/out/result-${{ matrix.run }}-$arm.json" >> "$GITHUB_STEP_SUMMARY"
+          for result in "$BENCH_BASE"/out/result-${{ matrix.run }}-b*.json; do
+            if [ -f "$result" ]; then
+              echo "### $(basename "$result")" >> "$GITHUB_STEP_SUMMARY"
+              .venv/bin/python test/perf/tool_concurrency/summary.py "$result" >> "$GITHUB_STEP_SUMMARY" || true
             fi
           done
           .venv/bin/python test/perf/tool_concurrency/benchtrace_summary.py "$BENCH_BASE"/out/trace-${{ matrix.run }}/* >> "$GITHUB_STEP_SUMMARY" || true
