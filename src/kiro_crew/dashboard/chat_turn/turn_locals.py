@@ -556,6 +556,9 @@ class _ChatTurn:
     _user_msg_for_mirror: "str"
     _user_prepend_offset: "int"
     _user_span: "list[int]"
+    # The raw text of the reply's chunks not fed to ``_wsred`` yet
+    # (``stream_chunks._send_queued_text``).
+    _wire_queue: "list[str]"
     _wsred: "StreamRedactor"
     _wt_coded_this_turn: "bool"
     _wt_deciding_coding: "bool"

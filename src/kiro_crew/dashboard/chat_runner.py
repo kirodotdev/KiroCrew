@@ -370,6 +370,7 @@ from kiro_crew.dashboard.chat_turn.stop_recovery import (
 )
 from kiro_crew.dashboard.chat_turn.stream_chunks import (
     _answer_job_notice,
+    _end_stream_phases,
     _on_text_chunk,
     _on_thinking_chunk,
     _release_held_text,
@@ -1589,10 +1590,9 @@ async def _run_chat(
                     chat_tool_data.stamp(turn, event)
                     continue
 
-                # Leaving the thinking phase → flush any withheld thinking tail so a
-                # credential split across thinking chunks can't cross the wire raw.
-                if event.kind != EVENT_THINKING_CHUNK:
-                    _flush_thinking_stream(turn)
+                # The text queued before this event goes out ahead of its frames, and
+                # leaving the thinking phase flushes the thinking redactor's withheld tail.
+                _end_stream_phases(turn, event)
 
                 # The model produced new output or read a steer, so the tool group the user
                 # denied is over: end the batch-rejection suppression instead of letting it run
