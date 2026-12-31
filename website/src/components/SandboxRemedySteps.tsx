@@ -7,6 +7,7 @@ import { ExternalLink } from 'lucide-react'
 import { i18nT } from '../i18n/t'
 import { LINUX_SANDBOX_GUIDE_URL } from '../utils/docsLink'
 import { CopyCommand } from './agentHarness'
+import { ContainerHostProfile } from './agentHarness/ContainerHostProfile'
 import { WslSwitch } from './agentHarness/WslSwitch'
 
 // Docs section that explains every user-namespace denial mechanism and the
@@ -53,6 +54,12 @@ function remedySteps(remedy: string, distro?: string): ReactNode {
             </CopyCommand>
           </li>
         </ul>
+      )
+    case 'container_apparmor_userns':
+      return (
+        <div className="mt-2 text-sm leading-relaxed text-muted">
+          <ContainerHostProfile />
+        </div>
       )
     case 'max_user_namespaces':
       return (
