@@ -177,9 +177,16 @@ def record_edition_env(entry: dict[str, Any], keys: Collection[str]) -> None:
     """Record *entry*'s current env values for *keys* as the rebuild's own, in place.
 
     Replaces any earlier record; with no such key in the env the record is removed.
+    The search path (``PATH`` in any casing) is never recorded: emission rewrites it
+    from the host's own search path and canonical key, so it is not a value the
+    rebuild wrote verbatim, and it stays as the agent spec holds it.
     """
     env = entry.get("env")
-    owned = {k: env_value_digest(env[k]) for k in keys if isinstance(env, dict) and k in env}
+    owned = {
+        k: env_value_digest(env[k])
+        for k in keys
+        if isinstance(env, dict) and k in env and k.upper() != "PATH"
+    }
     entry.pop(EDITION_ENV_KEY, None)
     if owned:
         entry[EDITION_ENV_KEY] = owned
@@ -188,9 +195,8 @@ def record_edition_env(entry: dict[str, Any], keys: Collection[str]) -> None:
 def follow_emitted_env(entry: dict[str, Any], before: Any) -> None:
     """Move *entry*'s record onto the env its rebuild just emitted from *before*, in place.
 
-    Emission expands a value (a search path takes the inherited folders, a home
-    reference its folder), so a key the rebuild owned in *before* is recorded at
-    its emitted value; a key it no longer owned leaves the record.
+    Emission expands a value (a home reference takes its folder), so a key the rebuild owns in *before* is recorded at
+    its emitted value; any other key leaves the record.
     """
     record = edition_env_record(entry)
     if record:

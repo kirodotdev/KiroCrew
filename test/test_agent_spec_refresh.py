@@ -252,27 +252,35 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
             _refresh_dynamic_fields(config)
         assert config["mcpServers"]["edition-extra"]["env"] == later["edition-extra"]["env"]
 
-    def test_edition_extra_env_record_follows_the_emitted_value(self):
+    def test_edition_extra_env_record_follows_the_emitted_value(self, monkeypatch):
         """A value emission expanded is still the rebuild's, so an update moves it."""
-        from kiro_crew.mcp_provenance import (
-            edition_env_record,
-            edition_owns,
-            follow_emitted_env,
-            record_edition_env,
-        )
+        from kiro_crew.agent_materialization.mcp_sources import emit_mcp_entry
+        from kiro_crew.mcp_provenance import edition_env_record, edition_owns, record_edition_env
 
-        entry: dict = {"env": {"PATH": "/opt/kc/1/bin", "MINE": "x"}}
-        record_edition_env(entry, ["PATH"])
-        before = dict(entry["env"])
-        entry["env"] = {"PATH": "/opt/kc/1/bin:/usr/bin", "MINE": "x"}
-        follow_emitted_env(entry, before)
-        record = edition_env_record(entry)
-        assert set(record) == {"PATH"}
-        assert edition_owns(record, entry["env"], "PATH")
+        monkeypatch.setenv("HOME", "/home/fake")
+        entry: dict = {"command": "/opt/kc/1/bin/python3", "env": {"DATA": "${HOME}/kc/1"}}
+        entry["env"]["MINE"] = "${HOME}/mine"
+        record_edition_env(entry, ["DATA"])
+        emitted, _ = emit_mcp_entry(entry, lambda cmd, env: (cmd, ""), server="edition-extra")
+        assert emitted is not None
+        assert emitted["env"]["DATA"] == "/home/fake/kc/1"
+        record = edition_env_record(emitted)
+        assert set(record) == {"DATA"}
+        assert edition_owns(record, emitted["env"], "DATA")
         # A value the user edited before emission is not followed.
-        entry["env"]["PATH"] = "/home/me/bin"
-        follow_emitted_env(entry, dict(entry["env"]))
-        assert edition_env_record(entry) == {}
+        entry["env"]["DATA"] = "${HOME}/mine-now"
+        emitted, _ = emit_mcp_entry(entry, lambda cmd, env: (cmd, ""), server="edition-extra")
+        assert emitted is not None
+        assert edition_env_record(emitted) == {}
+
+    def test_edition_extra_search_path_is_never_recorded(self):
+        """Emission rewrites the search path from the host's, so it stays the spec's."""
+        from kiro_crew.mcp_provenance import edition_env_record, record_edition_env
+
+        for key in ("PATH", "Path"):
+            entry: dict = {"env": {key: "/opt/kc/1/bin", "DATA": "/opt/kc/1/share"}}
+            record_edition_env(entry, [key, "DATA"])
+            assert set(edition_env_record(entry)) == {"DATA"}
 
     def test_seeded_edition_server_records_the_shipped_keys(self, tmp_path):
         """A fresh spec's seeded edition entry records the shipped keys the store leaves."""

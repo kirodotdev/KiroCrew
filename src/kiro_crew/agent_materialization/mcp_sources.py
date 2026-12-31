@@ -62,6 +62,7 @@ from kiro_crew.mcp_gateway.secret_uri import (
 from kiro_crew.mcp_provenance import (
     COPIED_KEY,
     DERIVED_KEY,
+    EDITION_ENV_KEY,
     MISSING_KEY,
     SOURCE_KEY,
     WITHHELD_KEY,
@@ -1543,9 +1544,12 @@ def resolve_mcp_servers(
             if chosen is not spec:
                 merged.pop("args", None)
                 merged.pop("env", None)
-            for key in ("command", "args", "env"):
+            # The edition env record describes the emitted env, so it goes with it.
+            for key in ("command", "args", "env", EDITION_ENV_KEY):
                 if key in emitted:
                     merged[key] = emitted[key]
+                elif key == EDITION_ENV_KEY:
+                    merged.pop(key, None)
             # Record only for a server with no other source, and only a field this
             # pass may honestly claim: one the record already proved ours on the way
             # in, or one whose emitted value DIFFERS from what the entry carried.
