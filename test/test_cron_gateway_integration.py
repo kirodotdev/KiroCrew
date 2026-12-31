@@ -95,6 +95,56 @@ class TestScriptExecution:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "fields, message, told",
+        [
+            ({}, "", "The script finished with Done(), which ends this job."),
+            ({}, None, "The script finished with Done(), which ends this job."),
+            ({}, "CR merged", "CR merged"),
+            ({"schedule": CronSchedule(kind="at", at_ts=4102444800.0)}, "", ""),
+            ({"delete_after_run": True}, "", ""),
+        ],
+        ids=["repeating", "repeating-null", "repeating-text", "one-time", "consumed"],
+    )
+    async def test_done_says_why_a_repeating_job_is_gone(self, fields, message, told):
+        gw = _make_gw()
+        job = _make_script_job(**fields)
+        await _run_script_callback(gw, job, {"status": "done", "message": message})
+        # The run's history row shows this result.
+        assert (job.last_result, job.result_produced) == (told, True)
+        notes = [c.args[2] for c in gw.dashboard_state.notify.call_args_list]
+        assert notes == ([told] if told else [])
+        gw.cron_svc.remove_job_async.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("message, sent", [("", 0), ("CR merged", 1)])
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"session_key": "dashboard:chat-1"},
+            {"channel_type": "telegram", "target_id": "user:1"},
+            {"channel": "C1"},
+        ],
+        ids=["chat", "pin", "channel"],
+    )
+    async def test_a_wordless_done_is_told_in_the_bell_alone(self, fields, message, sent):
+        gw = _make_gw()
+        gw.dashboard_state.get_slot = MagicMock(return_value=MagicMock(window_pending=False))
+        gw._post_to_launch_channel = AsyncMock()
+        with (
+            patch(
+                "kiro_crew.dashboard.session_deliver.deliver", AsyncMock(return_value="delivered")
+            ) as turn,
+            patch("kiro_crew.slack.gateway._send_to_channel_target", AsyncMock()) as pinned,
+        ):
+            await _run_script_callback(
+                gw, _make_script_job(**fields), {"status": "done", "message": message}
+            )
+        ways_out = (turn, pinned, gw._post_to_launch_channel)
+        assert sum(way.await_count for way in ways_out) == sent
+        assert gw.dashboard_state.notify.call_count == 1 - turn.await_count
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("refusal", ["busy", "unmoved"])
     async def test_done_busy_store_defers_removal_not_dropped(self, refusal):
         """A busy store on the Done removal must hand off to defer_removal, not

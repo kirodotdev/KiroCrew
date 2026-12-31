@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.pod import runtime as rt
+from kiro_crew.pod import env_overrides
 
 # The host's KAS engines
 
@@ -22,13 +22,13 @@ def test_a_pod_is_pointed_at_the_host_engines_it_can_reuse(
     monkeypatch.setattr(kas_bundle, "kas_engines_root", lambda home=None: root)
 
     env: dict[str, str] = {}
-    rt._share_host_kas_engines(env)
+    env_overrides.share_host_kas_engines(env)
     assert env == {}
 
     root.mkdir(parents=True)
-    rt._share_host_kas_engines(env)
+    env_overrides.share_host_kas_engines(env)
     assert env == {BUNDLED_KAS_DIR_ENV: str(root)}
 
     staged = {BUNDLED_KAS_DIR_ENV: "/app/kas"}
-    rt._share_host_kas_engines(staged)
+    env_overrides.share_host_kas_engines(staged)
     assert staged == {BUNDLED_KAS_DIR_ENV: "/app/kas"}

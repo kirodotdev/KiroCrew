@@ -52,14 +52,24 @@ from pathlib import Path
 
 from kiro_crew import platform_compat
 
-#: ``mountinfo`` octal-escapes these four bytes in a mount point.
-_MOUNTINFO_ESCAPES = {"\\040": " ", "\\011": "\t", "\\012": "\n", "\\134": "\\"}
 
+def _mount_points(table: bytes) -> set[str]:
+    """The mount points of one ``mountinfo`` table, read the way the kernel writes it.
 
-def _unescape(field: str) -> str:
-    for escaped, plain in _MOUNTINFO_ESCAPES.items():
-        field = field.replace(escaped, plain)
-    return field
+    The kernel ends a line only at LF and separates fields with one space. In a mount
+    point it writes a space, tab, newline or backslash as a backslash and three octal
+    digits, and every other byte, a CR, a no-break space or a byte that is not UTF-8
+    included, as it is.
+    """
+    fields = [line.split(b" ") for line in table.split(b"\n")]
+    points = [field[4] for field in fields if len(field) > 4]
+    if any(b"\\" in point for point in points):
+        # Every escape starts with a backslash, so a table without one has nothing to
+        # decode, and the common read does not load the launcher program and its parts.
+        from kiro_crew.sandbox_launcher_program import _unescape_mount_point
+
+        points = [_unescape_mount_point(point) for point in points]
+    return {os.fsdecode(point) for point in points}
 
 
 def _masks_only(mount_points: set[str], home: str, masked: str, uncovered: str) -> bool:
@@ -151,15 +161,14 @@ def _linux_view(
         except OSError:
             pass
     try:
-        lines = (task / "mountinfo").read_text(encoding="utf-8", errors="surrogateescape")
+        table = (task / "mountinfo").read_bytes()
     except PermissionError:
         # A live same-uid task whose mounts cannot be read: its masks are unknown.
         return True
     except OSError:
         # Gone, or exited with no mount namespace left (``EINVAL``).
         return None
-    points = {_unescape(line.split()[4]) for line in lines.splitlines() if len(line.split()) > 4}
-    return _masks_only(points, home, masked, uncovered)
+    return _masks_only(_mount_points(table), home, masked, uncovered)
 
 
 def _linux_judge(

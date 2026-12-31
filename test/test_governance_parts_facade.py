@@ -102,9 +102,10 @@ _KEPT = frozenset(
     }
 )
 
-#: The unsplit module's hand-written ``__all__``: 59 names, digest of the sorted list.
-_BASE_ALL_DIGEST = "8fc3ef77954d1350"
-_BASE_ALL_SIZE = 59
+#: The unsplit module's hand-written ``__all__`` (59 names) less the two computer-use title
+#: readers, which nothing reads since the gate asks the identity; digest of the sorted list.
+_BASE_ALL_DIGEST = "0dd6796c7ae59d8f"
+_BASE_ALL_SIZE = 57
 
 
 def _index() -> _facade_mirror.MirrorIndex:

@@ -415,6 +415,7 @@ _BASE_ALL = (
     "dir_flags",
     "drain_verified_chain",
     "fatal_skip_reporter",
+    "fd_names_path",
     "fd_real_path",
     "is_reparse_point",
     "is_regular_at",

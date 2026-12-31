@@ -66,6 +66,7 @@ def _systemd_show(user: bool) -> dict[str, list[str]]:
     for prop in (
         "Id",
         "LoadState",
+        "ActiveState",
         "MainPID",
         "NeedDaemonReload",
         "ExecStart",

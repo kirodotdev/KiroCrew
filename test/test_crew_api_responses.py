@@ -17,18 +17,19 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 import pytest_asyncio
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from jsonschema import Draft202012Validator
 from test_crew_api_approvals import _native
 from test_shared_crew_teammate_owner_access import _publish
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import agent_sdk
 from kiro_crew.acp import types as acp_types
 from kiro_crew.acp.types import STOP_REASON_CANCELLED, STOP_REASON_END_TURN
 from kiro_crew.agent_sdk.drivers import acp_vocab
+from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard import crew_api_approvals
 from kiro_crew.dashboard import crew_api_conversations as conversations
 from kiro_crew.dashboard import crew_api_owner
@@ -51,10 +52,8 @@ from kiro_crew.testing.wait import await_until
 SPEC_DIR = (
     Path(__file__).resolve().parents[1] / "docs" / "request-for-change" / "assets" / "crew-api"
 )
-COMPONENTS = yaml.safe_load((SPEC_DIR / "components.yaml").read_text(encoding="utf-8"))
-OPERATION = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))["paths"][
-    "/v1/responses"
-]["post"]
+COMPONENTS = load_yaml_file(SPEC_DIR / "components.yaml")
+OPERATION = load_yaml_file(SPEC_DIR / "crew-public.yaml")["paths"]["/v1/responses"]["post"]
 DOCUMENTED = {int(status) for status in OPERATION["responses"]}
 
 OWNER = "U_OWNER"
@@ -153,11 +152,10 @@ def test_a_field_the_contract_refuses_is_a_400(change, code) -> None:
 @pytest.mark.parametrize(
     "change",
     [
-        {"background": True},
+        {"background": True, "stream": True},
         {"tools": [{"type": "function", "name": "lookup"}]},
         {"tools": [{"type": "mcp", "server_label": "docs", "server_url": "https://example.com"}]},
         {"tool_choice": "none"},
-        {"text": {"format": {"type": "json_schema", "name": "n", "schema": {}}}},
         {"reasoning": {"summary": "auto"}},
         {"input": [{"type": "function_call_output", "call_id": "c", "output": "o"}]},
         {
@@ -340,6 +338,8 @@ async def client(tmp_path, monkeypatch):
     monkeypatch.setattr(responses, "sel", lambda: audit)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     state = _make_state(tmp_path)
+    # A capped turn reads its engine from these settings; a mock names no engine.
+    state.sessions._cfg = KiroCrewConfig()
     state.broadcast_ws = MagicMock()
     state.push_slots_update = MagicMock()
     state.owner_id = OWNER
@@ -422,12 +422,27 @@ async def test_the_turn_runs_as_the_owners_on_a_slot_the_approval_routes_can_see
     (entered,) = client.turn.entered
     slot = entered["slot"]
     assert entered["message"] == "hello"
-    assert entered["kwargs"] == {"_directive_user_origin": True, "_message_is_typed": False}
+    assert entered["kwargs"] == {
+        "_directive_user_origin": True,
+        "_directive_owner_origin": True,
+        "_message_is_typed": False,
+        "_commands_off": False,
+        "_expansions_off": False,
+        "_capped_request": True,
+    }
     assert entered["initiator"] == "p_owner_budget"
     assert entered["listed"] is True
     assert slot.agent == MODEL
     assert slot._dashboard_card_exempt is True
     assert slot.unattended is False
+
+
+@pytest.mark.asyncio
+async def test_a_teammate_runs_no_turn(client) -> None:
+    """So a turn with no grant behind it is the owner's, and says so."""
+    response, _body = await _ask(client, headers={"X-Test-Teammate": "relay"})
+    assert response.status == 403
+    assert client.turn.entered == []
 
 
 @pytest.mark.asyncio
@@ -1005,7 +1020,7 @@ async def test_a_body_that_is_not_json_is_refused(client) -> None:
     [
         ({"input": ""}, 400, "invalid_request", "invalid_request_error"),
         ({"store": False}, 400, "unsupported_parameter", "invalid_request_error"),
-        ({"background": True}, 422, "capability_unavailable", "capability_error"),
+        ({"background": True, "stream": True}, 422, "capability_unavailable", "capability_error"),
         ({"model": "nobody"}, 404, "model_not_found", "not_found_error"),
         (
             {"input": "a" * (_MAX_PROMPT_BYTES + 1)},

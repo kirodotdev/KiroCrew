@@ -25,16 +25,18 @@ export function parseStoredSidebarWidth(raw: string | null): number | null {
   return n
 }
 
+type SidebarRoom = { winW: number; railW: number; chatMin: number; insetX?: number }
+
 /**
- * The widest the sidebar root may paint in THIS window: the room beside the
- * nav rail and a `chatMin` chat pane, floored at `SIDEBAR_MIN`. One rule on
+ * The widest the sidebar root may paint: the usable shell row minus the nav
+ * rail and a `chatMin` chat pane, floored at `SIDEBAR_MIN`. One rule on
  * both sides of `SIDEBAR_MAX`, so a saved 1400 and a saved 1401 paint the
  * same on a window too narrow for either.
  */
 export function sidebarRoomWidth(
-  { winW, railW, chatMin }: { winW: number; railW: number; chatMin: number },
+  { winW, railW, chatMin, insetX = 0 }: SidebarRoom,
 ): number {
-  return Math.max(SIDEBAR_MIN, winW - railW - chatMin)
+  return Math.max(SIDEBAR_MIN, winW - insetX - railW - chatMin)
 }
 
 /**
@@ -45,9 +47,9 @@ export function sidebarRoomWidth(
  * not narrowed, so widening the window again restores it.
  */
 export function sidebarPaintWidth(
-  { stored, winW, railW, chatMin }: { stored: number; winW: number; railW: number; chatMin: number },
+  { stored, ...room }: SidebarRoom & { stored: number },
 ): number {
-  return Math.min(stored, sidebarRoomWidth({ winW, railW, chatMin }))
+  return Math.min(stored, sidebarRoomWidth(room))
 }
 
 /**

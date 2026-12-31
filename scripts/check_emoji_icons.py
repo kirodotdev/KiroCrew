@@ -21,7 +21,9 @@ comment) carries an emoji or a pictograph glyph (``✅ ⚠ ★ ● ▸ ✕ ✓``
   as a status mark is therefore caught only by review.
 * A line carrying an ``emoji-ok: <reason>`` comment: code that MATCHES text
   someone else wrote — a gateway notice prefix such as ``🔧`` or ``⚠``, a
-  terminal prompt — rather than drawing a glyph. Say whose text it is.
+  terminal prompt — rather than drawing a glyph. Say whose text it is. The
+  marker also covers a declared data set whose emoji are user content, such as
+  the Bot messaging reactions: the one declaration line carries it.
 
 ## Why diff-scoped and not whole-tree
 

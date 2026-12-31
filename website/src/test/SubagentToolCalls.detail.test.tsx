@@ -1,6 +1,7 @@
 /**
  * A Subagents card's tool-call row opens in place: collapsed it is one truncated
- * line, opened it wraps the full title, by click or keyboard. On a managed run's
+ * line that reads like the main chat's tool row for the same call, opened it
+ * wraps the full title, by click or keyboard. On a managed run's
  * card an opened, finished row shows the call's input, result and duration; a
  * call that did not complete is marked on its collapsed row; and a row opened
  * without its result reads the run's status once to fill it, says so with a
@@ -9,11 +10,11 @@
  * A row's chevron turns as it opens, and a newest call that already has its
  * result is drawn finished while the run goes on.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, screen, fireEvent, within, waitFor } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
 import { useAppSelector } from '../store'
-import { setActiveSlot, sseSubagentSpawn, sseSubagentTool, sseSubagentToolResult } from '../store/chatSlice'
+import { fillSubagentToolCalls, setActiveSlot, sseSubagentSpawn, sseSubagentTool, sseSubagentToolResult } from '../store/chatSlice'
 import { fmtElapsed } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 
@@ -269,5 +270,63 @@ describe('subagent tool-call row', () => {
     })
     // The open row was dropped off the front: no listed row is open.
     expect(list()).toHaveClass('max-h-[144px]')
+  })
+})
+
+describe('a collapsed tool-call row reads like the main chat tool row', () => {
+  afterEach(() => { localStorage.removeItem('mc-chat-config') })
+
+  function renderWith(id: string, frames: { tool: string; id: string; tool_kind?: string }[]) {
+    const SubagentToolCalls = rowList()
+    const store = createTestStore()
+    store.dispatch(setActiveSlot(SLOT))
+    store.dispatch(sseSubagentSpawn({ slot: SLOT, id, task: 't', agent: 'kirocrew' }))
+    frames.forEach((f, n) => store.dispatch(sseSubagentTool({ slot: SLOT, id, tool: f.tool, tool_kind: f.tool_kind, tool_count: n + 1, tool_call_id: f.id })))
+    renderWithProviders(<Card id={id} SubagentToolCalls={SubagentToolCalls} />, { store })
+    return store
+  }
+
+  it('a managed shell call past a leading cd reads its derived title, and opens to the command', async () => {
+    // Opening a managed row with no result yet reads the run's status once.
+    vi.mocked(api.spawnStatus).mockResolvedValue({ tool_calls: [] })
+    renderWith('tr1', [{ tool: 'cd website && npm test', id: 'c1', tool_kind: 'execute' }])
+    const toggle = toggleOf(rows()[0])
+    expect(toggle.textContent?.trim()).toBe(i18nT('utils.toolCallTitle.run_tests'))
+    expect(rows()[0]).toHaveAttribute('title', 'cd website && npm test')
+    fireEvent.click(toggle)
+    await act(async () => { await vi.mocked(api.spawnStatus).mock.results[0].value })
+    expect(toggle.textContent?.trim()).toBe('cd website && npm test')
+  })
+
+  it('a native shell title with no kind reads its derived title', () => {
+    renderWith('native:n1', [{ tool: 'Running: cd website && npm test', id: 'c1' }])
+    expect(toggleOf(rows()[0]).textContent?.trim()).toBe(i18nT('utils.toolCallTitle.run_tests'))
+  })
+
+  it('a Read File row names its file once its input arrives', () => {
+    const store = renderWith('tr1', [{ tool: 'Read File', id: 'c1', tool_kind: 'read' }])
+    act(() => {
+      store.dispatch(sseSubagentToolResult({ slot: SLOT, id: 'tr1', tool_call_id: 'c1', input: '{"path": "src/handlers/x.ts"}', output: 'text', status: 'completed', duration_ms: 5 }))
+    })
+    expect(toggleOf(rows()[0]).textContent?.trim()).toBe(i18nT('utils.toolCallTitle.read', { path: 'handlers/x.ts' }))
+  })
+
+  it('a row read back with its kind derives its title too', () => {
+    const store = renderWith('tr1', [])
+    act(() => {
+      store.dispatch(fillSubagentToolCalls({ slot: SLOT, id: 'tr1', calls: [{ tool_call_id: 'c1', tool: 'cd website && npm test', tool_kind: 'execute', status: 'completed' }] }))
+    })
+    expect(toggleOf(rows()[0]).textContent?.trim()).toBe(i18nT('utils.toolCallTitle.run_tests'))
+  })
+
+  it('with simplified tool names off the row keeps the verbatim title, and turned on derives it', () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ simplifiedToolNames: false }))
+    renderWith('tr1', [{ tool: 'cd website && npm test', id: 'c1', tool_kind: 'execute' }])
+    expect(toggleOf(rows()[0]).textContent?.trim()).toBe('cd website && npm test')
+    act(() => {
+      localStorage.setItem('mc-chat-config', JSON.stringify({ simplifiedToolNames: true }))
+      window.dispatchEvent(new Event('mc-config-changed'))
+    })
+    expect(toggleOf(rows()[0]).textContent?.trim()).toBe(i18nT('utils.toolCallTitle.run_tests'))
   })
 })

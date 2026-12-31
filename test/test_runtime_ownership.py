@@ -650,6 +650,32 @@ def test_the_teardown_barrier_is_dropped_so_a_later_process_can_be_claimed() -> 
     ro._reset_for_tests()
 
 
+@pytest.mark.parametrize("first_to_finish", ["Sweep", "Reaper"])
+def test_overlapping_kill_paths_keep_the_pid_barred_until_the_last_one_is_done(
+    first_to_finish: str,
+) -> None:
+    """Two killers may commit one pid at once. The first to leave its signalling
+    section must not open the pid while the other is between SIGTERM and SIGKILL:
+    a claim granted there defends nothing and its turn dies with the process.
+    """
+    from kiro_crew.process_identity import teardown_barriers
+
+    ro._reset_for_tests()
+    runtime = _FakeSharedRuntime(pid=6414)
+    barriers = {who: teardown_barriers([6414], who=who) for who in ("Sweep", "Reaper")}
+    try:
+        for barrier in barriers.values():
+            assert barrier.__enter__() == [6414], "an idle pid is granted to each killer"
+        barriers.pop(first_to_finish).__exit__(None, None, None)
+        with pytest.raises(ro.RuntimeTeardownCommitted):
+            ro.claim_runtime_tenancy(runtime, holder="subagent:during-the-second-kill")
+        barriers.popitem()[1].__exit__(None, None, None)
+        handle = ro.claim_runtime_tenancy(runtime, holder="subagent:after")
+        assert handle is not None, "the last killer's release opens the pid again"
+    finally:
+        ro._reset_for_tests()
+
+
 def test_a_live_tenant_stops_the_teardown_from_committing() -> None:
     """The barrier is not a way around the refusal: a pid with a live tenant must
     not be closed to new ones and then signalled anyway.

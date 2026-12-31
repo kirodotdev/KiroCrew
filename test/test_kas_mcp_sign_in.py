@@ -20,8 +20,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from kas_stub_engine_helpers import run_stub_as_kas_engine
 from session_handle_helpers import bare_session_handle
 
+from kiro_crew.acp import kas_secret_storage as kss
 from kiro_crew.acp import session_handle_dispatch
 from kiro_crew.acp.mcp_session_report import STATUS_CAP
 from kiro_crew.acp.runtime import AcpRuntime
@@ -137,14 +139,11 @@ def kas_sign_in_stub(tmp_path, monkeypatch):
     """The KAS relay argv, served by the stub agent on this interpreter."""
     script = tmp_path / "kas_stub.py"
     script.write_text(_STUB_AGENT)
-    launcher = tmp_path / "kiro-cli-stub"
+    launcher = tmp_path / "kas-engine-stub"
     launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
     launcher.chmod(0o755)
 
-    async def fake_bin(*, environ=None, home=None) -> str:
-        return str(launcher)
-
-    monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin_for_spawn", fake_bin)
+    run_stub_as_kas_engine(monkeypatch, launcher, tmp_path / "kas-engine")
     monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
     capture = tmp_path / "capture.json"
     monkeypatch.setenv("KIROCREW_TEST_SIGN_IN_CAPTURE", str(capture))
@@ -313,6 +312,30 @@ async def test_the_url_goes_to_the_session_that_started_the_sign_in(monkeypatch)
     frame = runtime._session_queues["s2"].get_nowait()
     assert frame.method == METHOD_MCP_OAUTH_REQUEST
     assert frame.params == {"sessionId": "s2", "serverName": "remote", "oauthUrl": _LIVE_URL}
+
+
+@pytest.mark.asyncio
+async def test_only_a_link_that_reaches_the_chat_ends_the_sharing_of_its_client(
+    monkeypatch, tmp_path
+):
+    """The link's client is handed to later engines until a person sees the link."""
+    url = "https://auth.example.com/authorize?client_id=C1&state=explicit"
+    key = f"kiro.mcp.{'ab' * 32}.client"
+    runtime = _runtime()
+    _capture_answers(runtime, monkeypatch)
+    runtime._mcp_secret_server = kss.SecretStorageServer(kss.McpGrantStore(tmp_path))
+    value = json.dumps({"client_id": "C1"})
+    await runtime._mcp_secret_server.answer(kss.METHOD_SECRET_STORE, {"key": key, "value": value})
+
+    async def next_engine_reads():
+        later = kss.SecretStorageServer(kss.McpGrantStore(tmp_path))
+        return await later.answer(kss.METHOD_SECRET_GET, {"key": key})
+
+    await runtime._answer_open_external_url(8, {"url": url})  # no sign-in in flight
+    assert await next_engine_reads() == {"value": value}
+    runtime._mcp_sign_in = ("s2", "remote")
+    await runtime._answer_open_external_url(9, {"url": url})
+    assert await next_engine_reads() == {}
 
 
 @pytest.mark.asyncio
@@ -580,6 +603,9 @@ def _handle(begun: list, accept: bool = True) -> AcpSessionHandle:
     handle._mcp_reattempt_waiting = set()
     handle._mcp_reattempt_counts = {}
     handle._mcp_reattempt_dropped = set()
+    handle._mcp_reattempt_phase = {}
+    handle._mcp_sign_in_kept_apart = set()
+    handle._mcp_pre_registered = frozenset()
     handle._mcp_seen_starting = set()
     handle._mcp_sign_in_probes = {}
     handle._mcp_sign_in_probed = set()
@@ -733,8 +759,8 @@ _GW_URL = "https://gw.example.edu/mcp"
     [
         pytest.param({"url": _GW_URL}, False, False, "needs_auth", True, True, id="oauth"),
         pytest.param({"url": _GW_URL}, False, False, "ok", True, False, id="no-auth"),
-        # KAS holds a grant for the url, so the server failed for another reason.
-        pytest.param({"url": _GW_URL}, False, True, "needs_auth", True, False, id="kas-grant"),
+        # A grant KAS holds for the url is one the server refused at connect.
+        pytest.param({"url": _GW_URL}, False, True, "needs_auth", True, True, id="kas-grant"),
         pytest.param(
             {"command": "gw-server"}, False, False, "needs_auth", False, False, id="stdio"
         ),
@@ -789,8 +815,9 @@ async def test_a_failed_server_is_signed_in_only_when_its_remote_probe_asks(
     assert (report["awaiting_auth"], report["failed"]) == (
         (["gw"], []) if signs_in else ([], ["gw"])
     )
-    # The vault is read only for a needs_auth answer.
-    assert vault == ([_GW_URL] if probed and answer == "needs_auth" else [])
+    # After a fallback status that does not pass, the probe's answer alone decides:
+    # the vault is never read.
+    assert vault == []
 
 
 _SSE_ERROR = "SSE error: Non-200 status code (405)"
@@ -979,7 +1006,7 @@ async def test_a_server_that_was_up_is_not_probed_when_it_later_fails(monkeypatc
     ],
 )
 def test_a_server_is_named_by_its_name_or_an_obvious_alias(name, text):
-    from kiro_crew.acp.session_handle_mcp import text_names_mcp_server
+    from kiro_crew.acp.session_handle_mcp_ask import text_names_mcp_server
 
     assert text_names_mcp_server(text, name)
 
@@ -1006,7 +1033,7 @@ def test_a_server_is_named_by_its_name_or_an_obvious_alias(name, text):
     ],
 )
 def test_a_generic_word_or_a_longer_word_does_not_name_a_server(name, text):
-    from kiro_crew.acp.session_handle_mcp import text_names_mcp_server
+    from kiro_crew.acp.session_handle_mcp_ask import text_names_mcp_server
 
     assert not text_names_mcp_server(text, name)
 
@@ -1026,7 +1053,7 @@ def test_a_generic_word_or_a_longer_word_does_not_name_a_server(name, text):
     ],
 )
 def test_the_configured_name_is_kept_and_short_derived_aliases_are_dropped(name, aliases):
-    from kiro_crew.acp.session_handle_mcp import mcp_server_aliases
+    from kiro_crew.acp.session_handle_mcp_ask import mcp_server_aliases
 
     assert mcp_server_aliases(name) == aliases
 
@@ -1236,7 +1263,7 @@ def _turn_handle(begun: list, accept: bool = True) -> tuple[AcpSessionHandle, as
     queue: asyncio.Queue = asyncio.Queue()
     runtime._session_queues["s1"] = queue
 
-    async def answer_the_prompt(method, params):
+    async def answer_the_prompt(method, params, **_kwargs: object):
         if method == METHOD_PROMPT:
             queue.put_nowait(_prompt_answer())
         return _PROMPT_ID
@@ -1434,7 +1461,7 @@ async def test_a_carried_over_sign_in_is_not_restarted_by_a_mid_turn_status(monk
     _arrives_mid_turn(handle, queue, _status(_UNSIGNED))
     deliver_status = runtime.send_request
 
-    async def send_request(method, params):
+    async def send_request(method, params, **_kwargs: object):
         # The carried-over request started at turn start, then timed out
         # before the queued status still reports it unauthorized.
         assert begun == [("s1", "remote")]
@@ -1447,6 +1474,51 @@ async def test_a_carried_over_sign_in_is_not_restarted_by_a_mid_turn_status(monk
     await asyncio.gather(*runtime._answer_tasks)
     assert begun == [("s1", "remote")]
     assert handle._mcp_sign_in_wanted == set()
+
+
+@pytest.mark.asyncio
+async def test_the_model_is_told_of_a_sign_in_whose_saved_one_could_not_be_tried(monkeypatch):
+    begun: list = []
+    handle, _queue = _turn_handle(begun)
+    monkeypatch.setattr(handle._runtime, "is_alive", lambda: True)
+    monkeypatch.setattr(handle._runtime, "begin_mcp_reattempt", lambda *_: False)
+    # A saved sign-in's try is owed to this turn start, and no re-attempt is left for it.
+    handle._mcp_reattempt_waiting = {"remote"}
+    handle._mcp_reattempt_phase = {"remote": "saved"}
+    handle._mcp_reattempt_counts = {f"other-{n}": 1 for n in range(BUCKET_CAP)}
+    await _user_turn(handle, "please sign in to remote")
+    assert begun == [("s1", "remote")]
+    assert _sent_prompt_texts(handle)[0].startswith(MCP_SIGN_IN_HEADER)
+
+
+@pytest.mark.asyncio
+async def test_the_model_is_told_of_a_sign_in_that_starts_while_its_prompt_is_built(monkeypatch):
+    from kiro_crew.acp import batch_guard
+
+    handle, _queue = _turn_handle([])
+    runtime = handle._runtime
+    del runtime.begin_mcp_sign_in
+    monkeypatch.setattr(runtime, "is_alive", lambda: True)
+    building, resets = asyncio.Event(), []
+
+    async def send_and_await(method, params, timeout=0):
+        resets.append((params["serverName"], params["startOAuth"]))
+        if not params["startOAuth"]:
+            await building.wait()
+        return {"success": False}
+
+    async def while_the_prompt_is_built(_window):
+        building.set()
+        await finished(asyncio.gather(*runtime._answer_tasks), "the other chat's re-attempt")
+
+    monkeypatch.setattr(runtime, "_send_and_await", send_and_await)
+    monkeypatch.setattr(batch_guard, "refresh_feeding", while_the_prompt_is_built)
+    runtime._session_queues["s2"] = asyncio.Queue()
+    assert runtime.begin_mcp_reattempt("s2", "aws")
+    handle._mcp_sign_in_needed = {"remote"}
+    await _user_turn(handle, "please sign in to remote")
+    assert resets == [("aws", False), ("remote", True)]
+    assert _sent_prompt_texts(handle)[0].startswith(MCP_SIGN_IN_HEADER)
 
 
 @pytest.mark.asyncio
@@ -1698,7 +1770,7 @@ def _initialized(events: list[AcpEvent]) -> list[tuple]:
 def _arrives_mid_turn(handle: AcpSessionHandle, queue: asyncio.Queue, *frames) -> None:
     """Put ``frames`` on the queue once the prompt is written, after the drain."""
 
-    async def send_request(method, params):
+    async def send_request(method, params, **_kwargs: object):
         for frame in frames:
             queue.put_nowait(frame)
         queue.put_nowait(_prompt_answer())

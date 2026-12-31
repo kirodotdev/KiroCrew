@@ -127,7 +127,8 @@ async def api_session_ledger_get(request: web.Request) -> web.Response:
 
     One fold: the event tail is part of the record the ledger's crew log entries
     fold to, so state and events always come from the same read of the same
-    entries and can never be a torn pairing.
+    entries and can never be a torn pairing. The route does not size the reply:
+    the MCP tool that carries it to a model fits it (``mcp_tools.ledger._fit_read``).
     """
     key, refusal = await _resolve_ledger_key(request, "session_ledger_read")
     if refusal is not None:

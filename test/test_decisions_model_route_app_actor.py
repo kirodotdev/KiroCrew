@@ -115,9 +115,14 @@ def test_the_accepting_handler_builds_both_keys_into_its_kwargs():
     which is the shape that put it outside the keyword sweep."""
     path = Path(dashboard_pkg.__file__).parent / "chat_api" / "chat_send.py"
     src = path.read_text(encoding="utf-8")
+    # The person-send verdict is computed by the send's sender step.
+    sender = (Path(dashboard_pkg.__file__).parent / "sandboxed_chat_send.py").read_text(
+        encoding="utf-8"
+    )
 
     assert '_turn_kwargs: dict = {"_directive_user_origin": _person_send}' in src
-    assert '_person_send = not request.get("app", "") and not _agent_origin' in src
+    assert "_person_send, _sender_outside, refused = await _ss.sender(" in src
+    assert 'person_send = not request.get("app", "") and not agent_origin' in sender
     assert '_turn_kwargs["_turn_actor"] = "app"' in src
 
 

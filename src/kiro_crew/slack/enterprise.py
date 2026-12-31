@@ -753,6 +753,36 @@ def _validate_enterprise_unheld(
     return True
 
 
+def validated_workspace() -> str:
+    """The organization, else the workspace, the gateway's own Slack signed in to.
+
+    From ``auth.test``, and only while that Slack's own connection is up
+    (:func:`note_workspace_connected`): "" before its first connect, after a
+    connect that failed or was refused, once it is closed, and while the workspace
+    is being validated again. The owner id the gateway holds is a member id of
+    this workspace, so a caller that matches the id elsewhere compares this.
+    """
+    return (_validated_enterprise_id or _validated_team_id) if _workspace_connected else ""
+
+
+#: Whether the gateway's own Slack connection is up, as its connect path last said.
+_workspace_connected = False
+
+
+def note_workspace_connected(connected: bool) -> None:
+    """Record whether the gateway's own Slack connection is up.
+
+    The socket connect path says yes only after its connect returned, and no
+    before each attempt; closing the connection says no. A workspace that passed
+    ``auth.test`` on a connection that never came up, or that is gone, is thereby
+    not one :func:`validated_workspace` answers.
+    shortcut: Slack through the relay door never says yes, so there it answers "";
+    have the door say so once a caller needs the workspace in relay mode.
+    """
+    global _workspace_connected
+    _workspace_connected = connected is True
+
+
 def validated_self_bot_id() -> str:
     """The gateway's own bot_id from startup ``auth.test`` ("" when unavailable).
 

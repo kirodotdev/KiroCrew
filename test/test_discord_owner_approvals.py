@@ -206,27 +206,49 @@ class TestOnlyTheOwnersDmTiesInbound:
 
 
 class TestOnlyTheOwnerSteersARunningTurn:
-    """A thread's running turn may be the owner's, with the owner's grants: another
-    member's mid-turn message is queued as their own turn, never steered into it."""
+    """The running turn may be the owner's, with the owner's grants: a shared thread's,
+    or a DM session's driven from a dashboard tab bound to it. Another sender's
+    mid-turn message, an explicit ``!steer`` included, is queued as their own turn,
+    never steered into it."""
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("sender", "steers"), [(OWNER, True), (GUEST, False)])
-    async def test_a_guest_message_mid_turn_in_a_thread_is_queued(
-        self, sender: str, steers: bool
+    @pytest.mark.parametrize(
+        ("text", "queue_mode"),
+        [
+            pytest.param("delete the release branch", "steer", id="plain"),
+            pytest.param("!steer delete the release branch", "queue", id="bang_steer"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("sender", "thread", "steers"),
+        [
+            pytest.param(OWNER, THREAD, True, id="owner_in_thread"),
+            pytest.param(GUEST, THREAD, False, id="non_owner_in_thread"),
+            pytest.param(OWNER, None, True, id="owner_in_dm"),
+            pytest.param(GUEST, None, False, id="non_owner_in_dm"),
+        ],
+    )
+    async def test_only_the_owner_steers_a_running_turn(
+        self, sender: str, thread: str | None, steers: bool, text: str, queue_mode: str
     ) -> None:
         from unittest.mock import AsyncMock
 
         d, cli, sess = _owned_dispatcher(allowed_threads={THREAD})
         cli.thread_channels.add(THREAD)
+        d.cfg.messaging.queue_mode = queue_mode
+        _prime_live(d.cfg)
         d._drain_queue = AsyncMock()  # type: ignore[method-assign]
         sess._busy = True
 
         await d.handle_message(
-            _inbound("look at this too", user_id=sender, conversation_id=THREAD, thread_id=THREAD)
+            _inbound(
+                text, user_id=sender, conversation_id=thread or f"dm-{sender}", thread_id=thread
+            )
         )
 
-        assert (sess._gp.steered == ["look at this too"]) is steers
-        assert bool(sess.queued) is not steers
+        words = "delete the release branch"
+        assert sess._gp.steered == ([words] if steers else [])
+        assert [t for _ts, t, _kw in sess.queued] == ([] if steers else [words])
 
 
 class TestATiedConversationRunsOnlyTheOwner:

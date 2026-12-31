@@ -100,8 +100,8 @@ export function useChatPins(slotKey: string | undefined) {
 
   const { data: pins = [], isLoading: loading } = useQuery<ChatPin[]>({
     queryKey,
-    queryFn: async () => {
-      const res = await pinsApi.list(slotKey!)
+    queryFn: async ({ signal }) => {
+      const res = await pinsApi.list(slotKey!, signal)
       return res.pins
     },
     enabled: !!slotKey,

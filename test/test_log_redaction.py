@@ -143,6 +143,22 @@ class TestSecretRedactionFilter:
         path = "then /y?a=1&token=zzzopaque987&b=2"
         assert filt.redact(path) == "then /y?a=1&token=[REDACTED: credential]&b=2"
 
+    @pytest.mark.parametrize("key", ["auth_token", "accessToken", "access-token", "authToken"])
+    def test_a_credential_first_in_a_url_query_is_masked_in_a_log_line(self, key: str) -> None:
+        """A knowledge source URL whose key is its first query parameter, as a failed
+        sync logs it: the value is masked as it is after ``&``, and the URL stays."""
+        from kiro_crew.security.redaction_structured import compat
+
+        assert compat.credential_plan
+        filt = SecretRedactionFilter([])
+        lead = f"URL sync failed: source=s1 url=https://h.invalid/x?{key}="
+        for tail in ("", "&page=2", ": 404"):
+            assert filt.redact(f"{lead}Xk9fQ2mP4nR7sT1v{tail}") == (
+                f"{lead}[REDACTED: credential]{tail}"
+            ), tail
+        public = "URL sync failed: source=s1 url=https://h.invalid/x?code=Xk9fQ2mP4nR7sT1v&state=s1"
+        assert filt.redact(public) == public
+
 
 class TestBearerFloor:
     """The floor masks a token-shaped Bearer value and leaves prose after ``bearer`` alone.

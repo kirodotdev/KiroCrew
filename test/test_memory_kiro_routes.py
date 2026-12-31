@@ -87,7 +87,7 @@ def gates(monkeypatch):
 
     monkeypatch.setattr(loader, "KiroCrewConfig", Cfg)
     monkeypatch.setattr(kas_memory, "crew_reachable_by_others", lambda: values["shared"])
-    monkeypatch.setattr(kas_route, "crew_sign_in_lapsed", lambda: values["lapsed"])
+    monkeypatch.setattr(kas_route, "crew_sign_in_lapsed", lambda **_kw: values["lapsed"])
     return values
 
 
@@ -126,6 +126,7 @@ async def test_the_owner_reads_through_the_engine(
     [
         "teammate",
         "relayed",
+        "fronted",
         "tailnet",
         "unnamed",
         "app",
@@ -150,9 +151,10 @@ async def test_a_caller_who_is_not_the_owner_here_learns_nothing(
         request = make_request(
             state, path, owner=True, owner_subject="U_TEAMMATE", session="", match_info=match
         )
-    elif caller in ("relayed", "tailnet", "unnamed"):
+    elif caller in ("relayed", "fronted", "tailnet", "unnamed"):
         provenance = {
             "relayed": Provenance.KIRO_RELAY,
+            "fronted": Provenance.TRUSTED_FRONT,
             "tailnet": Provenance.TAILSCALE_SERVE,
             "unnamed": Provenance.NONE,
         }[caller]
@@ -285,7 +287,7 @@ async def test_an_unreadable_sign_in_does_not_open_the_source(
 ) -> None:
     from kiro_crew.acp import kas_route
 
-    def broken():
+    def broken(**_kw):
         raise OSError("vault unreadable")
 
     monkeypatch.setattr(kas_route, "crew_sign_in_lapsed", broken)

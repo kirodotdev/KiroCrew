@@ -36,6 +36,9 @@ from kiro_crew.testing.wait import await_until
 from kiro_crew.workflows.service import WorkflowService
 from kiro_crew.workflows.store import WorkflowRunStore
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 # ── Fixtures ──
 
 
@@ -529,9 +532,9 @@ class TestWorkflowRunIntegration:
         runner._apersist_runs = AsyncMock(side_effect=lambda: timeline.append("persist"))
         original_finish = workflows.finish
 
-        async def finish(run_id, result):
+        async def finish(run_id, result, *, duration_s=0.0):
             timeline.append("finish")
-            await original_finish(run_id, result)
+            await original_finish(run_id, result, duration_s=duration_s)
 
         workflows.finish = AsyncMock(side_effect=finish)
 

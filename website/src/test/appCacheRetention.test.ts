@@ -79,9 +79,9 @@ describe('APP_CACHE_RETENTION_MS', () => {
 describe('resolveAppQueryKey', () => {
   it('prefixes with the appId and nothing else', () => {
     // THE hard constraint of this change: the resulting key must be
-    // byte-identical to what AWS Control writes by hand today, or its existing
-    // `invalidateQueries` calls stop matching its own queries. Written as the
-    // literal from `DrivePageLibrary.tsx` rather than built from the appId, so a change
+    // byte-identical to what an app writes by hand, or its `invalidateQueries`
+    // calls stop matching its own queries. Written as a literal
+    // rather than built from the appId, so a change
     // to the prefix SHAPE fails here.
     expect(resolveAppQueryKey('aws-control', ['drive', 'default'])).toEqual([
       'aws-control',

@@ -39,7 +39,8 @@ from kiro_crew.workflows.store import WorkflowRunStore
 # AWS secret's shape is no credential by itself and would prove nothing here.
 _PLANTED = github_classic(seed=56)
 
-pytestmark = pytest.mark.asyncio
+# Some tests start runs; a new install starts with Task Runner off.
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("task_runner_on")]
 
 
 @pytest.fixture(autouse=True)
@@ -1270,6 +1271,7 @@ async def test_start_task_plan_definition_delegates_to_taskrunner_without_python
                 selection_kind="template",
                 template_id="kirocrew",
             ),
+            "before_start": None,
         }
     ]
 

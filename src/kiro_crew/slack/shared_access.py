@@ -188,11 +188,12 @@ _UNASKED_REASONS = frozenset({REASON_LISTED, REASON_MALFORMED, REASON_OWNER})
 
 
 def is_owner_id(user_id: str, owner_id: str) -> bool:
-    """Whether *user_id* is the owner's, also under the other prefix (W/U, as ``is_owner``)."""
-    return bool(owner_id) and owner_id in (
-        user_id,
-        user_id.replace("W", "U", 1),
-        user_id.replace("U", "W", 1),
+    """Whether *user_id* is the owner's: the same id, or the same member under Slack's
+    other prefix. Only the leading ``U`` or ``W`` may differ; the rest is compared as
+    it is, so a ``U`` or ``W`` further in names another member."""
+    return bool(owner_id) and (
+        user_id == owner_id
+        or (user_id[1:] == owner_id[1:] and {user_id[:1], owner_id[:1]} == {"U", "W"})
     )
 
 
@@ -341,6 +342,9 @@ _SHARED_ACTION_PREFIXES = (
     "mc_inline_stop_",
     "mc_tool_approve_",
     "mc_tool_deny_",
+    # Deny with reason (``slack.approval_reason``): its handler admits only the
+    # person whose turn posted the prompt, as Deny's does.
+    "mc_tool_reason_",
     "mc_tool_trust_",
     "options_choice_",
     "options_several",

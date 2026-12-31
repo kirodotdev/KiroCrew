@@ -1,0 +1,19 @@
++123
+On Windows the deny gate also judges a command with its script-block braces spaced, as
+PowerShell reads them (&{x} runs like & { x }), and refuses when that reading refuses; the
+command as written is still judged whenever the spaced reading does not refuse, so only the
+refusal the spaced spelling already gets is added. The lines are the outermost is_denied
+decorator that runs the readings (the spaced one first, silently and with no waiver; when it
+refuses, again as the call and, only if that allows, the command as written; none for a call
+only a placed remote workspace's sh runs), the audit context that keeps the deny and exception
+rows, their SEL-failure warnings and the refusal diagnostics of that call naming the command as
+submitted (the rows with a fixed read_as marker and no text from the reading, a diagnostic over
+the whole command, since the reading's offsets index the reading), its waivers audited once,
+and the reading writing no push_allowed row of its own, and the brace view in the sibling
+deny_gate_windows: one stateless pass that reads no PowerShell quotes, comments or
+here-strings, gives a { a blank after it where it touches a non-blank character and one before
+it only where it touches &, . or $ (the words the shared reader would otherwise keep it in, so
+$HOME/*{a,b} keeps its prefix as one word), and a } a blank before it where it touches one and
+none after it, leaving a backtick with the character after it, {}, a ${name} whose name is only
+letters, digits, _ and :, and the ${ of any other ${ as written (a $ right after a $ starts no
+${).

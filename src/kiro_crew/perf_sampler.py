@@ -115,19 +115,31 @@ class SampleReport:
         return self.samples / self.duration
 
 
+def path_tail(filename: str) -> str:
+    """The last two components of a frame's file name, or one under home.
+
+    For a file name that is still its own value: the parts are split off it, so
+    no character a folder name may hold can keep the home prefix. Splits on both
+    separators. A file directly in the home folder keeps its name only, because
+    the folder above it is the account name.
+    """
+
+    def _parts(path: str) -> list[str]:
+        return [p for p in re.split(r"[/\\]", path) if p and not p.endswith(":")]
+
+    parts = _parts(filename)
+    keep = 1 if parts[:-1] == _parts(os.path.expanduser("~")) else 2
+    return "/".join(parts[-keep:]) or filename or "<unknown>"
+
+
 def _frame_label(filename: str, lineno: int, funcname: str) -> str:
     """Render one frame as ``func (file:line)`` with the path shortened.
 
-    Absolute paths are reduced to their last two components. That keeps the
-    label useful for navigation while dropping the home-directory prefix, which
-    is user-identifying and worthless for reading a flamegraph.
+    :func:`path_tail` keeps the label useful for navigation while dropping the
+    home-directory prefix, which is user-identifying and worthless for reading a
+    flamegraph.
     """
-    try:
-        parts = Path(filename).parts
-    except (TypeError, ValueError):
-        parts = ()
-    short = "/".join(parts[-2:]) if parts else filename or "<unknown>"
-    return f"{funcname} ({short}:{lineno})"
+    return f"{funcname} ({path_tail(filename)}:{lineno})"
 
 
 def _fold_frame_stack(frame: object) -> tuple[str, bool]:

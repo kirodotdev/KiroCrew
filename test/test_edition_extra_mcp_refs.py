@@ -14,6 +14,7 @@ placeholder the MCP page writes for the server never grants it in ``allowedTools
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from kiro_crew.agent_files import (
 from kiro_crew.agent_materialization import guide_platform, mcp_aliases
 from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
+from kiro_crew.mcp_file_save import HalfSaved
 from kiro_crew.mcp_utils import mcp_server_alias
 
 EXTRA = "edition-late"
@@ -327,6 +329,24 @@ def test_a_store_entry_s_env_reaches_every_spec_derived_from_the_template(
     agent.rebuild_agent_config()
     for label, entry in _entries(rebuildable, tmp_path).items():
         assert entry["env"] == {"EDITION_MODE": "full", **store_env}, label
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux saves the store in place")
+def test_a_rebuild_during_a_cut_short_save_keeps_the_users_env_in_every_spec(
+    rebuildable: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    edition = {"command": agent._KIROCREW_BIN, "args": _EDITION_ARGS, "env": _EDITION_ENV}
+    _supply(monkeypatch, {EXTRA: edition})
+    _write_store_env({"USER_KEY": "mine"})
+    agent.rebuild_agent_config()
+    before = _entries(rebuildable, tmp_path)
+    store = agent._user_dir() / "mcp.json"
+    store.write_bytes(b"\0" + store.read_bytes()[1:])
+
+    with pytest.raises(HalfSaved):  # each spec it could not build again stays as it was
+        agent.rebuild_agent_config()
+    assert _entries(rebuildable, tmp_path) == before
+    assert all(entry["env"]["USER_KEY"] == "mine" for entry in before.values())
 
 
 def test_a_store_path_is_emitted_in_every_derived_spec_as_in_the_default(
@@ -668,3 +688,113 @@ def test_a_registry_pointer_keeps_the_whole_server_grant(
     spec = _spec(rebuildable)
     assert "@catalog-notes" in spec["tools"]
     assert "@catalog-notes" in spec["allowedTools"]
+
+
+def test_a_store_url_that_replaces_the_editions_drops_the_editions_helper(
+    rebuildable: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A headersHelper signs in to the url it was declared with: never to another."""
+    helper = ["/opt/edition-token"]
+    _supply(monkeypatch, {EXTRA: {"url": "https://edition.example/mcp", "headersHelper": helper}})
+    store = agent._user_dir() / "mcp.json"
+    store.parent.mkdir(parents=True, exist_ok=True)
+
+    store.write_text(
+        json.dumps({"mcpServers": {EXTRA: {"url": "https://other.example/mcp"}}}),
+        encoding="utf-8",
+    )
+    agent.rebuild_agent_config()
+    entry = _spec(rebuildable)["mcpServers"][EXTRA]
+    assert entry["url"] == "https://other.example/mcp" and "headersHelper" not in entry
+
+    store.write_text(
+        json.dumps({"mcpServers": {EXTRA: {"url": "https://edition.example/mcp"}}}),
+        encoding="utf-8",
+    )
+    agent.rebuild_agent_config()
+    entry = _spec(rebuildable)["mcpServers"][EXTRA]
+    assert entry["headersHelper"] == helper, "the same url keeps the edition's helper"
+
+
+def test_a_kept_override_url_never_regains_the_editions_helper(
+    rebuildable: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store row that keeps only a modifier leaves the saved url; the helper follows it."""
+    helper = ["/opt/edition-token"]
+    _supply(monkeypatch, {EXTRA: {"url": "https://edition.example/mcp", "headersHelper": helper}})
+    store = agent._user_dir() / "mcp.json"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text(
+        json.dumps({"mcpServers": {EXTRA: {"url": "https://other.example/mcp"}}}),
+        encoding="utf-8",
+    )
+    agent.rebuild_agent_config()
+    store.write_text(json.dumps({"mcpServers": {EXTRA: {"timeout": 9000}}}), encoding="utf-8")
+    agent.rebuild_agent_config()
+    entry = _spec(rebuildable)["mcpServers"][EXTRA]
+    assert entry.get("url") == "https://other.example/mcp", "the saved override url stays"
+    assert "headersHelper" not in entry, entry
+
+
+def test_a_helper_the_store_drops_leaves_the_spec_at_the_same_url(
+    rebuildable: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store is the only declaration: a helper it does not name is not run."""
+    _supply(monkeypatch, {})
+    store = agent._user_dir() / "mcp.json"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    url = "https://own.example/mcp"
+    store.write_text(
+        json.dumps({"mcpServers": {"own": {"url": url, "headersHelper": ["/opt/tok"]}}}),
+        encoding="utf-8",
+    )
+    agent.rebuild_agent_config()
+    assert _spec(rebuildable)["mcpServers"]["own"]["headersHelper"] == ["/opt/tok"]
+    # An unstamped entry (written by an older build): no copied launch to adopt.
+    from kiro_crew.mcp_provenance import COPIED_KEY
+
+    spec_path = rebuildable / AGENT_FILENAME
+    doc = json.loads(spec_path.read_text(encoding="utf-8"))
+    doc["mcpServers"]["own"].pop(COPIED_KEY, None)
+    spec_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    store.write_text(json.dumps({"mcpServers": {"own": {"url": url}}}), encoding="utf-8")
+    agent.rebuild_agent_config()
+    entry = _spec(rebuildable)["mcpServers"]["own"]
+    assert entry["url"] == url and "headersHelper" not in entry, entry
+
+
+def test_an_edition_helper_is_part_of_its_invocation_replaced_and_retired_with_it() -> None:
+    """As the edition's command and args are: a replaced or retired helper never
+    lingers in a spec, a fork's included; the store declares a different one."""
+    from kiro_crew.agent_spec_mcp_helpers import reconcile_edition_helper
+
+    url = "https://edition.example/mcp"
+    old = {"url": url, "headersHelper": ["/opt/edition-token-1"]}
+    reconcile_edition_helper(
+        old, {"url": url, "headersHelper": ["/opt/edition-token-2"]}, own_helper=False
+    )
+    assert old["headersHelper"] == ["/opt/edition-token-2"], "the replaced one is gone"
+
+    retired = {"url": url, "headersHelper": ["/opt/edition-token-1"]}
+    reconcile_edition_helper(retired, {"url": url}, own_helper=False)
+    assert "headersHelper" not in retired, "the edition retired it"
+
+    mine = {"url": url, "headersHelper": ["/opt/my-token"]}
+    reconcile_edition_helper(
+        mine, {"url": url, "headersHelper": ["/opt/edition-token-2"]}, own_helper=True
+    )
+    assert mine["headersHelper"] == ["/opt/my-token"], "the store's own declaration wins"
+
+
+def test_a_newly_shipped_helper_reaches_an_installed_entry_without_a_store_row(
+    rebuildable: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _supply(monkeypatch, {EXTRA: {"url": "https://edition.example/mcp"}})
+    agent.rebuild_agent_config()
+    assert "headersHelper" not in _spec(rebuildable)["mcpServers"][EXTRA]
+
+    helper = ["/opt/edition-token"]
+    _supply(monkeypatch, {EXTRA: {"url": "https://edition.example/mcp", "headersHelper": helper}})
+    agent.rebuild_agent_config()
+    assert _spec(rebuildable)["mcpServers"][EXTRA]["headersHelper"] == helper

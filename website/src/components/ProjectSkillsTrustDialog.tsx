@@ -1,3 +1,5 @@
+import { OwnerOnlyNotice } from './OwnerOnly'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2, ShieldAlert } from 'lucide-react'
@@ -34,6 +36,7 @@ export default function ProjectSkillsTrustDialog({
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const queryClient = useQueryClient()
+  const held = useOwnerOnlyAction('project_code.trust')
 
   // The readable path is shown to the operator. Its server-issued canonical
   // key is echoed with consent so a retargeted alias cannot make the click
@@ -110,7 +113,7 @@ export default function ProjectSkillsTrustDialog({
           <Btn onClick={onClose} disabled={pending}>
             {i18nT('components.projectSkillsTrust.decline')}
           </Btn>
-          <Btn primary onClick={confirm} disabled={pending || !reviewedPath || !reviewedKey}>
+          <Btn primary onClick={confirm} disabled={held || pending || !reviewedPath || !reviewedKey}>
             {pending
               ? <><Loader2 size={14} className="animate-spin" /> {i18nT('components.projectSkillsTrust.working')}</>
               : <><ShieldAlert size={14} /> {i18nT('components.projectSkillsTrust.confirm')}</>}
@@ -119,6 +122,7 @@ export default function ProjectSkillsTrustDialog({
       }
     >
       <div className="flex flex-col gap-3.5 text-[13px]">
+        {held && <OwnerOnlyNotice />}
         <p>
           {i18nT('components.projectSkillsTrust.body', { skill: skillLeaf })}
         </p>

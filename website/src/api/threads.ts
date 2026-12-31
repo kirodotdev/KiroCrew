@@ -9,7 +9,10 @@
 
 import { apiTransport } from './apiTransport'
 
-const { get, post, j } = apiTransport
+const { get, getWithSignal, post, j } = apiTransport
+
+/** `get`, until *signal* aborts when there is one. */
+const getUntil = (url: string, signal?: AbortSignal) => (signal ? getWithSignal(url, signal) : get(url))
 
 /** Footer data under one bubble: how many replies, when the last one landed, who took part. */
 export interface ThreadSummary {
@@ -54,11 +57,11 @@ export const threadsQueryKey = (slot: string) => ['chat-threads', slot] as const
 export const threadQueryKey = (slot: string, mid: string) => ['chat-thread', slot, mid] as const
 
 export const threadsApi = {
-  summary: (slot: string): Promise<{ threads: Record<string, ThreadSummary> }> =>
-    get(`/api/chat/threads?slot=${encodeURIComponent(slot)}`).then(j) as Promise<{ threads: Record<string, ThreadSummary> }>,
+  summary: (slot: string, signal?: AbortSignal): Promise<{ threads: Record<string, ThreadSummary> }> =>
+    getUntil(`/api/chat/threads?slot=${encodeURIComponent(slot)}`, signal).then(j) as Promise<{ threads: Record<string, ThreadSummary> }>,
 
-  detail: (slot: string, mid: string): Promise<ThreadDetail> =>
-    get(`/api/chat/threads/${encodeURIComponent(mid)}?slot=${encodeURIComponent(slot)}`).then(j) as Promise<ThreadDetail>,
+  detail: (slot: string, mid: string, signal?: AbortSignal): Promise<ThreadDetail> =>
+    getUntil(`/api/chat/threads/${encodeURIComponent(mid)}?slot=${encodeURIComponent(slot)}`, signal).then(j) as Promise<ThreadDetail>,
 
   /** `replyId` (32 hex, minted per send) makes the send idempotent: re-sending
    *  the same id after a lost response returns the stored reply (`duplicate`)

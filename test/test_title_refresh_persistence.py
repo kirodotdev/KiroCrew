@@ -904,7 +904,7 @@ class TestSuccessorSlotIsNotTitled:
         async def _generate(_state, _messages, *, session_key: str = ""):
             return "Old session title"
 
-        async def _suggest(_state, s):
+        async def _suggest(_state, s, **_kw):
             suggested.append(s)
 
         monkeypatch.setattr(chat_title, "_generate_title_via_kiro", _generate)

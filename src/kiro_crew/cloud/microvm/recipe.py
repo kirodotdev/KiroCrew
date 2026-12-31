@@ -65,7 +65,7 @@ DOCKERFILE_NAME = "Dockerfile"
 #: (:data:`kiro_crew.crew_image.RUNTIME_DIR`). Resolved per call through
 #: :func:`runtime_path`, not at import.
 #:
-#: ``BASE_DOCKERFILE`` -- the base recipe (runtime, AWS CLI, kiro-cli), shared with Fargate.
+#: ``BASE_DOCKERFILE`` -- the base recipe (runtime, AWS CLI, gh), shared with Fargate.
 #: ``CREW_DOCKERFILE`` -- the crew layer: the bundle only, shared with Fargate.
 #: ``MICROVM_DOCKERFILE`` -- the platform's prerequisites and the hook listener as PID 1.
 #: ``SSM_AGENT_CONFIG`` -- the guest's SSM agent configuration, carried in the zip.
@@ -199,7 +199,7 @@ def base_recipe_digest(wheel: Path) -> str:
     an x86 machine cannot build that base without emulation, and nothing is pushed
     from a laptop. So it covers the recipes' inputs instead -- the Dockerfiles, the
     container package, the SSM config and the wheel. The base recipe still pins
-    every ``FROM``, kiro-cli, the AWS CLI and gh by digest itself.
+    every ``FROM``, the AWS CLI and gh by digest itself.
 
     Each file is hashed under its path RELATIVE TO ITS ROOT: ``container/`` holds
     several ``__init__.py``, so a bare name cannot tell two files apart, and moving

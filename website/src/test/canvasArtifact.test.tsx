@@ -189,7 +189,7 @@ describe('a canvas artifact', () => {
   it.each([
     ['masked_merge_copied', /copies or moves a hidden credential to another note/],
     ['masked_merge_restored', /brings back a note whose hidden credential was already deleted/],
-    ['masked_merge_edited', /only be edited before the first one or after the last one/],
+    ['masked_merge_edited', /can be edited only before the first one or after the last one/],
     ['masked_merge_refused', /touches a hidden credential in a way that can't be saved/],
   ])('a refusal with code %s names its own cause and offers Reload, not a retry', async (code, message) => {
     updateArtifact.mockRejectedValueOnce(new ApiError(400, 'raw server text', JSON.stringify({ code })))
@@ -823,16 +823,15 @@ describe('New canvas on the Artifacts page', () => {
     createArtifact.mockReset()
   })
 
-  it('an import whose text the store would redact is refused and removed, never left to corrupt itself', async () => {
-    // The store hands back different text than it was sent: what a redaction looks like.
-    createArtifact.mockResolvedValueOnce({ slug: 'notes', name: 'notes', content: 'value=[REDACTED]' })
-    deleteArtifact.mockResolvedValueOnce({})
+  it('an import whose text a read would redact is refused by the gateway, and nothing is opened or removed', async () => {
+    createArtifact.mockRejectedValueOnce(new ApiError(400, 'refused', JSON.stringify({ code: 'content_redacted' })))
     const { result, navigate } = hook({ view: 'grid', filtersActive: false, scopeFolderId: '' })
     await act(async () => {
       result.current.addArtifactMut.mutate({ name: 'notes', content: 'value=plain', kind: 'text', folder: '' })
       await vi.runAllTimersAsync()
     })
-    expect(deleteArtifact).toHaveBeenCalledWith('notes')
+    expect(createArtifact).toHaveBeenCalledWith(expect.objectContaining({ refuse_redacted: true }))
+    expect(deleteArtifact).not.toHaveBeenCalled()
     expect(navigate).not.toHaveBeenCalled()
     expect(result.current.addError).toBeTruthy()
   })

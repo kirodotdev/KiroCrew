@@ -16,10 +16,15 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import json
+import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from kiro_crew.decisions.impl_systemone import _to_wire
 from kiro_crew.decisions.types import Choice
@@ -33,7 +38,13 @@ _LAUNCHER = (
     / "local_servers"
     / "strands_decider_cpu.py"
 )
-_NAMES = {"_blank_null_criteria", "_NullCriteriaToEmpty", "_OneAtATime"}
+_NAMES = {
+    "_blank_null_criteria",
+    "_NullCriteriaToEmpty",
+    "_OneAtATime",
+    "_disk_waits",
+    "_log_disk_waits",
+}
 
 
 def _load() -> dict:
@@ -47,7 +58,15 @@ def _load() -> dict:
     # The launcher's own imports are not lifted, so the names its definitions
     # use are seeded here; compiling with dont_inherit keeps this module's
     # __future__ flags from deciding whether its annotations evaluate.
-    namespace: dict = {"json": json, "Any": Any, "asyncio": asyncio, "threading": threading}
+    namespace: dict = {
+        "json": json,
+        "Any": Any,
+        "asyncio": asyncio,
+        "threading": threading,
+        "contextlib": contextlib,
+        "sys": sys,
+        "time": time,
+    }
     code = compile(
         ast.Module(body=defs, type_ignores=[]), str(_LAUNCHER), "exec", dont_inherit=True
     )
@@ -331,6 +350,26 @@ def test_a_decision_whose_client_left_stops_at_its_next_layer_and_frees_the_gate
     assert abandoned == []
     assert status == 200 and finished == 1
     assert not locked
+
+
+def test_a_decision_that_waited_for_disk_is_logged_and_other_routes_are_not(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The counters before and after the one decision; a second reading pair would
+    # raise, so the ungated route takes none.
+    readings = iter([(10, 0), (35_710, 5 << 30)])
+    monkeypatch.setitem(_NS, "_disk_waits", lambda: next(readings))
+
+    async def main() -> list:
+        app = _Inference()
+        app.release.set()
+        gate = _Gate(app, _LOST_RUN_SECS)
+        return [await _call(gate, "/health"), await _call(gate, _DECIDE)]
+
+    assert asyncio.run(main()) == [200, 200]
+    log = capsys.readouterr().err
+    assert log.startswith("strands-decider-2b: decision took ")
+    assert log.endswith(" s, 35700 major page faults, 5120 MiB read from disk\n")
 
 
 def test_the_launcher_hooks_every_base_layer_before_it_serves() -> None:

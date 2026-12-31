@@ -22,7 +22,7 @@ this module's own globals, and ``_dependency_report_db``, ``_park_cause`` and
 
 The manager fields this module uses. Writes: ``_queue``. Reads: ``_admission``, ``_agents``,
 ``_await_lane_resume``, ``_fire_event``, ``_leave_startup``, ``_sessions``, ``_shutting_down``,
-``_taskq_note_stop_recovery``, ``_taskq_pump``, ``_yield_for_dependency``,
+``_taskq_note_stop_recovery``, ``_taskq_pump``, ``_touch_activity``, ``_yield_for_dependency``,
 ``dependency_coordinator_async``.
 """
 
@@ -411,7 +411,9 @@ async def _yield_for_dependency_impl(
         timeout=timeout,
         request=False,
     )
-    if not woke:
+    if woke:
+        await self._manager._touch_activity(info)
+    else:
         coordinator.forget(info.id)
         if info._wait_failed:
             logger.warning(

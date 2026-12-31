@@ -25,9 +25,13 @@ nothing here pulls the agent or ACP layers in.
 
 Nothing in this module OPENS a token file: the artifacts are stat-ed for
 presence and unlinked by name, so no credential material can enter the process
-through it. Deleting them is grant LIFECYCLE management rather than credential
-access, and it lives here for the same reason the layout does -- the disconnect
-handler is a fourth caller, and it cannot import ``connections.mint`` at all.
+through it. The one reader of the pair is :mod:`kiro_crew.mcp_grant_import`, which
+copies it into Kiro Crew's grant vault once per install that used Kiro CLI, read
+only and audited per file, through :func:`grant_artifact_paths`.
+
+Deleting them is grant LIFECYCLE management rather than credential access, and it
+lives here for the same reason the layout does -- the disconnect handler is a
+fourth caller, and it cannot import ``connections.mint`` at all.
 """
 
 from __future__ import annotations
@@ -49,7 +53,8 @@ logger = logging.getLogger(__name__)
 _KIRO_OAUTH_CACHE_RELATIVE = (".aws", "sso", "cache")
 _TOKEN_SUFFIX = ".token.json"
 _REGISTRATION_SUFFIX = ".registration.json"
-_DEFAULT_HTTPS_PORT = 443
+# Per scheme, as the Rust ``url`` crate omits them from an origin serialization.
+_DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
 # SEL label for the grant-presence stat, registered in
 # ``hooks._AUDIT_ONLY_READ_IDS``. Emitting with an unregistered id records nothing.
 # The value keeps its original spelling because that registry key is the contract,
@@ -85,10 +90,11 @@ def grant_key(mcp_url: str) -> str:
     """kiro-cli's cache key for ``mcp_url``.
 
     Mirrors ``mcp_client::oauth_util::compute_key``: sha256 over the URL's ASCII
-    origin serialization concatenated with its path. The default HTTPS port is
-    omitted and an empty path normalizes to ``/`` -- both are what the Rust
-    ``url`` crate does before hashing, and getting either wrong makes the key
-    miss, which reports a granted provider as ungranted.
+    origin serialization concatenated with its path. The scheme's default port
+    (80 for http, 443 for https) is omitted and an empty path normalizes to
+    ``/`` -- both are what the Rust ``url`` crate does before hashing, and
+    getting either wrong makes the key miss, which reports a granted provider
+    as ungranted.
     """
     parts = urlsplit(mcp_url)
     host = (parts.hostname or "").lower().encode("idna").decode("ascii")
@@ -97,8 +103,9 @@ def grant_key(mcp_url: str) -> str:
     # here also covers compressed and zone-qualified IPv6 literals.
     if ":" in host:
         host = f"[{host}]"
-    origin = f"{parts.scheme.lower()}://{host}"
-    if parts.port is not None and parts.port != _DEFAULT_HTTPS_PORT:
+    scheme = parts.scheme.lower()
+    origin = f"{scheme}://{host}"
+    if parts.port is not None and parts.port != _DEFAULT_PORTS.get(scheme):
         origin = f"{origin}:{parts.port}"
     return hashlib.sha256(f"{origin}{parts.path or '/'}".encode("utf-8")).hexdigest()
 
@@ -240,7 +247,8 @@ def revoke_local_grant(mcp_url: str, *, cache_dir: Path | None = None) -> list[s
     Grant LIFECYCLE management, not credential access: each artifact is removed
     with ``unlink`` and never opened, so no token or refresh-token byte can enter
     this process. That is the boundary this module keeps -- kiro-cli owns the OAuth
-    chain and its store, and the gateway may observe and delete but never read.
+    chain and its store, and this module may observe and delete but never read
+    (the once-per-install copy in :mod:`kiro_crew.mcp_grant_import` is the one reader).
 
     Deleting is what makes Disconnect mean something locally. Taking the entry
     out of the MCP config alone leaves a usable refresh token on disk, so a later
@@ -302,7 +310,7 @@ async def grant_observed(mcp_url: str, *, audit_absence: bool = False) -> bool |
       (``hooks.emit_internal_read_audit`` marks the event critical so it drains
       the queue and cannot be silently lost). It keeps the default.
     * The probe READS ONCE and renders the answer whichever way it comes out --
-      an absent grant is precisely what turns a row into "Sign-in required". That
+      an absent grant is precisely what turns a row into "Sign in needed". That
       negative is acted on as much as the positive, so the probe passes
       ``audit_absence=True`` and the access is recorded either way. The outcome
       word follows :func:`hooks.safe_read_file_internal`'s vocabulary:

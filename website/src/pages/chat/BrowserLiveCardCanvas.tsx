@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 
+import { isIosWebKit } from '../../lib/sideInsetRail'
 import { browserLiveStore } from '../../hooks/useBrowserLive'
 import { createImeLatch, type ImeLatch } from '../../hooks/useImeGuard'
 import { decodeJpeg, newestWinsPump } from '../../live/livePaint'
@@ -41,8 +42,7 @@ const PROXY_FILL = '\u200b'
 
 /** iOS reopens no keyboard for a focus outside a tap, so the proxy is not refocused there. */
 function isIOS(): boolean {
-  if (typeof navigator === 'undefined') return false
-  return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  return typeof navigator !== 'undefined' && isIosWebKit()
 }
 
 /** A touch-first device, whose keyboard the proxy raises only from a tap. */

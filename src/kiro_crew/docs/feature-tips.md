@@ -8,8 +8,10 @@ Kiro Crew can surface a compact feature tip while a chat turn is running, either
 - This one-per-turn choice is a frontend latch scoped by the slot key, slot incarnation when present, and raw `{turn_gen}:{turn}` identity. A non-provisional run becomes eligible only after the dashboard row confirms it is running. If that confirmed run starts without a raw identity, the frontend creates one stable fallback; the first raw identity aliases to it, a later changed identity opens a new scope, and a previously seen identity maps back to its already-used scope. Only an authoritative idle observation resets the slot instance. The latch adds no wire field and is not persisted across page loads.
 - The composer tip is an in-flow card in the composer's width wrapper: it takes real layout space and pushes the conversation upward instead of covering chat content.
 - The composer card does not fetch or display in temporary sessions, split view, or the embedded sessions view, and it yields to functional above-composer surfaces such as question cards, queued messages, folder suggestions, and active subagent or workflow progress.
-- Composer candidates include hand-authored actionable tips, generated tips, and a catalog fallback built from allowlisted feature docs. A background model call uses the local context to generate candidates; selection blends random exploration with weighted, newer-biased selection.
+- Composer candidates are the hand-authored actionable tips and a catalog fallback built from allowlisted feature docs. With `dashboard.tips_generated` on, tips a background model call wrote from the local context join them; it is off by default, so the card shows only hand-written tips and no such model call is made. Selection blends random exploration with weighted, newer-biased selection.
+- Each hand-written tip that has a page or setting to open carries a button for it; the two that have none (a chat-only script schedule and a terminal-installed service) show their text and doc link. The card opens from its one-line pill, and that first open of each tip is counted (`expanded`) so the step between seeing a tip and clicking it can be measured.
 - Hand-authored tips show in the dashboard's language: the tip card and the Settings tip list look up each tip's title, body and button label in the language catalog by tip id. A tip whose served text differs from the catalog's English shows as served.
+- A tip is picked at most twice per machine while another tip is eligible; the card then moves to tips you have not seen, the one most people click first. A fifth of installs, chosen by a fixed hash of the install id, keep the weighted-random pick so the change can be measured against them. `dashboard.tips_rotation: false` turns the rotation off for everyone. While the rotation picks, `dashboard.tips_explore_ratio` and `dashboard.tips_recency_decay` do not change which tip comes next (they still apply to the holdout, to `tips_rotation: false`, and to choosing among tips a contextual match found). A tip never picked on this install comes before one picked once, so a model-written tip with a new id comes before a hand-written tip picked once; among tips picked equally often, hand-written tips come first.
 - At most one composer tip is offered at a time. The same offered tip is returned until feedback clears it.
 - Displaying, acknowledging, dismissing, or snoozing a composer tip starts the card's cadence gate; the default minimum gap is six hours. The client also applies a 20-minute local display gate unless a shorter configured cadence applies.
 
@@ -32,6 +34,8 @@ While a turn runs, the "Thinking…" line can also show one short tip about a da
 | Settings → Chat → Discovery → Feature Tips | Turns Feature Tips off or back on. The toggle is disabled with an instance-config hint when `dashboard.tips_enabled` is false. |
 | Settings → Chat → Discovery → All tips | Lists every hand-written tip, including ones you dismissed, each with its own button to open its setting. Browsing it does not change which tip appears next. Empty when `dashboard.tips_enabled` is false. |
 | `dashboard.tips_enabled: false` in config | Instance-wide kill switch. |
+| `dashboard.tips_generated: true` in config | Lets tips the model wrote join the card's pool. Off by default. |
+| `dashboard.tips_rotation: false` in config | Picks card tips at random instead of rotating them. On by default. |
 | `dashboard.tips_contextual: true` in config | Picks the tip from what you just did instead of at random. Off by default. See below. |
 
 ## Contextual tips
@@ -44,7 +48,20 @@ The step reads fixed values the gateway already keeps (first-use times, days of 
 
 ## Privacy
 
-Tip generation reads local preferences, projects, and recent history, then uses the configured `dashboard.tips_model` (default `auto`) to generate candidates. The local `tips_state.json` file is written with owner-only permissions and contains generated tips plus their feedback state. Temporary sessions do not fetch or display memory-personalized tips.
+With `dashboard.tips_generated` on, tip generation reads local preferences, projects, and recent history, then uses the configured `dashboard.tips_model` (default `auto`) to generate candidates. The local `tips_state.json` file is written with owner-only permissions and contains generated tips plus their feedback state. Temporary sessions do not fetch or display memory-personalized tips.
+
+With usage data on, each install also sends one count a day naming its rotation arm (`kirocrew.tips.arm`: `treatment`, `holdout` or `other`). The arm is worked out on the machine from its install id, and the count carries no more identity than the other usage counts.
+
+## Regenerating the tip order
+
+`data/tips_rank.json` lists tip ids, best first, and the rotation reads only that order. It was built from the tip reaction counts (`kirocrew.tips.feedback`) of 14 days, one row per tip:
+
+1. `shown` is the number of machines that had a `shown` reaction for the tip, and `clicked` is the number that had an `ack` reaction for it (the tip's button or doc link; only those send `ack`).
+2. `P0` is the overall rate, the sum of `clicked` over the sum of `shown` across the listed tips, and `W` is the mean `shown` per tip.
+3. The rate is `(clicked + W * P0) / (shown + W)`, so a tip with a handful of clicks is pulled toward the mean instead of ranked on noise.
+4. Tips are sorted by rate, highest first, ties by id. A tip that had no button during the window, or that the window never showed, is left out: its old rate says nothing about it now, and the rotation ranks an unlisted tip in the middle.
+
+Rerun the same steps on a fresh window when tips gain buttons or the list grows, and replace the file as a whole.
 
 ## Configuration
 
@@ -56,7 +73,9 @@ dashboard:
   tips_recency_decay: 0.6     # newer-tip weighting
   tips_model: auto            # model for candidate generation
   tips_explore_ratio: 0.2     # random-selection probability
+  tips_rotation: true         # at most two picks per tip, then tips not yet seen
   tips_contextual: false      # pick the tip from what you just did
+  tips_generated: false       # let model-written tips join the card's pool
 ```
 
 See [Configuration Reference](configuration.md) for the full list.

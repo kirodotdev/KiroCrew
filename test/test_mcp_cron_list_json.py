@@ -89,6 +89,16 @@ class TestShape:
         assert rec["persistent_session"] is False
         assert rec["mode"] == "agent"
 
+    def test_a_record_says_when_the_job_last_ran_and_how_it_ended(self) -> None:
+        jobs = [_job(last_run_ts=1_700_000_000.5, last_status="error"), _job(id="j2")]
+        ran, never = json.loads(_call(jobs))["jobs"]
+        assert (ran["last_run_ts"], ran["last_status"]) == (1_700_000_000.5, "error")
+        assert never["last_run_ts"] is None and never["last_status"] is None
+
+    def test_an_oversized_stored_status_does_not_cut_the_document(self) -> None:
+        out = _call([_job(last_status="x" * 200_000)])
+        assert len(out) < 10_000 and json.loads(out)["jobs"][0]["last_status"] == "x" * 80
+
     def test_mode_names_the_dispatch_shape(self) -> None:
         out = json.loads(_call([_job(script="crons/f.py:run", message="")]))
         assert out["jobs"][0]["mode"] == "script"

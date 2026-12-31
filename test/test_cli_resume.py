@@ -8,6 +8,7 @@ each form sends, and that the last-stop record is only ever read.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import urllib.error
 from unittest.mock import MagicMock, patch
@@ -262,7 +263,9 @@ def test_resume_with_nothing_recorded_says_so_and_asks_no_gateway(stop_record, m
     cli_resume.resume_cmd(_args())
 
     assert gateway.pressed == []
-    assert "nothing to resume" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "nothing to resume" in out
+    assert "only waited for a sub-agent or a background job is not resumed" in out
 
 
 def test_all_presses_resume_all_with_crew_mode(stop_record, monkeypatch):
@@ -434,6 +437,30 @@ def test_kirocrew_restart_names_kirocrew_resume_and_never_presses_it(
         assert "were cut by the stop" not in out
     assert gateway.events == []
     assert restart_resume.read_last_stop() == recorded
+
+
+@pytest.mark.parametrize(
+    "record",
+    [{"names": ["cut-a", "cut-b"], "build": "0.0.1"}, ["cut-a", "cut-b"]],
+    ids=["another-build", "no-build"],
+)
+def test_after_an_update_the_restart_says_the_chats_resume_by_themselves(
+    record, stop_record, monkeypatch, capsys
+):
+    """The new gateway may have marked the record already; the build alone decides."""
+    from kiro_crew import cli_server_restart
+
+    if isinstance(record, dict):
+        record = {**record, "boot_seen": True}
+    stop_record.write_text(json.dumps(record), encoding="utf-8")
+    os.utime(stop_record, (RESTART_BEGAN, RESTART_BEGAN))
+
+    cli_server_restart._print_resume_hint(RESTART_BEGAN, None, 4321)
+
+    assert capsys.readouterr().out.splitlines() == [
+        "   2 chat(s) were cut by the stop. After an update they resume by themselves.",
+        "   If one does not, run: kirocrew resume",
+    ]
 
 
 def test_kirocrew_restart_prints_no_hint_for_a_record_an_earlier_stop_wrote(

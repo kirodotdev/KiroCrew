@@ -391,9 +391,13 @@ class TestEmptyResponseRetry:
         client.stream = _stream
         client.stream_command = _stream
 
-        with patch(
-            "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
-            new=AsyncMock(return_value=False),
+        with (
+            patch(
+                "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
+                new=AsyncMock(return_value=False),
+            ),
+            # The gateway grant, which ``yolo_reaches`` reads from the grant itself.
+            patch("kiro_crew.safety_override.SafetyOverride.has_grant", return_value=True),
         ):
             await _run_chat(
                 state,

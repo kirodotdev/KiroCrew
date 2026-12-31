@@ -32,6 +32,12 @@ import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
 
 vi.mock('../api/client')
+const artifactsDefault = api.artifacts
+beforeEach(() => {
+  vi.mocked(api).artifacts = artifactsDefault
+  vi.mocked(api.artifacts).mockReset()
+})
+
 // The library browse layout this suite pins (root gallery, folder cards) ships
 // on a phone; a desktop opens on Home with the side list instead.
 vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => true }))
@@ -59,7 +65,7 @@ const FOLDERS = [
 const NEGATIVE_X_MARGIN = /(^|\s|:)-m[xrl]-/
 
 async function renderVirtualized() {
-  vi.mocked(api).artifacts = vi.fn().mockResolvedValue({
+  vi.mocked(api.artifacts).mockResolvedValue({
     artifacts: Array.from({ length: VIRTUALIZE_AT + 5 }, (_, i) => artifact(i)),
   })
   vi.mocked(api).artifactFolders = vi.fn().mockResolvedValue({ folders: FOLDERS })

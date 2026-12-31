@@ -36,7 +36,7 @@ const mockCtx = {
     oscillators.push(o)
     return o
   },
-  createGain: () => ({ gain: { setValueCurveAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, disconnect() {} }),
+  createGain: () => ({ gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, disconnect() {} }),
 }
 ;(window as unknown as { AudioContext: unknown }).AudioContext = function () { return mockCtx }
 

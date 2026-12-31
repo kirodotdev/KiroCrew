@@ -2,16 +2,17 @@
 
 ``get_episodic_list`` pages the active episodes for the dashboard with an optional literal
 text and tag search (a member store lists them from ``memory_items`` with their carve
-columns). ``list_by_facets`` and ``count_by_facet`` page and count a crew store's carve and
-refuse a V1 store (``_require_facets``), ``attach_export_facets`` copies a named V1
-store's facets onto the rows its export read, and ``memory_stats`` reports the row counts
-the dashboard shows. Every read goes through the store's locked fetch helpers.
+columns), or by id for a memory move. ``list_by_facets`` and ``count_by_facet`` page and
+count a crew store's carve and refuse a V1 store (``_require_facets``),
+``attach_export_facets`` copies a named V1 store's facets onto the rows its export read,
+and ``memory_stats`` reports the row counts the dashboard shows. Every read goes through
+the store's locked fetch helpers.
 
 ``get_episodic_list`` names ``memory_items``, a relation only the crew lineage has, which
 the composition contract keeps out of ``vector_memory_runtime``, so the module lives beside
 the facade. The functions are bound on ``VectorMemoryStore`` as the class attributes of the
-same name and take the store as ``self``. Store fields read: ``_db_lock``, ``_lineage`` and
-``_faiss_id_map``.
+same name and take the store as ``self``. Store fields read: ``_db_lock``, ``_lineage``,
+``_faiss_id_map``, ``_epi_rel`` and ``_epi_guard``.
 """
 
 from __future__ import annotations
@@ -36,8 +37,18 @@ def get_episodic_list(
     tag_filter: list[str] | None = None,
     *,
     q: str = "",
+    after_id: str | bytes | None = None,
 ) -> list[dict]:
-    """Active episodes, with optional literal text/tag search before pagination."""
+    """Active episodes, newest first, with optional literal text/tag search before pagination.
+
+    ``after_id`` reads in ``id`` order instead, only the episodes whose id sorts after it
+    (``""`` reads from the first; an id stored as a BLOB is passed as ``bytes``): a keyset
+    page for a reader that resumes between pages (a memory move), since a new episode
+    takes the front of the newest-first order while an id never changes. It reads the
+    writable relation with ``+is_deleted`` and
+    ``+kind``, so SQLite walks the id index and stops at ``limit`` instead of sorting
+    every episode.
+    """
     query = _text_scoring._normalize_memory_search_query(q)
     tag_params: tuple[object, ...]
     if tag_filter:
@@ -47,20 +58,30 @@ def get_episodic_list(
     else:
         tag_conds = ""
         tag_params = ()
-    columns = "id, conversation_id, text, tags, importance, created_at, last_accessed_at"
-    relation = "episodic_memories"
-    if self.algorithm_version == "v2":
-        columns += ", source, scope, surface, crew, session_key, derived_from"
-        relation = "memory_items"
-        tag_conds = " AND kind = 'episode'" + tag_conds
     if query:
         tag_conds += " AND (memory_text_contains(text, ?, 0) OR memory_text_contains(tags, ?, 1))"
         tag_params += (query, query)
-    sql = (
-        f"SELECT {columns} FROM {relation} WHERE is_deleted = 0{tag_conds} "
-        "ORDER BY created_at DESC, id LIMIT ? OFFSET ?"
-    )
-    params = (*tag_params, limit, offset)
+    columns = "id, conversation_id, text, tags, importance, created_at, last_accessed_at"
+    relation, kind = "episodic_memories", ""
+    if self.algorithm_version == "v2":
+        columns += ", source, scope, surface, crew, session_key, derived_from"
+        relation, kind = "memory_items", " AND kind = 'episode'"
+    if after_id is None:
+        sql = (
+            f"SELECT {columns} FROM {relation} WHERE is_deleted = 0{kind}{tag_conds} "
+            "ORDER BY created_at DESC, id LIMIT ? OFFSET ?"
+        )
+        params = (*tag_params, limit, offset)
+    else:
+        # ``""`` sets no bound, so a legacy episode whose id is empty is read too; an
+        # empty BLOB id (``b""``) bounds the read like any other id.
+        bound, bound_params = ("", ()) if after_id == "" else (" AND id > ?", (after_id,))
+        sql = (
+            f"SELECT {columns} FROM {self._epi_rel} "
+            f"WHERE +is_deleted = 0{self._epi_guard.replace(' kind ', ' +kind ')}{tag_conds}"
+            f"{bound} ORDER BY id LIMIT ? OFFSET ?"
+        )
+        params = (*tag_params, *bound_params, limit, offset)
     if query:
         with self._db_lock:
             self.db.create_function(

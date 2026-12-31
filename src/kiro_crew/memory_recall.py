@@ -43,11 +43,24 @@ def context_line_head(row: dict, *, episodic: bool) -> str:
 
     A fact is dated by ``updated_at`` (when its current value was set), an episode by
     ``created_at``, so two facts stating one rule with different values read apart.
+    A row the recall route tagged carries its memory's short ``version`` after the id
+    (``[memory:<id>@ab12]``), which ``memory_rate`` checks.
     """
+    ref = f"{row['id']}{version_suffix(row)}"
     written = row.get("created_at" if episodic else "updated_at")
     if isinstance(written, str) and _ISO_DATE.match(written):
-        return f"[memory:{row['id']}] (recorded {written[:10]}) "
-    return f"[memory:{row['id']}] "
+        return f"[memory:{ref}] (recorded {written[:10]}) "
+    return f"[memory:{ref}] "
+
+
+def version_suffix(row: dict) -> str:
+    """``@<version>`` for a row tagged with its memory's short version, else ``""``."""
+    from kiro_crew.memory_verdicts import VERSION_CHARS
+
+    tag = row.get("version")
+    if isinstance(tag, str) and len(tag) == VERSION_CHARS and tag.isalnum():
+        return f"@{tag}"
+    return ""
 
 
 def recall_terms(text: str, *, marked_words: bool = True) -> frozenset[str]:
@@ -80,6 +93,29 @@ def _without_filler(text: str) -> str:
         text,
         flags=re.IGNORECASE,
     )
+
+
+def rows_with_text(conn: Any, query: str, limit: int) -> list[dict]:
+    """The plain search's second look, for a *query* with a letter or digit that is
+    not ASCII: the rows whose text holds each of its words, newest path first.
+
+    ``unicode61`` takes an unbroken run of Chinese or Japanese for one word, so a word
+    inside a sentence is no term of the index. A word is what stands between spaces, as
+    typed: nothing is parted at punctuation, folded or normalized.
+    """
+    if not any(char.isalnum() and not char.isascii() for char in query):
+        return []
+    words = query.split()
+    holds = " AND ".join(["instr(lower(content), lower(?)) > 0"] * len(words))
+    # The piece shown is cut around the first word that is not ASCII, the likely one inside
+    # a sentence: an English word beside it can stand far off.
+    shown = min(words, key=str.isascii)
+    rows = conn.execute(
+        "SELECT path, substr(content, max(1, instr(lower(content), lower(?)) - 60), 160) "
+        f"FROM memory_fts WHERE {holds} ORDER BY path DESC LIMIT ?",
+        (shown, *words, limit),
+    )
+    return [{"path": path, "snippet": snippet, "rank": 0.0} for path, snippet in rows]
 
 
 def v2_operating_point(
@@ -226,8 +262,9 @@ def _model_recall_payload(payload: dict) -> dict:
     result = {key: value for key, value in payload.items() if not key.endswith("_preview")}
     retrieval = dict(result.get("retrieval") or {})
     for kind in ("facts", "episodes"):
+        # The version is in the row's context line already.
         retrieval[kind] = [
-            {key: value for key, value in row.items() if key not in {"snippet", "text"}}
+            {key: value for key, value in row.items() if key not in {"snippet", "text", "version"}}
             for row in retrieval.get(kind, [])
         ]
     result["retrieval"] = retrieval

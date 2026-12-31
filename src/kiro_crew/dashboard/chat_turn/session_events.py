@@ -42,6 +42,9 @@ if TYPE_CHECKING:
         save_slot_off_loop,
         sel,
     )
+    from kiro_crew.dashboard.chat_turn.background_compaction import (
+        _drop_background_summary,
+    )
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_repeat_loop_notice
     from kiro_crew.dashboard.chat_turn.segment_flush import (
         _TOOL_GROUP_ROLES,
@@ -74,6 +77,18 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
     slot = turn.slot
     state = turn.state
     logger.debug("Main loop: compaction event text=%r", event.text)
+    if event.text in ("completed", "failed"):
+        # The compaction's end settles the proven notice the output after it
+        # dropped. The runner settles the held ones before a synthesized end
+        # (``stream_chunks._settle_held_before``).
+        turn._notice_dropped = None
+    if event.text in ("completed", "failed") and not event.synthesized:
+        # A reported end is also the end of the notices held for it and after
+        # it, so its card stands for them.
+        turn._notices_held.clear()
+        turn._compaction_end_seen = True
+    elif event.text == "started":
+        turn._compaction_end_seen = False
     # A harness that compacts on its own runs the summary inside this prompt; a
     # responsive send's cancel would abort it, so the send waits until a terminal.
     harness = getattr(turn.client, "harness_managed_compaction_backend", None)
@@ -101,8 +116,8 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
     # appended. _broadcast_compaction_result appends an `assistant`
     # notice row, and _flush_segment's cleanup walks back only to the
     # first non-chunk/non-tool row — so flushing after the notice
-    # would stop at it and strand this segment's chunk rows as a
-    # duplicate in-memory bubble. Any text streamed before the terminal
+    # would stop at it and put this segment's reply below the
+    # notice. Any text streamed before the terminal
     # is finalized here: a harness that compacts on its own can do so
     # AFTER the model answered (KAS streams the reply, then summarizes,
     # then its own continuation says the request is done), so that text
@@ -125,7 +140,9 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
         )
         turn._compaction_dropped_leak = _compaction_dropped_leak
         _flush_text_stream(turn)
-        _flush_segment(state, slot, turn.assistant_text, broadcast=False)
+        answered = turn._answer_before_notice
+        turn._answer_before_notice = False
+        _flush_segment(state, slot, turn.assistant_text, broadcast=False, answered=answered)
         turn.assistant_text = ""
         turn._deferred_cut_text = ""
         _turn_flushed_visible_text = True
@@ -137,6 +154,8 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
         if event.text == "completed":
             _compaction_completed = True
             turn._compaction_completed = _compaction_completed
+            # The session's history changed under its background summary.
+            _drop_background_summary(turn.session_key, "kas_compacted_first")
             _restore_skills_context_after_compaction(turn)
             # The rest of this turn runs on the summary: send the session's
             # pinned memory now, not only on the next prompt. Scheduled, so this
@@ -307,8 +326,11 @@ async def _keep_cleared_turns(turn: _ChatTurn) -> None:
     # the next flush, as do the rows that arrived during the save. The other
     # writers' lines the prefix cache holds are disk lines and positions too,
     # read off it before the fold drops it; beside a row that stays, they keep
-    # every row in the window for the next flush.
-    folded = min(evicted, slot._disk_window_len)
+    # every row in the window for the next flush. The "not saved" row stays too: it
+    # is in no file, and it is as true after the clear.
+    from kiro_crew.dashboard import unsaved_notice
+
+    folded = min(evicted, slot._disk_window_len, unsaved_notice.row_index(slot))
     kept = len(slot.messages) - folded
     cache = slot._frozen_prefix_cache
     foreign = len(cache[4]) if cache is not None else 0
@@ -735,8 +757,8 @@ def _on_harness_notice(turn: _ChatTurn, event) -> bool:
     not the turn's output and counts as nothing.
 
     A row lands between text segments only. One appended while a segment is open
-    would end up above the segment's reply and strand its chunk rows, because
-    ``_flush_segment`` walks back only to the first other row; so it is held, and
+    would end up above the segment's reply, because ``_flush_segment``
+    walks back only to the first other row; so it is held, and
     appended with the next notice that lands between segments, or after the reply's
     last segment (``_finish_harness_notices``).
     """
@@ -746,13 +768,21 @@ def _on_harness_notice(turn: _ChatTurn, event) -> bool:
         return False
     if notice.kind == NOTICE_KIND_ADAPTER:
         turn._produced_visible_output = True
-    if len(turn._held_harness_notices) < MAX_HELD_HARNESS_NOTICES:
-        turn._held_harness_notices.append(row)
+    _hold_notice_row(turn, *row)
+    return True
+
+
+def _hold_notice_row(turn: _ChatTurn, content: str, meta: dict[str, Any] | None = None) -> bool:
+    """Append a mid-turn notice row between reply segments, held while one is open
+    (see :func:`_on_harness_notice`). False when the full held rows refused it."""
+    held = len(turn._held_harness_notices) < MAX_HELD_HARNESS_NOTICES
+    if held:
+        turn._held_harness_notices.append((content, meta))
     else:
         turn._held_harness_notices_dropped += 1
     if not _segment_open(turn):
         _release_harness_notices(turn)
-    return True
+    return held
 
 
 def _finish_harness_notices(turn: _ChatTurn) -> None:
@@ -798,13 +828,17 @@ async def _disarming_first_event_notice(
     A stream that fails or ends before its first event leaves the loop for a
     recovery arm that can wait for a backoff longer than the notice's wait. The
     stream did not stay silent there, so the notice must not land in that wait:
-    this ``finally`` runs before the error or the end reaches the runner.
+    this ``finally`` runs before the error or the end reaches the runner. It closes
+    *events* too, for a runner that leaves this stream early (``_close_event_stream``).
     """
     try:
         async for event in events:
             yield event
     finally:
         _disarm_first_event_notice(turn)
+        close = getattr(events, "aclose", None)
+        if close is not None:
+            await close()
 
 
 def _disarm_first_event_notice(turn: _ChatTurn) -> None:

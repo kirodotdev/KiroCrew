@@ -148,11 +148,14 @@ def _export_format(request: web.Request) -> str:
 
     An unrecognised value falls back rather than erroring. The format is a
     presentation choice and both renderings pass the same guards and carry the
-    same egress redaction — the assistant turns, the title and the provenance
-    paths are scrubbed, and user turns are written verbatim in both — but
-    Markdown never includes Layer B while JSON may include unredacted Layer B
-    after the operator's explicit opt-in, so a typo costs the caller a re-click
-    without weakening either format's privacy contract.
+    same egress redaction — the title and the provenance ``workspace`` and
+    ``project`` get the credential redaction and the local-path scrub, assistant
+    and injected turn bodies get the credential redaction only, so a local path
+    written there stays, the login in it included, and user turns are written
+    verbatim in both — but Markdown never includes Layer B while JSON may
+    include unredacted Layer B after the operator's explicit opt-in, so a typo
+    costs the caller a re-click without weakening either format's privacy
+    contract.
     """
     raw = request.query.get("format", "").strip().lower()
     return _FORMAT_MARKDOWN if raw == "md" else _FORMAT_JSON

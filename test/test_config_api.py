@@ -808,6 +808,7 @@ class TestDefaultAgentGuard:
                 assert got == {
                     "default_agent": "default",
                     "default_template": "atlas",
+                    "default_template_stamp": "atlas",
                     "overridden": False,
                 }
             assert default_template(KiroCrewConfig.load()) == "atlas"
@@ -846,6 +847,7 @@ class TestDefaultAgentGuard:
         expected = {
             "default_agent": "default",
             "default_template": "pinned",
+            "default_template_stamp": "pinned",
             "overridden": True,
         }
         if owner:
@@ -877,8 +879,39 @@ class TestDefaultAgentGuard:
         assert body == {
             "default_agent": "default",
             "default_template": "kirocrew",
+            "default_template_stamp": "kirocrew",
             "overridden": False,
         }
+
+    @pytest.mark.asyncio
+    async def test_get_answers_the_declared_name_a_stem_default_is_stamped_with(
+        self, tmp_path: Path
+    ) -> None:
+        """`agent.default_agent` may spell a spec's file stem; an agent-less slot
+        is stamped with the name that spec declares, so the readout carries both."""
+        cfg = _seed_config()
+        cfg.setdefault("agent", {})["default_agent"] = "KiroPkg-captain"
+        tmp = tmp_path / "config.json"
+        tmp.write_text(json.dumps(cfg), encoding="utf-8")
+        local = tmp_path / "config.local.json"
+        declared = {"KiroPkg-captain": "captain"}
+        with (
+            unittest.mock.patch("kiro_crew.config.loader.config_path", return_value=tmp),
+            unittest.mock.patch("kiro_crew.config.loader.config_local_path", return_value=local),
+            unittest.mock.patch(
+                "kiro_crew.dashboard.handlers.agents.config_local_path", return_value=local
+            ),
+            unittest.mock.patch(
+                "kiro_crew.dashboard.handlers.agents.dispatch_kiro_agent",
+                side_effect=lambda name: declared.get(name, name),
+            ),
+        ):
+            async with TestClient(TestServer(self._default_agent_app())) as client:
+                body = await (await client.get("/api/config/default-agent")).json()
+        assert (body["default_template"], body["default_template_stamp"]) == (
+            "KiroPkg-captain",
+            "captain",
+        )
 
     @pytest.mark.asyncio
     async def test_template_namespace_wins_over_a_same_name_alias(self, tmp_path: Path) -> None:

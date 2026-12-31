@@ -71,7 +71,8 @@ type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & StagedGrantRows &
   installedVersion?: string
   enabled?: boolean
   sessionApprovalConsentPending?: boolean
-  approvedGrants?: { api?: string[]; events?: string[]; bots?: string[] }
+  /** The stored approvals, by family; a family with no entry may be absent. */
+  approvedGrants?: { api?: string[]; events?: string[]; bots?: string[]; [family: string]: string[] | undefined }
   linkPreviewGrant?: LinkPreviewGrantRow
   messageActionGrant?: MessageActionGrantRow
   linkOpenGrant?: LinkOpenGrantRow
@@ -87,8 +88,6 @@ type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & StagedGrantRows &
   origin?: string     // "builtin" | "registry" | "local" | "external"
   resources?: string  // "gateway" | "app"
   lifecycle?: string  // "gateway" | "app" | "locked"
-  /** Set when the gateway skipped this built-in app at boot; see `InstalledApp.unavailable`. */
-  unavailable?: { reason: string }
   // Platform
   platform?: { os?: string[]; installMode?: string; clientInstall?: { shell?: string; postInstall?: string }
     // Set when the app's UI needs the Electron shell (native windows,
@@ -132,6 +131,10 @@ interface AppPermissions {
   pods?: boolean
   /** `permissions.pullRequests`: reads of a pull request and its checks under the owner's code site sign-in. */
   pullRequests?: boolean
+  /** `permissions.hosts`: its own remote hosts, launched and removed inside the owner's limits. */
+  hosts?: boolean
+  /** `permissions.webhookConnections`: webhook tokens for its own Bots and chats. */
+  webhookConnections?: boolean
   /** `permissions.awsCli`: the AWS CLI operations it runs with the person's profiles. */
   awsCli?: string[]
   /** `permissions.hostData`: the gateway's own records it reads or edits (profiles, artifacts). */
@@ -193,6 +196,8 @@ interface AppManifest {
   permissions?: AppPermissions
   /** The manifest `agentTools` block, as written: the install card lists its tools. */
   agentTools?: unknown
+  /** The manifest `ownerActions` block, as written: the install card lists its kinds. */
+  ownerActions?: unknown
   /** The manifest `ownerCeilings` block: the settings only the owner changes, on this page. */
   ownerCeilings?: unknown
   minKiroCrewVersion?: string

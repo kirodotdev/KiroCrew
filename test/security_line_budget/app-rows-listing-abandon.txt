@@ -1,0 +1,16 @@
++57
+An app-row listing that missed its deadline stayed the one listing in flight with no end
+of its own, so a listing that never returned kept refusing the path checks that take the
+listing from the pool (those with no listing from the last second to reuse) until the
+gateway restarted or recorded an app install, update or uninstall.
+`paths_targets._listed_rows` now records when a listing started and abandons one still
+in flight after `_APP_ROWS_ABANDON_SECS` (four listing deadlines), logging one warning
+that names it; the next such check lists afresh within its own deadline. A listing is not
+abandoned while the one abandoned before it still runs, so abandoning holds at most one
+more thread per kind, and `executors.path_resolve_executor` gives its pool's submit side
+one spare worker per kind (`SubprocessPoolExecutor`'s `submit_workers`), so within one data
+home and declarations generation a wedged kind never leaves it fewer free workers than
+before. The facade in `paths.py` lists the new constant.
+`_AppRowsListing` and its `_Listed` type move whole into a new owner, `paths_app_rows.py`
+(58 lines with its module docstring and imports), so `paths_targets.py` stays under its
+1,600-line working target; the facade lists the new owner.

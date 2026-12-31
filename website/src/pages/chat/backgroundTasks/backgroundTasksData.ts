@@ -8,12 +8,8 @@
  * and `background_wake_state` sets when the gateway resumes starting turns for
  * finished tasks. Nothing is polled.
  *
- * The surface is gated twice, both fail closed. The read runs only while the
- * `kas_background_jobs` Feature Preview reads on in this browser (its cache is
- * filled from the gateway config), so a gateway that has no such route never
- * receives it. And every surface renders only when the list answers
- * `enabled: true`. With either off the chat is drawn as it is without the
- * feature.
+ * Every surface renders only when the list answers `enabled: true`; off, the
+ * chat is drawn as it is without the feature.
  */
 import { useCallback, useContext, useMemo, useSyncExternalStore } from 'react'
 import { QueryClientContext, keepPreviousData, useQuery, type QueryClient } from '@tanstack/react-query'
@@ -24,21 +20,21 @@ import type {
   BackgroundTask, BackgroundTaskActions, BackgroundTaskList, BackgroundTaskOutput, BackgroundTaskStatus, BackgroundTaskStopReason,
 } from '../../../api/client/backgroundTasks'
 import { registerModuleStateReset } from '../../../lib/moduleStateReset'
-import { useBackgroundTasksPreview } from './preview'
 import type { ChatMessage } from '../../../types'
 import type { LiveWake, WakeOrigin } from './wakeRows'
 
-export { BACKGROUND_TASKS_PREVIEW_KEY, useBackgroundTasksPreview } from './preview'
 
-
-/** The most records kept per chat, as the gateway keeps. */
+/** The most records kept per chat, as the gateway keeps: a running KAS job's record
+ *  is never dropped (its Stop is there), and every other record shares what is left.
+ *  The gateway's rule (`agent_sdk/background_tasks._trim`) reads each record's own
+ *  backend, so this does too. */
 const MAX_TASKS = 100
 
 const STATUSES: ReadonlySet<string> = new Set<BackgroundTaskStatus>([
   'running', 'completed', 'failed', 'cancelled', 'timed_out', 'outcome_unknown', 'detached', 'stopped',
 ])
 const STOP_REASONS: ReadonlySet<string> = new Set<BackgroundTaskStopReason>([
-  'user', 'model', 'session_close', 'shutdown', 'memory_watchdog', 'trust_expired',
+  'user', 'model', 'session_close', 'shutdown', 'memory_watchdog', 'trust_expired', 'time_limit', 'run_deadline',
 ])
 const KINDS: ReadonlySet<string> = new Set(['shell', 'subagent', 'tool'])
 
@@ -98,6 +94,15 @@ function sortTasks(tasks: BackgroundTask[]): BackgroundTask[] {
   return [...tasks].sort((a, b) => newestFirst(a.started_at, b.started_at))
 }
 
+const isRunningKasJob = (t: BackgroundTask) => t.status === 'running' && t.backend === 'kas'
+
+/** Newest first: every running KAS job, and the newest other records up to what is
+ *  left of {@link MAX_TASKS}. */
+function keptTasks(tasks: BackgroundTask[]): BackgroundTask[] {
+  let room = Math.max(0, MAX_TASKS - tasks.filter(isRunningKasJob).length)
+  return sortTasks(tasks).filter(t => isRunningKasJob(t) || room-- > 0)
+}
+
 /** The list response, or a disabled list when the body is not one. */
 export function parseBackgroundTaskList(raw: unknown, slot: string): BackgroundTaskList {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
@@ -111,7 +116,7 @@ export function parseBackgroundTaskList(raw: unknown, slot: string): BackgroundT
     enabled,
     backend: str(r.backend),
     actions: enabled ? { cancel: a.cancel === true, move: a.move === true, output: a.output === true } : NO_ACTIONS,
-    tasks: sortTasks(tasks).slice(0, MAX_TASKS),
+    tasks: keptTasks(tasks),
     wake_paused_until: enabled ? str(r.wake_paused_until) : null,
   }
 }
@@ -121,7 +126,7 @@ export function parseBackgroundTaskList(raw: unknown, slot: string): BackgroundT
 export function withTaskUpdate(list: BackgroundTaskList | undefined, task: BackgroundTask): BackgroundTaskList | undefined {
   if (!list || !list.enabled) return list
   const rest = list.tasks.filter(t => t.id !== task.id)
-  return { ...list, tasks: sortTasks([task, ...rest]).slice(0, MAX_TASKS) }
+  return { ...list, tasks: keptTasks([task, ...rest]) }
 }
 
 /** Read the list again once no read of it is in flight. A read already on its
@@ -178,25 +183,25 @@ function subscribeWakeTurns(l: () => void) {
   return () => { wakeTurnListeners.delete(l) }
 }
 
-/** The wake turn announced for *slot* and not yet ended, while the preview is on. */
+/** The wake turn announced for *slot* and not yet ended. */
 export function useLiveWakeTurn(slot: string | null | undefined): LiveWake | null {
-  const preview = useBackgroundTasksPreview()
   const wake = useSyncExternalStore(subscribeWakeTurns, () => (slot ? wakeTurns.get(slot) ?? null : null))
   // The reason is read now, not when the message came: the chat's task list
   // may load after it, and then says whether the task still runs.
   const list = useCachedBackgroundTasks(slot)
-  const reason = liveWakeOrigin(list ?? undefined, wake?.origin.taskId ?? null).reason
+  const reason = wake?.stated ? wake.origin.reason : liveWakeOrigin(list ?? undefined, wake?.origin.taskId ?? null).reason
   return useMemo(
-    () => (preview && wake ? (wake.origin.reason === reason ? wake : { ...wake, origin: { ...wake.origin, reason } }) : null),
-    [preview, wake, reason],
+    () => (wake ? (wake.origin.reason === reason ? wake : { ...wake, origin: { ...wake.origin, reason } }) : null),
+    [wake, reason],
   )
 }
 
 registerModuleStateReset(() => { wakeTurns.clear(); for (const l of wakeTurnListeners) l() })
 
-/** The wake turn `background_wake_turn` announced. Its payload names the task
- *  but not why the turn began: a task still running means a check-in, else
- *  the task ended. The reply's own origin takes over once it arrives. */
+/** The wake turn `background_wake_turn` announced. A check-in's payload says
+ *  so (`reason`); an older gateway's names only the task: a task still running
+ *  means a check-in, else the task ended. The reply's own origin takes over
+ *  once it arrives. */
 function liveWakeOrigin(list: BackgroundTaskList | undefined, taskId: string | null): WakeOrigin {
   const task = taskId && list?.enabled ? list.tasks.find(t => t.id === taskId) : undefined
   return { reason: task && task.status === 'running' ? 'check_in' : 'job_end', taskId, credits: null }
@@ -219,8 +224,12 @@ export function applyBackgroundTaskMessage(queryClient: QueryClient, type: strin
   if (type === 'background_wake_turn') {
     // *rows*: the chat's transcript as the dashboard holds it now. The turn's
     // rows are the ones that come after, so no earlier row's state decides it.
+    const stated = d.reason === 'check_in'
     setWakeTurn(slot, {
-      origin: liveWakeOrigin(queryClient.getQueryData<BackgroundTaskList>(key), str(d.task_id)),
+      origin: stated
+        ? { reason: 'check_in', taskId: str(d.task_id), credits: null }
+        : liveWakeOrigin(queryClient.getQueryData<BackgroundTaskList>(key), str(d.task_id)),
+      stated,
       afterTs: rows.length ? rows[rows.length - 1].ts ?? null : null,
     })
     return true
@@ -273,10 +282,9 @@ export function useBackgroundTasks(slot: string | null | undefined): BackgroundT
   return useBackgroundTasksRead(slot).list
 }
 
-/** The list, and whether its read failed while the preview is on: a failed
- *  read is not a feature that is off, and the side panel says which it is. */
+/** The list, and whether its read failed: a failed read is not a feature
+ *  that is off, and the side panel says which it is. */
 export function useBackgroundTasksRead(slot: string | null | undefined): { list: BackgroundTaskList | null; failed: boolean; refetch: () => void } {
-  const preview = useBackgroundTasksPreview()
   const client = useBgQueryClient()
   const { data, isError, refetch } = useQuery({
     queryKey: backgroundTasksKey(slot ?? ''),
@@ -290,13 +298,13 @@ export function useBackgroundTasksRead(slot: string | null | undefined): { list:
         throw e
       }
     },
-    enabled: preview && !!slot,
+    enabled: !!slot,
     staleTime: Infinity,
     retry: false,
   }, client)
   return {
-    list: preview && data?.enabled ? data : null,
-    failed: preview && !!slot && isError,
+    list: data?.enabled ? data : null,
+    failed: !!slot && isError,
     refetch: () => { void refetch() },
   }
 }
@@ -307,11 +315,10 @@ export function useBackgroundTasksRead(slot: string | null | undefined): { list:
  *  transcript, is what reads the list. */
 function useCachedBackgroundTasks(slot: string | null | undefined): BackgroundTaskList | null {
   const client = useBgQueryClient()
-  const preview = useBackgroundTasksPreview()
   const key = slot ?? ''
   const subscribe = useCallback((cb: () => void) => client.getQueryCache().subscribe(cb), [client])
   const data = useSyncExternalStore(subscribe, () => (key ? client.getQueryData<BackgroundTaskList>(backgroundTasksKey(key)) : undefined))
-  return preview && data?.enabled ? data : null
+  return data?.enabled ? data : null
 }
 
 /** The task a tool row started, when the feature is on for its chat. */

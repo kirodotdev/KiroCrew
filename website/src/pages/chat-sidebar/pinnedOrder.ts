@@ -26,9 +26,10 @@ export function pinnedMoveFailureText(err: unknown): string {
 }
 
 /** The pinned-section order: read from the rows' ranks, written to the gateway. */
-export function usePinnedSessionOrder({ localSlots, sortKey }: {
+export function usePinnedSessionOrder({ localSlots, sortKey, pendingPinnedSortSave }: {
   localSlots: Slot[]
   sortKey: SortKey
+  pendingPinnedSortSave: { current: Promise<boolean> | null }
 }) {
   const dispatch = useAppDispatch()
   // Pinned membership AND the order inside the pinned section live on the
@@ -101,14 +102,15 @@ export function usePinnedSessionOrder({ localSlots, sortKey }: {
   // session, and the gateway refuses an order naming a session it has not
   // pinned. It is held in the queue's own chain, so a later gesture still
   // writes after this one. A refused pin fails the write without sending it.
-  const savePinnedOrder = useCallback((vars: { keys: string[]; onlyIfUnset?: boolean; expectedCreated?: Record<string, string> }, after?: Promise<unknown>) => {
+  const savePinnedOrder = useCallback((vars: { keys: string[]; onlyIfUnset?: boolean; expectedCreated?: Record<string, string> }, after?: Promise<unknown>, sortSaved?: Promise<boolean>) => {
     // Handled now, so a refusal that lands while an earlier write is still in
     // the queue is not reported as unhandled; the chain below still sees it.
     after?.catch(() => undefined)
     const request = queue.tail.catch(() => undefined)
       .then(() => after)
       .then(() => pinWritesSettled())
-      .then(() => mutatePinnedOrder(vars))
+      .then(() => sortSaved)
+      .then(saved => saved === false ? null : mutatePinnedOrder(vars))
     queue.tail = request
     return { request, isLatest: () => queue.tail === request }
   }, [mutatePinnedOrder, queue])
@@ -124,7 +126,8 @@ export function usePinnedSessionOrder({ localSlots, sortKey }: {
       dispatch(setPinRanks({ order: answer.order as string[], rev: answer.rev }))
     }
   }, [dispatch])
-  const commitPinnedOrder = useCallback((next: string[], after?: Promise<unknown>) => {
+  // *onSettled* hears whether this write landed.
+  const commitPinnedOrder = useCallback((next: string[], after?: Promise<unknown>, onSettled?: (ok: boolean) => void, sortSaved?: Promise<boolean>) => {
     setPinnedOrderError('')
     setPendingPinnedOrder(next)
     dispatch(setPinRanks(next))
@@ -133,17 +136,31 @@ export function usePinnedSessionOrder({ localSlots, sortKey }: {
       const created = createdByKey.get(key)
       if (created) expectedCreated[key] = created
     }
-    const { request, isLatest } = savePinnedOrder({ keys: next, expectedCreated }, after)
+    // Later moves and drag-to-pin orders can use the optimistic Manual view.
+    // Capture its save now, before it settles or a newer sort supersedes it.
+    const gate = sortSaved ?? pendingPinnedSortSave.current ?? undefined
+    const { request, isLatest } = savePinnedOrder({ keys: next, expectedCreated }, after, gate)
     request
       .then(res => {
+        // A refused sort skips the write. Its own notice is already shown;
+        // discard the optimistic ranks and read the unchanged pinned order.
+        if (res === null) {
+          if (isLatest()) {
+            setPendingPinnedOrder(null)
+            dispatch(fetchSlots())
+          }
+          return
+        }
         // The gateway's answer is its stored order, applied by revision. A
         // later gesture already queued behind this write still owns the
         // painted order, so only the last write hands it back to the rows.
         applyAnswer(res)
         if (isLatest()) setPendingPinnedOrder(null)
+        onSettled?.(true)
       })
       .catch((err: unknown) => {
         setPinnedOrderError(pinnedMoveFailureText(err))
+        onSettled?.(false)
         // Re-read only when no later gesture is queued: that write's own
         // answer, or its own re-read, is newer than anything read now. The
         // pending gesture is dropped, not restored: the rows show whatever
@@ -152,28 +169,47 @@ export function usePinnedSessionOrder({ localSlots, sortKey }: {
         setPendingPinnedOrder(null)
         dispatch(fetchSlots())
       })
-  }, [dispatch, savePinnedOrder, createdByKey, applyAnswer, setPendingPinnedOrder, setPinnedOrderError])
-  const reorderPinned = useCallback((activeKey: string, overKey: string) => {
+  }, [dispatch, savePinnedOrder, createdByKey, applyAnswer, setPendingPinnedOrder, setPinnedOrderError, pendingPinnedSortSave])
+  // Moves *activeKey* past *overKey* in the shown lane, keeping other pins in
+  // their places in *from*. Without a lane, the move uses the whole order.
+  // A sort switch starts only for a real move; the optimistic order paints
+  // now and writes after that save.
+  const reorderPinned = useCallback((activeKey: string, overKey: string, from: readonly string[] = pinnedOrder,
+    switchSort?: () => { saved: Promise<boolean>; settled: (ok: boolean) => void }, shown: readonly string[] = from) => {
     // The drop seats: the row's position is the thing that moved.
     haptic('light')
-    const next = movePinnedSession(pinnedOrder, activeKey, overKey)
-    if (next.every((key, index) => key === pinnedOrder[index])) return
-    commitPinnedOrder(next)
+    const moved = movePinnedSession(shown, activeKey, overKey)
+    if (moved.every((key, index) => key === shown[index])) return false
+    const shownKeys = new Set(shown)
+    let index = 0
+    const next = from.map(key => shownKeys.has(key) ? moved[index++] : key)
+    const switched = switchSort?.()
+    commitPinnedOrder(next, undefined, switched?.settled, switched?.saved)
+    return true
   }, [pinnedOrder, commitPinnedOrder])
   // Drag to pin: paint *key* in its new place at once, send the pin, then the
   // order once the pin is answered. The gateway seats a new pin last, so the
-  // order write is what puts it beside *overKey*.
+  // order write is what puts it beside *overKey*. Only under Manual: every
+  // other sort orders the pinned rows itself, so there the drop just pins,
+  // and the stored order gains the new pin at its end as any pin does.
   const pinAtDrop = useCallback((
     key: string,
     overKey: string,
     place: 'before' | 'after',
     pin: (key: string) => Promise<unknown>,
   ) => {
+    if (sortKey !== 'manual') {
+      if (!pinned.has(overKey) || pinned.has(key)) return
+      setPinnedOrderError('')
+      haptic('light')
+      pin(key).catch((err: unknown) => setPinnedOrderError(pinnedMoveFailureText(err)))
+      return
+    }
     const next = insertPinnedSession(pinnedOrder, key, overKey, place)
     if (next.length === pinnedOrder.length) return
     haptic('light')
     commitPinnedOrder(next, pin(key))
-  }, [pinnedOrder, commitPinnedOrder])
+  }, [sortKey, pinned, pinnedOrder, commitPinnedOrder, setPinnedOrderError])
   return {
     pinned, pinnedOrder, pinnedRank, reorderPinned, pinAtDrop, pinnedOrderError, setPinnedOrderError,
     orderState: { storedPinnedOrder, naturalPinnedOrder, savePinnedOrder, applyAnswer, setPinnedOrderError },
@@ -258,13 +294,16 @@ export function usePinnedOrderAuthority({ orderState, slotsLoaded, tagColumnsSet
 }
 
 /** Where the automatic section starts, and Alt+Arrow pinned reorder. */
-export function usePinnedKeyboardReorder({ searchRanked, isPinned, pinnedOrder, slotFolders, reorderPinned }: {
+export function usePinnedKeyboardReorder({ searchRanked, isPinned, pinnedOrder, sortKey, slotFolders, reorderPinned, releaseHoverPin }: {
   searchRanked: Map<string, number> | null
   /** The row model's own pin read (rows.ts `isPinned`), so a peer row is never pinned here. */
   isPinned: (slot: Slot) => boolean
-  pinnedOrder: string[]
+  /** The full pinned order, before a lane's hover hold. */
+  pinnedOrder: readonly string[]
+  sortKey: SortKey
   slotFolders: Record<string, string>
-  reorderPinned: (activeKey: string, overKey: string) => void
+  reorderPinned: (activeKey: string, overKey: string, shown?: readonly string[]) => unknown
+  releaseHoverPin: () => void
 }) {
   const startsAutomaticSection = useCallback((list: readonly Slot[], index: number) => (
     !searchRanked && index > 0 && isPinned(list[index - 1]) && !isPinned(list[index])
@@ -277,25 +316,40 @@ export function usePinnedKeyboardReorder({ searchRanked, isPinned, pinnedOrder, 
   // defeats both the row memo and the displacement window for any membership
   // change. The handler runs only on
   // a keypress, where the latest values are what it wants anyway.
-  const keyboardReorderInputsRef = useRef({ searchRanked, pinnedOrder, slotFolders, reorderPinned })
-  keyboardReorderInputsRef.current = { searchRanked, pinnedOrder, slotFolders, reorderPinned }
+  const keyboardReorderInputsRef = useRef({ searchRanked, pinnedOrder, sortKey, slotFolders, reorderPinned, releaseHoverPin })
+  keyboardReorderInputsRef.current = { searchRanked, pinnedOrder, sortKey, slotFolders, reorderPinned, releaseHoverPin }
   const reorderPinnedByKeyboard = useCallback((
     key: string,
     container: string,
     delta: -1 | 1,
     row: HTMLElement,
   ) => {
-    const { searchRanked, pinnedOrder, slotFolders, reorderPinned } = keyboardReorderInputsRef.current
+    const { searchRanked, pinnedOrder, sortKey, slotFolders, reorderPinned, releaseHoverPin } = keyboardReorderInputsRef.current
     if (searchRanked) return
-    const target = keyboardReorderTarget(pinnedOrder, key, container, delta, row, slotFolders)
-    if (target) reorderPinned(key, target)
+    if (sortKey === 'manual') {
+      const target = keyboardReorderTarget(pinnedOrder, key, container, delta, row, slotFolders)
+      if (target) reorderPinned(key, target)
+      return
+    }
+    // Read the committed lane, including its hover hold, in the same order as
+    // arrow navigation. Pins in other lanes keep their places in the full order.
+    const pins = new Set(pinnedOrder)
+    const shown = sessionRowsInScope(row).map(el => el.dataset.sessionRow || '')
+      .filter(candidate => pins.has(candidate) && (container === 'flat'
+        || (slotFolders[candidate] || 'root') === container))
+    const index = shown.indexOf(key)
+    const target = index < 0 ? undefined : shown[index + delta]
+    if (target) {
+      releaseHoverPin()
+      reorderPinned(key, target, shown)
+    }
   }, [])
   return { startsAutomaticSection, reorderPinnedByKeyboard }
 }
 
 /** The key *delta* places from *key* among the keys of *order* drawn in *row*'s
  *  list and container, or undefined at either end: the row Alt+Arrow moves past.
- *  Shared by the pinned and the manual order. */
+ *  Shared by the pinned and the unpinned manual order. */
 export function keyboardReorderTarget(
   order: readonly string[],
   key: string,

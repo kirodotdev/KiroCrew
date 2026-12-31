@@ -58,7 +58,7 @@ describe('Feature previews: KAS sub-agents', () => {
   it('is a title, one line and a switch that reads off by default', async () => {
     renderSection()
     await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled())
-    const toggle = screen.getByRole('switch', { name: 'KAS sub-agents' })
+    const toggle = screen.getByRole('switch', { name: 'Kiro Agent sub-agents' })
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByText(LINE)).toBeInTheDocument()
     const row = toggle.closest('[data-settings-row]') ?? toggle.parentElement!.parentElement!
@@ -70,7 +70,7 @@ describe('Feature previews: KAS sub-agents', () => {
     const patch = vi.spyOn(api, 'patchConfig').mockResolvedValue({} as never)
     renderSection()
     await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled())
-    await act(async () => { screen.getByRole('switch', { name: 'KAS sub-agents' }).click() })
+    await act(async () => { screen.getByRole('switch', { name: 'Kiro Agent sub-agents' }).click() })
     await waitFor(() => expect(patch).toHaveBeenCalledWith(previewFlagConfigPath(PREVIEW_KAS_SUBAGENTS), true))
     expect(previewFlagConfigPath(PREVIEW_KAS_SUBAGENTS)).toBe('dashboard.feature_previews.kas_subagents')
   })
@@ -79,6 +79,6 @@ describe('Feature previews: KAS sub-agents', () => {
     applyLockedControls([LOCKED_FEATURE_PREVIEWS])
     renderSection()
     await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled())
-    expect(screen.queryByRole('switch', { name: 'KAS sub-agents' })).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Kiro Agent sub-agents' })).toBeNull()
   })
 })
