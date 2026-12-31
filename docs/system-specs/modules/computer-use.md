@@ -2502,6 +2502,13 @@ window first that it is not active and then that it is (3 of 3), once more when 
 so nothing is given back, and the panel keeps the keys: of 108 keys typed there during such clicks
 none was lost or out of order. When the owner of the keyboard cannot be read, nothing more is sent than before.
 
+**Each event is posted once** (`_post_recipe`), by `SLEventPostToPid`. The public
+`CGEventPostToPid` takes its place on a macOS that has no such symbol, and is never a second post: both
+reach the app. An earlier revision used both. Measured on macOS 26.7, five clicks each: a page in
+Chrome heard two presses for one click, so a control that acts on the press switched twice, a double
+click was four presses, and a plain `NSButton` did nothing at all. With either post alone each heard one
+press for a click, two for a double click, and the button acted once. TextEdit put its caret right in all three.
+
 **How the trade is contained**, rather than accepted wholesale:
 
 - the symbol declarations and event recipe come from prior permissively-licensed
@@ -2545,8 +2552,8 @@ none was lost or out of order. When the owner of the keyboard cannot be read, no
   is beyond both collectors. Review has to catch those;
 - it **fails closed with a readable refusal.** `available()` reports which symbols
   are missing, and every entry point refuses in prose naming `app_post`. A future
-  macOS that drops `SLEventPostToPid` costs the model one clear refusal, never a
-  crash and never a mis-delivered click;
+  macOS that drops one of them costs the model one clear refusal, never a
+  crash and never a mis-delivered click. Only `SLEventPostToPid` has a substitute, below;
 - the click is reachable **only by name.** `auto` never resolves onto it, exactly as with
   `global`. **The keyboard verbs are the exception to the rule that a model which did not
   ask for the private path never gets one.** They borrow a key window without being named,
