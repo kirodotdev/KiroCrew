@@ -20,14 +20,27 @@ from kiro_crew.session_memory_guard import ProcessView
 _PASSES = 3
 
 
+def id_is_inherited(session_id: str, engine_id: str | None) -> bool:
+    """Whether all that an engine starts carries *session_id*, so that it names no one.
+
+    A gateway started from the chat's own shell carries it and hands it to its engines, and
+    they to their MCP servers. *engine_id* is the engine's own; None, an engine that cannot
+    be read, counts as carrying it.
+    """
+    if engine_id is None:
+        return True
+    # Two entries come joined by NUL, which is no chat's id, but each is handed on.
+    return session_id in (*engine_id.split("\0"), os.environ.get("KIRO_SESSION_ID"))
+
+
 def find_commands(root: int, session_id: str, view: ProcessView) -> list[tuple[int, str]]:
     """``(pid, start_id)`` of each process of *session_id* below engine *root*, leaf first.
 
     A process is the chat's when it carries the chat's id, or was started by one that is
-    and carries no other chat's. Empty when *root* carries the id itself, as an engine does
-    whose gateway was started from the chat's own shell: all below it inherit it then.
+    and carries no other chat's. Empty when all below *root* inherit the id
+    (:func:`id_is_inherited`); a *root* that cannot be read has the gateway's environment.
     """
-    if view.session_id(root) == session_id:
+    if id_is_inherited(session_id, view.session_id(root) or ""):
         return []
     found: dict[int, str] = {}
     seen = {root}
@@ -57,14 +70,11 @@ def find_commands(root: int, session_id: str, view: ProcessView) -> list[tuple[i
 def end_commands(root: int, root_start: str | None, session_id: str) -> int:
     """End *session_id*'s commands below engine *root*; how many ended.
 
-    Nothing is signalled unless *root* is still the process that started at *root_start*,
-    or when this gateway runs with the chat's id itself.
+    Nothing is signalled unless *root* is still the process that started at *root_start*.
     Blocking: executor thread, never the loop.
     """
     if not platform_compat.IS_LINUX or root <= 1 or not root_start or not session_id:
         return 0
-    if os.environ.get("KIRO_SESSION_ID") == session_id:
-        return 0  # every engine this gateway starts carries it
     ended = 0
     for _ in range(_PASSES):
         view = session_memory_guard.host_view()

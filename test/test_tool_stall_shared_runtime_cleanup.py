@@ -25,8 +25,8 @@ from test_acp_liveness import FakeProc
 from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew.acp import liveness, liveness_cleanup
 from kiro_crew.acp.liveness import LivenessOracle, ProcessRow, ToolCallState
-from kiro_crew.acp.liveness_proc import strict_environ_value
 from kiro_crew.acp.session_handle import AcpSessionHandle
+from kiro_crew.session_memory_guard import linux_session_id
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 #: ``prctl``: orphans below this process come to it, not to PID 1.
@@ -114,23 +114,25 @@ def _oracle(
     ("contents", "expected"),
     [
         (_environ("PATH=/bin", "KIRO_SESSION_ID=session-a"), "session-a"),
-        (_environ("PATH=/bin"), None),
-        (_environ("KIRO_SESSION_ID=session-a", "KIRO_SESSION_ID=session-b"), None),
-        (_environ("KIRO_SESSION_ID="), None),
-        (b"KIRO_SESSION_ID=s\xc3\xa9ssion\0", None),
-        (_environ("NOT_KIRO_SESSION_ID=session-a"), None),
+        (_environ("PATH=/bin"), ""),
+        (_environ(*["KIRO_SESSION_ID=session-a"] * 2), "session-a\0session-a"),
+        (_environ("KIRO_SESSION_ID="), ""),
+        (b"KIRO_SESSION_ID=session\xc3\xa9-a\0", "session\\xc3\\xa9-a"),
+        (_environ("NOT_KIRO_SESSION_ID=session-a"), ""),
+        (b"", None),
         (None, None),
     ],
-    ids=["one", "absent", "twice", "empty", "non-ascii", "other-name", "unreadable"],
+    ids=["one", "absent", "twice", "no-value", "non-ascii", "other-name", "exiting", "unreadable"],
 )
-def test_strict_environ_value_answers_only_one_clear_entry(
+def test_the_reader_names_a_chat_only_by_one_clear_entry(
     tmp_path: Path, contents: bytes | None, expected: str | None
 ) -> None:
     (tmp_path / "200").mkdir()
+    (tmp_path / "200" / "cmdline").touch()
     if contents is not None:
         (tmp_path / "200" / "environ").write_bytes(contents)
 
-    assert strict_environ_value(str(tmp_path), 200, "KIRO_SESSION_ID") == expected
+    assert linux_session_id(200, str(tmp_path)) == expected
 
 
 # ── the shared-runtime authority ──
@@ -138,8 +140,8 @@ def test_strict_environ_value_answers_only_one_clear_entry(
 
 @pytest.mark.parametrize(
     "engine_env",
-    [_environ("PATH=/bin"), _environ("PATH=/bin", "KIRO_SESSION_ID=session-c")],
-    ids=["usual", "gateway-started-in-another-chats-shell"],
+    [_environ("PATH=/bin"), _environ("PATH=/bin", "KIRO_SESSION_ID=session-c"), b""],
+    ids=["usual", "gateway-started-in-another-chats-shell", "started-with-no-environment"],
 )
 def test_shared_runtime_cleans_up_the_shell_that_names_this_session(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, engine_env: bytes
@@ -172,9 +174,9 @@ def test_shared_runtime_cleans_up_the_shell_that_names_this_session(
         (_environ(*["KIRO_SESSION_ID=session-a"] * 2), _environ("PATH=/bin"), ""),
         (None, _environ("PATH=/bin"), ""),
         (_environ("KIRO_SESSION_ID=session-a"), _environ("KIRO_SESSION_ID=session-a"), ""),
+        (_environ("KIRO_SESSION_ID=session-a"), _environ(*["KIRO_SESSION_ID=session-a"] * 2), ""),
         (_environ("KIRO_SESSION_ID=session-a"), _environ("PATH=/bin"), "session-a"),
         (_environ("KIRO_SESSION_ID=session-a"), None, ""),
-        (_environ("KIRO_SESSION_ID=session-a"), b"", ""),
     ],
     ids=[
         "co-tenant",
@@ -182,9 +184,9 @@ def test_shared_runtime_cleans_up_the_shell_that_names_this_session(
         "twice",
         "unreadable",
         "inherited-from-the-engine",
+        "inherited-from-an-engine-with-two-entries",
         "inherited-by-the-gateway",
         "engine-unreadable",
-        "engine-empty",
     ],
 )
 def test_shared_runtime_root_that_does_not_name_this_session_is_liveness_only(
@@ -278,11 +280,13 @@ def test_a_root_whose_session_changes_between_reads_has_no_targets(
     fake = _shared_tree(monkeypatch, tmp_path, _environ("KIRO_SESSION_ID=session-a"))
     reads: list[int] = []
 
-    def environ_value(proc_root: str, pid: int, name: str) -> str | None:
+    def session_id(pid: int, _proc: str) -> str | None:
+        if pid == RUNTIME:
+            return ""
         reads.append(pid)
         return "session-b" if len(reads) == changed_read else "session-a"
 
-    monkeypatch.setattr(liveness_cleanup, "strict_environ_value", environ_value)
+    monkeypatch.setattr(liveness_cleanup, "linux_session_id", session_id)
     oracle = _oracle(fake)
 
     oracle.check_tool(RUNTIME, _shell_tool())
@@ -300,14 +304,15 @@ def test_a_shared_root_recycled_during_the_environment_read_has_no_targets(
     assert oracle.check_tool(RUNTIME, _shell_tool())[0] == liveness.VERDICT_WORKING
     starts = dict(STARTS)
     monkeypatch.setattr(platform_compat, "get_process_start_id", starts.get)
-    real = liveness_cleanup.strict_environ_value
+    real = liveness_cleanup.linux_session_id
 
-    def recycle_after_read(proc_root: str, pid: int, name: str) -> str | None:
-        value = real(proc_root, pid, name)
-        starts[SHELL] = "replacement"
+    def recycle_after_read(pid: int, proc: str) -> str | None:
+        value = real(pid, proc)
+        if pid == SHELL:
+            starts[SHELL] = "replacement"
         return value
 
-    monkeypatch.setattr(liveness_cleanup, "strict_environ_value", recycle_after_read)
+    monkeypatch.setattr(liveness_cleanup, "linux_session_id", recycle_after_read)
 
     assert oracle.stalled_shell_tree(RUNTIME) == []
 

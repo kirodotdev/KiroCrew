@@ -2,8 +2,8 @@
 
 :class:`_ShellCleanupMixin` is the half of :class:`~kiro_crew.acp.liveness.LivenessOracle`
 that decides which processes a tool-stall recovery may signal: the tenancy probe, the
-session attribution a shared runtime needs (:data:`HARNESS_SESSION_ENV`), the harness
-lineage proof (:class:`_CleanupLineage`) and
+session attribution a shared runtime needs, the harness lineage proof
+(:class:`_CleanupLineage`) and
 :meth:`~_ShellCleanupMixin.stalled_shell_tree`, the leaf-first ``(pid, start_id)``
 snapshot. The oracle's matcher records the tracked shell and its start identity; every
 read here fails closed. :mod:`kiro_crew.acp.liveness` re-exports every name here.
@@ -21,19 +21,13 @@ from kiro_crew.acp.liveness_proc import (
     DarwinProcessBackend,
     strict_descendants,
     strict_direct_children,
-    strict_environ_value,
 )
 from kiro_crew.acp.liveness_tool_state import ToolCallState
+from kiro_crew.session_memory_guard import linux_session_id
+from kiro_crew.session_own_commands import id_is_inherited
 
 #: The facade's logger: a record from this module keeps the name ``kiro_crew.acp.liveness``.
 logger = logging.getLogger("kiro_crew.acp.liveness")
-
-#: The variable kiro-cli sets, to the ACP session id, on each command its shell tool
-#: runs. On a runtime several sessions share it is what ties a shell root to one of
-#: them; the host memory guard reads the same variable to name a tree's chat
-#: (``session_memory_guard.SHELL_TOOL_MARKERS``). A harness that sets none leaves a
-#: shared runtime's shell call with no cleanup targets.
-HARNESS_SESSION_ENV = "KIRO_SESSION_ID"
 
 
 @dataclass(frozen=True)
@@ -105,33 +99,19 @@ class _ShellCleanupMixin:
             return None
         return session if isinstance(session, str) and session else None
 
-    def _session_id_is_inherited(self, lineage: _CleanupLineage, session: str) -> bool:
-        """Whether what the harness starts has *session*'s id without the shell tool.
-
-        A gateway started out of this session's own shell has it, and hands it to its
-        engines and through them to their MCP servers. The variable then does not say
-        who started a process. An environment that cannot be read counts as having it.
-        """
-        if os.environ.get(HARNESS_SESSION_ENV) == session:
-            return True
-        try:
-            with open(f"{self._proc}/{lineage.hops[-1][0]}/environ", "rb") as handle:
-                raw = handle.read()
-        except OSError:
-            return True
-        return not raw or f"{HARNESS_SESSION_ENV}={session}".encode() in raw.split(b"\0")
-
     def _root_names_this_session(
         self, tool: ToolCallState, lineage: _CleanupLineage, pid: int
     ) -> bool:
         """Whether *pid* may be *tool*'s root as far as the runtime's sessions go.
 
         A call that never saw a co-tenant needs nothing more. A shared one needs
-        the harness's own word: *pid*'s exec-time environment holds exactly one
-        :data:`HARNESS_SESSION_ENV`, equal to this session's id, and got it from the
-        shell tool (:meth:`_session_id_is_inherited`). Only ``/proc`` exposes that
-        environment to this reader, so a shared call on macOS, or on a host without
-        procfs, has no root. A co-tenant's command that sets the
+        the harness's own word: *pid*'s exec-time environment names this session
+        (``KIRO_SESSION_ID``, :func:`~kiro_crew.session_memory_guard.linux_session_id`),
+        and got the id from the shell tool, not from the engine
+        (:func:`~kiro_crew.session_own_commands.id_is_inherited`). A harness that
+        sets no such variable leaves a shared call with no root. Only ``/proc``
+        exposes that environment to this reader, so macOS, or a host without
+        procfs, has none either. A co-tenant's command that sets the
         variable to this session's id and execs the exact command text in place is
         the one case it cannot tell apart; such a process ends only that
         co-tenant's own work.
@@ -141,9 +121,10 @@ class _ShellCleanupMixin:
         if self._darwin is not None or not os.path.isdir(self._proc):
             return False
         session = self._cleanup_session()
-        if session is None or self._session_id_is_inherited(lineage, session):
+        engine_id = linux_session_id(lineage.hops[-1][0], self._proc)
+        if session is None or id_is_inherited(session, engine_id):
             return False
-        return strict_environ_value(self._proc, pid, HARNESS_SESSION_ENV) == session
+        return linux_session_id(pid, self._proc) == session
 
     def _crew_sandbox_wrap_status(self) -> bool | None:
         """Trusted runtime wrapper fact, or None when the caller cannot attest it."""

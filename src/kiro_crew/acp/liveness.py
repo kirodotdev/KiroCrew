@@ -145,7 +145,7 @@ probe rather than claimed for the module:
   identity-pinned engine, located from the runtime's trusted
   ``sandbox_wrapped_by_crew`` and ``engine_is_child`` spawn facts, and while
   co-tenants share the runtime its exec-time ``KIRO_SESSION_ID`` must name this
-  session (:data:`~kiro_crew.acp.liveness_cleanup.HARNESS_SESSION_ENV`);
+  session (:func:`~kiro_crew.session_memory_guard.linux_session_id`);
 - the ``remote_flat`` socket scan reads only the subtree of the process that
   was launched as the in-flight tool's own MCP server, and declines when that
   process is not found exactly once (a second copy of the server is another
@@ -179,7 +179,6 @@ from typing import Any, Callable, Iterable, Protocol
 
 from kiro_crew import platform_compat
 from kiro_crew.acp.liveness_cleanup import (  # noqa: F401 - re-exported for existing importers
-    HARNESS_SESSION_ENV,
     _CleanupLineage,
     _ShellCleanupMixin,
 )
@@ -290,7 +289,6 @@ from kiro_crew.acp.liveness_proc import (  # noqa: F401 - re-exported for existi
     steady_now,
     strict_descendants,
     strict_direct_children,
-    strict_environ_value,
 )
 from kiro_crew.acp.liveness_tool_state import (  # noqa: F401 - re-exported for existing importers
     InFlightToolTracker,
