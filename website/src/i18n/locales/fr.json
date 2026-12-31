@@ -1904,9 +1904,10 @@
     "appstore": {
       "botMemoryChoice": {
         "heading": "Mémoire Bot",
-        "read": "Lecture seule (par défaut). Ses Bots lisent leur mémoire sans rien y enregistrer. La Messagerie Bot reste désactivée pour cette app.",
-        "read_write": "Lecture et écriture. Ses Bots lisent et enregistrent leur mémoire, et l’app peut utiliser la Messagerie Bot.",
-        "saved": "Mémoire Bot enregistrée."
+        "read": "Lecture seule (par défaut). Ses Bots lisent leur mémoire sans rien y enregistrer, et l’app ne peut ni lire ni écrire dans des conversations avec eux.",
+        "read_write": "Lecture et écriture. Ses Bots lisent et enregistrent leur mémoire, et l’app peut lire et écrire dans ses propres conversations avec tes Bots.",
+        "saved": "Mémoire Bot enregistrée.",
+        "not_saved": "L’app est en place, mais son choix de mémoire Bot n’a pas été enregistré. Réessaie pour l’enregistrer."
       },
       "appListRow": {
         "desktop_app": "Application de bureau",

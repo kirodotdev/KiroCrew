@@ -124,7 +124,7 @@ def write_granted_bots(app_name: str, installed_at: str, slugs: Iterable[str]) -
     ``ValueError`` when the record would not read back, so the owner is told.
     """
     ticked = _read_bot_grants(list(slugs))
-    _write_record(app_name, installed_at, ticked, read_bot_memory(app_name, installed_at))
+    _write_record(app_name, installed_at, ticked, _kept(app_name, installed_at)[1])
     return ticked
 
 
@@ -134,8 +134,18 @@ def write_bot_memory(app_name: str, installed_at: str, memory: str) -> str:
     as :func:`write_granted_bots` does."""
     if memory not in BOT_MEMORY_CHOICES:
         raise ValueError("memory must be read or read_write")
-    _write_record(app_name, installed_at, read_granted_bots(app_name, installed_at), memory)
+    _write_record(app_name, installed_at, _kept(app_name, installed_at)[0], memory)
     return memory
+
+
+def _kept(app_name: str, installed_at: str) -> tuple[list[str], str]:
+    """What a write keeps of this install's record: its ticked Bots and its Bot memory.
+    A record that does not parse keeps none of either, so the owner's write replaces it
+    (Bots unticked, memory ``read``); a read that fails still raises ``OSError``."""
+    try:
+        return _read_record(app_name, installed_at)
+    except ValueError:
+        return [], BOT_MEMORY_CHOICES[0]
 
 
 def _write_record(app_name: str, installed_at: str, ticked: list[str], memory: str) -> None:

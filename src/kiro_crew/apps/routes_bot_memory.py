@@ -29,18 +29,32 @@ from kiro_crew.sel import sel
 logger = logging.getLogger("kiro_crew.apps.routes")
 
 
-def _store_bot_memory(name: str, memory: str, caller: str) -> str | None:
-    """Store the choice, then give it to the App's live grant, if it has one."""
+def _bot_memory_now(name: str) -> str | None:
+    """The Bot memory that holds for *name* now: its live grant's when it has one that
+    holds ``bots:chat``, which is what the routes enforce, else the stored choice its
+    grant will be made with; ``None`` when it is not installed."""
+    from kiro_crew.apps.bot_grants import read_app_bot_memory
+    from kiro_crew.dashboard import local_authorization
+    from kiro_crew.dashboard import local_authorization_installed as installed
+
+    live = installed.memory_of(local_authorization.gateway_local_authorization(), name)
+    return live if live is not None else read_app_bot_memory(name)
+
+
+def _store_bot_memory(name: str, memory: str, caller: str) -> tuple[str | None, str | None]:
+    """Give the choice to the App's live grant, if it has one, then store it; the choice,
+    and the live grant's id when the change narrowed it from read_write to read. The grant
+    goes first, so a write that fails leaves the setting the routes enforce and the one
+    this route shows the same."""
     from kiro_crew.apps.bot_grants import set_app_bot_memory
     from kiro_crew.dashboard import local_authorization
     from kiro_crew.dashboard import local_authorization_installed as installed
 
-    stored = set_app_bot_memory(name, memory)
-    if stored is not None:
-        installed.set_memory(
-            local_authorization.gateway_local_authorization(), name, memory, caller=caller
-        )
-    return stored
+    store = local_authorization.gateway_local_authorization()
+    before = installed.memory_of(store, name)
+    grant_id = installed.set_memory(store, name, memory, caller=caller)
+    narrowed = grant_id if before == "read_write" and memory == "read" else None
+    return set_app_bot_memory(name, memory), narrowed
 
 
 async def handle_bot_memory(request: web.Request) -> web.Response:
@@ -57,11 +71,9 @@ async def handle_bot_memory(request: web.Request) -> web.Response:
         return denied
     if not await _get_app_or_refuse(name):
         return _not_installed(name)
-    from kiro_crew.apps.bot_grants import read_app_bot_memory
-
     if not write:
         try:
-            memory = await asyncio.to_thread(read_app_bot_memory, name)
+            memory = await asyncio.to_thread(_bot_memory_now, name)
         except (OSError, ValueError):
             logger.warning("could not read an app's Bot memory", exc_info=True)
             return web.json_response(
@@ -85,7 +97,7 @@ async def handle_bot_memory(request: web.Request) -> web.Response:
 
     try:
         async with app_lifecycle_lock(name):
-            stored = await asyncio.to_thread(_store_bot_memory, name, memory, caller)
+            stored, narrowed = await asyncio.to_thread(_store_bot_memory, name, memory, caller)
     except InstalledRecordShapeError as exc:
         raise _record_damaged_refusal(name, exc) from None
     except (OSError, ValueError):
@@ -101,11 +113,20 @@ async def handle_bot_memory(request: web.Request) -> web.Response:
         outcome="success",
         resources=f"name={name!r} memory={memory}",
     )
-    # A background Crew API turn the change narrowed ends now, not at its lease.
-    from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
-
-    await stop_ended_grant_turns_after(request.app.get("state"), "app Bot memory", request)
+    if narrowed is not None:
+        # A turn started under read_write keeps its memory-writing session, so every
+        # running turn of the grant ends now; the App's next turn starts read only.
+        await _stop_narrowed_turns(request, narrowed)
     return web.json_response({"memory": memory})
+
+
+async def _stop_narrowed_turns(request: web.Request, grant_id: str) -> None:
+    from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_grant
+
+    try:
+        await stop_turns_of_grant(request, grant_id)
+    except Exception:  # noqa: BLE001 - the change is stored; a turn's lease still ends it
+        logger.warning("could not stop the turns of an app's narrowed grant", exc_info=True)
 
 
 __all__ = ["handle_bot_memory"]

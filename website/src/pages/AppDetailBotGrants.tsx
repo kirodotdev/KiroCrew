@@ -190,7 +190,7 @@ export default function AppDetailBotGrants({ appName, declared, crewApi }: { app
         </div>
       )}
       </OwnerOnly>
-      {crewApiChat && <AppDetailBotMemory appName={appName} />}
+      {crewApiChat && <AppDetailBotMemory appName={appName} askAgent={ticked === null} />}
     </Card>
   )
 }

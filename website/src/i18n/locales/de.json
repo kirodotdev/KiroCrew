@@ -2220,9 +2220,10 @@
       },
       "botMemoryChoice": {
         "heading": "Bot-Gedächtnis",
-        "read": "Nur lesen (Standard). Seine Bots lesen ihr Gedächtnis, speichern aber nichts darin. Bot-Nachrichten bleiben für diese App aus.",
-        "read_write": "Lesen und schreiben. Seine Bots lesen und speichern ihr Gedächtnis, und die App kann Bot-Nachrichten nutzen.",
-        "saved": "Bot-Gedächtnis gespeichert."
+        "read": "Nur lesen (Standard). Seine Bots lesen ihr Gedächtnis, speichern aber nichts darin, und die App kann in Chats mit ihnen weder lesen noch schreiben.",
+        "read_write": "Lesen und schreiben. Seine Bots lesen und speichern ihr Gedächtnis, und die App kann in ihren eigenen Chats mit deinen Bots lesen und schreiben.",
+        "saved": "Bot-Gedächtnis gespeichert.",
+        "not_saved": "Die App ist eingerichtet, aber ihre Wahl für das Bot-Gedächtnis wurde nicht gespeichert. Versuch es noch einmal, um sie zu speichern."
       }
     },
     "artifactBody": {

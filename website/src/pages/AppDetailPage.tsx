@@ -71,6 +71,7 @@ import type { AppInfo, NormalizedRegistryEntry, RegistryEntry } from './appDetai
 import { actionGrant } from '../composerActions/composerActionRegistry'
 import { managerLabel, originLabel } from './appDetailPageLabels'
 import { OwnerActionList } from '../components/appstore/OwnerActionList'
+import { useAppBotMemory } from './AppDetailBotMemory'
 import { AgentToolsStaged, crewApiScopeLine, runsToolsUnasked, GrantsReconsentUndo, StagedBrowserRecipes, BrowserVerbsStaged, StagedCodeList, DesktopCapabilitiesStaged, HostDataStaged, HostsStaged, hostDataLabels, UserSessionReachStaged, WorkerAutoApproveStaged, MembersStaged, UnattendedStaged, SlackStaged, PodsStaged, PullRequestsStaged, WebhookConnectionsStaged, browserVerbLine } from './AppDetailGrantBoxes'
 import { ApprovalsUnreadable, CrewApiWaiting, OwnBotsUnreadableHint, confirmOwnBots } from './AppDetailOwnBotNames'
 import { agentToolEntries, trustGrants } from '../components/appstore/trustGrants'
@@ -119,6 +120,8 @@ export default function AppDetailPage() {
     stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods, stagedPullRequests, stagedHosts, stagedWebhookConnections,
     onlyOwnBots, firstBesideOwnBots, stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedConnectionCalls, stagedHarnessRequirements, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, stagedOwnerActions, firstKiroApproval: firstKiroOnly, firstApproval, onlyConnectionCalls,
   } = stagedGrantsOf(app)
+  // What a staged bots:chat line says of memory follows the Bot memory the grant takes.
+  const stagedMemoryWrites = useAppBotMemory(app?.name || '', !!app?.installed && stagedCrewApi.includes('bots:chat')).data?.memory === 'read_write'
   // Any stored approval, of any family, ends the one-button shortcut for a lone tool.
   const holdsApproval = Object.values(app?.approvedGrants ?? {}).some(entries => !!entries?.length)
   const toolPicks = useConnectionToolPicks(app?.name || '', app?.connectionCallsGrant, stagedConnectionCalls, onlyConnectionCalls, holdsApproval)
@@ -761,6 +764,8 @@ export default function AppDetailPage() {
             code ? { code } : {},
           )
         }
+        // Declined: nothing was installed or updated, so nothing chosen with it is saved.
+        return outcome === 'done'
       },
     )
   }
@@ -1009,7 +1014,7 @@ export default function AppDetailPage() {
   // A self-managed app's page has no Disable button.
   const offInLibrary = isSelfManaged && !isBuiltin
   const ownBotsLead = !!app.enabled && onlyOwnBots
-  const crewApiWaiting = <CrewApiWaiting waiting={stagedCrewApi} grant={app.crewApiGrant} onlyOwnBots={onlyOwnBots} approvable={!!app.enabled} label={appDisplayName(app)} />
+  const crewApiWaiting = <CrewApiWaiting waiting={stagedCrewApi} grant={app.crewApiGrant} onlyOwnBots={onlyOwnBots} approvable={!!app.enabled} label={appDisplayName(app)} memoryWrites={stagedMemoryWrites} />
   const screenshots = (
     <ScreenshotGallery
       screenshots={useDark ? dark : light}
@@ -1275,7 +1280,7 @@ export default function AppDetailPage() {
                 startAction('approve_grants')
                 setGrantsApprovedMsg('')
                 let landed = false
-                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_full_url')] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_open_full_url')] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? [i18nT('pages.appDetailPage.grant_label_worker_auto_approve')] : []), ...(stagedMembers ? [i18nT('pages.appDetailPage.grant_label_members')] : []), ...(stagedUnattended ? [i18nT('pages.appDetailPage.grant_label_unattended')] : []), ...(stagedSlack ? [i18nT('pages.appDetailPage.grant_label_slack')] : []), ...(stagedPods ? [i18nT('pages.appDetailPage.grant_label_pods')] : []), ...(stagedPullRequests ? [i18nT('pages.appDetailPage.grant_label_pull_requests')] : []), ...(stagedHosts ? [i18nT('pages.appDetailPage.grant_label_hosts')] : []), ...(stagedWebhookConnections ? [i18nT('pages.appDetailPage.grant_label_webhook_connections')] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...toolPicks.picked.map(connectionCallLabel), ...stagedHarnessRequirements, ...stagedGithubCli, ...stagedCrewApi.map(s => crewApiScopeLine(s, runsToolsUnasked([...(app.crewApiGrant?.approved || []), ...stagedCrewApi]))), ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name), ...stagedOwnerActions.map(a => a.kind)], { style: 'narrow' })
+                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_full_url')] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_open_full_url')] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? [i18nT('pages.appDetailPage.grant_label_worker_auto_approve')] : []), ...(stagedMembers ? [i18nT('pages.appDetailPage.grant_label_members')] : []), ...(stagedUnattended ? [i18nT('pages.appDetailPage.grant_label_unattended')] : []), ...(stagedSlack ? [i18nT('pages.appDetailPage.grant_label_slack')] : []), ...(stagedPods ? [i18nT('pages.appDetailPage.grant_label_pods')] : []), ...(stagedPullRequests ? [i18nT('pages.appDetailPage.grant_label_pull_requests')] : []), ...(stagedHosts ? [i18nT('pages.appDetailPage.grant_label_hosts')] : []), ...(stagedWebhookConnections ? [i18nT('pages.appDetailPage.grant_label_webhook_connections')] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...toolPicks.picked.map(connectionCallLabel), ...stagedHarnessRequirements, ...stagedGithubCli, ...stagedCrewApi.map(s => crewApiScopeLine(s, runsToolsUnasked([...(app.crewApiGrant?.approved || []), ...stagedCrewApi]), stagedMemoryWrites)), ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name), ...stagedOwnerActions.map(a => a.kind)], { style: 'narrow' })
                 try {
                   const consent = {
                     api: stagedApi,

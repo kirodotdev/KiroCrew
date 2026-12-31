@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
   trustApp: vi.fn(),
   untrustApp: vi.fn(),
   getApp: vi.fn(),
+  getAppBotMemory: vi.fn(),
   setAppBotMemory: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api }))
@@ -43,7 +44,11 @@ function confirmButton(dialog: ReturnType<typeof within>) {
   return buttons[buttons.length - 1]
 }
 
-beforeEach(() => { vi.resetAllMocks() })
+beforeEach(() => {
+  vi.resetAllMocks()
+  // A fresh install has no record yet: the read answers 404.
+  api.getAppBotMemory.mockRejectedValue(new Error('not installed'))
+})
 
 describe('TrustAppModal Bot memory choice', () => {
   it('starts at read, and a read and write pick is what the approval sends', () => {
@@ -63,6 +68,16 @@ describe('TrustAppModal Bot memory choice', () => {
     expect(onConfirm).toHaveBeenLastCalledWith({ botMemory: 'read_write' })
   })
 
+  it('starts an installed app at the choice it holds, so read only narrows it', async () => {
+    api.getAppBotMemory.mockResolvedValue({ memory: 'read_write' })
+    const { dialog, onConfirm } = renderModal({ ...BASE, ...trustGrants({ crewApi: ['bots:chat'] }) })
+    const [read, readWrite] = within(dialog.getByTestId('trust-bot-memory')).getAllByRole('radio') as HTMLInputElement[]
+    await vi.waitFor(() => expect(readWrite.checked).toBe(true))
+    fireEvent.click(read)
+    fireEvent.click(confirmButton(dialog))
+    expect(onConfirm).toHaveBeenLastCalledWith({ botMemory: 'read' })
+  })
+
   it('offers no choice to an app whose grant runs no Bot turn', () => {
     for (const crewApi of [['bots:read'], ['responses:write'], []]) {
       const { dialog, onConfirm } = renderModal({ ...BASE, ...trustGrants({ crewApi }) })
@@ -79,28 +94,51 @@ describe('useTrustGate Bot memory', () => {
     return <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
   }
 
-  it('stores read and write after the approved action, and writes nothing for read', async () => {
+  it('saves the confirmed choice after the approved action, read too', async () => {
     api.trustApp.mockResolvedValue({})
-    api.setAppBotMemory.mockResolvedValue({ memory: 'read_write' })
+    api.setAppBotMemory.mockImplementation(async (_n: string, memory: string) => ({ memory }))
     const retry = vi.fn().mockResolvedValue(undefined)
     const { result } = renderHook(() => useTrustGate(retry), { wrapper })
     act(() => { result.current.open(BASE) })
     await act(async () => { await result.current.confirm({ botMemory: 'read' }) })
     expect(retry).toHaveBeenCalledWith('bridge')
-    expect(api.setAppBotMemory).not.toHaveBeenCalled()
+    expect(api.setAppBotMemory).toHaveBeenLastCalledWith('bridge', 'read')
     act(() => { result.current.open(BASE) })
     await act(async () => { await result.current.confirm({ botMemory: 'read_write' }) })
-    expect(api.setAppBotMemory).toHaveBeenCalledWith('bridge', 'read_write')
-    expect(api.setAppBotMemory.mock.invocationCallOrder[0]).toBeGreaterThan(retry.mock.invocationCallOrder[1])
+    expect(api.setAppBotMemory).toHaveBeenLastCalledWith('bridge', 'read_write')
+    expect(api.setAppBotMemory.mock.invocationCallOrder[1]).toBeGreaterThan(retry.mock.invocationCallOrder[1])
+    // No choice on the modal (no bots:chat): nothing is written.
+    act(() => { result.current.open(BASE) })
+    await act(async () => { await result.current.confirm() })
+    expect(api.setAppBotMemory).toHaveBeenCalledTimes(2)
   })
 
-  it('stores no memory when the approved action failed', async () => {
+  it('saves nothing when the approved action failed or did not complete', async () => {
     api.trustApp.mockResolvedValue({})
     api.getApp.mockResolvedValue({ name: 'bridge' })
-    const retry = vi.fn().mockRejectedValue(new Error('install failed'))
+    for (const retry of [vi.fn().mockRejectedValue(new Error('install failed')), vi.fn().mockResolvedValue(false)]) {
+      const { result, unmount } = renderHook(() => useTrustGate(retry), { wrapper })
+      act(() => { result.current.open(BASE) })
+      await act(async () => { await result.current.confirm({ botMemory: 'read_write' }) })
+      expect(retry).toHaveBeenCalled()
+      unmount()
+    }
+    expect(api.setAppBotMemory).not.toHaveBeenCalled()
+  })
+
+  it('says a failed save and Try again saves only the choice', async () => {
+    api.trustApp.mockResolvedValue({})
+    api.setAppBotMemory.mockRejectedValueOnce(new Error('busy')).mockResolvedValueOnce({ memory: 'read_write' })
+    const retry = vi.fn().mockResolvedValue(undefined)
     const { result } = renderHook(() => useTrustGate(retry), { wrapper })
     act(() => { result.current.open(BASE) })
     await act(async () => { await result.current.confirm({ botMemory: 'read_write' }) })
-    expect(api.setAppBotMemory).not.toHaveBeenCalled()
+    expect(result.current.failed).toBe(true)
+    expect(result.current.detail).toBe(`${K}.not_saved`)
+    expect(result.current.target).not.toBeNull()
+    await act(async () => { await result.current.confirm() })
+    expect(retry).toHaveBeenCalledTimes(1)
+    expect(api.setAppBotMemory).toHaveBeenLastCalledWith('bridge', 'read_write')
+    expect(result.current.target).toBeNull()
   })
 })

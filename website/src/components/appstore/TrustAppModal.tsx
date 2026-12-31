@@ -371,7 +371,11 @@ export interface TrustChoices {
   botMemory?: AppBotMemory
 }
 
-export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
+/** The action a confirm resumes. It rejects on failure, and answers `false` when it
+ * ended without completing (declined, or handed off to another consent). */
+export type TrustRetry = (name: string) => Promise<void | boolean>
+
+export function useTrustGate(retryEnable: TrustRetry) {
   // This hook mutates trust through `api.trustApp` / `api.untrustApp` directly
   // rather than a `useMutation`, so nothing invalidates the queries that render
   // the resulting state. Without this the Security panel's trusted-apps list and
@@ -387,7 +391,7 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
 
   const [gate, setGate] = useState<{
     app: TrustAppTarget
-    retry: (name: string) => Promise<void>
+    retry: TrustRetry
   } | null>(null)
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -404,8 +408,10 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
   // may want to remove; a failed grant changed nothing, and sending them to
   // Settings to "check and remove it" would send them after nothing.
   const [granted, setGranted] = useState(false)
+  // A Bot memory choice the approved action landed without: Try again saves it alone.
+  const [memoryUnsaved, setMemoryUnsaved] = useState<AppBotMemory | null>(null)
 
-  const open = useCallback((app: TrustAppTarget, retry?: (name: string) => Promise<void>) => {
+  const open = useCallback((app: TrustAppTarget, retry?: TrustRetry) => {
     const credentialFree = credentialFreeRepository(app.trustRepository)
     // `trustRepository` is a server-owned opaque consent proof.  A client-side
     // rewrite would authorize a coordinate the user was not shown and the server
@@ -419,6 +425,7 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
       setDetail('')
       setDetailCode('')
       setGranted(false)
+      setMemoryUnsaved(null)
       return
     }
     setGate({
@@ -430,6 +437,7 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
     setDetail('')
     setDetailCode('')
     setGranted(false)
+    setMemoryUnsaved(null)
   }, [retryEnable])
 
   const cancel = useCallback(() => {
@@ -440,6 +448,7 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
     setDetail('')
     setDetailCode('')
     setGranted(false)
+    setMemoryUnsaved(null)
   }, [])
 
   const confirm = useCallback(async (choices?: TrustChoices) => {
@@ -466,12 +475,27 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
         grantLanded = true
         setGranted(true)
       }
-      await gate.retry(gate.app.name)
-      // The Bot memory the owner picked on this approval. `read` is what an install
-      // stores anyway, so only `read_write` is written. A save that fails leaves
-      // `read`, never more than the owner chose; the app's page shows what holds.
-      if (choices?.botMemory === 'read_write') {
-        await api.setAppBotMemory(gate.app.name, 'read_write').catch(() => undefined)
+      // An unsaved Bot memory choice from the last try: the action already landed,
+      // so only the choice is saved again.
+      const done = memoryUnsaved ? true : await gate.retry(gate.app.name)
+      // The Bot memory the owner confirmed, written only once the approved action
+      // completed (a retry that hands off or is declined answers `false`). Both
+      // choices are written, so a re-approval as read only narrows a stored
+      // read and write. A save that fails is said, and Try again saves it alone.
+      const memory = memoryUnsaved ?? choices?.botMemory
+      if (done !== false && memory) {
+        try {
+          await api.setAppBotMemory(gate.app.name, memory)
+          setMemoryUnsaved(null)
+        } catch {
+          setMemoryUnsaved(memory)
+          grantLanded = true
+          setGranted(true)
+          setFailed(true)
+          setDetail(i18nT('components.appstore.botMemoryChoice.not_saved'))
+          refreshTrustViews()
+          return
+        }
       }
       refreshTrustViews()
       setGate(null)
@@ -545,7 +569,7 @@ export function useTrustGate(retryEnable: (name: string) => Promise<void>) {
     } finally {
       setPending(false)
     }
-  }, [gate, pending, granted, refreshTrustViews])
+  }, [gate, pending, granted, memoryUnsaved, refreshTrustViews])
 
   return {
     target: gate?.app ?? null,
@@ -867,10 +891,19 @@ export default function TrustAppModal({
   const harnessRequirements = knownHarnessRequirements(app?.harnessRequirements)
   const githubCli = Array.isArray(app?.githubCli) ? app.githubCli.filter(cmd => typeof cmd === 'string') : []
   const crewApi = crewApiInstallEntries(Array.isArray(app?.crewApi) ? app.crewApi.filter(scope => typeof scope === 'string') : [], app?.members === true)
-  // Read unless the owner picks read and write here; a new app on the modal starts at read.
-  const [botMemory, setBotMemory] = useState<AppBotMemory>('read')
-  useEffect(() => { setBotMemory('read') }, [app?.name])
+  // Read unless the owner picks read and write here. An app already installed starts at
+  // the choice it holds, so confirming "Read only" over it narrows it; a fresh install
+  // (no record yet) starts at read.
   const choosesBotMemory = asksBotMemory(crewApi)
+  const [botMemory, setBotMemory] = useState<AppBotMemory>('read')
+  const appName = app?.name
+  useEffect(() => {
+    setBotMemory('read')
+    if (!appName || !choosesBotMemory) return
+    let live = true
+    api.getAppBotMemory(appName).then(r => { if (live && r) setBotMemory(r.memory) }).catch(() => undefined)
+    return () => { live = false }
+  }, [appName, choosesBotMemory])
   const awsCli = Array.isArray(app?.awsCli) ? app.awsCli.filter(op => typeof op === 'string') : []
   const workflows = Array.isArray(app?.workflows) ? app.workflows.filter(id => typeof id === 'string') : []
   const browserRecipes = recipeLines(app?.browserRecipes)

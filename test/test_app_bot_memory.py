@@ -158,3 +158,62 @@ async def test_a_choice_made_before_the_app_is_on_is_the_one_its_grant_gets(
         InstalledApp(name=APP, version="1.0.0", enabled=False, installedAt="2027-01-01T00:00:00Z"),
     )
     assert crew_api_grant._bot_memory(APP) == "read"
+
+
+@pytest.mark.asyncio
+async def test_the_page_shows_what_the_live_grant_enforces(tmp_path, store, grant):
+    """The live grant is what the routes read, so it is what the page reads too."""
+    installed.set_memory(store, APP, "read_write", caller="owner")
+    assert await _call(_request(tmp_path, "GET")) == (200, {"memory": "read_write"})
+
+
+@pytest.mark.asyncio
+async def test_a_grant_write_that_fails_changes_neither_setting(
+    tmp_path, store, grant, monkeypatch
+):
+    from kiro_crew.apps import bot_grants
+
+    installed.set_memory(store, APP, "read_write", caller="owner")
+    bot_grants.set_app_bot_memory(APP, "read_write")
+
+    def busy(*_a, **_k):
+        raise la.RecordBusy("the grant record is in use")
+
+    monkeypatch.setattr(installed, "set_memory", busy)
+    status, answer = await _call(_request(tmp_path, "PUT", {"memory": "read"}))
+    assert (status, answer["code"]) == (500, "bot_memory_not_saved")
+    assert store.memory_setting(grant) == "read_write"
+    assert bot_grants.read_app_bot_memory(APP) == "read_write"
+    assert await _call(_request(tmp_path, "GET")) == (200, {"memory": "read_write"})
+
+
+@pytest.mark.asyncio
+async def test_narrowing_to_read_ends_the_grants_running_turns(tmp_path, store, grant, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.dashboard import crew_api_response_cancel
+
+    stop = AsyncMock(return_value=1)
+    monkeypatch.setattr(crew_api_response_cancel, "stop_turns_of_grant", stop)
+    await _call(_request(tmp_path, "PUT", {"memory": "read"}))
+    stop.assert_not_awaited()  # it was read already: nothing narrowed
+    await _call(_request(tmp_path, "PUT", {"memory": "read_write"}))
+    stop.assert_not_awaited()
+    await _call(_request(tmp_path, "PUT", {"memory": "read"}))
+    stop.assert_awaited_once()
+    assert stop.await_args.args[1] == grant
+
+
+def test_a_record_that_does_not_parse_is_replaced_by_the_owners_write(store, grant):
+    from kiro_crew.apps import bot_grant_store, bot_grants
+
+    path = bot_grant_store.grants_path(APP)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(ValueError):
+        bot_grants.read_app_bot_memory(APP)
+    assert bot_grants.set_app_bot_memory(APP, "read_write") == "read_write"
+    assert bot_grants.read_app_bot_memory(APP) == "read_write"
+    path.write_text("{not json", encoding="utf-8")
+    assert bot_grants.set_app_granted_bots(APP, []) == []
+    assert bot_grants.read_app_bot_memory(APP) == "read"

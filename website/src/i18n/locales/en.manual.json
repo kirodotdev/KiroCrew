@@ -1239,9 +1239,10 @@
       },
       "botMemoryChoice": {
         "heading": "Bot memory",
-        "read": "Read only (default). Its Bots read their memory but save nothing to it. Bot messaging stays off for this app.",
-        "read_write": "Read and write. Its Bots read and save their memory, and the app can use Bot messaging.",
-        "saved": "Bot memory saved."
+        "read": "Read only (default). Its Bots read their memory but save nothing to it, and the app cannot read or post in chats with them.",
+        "read_write": "Read and write. Its Bots read and save their memory, and the app can read and post in its own chats with your Bots.",
+        "saved": "Bot memory saved.",
+        "not_saved": "The app went ahead, but its Bot memory choice was not saved. Try again to save it."
       }
     },
     "artifactBody": {

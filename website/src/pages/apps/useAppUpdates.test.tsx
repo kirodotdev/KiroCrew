@@ -250,7 +250,8 @@ describe('useAppUpdates — recorded-source routing (runUpdate)', () => {
     apiUpdateApp.mockRejectedValueOnce(Object.assign(new Error('trusted for its local source only'), {
       body: JSON.stringify({ code: 'app_trust_local_only', trustRepository: 'https://github.com/acme/notes' }),
     }))
-    await act(async () => { await expect(retryUpdate('notes')).resolves.toBeUndefined() })
+    // It answers false: handed off, not completed, so nothing chosen with it is saved.
+    await act(async () => { await expect(retryUpdate('notes')).resolves.toBe(false) })
     expect(apiUpdateApp).toHaveBeenLastCalledWith('notes', 'registry:notes')
     expect(updateAppNav).toHaveBeenCalledWith('notes')
     expect(announce).toHaveBeenCalled()

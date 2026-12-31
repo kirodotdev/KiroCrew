@@ -16,7 +16,8 @@ export function asksBotMemory(crewApi: string[]): boolean {
 export default function BotMemoryChoice({ name, value, onChange, disabled = false, testId }: {
   /** The radio group's name, unique on the page. */
   name: string
-  value: AppBotMemory
+  /** `null` while the setting is unknown: no choice is shown as holding. */
+  value: AppBotMemory | null
   onChange: (memory: AppBotMemory) => void
   disabled?: boolean
   testId: string

@@ -22,8 +22,10 @@ function renderIt() {
 
 beforeEach(() => {
   vi.resetAllMocks()
-  api.getAppBotMemory.mockResolvedValue({ memory: 'read' })
-  api.setAppBotMemory.mockImplementation(async (_name: string, memory: string) => ({ memory }))
+  // The gateway's stored value: a save changes what the next read answers.
+  let stored = 'read'
+  api.getAppBotMemory.mockImplementation(async () => ({ memory: stored }))
+  api.setAppBotMemory.mockImplementation(async (_name: string, memory: string) => { stored = memory; return { memory } })
 })
 
 describe('AppDetailBotMemory', () => {
@@ -48,5 +50,12 @@ describe('AppDetailBotMemory', () => {
     fireEvent.click(readWrite)
     expect(await screen.findByText('Bot memory was not saved')).toBeInTheDocument()
     expect((readWrite as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('shows no choice as holding while the setting cannot be read', async () => {
+    api.getAppBotMemory.mockRejectedValue(new Error('Bot memory could not be read'))
+    const choice = renderIt()
+    expect(await screen.findByText('Bot memory could not be read')).toBeInTheDocument()
+    for (const radio of choice.getAllByRole('radio') as HTMLInputElement[]) expect(radio.checked).toBe(false)
   })
 })
