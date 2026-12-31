@@ -10066,7 +10066,19 @@ is on its way into the chat, queued there or being summed up, or whether an appr
 chat that its turn went on without is open, or its answer still on its way to the agent
 (`deferred_approvals.work_waits_on_card`): the call the person allows late then finds a run to
 act in, instead of a decline for a request that is over. A yes the agent was told of and has not
-used keeps no run. While there is such work, the run stays
+used keeps no run. A routine may go before a run that such a card alone keeps
+(`desktop_run_end.run_at_card`, `Hold.start_run(past=)`) while it is running; one that is paused holds the next
+routine as one that works does, since only Resume ends a pause. The run is then **set aside**
+(`Hold.is_aside`): its card stays and can be allowed, what its chat asks next draws a card
+(`approval_declined`), and its acts on the screen are refused, since the screen is the other
+one's. The next turn of its chat, such as the one that hears the person's answer, makes it the run
+again, under its own number (`DesktopAgent.goes_on`), unless another run works at that moment: a command the
+person allowed is then done all the same, and a step on the screen in that turn is refused. A pause that is still
+on when the other one is over stays on for it (`Hold.start_run(asked=False)`). It ends as any run does,
+once nothing of it is left, with a Stop on its chat page or with Computer Use turned off; the
+panel's Stop is of the run that goes on and leaves it. Once the routine that went before it is
+over, the panel is back at the chat with the card, but not after a Stop, which would show the card as
+answered: the chat page has it then. While there is work, the run stays
 as it is, its `State` carries `run.helpers: true`, and its sub-agents keep the desktop. A
 watch looks once a second and ends the run after two looks in a row that found nothing,
 so it also ends where no turn follows, as after a stop of one sub-agent. Computer Use turned
@@ -10133,7 +10145,7 @@ hold refuses all desktop acts from the first moment.
 **Routines** (`dashboard/desktop_routine.py`). A routine is a scheduled job that works in
 apps as a run of the desktop agent (`CronJob.works_in_apps`). Only `cron_add` with
 `works_in_apps: true` makes one, with a name, a message and a time and nothing else, no channel
-either, at most once a day since every run opens a chat, and only from the panel's own chat
+either, as often as any job, and only from the panel's own chat
 while its turn does the person's own request (`refusal`): the call's session is that chat's, the
 run is running and is that chat's, and the turn is the owner's (`_turn_owner_sent`). So a
 sub-agent, a job, a routine's own turn, an app, another chat and anyone else's words make none.
@@ -10149,15 +10161,40 @@ the model often answered in another language than the request's. It is stored at
 The mark counts only as Kiro Crew wrote it: the record of a routine is signed as an auto
 approval is (`auto_vouch`), and one that was changed outside loses it. So does one that
 an update changes in anything it stores but its name, its folder, its note and its approval mode (`apply_job_update`),
-from the Schedule page, the tool or the CLI; pause and resume are no update. The job is paused with it, with a note on
+from the tool, an update card (its words are an agent's, which the owner only allows), the CLI, an app or a teammate; pause and resume are no update. The job is paused with it, with a note on
 the Schedule page (`CronJob.end_routine`), and an import does the same, listed in its summary:
 resumed, it is an ordinary job. Any other job the panel makes is an ordinary job from the start.
+**The owner's own edit on the Schedule page leaves it a routine**, with its Trust, when it changes
+what the routine does or when (`fields._ROUTINE_OWNERS`: the message, the times, the time limit and
+the like). `PATCH /api/crons/{id}` says so to the store (`by_owner`) for the machine owner's own
+dashboard session alone, never for one that a pane relays or for a card's step (`is_admitted_card_step`). An owner's edit of who acts, where the job posts or
+its model ends it as anyone's does. A run that goes on keeps the words it began with
+(`_save_changed_routine`); one that waits takes the new words, the time limit and the sign-in wait as it starts (`fields.take_owner_edits`), and any change of its times, its zone or the days it skips drops it, one started by hand too: the job then goes by the new times as after any other edit (`_RunClaim.superseded`). A one-time routine given other words during its run is kept, paused, since those
+were not done (`execution.routine_reworded`).
 
-When one is due, the scheduler hands it over (`cron_fire._cron_callback`). It never waits. In
-this order: a one-shot more than `LATE_SECS` (10 minutes) past its time is missed, unless the
-person runs it by hand; no run goes on or is being stopped, and no desktop chat has a turn or an
-ask's words on their way; the scheduler's gates (the host sign-in wait and the fire-time
-governance); the mark could be checked; fewer than `MAX_LIVE_SLOTS` chats are open; the feature
+When one is due, the scheduler hands it over (`cron_fire._cron_callback`). **It waits for what
+ends by itself**: a request or another routine that goes on, is paused or is being stopped, and a locked screen. An open card
+ends by no time of its own, so where it alone keeps an earlier run open, and that run is not paused, it holds back no other routine: that run is
+set aside ("The run and its helpers" above), and its card can still be allowed. Only the same routine waits for
+its own card, with "an earlier run was still waiting for your OK": one that runs every hour would else ask the
+same each time, in one more chat. The scheduler asks
+`desktop_routine.wait_to_start` before the run begins, so the wait is no part of the job's time limit, the
+Schedule page shows it as waiting with the time it starts by, and a pause, a removal or Cancel ends
+it (`run_execution._wait_to_start`). It then runs once, whatever number of its times passed
+meanwhile; an interval counts on from there. The panel's page is loaded in this wait too, and nothing is shown: the panel comes up only once the scheduler's own gates below let the run start. A request that comes in the last moment goes first: the run has
+begun nothing and waits again (`_RunClaim.waits_again`). It waits until `LATE_ROUTINE_SECS`, four hours, after its time (`_RunClaim.due_at`): over a lunch, a meeting or a late
+arrival, and still in the part of the day the work was meant for. After that it is skipped and the
+history says what kept it. An interval is for no part of the day, so its four hours count from when it is found due
+(`schedule.routine_time`): one that came due while the Mac slept runs at the wake, however late that is. A cron minute that the Mac slept through is caught up when it is at most four
+hours old, however long the sleep was, once (`schedule._skipped_cron_minute`; ten minutes for every other job). The person's Stop
+is of the run that goes on: a routine that waits goes on waiting, and starts a minute after the Stop at the earliest (`STOP_QUIET_SECS`), also after one on the page of any chat of the panel (`DesktopAgent.person_stopped`). Computer Use turned off while the panel is asked ends it too, also when it is on again by then. A run that a restart cut in its
+wait is filed as interrupted and counts as no run: a one-time routine and one with an interval are due again at the next start. The
+job is read from the store once more right before the start (`desktop_routine._read_store`), so a pause from the CLI holds; a job store that is busy or cannot be read
+keeps the run waiting.
+
+Then, in this order: one whose run began more than those four hours past its time is missed, unless the
+person runs it by hand; the scheduler's gates (the host sign-in wait and the fire-time
+governance); the mark could be checked; fewer than `MAX_LIVE_SLOTS` chats are open, or it has one; the feature
 preview and Computer Use are on; the screen is not locked, and that could be read; and the panel
 answered in time (`panel_takes_run`, the question of `open_in_app` with `run: true`), which it
 does with Ask Kiro Crew on in the app and once the app took its report of a run. That report says
@@ -10165,7 +10202,8 @@ does with Ask Kiro Crew on in the app and once the app took its report of a run.
 only when its window is visible (`broughtUp`), so Stop and the run's cards are there to see. An app
 from before this says yes without looking, so the page asks only one that has `bringsUpRuns`. A Stop
 while the panel is asked counts. The panel's page has to be loaded to answer. So the `State` says
-`routine_due` when a routine is due within `READY_SECS` (2 minutes), and the app, which reads it
+`routine_due` when a routine is due within `READY_SECS` (2 minutes), waits or is about to start,
+by hand too (`DesktopAgent.routines`), and the app, which reads it
 every 30 seconds, then loads the panel and shows nothing (`panel.load`), unless a run goes. With no routine due it does so
 `PANEL_LOAD_MS` (3 seconds) after the agent can first be used, once the app's own page has started: until the page has
 loaded no field takes what the person types after the shortcut. A page loaded so changes nothing of the person's until the
@@ -10173,14 +10211,19 @@ panel shows for the first time (`useDesktopAgentPanel` `seen`): it asks the app 
 (`desktopAgentAPI.isPanelShown`, no with a lock over it) and hears `desktop-agent:panel-shown`; until then its chat is not
 opened (`useOwnSlotChat` `active`), so the chat keeps its unread mark on every device and no agent session
 starts for it, and the unsent draft stays stored. It asks, since a notice sent while a page loads can come after
-the answer to that page's first call. An app without the question counts as showing the panel. A page that did not load, or that is loaded for 10 seconds and
-never reported, is loaded again at that read and when the person opens the panel. A routine
-that is due before that first read is skipped. The panel stays on the screen after the run. Then it opens a new panel
-chat, as New does, which is
+the answer to that page's first call. An app without the question counts as showing the panel.
+The start,
+after the gates, asks the panel for up to `PANEL_SECS` (1 minute), which is longer than that read and the load. It asks every few seconds, and between two questions the run waits as before (`_RunClaim.no_panel_since`): no time limit runs, an edit counts, and a hard exit leaves a one-time routine due (`_RunClaim.begins`). A page that did not load, or that is loaded for 10 seconds and
+never reported, is loaded again at that read and when the person opens the panel. The panel stays on the screen after the run. Then it goes to
+its own panel chat, the one its earlier runs worked in, or opens one (`_its_chat`), under the job's name until the person gives it another title, which is
 the panel's chat from then on, recorded as made by `cron:<job id>`, and starts its run as an ask
 does (`DesktopAgent.start`), so Stop, the takeover pause, the sub-agents, the cards and the chat's
 own permission mode are an ask's. A routine's new chat is on Normal,
-where every click and keystroke asks, so with nobody there the run is not done.
+where every click and keystroke asks, so with nobody there the run stands at its first card.
+**On Trust it goes on only in a chat that let in nobody else's words since this
+process opened it** (`run_mode.is_own`, lost at every place below that ends Trust for words): Trust is for the routine's own words, and who a
+saved chat says made it is a claim. A run that goes on in any other chat of its own, on Normal, is lent no Trust that is set meanwhile. A chat that holds queued words is left to them, and one that
+the owner put on a mode of its own is left with it.
 
 **Trust is the owner's own switch**, the job's Approval field on the Schedule page (or the CLI), which
 no tool call can set (`_refuse_tool_auto_approval`). A Shared Crew teammate cannot set it, nor start the
@@ -10190,7 +10233,7 @@ off Trust, and the Schedule page holds the rest (`RoutineStart.tsx`). The owner 
 ([comment 8146252368](https://github.com/kirodotdev/KiroCrew/pull/61115#issuecomment-8146252368)) and that
 Trust can be set on one routine
 ([comment 8161844728](https://github.com/kirodotdev/KiroCrew/pull/61115#issuecomment-8161844728)). It is the one setting that may change and
-leave a routine one, Normal and Trust only; every other change ends the routine and takes Trust
+leave a routine one, Normal and Trust only, beside the owner's own edits above; every other change ends the routine and takes Trust
 away (`end_routine`). While it holds, every call of the run goes without a card, a command as much
 as a click: not one app's steps alone. Deny rules and the policy hold as in any chat on Trust
 (`run_mode.routine_trusts`).
@@ -10203,7 +10246,8 @@ ends it** (`run_mode.take_back`), and never found out at a later call: a turn th
 would hide it. Words end it wherever they are let in, before their turn starts:
 
 - a turn that is not the routine's own (`turn_entry`, where every turn of a chat starts, from the panel, the
-  chat page, a linked Slack thread, the Crew API or a wake-up);
+  chat page, a linked Slack thread, the Crew API or a wake-up), at any prompt depth: a structured monitor's
+  wake starts at depth 1;
 - a turn of a Discord, Telegram or Teams conversation that resumed the chat, which runs under the chat's key
   and passes no `turn_entry` (`turn_gate.run_channel_turn`, which every channel's turn passes);
 - text that reaches a running turn (`forget_turn_requester`: a steer from the page or a channel, a typed answer
@@ -10218,7 +10262,7 @@ job's removal, and an update that ends the routine or its Trust, also when Trust
 set again before the run is over. That is read from what the store holds, after each save and each
 load (`run_mode.jobs_stored`): a save that failed ends nothing, and a change from the CLI counts once the
 scheduler reads it, at most one poll later. A question to a side chat or in a reply thread goes to another session and
-ends nothing. What counts as the routine's run (`routine_runs`, for the two minutes at a card) is
+ends nothing. What counts as the routine's run (`routine_runs`, for its wait at a card) is
 kept apart, so the run itself goes on, on the chat's own mode.
 
 The run's request
@@ -10229,18 +10273,25 @@ entry. A notice opens the chat
 and names the routine (`meta.routine`), and the panel shows that name under the run's Stop, so a person who comes back sees what started it.
 
 Anything missing skips the run (`run_skipped`: neither a success nor a failure) with one line in
-the job's history, such as "Not run: the Mac was locked". The person's Stop is recorded the same
+the job's history, such as "Not run: the Mac was locked for longer than a routine waits". The job store is read once more
+right before the start and before the run is given up, so a pause from the CLI counts, and a job that was
+removed meanwhile gets no line. The person's Stop is recorded the same
 way with `run_row`, as "Stopped by you", and ends the run, not the schedule. The history row
 of a skipped run of any job has the status `skipped` and that of a stopped one `stopped`; the
 Schedule page shows them as a grey "Not run", with no duration, and a grey "Stopped". A turn that
-ends on an error, or with no answer, is the job's failure, and so is a run that stood at a card for two
-minutes with no answer (`CARD_SECS`), its own or a sub-agent's: it ends there as at a Stop, which closes the
-card, with "Not done: nobody was there to allow one of its steps". Its turn waits at every card meanwhile, also at one
-that another chat's turn goes on from after 30 s (`run_mode.routine_runs`), and the panel shows the card as in any
-request. While only sub-agents still work the person can ask for something else in the field, which joins the
-run. From then on it is theirs (`run_mode.taken_over`): off the routine's Trust, and every card, a sub-agent's
-too, waits as in any chat, since somebody is there. A steer alone leaves the two minutes on, and the line then says "one of its steps was not allowed in
-time". A failure is as any other: it counts toward the job's auto-pause
+ends on an error, or with no answer, is the job's failure. **A card of a routine waits as in any chat.** Its
+turn waits at it for the whole approval window (`agent.tool_approval_timeout_secs`, 10 minutes), also at one
+that another chat's turn goes on from after 30 s (`run_mode.routine_runs`), so that a yes finds the turn at its
+work and on the routine's Trust. A card that cannot outlive that wait then ends the run, so that it does not ask
+for each further step. The job's history, the chat and the panel say "Not done: a step needed your OK. Run it again when you are here." That is the card of every click and
+keystroke, since a late yes would press whatever the screen shows by then, that of a connector's tool, that of a
+command on the Claude engine, whose requests do not name the folder the command runs in, and each card of an
+engine that does not mark a sub-agent's calls (`deferred_approvals.deferral_key`). After any other, such as a command's, the turn goes on and ends, and the card stays open with its
+run, as in any chat and with no other routine held back by it: the scheduler's part is over then, once no helper works and no report of one is owed, as the job's failure, with "A step needed your OK. Answer in the Ask Kiro Crew panel and it goes on."
+(`CARD_WAITS`,
+`desktop_run_end.only_a_card_waits`). A yes hours later lets it go on, on Normal, as a request of the person's; Stop
+ends it. A sub-agent's card has the sub-agent's own time. While only sub-agents still work the person can ask for something else in the field, which joins the
+run. From then on it is theirs (`run_mode.taken_over`): off the routine's Trust. A failure is as any other: it counts toward the job's auto-pause
 and tells the person as any job's does. The job's `timeout_secs` ends the run as a Stop does.
 
 - **Step 1c of the chokepoint.** For a desktop caller a mutating tool
@@ -10267,7 +10318,7 @@ and tells the person as any job's does. The job's `timeout_secs` ends the run as
   person only while the run is `running` or `paused` for the session's own root; a
   pause keeps it, since the person can Resume and answer. Once the run is stopped or
   has ended (`idle`, which includes a turn the chat page ran on the desktop chat), or
-  the run is another chat's, the request is declined at once, as a Stop declines the
+  the run is another chat's and the session's own is not set aside at its card, the request is declined at once, as a Stop declines the
   prompts already pending: its row is born declined, so it plays no prompt sound and
   is not mirrored to Slack, and the decision is the host's (`by: host`), never the
   person's. A run stopped for the session's own root (the person's Stop, Computer
@@ -13162,7 +13213,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `dashboard/handlers/computer_use_live.py` | The live stream's two owner-only routes, visibility and ack, and the hub's binding to the dashboard |
 | `dashboard/handlers/computer_use_desktop_agent.py` | The desktop agent panel's eight owner-only routes, its `State`, the identity lookups it installs and the state frame it pushes |
 | `dashboard/desktop_run_end.py` | When the desktop agent's run is over (its turn, its sub-agents, their reports), the watch that ends it where no turn does, and what the one Stop ends |
-| `dashboard/desktop_routine.py` | A scheduled job that works in apps: who may make one, and a run of it in a new panel chat |
+| `dashboard/desktop_routine.py` | A scheduled job that works in apps: who may make one, what a run waits for, and the run in its own panel chat |
 | `subagent_manager/spawn_tree.py` | One chat's whole spawn tree: what of it still has work, and a stop of all of it |
 | `dashboard/handlers/computer_use_settings_window.py` | The desktop agent's ninth route, System Settings' window frame for the permission guide, behind the same gate and the keystone |
 | `dashboard/desktop_agent_sessions.py` | The desktop agent chat's session tools: which chat they answer (`desktop_chat_of`, `with_desktop_tools`), the roster from the owner's sidebar less the rows they never read, the overview and what an open names |

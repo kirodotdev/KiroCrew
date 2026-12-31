@@ -1,5 +1,6 @@
 # A bot's Sessions tab shows only that bot's own switch, which is off by default
 
+Summary: The all-bots switch lives only in Settings > Chat > Sessions; a bot's Sessions tab shows only that bot's own switch, off by default, and both say in plain words that the bot's sessions also show in the list on the left, in its folder; while the Settings switch is on, the bot's switch says so in one line naming Settings (supersedes, in part, both 2026-11-23 bot sessions-list entries).
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-12-04
 Supersedes: 2026-11-23-bot-sessions-can-be-listed-in-the-session-list-by-one-global-and-a-per-bot-switch.md (in part: "and at the top of every bot's Sessions list (Profile > Sessions and the bot page side panel's Sessions tab)", and "the per-bot switch shows on and cannot be pressed"); 2026-11-23-a-bots-own-show-in-my-sessions-switch-is-on-by-default.md (in part: its whole Decision, the per-bot switch being on by default)

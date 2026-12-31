@@ -1,5 +1,6 @@
 # An app learns the settled automatic title of a session its New-menu row created only through a hook it was granted
 
+Summary: An app learns the automatic title of a session its `contributes.sessionCreateItems` row created only through the optional `backend.hooks.on_session_title_ready` hook, called at most once, redacted, after the first turn's titling has finished, and only when the person approved `session_title_ready` in its `permissions.events`.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-06
 

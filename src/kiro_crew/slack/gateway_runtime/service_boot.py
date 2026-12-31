@@ -22,7 +22,7 @@ see :mod:`kiro_crew.slack.gateway_runtime`.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import asyncio
@@ -725,6 +725,13 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
         # service is created finds no state on a first start. Without a callback a
         # store another process wrote reloads with no refresh for an open page.
         self.cron_svc.set_refresh_callback(self.dashboard_state.push_refresh)
+
+        async def _routine_gate(job: Any, claim: Any) -> None:
+            from kiro_crew.dashboard import desktop_routine  # with the first routine, not at boot
+
+            await desktop_routine.wait_to_start(self.dashboard_state, job, claim)
+
+        self.cron_svc.set_routine_gate(_routine_gate)
         # The dashboard restart takes the scheduler's pause, drain and fence, and
         # ``kirocrew restart --when-idle`` and the restart confirm read the one
         # quiescence census.

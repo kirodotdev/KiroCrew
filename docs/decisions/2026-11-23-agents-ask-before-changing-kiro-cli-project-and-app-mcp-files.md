@@ -1,5 +1,6 @@
 # Agents also ask before changing kiro-cli's MCP file, a project's MCP files and app manifests
 
+Summary: The same rule covers kiro-cli's `~/.kiro/settings/mcp.json`, a project's `.kiro/settings/mcp.json` and `.mcp.json`, and an app's `app.json`: agents change them only through a `request_server` card or Kiro Crew's own app install and update, and a seal never stops a session from starting; where a path cannot be sealed, the write asks.
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-11-23
 

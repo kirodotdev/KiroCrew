@@ -1968,3 +1968,20 @@ async def test_a_stop_for_a_run_that_just_ended_leaves_the_next_request(crew: _D
     with pytest.raises(mod.Refused, match="another request"):
         await crew.desk._panel_verb("stop", run.run_id)
     assert crew.agent.hold.snapshot() == seen, "what is asked for since still starts"
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_a_routine_went_before_at_its_card_is_still_the_tasks(
+    crew: _Desk,
+) -> None:
+    """Its run was set aside meanwhile (``Hold.is_aside``)."""
+    task_id, slot = await crew.created("Open Notes.", in_my_apps=True)
+    assert crew.state_of(task_id) == mod.RUNNING
+    hold = crew.agent.hold
+    hold.start_run("dashboard:r", past=hold.turn_left_helpers(hold.snapshot().run_id).run_id)
+    assert hold.snapshot().session_key == "dashboard:r"
+    hold.turn_ended("dashboard:r")
+    await crew.agent.goes_on(slot)
+    assert crew.state_of(task_id) == mod.RUNNING
+    crew.engine.go.set()
+    await async_wait_until(lambda: crew.state_of(task_id) == mod.FINISHED)

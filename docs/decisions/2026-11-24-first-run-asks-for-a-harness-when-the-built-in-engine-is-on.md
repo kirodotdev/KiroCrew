@@ -1,5 +1,6 @@
 # First run asks for a harness, then the Kiro sign-in, when the built-in engine is on
 
+Summary: With the built-in engine on, first run opens on one step: choose a harness (Built-in harness first and picked, Kiro CLI always listed with its install command while missing, the rest behind "Other harnesses"), sign in once, then "You're all set"; "Set up later" admits and the tour's last card says "Almost ready". Supersedes the 2026-11-13 first-run entry in part: only where the built-in engine is on.
 Decided by: Zezhen Xu (@CrysisDeu, owner)
 Date: 2026-11-24
 Supersedes: 2026-11-13-first-run-offers-the-kiro-sign-in-with-a-skip.md (decided by Bolin Chen), in part: only for first-run loads where the built-in engine is on

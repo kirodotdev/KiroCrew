@@ -1,5 +1,6 @@
 # A script that is both a saved hook and an agent spec hook puts its output in the prompt once
 
+Summary: When Kiro Crew fires an agent spec's own hooks and, on AgentSpawn or UserPromptSubmit, a saved Hooks-page hook with the identical command string already exited 0 with output, the spec copy is skipped for that event; every other event still runs both copies, and the same script named another way still runs twice.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

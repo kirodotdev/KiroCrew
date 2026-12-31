@@ -107,6 +107,18 @@ describe('stepFromRow', () => {
 })
 
 describe('desktopAgentFeed', () => {
+  const routine = (ts: string): ChatMessage => ({ role: 'notice', content: 'Routine: Notes', cls: 'msg msg-info', ts, meta: { routine: 'Notes' } })
+
+  it('reads only the newest run of a routine, which works in one chat each time', () => {
+    const before = [routine('09:00'), tool('computer_click', { tool_call_id: 'old', input: { app: 'Mail' } }), assistant('Written at nine.')]
+    const begun = desktopAgentFeed([...before, routine('10:00')])
+    expect(begun).toMatchObject({ steps: [], reply: '', routine: 'Notes' })
+    expect(begun.request).not.toBe(desktopAgentFeed(before).request)
+    const after = desktopAgentFeed([...before, routine('10:00'), assistant('Written at ten.'), user('and Mail')])
+    expect(after).toMatchObject({ steps: [], reply: '' })
+    expect(after).not.toHaveProperty('routine')
+  })
+
   it('reads only the request sent last, and its reply', () => {
     const feed = desktopAgentFeed([
       user('first'),

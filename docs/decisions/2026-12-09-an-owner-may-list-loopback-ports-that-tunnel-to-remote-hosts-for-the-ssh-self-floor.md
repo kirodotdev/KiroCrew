@@ -1,5 +1,6 @@
 # The machine's owner may list loopback ports that are tunnels to other machines, and the ssh-to-self rule lets an ssh to such a port through
 
+Summary: The machine's owner lists loopback tunnel ports in `denied_commands.json` from their own terminal or dashboard session (never an agent, app, cron or teammate); `sandbox-escape-ssh-self` lets through one plain ssh, scp, sftp or rsync call to a loopback address whose explicit ports are all listed and that passes `-F none`, audited, and refuses everything else as before; port 22 cannot be listed.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-09
 

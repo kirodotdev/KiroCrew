@@ -1,5 +1,6 @@
 # The edition may answer the browser's own step at its sign-in service
 
+Summary: When the signer cannot sign a tab's step to a sign-in host (one a sign-in host's redirect named, or the site's own move), an edition with `sign_in_hop` may answer it and the browser finishes the chain itself; with `sign_in_fetch` it may answer a page's own request for a result issued to that page's host; any other answer lets the request go on
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-05
 

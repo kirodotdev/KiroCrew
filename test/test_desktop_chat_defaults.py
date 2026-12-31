@@ -346,7 +346,9 @@ async def test_reads_chosen_for_the_panel_runs_on_any_engine_but_under_no_profil
 
 
 def test_a_routines_chat_takes_none_of_it(cfg, lists, state) -> None:
-    slot = desktop_routine._new_chat(state, SimpleNamespace(id="j1", name="Morning"))
+    slot = desktop_routine._new_chat(
+        SimpleNamespace(state=state), SimpleNamespace(id="j1", name="Morning")
+    )
     assert (slot.model, slot.reasoning_effort) == ("", "")
     assert _mode(state, slot) == "normal"
 

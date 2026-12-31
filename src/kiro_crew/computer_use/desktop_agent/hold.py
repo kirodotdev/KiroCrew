@@ -23,7 +23,11 @@ request that has ended. Reads always answer.
 
 A run lasts as long as its work. When its chat turn ends while sub-agents it started,
 or the turn that reports their results, still have work, or while an approval card the turn
-went on without is open (:meth:`Hold.turn_left_helpers`), it keeps its state, and an ask on the same chat joins it. When nothing is left
+went on without is open (:meth:`Hold.turn_left_helpers`), it keeps its state, and an ask on
+the same chat joins it. A routine may go before a running run that an open card alone keeps
+(:meth:`Hold.start_run`, *past*): that one is set aside (:meth:`Hold.is_aside`), and the next
+turn of its chat makes it the run again (``DesktopAgent.goes_on``). A paused one is never gone
+before. When nothing is left
 (:meth:`Hold.turn_ended`) a running run goes back to ``idle`` with reason ``done``; a
 paused or stopped one keeps its state. When nobody could tell, a running or paused one goes
 to ``idle`` with reason ``activity_unreadable``. A Stop is over once all it had to end has
@@ -254,7 +258,8 @@ class RunState:
     helpers: bool = False
     #: The run ends with its chat's turn, whatever still works.
     ends_with_turn: bool = False
-    #: The run's own number: an ask that joins keeps it, every other ask takes the next.
+    #: The run's own number: an ask that joins keeps it, every other ask takes the next. A run
+    #: that was set aside still has its own when it goes on.
     #: What outlives a call (the watch, a Stop's work) moves only the run it names.
     run_id: int = 0
     started_at: float = 0.0
@@ -342,6 +347,10 @@ class Hold:
         self._decided = threading.Condition(self._lock)
         self._settle_wait: SettleWait = settle_wait or self._wait_for_decision
         self._state = RunState()
+        #: The runs set aside at their open card (:meth:`start_run`), oldest first.
+        self._aside: tuple[RunState, ...] = ()
+        #: The number of the newest run.
+        self._newest = 0
         self._listener: "Callable[[RunState], None] | None" = None
         self._poll_stop: "threading.Event | None" = None
         self._poll_thread: "threading.Thread | None" = None
@@ -365,6 +374,22 @@ class Hold:
     def snapshot(self) -> RunState:
         """The current latch. Lock-free."""
         return self._state
+
+    def is_aside(self, root_key: "str | None") -> bool:
+        """Whether the run of the desktop chat *root_key* is set aside. Its card can be answered
+        and what it asks next draws a card; its mutating verbs are refused. Lock-free."""
+        return any(_belongs(run, root_key) for run in self._aside)
+
+    def aside(self) -> tuple[RunState, ...]:
+        """The runs that are set aside, oldest first. Lock-free."""
+        return self._aside
+
+    def is_open(self, run_id: int) -> bool:
+        """Whether run *run_id* is not over: it is the run, or it is set aside."""
+        run = self._state
+        return (run.turn_open and run.run_id == run_id) or any(
+            aside.run_id == run_id for aside in self._aside
+        )
 
     def refusal_for(self, tool_name: str, root_key: "str | None") -> "str | None":
         """The latch's refusal for a desktop session's *tool_name*, or ``None``.
@@ -444,6 +469,8 @@ class Hold:
         *,
         seen: "tuple[int, int] | None" = None,
         ends_with_turn: bool = False,
+        past: int = 0,
+        asked: bool = True,
     ) -> RunState:
         """An ask: the run is ``running`` for *session_key*, and the poll starts.
 
@@ -453,29 +480,39 @@ class Hold:
         *seen*: :attr:`RunState.stops` and :attr:`RunState.pauses` when the ask arrived. One
         since then wins: nothing changes, and the latch is answered as it is. So does a run
         whose sub-agents still work for another chat, or that a Stop is still ending.
-        *ends_with_turn*: the panel that asked shows no Stop past the chat's turn.
+        *ends_with_turn*: the panel that asked shows no Stop past the chat's turn. *past*: the
+        running run that an open card alone keeps, which this one goes before: it is set aside.
+        Not *asked*: the run that was set aside for this chat goes on under its own number, and
+        a pause that is on stays on.
         """
         now = self._now()
         with self._lock:
             before = self._state
             if seen is not None and (before.stops, before.pauses) != seen:
                 return before
-            if before.helpers and (
-                before.state == RUN_STOPPED or not _belongs(before, session_key)
-            ):
+            others = before.helpers and not _belongs(before, session_key)
+            goes_past = others and before.run_id == past and before.state == RUN_RUNNING
+            if before.helpers and before.state == RUN_STOPPED or others and not goes_past:
                 return before
+            own = [run.run_id for run in self._aside if _belongs(run, session_key) and not asked]
+            aside = (*self._aside, before) if goes_past else self._aside
+            self._aside = tuple(run for run in aside if not _belongs(run, session_key))
             joins = (
                 before.turn_open
                 and before.state in (RUN_RUNNING, RUN_PAUSED)
                 and _belongs(before, session_key)
             )
+            number = before.run_id if joins else own[0] if own else self._newest + 1
+            self._newest = max(self._newest, number)
+            stays_paused = not asked and before.state == RUN_PAUSED
             self._state = RunState(
-                state=RUN_RUNNING,
+                state=RUN_PAUSED if stays_paused else RUN_RUNNING,
+                reason=before.reason if stays_paused else REASON_NONE,
                 session_key=str(session_key or ""),
                 turn_open=True,
                 driven=before.driven if joins else (),
                 helpers=before.helpers and joins,
-                run_id=before.run_id + (0 if joins else 1),
+                run_id=number,
                 started_at=now,
                 resumed_at=now,
                 generation=before.generation + 1,
@@ -487,7 +524,8 @@ class Hold:
             self._prune_own_locked(now)
             self._decided_until = 0.0
             self._clear_pending_locked()
-            self._start_poller_locked()
+            if not stays_paused:
+                self._start_poller_locked()
         return self._changed(before, after)
 
     def stop(self, reason: str = REASON_PERSON, *, ending: bool = False) -> RunState:
@@ -565,9 +603,15 @@ class Hold:
         self, session_key: str, *, reason: str = REASON_DONE, run_id: "int | None" = None
     ) -> RunState:
         """The run's work ended: a running run is over for *reason*, and a paused one too when
-        nobody could tell; else paused or stopped stay. *run_id*: only that run."""
+        nobody could tell; else paused or stopped stay. *run_id*: only that run. One that is set
+        aside is over too."""
         with self._lock:
             before = self._state
+            self._aside = tuple(
+                run
+                for run in self._aside
+                if not (_belongs(run, session_key) and run_id in (None, run.run_id))
+            )
             if not before.session_key or session_key != before.session_key:
                 return before
             if run_id is not None and run_id != before.run_id:
@@ -587,9 +631,10 @@ class Hold:
 
     def computer_use_off(self) -> RunState:
         """Computer Use was turned off: a running or paused run is stopped. It counts as a
-        stop with no run too, for an ask whose run has not started."""
+        stop with no run too, for an ask whose run has not started. None is set aside any more."""
         with self._lock:
             before = self._state
+            self._aside = ()
             self._state = replace(before, stops=before.stops + 1)
             if before.state in (RUN_RUNNING, RUN_PAUSED):
                 self._state = replace(
@@ -649,6 +694,8 @@ class Hold:
         with self._lock:
             self._stop_poller_locked()
             self._state = RunState()
+            self._aside = ()
+            self._newest = 0
             self._own_posts = ()
             self._seen_person = ()
             self._own_open = frozenset()

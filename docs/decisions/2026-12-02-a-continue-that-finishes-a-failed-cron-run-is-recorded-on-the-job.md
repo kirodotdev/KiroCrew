@@ -1,5 +1,6 @@
 # A Continue that finishes a failed cron run is recorded on the job
 
+Summary: A Continue pressed in a persistent single-agent cron job's own tab right after a run that ended without a result, with nothing typed in between, records that turn's answer on the job as the run's result and success; no history row is added and nothing is delivered.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-02
 

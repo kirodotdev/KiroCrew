@@ -1,5 +1,6 @@
 # A Bot's sessions open in its side panel's Sessions tab, and always leave the person's session list
 
+Summary: The Bot page's side panel gets a Sessions tab after Dashboard; a row click there or on Profile > Sessions opens the session inside that tab to chat in, no longer a recap in place; the per-Bot "Show in my Sessions list" switch is removed and a stored value is ignored (supersedes, in part, the 2026-11-03, 2026-11-12 and 2026-11-15 Bot sessions entries).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-16
 Supersedes: 2026-11-03-a-crewmates-sessions-leave-the-sidebar-for-its-sessions-tab.md, 2026-11-12-a-bots-sessions-tab-opens-a-session-and-shows-the-task-it-was-last-given.md, 2026-11-15-a-bots-sessions-leave-the-session-list-by-default.md

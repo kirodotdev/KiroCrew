@@ -310,15 +310,24 @@ only needs the text of a public page may be answered without the browser at all.
 Driving it is for the cases that need interaction, a logged-in session, or a page
 whose content only exists once its scripts have run.
 
-## Local addresses are refused
+## Local addresses open when you name them
 
-The agent cannot navigate to `localhost`, a loopback address, or a literal
+Write or say the address in the chat, such as "open localhost:5173" or "look at
+10.0.0.1:8080", with its port, and the agent's browser opens it there. The exact host and port
+count, for that chat, until you close it or Kiro Crew restarts. What you write or paste counts, also in a code block
+or a quote. Only you, on your own computer, can name one. A page, a file, a scheduled job, a
+teammate, an app or the agent itself cannot do it for you: when
+the message field holds text you did not write, such as an option you clicked or a draft brought
+back, the agent asks you to write the address yourself. It asks too when you wrote the address while
+it was still working; answer once it has stopped.
+
+Otherwise the agent cannot navigate to `localhost`, a loopback address, or a literal
 private-network, link-local or cloud metadata IP address. Those are where your own control
 planes live, this dashboard among them, so driving one would let the agent reach
-an interface it is not supposed to operate. Only public HTTP(S) targets open,
+an interface it is not supposed to operate. Without your word only public HTTP(S) targets open,
 plus the exact `host:port` origins you list under **Local addresses for the Preview tab
 and Kiro’s browser** in **Settings → Browser → More** (a dev server you want it to check, say). The dashboard's own
-port is refused even when listed, and so is every other non-loopback origin
+port is refused even when named or listed, and so is every other non-loopback origin
 (scheme, host and port) the gateway trusts as itself at the time, such as its
 `dashboard.url` (and that host on the dashboard's port), a connected tunnel, its
 tailnet name or a `KIROCREW_CORS_ORIGINS` entry. An address that reaches the
@@ -405,9 +414,8 @@ the page and stays on unless set with `kirocrew config set`.
 The side panel keeps one browser surface of its own: the **Preview** tab, for a
 local dev server the agent started for you. It opens only the origins listed
 under **Local addresses for the Preview tab and Kiro’s browser** (Settings → Browser → More), and the agent does not drive it; an outside URL
-there answers "Open this in your Chrome, or ask Kiro". That list is also the only
-way the agent's `browser` tool may open a loopback address, so an origin listed for
-the tab is open to the agent's browser too. A dev name you list there, such as
+there answers "Open this in your Chrome, or ask Kiro". An origin listed for
+the tab is open to the agent's browser too, in every chat. A dev name you list there, such as
 `myapp.test:80`, is for the agent's browser alone; the tab frames the `localhost`,
 `127.0.0.1` and `[::1]` entries. Kiro's own Chromium is started with each listed
 name that resolves nowhere on this computer (one mapped only in the hosts file of the

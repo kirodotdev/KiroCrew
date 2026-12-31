@@ -88,6 +88,7 @@ import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { appendSlotMessage, confirmOptimisticSend, pendingQuestionFor, resolveNativeApprovalRows, resolveOptimisticSteer, selectSendConfirmed, selectSlotMessages, selectSlotPendingApproval, selectSlotSubagentsActive, selectSlotToolLog, selectSlotTurnRunning } from '../../store/chatSlice'
 import { abortPendingSends, holdForStop, mintSendId, sendTurn, type SendReceipt, type SendReceiptStatus } from '../../chat-core/transport/sendTurn'
 import { applySteerReceipt } from '../../chat-core/transport/steerReceipt'
+import { isOwnInput, newOwnDraft, useOwnDraft } from '../../chat-core/composer/ownDraft'
 import { useComposerVoice } from '../../chat-core/composer/useComposerVoice'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useOwnSlotChat } from '../../hooks/useOwnSlotChat'
@@ -590,10 +591,13 @@ export function useDesktopAgentPanel() {
   /** An utterance's end: the hands-free session's while one is open, else the
    *  field's send. */
   const endpointRef = useRef<(nextBegan?: boolean) => void>(() => submitRef.current())
+  const [ownDraft] = useState(newOwnDraft)
+  useOwnDraft(ownDraft, slot, text)
   const voice = useComposerVoice({
     sessionId: slot || null,
     inputRef: textRef,
     setInput: setText,
+    own: ownDraft,
     onAutoSubmit: nextBegan => endpointRef.current(nextBegan),
   })
   const { disarmForSend, stopVoice, startVoice, sendWaits } = voice
@@ -793,8 +797,9 @@ export function useDesktopAgentPanel() {
    *  already left the voice input, so the next capture keeps running. `meant`:
    *  the listening session that heard them still holds; once it no longer
    *  does, a send still waiting sends nothing and the words come back.
-   *  `clicked`: a card's answer, not the person's own words, so the agent does it. */
-  const sendRequest = useCallback(async (message: string, fromField: boolean, opts?: { keepCapture?: boolean; meant?: () => boolean; clicked?: boolean }) => {
+   *  `clicked`: a card's answer, not the person's own words, so the agent does it.
+   *  `typed`: the person's own words, typed or spoken (`SendTurnOptions.typed`). */
+  const sendRequest = useCallback(async (message: string, fromField: boolean, opts?: { keepCapture?: boolean; meant?: () => boolean; clicked?: boolean; typed?: string }) => {
     if (!message) return
     if (sendingRef.current) {
       if (!fromField) handBack(message)
@@ -923,7 +928,7 @@ export function useDesktopAgentPanel() {
       setUnseen({ slot: target, id: sendId, stops: answer.stops })
       const onOut = (out: boolean) => { goingRef.current = out ? '' : message }
       onOut(false)
-      const receipt = await sendTurn({ message, slot: target, meta: { sendId }, stopHold, wanted: meant, onOut })
+      const receipt = await sendTurn({ message, slot: target, meta: { sendId }, stopHold, wanted: meant, onOut, typed: opts?.typed })
       onOut(true)
       // Only a late answer leaves it open.
       if (receipt.status !== 'response-late' || receipt.unsent) setUnseen(null)
@@ -1040,13 +1045,19 @@ export function useDesktopAgentPanel() {
     })
   }, [slot, store, handBack, setText, giveBackWaiting])
 
+  /** `event` left `value` in the field. */
+  const edited = (event: Event, value: string) => {
+    if (isOwnInput(event)) ownDraft.edit(textRef.current, value)
+    setText(value)
+    voice.noteComposerValue(value)
+  }
   /** The field's words: steered into the run's turn while that turn runs, so
    *  the person can guide it, and otherwise sent as a request. */
   const submit = useCallback(() => {
     const message = textRef.current.trim()
     if (message && slot && liveRef.current && selectSlotTurnRunning(store.getState(), slot)) return steer(message, true)
-    return sendRequest(message, true)
-  }, [sendRequest, steer, slot, store])
+    return sendRequest(message, true, { typed: ownDraft.of(textRef.current) })
+  }, [sendRequest, steer, slot, store, ownDraft])
   submitRef.current = () => { void submit() }
   /** The words a capture heard, without the draft they joined: taken out of a
    *  field the person could not see, and sent or steered. A field someone else
@@ -1065,7 +1076,7 @@ export function useDesktopAgentPanel() {
     }
     setText(heard.from)
     if (slot && liveRef.current && selectSlotTurnRunning(store.getState(), slot)) void steer(words, false)
-    else void sendRequest(words, false)
+    else void sendRequest(words, false, { typed: heard.polished ? undefined : words })
   }
 
   /** Phrases wait for the answer to an approval card. */
@@ -1113,7 +1124,7 @@ export function useDesktopAgentPanel() {
         })
       } else {
         utterances.current.shift()
-        void sendRequest(words, false, { keepCapture: true, meant })
+        void sendRequest(words, false, { keepCapture: true, meant, typed: words })
       }
     }
     setSaidWaits(card)
@@ -1534,7 +1545,7 @@ export function useDesktopAgentPanel() {
     stopReply,
     closePanel,
     text,
-    setText,
+    edited,
     error: error || (controlFailed && live ? i18nT('desktopAgent.panel.action_failed') : ''),
     /** The run ended because nobody could tell whether its sub-agents still worked. */
     helpersLost: reason === 'activity_unreadable' && !live && !fresh,

@@ -969,6 +969,7 @@ async def _on_permission_prompt(
     # does not reach this chat, or skipped this call); not when policy does not
     # permit YOLO, which then cannot be turned on; not when YOLO draws this card too (a
     # card's turn, an organisation's web ``ask``, a rule held for a person).
+    from kiro_crew.cron_service import run_mode
     from kiro_crew.dashboard import chat_yolo
     from kiro_crew.security.deny_scope import STOP_YOLO, applies_in
 
@@ -1081,7 +1082,11 @@ async def _on_permission_prompt(
             with session_approvals.answered_with(slot, _shared, _answer_by_session):
                 if _defer_key:
                     _creates = deferred_approvals.look_for_new_files(event, client)
-                    if not turn._approval_deferred:
+                    if run_mode.routine_runs(slot.key):
+                        # A routine's turn waits the window out, so that a yes finds it still at
+                        # its work, on the mode its run was lent.
+                        _foreground = 0.0 if turn._approval_deferred else _approval_window
+                    elif not turn._approval_deferred:
                         # It reads the config file; a cancel meanwhile still closes the card.
                         _foreground = await asyncio.to_thread(
                             deferred_approvals.foreground_secs, _approval_window

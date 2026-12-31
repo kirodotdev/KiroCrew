@@ -1,5 +1,6 @@
 # The update preview lives inline in About under Update
 
+Summary: The advance notice of the next update is shown inline in Settings > About, in the Updates card under the update controls, never as a modal, pop-up, toast or auto-opened dialog, and it says the update takes effect the next time the person restarts Kiro Crew.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-10
 

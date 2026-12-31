@@ -1,5 +1,6 @@
 # A change card says when a Bot's new MCP server needs a gateway restart
 
+Summary: When a Bot's capabilities change card adds or changes a gateway-shared MCP server on a Bot that owns its file, the save runs the existing overlay refresh: the worker gets it at once when the running gateway serves that launch, otherwise the applied card shows one line saying to restart the gateway.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

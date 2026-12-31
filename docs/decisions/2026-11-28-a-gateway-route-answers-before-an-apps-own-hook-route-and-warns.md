@@ -1,5 +1,6 @@
 # A gateway route in an app's namespace answers before the app's own hook route, and the gateway warns at load
 
+Summary: A route the gateway mounts in an app's namespace (`kiro` from level 12) answers before an app's own `backend.hooks.routes` route at the same path and method; the gateway logs one warning per such route when it wires the app up, and does not mark the app degraded.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

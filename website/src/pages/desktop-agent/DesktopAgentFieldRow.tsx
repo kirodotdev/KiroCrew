@@ -89,10 +89,7 @@ export function RequestField({ panel, className, fieldRef, hidden = false }: Req
       aria-label={i18nT('desktopAgent.ask')}
       placeholder={placeholder}
       value={panel.text}
-      onChange={e => {
-        panel.setText(e.target.value)
-        panel.voice.noteComposerValue(e.target.value)
-      }}
+      onChange={e => panel.edited(e.nativeEvent, e.target.value)}
       onBeforeInput={() => panel.voice.noteUserInput()}
       {...ime.bindEnter<HTMLInputElement>({
         onEnter: panel.enter,

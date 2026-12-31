@@ -1,5 +1,6 @@
 # Ask Kiro Crew's voice is full duplex and answers only speech meant for it
 
+Summary: Ask Kiro Crew is operated by voice across the whole computer: it keeps listening while it speaks, the person can talk over it, it responds fast, and it tells speech meant for it (to act or to answer) from people talking to each other, staying silent and still for the latter.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-16
 
