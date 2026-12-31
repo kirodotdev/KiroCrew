@@ -1852,8 +1852,8 @@
       },
       "botMemoryChoice": {
         "heading": "Bot belleği",
-        "read": "Yalnızca okuma (varsayılan). Bot’ları belleklerini okur ama içine bir şey kaydetmez; uygulama onlarla sohbetlerde okuyamaz ve yazamaz.",
-        "read_write": "Okuma ve yazma. Bot’ları belleklerini okur ve kaydeder; uygulama da Bot’larınızla kendi sohbetlerinde okuyup yazabilir.",
+        "read": "Yalnızca okuma (varsayılan). Bot’ları belleklerini okur ama içine bir şey kaydetmez. Uygulama onlara yine iş verebilir, ancak onlarla açtığı sohbetlere yazamaz.",
+        "read_write": "Okuma ve yazma. Bot’ları belleklerini okur ve kaydeder, uygulama da Bot’larınızla açtığı sohbetlere yazabilir.",
         "saved": "Bot belleği kaydedildi.",
         "not_saved": "Uygulama hazır, ancak Bot belleği seçimi kaydedilmedi. Kaydetmek için yeniden deneyin."
       }

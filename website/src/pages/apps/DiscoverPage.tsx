@@ -631,6 +631,7 @@ function DiscoverPageBody() {
           detail={trust.detail}
           detailCode={trust.detailCode}
           granted={trust.granted}
+          memoryUnsaved={trust.memoryUnsaved}
           onCancel={trust.cancel}
           onConfirm={trust.confirm}
         />

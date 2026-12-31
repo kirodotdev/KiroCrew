@@ -47,16 +47,17 @@ function confirmButton(dialog: ReturnType<typeof within>) {
 beforeEach(() => {
   vi.resetAllMocks()
   // A fresh install has no record yet: the read answers 404.
-  api.getAppBotMemory.mockRejectedValue(new Error('not installed'))
+  api.getAppBotMemory.mockRejectedValue(Object.assign(new Error('not installed'), { code: 'app_not_installed' }))
 })
 
 describe('TrustAppModal Bot memory choice', () => {
-  it('starts at read, and a read and write pick is what the approval sends', () => {
+  it('starts a fresh install at read, and a read and write pick is what the approval sends', async () => {
     const { dialog, onConfirm } = renderModal({ ...BASE, ...trustGrants({ crewApi: ['bots:chat'] }) })
     const choice = dialog.getByTestId('trust-bot-memory')
     expect(within(choice).getByText(`${K}.heading`)).toBeTruthy()
     const [read, readWrite] = within(choice).getAllByRole('radio') as HTMLInputElement[]
-    expect([read.checked, readWrite.checked]).toEqual([true, false])
+    await vi.waitFor(() => expect(read.checked).toBe(true))
+    expect(readWrite.checked).toBe(false)
     fireEvent.click(confirmButton(dialog))
     expect(onConfirm).toHaveBeenLastCalledWith({ botMemory: 'read' })
     const scopes = dialog.getByTestId('trust-crew-api-scopes')
@@ -76,6 +77,24 @@ describe('TrustAppModal Bot memory choice', () => {
     fireEvent.click(read)
     fireEvent.click(confirmButton(dialog))
     expect(onConfirm).toHaveBeenLastCalledWith({ botMemory: 'read' })
+  })
+
+  it('holds the choice and the confirm while the setting cannot be read', async () => {
+    api.getAppBotMemory.mockRejectedValue(new Error('Bot memory could not be read'))
+    const { dialog, onConfirm } = renderModal({ ...BASE, ...trustGrants({ crewApi: ['bots:chat'] }) })
+    expect(await dialog.findByText('Bot memory could not be read')).toBeTruthy()
+    const group = dialog.getByTestId('trust-bot-memory') as HTMLFieldSetElement
+    expect(group.disabled).toBe(true)
+    for (const radio of within(group).getAllByRole('radio') as HTMLInputElement[]) expect(radio.checked).toBe(false)
+    expect((confirmButton(dialog) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(confirmButton(dialog))
+    expect(onConfirm).not.toHaveBeenCalled()
+  })
+
+  it('says only the Bot memory was not saved when the approved action went through', () => {
+    render(<TrustAppModal app={{ ...BASE, ...trustGrants({ crewApi: ['bots:chat'] }) }} pending={false} failed granted memoryUnsaved onCancel={() => {}} onConfirm={() => {}} />)
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText(`${K}.not_saved`)).toBeTruthy()
   })
 
   it('offers no choice to an app whose grant runs no Bot turn', () => {
@@ -134,11 +153,12 @@ describe('useTrustGate Bot memory', () => {
     act(() => { result.current.open(BASE) })
     await act(async () => { await result.current.confirm({ botMemory: 'read_write' }) })
     expect(result.current.failed).toBe(true)
-    expect(result.current.detail).toBe(`${K}.not_saved`)
+    expect(result.current.memoryUnsaved).toBe(true)
     expect(result.current.target).not.toBeNull()
-    await act(async () => { await result.current.confirm() })
+    // Try again with the owner now on read only: that choice is the one saved.
+    await act(async () => { await result.current.confirm({ botMemory: 'read' }) })
     expect(retry).toHaveBeenCalledTimes(1)
-    expect(api.setAppBotMemory).toHaveBeenLastCalledWith('bridge', 'read_write')
+    expect(api.setAppBotMemory).toHaveBeenLastCalledWith('bridge', 'read')
     expect(result.current.target).toBeNull()
   })
 })

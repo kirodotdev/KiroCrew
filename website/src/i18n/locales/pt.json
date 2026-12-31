@@ -2262,8 +2262,8 @@
       },
       "botMemoryChoice": {
         "heading": "Memória Bot",
-        "read": "Somente leitura (padrão). Seus Bots leem a memória, mas não salvam nada nela, e o app não pode ler nem publicar em chats com eles.",
-        "read_write": "Leitura e escrita. Seus Bots leem e salvam a memória, e o app pode ler e publicar nos próprios chats com seus Bots.",
+        "read": "Somente leitura (padrão). Seus Bots leem a memória, mas não salvam nada nela. O app ainda pode dar trabalho a eles, mas não publicar em chats que cria com eles.",
+        "read_write": "Leitura e escrita. Seus Bots leem e salvam a memória, e o app pode publicar em chats que cria com seus Bots.",
         "saved": "Memória Bot salva.",
         "not_saved": "O app seguiu em frente, mas a escolha de memória Bot não foi salva. Tente de novo para salvá-la."
       }

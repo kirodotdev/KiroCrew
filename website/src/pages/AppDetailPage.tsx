@@ -121,7 +121,11 @@ export default function AppDetailPage() {
     onlyOwnBots, firstBesideOwnBots, stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedConnectionCalls, stagedHarnessRequirements, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, stagedOwnerActions, firstKiroApproval: firstKiroOnly, firstApproval, onlyConnectionCalls,
   } = stagedGrantsOf(app)
   // What a staged bots:chat line says of memory follows the Bot memory the grant takes.
-  const stagedMemoryWrites = useAppBotMemory(app?.name || '', !!app?.installed && stagedCrewApi.includes('bots:chat')).data?.memory === 'read_write'
+  const stagedBotsChat = !!app?.installed && stagedCrewApi.includes('bots:chat')
+  const stagedMemory = useAppBotMemory(app?.name || '', stagedBotsChat)
+  const stagedMemoryWrites = stagedMemory.data?.memory === 'read_write'
+  // Until the setting is read, the staged bots:chat line cannot say what it grants.
+  const stagedMemoryUnknown = stagedBotsChat && !stagedMemory.data
   // Any stored approval, of any family, ends the one-button shortcut for a lone tool.
   const holdsApproval = Object.values(app?.approvedGrants ?? {}).some(entries => !!entries?.length)
   const toolPicks = useConnectionToolPicks(app?.name || '', app?.connectionCallsGrant, stagedConnectionCalls, onlyConnectionCalls, holdsApproval)
@@ -1328,7 +1332,7 @@ export default function AppDetailPage() {
                   toolPicks.approvalEnded(landed)
                 }
               }}
-              disabled={actionBusy || toolPicks.nothingPicked || ownBotsUnreadable || approvalsUnreadable}
+              disabled={actionBusy || toolPicks.nothingPicked || ownBotsUnreadable || approvalsUnreadable || stagedMemoryUnknown}
               aria-describedby={approvalsUnreadable ? 'approvals-unreadable' : ownBotsUnreadable ? 'own-bots-unreadable' : undefined}
               className="max-w-full text-left break-words"
             >
@@ -1412,6 +1416,7 @@ export default function AppDetailPage() {
           detail={trust.detail}
           detailCode={trust.detailCode}
           granted={trust.granted}
+          memoryUnsaved={trust.memoryUnsaved}
           onCancel={trust.cancel}
           onConfirm={trust.confirm}
         />

@@ -482,7 +482,7 @@ export function useTrustGate(retryEnable: TrustRetry) {
       // completed (a retry that hands off or is declined answers `false`). Both
       // choices are written, so a re-approval as read only narrows a stored
       // read and write. A save that fails is said, and Try again saves it alone.
-      const memory = memoryUnsaved ?? choices?.botMemory
+      const memory = choices?.botMemory ?? memoryUnsaved
       if (done !== false && memory) {
         try {
           await api.setAppBotMemory(gate.app.name, memory)
@@ -492,7 +492,6 @@ export function useTrustGate(retryEnable: TrustRetry) {
           grantLanded = true
           setGranted(true)
           setFailed(true)
-          setDetail(i18nT('components.appstore.botMemoryChoice.not_saved'))
           refreshTrustViews()
           return
         }
@@ -578,6 +577,8 @@ export function useTrustGate(retryEnable: TrustRetry) {
     detail,
     detailCode,
     granted,
+    /** The approved action landed and only the Bot memory choice is left to save. */
+    memoryUnsaved: memoryUnsaved !== null,
     open,
     cancel,
     confirm,
@@ -853,7 +854,7 @@ function terminalCopy(state: TerminalState, app: string, path: TrustPath): {
 }
 
 export default function TrustAppModal({
-  app, pending, failed, detail = '', detailCode = '', granted, onCancel, onConfirm,
+  app, pending, failed, detail = '', detailCode = '', granted, memoryUnsaved = false, onCancel, onConfirm,
 }: {
   /** The app awaiting consent; `null` keeps the modal closed. */
   app: TrustAppTarget | null
@@ -874,6 +875,9 @@ export default function TrustAppModal({
   detailCode?: string
   /** True when the grant was written and only the retried action failed. */
   granted: boolean
+  /** The approved action went through and only the Bot memory choice failed to save
+   * (`useTrustGate().memoryUnsaved`): the notice says that, and Try again saves it alone. */
+  memoryUnsaved?: boolean
   onCancel: () => void
   onConfirm: (choices?: TrustChoices) => void
 }) {
@@ -896,14 +900,31 @@ export default function TrustAppModal({
   // (no record yet) starts at read.
   const choosesBotMemory = asksBotMemory(crewApi)
   const [botMemory, setBotMemory] = useState<AppBotMemory>('read')
+  // Until the read answers, the choice and the confirm wait: a late answer must not
+  // replace the owner's pick, and an unread setting is not shown as read.
+  const [memoryRead, setMemoryRead] = useState<'loading' | 'known' | 'unreadable'>('known')
+  const [memoryReadError, setMemoryReadError] = useState('')
   const appName = app?.name
   useEffect(() => {
     setBotMemory('read')
-    if (!appName || !choosesBotMemory) return
+    setMemoryReadError('')
+    if (!appName || !choosesBotMemory) { setMemoryRead('known'); return }
+    setMemoryRead('loading')
     let live = true
-    api.getAppBotMemory(appName).then(r => { if (live && r) setBotMemory(r.memory) }).catch(() => undefined)
+    api.getAppBotMemory(appName).then(r => {
+      if (!live) return
+      setBotMemory(r.memory)
+      setMemoryRead('known')
+    }).catch((e: unknown) => {
+      if (!live) return
+      // Not installed yet: a fresh install, which starts at read.
+      if (errorCode(e) === 'app_not_installed') { setMemoryRead('known'); return }
+      setMemoryRead('unreadable')
+      setMemoryReadError(e instanceof Error ? e.message : String(e))
+    })
     return () => { live = false }
   }, [appName, choosesBotMemory])
+  const memoryWaits = choosesBotMemory && memoryRead !== 'known'
   const awsCli = Array.isArray(app?.awsCli) ? app.awsCli.filter(op => typeof op === 'string') : []
   const workflows = Array.isArray(app?.workflows) ? app.workflows.filter(id => typeof id === 'string') : []
   const browserRecipes = recipeLines(app?.browserRecipes)
@@ -965,7 +986,7 @@ export default function TrustAppModal({
             <Btn onClick={onCancel} disabled={pending}>
               {i18nT('components.appstore.trustAppModal.cancel')}
             </Btn>
-            <Btn primary onClick={() => onConfirm(choosesBotMemory ? { botMemory } : undefined)} disabled={pending || retryWaitsForGateway || trustHeld}>
+            <Btn primary onClick={() => onConfirm(choosesBotMemory ? { botMemory } : undefined)} disabled={pending || retryWaitsForGateway || trustHeld || memoryWaits}>
               {/* Each path names what confirming runs. A first install only
                   installs (the app lands switched off), so its labels name the
                   trust alone, never "and enable"; an Update names the update.
@@ -1258,7 +1279,10 @@ export default function TrustAppModal({
               </div>
               <CrewApiScopeList scopes={crewApi} testId="trust-crew-api-scopes" memoryWrites={choosesBotMemory && botMemory === 'read_write'} />
               {choosesBotMemory && (
-                <BotMemoryChoice name="trust-bot-memory" value={botMemory} onChange={setBotMemory} disabled={pending} testId="trust-bot-memory" />
+                <BotMemoryChoice name="trust-bot-memory" value={memoryRead === 'known' ? botMemory : null} onChange={setBotMemory} disabled={pending || memoryWaits} testId="trust-bot-memory" />
+              )}
+              {choosesBotMemory && memoryRead === 'unreadable' && (
+                <ErrorNotice message={memoryReadError} variant="inline" askAgent />
               )}
               <p className="text-muted leading-relaxed">{i18nT(reachesTickedBots(crewApi) ? 'components.appstore.trustAppModal.crew_api_note' : 'components.appstore.trustAppModal.crew_api_note_own')}</p>
             </div>
@@ -1607,7 +1631,10 @@ export default function TrustAppModal({
               askAgent
             />
           )}
-          {failed && !permanentRefusal && copy.headline && (
+          {failed && memoryUnsaved && (
+            <ErrorNotice message={i18nT('components.appstore.botMemoryChoice.not_saved')} askAgent />
+          )}
+          {failed && !memoryUnsaved && !permanentRefusal && copy.headline && (
             <ErrorNotice
               message={copy.headline}
               report={detail ? findReport(detail) : undefined}

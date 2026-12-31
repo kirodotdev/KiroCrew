@@ -217,3 +217,22 @@ def test_a_record_that_does_not_parse_is_replaced_by_the_owners_write(store, gra
     path.write_text("{not json", encoding="utf-8")
     assert bot_grants.set_app_granted_bots(APP, []) == []
     assert bot_grants.read_app_bot_memory(APP) == "read"
+
+
+@pytest.mark.asyncio
+async def test_a_narrowing_left_half_done_is_finished_and_its_turns_end(
+    tmp_path, store, grant, monkeypatch
+):
+    """The live grant took read but the stored choice did not: the retry ends the turns."""
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.apps import bot_grants
+    from kiro_crew.dashboard import crew_api_response_cancel
+
+    bot_grants.set_app_bot_memory(APP, "read_write")
+    stop = AsyncMock(return_value=1)
+    monkeypatch.setattr(crew_api_response_cancel, "stop_turns_of_grant", stop)
+    assert store.memory_setting(grant) == "read"
+    assert await _call(_request(tmp_path, "PUT", {"memory": "read"})) == (200, {"memory": "read"})
+    stop.assert_awaited_once()
+    assert bot_grants.read_app_bot_memory(APP) == "read"

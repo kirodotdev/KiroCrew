@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 from aiohttp import web
 
@@ -41,20 +42,51 @@ def _bot_memory_now(name: str) -> str | None:
     return live if live is not None else read_app_bot_memory(name)
 
 
-def _store_bot_memory(name: str, memory: str, caller: str) -> tuple[str | None, str | None]:
-    """Give the choice to the App's live grant, if it has one, then store it; the choice,
-    and the live grant's id when the change narrowed it from read_write to read. The grant
-    goes first, so a write that fails leaves the setting the routes enforce and the one
-    this route shows the same."""
-    from kiro_crew.apps.bot_grants import set_app_bot_memory
+def _set_live_grant(name: str, memory: str, caller: str) -> str | None:
+    """Give the choice to the App's live grant; its id when the grant holds ``bots:chat``
+    and either setting was ``read_write`` while *memory* is ``read`` (a narrowing, also
+    one an earlier failed write left half done), so its running turns must end."""
+    from kiro_crew.apps.bot_grants import read_app_bot_memory
     from kiro_crew.dashboard import local_authorization
     from kiro_crew.dashboard import local_authorization_installed as installed
 
     store = local_authorization.gateway_local_authorization()
-    before = installed.memory_of(store, name)
+    before = {installed.memory_of(store, name), _stored_or_none(read_app_bot_memory, name)}
     grant_id = installed.set_memory(store, name, memory, caller=caller)
-    narrowed = grant_id if before == "read_write" and memory == "read" else None
-    return set_app_bot_memory(name, memory), narrowed
+    return grant_id if memory == "read" and "read_write" in before else None
+
+
+def _stored_or_none(read: Any, name: str) -> str | None:
+    try:
+        return read(name)
+    except (OSError, ValueError):
+        return None
+
+
+def _store_choice(name: str, memory: str) -> str | None:
+    from kiro_crew.apps.bot_grants import set_app_bot_memory
+
+    return set_app_bot_memory(name, memory)
+
+
+async def _store_bot_memory(
+    request: web.Request, name: str, memory: str, caller: str
+) -> str | None:
+    """Store the choice, in the order that never leaves more access than the owner chose
+    or than was reported: a narrowing goes to the live grant first, ends the grant's
+    running turns, then reaches the stored choice; a widening goes to the stored choice
+    first, then to the live grant. A narrowing an earlier failed write left half done is
+    finished, its turns ended too. Returns the stored choice, None if not installed."""
+    if memory == "read":
+        narrowed = await asyncio.to_thread(_set_live_grant, name, memory, caller)
+        if narrowed is not None:
+            # A turn started under read_write keeps its memory-writing session.
+            await _stop_narrowed_turns(request, narrowed)
+        return await asyncio.to_thread(_store_choice, name, memory)
+    stored = await asyncio.to_thread(_store_choice, name, memory)
+    if stored is not None:
+        await asyncio.to_thread(_set_live_grant, name, memory, caller)
+    return stored
 
 
 async def handle_bot_memory(request: web.Request) -> web.Response:
@@ -97,7 +129,7 @@ async def handle_bot_memory(request: web.Request) -> web.Response:
 
     try:
         async with app_lifecycle_lock(name):
-            stored, narrowed = await asyncio.to_thread(_store_bot_memory, name, memory, caller)
+            stored = await _store_bot_memory(request, name, memory, caller)
     except InstalledRecordShapeError as exc:
         raise _record_damaged_refusal(name, exc) from None
     except (OSError, ValueError):
@@ -113,10 +145,6 @@ async def handle_bot_memory(request: web.Request) -> web.Response:
         outcome="success",
         resources=f"name={name!r} memory={memory}",
     )
-    if narrowed is not None:
-        # A turn started under read_write keeps its memory-writing session, so every
-        # running turn of the grant ends now; the App's next turn starts read only.
-        await _stop_narrowed_turns(request, narrowed)
     return web.json_response({"memory": memory})
 
 
