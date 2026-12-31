@@ -286,12 +286,6 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "MAX_BODY_BYTES",
         _BOUNDED_SIZED_TO_BODY,
     ),
-    # The voice session's addressee check: one utterance, the agent's last line and a
-    # flag, so the same 4 KiB cap.
-    "handlers/computer_use_desktop_agent.py::api_desktop_agent_addressed": (
-        "ADDRESSED_MAX_BODY_BYTES",
-        _BOUNDED_SIZED_TO_BODY,
-    ),
     # The desktop agent's open_in_app: one target of at most 256 characters, so the
     # route caps the body at 4 KiB.
     "handlers/desktop_agent_sessions_routes.py::api_desktop_agent_open_in_app": (
@@ -303,6 +297,10 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/desktop_agent_screen_routes.py::api_desktop_agent_screen_draw": (
         "MAX_BODY_BYTES",
         _BOUNDED_SIZED_TO_BODY,
+    ),
+    "handlers/desktop_agent_screen_routes.py::_clear": (
+        "<default>",
+        _BOUNDED_BY_DEFAULT,
     ),
     # The panel's answer to an open: an id and one flag, so the same 4 KiB cap.
     "handlers/desktop_agent_sessions_routes.py::api_desktop_agent_opened": (
@@ -527,6 +525,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # the cap; the sites that carry a chat message, queued-edit text, follow-up
     # prompts, or injected context/note content stay uncapped.
     "chat_api/chat_send.py::_api_chat_send": ("None", _UNBOUNDED_USER_CONTENT),
+    # The same body once more, after the chat refused it: read once already.
+    "desktop_run.py::settle": ("None", _UNBOUNDED_USER_CONTENT),
     "chat_api/slot_create.py::api_chat_slot_create": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # A hub's decision on a remote work item: one string, capped by the store.
     "handlers/remote_work_item.py::api_chat_slot_work_item_patch": (

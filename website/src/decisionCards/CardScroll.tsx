@@ -9,10 +9,26 @@
 import { useCallback, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { edgeAttrs, edgeMask } from '../components/chat-input/CuedScrollBox'
 import { useScrollEdgesY, type ScrollEdgesY } from '../hooks/useScrollEdges'
+import { OPEN_LOW_ROOM, PHONE_OPEN_SHARE } from './tray/constants'
 import { clearStretch } from './tray/stretchFace'
 
 /** The least of the evidence that scrolls between a question and answers that stand still. */
 export const SCROLL_MIN = 96
+
+/** A drawing that misses the card's room by a little is drawn smaller instead of being cut: at least
+ *  this much of its size, and never smaller than on the narrowest card (a 360 px screen), whose text is the least a person gets.
+ *  In a card with no more room than a low window gives, it scrolls at its own size. */
+const SHRINK_LEAST = 0.9
+const NARROWEST_W = 360 * PHONE_OPEN_SHARE
+
+/** Draws *art* smaller by the *over* px that do not fit, where that is little enough. Its frame keeps its own size, so it is not laid out again. */
+function shrink(art: HTMLElement, over: number): void {
+  const h = art.offsetHeight, by = Math.ceil(over)
+  if (by <= 0 || by > Math.floor(h * (1 - Math.max(SHRINK_LEAST, NARROWEST_W / art.offsetWidth)) + 1e-6)) return
+  art.style.transformOrigin = '50% 0'
+  art.style.transform = `scale(${(h - by) / h})`
+  art.style.marginBottom = `${-by}px`
+}
 
 /** A line and a half fades out at the lower edge, so no cut line reads as the last one. With more
  *  above too, the upper edge fades as `edgeMask` has it. */
@@ -49,12 +65,19 @@ export function CardScroll({ label, fit: key, answers, children }: { label: stri
     const o = outer.current, s = evidence.current, inner = s?.firstElementChild as HTMLElement | null | undefined
     if (!o || !s || !inner) return
     const face = s.closest<HTMLElement>('[data-open-face]')
-    let frame = 0
+    let frame = 0, sized: [HTMLElement, string] | undefined
     const fit = () => {
       const at = [o.scrollTop, s.scrollTop]
       // Writes only when something must change: a phone's row mounts the cards beside the open one
       // with it, and a write before each read would lay the page out once per card.
       if (s.style.minHeight) s.style.minHeight = ''
+      // Once for a size of the card and of its drawing: a reply that is typed takes room, and the drawing stays as it is.
+      const art = s.querySelector<HTMLElement>('[data-testid=decision-card-drawing][data-scales]')
+      if (art && (sized?.[0] !== art || sized[1] !== art.style.height)) {
+        sized = [art, art.style.height]
+        if (art.style.transform) art.style.transform = art.style.marginBottom = ''
+        if (!(parseFloat(face?.style.maxHeight ?? '') <= OPEN_LOW_ROOM + 0.01)) shrink(art, inner.offsetHeight - s.clientHeight)
+      }
       const total = inner.offsetHeight
       if (still && total > s.clientHeight + 0.5) {
         s.style.minHeight = `${Math.min(SCROLL_MIN, total)}px`

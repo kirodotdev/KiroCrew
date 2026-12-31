@@ -281,6 +281,9 @@ of auto-approval, so anything denied by policy stays denied.
   reached directly**; the throttle is skipped for a proxied request (it would
   otherwise key on the proxy), so the JWKS refetch an unknown signing key triggers
   is rate-limited separately, next to the fetch itself.
+  A `401` for a request with no bearer token, as the route reads one
+  (`crew_api_auth.bearer_credential`), is not counted toward this throttle. The
+  route reads the body of such a request, under the size cap, before that `401`.
 - Authorization is **deny-by-default** on both the allow-list and the conversation
   scope (personal only). All denials are recorded in the security event log.
 - **`allowed_emails` lets people run their own turns; the owner holds the
@@ -307,6 +310,20 @@ of auto-approval, so anything denied by policy stays denied.
   the bot's Connector token is offered only to recognized Microsoft hosts, and a URL
   that resolves into a private, loopback or link-local range is refused — so an
   activity cannot turn the gateway into a proxy for your internal network.
+
+In Settings:
+
+- **Enable Teams channel**: The channel starts with the gateway once the App ID and the password
+  are set.
+- **App password (client secret)**: Azure Bot client secret. Saved in the secrets vault, never
+  in config.json.
+- **Allowed users (email or AAD object id)**: Azure AD UPNs/emails OR object ids permitted to DM
+  the bot. Teams activities reliably carry the object id and often lack the email. Object ids
+  match without extra setup. Empty = nobody (fail closed).
+- **Soft context threshold %**: After a turn that passes this percentage, the bot suggests
+  `/compact` or `/new`.
+- **Hard context threshold %**: After a turn that passes this percentage, the bot compacts
+  without waiting for your reply. Both need an Agent Harness that takes `/compact`.
 
 ## Limits
 

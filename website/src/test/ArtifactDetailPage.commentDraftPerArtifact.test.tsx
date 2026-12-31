@@ -38,7 +38,7 @@ const mkComment = (slug: string): ArtifactComment => ({
   created_at: '2026-05-21T22:00:00.000000+00:00', updated_at: '2026-05-21T22:00:00.000000+00:00',
 })
 
-let ask: () => boolean = () => true
+let ask: (resume?: () => void) => boolean = () => true
 // What the browser Back guard reads, before any gesture.
 let stakeNow: () => boolean = () => false
 function ShellProbe() {
@@ -93,12 +93,14 @@ describe('ArtifactDetailPage sidebar comment drafts', () => {
     fireEvent.change(screen.getByPlaceholderText(ADD_BOX), { target: { value: 'unsent on doc-b' } })
     expect(stakeNow()).toBe(true)
     let answer = true
-    act(() => { answer = ask() })
+    const goOn = vi.fn()
+    act(() => { answer = ask(goOn) })
     expect(answer).toBe(false)
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('Discard your unsaved comment?')).toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Discard comment' }))
     await waitFor(() => expect(screen.queryByPlaceholderText(ADD_BOX)).toBeNull())
+    expect(goOn).toHaveBeenCalledTimes(1)
     expect(ask()).toBe(true)
     // The stake drops on the panel's own report, one commit after the box closes.
     await waitFor(() => expect(stakeNow()).toBe(false))

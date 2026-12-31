@@ -410,6 +410,7 @@ async def admitted(slot: Any, row: "dict[str, Any] | None") -> None:
     no source bound, the turn is kept and told to the next one."""
     key = str(getattr(slot, "key", ""))
     _STALLED.discard(key)
+    slot._last_turn_cause = ""  # This turn tells its own cause, if any, as it ends.
     # A new turn in the chat means no prompt is open now: a held row resumes, as a loop's
     # hold ends when any turn starts in its slot (``turn_entry``).
     _release_soon(key)
@@ -434,15 +435,29 @@ def retired(slot: Any) -> None:
     turn = _RUNNING.pop((key, id(slot)), None)
     stalled = key in _STALLED
     _STALLED.discard(key)
+    landed_in = _inbox_of(slot) if _landed(slot) and _SOURCE else ""
+    if landed_in and _SOURCE[0].streaked(landed_in):
+        # Any landed turn in the conversation, a person's too, clears a watch's streaks.
+        _chain(lambda: _SOURCE[0].clear_streaks(landed_in), "a watch's streaks stay", None, 0)
     if turn is None:
         return
     disposition = disposition_for_stop_reason(str(getattr(slot, "_last_stop_reason", "")))
     if stalled:
         # An approval of this turn went unanswered, as a monitor loop's hold reads it.
         disposition = MonitorActionDisposition.APPROVAL_STALL
-    turn["end"] = (disposition, *_totals(slot))
+    turn["end"] = (disposition, *_totals(slot), str(getattr(slot, "_last_turn_cause", "") or ""))
     _KEPT.append(turn)
     _flush_soon()
+
+
+def _landed(slot: Any) -> bool:
+    """Whether the turn that just ended in *slot* landed, as the loop's
+    ``notify_cycle_landed`` counts one."""
+    from kiro_crew.monitoring.completion import disposition_for_stop_reason
+    from kiro_crew.monitoring.models import MonitorActionDisposition
+
+    stop = str(getattr(slot, "_last_stop_reason", ""))
+    return disposition_for_stop_reason(stop) is MonitorActionDisposition.SUCCESS
 
 
 def holds(row_id: str, occurrence: str) -> bool:
@@ -484,13 +499,15 @@ def _record(turn: dict[str, Any]) -> Optional[dict[str, Any]]:
     """The kept end of *turn* as the file holds it, or None when it has none to keep."""
     if turn["end"] is None or turn["stored"] or not turn["wakes"]:
         return None
-    disposition, input_total, output_total = turn["end"]
+    disposition, input_total, output_total, cause = (*turn["end"], "")[:4]
+    # The cause is a field of its own, so an older reader of three totals still reads it.
     return {
         "chat": turn["chat"],
         "billed": list(turn["billed"]),
         "wakes": [list(wake) for wake in turn["wakes"]],
         "taken": [list(wake) for wake in turn["taken"]],
         "end": [disposition.value, input_total, output_total],
+        "cause": cause,
     }
 
 
@@ -560,7 +577,15 @@ def _read_ends(path: Path) -> list[dict[str, Any]]:
             wakes = [(str(row), str(occurrence)) for row, occurrence in record["wakes"]]
             taken = [(str(row), str(occurrence)) for row, occurrence in record["taken"]]
             disposition, input_total, output_total = record["end"]
-            end = (MonitorActionDisposition(disposition), _count(input_total), _count(output_total))
+            cause = record.get("cause", "")
+            if not isinstance(cause, str):
+                raise ValueError("not a cause")
+            end = (
+                MonitorActionDisposition(disposition),
+                _count(input_total),
+                _count(output_total),
+                cause,
+            )
             billed = tuple(_count(value) for value in record["billed"])
         except (KeyError, TypeError, ValueError):
             skipped += 1
@@ -611,6 +636,9 @@ def stop_notice(orch: Any) -> Any:
             return
         loop = NudgeLoop(id=row["id"], slot_key=slot_key, message="", monitor=monitor)
         gated = (row.get("state") or {}).get("loop")
+        if str(monitor.stopped_reason or "") == pr_watch_gated.SESSION_START_FAILURE_REASON:
+            _tell_start_failures(orch, slot_key)
+            return
         if (
             (row.get("state") or {}).get("policy") == "gated"
             and isinstance(gated, dict)
@@ -630,6 +658,39 @@ def stop_notice(orch: Any) -> Any:
         notify(loop)
 
     return told
+
+
+def _tell_start_failures(orch: Any, key: str) -> None:
+    """Tell the owner that a gated watch stood down because its wakes never started a
+    turn. The loop's stop notice has no words for it (its cycles never ran), so they are
+    said here, on the loop's channel. The watch stays stopped until the person arms it
+    again, so the notice waits on them, as every other stop of the loop does
+    (``nudge_wiring._notify_nudge_expired``)."""
+    from kiro_crew.autonudge_service.model import is_channel_key
+    from kiro_crew.dashboard.inbox_settle import LOOP_WAITS_FIELD
+    from kiro_crew.notifications.bus import MONITOR_CHANNEL
+
+    state = getattr(orch, "dashboard_state", None)
+    if state is None:
+        return
+    try:
+        meta_of = getattr(orch, "_notif_meta", None)
+        source = None if is_channel_key(key) or meta_of is None else meta_of(f"dashboard:{key}")
+        body = (
+            "Five wakes in a row could not start a turn: the chat's inbox refused them, or "
+            "the turn never got a model session. Check that chat and the gateway log, then "
+            "arm the watch again."
+        )
+        state.notify(
+            "agent",
+            "Pull request watch stopped — its wakes could not start a turn",
+            body,
+            meta={**(source or {}), LOOP_WAITS_FIELD: key},
+            channel=MONITOR_CHANNEL,
+            waits_on_person=True,
+        )
+    except Exception:  # noqa: BLE001 - the stop is stored; only its notice is lost
+        logger.debug("events: the stop notice of a watch was not sent", exc_info=True)
 
 
 def held_notice(orch: Any) -> Any:

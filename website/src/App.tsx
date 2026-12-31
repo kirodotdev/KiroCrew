@@ -160,6 +160,8 @@ const FilePopoutFrame = lazyPage(() => import('./pages/FilePopoutFrame'))
 const DesktopAgentRoute = lazyPage(() => import('./pages/desktop-agent/DesktopAgentRoute'))
 const PermissionGuidePage = lazyPage(() => import('./pages/desktop-agent/PermissionGuidePage'))
 const NotificationsPage = lazyPage(() => import('./pages/NotificationsPage'))
+// The one-field page a channel's change card links to for a secret's value.
+const CardSecretPage = lazyPage(() => import('./pages/CardSecretPage'))
 const WebhooksPage = lazyPage(() => import('./pages/WebhooksPage'))
 const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage'))
 const ChannelPage = lazyPage(() => import('./pages/ChannelPage'))
@@ -218,6 +220,7 @@ const MainRoutes = memo(function MainRoutes() {
       <Route path="/orchestrated/:slug?" element={<OrchestratedRedirect />} />
       <Route path="/share" element={<ShareTargetRedirect />} />
       <Route path="/notifications" element={<ErrorBoundary><NotificationsPage /></ErrorBoundary>} />
+      <Route path="/cards/:cardId/secret" element={<ErrorBoundary><CardSecretPage /></ErrorBoundary>} />
       {/* Bookmarkable session chooser: neutral list, no auto-select; rows
           open the full /chat/<key> experience inside this same shell. */}
       <Route path="/sessions" element={<ErrorBoundary><Suspense fallback={null}><SessionsPage /></Suspense></ErrorBoundary>} />

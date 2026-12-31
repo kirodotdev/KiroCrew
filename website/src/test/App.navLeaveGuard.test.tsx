@@ -25,6 +25,8 @@ import { setActiveSlot } from '../store/chatSlice'
 import { setActiveId } from '../store/instancesSlice'
 import { PREFILL_STORAGE_KEY } from '../utils/navIntent'
 import type { NavIntent } from '../utils/popoutController'
+import { api } from '../api/client'
+import { i18nT } from '../i18n/t'
 import App from '../App'
 import SidePanelLayout, { useSidePanelLeaveGuard } from '../components/SidePanelLayout'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
@@ -708,5 +710,43 @@ describe('popout hand-off to the session already on screen', () => {
     deliver(store, 'chat-2')
     expect(store.getState().chat.mainComposerAppend).toBeNull()
     expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toContain('"prompt":"ref"')
+  })
+
+  it.each([[true, 1], [undefined, 0]])('leaves Split View only when the hand-off says so: %s', async (leaveSplit, times) => {
+    const store = createTestStore()
+    renderWithProviders(<NavigationLeaveGuardProvider><App /></NavigationLeaveGuardProvider>, { route: '/chat', store })
+    await waitFor(() => expect(navIntent.artifactHandler).not.toBeNull())
+    act(() => { navIntent.artifactHandler!({ path: '/chat', slotKey: 'chat-1', leaveSplit }) })
+    expect(store.getState().chat.leaveSplitSeq ?? 0).toBe(times)
+  })
+
+  it('opens a slot only while it still shows the conversation the hand-off names', async () => {
+    const store = createTestStore()
+    const asked = vi.fn().mockRejectedValue(Object.assign(new Error('gone'), { status: 404 }))
+    Object.assign(api, { chatSlotDetail: asked })
+    renderWithProviders(<NavigationLeaveGuardProvider><App /></NavigationLeaveGuardProvider>, { route: '/chat', store })
+    await waitFor(() => expect(navIntent.artifactHandler).not.toBeNull())
+    await act(async () => { navIntent.artifactHandler!({ path: '/chat', slotKey: 'chat-1', slotIdentity: 'its-chat', leaveSplit: true }) })
+    expect(JSON.stringify(asked.mock.calls)).toContain('its-chat')
+    delete (api as { chatSlotDetail?: unknown }).chatSlotDetail
+    await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.message).toBe(i18nT('store.chatSlice.session_closed_find_in_older_sessions')))
+  })
+
+  it('brings the local Crew forward over a Remote Crew pane, once the page may be left', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const store = createTestStore()
+    store.dispatch(setActiveId('remote-1'))
+    renderWithProviders(<NavigationLeaveGuardProvider><RouterProbe /><App /></NavigationLeaveGuardProvider>, { route: '/capabilities?tab=drafts', store })
+    await paneReady()
+    typeDraft('half-written prompt')
+    await waitFor(() => expect(navIntent.artifactHandler).not.toBeNull())
+    const handOff = () => act(() => { navIntent.artifactHandler!({ path: '/chat', slotKey: 'chat-1' }) })
+    handOff()
+    expect(confirmSpy).toHaveBeenCalled()
+    expect(store.getState().instances.activeId).toBe('remote-1')
+    confirmSpy.mockReturnValue(true)
+    handOff()
+    expect(store.getState().instances.activeId).toBeNull()
+    await waitFor(() => expect(screen.getByTestId('router-location').textContent).toBe('/chat'))
   })
 })

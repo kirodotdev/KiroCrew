@@ -47,7 +47,7 @@ MAX_RUNTIME_SECS = 14400
 BACKOFF_SECS = 15
 BACKOFF_MAX_SECS = 300
 FILE_NAME = "idle.json"
-#: How a quiet-time job's event id begins; any other schedule's is ``sch_``.
+#: How a quiet-time job's event id begins (``chat_wakes._prefix_of`` has them all).
 ID_PREFIX = "schq_"
 #: Year 2286: past it a stored end is not an epoch in seconds.
 _LATEST_EPOCH = 1e10

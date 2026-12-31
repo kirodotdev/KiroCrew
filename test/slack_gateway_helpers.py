@@ -321,3 +321,18 @@ def _git_exec_fake(
         return proc
 
     return _fake
+
+
+def _record_threshold_requests(monkeypatch) -> list[tuple[int, ...]]:
+    """Record every ``gc.set_threshold`` call, still passing it to the real collector."""
+    import gc
+
+    real = gc.set_threshold
+    calls: list[tuple[int, ...]] = []
+
+    def spy(*args: int) -> None:
+        calls.append(args)
+        real(*args)
+
+    monkeypatch.setattr(gc, "set_threshold", spy)
+    return calls

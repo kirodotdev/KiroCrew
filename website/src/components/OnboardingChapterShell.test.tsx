@@ -7,6 +7,7 @@ import OnboardingChapterShell, {
   EMBEDDED_SECTION_CLASS,
   OnboardingShellHost,
   PANEL_CLASS,
+  PINNED_FOOTER_CLASS,
   SCRIM_CLASS,
   SECTION_CLASS,
 } from './OnboardingChapterShell'
@@ -77,6 +78,17 @@ describe('OnboardingChapterShell narrow-viewport footer', () => {
     const scrim = SCRIM_CLASS.split(/\s+/)
     expect(scrim).toContain('sm:p-safe-or-6')
     expect(scrim).not.toContain('sm:p-6')
+  })
+
+  it('lets the panel outgrow a phone, and fades what the pinned footer covers', () => {
+    // A stretched panel ends at the scrim's bottom and clips the rest, out of any scroll's reach.
+    const panel = PANEL_CLASS.split(/\s+/)
+    expect(panel).toContain('self-start')
+    expect(panel).toContain('min-h-full')
+    expect(panel).toContain('sm:self-auto')
+    const footer = PINNED_FOOTER_CLASS.split(/\s+/)
+    expect(footer).toContain('before:h-8')
+    expect(footer).toContain('sm:before:hidden')
   })
 
   it('never sizes against the large viewport or clips with overflow-hidden', () => {
