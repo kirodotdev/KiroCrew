@@ -1174,7 +1174,7 @@ def test_pr_mode_base_on_depth1_merge_commit_clone(
     # _pr_mode_base with GITHUB_BASE_REF set should return HEAD^1 = base_sha.
     base, label = _pr_mode_base(
         cwd=repo,
-        env={"GITHUB_BASE_REF": "main"},
+        env={"GITHUB_BASE_REF": "main", "GITHUB_ACTIONS": "true"},
     )
     assert (
         base is not None

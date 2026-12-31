@@ -10,6 +10,16 @@ import { LEGACY_EXACT_HIGHLIGHT_IDS, resolveLegacyHighlightId } from '../hooks/u
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
 
 describe('resolveLegacyHighlightId', () => {
+  it('takes a link to a renamed or merged row to the row that has the setting now', () => {
+    expect(resolveLegacyHighlightId('computer-use.max-tree-nodes')).toBe('computer-use.controls-read-per-window')
+    expect(resolveLegacyHighlightId('computer-use.attach-screenshots')).toBe('computer-use.automatic-screenshots-in-chats')
+    expect(resolveLegacyHighlightId('voice.streaming')).toBe('voice.show-words-while-i-speak')
+    expect(resolveLegacyHighlightId('voice.slide-up-and-right-to-send')).toBe('voice.slide-to-send-on-the-phone')
+    expect(resolveLegacyHighlightId('voice.dictation-panel')).toBe('voice.animation-while-recording')
+    expect(resolveLegacyHighlightId('voice.voice-2')).toBe('voice.voice')
+    expect(resolveLegacyHighlightId('voice.speed-2')).toBe('voice.speed')
+  })
+
   it('maps slack.* ids to the suffixed channels.* forms (tab collapse + label suffix)', () => {
     expect(resolveLegacyHighlightId('slack.slash-command')).toBe('channels.slash-command-slack')
     expect(resolveLegacyHighlightId('slack.owner-slack-member-id')).toBe('channels.owner-slack-member-id-slack')
@@ -39,8 +49,13 @@ describe('resolveLegacyHighlightId', () => {
     expect(resolveLegacyHighlightId('developer.decisions-jev')).toBe('developer.decisions')
   })
 
-  it('maps the two KAS preview ids to their Kiro Agent forms', () => {
-    expect(resolveLegacyHighlightId('developer.kas-background-jobs')).toBe('developer.kiro-agent-background-jobs')
+  it('maps the background jobs preview ids to the Auto background switch', () => {
+    for (const id of ['developer.kas-background-jobs', 'developer.kiro-agent-background-jobs', 'developer.move-long-commands-to-the-background-automatically']) {
+      expect(resolveLegacyHighlightId(id)).toBe('chat.move-long-commands-to-the-background-automatically')
+    }
+  })
+
+  it('maps the KAS sub-agents preview id to its Kiro Agent form', () => {
     expect(resolveLegacyHighlightId('developer.kas-sub-agents')).toBe('developer.kiro-agent-sub-agents')
   })
 

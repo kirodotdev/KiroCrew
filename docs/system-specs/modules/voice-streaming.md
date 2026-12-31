@@ -104,6 +104,22 @@ Speed for this provider comes from the shared `rate` percentage:
 selector (a name for `say` and SAPI, a language code for `espeak-ng`); empty
 means the OS default voice.
 
+**A Chinese, Japanese or Korean text names its voice** (`voice_reply_language.py`). A voice of
+another language does not fail on it: the English default of macOS reads Chinese as noise. Kana
+make a text Japanese, and hangul Korean, whichever of the two is more frequent, when there is at least
+one for four Chinese characters. Else Chinese characters make it Chinese, so a foreign word quoted in a
+long Chinese reply changes nothing. Half-width letters count too. When the configured voice is not known to speak that language, a voice of the host that does
+is named: first one of the system's own language and region (Cantonese in Hong Kong, and for any `yue` system: a spoken language in the tag goes before its region), then mainland Chinese
+before the others, and the largest of each. That holds for the empty choice too, since
+nothing tells which language the engine's default speaks. The system's language (`system_language()`: the first of
+`AppleLanguages`, the Windows display language, or `LC_ALL`, `LC_MESSAGES` and `LANG`) only ranks; one that can not
+be read ranks nothing. It is read with each listing. A chosen Japanese voice stays for a text of Chinese
+characters with few kana or none, which can be Japanese; on a Japanese system one is picked for it, elsewhere never. With no such voice the choice stands. One of these letters weighs as much as
+eight of any other alphabet, so an app's name in a Chinese sentence changes nothing, and neither does one Chinese
+name in a longer English reply. A short one with such a name is read by the Chinese voice, which reads both. Every other text keeps the voice it has. Measured on 2026-12-30 on a Mac
+in English, transcribed by the local recognizer with its default model: wrong characters in 10
+Chinese sentences 100% with the default voice, 3.9% with the Chinese one.
+
 `list_system_voices()` enumerates the engine's voices and
 `_parse_system_voices()` normalizes the three listing formats. The SAPI listing
 script sets PowerShell's output encoding to UTF-8 before it writes anything:
@@ -112,7 +128,7 @@ page, and a voice name outside ASCII would then not select its voice again. The
 pin switches the code page of the console the child runs in, so the listing gets a
 hidden console of its own (`CREATE_NO_WINDOW`) rather than sharing the gateway's.
 `chat_voice.api_voice_system_voices()` serves them at
-`GET /api/voice/system-voices` as `{available, voices}`, cached for an hour, and
+`GET /api/voice/system-voices` as `{available, voices}`, and
 reports `available: false` for a host with no engine without spawning a probe.
 
 The endpoint has three outcomes, and the panel renders each differently, so the
@@ -123,7 +139,11 @@ voices. A probe that FAILS — spawn error, timeout, or nonzero exit — raises
 `code: "system_voices_probe_failed"`; returning an empty list instead would be
 served as `available: true` and rendered as a picker holding only the OS
 default, which reads as "this host has one voice" rather than as a retryable
-failure. A failed probe is not cached.
+failure. `system_voices()` keeps one listing for an hour, for this endpoint and for each
+synthesis, since it takes about 0.6 s. A failed probe is not kept, and for 5 minutes
+after one a synthesis uses the voice it has without asking again, since a stalled one takes 15 s to
+fail; Settings asks at once. When a voice picked
+for a text fails, the voices are listed again, and another pick reads the same text.
 
 ## Resolving the configured provider
 
@@ -163,6 +183,7 @@ A composed edition can add TTS providers through the `speech` slot on `PlatformC
 | Voice endpoints | `dashboard.chat_voice.api_voice_config()`, `api_voice_synthesize()`, `api_voice_cancel()`, `api_voice_voices()`, and `api_voice_system_voices()` | Read and persist configuration, synthesize and interrupt dashboard speech, and return the Polly and built-in-engine catalogues. |
 | Provider implementation | `voice_reply.synthesize_speech()`, `streaming_voice_reply()`, and `stitch_mp3s()` | Redacts text, selects a provider, and joins completed Polly chunks. |
 | Streaming playback | `website/src/hooks/websocket/voicePlayback.ts`, `website/src/lib/voicePlayback.ts` | Detects speech boundaries, coalesces pending requests, schedules PCM on one audio clock, and handles interruption. `website/src/hooks/useWebSocket.ts` composes it and routes the `voice_*` frames and the stream and turn boundaries to it. |
+| Duplex provider | `website/src/lib/duplexVoice.ts` | In the desktop agent panel only: gives each sentence to the duplex voice provider first (computer-use.md, "A duplex voice provider") |
 | Playback failures | `website/src/components/VoicePlaybackNotice.tsx` | Displays localized playback or provider failures and retains their machine code in the error report. |
 | Settings | `website/src/pages/settings/VoicePanel.tsx` | Updates auto-speak, provider, and the selected provider's settings; fetches each provider's voice catalogue only while that provider is selected. |
 | Slack reply | `slack.transport_dispatch.handle_message_transport()` (the default `messaging.use_transport` path, through `slack.transport_voice.speak_finished_turn()`) and the native `slack.handler.handle_message()`, both through `_reply_by_voice()` and `_safe_voice_reply()` (`slack/handler_runtime/voice.py`) | Starts a background provider-aware voice reply when thread, global, or voice-input settings allow it. |
@@ -206,7 +227,8 @@ such a sentence queues after the client speech before it (`speakOnClient`'s
 same fallback. A registration made with `bySentence` (`speaksRepliesBySentence`) never
 merges, and `enqueueVoiceSynthesis` cuts what it is handed where each sentence and
 code fence ends (`voiceSentences`: never at a line break, a clause or a `?` inside a
-word, so a table or a link stays whole), so several sentences from one stream flush or one tail still go
+word, so a table or a link stays whole; a numbered item begins one, and the stop after its number,
+of up to three digits at the line's start, ends none, here or in any other view), so several sentences from one stream flush or one tail still go
 one per request: each sentence is its own request, so what plays (`noteAudible`) is the sentence
 that plays, for a view that compares it with what its microphone hears. The desktop agent panel registers its chat
 while its Speak replies is on (computer-use.md, desktop agent "Config").
@@ -395,6 +417,18 @@ ignores any such event that carries no `autoSpeak`, so a speed change never
 stops the reading. Read again replays through the same synthesis path, so the
 replayed sentences use the rate saved at that moment.
 
+An open tab holds auto-speak, its after-dictation switch and the speech rate
+from its last read (socket open, or the `voice-config-changed` event of its own
+Settings). When the config watcher adopts a `voice_reply` change from any other
+writer (the CLI, a hand edit, another tab), the gateway pushes a `refresh`
+frame of kind `voice` after the live state is in force. Every tab re-reads
+`voiceConfig` (the playback owner and the `['voiceConfig']` query behind
+Settings > Voice), and one whose auto-speak went from on to off stops a reply
+it is reading, as turning the switch off in that tab does. A change that leaves
+auto-speak off, such as a speed change, never stops a Read aloud. A read that a
+newer read or a local change has passed is dropped. A change the watcher defers (an
+unparseable config.json) sends no frame.
+
 The gateway applies the rate when it synthesizes, so pitch stays natural for
 every provider that accepts a speaking rate, and reads the saved value on each
 request. Polly's neural engine is the exception: it cannot accept the prosody
@@ -442,9 +476,9 @@ decodes and synthesis requests, and sets `voiceMutedRef`.
 The playback owner also notes the text of each line it reads aloud
 (`lib/spokenLines.ts` `noteSpoken`: every request `enqueueVoiceSynthesis` sends, and
 on `voice_start` a request made elsewhere) as a line of the current reply, in the
-renderer's memory only. The desktop agent's addressee check reads what the agent said
-last as the last of the reply's lines that played (`lastHeard`; the last handed to
-speech while none has played yet). Its self-echo guard reads only what
+renderer's memory only. A reply's first sentence is asked for only once the person is not in the
+middle of a phrase of an open hands-free session, and its first audio plays only then too (`personPauses`, 8 s at most; computer-use.md,
+"The hands-free voice session"). The desktop agent's self-echo guard reads only what
 played (`noteAudible`, which every playback path notes, read through `playedSince`):
 an utterance whose words are mostly lines that played is the reply's own sound, and a
 line still queued is not.
@@ -589,8 +623,8 @@ unsaved while the rest of the patch applies, and the 200 then also carries
 | `auto_speak_after_dictation` | Limits dashboard auto-speak to a turn the user dictated (Dashboard auto-speak, above); exposed as `autoSpeakAfterDictation`, off by default. |
 | `voice_id`, `engine`, `pitch` | Polly synthesis settings. The dashboard synthesis endpoint accepts per-request overrides on the Polly path only, as body fields `voice` (not `voice_id`), `engine`, `rate` and `pitch`. |
 | `rate` | Speech rate as a percentage. Shared by Polly and the built-in engine, which converts it to words per minute or to SAPI's `-10..10`. |
-| `system_voice` | The built-in engine's own voice selector; empty means the OS default voice. |
-| `language_code` | BCP-47 tag for spoken replies (`en-US`, `zh-CN`), checked by `voice_reply.validated_language_code()`; empty means each provider's own default language. Handed to edition providers as `voice_config["language_code"]`; Polly and the built-in engine ignore it and speak the language of the selected voice. A malformed stored value reads as empty; the PUT refuses one with 400 `voice_language_invalid`. The GET also serves `language_codes`, the picker's choices: `""`, `speech_languages.COMMON_LANGUAGE_CODES` (the list the STT picker offers), then a stored code outside it. |
+| `system_voice` | The built-in engine's own voice selector; empty means the OS default voice. A Chinese, Japanese or Korean text names one that speaks it (above). |
+| `language_code` | BCP-47 tag for spoken replies (`en-US`, `zh-CN`), checked by `voice_reply.validated_language_code()`; empty means each provider's own default language. Handed to edition providers as `voice_config["language_code"]`; Polly and the built-in engine ignore it: Polly speaks the language of the selected voice, the built-in engine too, but for a Chinese, Japanese or Korean text (above). A malformed stored value reads as empty; the PUT refuses one with 400 `voice_language_invalid`. The GET also serves `language_codes`, the picker's choices: `""`, `speech_languages.COMMON_LANGUAGE_CODES` (the list the STT picker offers), then a stored code outside it. |
 | `aws_profile`, `region` | Passed to the AWS CLI by the Polly provider. |
 
 `dashboard.routes.sessions.register()` registers:
@@ -631,13 +665,18 @@ same account and region even when a config PUT lands mid-request.
 provider selection. `text_to_ssml()` and `strip_markdown()` then produce
 speakable text. `strip_markdown()` replaces fenced code, diff blocks, widgets,
 tables, path-like inline code, and links with spoken placeholders or labels and
-removes option markers, emoji, formatting markers, and diff hunk headers. The
-thresholds and pattern details remain in `voice_reply.strip_markdown()`.
+removes option markers, emoji, formatting markers, and diff hunk headers. The stop after a
+list item's number becomes a comma: a voice reads `1.` as a sentence of its own, and the pause after
+it ends a phrase for a microphone in the room, which then has the number alone. The
+thresholds and pattern details remain in `voice_reply.strip_markdown()`. It redacts before
+identifier underscores and runs of spaces become one space, and the finished text once more.
 `text_to_ssml()` speaks at most `MAX_CHARS` (2,900) characters, cut after a
-sentence end, and never returns more than `POLLY_MAX_REQUEST_CHARS` (6,000), the
+sentence end or a line, so a list whose items have no stop keeps every item that fits (with
+neither in the second half of those characters, cut at the limit itself), and never returns
+more than `POLLY_MAX_REQUEST_CHARS` (6,000), the
 most Polly accepts in one request, tags included. A reply of short lines can pass
 that once each line break becomes a break tag; it is then cut at the latest
-earlier sentence end whose SSML fits.
+earlier such end whose SSML fits.
 
 `_synthesize_polly()` calls `aws_consent.refuse_and_log()` before resolving or
 spawning the AWS CLI. It returns no audio when consent is absent, which lets its
@@ -690,7 +729,9 @@ the catalogue's `describe-voices`, the consent gate's probes and synthesis.
 aws-cli v1 is a Python program, so this keeps the gateway's `PYTHONPATH` /
 `PYTHONHOME` from making it import the gateway's packages, with or without a
 sandbox backend. Nothing else is dropped by it. The consent probes get it at
-`cloud.aws.run_aws`.
+`cloud.aws.run_aws`. Synthesis and the consent probes also drop the gateway-owned
+credentials the standard launcher keeps (`sandbox.scrub_agent_denied_env`);
+`describe-voices` does not.
 
 `_synthesize_polly()` runs its command through
 `wrap_argv_async(..., _prepare=wrap_argv)`. `_synthesize_system()` instead delegates

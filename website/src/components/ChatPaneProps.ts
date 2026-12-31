@@ -108,6 +108,14 @@ export interface ChatPaneProps {
    *  split view's lives in the chat page's activity panel, the Members page's
    *  in its detail drawer. Capability by omission, like `onOpenFull`. */
   openSideChat?: (slot: string) => boolean | void | Promise<boolean | void>
+  /** A Bot's chat: open the host's Pins tab, from a pinned message's mark and
+   *  on the chat's first pin. Read only with `crewmate`. Its presence also
+   *  offers Pin and Mark unread on the rows, so a host passes it only while
+   *  `slotKey` is the slot the gateway confirmed. */
+  onShowPins?: () => void
+  /** A Bot's chat: an unpin from the host's Pins tab that failed, shown with
+   *  this pane's own pin notices. */
+  hostPinError?: { error: 'pin' | 'pin_limit' | 'unpin' | null; onDismiss: () => void }
   /** Open a file in the host's file viewer, the way the main chat does.
    *  Without it an attachment card / @mention chip renders without an opener:
    *  the pane shows every attachment but cannot open one. Capability by
@@ -166,6 +174,14 @@ export interface ChatPaneProps {
    *  is a link that opens it, so the words that read as a destination are one;
    *  without it the line is plain text. Only meaningful with `crewmate`. */
   onOpenCrewWorkLog?: () => void
+  /** MCP Apps open in the host's side panel (`dashboard.mcp_app_panel`): an app
+   *  row draws the control that calls `onOpenApp` instead of the app, disabled
+   *  while there is none (the thread is not confirmed). `'pending'`: not known
+   *  yet. In both the row starts no app and keeps one it runs; `'refused'`
+   *  stops that one too.
+   *  Only meaningful with `crewmate`. */
+  appInPanel?: boolean | 'pending' | 'refused'
+  onOpenApp?: (toolCallId: string) => void
   /** The host already knows, from data it holds at this render, that the
    *  slot's transcript has messages (a roster row, a slot record). Only then
    *  does the pane draw the transcript skeleton while its first page loads.

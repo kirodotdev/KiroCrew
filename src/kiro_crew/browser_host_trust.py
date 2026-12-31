@@ -138,6 +138,11 @@ def browser_call(raw_params: object) -> tuple[str, dict[str, Any]] | None:
     return op, args
 
 
+def opens_page(op: str, args: dict[str, Any]) -> bool:
+    """Whether the op opens the page its own ``url`` names, whatever page is shown now."""
+    return op == "navigate" or (op == "tabs" and args.get("action") == "new")
+
+
 def call_scope(raw_params: object, page_url: str) -> tuple[str, str]:
     """``(host, class)`` a host grant for this ``browser`` call names, or ``("", "")``.
 
@@ -150,8 +155,7 @@ def call_scope(raw_params: object, page_url: str) -> tuple[str, str]:
     cls = host_trust_class(op, args)
     if not cls:
         return "", ""
-    opens = op == "navigate" or (op == "tabs" and args.get("action") == "new")
-    host = page_host(args.get("url") if opens else page_url)
+    host = page_host(args.get("url") if opens_page(op, args) else page_url)
     return (host, cls) if host else ("", "")
 
 
@@ -185,12 +189,15 @@ def browser_session_key(session_key: str) -> str:
     return _normalize_slot_key(session_key) or session_key
 
 
-def _eligible(event: Any, client: Any, state: Any) -> bool:
-    """Whether *event* is the chat's own ``browser`` call, by an identity the client proved.
+def page_mark(session_key: str) -> str:
+    """What names the page the session's own browser shows now (``LiveHub.page_mark``)."""
+    from kiro_crew.browser_harness.live_hub import get_live_hub
 
-    Not when an operator ``hooks.confirm_tools`` pattern names the tool: such a
-    call is always put to a person, so no card offers a grant for it either.
-    """
+    return get_live_hub().page_mark(browser_session_key(session_key)) if session_key else ""
+
+
+def chats_own_call(event: Any, client: Any, server: str) -> bool:
+    """Whether *event* is the chat's own call of *server*, by an identity the client proved."""
     if not (
         getattr(event, "mcp_identity_trusted", False)
         and getattr(event, "raw_params_trusted", False)
@@ -198,8 +205,7 @@ def _eligible(event: Any, client: Any, state: Any) -> bool:
         and not getattr(event, "is_shell", False)
         and not getattr(event, "sub_session_id", "")
         and not getattr(event, "native_child_call", False)
-        and getattr(event, "mcp_server_name", "") == BROWSER_SERVER
-        and getattr(event, "tool_name", "") == BROWSER_TOOL
+        and getattr(event, "mcp_server_name", "") == server
         and isinstance(getattr(event, "raw_tool_params", None), dict)
     ):
         return False
@@ -208,7 +214,18 @@ def _eligible(event: Any, client: Any, state: Any) -> bool:
     # The client's own capabilities, never the unknown-backend default, whose
     # backend id is Kiro CLI's empty string.
     caps = getattr(client, "capabilities", None)
-    if not isinstance(caps, SessionCapabilities) or caps.backend not in _host_trust_backends():
+    return isinstance(caps, SessionCapabilities) and caps.backend in _host_trust_backends()
+
+
+def _eligible(event: Any, client: Any, state: Any) -> bool:
+    """Whether *event* is the chat's own ``browser`` call.
+
+    Not when an operator ``hooks.confirm_tools`` pattern names the tool: such a
+    call is always put to a person, so no card offers a grant for it either.
+    """
+    if getattr(event, "tool_name", "") != BROWSER_TOOL or not chats_own_call(
+        event, client, BROWSER_SERVER
+    ):
         return False
     # The runner is the one import path of its owners' functions.
     from kiro_crew.dashboard.chat_runner import _operator_confirms_call
@@ -318,7 +335,7 @@ def take_host_approval(live_key: str, op: str, args: dict[str, Any]) -> str | No
 
 
 _SCOPE_CHANGED_TEXT = (
-    "the page is no longer on {host}, the site this op was trusted for, so it did "
+    "the page is no longer on {host}, the site this op was approved for, so it did "
     "not run; take a snapshot to see where the page is, then repeat the op if it "
     "still fits (the user will be asked)"
 )
@@ -341,7 +358,7 @@ async def recheck(
     """
     if host is None:
         return None
-    if op == "navigate" or (op == "tabs" and args.get("action") == "new"):
+    if opens_page(op, args):
         now = page_host(args.get("url"))
     else:
         try:
@@ -349,8 +366,11 @@ async def recheck(
         except Exception:  # noqa: BLE001 - an unreadable tab is not the trusted host
             tab = None
         now = page_host(tab.get("url")) if isinstance(tab, dict) else ""
-    if now == host:
-        return None
+    return None if now == host else scope_changed(host)
+
+
+def scope_changed(host: str) -> dict[str, Any]:
+    """The refusal of an op approved for *host* once its page is on another one."""
     return {
         "ok": False,
         "code": SCOPE_CHANGED_CODE,
@@ -371,9 +391,11 @@ __all__ = [
     "grant_pattern",
     "is_host_key",
     "note_host_approval",
+    "opens_page",
     "page_host",
     "page_url_for",
     "recheck",
+    "scope_changed",
     "site_grant_covers",
     "take_host_approval",
     "trust_key",

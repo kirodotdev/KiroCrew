@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         jsonl_util,
         logger,
         platform_compat,
+        security,
         sensitive_path_refusal,
         unc_probe_allowed,
     )
@@ -138,7 +139,7 @@ def screen_file_path(
         # `realpath` returns for a `..` that crosses a symlinked component, so
         # it is scoped to this branch: on POSIX the pre-change
         # resolve-through-every-symlink semantics stay byte-identical.
-        target = os.path.abspath(expanded)
+        target = written = os.path.abspath(expanded)
         # The ANCHORED form -- the exact string resolved and walked below --
         # is re-screened lexically: expansion (`~` on a roaming profile) or
         # anchoring (a CWD on a UNC share) can surface a UNC shape the raw
@@ -146,7 +147,7 @@ def screen_file_path(
         # so on an untrusted UNC path the walk itself would be the probe.
         # `abspath` never strips UNC-ness, so this single screen covers the
         # expanded form too. Mirrors the both-forms screening in
-        # dashboard/handlers/themes.py::_resolve_local_source.
+        # dashboard/handlers/themes_install.py::_resolve_local_source.
         if is_unc_shape(target) and not unc_probe_allowed(target):
             return PathDecline.REFUSED
         link_read_errors: list[OSError] = []
@@ -166,10 +167,18 @@ def screen_file_path(
             # The refusal stands. Its wording says which kind it is: only a
             # confirmed match is lasting. A stall, or no refusal at all on this
             # second reading, means the first check did not complete.
-            reason = (canonical_path_refusal if canonical_gate else sensitive_path_refusal)(path)
+            if canonical_gate:
+                reason = canonical_path_refusal(path)
+            else:
+                reason = sensitive_path_refusal(path) or security.as_written_refusal(path)
             if reason is not None and not is_unverifiable_path_refusal(reason):
                 return PathDecline.REFUSED
             return PathDecline.UNCHECKED
+        if os.name == "nt":
+            held = security.as_written_refusal(path, pre_resolved=canonical_gate, handed=written)
+            if held is not None:
+                unchecked = classify_sensitive and is_unverifiable_path_refusal(held)
+                return PathDecline.UNCHECKED if unchecked else PathDecline.REFUSED
     return path
 
 
@@ -249,32 +258,41 @@ def safe_read_file(path: str, *, canonical_gate: bool = False) -> str:
     rather than crash.
     """
     resolved, own = _own_realpath(os.path.expanduser(path))
+    judged = resolved
     with own:
-        refusal = (
-            canonical_path_refusal(resolved) if canonical_gate else sensitive_path_refusal(resolved)
-        )
+        if canonical_gate:
+            refusal = canonical_path_refusal(resolved)
+        else:
+            refusal = sensitive_path_refusal(resolved) or security.as_written_refusal(resolved)
+        if not refusal and os.name == "nt":
+            written = os.path.abspath(os.path.expanduser(path))
+            held = security.as_written_refusal(
+                resolved, pre_resolved=canonical_gate, handed=written
+            )
+            if held:
+                judged, refusal = written, held
     if refusal:
-        # {resolved!r}, not {resolved}: the resolved target is caller/attacker
+        # {judged!r}, not {judged}: the judged spelling is caller/attacker
         # influenced (a symlink target is chosen by whoever wrote the link) and
         # this text reaches log records via ``exc_info`` — a raw newline in it
         # would forge a second record. The unverifiable wording is recognised by
         # its fixed prefix, which no path spelling can produce, and already
         # quotes the path; anything else is re-spelled here with the repr.
         if not is_unverifiable_path_refusal(refusal):
-            refusal = f"Blocked: access to sensitive path: {resolved!r}"
+            refusal = f"Blocked: access to sensitive path: {judged!r}"
         raise PermissionError(refusal)
 
     def authorize(fd: int) -> None:
         if not _opened_file_matches_validated_path(fd, resolved, canonical_gate=canonical_gate):
             raise PermissionError(f"Blocked: opened file no longer matches safe path: {resolved!r}")
+        if canonical_gate:
+            return  # that check has just asked the same gate about the kernel's name
         fd_real = _fd_real_path(fd)
-        # The gate the read chose: the canonical gate answers inline, off the pool.
-        gate = is_sensitive_canonical_path if canonical_gate else is_sensitive_path
         if fd_real is None:
             return
         # The kernel's name for the open inode has no link left to follow.
         with caller_canonicalised(fd_real):
-            if gate(fd_real):
+            if is_sensitive_path(fd_real):
                 raise PermissionError(f"Blocked: opened sensitive path: {fd_real!r}")
 
     try:
@@ -323,7 +341,10 @@ def safe_read_file_bytes(raw: str) -> bytes | None:
 
     try:
         fd = platform_compat.open_file_no_reparse(path, nonblocking=True)
-    except OSError:
+    except OSError as exc:
+        # An MCP registry still being saved is not an unreadable one.
+        if isinstance(exc, BlockingIOError) and os.path.basename(path) == "mcp.json":
+            raise
         return None
     try:
         if not _opened_file_matches_validated_path(fd, path):
@@ -512,6 +533,7 @@ def safe_read_file_bytes_nolink(
     within_root_is_canonical: bool = False,
     admit_hardlinked: Callable[[str, bytes], bool] | None = None,
     canonical_gate: bool = False,
+    opened_path_allowed: Callable[[str], bool] | None = None,
 ) -> bytes | None:
     """Like :func:`safe_read_file_bytes` but also rejects hardlinked inodes.
 
@@ -548,6 +570,12 @@ def safe_read_file_bytes_nolink(
     as :func:`safe_read_file` does: inline off the event loop, bounded on it, the
     same gate list either way. Its caller is ``agent_capabilities._read_spec``, the
     spec read behind the member start and the Capabilities pane.
+
+    *opened_path_allowed* is a caller's own policy question asked of the OPENED
+    descriptor's real path, after containment and the sensitive-path check and
+    before any byte is read; a ``False`` answer, or a path that cannot be named,
+    refuses the read. Asked of the descriptor rather than of a resolved name, so a
+    link swapped between the caller's own check and this open cannot pass it.
 
     That final-component refusal comes from
     :func:`kiro_crew.platform_compat.open_file_no_reparse`, not from an
@@ -627,9 +655,15 @@ def safe_read_file_bytes_nolink(
             if sensitive(fd_real):
                 _note_validated_read_refusal("sensitive", st.st_nlink)
                 return None
-        with os.fdopen(fd, "rb") as fh:
+        if opened_path_allowed is not None:
+            opened_real = fd_real if within_root is not None else _fd_real_path(fd)
+            if opened_real is None or not opened_path_allowed(opened_real):
+                _note_validated_read_refusal("not_allowed", st.st_nlink)
+                return None
+        # closefd=False: a read that raises must not leave ``finally`` closing a
+        # number fdopen already closed, which another thread may have reused.
+        with os.fdopen(fd, "rb", closefd=False) as fh:
             data = bounded_read(fh, read_limit + 1)
-        fd = -1  # consumed by fdopen
         if len(data) > read_limit:
             # ``allow_truncate`` is for callers whose contract is "show as much
             # as fits" rather than "refuse oversize" -- the artifact store
@@ -761,16 +795,44 @@ def safe_copy_file_nolink(
     the sensitive-path check, so a folder swapped for a link after the caller's
     check cannot carry the copy past it.
     """
+    opened = open_file_nolink(raw, links_only=links_only, refuse=refuse)
+    if opened is None:
+        return None
+    fd, fd_real = opened
+    tmp_path: str | None = None
+    try:
+        tmp_fd, tmp_path = tempfile.mkstemp(
+            prefix=".safe-copy-", suffix=os.path.splitext(fd_real)[1], dir=dest_dir
+        )
+        with os.fdopen(tmp_fd, "wb") as out:
+            while chunk := os.read(fd, 1 << 20):
+                out.write(chunk)
+        return tmp_path
+    except OSError:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+        return None
+    finally:
+        os.close(fd)
+
+
+def open_file_nolink(
+    raw: str,
+    *,
+    links_only: bool = False,
+    refuse: Callable[[str], bool] | None = None,
+) -> tuple[int, str] | None:
+    """:func:`safe_copy_file_nolink`'s open, for a reader that streams: the vetted
+    descriptor, which the caller closes, and the real path it opened, or ``None``."""
     path = validate_file_path(raw)
     if path is None:
         return None
-
     try:
         fd = platform_compat.open_file_no_reparse(path, nonblocking=True, links_only=links_only)
     except OSError:
         return None
-    tmp_fd = -1
-    tmp_path: str | None = None
+    vetted = False
     try:
         st = os.fstat(fd)
         if st.st_nlink > 1 or not _stat.S_ISREG(st.st_mode):
@@ -783,32 +845,10 @@ def safe_copy_file_nolink(
                 return None
         if refuse is not None and refuse(fd_real):
             return None
-        tmp_fd, tmp_path = tempfile.mkstemp(
-            prefix=".safe-copy-", suffix=os.path.splitext(fd_real)[1], dir=dest_dir
-        )
-        while True:
-            chunk = os.read(fd, 1 << 20)
-            if not chunk:
-                break
-            view = memoryview(chunk)
-            while view:
-                written = os.write(tmp_fd, view)
-                view = view[written:]
-        return tmp_path
+        vetted = True
+        return fd, fd_real
     except OSError:
-        if tmp_path is not None:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
         return None
     finally:
-        try:
+        if not vetted:
             os.close(fd)
-        except OSError:
-            pass
-        if tmp_fd >= 0:
-            try:
-                os.close(tmp_fd)
-            except OSError:
-                pass

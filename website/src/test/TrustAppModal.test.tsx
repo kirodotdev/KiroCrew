@@ -351,6 +351,30 @@ describe('LibraryPage trust gate', () => {
     expect(text).not.toContain(`${K}.install_outcome`)
   })
 
+  it.each([
+    [['/api/channels'], true],
+    [['/api/chat'], false],
+    // Another route under /api/channels reaches no channel; the gateway keeps a U+FEFF, which no id holds.
+    [['/api/channels/presets'], false],
+    [['\ufeff/api/channels'], false],
+    [['/api/channels\ufeff'], false],
+    [['/api/channels/ab12cd34\ufeff'], false],
+  ])('names Channels in the session-approval box only when a declared path admits the approve route: %j', async (api, shown) => {
+    const [installed] = await listApps()
+    listApps.mockResolvedValue([{
+      ...installed,
+      manifest: { ...installed.manifest, permissions: { sessionApproval: true, api } },
+    }])
+    enableApp.mockRejectedValue(TRUST_DENIED())
+    renderPage()
+    await clickEnable()
+
+    await waitFor(() => expect(modalTitle()).toBeTruthy())
+    expect(screen.getByText(`${K}.session_approval_desc`)).toBeTruthy()
+    expect(screen.queryAllByText(`${K}.session_approval_channels`)).toHaveLength(shown ? 1 : 0)
+    expect(screen.queryAllByText(`${K}.session_approval_channels_lasting`)).toHaveLength(shown ? 1 : 0)
+  })
+
   it('names the member threads in the session-approval box when the manifest widens the grant to them', async () => {
     const [installed] = await listApps()
     listApps.mockResolvedValue([{

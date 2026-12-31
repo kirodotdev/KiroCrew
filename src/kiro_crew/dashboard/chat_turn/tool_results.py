@@ -6,16 +6,22 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.agent_sdk.drivers.acp_vocab import live_workflow_ids
 from kiro_crew.dashboard.state import row_mid
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
+        EVENT_TOOL_CALL_UPDATE,
+        EVENT_TOOL_RESULT,
         HOOK_EVENT_POST_TOOL_USE,
         TERMINAL_TOOL_STATUSES,
+        LLMEvent,
+        _deferred_steer,
         _git_repo_touches,
         _redact_tool_field,
         append_and_surface,
         apply_session_directive_outcome,
+        chat_tool_data,
         crew_log_emit,
         directive_queue,
         effective_session_key,
@@ -42,13 +48,26 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.native_cards import (
         _append_native_output,
         _first_native_result,
+        _harness_runs,
+        _on_subagent_activity,
     )
     from kiro_crew.dashboard.chat_turn.recovery import _notice_compaction_after_turn
     from kiro_crew.dashboard.chat_turn.tool_rows import (
+        _MAX_HELD_QUIET_FRAMES,
+        TERMINAL_DIRECTIVES,
+        _end_repeated_terminal_directive,
+        _mark_call_failed,
+        _may_repeat_quiet_end,
+        _note_directive_frame,
+        _on_tool_call_update,
         _persist_tool_result_rows,
+        _quiet_frame_digest,
+        _quiet_frame_to_hold,
         _rows_of_other_sessions,
         _tcid_identity_key,
+        _unnamed_call,
         _withdraw_read_path_arg,
+        _write_tool_call,
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import (
         _directive_producer_is_channel,
@@ -60,7 +79,95 @@ if TYPE_CHECKING:
         _wt_maybe_cadence,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
-    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _fire
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _fire, _record_stop_hook_call
+
+
+async def _release_unrefined_result(turn: _ChatTurn, event: LLMEvent) -> None:
+    # ACP emits a result and its refinement consecutively from one wire update.
+    # No later call or text belongs ahead of the finished call in the Stop hook.
+    for tcid, held in turn._held_quiet_calls.items():
+        if held[-1].kind == EVENT_TOOL_RESULT:
+            if event.kind != EVENT_TOOL_CALL_UPDATE or event.tool_call_id != tcid:
+                await _release_quiet_call(turn, tcid)
+            return
+
+
+async def _on_tool_progress(turn: _ChatTurn, event: LLMEvent) -> None:
+    """Resolve a held call at its refinement or result, after any child mark."""
+    tcid = event.tool_call_id
+    update = event.kind == EVENT_TOOL_CALL_UPDATE
+    held = turn._held_quiet_calls.get(tcid)
+    if tcid and (update or held):
+        _note_directive_frame(turn, event, initial=False)
+    if held:
+        tool = turn._pending_dir_tool.get(tcid) or turn._pending_dir_for_digest.get(tcid, "")
+        result_first = held[-1].kind == EVENT_TOOL_RESULT
+        if _may_repeat_quiet_end(turn, tcid):
+            # An input-only update says nothing about ownership. Claude
+            # prefixes the identifying update with the child's activity mark.
+            if not result_first and _unnamed_call(event) and (update or not tool):
+                if (
+                    len(held) < _MAX_HELD_QUIET_FRAMES
+                    and (frame := _quiet_frame_to_hold(turn, tool, event)) is not None
+                ):
+                    held.append(frame)
+                    return
+            elif tool in TERMINAL_DIRECTIVES:
+                # A Workflow can start or a person step in while sibling hooks run.
+                await _release_quiet_calls(turn, keep=tcid)
+                if _may_repeat_quiet_end(turn, tcid) and not _harness_runs(turn, live_workflow_ids):
+                    del turn._held_quiet_calls[tcid]
+                    await _end_repeated_terminal_directive(turn, tool, tcid)
+                    _retire_quiet_repeat(turn, tool, event, held)
+                    return
+        if result_first:
+            # The finished call's hooks need its refined name and input.
+            held.insert(-1, event)
+            await _release_quiet_call(turn, tcid)
+            return
+        await _release_quiet_call(turn, tcid)
+    await _write_tool_progress(turn, event)
+
+
+def _retire_quiet_repeat(turn: _ChatTurn, tool: str, event: LLMEvent, held: list[LLMEvent]) -> None:
+    """Claim only the repeat's twin. It can arrive after the update naming the call."""
+    digest = turn._pending_input_digest.get(event.tool_call_id)
+    if not digest:
+        # An input can precede the name, or survive only in the frame's facts.
+        for frame in (event, *reversed(held)):
+            digest = _quiet_frame_digest(tool, frame)
+            if digest:
+                break
+    if digest:
+        directive_queue.claim(turn.session_key, digest, not_before=turn._turn_started)
+
+
+async def _release_quiet_calls(turn: _ChatTurn, *, keep: str = "") -> None:
+    for tcid in list(turn._held_quiet_calls):
+        if tcid != keep:
+            await _release_quiet_call(turn, tcid)
+
+
+async def _release_quiet_call(turn: _ChatTurn, tcid: str) -> None:
+    """Replay the held frames through the ordinary row, card and hook paths once."""
+    frames = turn._held_quiet_calls.pop(tcid, None)
+    if frames:
+        await _write_tool_call(turn, frames[0])
+        chat_tool_data.stamp(turn, frames[0])
+        for frame in frames[1:]:
+            await _write_tool_progress(turn, frame)
+
+
+async def _write_tool_progress(turn: _ChatTurn, event: LLMEvent) -> None:
+    if event.kind == EVENT_TOOL_CALL_UPDATE:
+        await _on_tool_call_update(turn, event)
+    else:
+        await _on_tool_result(turn, event)
+        # The reader also receives the steer's acknowledgement, so schedule
+        # delivery at this tool boundary without waiting for it.
+        if turn.slot._deferred_steers:
+            _deferred_steer.schedule_flush(turn.state, turn.slot)
+    chat_tool_data.stamp(turn, event)
 
 
 async def _on_tool_result(turn: _ChatTurn, event) -> None:
@@ -179,7 +286,15 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         terminal=_tool_terminal,
     )
     if _loop_notice:
-        await _steer_repeat_loop_notice(client, _redact_tool_field(_loop_notice))
+        await _steer_repeat_loop_notice(client, _redact_tool_field(_loop_notice), slot)
+    _parse_hint = turn._shell_parse_hint.hint_for(
+        event.tool_output, is_shell=event.tool_call_id in _shell_tool_calls
+    )
+    # shortcut: a steer that timed out after it was written leaves the hint
+    # eligible, so a later refusal may repeat it once; upgrade if the steer
+    # helper ever reports written-but-unconfirmed apart from not written.
+    if _parse_hint and await _steer_repeat_loop_notice(client, _parse_hint, slot):
+        turn._shell_parse_hint.mark_sent()
     if event.tool_output_credentials and _tcid_identifies:
         # The call's own input (already redacted) names the source;
         # the fingerprints say which credentials it produced. An id
@@ -195,6 +310,9 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 )
                 break
     if _tool_terminal:
+        from kiro_crew.dashboard import background_tasks as _bg_tasks
+
+        _bg_tasks.call_finished(event.tool_call_id)  # its result is in: no job to tie
         _git_repo_touches.finish_tool_call(
             slot,
             event.tool_call_id or "",
@@ -293,6 +411,9 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         if event.mcp_app is not None and _tcid_identifies
         else None
     )
+    # The record the seam below reads: the engine's id, else the marker. Taken
+    # before the seam strips the marker, for the lead row's reference.
+    _app_spool = _kas_app_spool or mcp_apps_render.find_marker(_out)
     _render = await mcp_apps_render.handle_tool_result(
         state,
         slot_key=slot.key,
@@ -335,6 +456,11 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # claim was already spent, which is how a row recovers after a
     # gateway death between the claim and this flag reaching disk.
     _app_on_row = _render.app_on_row
+    # The lead row's reference to its record, so a reload, a reopened chat or
+    # an unattended turn can rebuild the frame (`POST /api/mcp-apps/rebuild`,
+    # `mcp_apps_render.rebuild_frame`). An index only: the route re-checks the
+    # owner, the session and the claim before it returns anything.
+    _app_ref: dict[str, Any] = {"spool_id": _app_spool} if _app_on_row and _app_spool else {}
     # Session directive: a stateless session-bound tool
     # (monitor_start / monitor_update / autonudge_stop / set_project
     # / suggest_followup / ask_question) returns a directive marker
@@ -356,6 +482,8 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # combined with spawn_run sub-agents running their own loop, no
     # sub-agent can ever arm/mutate its parent (isolation).
     _dir_tool = _pending_dir_tool.get(event.tool_call_id, "")
+    _dir_was_consumed = event.tool_call_id in _dir_consumed_out
+    _applied_outcome = None
     # DIAGNOSTIC ONLY (never a grant): a marker arrived under a call
     # the identity gate did not record. That is the correct outcome
     # for a forged shell result, and ALSO what a backend which emits
@@ -819,9 +947,22 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # `done`, `output` and read mark. Otherwise nothing tells the result's
         # own row apart, so the walk stays id-wide, as it always was.
         _other_call_rows = _rows_of_other_sessions(turn, _tcid)
+        _not_completed = _tool_terminal and (event.refusal is not None or not event.tool_final)
         # A read that ended without completing read no file: its rows preview none.
-        if _tool_terminal and (event.refusal is not None or not event.tool_final):
+        if _not_completed:
             _withdraw_read_path_arg(state, slot, _tcid, keep_mids=_other_call_rows)
+        # A directive's tool completes with "requested"; this frame is where it was applied or
+        # refused.
+        _not_applied = (
+            not _dir_was_consumed
+            and event.tool_call_id in _dir_consumed_out
+            and not (_applied_outcome is not None and _applied_outcome.applied)
+        )
+        from kiro_crew.agent_sdk import kas_mcp_apps
+
+        _said_error = kas_mcp_apps.is_error_result((event.mcp_app or {}).get("result"))
+        if (_not_completed or _said_error or _not_applied) and _tcid_identifies:
+            _mark_call_failed(state, slot, _tcid, _other_call_rows, _rows_before_turn)
         for m in slot.messages:
             if m.get("role") == "tool" and m.get("meta", {}).get("tool_call_id") == _tcid:
                 _meta = m.setdefault("meta", {})
@@ -927,6 +1068,8 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                     # needs no ordering comparison to read.
                     if not _app_flag_rows:
                         _row_flags["mcp_app_lead"] = True
+                        if _app_ref:
+                            _row_flags["mcp_app_ref"] = dict(_app_ref)
                     _meta.update(_row_flags)
                     _app_flag_rows.append(str(m.get("ts") or ""))
                 # A terminal frame carrying no renderable output states a
@@ -965,6 +1108,8 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
             _patch_meta: dict[str, Any] = {"mcp_app": True}
             if _i == 0:
                 _patch_meta["mcp_app_lead"] = True
+                if _app_ref:
+                    _patch_meta["mcp_app_ref"] = _app_ref
             try:
                 state.broadcast_ws(
                     "chat_message_update",
@@ -1002,6 +1147,11 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # call title is not; the id the turn learned for the call names it.
         _post_identity = turn._pending_tool_ids.pop(event.tool_call_id, None)
         _post_input = turn._pending_tool_inputs.pop(event.tool_call_id, None)
+        # The call as the turn's Stop hook lists it (``turn_transcript``),
+        # redacted and bounded as it is kept; a native sub-agent's call (a flat
+        # frame on a backend whose children are not consumed) is not the turn's.
+        if event.tool_call_id not in turn._native_child_tc:
+            _record_stop_hook_call(turn, _tool_name, _post_input, _redacted_out)
         try:
             from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
 
@@ -1042,9 +1192,23 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # working. Compaction waits for the turn to end, so say so to
         # the person, once per turn.
         _compact_after_turn_noticed = await _notice_compaction_after_turn(
-            state, slot, client, session_key
+            state,
+            slot,
+            client,
+            session_key,
+            rotation_method=turn._rotation_method,
         )
         turn._compact_after_turn_noticed = _compact_after_turn_noticed
+
+
+async def _dispatch_subagent_activity(turn: _ChatTurn, event: LLMEvent) -> None:
+    await _on_subagent_activity(turn, event)
+    if event.tool_call_id in turn._native_child_tc:
+        await _release_quiet_call(turn, event.tool_call_id)
+    await _on_child_tool_finished(turn, event)
+    # A Stop can interrupt the app's record load, view fetch or claim, so
+    # the finished call's audit and hooks must run first.
+    await _render_subagent_app(turn, event)
 
 
 async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
@@ -1062,11 +1226,13 @@ async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
     """
     from kiro_crew.agent_sdk.kas_child_finished import is_finished_child_call
     from kiro_crew.agent_sdk.spec_hooks import post_tool_identity
+    from kiro_crew.dashboard import background_tasks as _bg_tasks
     from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
     from kiro_crew.platform.context import redact_log_via_context
 
     if not is_finished_child_call(event, turn.client):
         return
+    _bg_tasks.call_finished(event.tool_call_id)  # its result is in: no job to tie
     _raw = getattr(event, "hook_subject", "") or ""
     if _raw.startswith("Running: "):
         _raw = _raw[9:]
@@ -1201,6 +1367,8 @@ async def _render_subagent_app(turn: _ChatTurn, event) -> None:
         # Both flags in one update, as `_on_tool_result` writes its row's: a flush
         # snapshot never holds one without the other.
         flags.update({"mcp_app": True, "mcp_app_lead": True})
+        if spool_id or marker:
+            flags["mcp_app_ref"] = {"spool_id": spool_id or marker}
     else:
         # shortcut: a record whose render this row does not get (a claim another
         # call spent, as for a marker the sub-agent read back, or a claim error)

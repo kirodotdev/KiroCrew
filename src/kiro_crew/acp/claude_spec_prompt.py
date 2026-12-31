@@ -10,8 +10,10 @@ The envelope carries the resolved prompt: in place of Claude Code's coding
 preset for a session with no tools, appended to it otherwise (claude-agent-acp
 reads a string as the whole system prompt and an object as preset options). The
 text is recorded as the session's native ``template://<agent>#prompt`` document,
-the record the context builder already reads to leave out a block the harness
-holds, so a chat on the same agent does not get it twice.
+which the context builder reads: the first message of a new conversation leaves out
+the block the envelope holds, so the prompt is sent once. A resumed conversation can
+still run on the system prompt it started with, so its turn carries the block unless
+its history shows it (:func:`kiro_crew.session_head.history_holds`).
 """
 
 from __future__ import annotations

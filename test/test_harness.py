@@ -33,7 +33,8 @@ from unittest.mock import patch
 
 import pytest
 
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat
+from kiro_crew.testing import harness
 from kiro_crew.testing.harness import (
     DEFAULT_READY_TIMEOUT,
     READY_PREFIX,
@@ -1606,19 +1607,24 @@ class TestTeardownDoesNotTrustTheRootsExit:
 
 
 @_POSIX_ONLY
-@pytest.mark.parametrize("pidfd", [True, False], ids=["pidfd", "no-pidfd"])
+@pytest.mark.parametrize("host", ["pidfd", "no-wrapper", "no-pidfd"])
 def test_escaped_descendant_with_a_different_identity_is_not_killed(
-    pidfd: bool, monkeypatch: pytest.MonkeyPatch
+    host: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A saved pid now held by another process is left running.
 
     The snapshot's token stands in for a descendant that exited and whose pid
     was reissued: the live process at that pid has a different creation time.
     """
-    if not pidfd:
+    if host == "no-wrapper":
         monkeypatch.delattr(os, "pidfd_open", raising=False)
-    stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    if host == "no-pidfd":
+        monkeypatch.setattr(harness, "_pidfd_sigkill_if_identity_matches", lambda *_args: False)
+    pinned = host != "no-pidfd" and _process_group_supervisor.can_reap()
+    sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
+    stranger = subprocess.Popen(sleeper, cwd=tmp_path)
     try:
+        assert harness._pidfd_sigkill_if_identity_matches(stranger.pid, "no") is pinned
         assert platform_compat.process_start_time(stranger.pid) not in (None, "not-its-token")
         assert _end_escaped_descendants({stranger.pid: "not-its-token"}) is True
         assert stranger.poll() is None, "teardown killed a process it could not identify"
@@ -1972,8 +1978,6 @@ def test_restart_changes_only_download_switch_and_keeps_environment(monkeypatch)
 
 
 def test_restart_tracks_each_tree_teardown_and_keeps_scratch_cwd():
-    from kiro_crew.testing import harness
-
     launches = []
 
     def fake_popen(cmd, **kwargs):

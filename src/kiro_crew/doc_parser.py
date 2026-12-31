@@ -445,26 +445,26 @@ def _slide_lines(root: Any) -> list[str]:
         lines.extend(piece for piece in text.split("\n") if piece.strip())
 
     parts: list[str] = []
-    depth = 0  # how many paragraphs enclose the node being visited
+    open_paragraphs = 0
     stack: list[tuple[Any, bool]] = [(root, False)]
     while stack:
         node, leaving = stack.pop()
         if leaving:  # only a paragraph is revisited on the way out
-            depth -= 1
-            if depth == 0:
+            open_paragraphs -= 1
+            if open_paragraphs == 0:
                 keep("".join(parts))
                 parts = []
             continue
         tag = node.tag
         if tag == f"{_A_NS}p":
-            depth += 1
+            open_paragraphs += 1
             stack.append((node, True))
         elif tag == f"{_A_NS}t" and node.text:
-            if depth:
+            if open_paragraphs:
                 parts.append(node.text)
             else:
                 keep(node.text)
-        elif tag == f"{_A_NS}br" and depth:
+        elif tag == f"{_A_NS}br" and open_paragraphs:
             parts.append("\n")
         stack.extend((child, False) for child in reversed(node))
     return lines
@@ -499,23 +499,40 @@ def _extract_pptx_slides(
 
 
 def _walk_pptx_slides(
-    zf: zipfile.ZipFile, *, max_chars: int | None, strict: bool
+    zf: zipfile.ZipFile,
+    *,
+    max_chars: int | None,
+    strict: bool,
+    deadline: float | None = None,
 ) -> list[tuple[int, str]]:
-    """The slide walk of an open, vetted deck; admission is the caller's."""
+    """The slide walk of an open, vetted deck; admission is the caller's.
+
+    A strict walk stops at its own deadline or at the caller's *deadline*
+    (a ``time.monotonic`` reading), whichever comes first. It is checked before
+    each slide and again once the slide is parsed and walked, so a walk never
+    returns, its last slide included, after the deadline it runs under.
+    """
     assert _xml_fromstring is not None
     slides: list[tuple[int, str]] = []
     collected = 0
     order = _pptx_slide_order(zf, strict=strict)
-    deadline = _admit_strict_deck(zf, order) if strict else None
-    for num, slide_name in order:
+    if strict:
+        own = _admit_strict_deck(zf, order)
+        deadline = own if deadline is None else min(own, deadline)
+
+    def due() -> None:
         if deadline is not None and time.monotonic() >= deadline:
             raise _DeckRefused("timeout", "the read ran out of time")
+
+    for num, slide_name in order:
+        due()
         data = _read_zip_entry(zf, slide_name)
         if data is None:
             if strict:
                 raise _DeckRefused("too_large", f"slide {num} is too large")
             continue
         texts = _slide_lines(_xml_fromstring(data))
+        due()
         if texts:
             slide_text = "\n".join(texts)
             slides.append((num, slide_text))
@@ -559,8 +576,8 @@ class DocumentRefused(Exception):
     """A document :func:`parse_admitted_ooxml` could not read whole.
 
     ``reason`` is ``unsupported`` (no hardened XML parser, or not a .docx or
-    .pptx), ``too_large`` (a size bound refused it), ``timeout`` (the strict
-    deck walk ran out of time) or ``unreadable`` (anything else).
+    .pptx), ``too_large`` (a size bound refused it), ``timeout`` (the caller's
+    deadline or the strict deck walk's own passed) or ``unreadable`` (anything else).
     """
 
     def __init__(self, reason: str) -> None:
@@ -568,7 +585,9 @@ class DocumentRefused(Exception):
         self.reason = reason
 
 
-def parse_admitted_ooxml(fmt: str, fileobj: IO[bytes], *, max_chars: int) -> str:
+def parse_admitted_ooxml(
+    fmt: str, fileobj: IO[bytes], *, max_chars: int, deadline: float | None = None
+) -> str:
     """The text of the ``docx`` or ``pptx`` open on *fileobj*, for a caller that admitted it.
 
     For a caller that opened and checked the file itself and holds it at a path
@@ -580,20 +599,35 @@ def parse_admitted_ooxml(fmt: str, fileobj: IO[bytes], *, max_chars: int) -> str
     to ``""``, so an unread document is never taken for an empty one. Text stops
     once *max_chars* is met, as :func:`extract_text`'s does; the caller tells a cut
     from a whole document by asking for one character past its own cap.
+
+    *deadline*, a ``time.monotonic`` reading, stops the read with ``timeout``:
+    it is checked before and after each part is parsed, at every element, text
+    unit, table row and cell of a docx walk, and before and after each slide of
+    a deck (with the deck's own deadline, whichever comes first).
     """
+
+    def check() -> None:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise DocumentRefused("timeout")
+
     if fmt not in ("docx", "pptx") or _xml_fromstring is None:
         raise DocumentRefused("unsupported")
+    check()
     if not _vet_archive_inventory("<admitted handle>", fileobj):
         raise DocumentRefused("unreadable")
     try:
         with zipfile.ZipFile(fileobj, "r") as zf:
             if fmt == "pptx":
-                return join_slides(_walk_pptx_slides(zf, max_chars=max_chars, strict=True))
+                return join_slides(
+                    _walk_pptx_slides(zf, max_chars=max_chars, strict=True, deadline=deadline)
+                )
+            check()
             _admit_docx_body(zf)
+            check()
             # circular import: doc_blocks imports this module's archive helpers.
             from kiro_crew.doc_blocks import docx_text
 
-            return docx_text(zf, max_chars)
+            return docx_text(zf, max_chars, check=check)
     except DocumentRefused:
         raise
     except _DeckRefused as exc:

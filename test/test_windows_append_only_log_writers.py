@@ -30,6 +30,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
 from kiro_crew import (
     cli_log_files,
@@ -44,10 +45,13 @@ from kiro_crew import (
 )
 from kiro_crew.mcp_gateway import backend_routing, stub_fallback
 from kiro_crew.mcp_gateway.manager import GatewayManager, GatewaySpec
+from kiro_crew.service import gateway_backends
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import default_timeout
 
-_APPEND_KWARGS = {"directory": False, "links_only": True, "append": True}
+_APPEND_KWARGS = {"directory": False, "links_only": True, "append": True, "share_delete": False}
+#: ``gateway.log`` is rotated by rename, so each handle on it also shares delete.
+_SHARE_DELETE_KWARGS = {**_APPEND_KWARGS, "share_delete": True}
 
 windows_only = pytest.mark.skipif(
     not platform_compat.IS_WINDOWS, reason="the real append-only open is Windows only"
@@ -253,6 +257,18 @@ def _respawned_gateway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple
     return tmp_path / "gateway.log", b"respawned gateway" + os.linesep.encode()
 
 
+def _detached_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, bytes]:
+    def fake_popen(argv, *, stdout, **_kwargs):
+        stdout.write("detached restart\n")
+        stdout.flush()
+        return types.SimpleNamespace(pid=UNALLOCATABLE_PID)
+
+    monkeypatch.setattr(gateway_backends, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(gateway_backends.subprocess, "Popen", fake_popen)
+    gateway_backends.default_detached_spawn(["kirocrew", "restart"])
+    return tmp_path / "gateway.log", b"detached restart" + os.linesep.encode()
+
+
 class _SpawnCaptured(RuntimeError):
     """Raised from the fake daemon spawn once it has written to its stdout."""
 
@@ -266,7 +282,10 @@ def _gatewayd_spawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Pa
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_spawn)
     monkeypatch.setattr(platform_compat, "restrict_to_owner", lambda path: None)
-    manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
+    # Under the short root, so the path fits sun_path however long tmp_path is. Never
+    # created: the fake spawn raises before anything would bind it.
+    socket_path = Path(short_tmp_base() or tmp_path) / f"{SHORT_TMP_PREFIX}unbound.sock"
+    manager = GatewayManager(GatewaySpec(socket_path=socket_path))
     monkeypatch.setattr(manager, "_gatewayd_log_path", lambda: log_path)
     monkeypatch.setattr(manager, "_credential_watch_paths", lambda: [])
     with pytest.raises(_SpawnCaptured):
@@ -307,10 +326,17 @@ _WRITERS: dict[str, _Writer] = {
     "gateway-log-rotating-handler": _rotating_handler,
     "gateway-log-fd-redirect": _redirected_fds,
     "gateway-log-respawn-stdout": _respawned_gateway,
+    "gateway-log-restart-stdout": _detached_restart,
     "gatewayd-stdout": _gatewayd_spawn,
     "stub-fallback-log": _stub_fallback_record,
     "audit-log-gateway-append": _gateway_audit_record,
     "call-metrics": _call_metric,
+}
+
+#: The open each writer asks for: every handle on ``gateway.log`` shares delete.
+_KWARGS: dict[_Writer, dict] = {
+    write: _SHARE_DELETE_KWARGS if name.startswith("gateway-log-") else _APPEND_KWARGS
+    for name, write in _WRITERS.items()
 }
 
 
@@ -324,7 +350,7 @@ def test_on_windows_each_writer_appends_through_an_append_only_handle(
 
     # The append-only handler opens once at setup and again for each record.
     assert stand_in.opened
-    assert all(opened == (path, _APPEND_KWARGS) for opened in stand_in.opened)
+    assert all(opened == (path, _KWARGS[write]) for opened in stand_in.opened)
     assert _lf(path.read_bytes()) == _lf(expected)
 
 
@@ -336,7 +362,7 @@ def test_a_refused_append_only_open_falls_back_to_the_writers_own_open(
 
     path, expected = write(tmp_path, monkeypatch)
 
-    assert (path, _APPEND_KWARGS) in stand_in.opened
+    assert (path, _KWARGS[write]) in stand_in.opened
     assert _lf(path.read_bytes()) == _lf(expected)
 
 
@@ -542,6 +568,82 @@ def test_on_windows_text_gives_the_c_runtimes_text_mode(
     finally:
         os.close(fd)
     assert path.read_bytes() == written
+
+
+def test_share_delete_is_refused_for_a_directory(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="share_delete"):
+        platform_compat.win_open_no_reparse(tmp_path, directory=True, share_delete=True)
+
+
+@windows_only
+@pytest.mark.parametrize("share_delete", [True, False], ids=["share-delete", "pinned"])
+def test_on_windows_a_held_handle_blocks_a_rename_only_without_share_delete(
+    tmp_path: Path, share_delete: bool
+) -> None:
+    path = tmp_path / "gateway.log"
+    rotated = tmp_path / "gateway.log.1"
+    fd = owner_only_files.open_append_only_fd(path, share_delete=share_delete)
+    assert isinstance(fd, int)
+    try:
+        os.write(fd, b"before\n")
+        if share_delete:
+            os.rename(path, rotated)  # rename-ok: the stdlib rollover's one bare rename
+            os.write(fd, b"after\n")
+        else:
+            with pytest.raises(PermissionError):
+                os.rename(path, rotated)  # rename-ok: the stdlib rollover's one bare rename
+    finally:
+        os.close(fd)
+    if share_delete:
+        assert rotated.read_bytes() == b"before\nafter\n"
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == b"before\n"
+
+
+@windows_only
+def test_on_windows_a_detached_gateway_rotates_its_log_past_its_own_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "gateway.log"
+    # The detached spawn's handle: the child holds a duplicate of it as its stdout
+    # and stderr, and the spawning CLI closes its own copy when it exits.
+    spawn_handle = owner_only_files.open_append_only(path, "a", encoding="utf-8", share_delete=True)
+    assert spawn_handle is not None
+    stdout_fd = os.dup(spawn_handle.fileno())
+    spawn_handle.close()
+    real_redirect = cli_logging._redirect_fds_to
+    # Each rollover re-points fds 1 and 2 at the new file: here the stand-in fd only.
+    monkeypatch.setattr(
+        cli_logging,
+        "_redirect_fds_to",
+        lambda target, fds=(1, 2): real_redirect(target, fds=(stdout_fd,)),
+    )
+    handler = cli_logging._FdTrackingRotatingFileHandler(
+        path, maxBytes=512, backupCount=2, encoding="utf-8"
+    )
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    log = logging.getLogger("test.windows.detached_rotation")
+    log.propagate = False
+    log.handlers = [handler]
+    log.setLevel(logging.INFO)
+    try:
+        for i in range(30):
+            log.warning("record %03d %s", i, "x" * 40)
+            os.write(stdout_fd, b"raw line\n")
+    finally:
+        log.handlers = []
+        handler.close()
+        os.close(stdout_fd)
+
+    # Every rename works while the stand-in fd holds the file: the first one and each later one.
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "gateway.log",
+        "gateway.log.1",
+        "gateway.log.2",
+    ]
+    assert not any("log rollover of" in p.read_text(encoding="utf-8") for p in tmp_path.iterdir())
+    assert path.stat().st_size < 2 * 512
 
 
 def _volume_keeps_acls(path: Path) -> bool:

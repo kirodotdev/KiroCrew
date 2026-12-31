@@ -10,6 +10,8 @@
  * The button's own state is left to the shot script, which clicks it and asserts
  * `aria-pressed` before firing -- a frame must not be able to photograph the
  * collapsed state while claiming to show the expanded one.
+ *
+ * `?scene=time-limit` adds the bell note of a chat its turn time limit stopped.
  */
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -52,6 +54,14 @@ store.dispatch(addNotification({
   kind: 'webhook', ts: '2026-09-01T08:12:00Z', acked: false, priority: 'passive',
   silenced: true, title: 'Deploy webhook fired', body: 'staging deploy accepted.',
 } as never))
+
+if (params.get('scene') === 'time-limit') {
+  store.dispatch(addNotification({
+    kind: 'agent', ts: '2026-09-01T09:30:00Z', acked: false, channel: 'system.turn',
+    title: '⚠️ A chat stopped', body: 'Time limit hit. Open for details.',
+    i18n: { id: 'chat_stopped_time_limit' }, slot: 'chat-1', url: '/chat?sid=chat-1',
+  } as never))
+}
 
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 

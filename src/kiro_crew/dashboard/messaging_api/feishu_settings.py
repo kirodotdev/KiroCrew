@@ -41,6 +41,7 @@ if TYPE_CHECKING:
         live,
         logger,
         pip_extra_install_command,
+        run_channel_read,
         run_to_completion,
         sdk_extras,
         stored_folder_name,
@@ -140,7 +141,7 @@ async def api_feishu_config_get(request: web.Request) -> web.Response:
             sdk_extras.install_supported("feishu"),
         )
 
-    cfg, creds, (sdk_installed, sdk_supported, sdk_command), sdk_in_app = await asyncio.to_thread(
+    cfg, creds, (sdk_installed, sdk_supported, sdk_command), sdk_in_app = await run_channel_read(
         _read
     )
     app_id = creds.get(CRED_FEISHU_APP_ID, "")

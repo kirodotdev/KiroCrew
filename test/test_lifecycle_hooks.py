@@ -958,7 +958,9 @@ class TestLifecycleHookTimeout:
         seen: list[str] = []
 
         class _Dispatcher:
-            async def dispatch_shutdown(self, apps: list[dict[str, Any]]) -> list[str]:
+            async def dispatch_shutdown(
+                self, apps: list[dict[str, Any]], skip: Any = ()
+            ) -> list[str]:
                 seen.extend(app["name"] for app in apps)
                 return []
 
@@ -1112,6 +1114,40 @@ class TestGatewayShutdownBackendSweep:
     """
 
     @pytest.mark.asyncio
+    async def test_an_app_that_the_policy_kept_out_is_not_stopped_by_its_own_code(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Nothing of it was loaded, so there is nothing to stop. One that was loaded, or
+        that the policy admits, stops as before."""
+        import kiro_crew.apps.hooks_integration as integration
+        from kiro_crew.apps.backend_runtime import restart
+
+        ran: list[str] = []
+        dispatcher = LifecycleDispatcher()
+
+        async def invoke(name: str, *_args: Any, **_kwargs: Any) -> bool:
+            ran.append(name)
+            return True
+
+        async def context(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        names = ("excluded", "excluded-since", "admitted")
+        apps = [_make_app_info(name, on_shutdown="hooks:stop") for name in names]
+        monkeypatch.setattr(dispatcher, "_invoke", invoke)
+        monkeypatch.setattr(dispatcher, "_prepare_context", context)
+        monkeypatch.setattr(integration, "_lifecycle_dispatcher", dispatcher)
+        monkeypatch.setattr(integration, "list_apps", lambda: apps)
+        monkeypatch.setattr(integration, "spawned_backend_names", list)
+        loaded = {"excluded-since": {}}
+        monkeypatch.setattr(integration, "loaded_hook_manifest", loaded.get)
+        monkeypatch.setattr(
+            restart, "boot_refusal", lambda name: "" if name == "admitted" else "not listed"
+        )
+        await integration.on_gateway_shutdown()
+        assert sorted(ran) == ["admitted", "excluded-since"]
+
+    @pytest.mark.asyncio
     async def test_shutdown_stops_spawned_backends_after_hooks(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1124,7 +1160,9 @@ class TestGatewayShutdownBackendSweep:
         stop_threads: list[threading.Thread] = []
 
         class _Dispatcher:
-            async def dispatch_shutdown(self, apps: list[dict[str, Any]]) -> list[str]:
+            async def dispatch_shutdown(
+                self, apps: list[dict[str, Any]], skip: Any = ()
+            ) -> list[str]:
                 order.append("hooks")
                 return []
 
@@ -1286,7 +1324,9 @@ class TestGatewayShutdownBackendSweep:
             return True
 
         class _RaisingDispatcher:
-            async def dispatch_shutdown(self, apps: list[dict[str, Any]]) -> list[str]:
+            async def dispatch_shutdown(
+                self, apps: list[dict[str, Any]], skip: Any = ()
+            ) -> list[str]:
                 raise RuntimeError("dispatcher broke")
 
         monkeypatch.setattr(integration, "_lifecycle_dispatcher", _RaisingDispatcher())
@@ -1304,7 +1344,9 @@ class TestGatewayShutdownBackendSweep:
         hook_started = asyncio.Event()
 
         class _HangingDispatcher:
-            async def dispatch_shutdown(self, apps: list[dict[str, Any]]) -> list[str]:
+            async def dispatch_shutdown(
+                self, apps: list[dict[str, Any]], skip: Any = ()
+            ) -> list[str]:
                 hook_started.set()
                 await asyncio.Event().wait()  # never returns
                 return []

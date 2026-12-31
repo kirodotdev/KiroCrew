@@ -18,7 +18,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
-import chatReducer, { setActiveSlot, setPendingInput, sseChatMessage } from '../store/chatSlice'
+import chatReducer, { createSlot, setActiveSlot, setPendingInput, sseChatMessage } from '../store/chatSlice'
 import { composerTypingSignal } from '../pages/chat/shared-crew/typingSignal'
 import dashboardReducer, { sseSlots } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
@@ -272,6 +272,26 @@ describe('a send that loses a send race', { timeout: 20_000 }, () => {
     expect((race as RaceArg).idempotencyKey).not.toBe((sendChat.mock.calls[0][7] as RaceArg).idempotencyKey)
     await waitFor(() => expect(screen.queryByTestId('send-race-notice')).toBeNull())
     expect(store.getState().chat.messages.some(m => m.role === 'error')).toBe(false)
+  })
+
+  it('Send now waits while a new chat is being made, and works again after', async () => {
+    sendChat.mockResolvedValueOnce(RACE)
+    const store = makeStore()
+    await renderPage(store)
+    await sendText('my draft')
+    await waitFor(() => expect(screen.getByTestId('send-race-send-now')).toBeTruthy())
+    let refuse!: (error: Error) => void
+    vi.mocked(api.createChatSlot).mockReturnValueOnce(new Promise((_yes, no) => { refuse = no }))
+    let done!: Promise<unknown>
+    await act(async () => { done = store.dispatch(createSlot({ mode: '', memory_mode: 'persistent' })) })
+    fireEvent.change(input(), { target: { value: 'for the new chat' } })
+    await act(async () => { fireEvent.click(screen.getByTestId('send-race-send-now')) })
+    expect(sendChat).toHaveBeenCalledTimes(1)
+    expect(input().value).toBe('for the new chat')
+    await act(async () => { refuse(new Error('no')); await done })
+    sendChat.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ ok: true }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('send-race-send-now')) })
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(2))
   })
 
   it('Dismiss hides the notice and keeps the draft', async () => {
@@ -607,5 +627,26 @@ describe('the typing signal belongs to the consumed composer draft', { timeout: 
     } finally {
       off()
     }
+  })
+})
+
+describe('a send the server only queued while no turn runs (a paused crew holds it)', { timeout: 20_000 }, () => {
+  it('leaves the session idle: nothing to stop until a turn starts', async () => {
+    const store = makeStore()
+    await renderPage(store)
+    sendChat.mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: true, queued: true, queue_id: 'q-held' }) })
+    await sendText('go on')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(store.getState().chat.slotRunning).toBe(false))
+    expect(screen.queryByRole('button', { name: 'Stop generation' })).toBeNull()
+  })
+
+  it('keeps the session running for a send its turn took', async () => {
+    const store = makeStore()
+    await renderPage(store)
+    sendChat.mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: true, dispatched: true }) })
+    await sendText('go on')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(store.getState().chat.slotRunning).toBe(true)
   })
 })

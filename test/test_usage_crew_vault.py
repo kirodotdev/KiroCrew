@@ -167,11 +167,17 @@ class TestRefreshFromVault:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "refusal",
-        [api.AUTH_NO_CREDENTIAL, api.AUTH_REJECTED, api.AUTH_OTHER],
+        ("refusal", "reason", "kept_under"),
+        [
+            (api.AUTH_NO_CREDENTIAL, "api_key", ""),
+            (api.AUTH_REJECTED, "api_key_no_credits", _KEY_ID),
+            (api.AUTH_OTHER, "api_key", ""),
+        ],
         ids=["no-key-read", "key-refused-400-or-401", "key-refused-403-or-unreachable"],
     )
-    async def test_the_key_as_the_sign_in_names_the_key_not_a_sign_in(self, monkeypatch, refusal):
+    async def test_the_key_as_the_sign_in_names_the_key_not_a_sign_in(
+        self, monkeypatch, refusal, reason, kept_under
+    ):
         """With agent.kas_api_key_sign_in the engine signs in with the key and the
         vault is empty. When Kiro gives no reading for the key, the pill and /usage
         say Kiro Crew runs on a key and show no balance: never "sign in"."""
@@ -183,9 +189,9 @@ class TestRefreshFromVault:
         )
         with _stamps("s1"):
             resolve = await _run(_vault(fps=("",)))
-        assert sessions_mod._usage_cache == {"available": False, "reason": "api_key"}
+        assert sessions_mod._usage_cache == {"available": False, "reason": reason}
         assert sessions_mod._vault_signin_marker == (sessions_mod._usage_cache, "s1")
-        assert sessions_mod._usage_cache_vault_fp == ""
+        assert sessions_mod._usage_cache_vault_fp == kept_under
         resolve.assert_not_called()
 
     @pytest.mark.asyncio
@@ -233,11 +239,17 @@ class TestRefreshFromVault:
         ],
         ids=["key-swapped", "sign-in-added", "key-removed-or-setting-off"],
     )
-    async def test_a_keys_reading_is_never_served_to_another_account(self, monkeypatch, now):
-        """The cached reading is the first key's. Whatever signs the engine in next,
-        the GET serves it as loading and refreshes now."""
-        self._key_reads(monkeypatch, dict(_USAGE))
-        await _run(_vault(fps=("",)))
+    @pytest.mark.parametrize("refused", [False, True], ids=["reading", "refusal"])
+    async def test_a_keys_reading_is_never_served_to_another_account(
+        self, monkeypatch, now, refused
+    ):
+        """The cached reading, or refusal, is the first key's. Whatever signs the engine
+        in next, the GET serves it as loading and refreshes now."""
+        reads = self._key_reads(monkeypatch, dict(_USAGE))
+        if refused:
+            reads.result = api.UsageResult(None, api.AUTH_REJECTED)
+        with _stamps("s1"):
+            await _run(_vault(fps=("",)))
         sessions_mod._usage_cache_ts = 10**12  # fresh: the timer would not refresh
         monkeypatch.setattr(sessions_mod.engine_sign_in, "engine_sign_in", lambda *a, **k: now)
         fetch = AsyncMock(return_value=None)
@@ -484,6 +496,18 @@ class TestVaultOwnership:
             assert sessions_mod._vault_owns_usage_sync() is False
         takes.assert_not_called()
 
+    def test_a_stored_kiro_harness_owns_through_a_real_load(self):
+        # A ``config.json`` that still names the removed Kiro CLI harness runs on
+        # KAS (``backend_from_stored``), and the load already resolves it, so the
+        # vault owns the reading with no remap of its own.
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.loader_locations import config_path
+
+        config_path().write_text(json.dumps({"agent": {"acp_backend": "kiro"}}), encoding="utf-8")
+        assert KiroCrewConfig.load().agent.acp_backend == "kas"
+        assert KiroCrewConfig.load().to_dict()["agent"]["acp_backend"] == "kas"
+        assert sessions_mod._vault_owns_usage_sync() is True
+
     def test_unreadable_config_keeps_gated_path(self):
         with patch("kiro_crew.config.loader.KiroCrewConfig.load", side_effect=OSError("nope")):
             assert sessions_mod._vault_owns_usage_sync() is False
@@ -593,6 +617,64 @@ class TestUsageGateBypass:
             await asyncio.sleep(0)
         assert json.loads(resp.body) == {"usage": {}}
         fetch.assert_awaited_once_with(vault_owned=True)
+
+    @pytest.mark.asyncio
+    async def test_a_sign_in_change_drops_the_old_accounts_usage_hold(self):
+        # A's spent window held background passes; B signed in between refreshes.
+        from kiro_crew import usage_limit_pause
+
+        usage_limit_pause.note_hold(10**12)
+        sessions_mod._usage_cache_ts = 10**12
+        sessions_mod._usage_cache = {"credits_plan": 5.0, "credits_used": 1.0}
+        sessions_mod._usage_cache_vault_fp = _FP_A
+        with (
+            patch.object(sessions_mod, "_vault_owns_usage", AsyncMock(return_value=True)),
+            patch("kiro_crew.auth.bridge.vault_identity_fingerprint", return_value=_FP_B),
+            patch.object(sessions_mod, "_fetch_usage_bg", AsyncMock(return_value=None)),
+        ):
+            await sessions_mod.api_sessions_usage(_request())
+        assert usage_limit_pause.hold_until() is None
+
+    def test_publishing_another_accounts_reading_drops_the_old_hold(self):
+        # A Refresh after the switch publishes B's reading with no foreign GET first.
+        from kiro_crew import usage_limit_pause
+
+        reading = {"credits_plan": 5.0, "credits_used": 1.0}
+        sessions_mod._publish_usage(dict(reading), vault_fp=_FP_A)
+        usage_limit_pause.note_hold(10**12)
+        sessions_mod._publish_usage(dict(reading), vault_fp=_FP_A)
+        assert usage_limit_pause.hold_until() == 10**12  # the same account keeps it
+        sessions_mod._publish_usage(dict(reading), vault_fp=_FP_B)
+        assert usage_limit_pause.hold_until() is None
+
+    @pytest.mark.parametrize("reason", ["plan_without_limit", "api_key", None])
+    def test_another_account_with_no_reading_drops_the_old_hold(self, monkeypatch, reason):
+        # B has no balance to show: its marker still ends A's hold. Only an answer wakes A's work.
+        from kiro_crew import usage_limit_pause
+
+        monkeypatch.setattr("kiro_crew.taskq.dependency._current", coordinator := MagicMock())
+        reading = {"credits_plan": 5.0, "credits_used": 1.0}
+        spent = [{"name": "w", "percent": 100.0, "resets_at": 10**12}]
+        sessions_mod._publish_usage({**reading, "windows": spent}, vault_fp=_FP_A)
+        usage_limit_pause.note_hold(10**12, from_usage=True)
+        sessions_mod._cache_vault_failure(_FP_A, reason)
+        assert usage_limit_pause.hold_until() == 10**12  # the same account keeps it
+        sessions_mod._cache_vault_failure(_FP_B, reason)
+        assert usage_limit_pause.hold_until() is None
+        assert coordinator.recovered.called is (reason == "plan_without_limit")
+        sessions_mod._publish_usage(reading, vault_fp=_FP_B)
+        coordinator.recovered.assert_called_once_with(usage_limit_pause.SCOPE)
+
+    @pytest.mark.parametrize("back_to, held", [(_FP_A, True), (_FP_B, False)])
+    def test_a_signed_out_marker_between_two_accounts_hides_no_change(self, back_to, held):
+        from kiro_crew import usage_limit_pause
+
+        reading = {"credits_plan": 5.0, "credits_used": 1.0}
+        sessions_mod._publish_usage(dict(reading), vault_fp=_FP_A)
+        usage_limit_pause.note_hold(10**12)
+        sessions_mod._cache_vault_failure("", "signin_required")
+        sessions_mod._publish_usage(dict(reading), vault_fp=back_to)
+        assert (usage_limit_pause.hold_until() is not None) is held
 
     @pytest.mark.asyncio
     async def test_sign_in_change_during_a_refresh_is_refreshed_by_the_next_poll(self):

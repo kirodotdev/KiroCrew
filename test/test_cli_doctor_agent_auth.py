@@ -532,6 +532,7 @@ class TestDoctorKasBundle:
         cli_doctor._doctor_kas(issues)
         out = capsys.readouterr().out
         assert "auth owner:  KIRO_API_KEY (agent.kas_api_key_sign_in; no Kiro Crew sign-in)" in out
+        assert "  preload:     --require " in out  # the key-signed launch's extra flag
         assert "kept but unused" not in out
         assert "Kiro Crew vault" not in out
         assert "not signed in" not in out
@@ -770,6 +771,28 @@ class TestDoctorKasBundle:
         out = capsys.readouterr().out
         assert "auth owner:  Kiro Crew vault" in out
         assert "run `kirocrew kas logout`, then `kirocrew restart`." in out
+
+    def test_a_key_kept_off_by_unread_settings_names_the_settings_file(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        from kiro_crew.agent_sdk import kas_bundle
+
+        installed = self._installed(tmp_path, kas_bundle.KAS_PIN_VERSION)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+        monkeypatch.setattr(kas_bundle, "installed_versions", lambda: [installed.version])
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda: False)
+        monkeypatch.setattr("kiro_crew.auth.bridge.describe_vault_identity", lambda: None)
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda environ: False)
+        monkeypatch.setattr(
+            "kiro_crew.auth.bridge.api_key_waits_on_sign_out", lambda environ: False
+        )
+        monkeypatch.setattr(
+            "kiro_crew.auth.bridge.api_key_off_for_unread_config", lambda environ: True
+        )
+        cli_doctor._doctor_kas([])
+        out = capsys.readouterr().out
+        assert "auth owner:  Kiro Crew vault" in out
+        assert "cannot read its settings (config.json or config.local.json)" in out
 
 
 class TestDoctorAgentAuthOnTheBundleRoute:

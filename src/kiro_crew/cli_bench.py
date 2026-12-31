@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable
 
 from kiro_crew import cli_help
+from kiro_crew.cli_arg_types import non_negative_int
 
 DEFAULT_OUT_DIR = "bench_results"
 _KB_REAL_EMBED_TIMEOUT_S = 120.0
@@ -282,6 +283,25 @@ def register_bench_parser(sub: argparse._SubParsersAction) -> None:
     )
     lb.add_argument("--seed", type=int, default=0, help="Seed of the made-up store (default: 0)")
 
+    le = bench_sub.add_parser(
+        "lesson-effect",
+        help="Report whether each labelled task's lesson reaches the prompt (deterministic)",
+        description=(
+            "Teaches a throwaway store made-up lessons and reports, for each labelled task as a "
+            "request and as a paraphrase, whether the lesson it needs is stored, is in the session-"
+            "start block, comes with the per-message read (off by default) or is left out."
+        ),
+    )
+    le.add_argument(
+        "--fill", type=non_negative_int, default=0, help="Filler lessons written first (default: 0)"
+    )
+    le.add_argument("--seed", type=int, default=0, help="Seed of the filler (default: 0)")
+    le.add_argument(
+        "--knowledge",
+        action="store_true",
+        help="Also teach the file's stale and contradicting lessons and report its labelled pairs",
+    )
+
     sr = bench_sub.add_parser(
         "session-recall",
         help="Measure session search recall/MRR against a golden set (deterministic)",
@@ -347,7 +367,8 @@ def _bench_dispatch(args: argparse.Namespace) -> int:
     if action is None:
         print(
             "usage: kirocrew bench "
-            "{list,fetch,retrieval,kb-retrieval,lesson-recall,lesson-budget,session-recall,compare}",
+            "{list,fetch,retrieval,kb-retrieval,lesson-recall,lesson-budget,lesson-effect,"
+            "session-recall,compare}",
             file=sys.stderr,
         )
         return 2
@@ -393,6 +414,9 @@ def _bench_dispatch(args: argparse.Namespace) -> int:
 
     if action == "lesson-budget":
         return _lesson_budget(args)
+
+    if action == "lesson-effect":
+        return _lesson_effect(args)
 
     if action == "session-recall":
         return _session_recall(args)
@@ -736,6 +760,14 @@ def _lesson_budget(args: argparse.Namespace) -> int:
     sizes = args.size or bench.DEFAULT_SIZES
     reports = [bench.run_lesson_budget(size, seed=args.seed) for size in sizes]
     print(bench.format_lesson_budget_report(reports))
+    return 0
+
+
+def _lesson_effect(args: argparse.Namespace) -> int:
+    """Run the lesson effect bench; a lazy import, like ``_lesson_recall``."""
+    from kiro_crew.eval.bench.lesson_effect import lesson_effect_report
+
+    print(lesson_effect_report(args.fill, seed=args.seed, knowledge=args.knowledge))
     return 0
 
 

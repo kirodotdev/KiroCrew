@@ -66,7 +66,6 @@ import contextvars
 import dataclasses
 import functools
 import logging
-import os
 import subprocess
 import threading
 import time
@@ -87,9 +86,11 @@ logger = logging.getLogger("kiro_crew.vector_memory")
 START_CHILDREN = 2
 #: Most children one store's pool grows to.
 CEILING = recall_pool.MAX_POOL_PROCESSES
-#: Most recall children on the whole machine, across every store: half the cores,
-#: at most 8. Each spawn also needs :data:`CHILD_MAX_RSS_MB` free.
-MAX_CHILDREN = max(1, min(recall_pool.MAX_POOL_PROCESSES, (os.cpu_count() or 2) // 2))
+#: Most recall children on the whole machine, across every store: the cores this
+#: process may use (affinity, capped by a cgroup ``cpu.max`` quota), at most 8. ``None`` sizes it from the host
+#: on each spawn (:func:`_max_children`), so a recall child that imports this module
+#: reads no cgroup. Each spawn also needs :data:`CHILD_MAX_RSS_MB` free.
+MAX_CHILDREN: int | None = None
 #: A second recall of one store within this long (or one that has to wait) makes the
 #: store want children. A store recalled less often costs nothing.
 REPEAT_WINDOW_SECS = 30.0
@@ -132,6 +133,26 @@ ENABLED = True
 _now = time.monotonic
 
 
+def _max_children() -> int:
+    """:data:`MAX_CHILDREN`, or the cores this process may use, at most 8, when unset.
+
+    The cores are the affinity count (``taskset``, a cpuset) capped by a cgroup
+    quota. One child per core: a warm child's job is about 110 ms of one core, and
+    on four cores four children cut the p95 at 20 callers by a third against two,
+    while eight gain little more. A warm child holds about 160 MB. An unknown core
+    count answers 1.
+    """
+    if MAX_CHILDREN is not None:
+        return MAX_CHILDREN
+    from kiro_crew.cpu_affinity import affinity_cpu_count
+    from kiro_crew.session_start_sizing import quota_capped_cpus
+
+    cores = quota_capped_cpus(affinity_cpu_count())
+    if not cores:
+        return 1
+    return max(1, min(recall_pool.MAX_POOL_PROCESSES, cores))
+
+
 class _Budget:
     """The machine-wide count of recall children, live or starting, across stores."""
 
@@ -141,7 +162,7 @@ class _Budget:
 
     def take(self, n: int) -> int:
         with self.lock:
-            got = max(0, min(n, MAX_CHILDREN - self.used))
+            got = max(0, min(n, _max_children() - self.used))
             self.used += got
             return got
 

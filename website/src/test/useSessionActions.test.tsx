@@ -44,6 +44,7 @@ vi.mock('../pages/chat/ChatSettings', () => cfgMock)
 import { store } from '../store'
 import { ApiError, statusErrText } from '../api/apiError'
 import { sseSlots, sseSlotPatch, markSlotUnread, markSlotUnreadFrom, updateSlotPin } from '../store/dashboardSlice'
+import { setAgentSwitchNotice } from '../store/chatSlice'
 import { useSessionActions, pinMutationKeysInFlight } from '../hooks/useSessionActions'
 import { recordError, __resetErrorJournalForTests } from '../utils/errorReport'
 import { stubAppConfirm, confirmText } from './appConfirmStub'
@@ -267,16 +268,22 @@ describe('useSessionActions', () => {
     expect(store.getState().dashboard.unreadFrom[SLOT]).toBeUndefined()
   })
 
-  it('togglePin optimistically pins then rolls back when setSlotPin rejects', async () => {
+  it.each([
+    ['pin', false, 'Could not pin this session'],
+    ['unpin', true, 'Could not unpin this session'],
+  ])('togglePin takes a refused %s back and says so', async (_verb, was, title) => {
     mocks.setSlotPin.mockRejectedValueOnce(new Error('boom'))
     mocks.chatSlots.mockResolvedValue([
-      { key: SLOT, title: SLOT, messages: 0, running: false, folder_id: '', pinned: false } as ChatSlot,
+      { key: SLOT, title: SLOT, messages: 0, running: false, folder_id: '', pinned: was } as ChatSlot,
     ])
-    seed(false)
+    seed(was)
     const a = renderActions()
     act(() => a.current.togglePin(SLOT))
-    expect(slotOf()?.pinned).toBe(true)                        // optimistic update
-    await waitFor(() => expect(slotOf()?.pinned).toBe(false))  // rolled back on failure
+    expect(slotOf()?.pinned).toBe(!was)                      // optimistic update
+    await waitFor(() => expect(slotOf()?.pinned).toBe(was))  // rolled back on failure
+    // Said, or the pin the person saw would pass for a saved one.
+    await waitFor(() => expect(store.getState().chat.agentSwitchNotice).toMatchObject({ error: true, title }))
+    act(() => { store.dispatch(setAgentSwitchNotice(null)) })
   })
 
   it('togglePin persists when setSlotPin succeeds', async () => {
@@ -404,10 +411,10 @@ describe('useSessionActions', () => {
     await waitFor(() => expect(alertSpy).toHaveBeenCalledTimes(1))
     expect(alertSpy.mock.calls[0][0]).toBe(`Couldn't duplicate this session. ${signIn}`)
     expect(alertSpy.mock.calls[0][0]).not.toContain('Try again in a moment')
-    // The shared text names the sign-in as what lapsed. "Session expired" right
-    // after "Couldn't duplicate this session." reads as the chat session having
-    // died, which sends the reader to History instead of to sign in again.
-    expect(alertSpy.mock.calls[0][0]).toContain('Your sign-in is no longer valid.')
+    // The shared text names signing in as the step to take. "Session expired"
+    // right after "Couldn't duplicate this session." reads as the chat session
+    // having died, which sends the reader to History instead of to sign in.
+    expect(alertSpy.mock.calls[0][0]).toContain('To sign in, run kirocrew token')
     expect(alertSpy.mock.calls[0][0]).not.toMatch(/session expired/i)
   })
 

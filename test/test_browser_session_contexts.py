@@ -27,13 +27,16 @@ from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew.browser_harness import live_hub
 from kiro_crew.browser_harness import ops as harness_ops
-from kiro_crew.browser_harness import session_contexts, windows
+from kiro_crew.browser_harness import raw_ops, session_contexts, windows
 from kiro_crew.browser_harness.relay import CdpRelay
 from kiro_crew.browser_harness.supervisor import BrowserRestarted
 from kiro_crew.config import loader as config_loader
 from kiro_crew.dashboard.handlers import browser_live, browser_ops
 
 pytestmark = pytest.mark.asyncio
+
+#: The browser tool sends its body key (``dashboard:chat-a`` here) as the header too.
+_TOOL_HEADERS = {"X-Session-Key": "dashboard:chat-a"}
 
 
 def _chrome_reply(method: str, params: Any) -> dict[str, Any]:
@@ -56,6 +59,7 @@ class _Daemon:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.opened: list[tuple[str, str]] = []
         self.seeded: list[str] = []
+        self.prepared: list[str] = []
         self.current = "T-person"
         self.ensured = 0
         relay._agent_targets = ["T-person"]
@@ -69,7 +73,9 @@ class _Daemon:
 
     async def seed_context(self, relay: CdpRelay, context: str) -> None:
         assert relay is self.relay
-        self.seeded.append(context)
+        self.prepared.append(context)
+        if context not in relay.bare_contexts:
+            self.seeded.append(context)
 
     async def call(self, helper: str, **kwargs: Any) -> Any:
         # The pin ``HarnessSupervisor.call`` honours: a helper of an isolated op
@@ -232,7 +238,7 @@ async def test_a_browser_restarted_between_the_bind_and_a_step_refuses_the_op(
         await ctx.helper("navigate", url="https://example.com/")
     assert all(helper != "navigate" for helper, _kw in sup.calls)
     # Through the route the refusal names its cause.
-    req = make_mocked_request("POST", "/api/browser/op")
+    req = make_mocked_request("POST", "/api/browser/op", headers=_TOOL_HEADERS)
     req["internal_auth"] = True
     req._read_bytes = json.dumps(
         {
@@ -313,10 +319,17 @@ async def test_shared_is_the_default_and_binds_as_before(
     assert sent == [] and sup.seeded == []
 
 
+@pytest.mark.parametrize("read_only", [False, True])
 async def test_the_op_route_opens_the_chat_s_tab_in_its_context(
-    daemon: tuple[_Daemon, list[Any]], per_session: None, monkeypatch: pytest.MonkeyPatch
+    daemon: tuple[_Daemon, list[Any]],
+    per_session: None,
+    monkeypatch: pytest.MonkeyPatch,
+    read_only: bool,
 ) -> None:
     sup, _sent = daemon
+    if read_only:
+        monkeypatch.setattr(browser_ops, "slot_app", lambda *_: "shop")
+        monkeypatch.setattr(browser_ops.browser_sites, "app_browser_mode", lambda _: "read_only")
 
     async def _supervisor(_hub: Any, _key: str) -> Any:
         return sup
@@ -327,11 +340,14 @@ async def test_the_op_route_opens_the_chat_s_tab_in_its_context(
     monkeypatch.setattr(browser_ops, "_supervisor", _supervisor)
     monkeypatch.setattr(browser_ops, "_sel", lambda: MagicMock())
     monkeypatch.setattr(live_hub.LiveHub, "start_stream", _no_stream)
-    req = make_mocked_request("POST", "/api/browser/op")
+    req = make_mocked_request("POST", "/api/browser/op", headers=_TOOL_HEADERS)
     req["internal_auth"] = True
-    req._read_bytes = json.dumps({"op": "snapshot", "session_key": "dashboard:chat-a"}).encode()
+    req._read_bytes = json.dumps(
+        {"op": "tabs" if read_only else "snapshot", "session_key": "dashboard:chat-a"}
+    ).encode()
     body = json.loads((await browser_ops.api_browser_op(req)).body)
     assert body["ok"] is True
+    assert ("CTX-1" in sup.relay.bare_contexts) is read_only
     assert sup.opened == [("T1", "CTX-1")]
     assert live_hub.get_live_hub().target_of("chat-a") == "T1"
 
@@ -453,7 +469,7 @@ async def test_the_first_op_after_a_flip_binds_before_it_follows_a_popup(
     # The shared tab's popup opens after that op answered; then isolation turns on.
     await sup.relay._observe_popup({"targetId": "P-shared", "type": "page", "openerId": "T-person"})
     _isolation(monkeypatch, True)
-    req = make_mocked_request("POST", "/api/browser/op")
+    req = make_mocked_request("POST", "/api/browser/op", headers=_TOOL_HEADERS)
     req["internal_auth"] = True
     req._read_bytes = json.dumps({"op": "snapshot", "session_key": "dashboard:chat-a"}).encode()
     body = json.loads((await browser_ops.api_browser_op(req)).body)
@@ -484,7 +500,7 @@ async def test_an_unreadable_setting_refuses_the_op(
         await browser_ops._bind_target(hub, "chat-a", sup)
     assert sup.opened == [] and hub.target_of("chat-a") == ""
     # Through the route the refusal names its cause, not a generic browser error.
-    req = make_mocked_request("POST", "/api/browser/op")
+    req = make_mocked_request("POST", "/api/browser/op", headers=_TOOL_HEADERS)
     req["internal_auth"] = True
     req._read_bytes = json.dumps({"op": "snapshot", "session_key": "dashboard:chat-a"}).encode()
 
@@ -583,3 +599,214 @@ async def test_a_failed_tab_close_still_disposes_the_context(
     await browser_ops._close_tabs_of(state, "chat-a")
     assert sent[-1] == ("Target.disposeBrowserContext", {"browserContextId": "CTX-1"})
     assert sup.relay.session_context_ids() == []
+
+
+async def _cdp(sup: _Daemon, key: str, context: Any, method: str = "Storage.getCookies") -> Any:
+    """Chat *key*'s ``cdp`` command naming *context*, on the context the route builds."""
+    ctx = browser_ops.build_context(key, sup, live_hub.get_live_hub(), caller_key=key)
+    args = {"method": method, "params": {"browserContextId": context}}
+    return await harness_ops.run_op("cdp", args, ctx)
+
+
+def _cdp_sent(sup: _Daemon) -> list[dict[str, Any]]:
+    return [kw for helper, kw in sup.calls if helper == "cdp"]
+
+
+@pytest.fixture
+def no_sel(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(raw_ops, "_audit", lambda *_a: None)
+
+
+@pytest.mark.parametrize("other", ["chat-b", "subagent_run1", "cron_job1", "chat-12-1700000000"])
+async def test_a_cdp_command_names_only_its_own_chat_s_context(
+    daemon: tuple[_Daemon, list[Any]], per_session: None, no_sel: None, other: str
+) -> None:
+    # The fence reads the relay's own map by the key the bind stored the context
+    # under, so a chat, a sub-agent run, a cron run and a worker each name their own.
+    sup, sent = daemon
+    hub = live_hub.get_live_hub()
+    await browser_ops._bind_target(hub, "chat-a", sup)
+    await browser_ops._bind_target(hub, other, sup)
+    assert sup.relay.session_context("chat-a") == "CTX-1"
+    assert sup.relay.session_context(other) == "CTX-2"
+    sent.clear()
+    for key, own, theirs in (("chat-a", "CTX-1", "CTX-2"), (other, "CTX-2", "CTX-1")):
+        for method in ("Storage.getCookies", "Target.disposeBrowserContext"):
+            sup.calls.clear()
+            refused = await _cdp(sup, key, theirs, method)
+            assert refused["ok"] is False and refused["code"] == "not_agent_tab"
+            assert _cdp_sent(sup) == []
+            assert (await _cdp(sup, key, own, method))["ok"] is True
+            assert _cdp_sent(sup) == [{"method": method, "params": {"browserContextId": own}}]
+    # Nothing reached the browser beside the daemon's own sends, and no context moved.
+    assert sent == [] and sup.relay.session_context_ids() == ["CTX-1", "CTX-2"]
+
+
+async def test_a_cdp_command_may_name_a_context_no_chat_holds(
+    daemon: tuple[_Daemon, list[Any]], per_session: None, no_sel: None
+) -> None:
+    sup, _sent = daemon
+    hub = live_hub.get_live_hub()
+    await browser_ops._bind_target(hub, "chat-a", sup)
+    await browser_ops._bind_target(hub, "chat-b", sup)
+    assert (await _cdp(sup, "chat-a", "CTX-nobody"))["ok"] is True
+    # An ended chat's context is no chat's: the browser answers for it, as before.
+    state = MagicMock()
+    state._slots = {"chat-a": object()}
+    await browser_ops._close_tabs_of(state, "chat-b")
+    assert (await _cdp(sup, "chat-a", "CTX-2"))["ok"] is True
+    assert [kw["params"]["browserContextId"] for kw in _cdp_sent(sup)] == ["CTX-nobody", "CTX-2"]
+
+
+async def test_a_chat_that_turned_isolation_off_still_names_its_old_context(
+    daemon: tuple[_Daemon, list[Any]], no_sel: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sup, _sent = daemon
+    hub = live_hub.get_live_hub()
+    _isolation(monkeypatch, True)
+    await browser_ops._bind_target(hub, "chat-a", sup)
+    await browser_ops._bind_target(hub, "chat-b", sup)
+    _isolation(monkeypatch, False)
+    await browser_ops._bind_target(hub, "chat-a", sup)
+    # Chat A browses in the shared context now and still holds CTX-1 until it ends:
+    # its own old context stays its own, chat B's stays chat B's.
+    assert hub.context_of("chat-a") == "" and sup.relay.session_context("chat-a") == "CTX-1"
+    assert (await _cdp(sup, "chat-a", "CTX-1"))["ok"] is True
+    refused = await _cdp(sup, "chat-a", "CTX-2", "Target.disposeBrowserContext")
+    assert refused["code"] == "not_agent_tab"
+    assert [kw["params"]["browserContextId"] for kw in _cdp_sent(sup)] == ["CTX-1"]
+
+
+async def test_under_shared_a_cdp_command_names_any_context(
+    daemon: tuple[_Daemon, list[Any]], no_sel: None
+) -> None:
+    sup, _sent = daemon
+    hub = live_hub.get_live_hub()
+    await browser_ops._bind_target(hub, "chat-a", sup)
+    await browser_ops._bind_target(hub, "chat-b", sup)
+    assert sup.relay.session_context_ids() == []
+    assert (await _cdp(sup, "chat-a", "CTX-1"))["ok"] is True
+    assert _cdp_sent(sup) == [
+        {"method": "Storage.getCookies", "params": {"browserContextId": "CTX-1"}}
+    ]
+
+
+# --- a read-only app's chat: a bare context of its own --------------------------------
+
+
+@pytest.mark.parametrize("isolation", ["shared", "unreadable"])
+async def test_a_read_only_chat_gets_a_bare_context_whatever_the_isolation(
+    daemon: tuple[_Daemon, list[Any]],
+    isolation: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def setting() -> bool:
+        if isolation == "unreadable":
+            raise session_contexts.IsolationUnknown("unreadable")
+        return False
+
+    monkeypatch.setattr(session_contexts, "per_session", setting)
+    sup, sent = daemon
+    hub = live_hub.get_live_hub()
+    assert await browser_ops._bind_target(hub, "chat-a", sup, read_only=True) == "T1"
+    assert sup.opened == [("T1", "CTX-1")]
+    # Never seeded; downloads denied before the first tab.
+    assert sup.prepared == ["CTX-1"] and sup.seeded == []
+    assert set(sup.relay.bare_contexts) == {"CTX-1"}
+    setup = [
+        (m, p) for m, p in sent if m in ("Browser.setDownloadBehavior", "Storage.clearCookies")
+    ]
+    assert setup == [
+        ("Browser.setDownloadBehavior", {"behavior": "deny", "browserContextId": "CTX-1"}),
+    ]
+
+
+async def test_a_new_turn_replaces_the_context_and_same_turn_keeps_it(
+    daemon: tuple[_Daemon, list[Any]],
+) -> None:
+    sup, sent = daemon
+    hub = live_hub.get_live_hub()
+    hub.turn_started("chat-a", "turn-1")
+    for _ in range(2):
+        assert await browser_ops._bind_target(hub, "chat-a", sup, read_only=True) == "T1"
+    hub.turn_started("chat-a", "turn-2")
+    assert await browser_ops._bind_target(hub, "chat-a", sup, read_only=True) == "T2"
+    assert sup.opened == [("T1", "CTX-1"), ("T2", "CTX-2")]
+    assert ("Target.disposeBrowserContext", {"browserContextId": "CTX-1"}) in sent
+    assert set(sup.relay.bare_contexts) == {"CTX-2"}
+
+
+async def test_seeded_context_is_replaced_when_mode_tightens(
+    daemon: tuple[_Daemon, list[Any]], per_session: None
+) -> None:
+    sup, sent = daemon
+    hub = live_hub.get_live_hub()
+    assert await browser_ops._bind_target(hub, "chat-a", sup) == "T1"
+    assert await browser_ops._bind_target(hub, "chat-a", sup, read_only=True) == "T2"
+    assert sup.seeded == ["CTX-1"] and set(sup.relay.bare_contexts) == {"CTX-2"}
+    assert ("Target.disposeBrowserContext", {"browserContextId": "CTX-1"}) in sent
+
+
+async def test_shared_bind_closes_previous_bare_context(
+    daemon: tuple[_Daemon, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sup, sent = daemon
+    monkeypatch.setattr(session_contexts, "per_session", lambda: False)
+    hub = live_hub.get_live_hub()
+    await browser_ops._bind_target(hub, "chat-a", sup, read_only=True)
+    await browser_ops._bind_target(hub, "chat-a", sup)
+    assert sup.opened == [("T1", "CTX-1"), ("T2", "")]
+    assert ("Target.disposeBrowserContext", {"browserContextId": "CTX-1"}) in sent
+    assert not sup.relay.session_context("chat-a") and not sup.relay.bare_contexts
+
+
+@pytest.mark.parametrize("reply", [["CTX-1"], ["other"], None, "error"])
+async def test_shared_bind_checks_chromiums_contexts_after_failed_disposal(
+    daemon: tuple[_Daemon, list[Any]], monkeypatch: pytest.MonkeyPatch, reply: Any
+) -> None:
+    sup, _ = daemon
+    monkeypatch.setattr(session_contexts, "per_session", lambda: False)
+    hub = live_hub.get_live_hub()
+    await browser_ops._bind_target(hub, "chat-a", sup, read_only=True)
+    real_send = sup.relay.send
+
+    async def fail(method: str, params: Any = None, **kwargs: Any) -> Any:
+        if method == "Target.getBrowserContexts":
+            if reply == "error":
+                raise RuntimeError("query failed")
+            return {"browserContextIds": reply}
+        if method == "Target.disposeBrowserContext":
+            raise RuntimeError("not disposed")
+        return await real_send(method, params, **kwargs)
+
+    monkeypatch.setattr(sup.relay, "send", fail)
+    if reply == ["other"]:
+        await browser_ops._bind_target(hub, "chat-a", sup)
+        assert sup.opened[-1] == ("T2", "")
+        assert not sup.relay.session_context("chat-a") and not sup.relay.bare_contexts
+        return
+    with pytest.raises(RuntimeError, match="query failed" if reply == "error" else "not disposed"):
+        await browser_ops._bind_target(hub, "chat-a", sup)
+    assert sup.opened == [("T1", "CTX-1")]
+    assert hub.context_of("chat-a") == "CTX-1"
+    assert sup.relay.session_context("chat-a") == "CTX-1"
+    assert "CTX-1" in sup.relay.bare_contexts
+    await sup.relay.dispose_session_context("chat-a")
+    assert "CTX-1" in sup.relay.bare_contexts
+
+
+async def test_a_browser_that_refuses_the_setup_runs_no_op_in_the_context(
+    daemon: tuple[_Daemon, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sup, _sent = daemon
+    real = sup.relay.send
+
+    async def refuses(method: str, params: Any = None, *a: Any, **kw: Any) -> Any:
+        if method == "Browser.setDownloadBehavior":
+            raise RuntimeError("not supported")
+        return await real(method, params, *a, **kw)
+
+    monkeypatch.setattr(sup.relay, "send", refuses)
+    with pytest.raises(RuntimeError):
+        await browser_ops._bind_target(live_hub.get_live_hub(), "chat-a", sup, read_only=True)
+    assert sup.opened == [] and sup.relay.session_context_ids() == []

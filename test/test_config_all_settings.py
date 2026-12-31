@@ -14,8 +14,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from kiro_crew.cli_config_settings_checks import settings_value_error
 from kiro_crew.config.loader_pipeline import ConfigDocument, build_config
 from kiro_crew.config.schema import SCHEMA_REGISTRY
-from kiro_crew.dashboard.handlers import config_all_settings as all_settings
-from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG, _editable_config_spec
+from kiro_crew.dashboard import config_all_settings as all_settings
+from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG, _editable_config_spec
 
 _BY_PATH = {e.path: e for e in SCHEMA_REGISTRY}
 
@@ -279,9 +279,16 @@ _REVIEWED_EDITABLE = frozenset(
         "dashboard.shared_crew.principal_concurrency",
         "dashboard.shared_crew.crew_concurrency",
         "dashboard.shared_crew.typing_idle_seconds",
+        # The port of the direct tailnet listener's HTTPS site. It takes effect on a
+        # restart, the change card classifies turning it on or moving it as widening,
+        # and it serves the same gated routes as the plain listener.
+        "dashboard.shared_crew.tailnet_direct_https_port",
         # Which tier a lesson from a turn no person sent lands in; an enum whose
         # opt-in values only tighten that, so it is not a reach or run boundary.
         "memory.lesson_origin_gate",
+        # Whether a webhook message is kept on disk until its turn: durability only;
+        # every check a message takes is the same with it on or off.
+        "channel_servers.webhook_inbox",
         # Whether a pref.* / user.* fact from a turn no person sent is written; an
         # enum whose opt-in values only hold writes back.
         "memory.fact_origin_gate",
@@ -515,6 +522,8 @@ _REPLACED_SAVES = [
     ("skills.auto_similarity_threshold", 1.5),
     ("resource_limits.cpu_weight", 0),
     ("resource_limits.cpu_weight", 10001),
+    ("resource_limits.max_processes", 2**32),
+    ("resource_limits.max_memory_mb", 2**44),
     ("resource_limits.scope_memory_high_pct", 101),
     ("resource_limits.slice_reclaim_trigger_pct", 100),
 ]
@@ -867,9 +876,13 @@ async def test_patch_refuses_unset_on_a_curated_key(tmp_config) -> None:
     assert "unset is not allowed" in body["error"]
 
 
-def test_only_pinned_memory_is_a_resettable_curated_key() -> None:
+def test_only_the_keys_that_had_a_generic_reset_are_resettable_curated_keys() -> None:
+    # Each was schema-derived, and so took ``unset``, before a Settings switch got
+    # it a curated rule: pinned memory, and the Developer page's event and wake switches.
+    from kiro_crew.dashboard.dev_switches_at_start import DEV_SWITCH_KEYS
+
     resettable = {path for path, spec in _EDITABLE_CONFIG.items() if spec.get("resettable")}
-    assert resettable == {"memory.pinned_memory"}
+    assert resettable == {"memory.pinned_memory", *DEV_SWITCH_KEYS}
 
 
 async def test_the_curated_pinned_memory_key_keeps_its_reset(tmp_config) -> None:
@@ -881,14 +894,14 @@ async def test_the_curated_pinned_memory_key_keeps_its_reset(tmp_config) -> None
         "mode": "control",
         "settingId": "memory.pinned-memory",
     }
-    status, body = await _send({"path": path, "value": "enforce"})
+    status, body = await _send({"path": path, "value": "off"})
     assert status == 200, body
-    assert _stored(tmp_config)["memory"]["pinned_memory"] == "enforce"
+    assert _stored(tmp_config)["memory"]["pinned_memory"] == "off"
 
     status, body = await _send({"path": path, "unset": True})
     assert status == 200, body
     assert "pinned_memory" not in _stored(tmp_config)["memory"]
-    assert KiroCrewConfig.load().memory.pinned_memory == "off"
+    assert KiroCrewConfig.load().memory.pinned_memory == "enforce"
     # Unset together with if_unset stays refused, as for a schema-derived key.
     status, body = await _send({"path": path, "unset": True, "if_unset": True})
     assert status == 400 and "unset is not allowed" in body["error"]
@@ -945,12 +958,12 @@ def test_a_theme_route_link_names_a_real_settings_control() -> None:
 
 
 def test_a_preview_flag_links_to_feature_previews() -> None:
-    assert all_settings.descriptor(_BY_PATH["dashboard.feature_previews.webhooks"]) == {
+    assert all_settings.descriptor(_BY_PATH["dashboard.feature_previews.artifact_deploy"]) == {
         "mode": "control",
         "page": {"tab": "developer", "sub": "feature-previews"},
     }
     # Its curated rule (the Feature Previews toggle's writer) stays; no generic one is added.
-    assert all_settings.generic_spec("dashboard.feature_previews.webhooks") is None
+    assert all_settings.generic_spec("dashboard.feature_previews.artifact_deploy") is None
 
 
 @pytest.mark.parametrize(

@@ -1,11 +1,11 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import type { MockedFunction } from 'vitest'
 import { screen, waitFor, fireEvent, act, within } from '@testing-library/react'
 import { confirmAction } from './confirmAction'
 import { Routes, Route, useNavigate } from 'react-router-dom'
 import { chooseMore, commentsShown, findMoreItem, hasMoreItem } from './artifactMoreMenu'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
-import { renderWithProviders } from './helpers'
+import { createHttpOnlyTestStore, renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import type { Artifact } from '../types'
 import { waitForMenuFocusRestore } from './focusRestore'
@@ -47,9 +47,14 @@ function renderRoute() {
       <Route path="/artifacts/:slug" element={<ArtifactDetailPage />} />
       <Route path="/artifacts" element={<div>library page</div>} />
     </Routes>,
-    { route: '/artifacts/cr-queue' },
+    { route: '/artifacts/cr-queue', store: createHttpOnlyTestStore() },
   )
 }
+
+// The editor and the code view load lazily. A first load takes seconds and would land in a later
+// test, so it is done up front; after that each is ready a few ticks after it mounts.
+const loadLazyParts = () => Promise.all([import('../pierre/PierreEditorImpl'), import('../pierre/PierreImpl')])
+beforeAll(async () => { await loadLazyParts() })
 
 /**
  * The version picker's trigger. `SimpleSelect` wraps a Radix Select, so this is
@@ -64,7 +69,9 @@ const versionTrigger = () => screen.getByRole('combobox', { name: /Version/i })
  */
 async function pickVersion(label: string) {
   fireEvent.click(versionTrigger())
-  fireEvent.click(await screen.findByRole('option', { name: label }))
+  const row = await screen.findByRole('option', { name: label })
+  // The page first awaits its unsaved-work checks, so the switch itself lands after the click.
+  await act(async () => { fireEvent.click(row) })
 }
 
 /** The version rows' labels. They exist in the DOM only while the popup is open. */
@@ -104,7 +111,9 @@ describe('ArtifactDetailPage', () => {
     vi.mocked(api).chatSlots = vi.fn().mockResolvedValue([])
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    // The page is still mounted: a part its last step asked for lands here, inside act.
+    await act(async () => { await loadLazyParts(); await new Promise(r => setTimeout(r, 0)) })
     vi.restoreAllMocks()
   })
 
@@ -784,9 +793,10 @@ describe('ArtifactDetailPage', () => {
     await waitFor(() => expect(screen.getByText('CR Queue')).toBeInTheDocument())
     // Enter edit mode (no Monaco interaction needed — dirty stays false).
     fireEvent.click(screen.getByRole('button', { description: 'Edit content' }))
-    // Back without dirty: no confirm.
-    fireEvent.click(screen.getByRole('button', { name: /Back/ }))
+    // Back without dirty: no confirm, it just leaves. The handler awaits the canvas flush first.
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Back/ })) })
     expect(confirmSpy).not.toHaveBeenCalled()
+    expect(screen.getByText('library page')).toBeInTheDocument()
     confirmSpy.mockRestore()
   })
 

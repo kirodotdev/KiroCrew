@@ -272,8 +272,15 @@ def _skipped_note(count: int, first: str) -> str:
 class Delivery:
     """A durable queue and one delivering task per session."""
 
-    def __init__(self, path: Path, deliver: DeliverTo):
+    def __init__(
+        self,
+        path: Path,
+        deliver: DeliverTo,
+        turn: Callable[[str], asyncio.Future[Any] | None] | None = None,
+    ):
         self.path, self.deliver = path, deliver
+        #: ``turn(session_key)``: the turn that session runs now, or None (see ``_drain``).
+        self.turn = turn
         #: Read from the file by :meth:`resume`, off the event loop.
         self.queues: dict[str, list[dict[str, Any]]] = {}
         self.seen: dict[str, list[str]] = {}
@@ -434,11 +441,20 @@ class Delivery:
             row["last_error"] = error
             wake = self._wake.setdefault(session_key, asyncio.Event())
             wake.clear()
-            # Waits on this session alone; a new event for it retries at once.
+            # Waits on this session alone; a new event for it retries at once, and so
+            # does the end of the turn it ran as it refused this one (read before
+            # anything is awaited). A hold with no running turn waits *delay* out.
+            woken = asyncio.ensure_future(wake.wait())
+            waits: set[asyncio.Future[Any]] = {woken}
+            turn = self.turn(session_key) if self.turn is not None else None
+            if turn is not None:
+                waits.add(turn)
             try:
-                await asyncio.wait_for(wake.wait(), delay)
-            except TimeoutError:
-                pass
+                # Whichever ends first; never cancels the turn: ``asyncio.wait`` only
+                # stops waiting.
+                await asyncio.wait(waits, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                woken.cancel()
             delay = min(delay * 2, RETRY_CAP_SECS)
         row["pending"] = 0
 

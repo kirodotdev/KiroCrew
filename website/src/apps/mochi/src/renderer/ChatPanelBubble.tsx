@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import { familyGrantIsDistinct, trustBasePattern, truncateCommandLabel } from '../shared/trustPatterns'
 import Markdown from 'react-markdown'
+import { cutSteeringNotes, extractSteeringAcks } from '../../../../app-sdk/protocol/steering'
 import { capWhitespaceRuns } from '../../../../utils/markdownDepthBound'
 import { mdImageDestToPath } from '../../../../utils/fileTokens'
 import { WINDOWS_ABS_PATH_RE } from '../../../../utils/urlTransform'
@@ -79,6 +80,8 @@ interface ApprovalPayload {
   baseCommand?: string
   /** Server proof that this pending card may create a durable trust grant. */
   trustGrantable?: boolean
+  /** Kiro's safety check flagged the call. */
+  safetyFlagged?: boolean
   /** The owner-bound target of this card's own request (see panelBridge). */
   target?: ApprovalTarget
 }
@@ -201,6 +204,7 @@ export const Bubble = React.memo<{ message: ChatMessage; onOption?: (text: strin
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, marginBottom: 4 }}><Wrench size={13} /> <span>{renderAroundTool(i18nT('apps.mochi.approval.inline_ask', { tool: TOOL_SLOT }), req.tool)}</span></div>
           {req.toolInput && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 6, whiteSpace: 'pre-wrap', fontFamily: 'monospace', background: 'var(--bg-input)', borderRadius: 4, padding: 4 }}>{req.toolInput}</div>}
+          {req.safetyFlagged && <div data-testid="safety-flag" style={{ fontSize: 11, marginBottom: 6 }}>{i18nT('components.safetyFlag.flagged')}</div>}
           <div style={{ display: 'flex', gap: 6 }}>
             {/* The icon is a component, not a glyph inside the translated
                 string: an emoji in the copy can't follow the theme, renders at
@@ -296,10 +300,12 @@ export const Bubble = React.memo<{ message: ChatMessage; onOption?: (text: strin
     )
   }
 
-  const optMatch = content.match(/\[options:\s*(.+?)\]\s*$/i)
-  const text = optMatch ? content.slice(0, optMatch.index).trimEnd() : content
-  const options = optMatch ? optMatch[1].split('|').map(o => o.trim()).filter(Boolean) : []
   const isUser = message.role === 'user'
+  // The agent's note on a message it took mid-turn is not part of what it says.
+  const said = isUser || !cutSteeringNotes(content, false).joins.length ? content : extractSteeringAcks(content).cleaned
+  const optMatch = said.match(/\[options:\s*(.+?)\]\s*$/i)
+  const text = optMatch ? said.slice(0, optMatch.index).trimEnd() : said
+  const options = optMatch ? optMatch[1].split('|').map(o => o.trim()).filter(Boolean) : []
 
   // Nothing to draw -> draw nothing.
   //

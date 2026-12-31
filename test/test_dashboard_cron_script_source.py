@@ -340,3 +340,36 @@ class TestApiCronScriptSource:
         assert kw["operation"] == "cron.script_source"
         assert kw["outcome"] == "denied"
         assert "code=script_path_refused" in kw["resources"]
+
+
+class TestRefreshJobSource:
+    """A Dashboard refresh job runs only the bytes its file name hashes, so its
+    source view shows those bytes or refuses: Resume never follows a view of code
+    that will not run."""
+
+    def _refresh_job(self, crons_home: Path, body: str, named_for: str) -> CronJob:
+        digest = hashlib.sha256(named_for.encode()).hexdigest()
+        script = crons_home / "crons" / f"{digest}.py"
+        script.write_text(body, encoding="utf-8", newline="\n")
+        job = _make_job(script=f"{script}:refresh")
+        job.managed_by = "dashboard-refresh:ada:ci"
+        return job
+
+    @pytest.mark.asyncio
+    async def test_a_swapped_refresh_script_is_not_shown_as_its_source(
+        self, crons_home: Path
+    ) -> None:
+        job = self._refresh_job(crons_home, "def refresh(ctx):\n    pass\n", SCRIPT_BODY)
+        async with TestClient(TestServer(_make_app(_make_state(job)))) as client:
+            resp = await client.get("/api/crons/j1/script")
+            assert resp.status == 409
+            data = await resp.json()
+        assert data["code"] == "refresh_script_changed" and "source" not in data
+
+    @pytest.mark.asyncio
+    async def test_an_intact_refresh_script_is_shown(self, crons_home: Path) -> None:
+        job = self._refresh_job(crons_home, SCRIPT_BODY, SCRIPT_BODY)
+        async with TestClient(TestServer(_make_app(_make_state(job)))) as client:
+            resp = await client.get("/api/crons/j1/script")
+            assert resp.status == 200
+            assert (await resp.json())["source"] == SCRIPT_BODY

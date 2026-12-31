@@ -256,9 +256,26 @@ _EXTERNAL_REPO_MARKERS: tuple[str, ...] = (
 # The check is deliberately data-driven rather than a grep, so that adding a
 # coupling is a one-line change here and is impossible to forget silently.
 CODE_COUPLED_DOCS: dict[str, tuple[str, ...]] = {
-    "src/kiro_crew/docs/conductor-rules-and-worker-guidance.md": ("website/src/lib/workerGuidance.ts",),
-    "src/kiro_crew/docs/configuration.md": ("website/src/utils/previewFlags.ts",),
+    "src/kiro_crew/docs/browser-control.md": ("website/src/pages/settings/BrowserPanel.tsx",),
+    "src/kiro_crew/docs/computer-use.md": (
+        "website/src/pages/desktop-agent/NovaSonicSetup.tsx",
+        "website/src/pages/settings/ComputerUsePanel.tsx",
+    ),
+    "src/kiro_crew/docs/conductor-rules-and-worker-guidance.md": (
+        "website/src/lib/workerGuidance.ts",
+    ),
+    "src/kiro_crew/docs/configuration.md": (
+        "website/src/utils/previewFlags.ts",
+        "website/src/pages/settings/VoicePanel.tsx",
+    ),
     "src/kiro_crew/docs/connections.md": ("website/src/pages/settings/mcpManagementModel.ts",),
+    "src/kiro_crew/docs/dashboard.md": (
+        "website/src/pages/settings/ChatPanel.tsx",
+        "website/src/pages/settings/DisplayPanel.tsx",
+        "website/src/pages/settings/GeneralSettings.tsx",
+        "website/src/pages/settings/NotificationsPanel.tsx",
+        "website/src/pages/settings/SkillsPanel.tsx",
+    ),
     "src/kiro_crew/docs/discord-integration.md": ("website/src/pages/settings/DiscordPanel.tsx",),
     "src/kiro_crew/docs/feishu-integration.md": ("website/src/pages/settings/FeishuPanel.tsx",),
     "src/kiro_crew/docs/imessage-integration.md": ("website/src/pages/settings/IMessagePanel.tsx",),
@@ -312,6 +329,8 @@ _INLINE_CODE_RE = re.compile(r"`+[^`\n]*`+")
 _CONFLICT_MARKER_RE = re.compile(r"^(?:[<>|]{7}(?:\s|$)|={7}$)")
 # A documentation path cited from source code, e.g. ``docs/system-specs/x.md``.
 _CODE_DOC_REF_RE = re.compile(r"(?:website/)?docs/[A-Za-z0-9][A-Za-z0-9/_.-]*\.md")
+# What every match of the pattern above contains, so a line without it is not searched.
+_CODE_DOC_REF_MARK = "docs/"
 
 # A SOURCE path cited from documentation -- the opposite direction from
 # ``_CODE_DOC_REF_RE`` -- optionally with a line or line range:
@@ -335,7 +354,7 @@ _MAX_LINE_DIGITS = 9
 # reader is standing in -- the package (``acp/types.py``), the repo
 # (``scripts/x.py``), the website bundle (``apps/builtinRegistry.ts``, really under
 # ``website/src/``), an app's own root (``backend/routes.py``, really under
-# ``apps/builtins/auto_improvement/``) or a skill's
+# ``apps/builtins/workflows/``) or a skill's
 # (``scripts/reaper.sh``). Those roots cannot be enumerated, so the citation is
 # matched as a path SUFFIX against the files that actually exist here, and only a
 # path matching NOTHING is reported.
@@ -437,11 +456,6 @@ _UNRESOLVABLE_REF_OK: frozenset[str] = frozenset(
         # that same repo; the citing doc says "Confirmed against @kiro/agent source".
         "src/index.ts",
         "packages/acp-type-covenant/capabilities/auth/get-access-token.ts",
-        # A bug-repro test the auto-improvement spine tells the agent to CREATE in
-        # the external target repo under test (github.com/Zedmor/chess_test), which
-        # keeps its suite in `tests/` plural. Rewriting it to this repo's `test/`
-        # would make the sentence false.
-        "tests/test_bug_src_search_py_negamax_root.py",
     }
 )
 
@@ -984,11 +998,15 @@ def check_code_citations(root: Path, findings: Findings) -> None:
                     text = _read(path)
                 except OSError:
                     continue
+                if _CODE_DOC_REF_MARK not in text:
+                    continue
                 if path.suffix == ".md":
                     # In a markdown file a fenced block is sample output, not a
                     # citation (e.g. a doc showing what a source listing looks like).
                     text = _strip_fences(text)
                 for lineno, line in enumerate(text.splitlines(), start=1):
+                    if _CODE_DOC_REF_MARK not in line:
+                        continue
                     # A line naming another repository is citing that repo's layout.
                     if any(m in line for m in _EXTERNAL_REPO_MARKERS):
                         continue
@@ -1421,14 +1439,12 @@ from docs_lint_fact_checks import (  # noqa: E402,F401
     _ANGLE_PLACEHOLDER_RE,
     _ATX_HEADING_RE,
     _BASELINE_HEADER,
-    _COORDINATE_SUFFIX,
     _COUPLING_AMBIGUOUS_NAMES,
     _COUPLING_SCAN_ROOT,
     _COUPLING_SUFFIXES,
     _DOC_DECLARATION_RE,
     _EMPHASIS_UNDERSCORE_RE,
     _EXPLICIT_ANCHOR_RE,
-    _EXTERNAL_TARGET_COORDINATE_DOCS,
     _FENCED_TASK_SPEC_RE,
     _FORWARD_LOOKING_DOC_PREFIXES,
     _HISTORY_RECORD_DOC_PREFIXES,

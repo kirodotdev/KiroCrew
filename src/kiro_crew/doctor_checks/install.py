@@ -3,8 +3,8 @@
 The project directory, the data home and a leftover legacy home, deployed cron
 scripts and installed skills against their sources, the ``kirocrew`` launcher on
 ``PATH``, the program the installed service starts, an editable install's source
-checkout, the Python import path, and the timezone data the runtime resolves zones
-from.
+checkout, the Python import path, the timezone data the runtime resolves zones
+from, and whether the Windows long-path setting is on.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import sys
 import zoneinfo
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from kiro_crew import cli_doctor
 from kiro_crew.doctor_checks import render
@@ -123,6 +124,12 @@ def _doctor_data_home_owner(issues: list[str]) -> None:
                 "your own terminal to check this row."
             )
             return
+    if access.read_only_disk:
+        print("  owner:       ❌ the disk is read-only, so Kiro Crew can't save anything:")
+        print(f"               {access.home}")
+        print("               Make the disk writable again.")
+        issues.append(f"the disk that holds {access.home} is read-only")
+        return
     whose = f"belong to {access.owner}" if access.owner else "can't be used by this account"
     print(f"  owner:       ❌ some files {whose}, so Kiro Crew can't read them:")
     for path in access.foreign:
@@ -413,6 +420,32 @@ def _toolbox_launcher_runs_this_version(on_path: str) -> bool:
     return result.returncode == 0 and result.stdout.strip() == version_line()
 
 
+def _print_not_on_path() -> None:
+    """Print the ``kirocrew CLI`` row for a ``kirocrew`` that PATH does not find.
+
+    ``kirocrew setup`` links a launcher only on POSIX. On Windows pip's
+    ``Scripts\\kirocrew.exe`` is the launcher, so the row names the folder holding
+    this interpreter's copy. The desktop bundle's ``.exe`` names the build
+    machine's interpreter, so a bundle gets no folder.
+    """
+    from kiro_crew import env, platform_compat
+
+    if not platform_compat.IS_WINDOWS:
+        print("  kirocrew CLI: ⏹ not on PATH (run `kirocrew setup` to link it)")
+        return
+    scripts = env._INTERPRETER_SCRIPTS_DIR
+    if (
+        scripts
+        and not platform_compat.is_bundled_interpreter()
+        and os.path.isfile(os.path.join(scripts, "kirocrew.exe"))
+    ):
+        print("  kirocrew CLI: ⏹ not on PATH (add the folder below to PATH)")
+        # Unwrapped on its own line, so the folder pastes whole.
+        print(f"{render._INDENT}{scripts}")
+    else:
+        print("  kirocrew CLI: ⏹ not on PATH")
+
+
 def _doctor_path_launcher() -> None:
     """Report which install the ``kirocrew`` command on PATH actually belongs to.
 
@@ -423,14 +456,14 @@ def _doctor_path_launcher() -> None:
 
     Read-only: it resolves and compares paths, and never writes or relinks.
     """
-    from kiro_crew.agent import _resolve_kirocrew_bin
+    from kiro_crew.agent import _is_bundle_launcher, _resolve_kirocrew_bin
     from kiro_crew.env_own_kirocrew import exe_interpreter, forwarder_target
 
     found = shutil.which("kirocrew")
     if not found:
         # Not an error on its own: the desktop app runs its bundled backend
         # directly, and a user who never wanted a terminal command is fine.
-        print("  kirocrew CLI: ⏹ not on PATH (run `kirocrew setup` to link it)")
+        _print_not_on_path()
         return
     # An agent shell on Windows finds the crew home's entry first: a launcher
     # running an interpreter, compared with this one, or a forwarder to a launcher,
@@ -444,7 +477,14 @@ def _doctor_path_launcher() -> None:
     else:
         on_path = forwarder_target(found) or found
         running = _resolve_kirocrew_bin()
-    if not os.path.isabs(running) or os.path.realpath(on_path) == os.path.realpath(running):
+    same = os.path.realpath(on_path) == os.path.realpath(running)
+    # The Windows bundle's bin\kirocrew.cmd and .exe are one install.
+    if not same and _is_bundle_launcher(on_path) and _is_bundle_launcher(running):
+        folders = {
+            os.path.normcase(os.path.dirname(os.path.realpath(p))) for p in (on_path, running)
+        }
+        same = len(folders) == 1
+    if not os.path.isabs(running) or same:
         # Canonical spelling, matching the Data Home row and the comparison above.
         print(f"  kirocrew CLI: ✅ {os.path.realpath(on_path)}")
     elif _toolbox_launcher_runs_this_version(on_path):
@@ -779,13 +819,13 @@ def _doctor_project(issues: list[str]) -> str:
                 issues.append("stale project_dir")
                 stale_project = True
     if proj and Path(proj).is_dir():
-        # Only a directory carrying cli.py's ``_PROJECT_MARKERS`` is a Kiro
+        # Only a directory carrying ``project_dir.PROJECT_MARKERS`` is a Kiro
         # Crew source checkout — claim it only when measured, so an explicit
         # ``KIROCREW_PROJECT_DIR`` naming an unrelated repository is not
         # mislabelled as the checkout.
-        from kiro_crew.cli import _PROJECT_MARKERS  # deferred: cli imports the doctor
+        from kiro_crew.project_dir import PROJECT_MARKERS
 
-        is_checkout = all((Path(proj) / m).is_dir() for m in _PROJECT_MARKERS)
+        is_checkout = all((Path(proj) / m).is_dir() for m in PROJECT_MARKERS)
         if is_checkout:
             print(f"  source dir:  ✅ {proj} (Kiro Crew source checkout)")
         else:
@@ -879,7 +919,7 @@ def _doctor_tz_data(issues: list[str]) -> None:
 
     A ``tz data`` row is printed either way. Out-of-date or missing data is an
     issue, and the remedy names the source that supplies the data: the
-    operating system's timezone package, or the ``tzdata`` Python package. A
+    operating system's updates, or the ``tzdata`` Python package. A
     running gateway keeps every zone it already loaded until it restarts, so
     the remedy ends with a restart.
     """
@@ -901,8 +941,11 @@ def _doctor_tz_data(issues: list[str]) -> None:
     print("               It still moves America/Vancouver back to UTC-8 on")
     print("               2026-11-01, so a job in that zone runs an hour late.")
     if _tz_data_from_system():
-        print("               Fix: update the operating system's timezone data")
-        print("               (the tzdata package), then restart the gateway.")
+        # One sentence for every system tree, with no branch: macOS brings this data
+        # with its own updates and Linux with the tzdata package. A tree somebody
+        # installed apart from the system gets the same sentence, on purpose.
+        print("               Fix: install your operating system's updates (on Linux, its")
+        print("               tzdata package), then restart the gateway.")
     elif cli_doctor.pip_install_channel_available():
         print(f"{render._INDENT}Fix: {cli_doctor.pip_install_command_for('-U', 'tzdata')}")
         print("               then restart the gateway.")
@@ -939,3 +982,58 @@ def _doctor_tls_trust(issues: list[str]) -> None:
     print("               download behind a corporate root fails verification.")
     print("               Fix: update or reinstall Kiro Crew, then restart the gateway.")
     issues.append("tls trust")
+
+
+_FILE_SYSTEM_KEY = r"SYSTEM\CurrentControlSet\Control\FileSystem"
+#: ``winreg.REG_DWORD``, the one type Windows reads ``LongPathsEnabled`` as.
+_REG_DWORD = 4
+_LONG_PATHS_COMMAND = (
+    r"New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem"
+    " -Name LongPathsEnabled -Value 1 -PropertyType DWord -Force"
+)
+
+
+def _long_paths_value() -> tuple[object, int] | None:
+    """``LongPathsEnabled`` and its registry type, or None when it cannot be read."""
+    try:
+        import winreg as _winreg
+
+        winreg: Any = _winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _FILE_SYSTEM_KEY) as key:
+            value, kind = winreg.QueryValueEx(key, "LongPathsEnabled")
+    except FileNotFoundError:
+        return 0, _REG_DWORD
+    except (ImportError, OSError):
+        return None
+    return value, kind
+
+
+def _doctor_long_paths() -> None:
+    if not cli_doctor.platform_compat.IS_WINDOWS:
+        return
+    read = _long_paths_value()
+    if read is None:
+        print("  long paths:  ⚠  could not read LongPathsEnabled")
+        return
+    value, kind = read
+    if kind == _REG_DWORD and value == 1 and isinstance(value, int):
+        print("  long paths:  ✅ on (LongPathsEnabled = 1)")
+        return
+    if isinstance(value, int):
+        # A QWORD reads back as the same int; Windows still treats it as off.
+        shown = f"{value}" if kind == _REG_DWORD else f"{value}, not a DWORD"
+    else:
+        shown = render._safe_display(value)
+    print(f"  long paths:  ⚠  off (LongPathsEnabled = {shown})")
+    render._print_wrapped(
+        "A file whose full path passes 259 characters can fail to open or show as "
+        "missing, for example deep files in a Bot's git worktree."
+    )
+    render._print_wrapped("Fix: open PowerShell as administrator and run:")
+    print(f"{render._INDENT}{_LONG_PATHS_COMMAND}")
+    render._print_wrapped(
+        "Then restart Kiro Crew. This fixes it only in part: Windows lifts the limit "
+        "just for programs built to use long paths. Python 3.6 and later from "
+        "python.org is one. Other programs may still stop at 259 characters, and git "
+        "also needs its own core.longpaths setting."
+    )

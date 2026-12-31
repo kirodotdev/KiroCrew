@@ -644,6 +644,57 @@ class TestCjkFts5Primitives:
 
         assert fts5_cjk_match_groups('a" OR body:*') == ['"a"""', '"OR"', '"body:*"']
 
+    @pytest.mark.parametrize("name", ["fts5_quote_tokens", "fts5_cjk_match_groups"])
+    def test_a_nul_or_lone_surrogate_does_not_fail_the_query(self, name):
+        from kiro_crew import _sqlite_compat
+
+        words = getattr(_sqlite_compat, name)
+        db = _sqlite_compat.sqlite3.connect(":memory:")
+        try:
+            db.execute("CREATE VIRTUAL TABLE docs USING fts5(body)")
+            db.execute("INSERT INTO docs (body) VALUES ('alpha beta gamma')")
+
+            def hits(query: str) -> int:
+                match = " OR ".join(words(query))
+                return len(
+                    db.execute("SELECT rowid FROM docs WHERE docs MATCH ?", (match,)).fetchall()
+                )
+
+            for query in ["alpha", "alpha\0", "\0alpha", "al\0pha", "\0 alpha", "alpha \ud800"]:
+                assert hits(query) == 1, ascii(query)
+            assert hits("al\ud800pha") == 0  # a gap between two words, not a join
+        finally:
+            db.close()
+        assert words("\0") == words(" \0 \0") == []
+
+    def test_the_memory_and_member_readers_search_past_a_nul(self, tmp_path):
+        from kiro_crew.memory import MemoryStore
+        from kiro_crew.vector_memory import VectorMemoryStore
+
+        memory = MemoryStore(workspace=tmp_path / "ws", index_db=tmp_path / "idx.db")
+        memory.init()
+        memory.write_preferences("# Preferences\n\nalpha beta gamma\n")
+        member = VectorMemoryStore(tmp_path / "member" / "memory.db")
+        try:
+            member._memory_version = 2
+            member.init()
+            member.db.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(path UNINDEXED, content)"
+            )
+            member.db.execute("INSERT INTO memory_fts VALUES ('p1', 'alpha beta gamma')")
+            member.db.commit()
+            for query, found in [("alpha\0", 1), ("\0", 0), ("alpha \ud800", 1)]:
+                assert len(memory.search(query, strict=True)) == found, ascii(query)
+                assert len(member.search_memory(query)) == found, ascii(query)
+        finally:
+            member.close()
+
+    def test_knowledge_search_searches_past_a_nul(self, store):
+        store.add_item("title", "alpha beta gamma", "document")
+        retriever = HybridRetriever(store, None)
+        assert len(retriever.search("alpha\0")) == 1
+        assert retriever.search("\0") == []
+
     def test_hangul_is_not_segmented(self):
         """Modern Korean is space-separated, so it needs no character gate."""
         from kiro_crew._sqlite_compat import fts5_cjk_match_groups, is_cjk_char

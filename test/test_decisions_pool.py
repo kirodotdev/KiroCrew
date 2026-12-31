@@ -62,12 +62,10 @@ def test_a_full_default_executor_does_not_hold_a_decision_hop(monkeypatch):
         own.shutdown(wait=True)
 
 
-def test_gate_and_tool_risk_hop_through_the_decision_pool():
+def test_the_gate_hops_through_the_decision_pool():
     from kiro_crew.decisions import gate
-    from kiro_crew.decisions.points import tool_risk
 
     assert gate.off_loop is pool.off_loop
-    assert tool_risk.off_loop is pool.off_loop
 
 
 def test_the_first_hop_builds_the_pool_off_the_event_loop(monkeypatch):

@@ -345,16 +345,18 @@ def test_a_deleted_predecessors_identity_is_not_inherited(agents_dir) -> None:
     assert _assert_private_first_crewmate(_saved()) != "mate"
 
 
-def test_a_legacy_member_whose_name_slugs_to_mate_keeps_its_slug(agents_dir) -> None:
-    """An upgrade that already has a legacy ``Mate`` row: the created first
-    crewmate gets an identity of its own, so the two never resolve to one slug."""
-    from kiro_crew.members import slug_for_name
+def test_a_legacy_member_named_mate_in_another_case_is_its_first_crewmate(agents_dir) -> None:
+    """An upgrade that already has a legacy ``Mate`` row keeps it as it is and
+    seeds no ``mate`` beside it: a case-insensitive file system gives the two one
+    crewmate file. The one-time step is spent, so it is not tried at every start."""
+    from kiro_crew.config.loader import config_path
 
     _seed({"agents": {"default": {"kiro_agent": "kirocrew"}, "Mate": {"kiro_agent": "kirocrew"}}})
+    before = config_path().read_bytes()
     first_crewmate.create_first_crewmate_once()
-    saved = _saved()
-    assert saved["agents"]["Mate"].get("member_id", "") == ""
-    assert _assert_private_first_crewmate(saved) != slug_for_name("Mate")
+    assert config_path().read_bytes() == before
+    assert ASSISTANT_MEMBER_NAME not in _saved()["agents"]
+    assert (agent.config_dir() / first_crewmate.FIRST_CREWMATE_MARKER).exists()
 
 
 def test_a_foreign_template_and_its_member_are_left_exactly_as_they_are(
@@ -403,9 +405,11 @@ def test_every_gateway_admission_refusal_is_said_as_off_the_dashboard(
     """How the MCP side words each refusal the admission returns.
 
     Which caller gets which refusal is pinned against the real admission in
-    ``test_guide_admission.py``; this pins only the wording of the result.
+    ``test_guide_admission.py``; this pins only the wording of the result. A change
+    card no person asked for is told that only a person can ask for one.
     """
     from kiro_crew import mcp_guide
+    from kiro_crew.change_card_asks import NO_PERSON_ASKED, NO_PERSON_ASKED_CODES
 
     reply = {"error": "this message came from a messaging channel", "code": code}
     monkeypatch.setattr(mcp_guide, "_strict_session_key", lambda: ("dashboard:c", ""))
@@ -418,6 +422,9 @@ def test_every_gateway_admission_refusal_is_said_as_off_the_dashboard(
         "propose_change": {"kind": "setting.change", "params": {}},
     }[tool]
     out = mcp_guide._call_tool_inner(tool, args)
+    if tool == "propose_change" and code in NO_PERSON_ASKED_CODES:
+        assert out == f"Error: {NO_PERSON_ASKED} No card was shown."
+        return
     assert out.startswith(f"Error: {tool} needs the dashboard: ")
     assert "Nothing" in out
 

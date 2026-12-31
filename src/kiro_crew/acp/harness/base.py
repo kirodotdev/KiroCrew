@@ -35,9 +35,15 @@ process and the session table; the harness only says what to put in them.
 from __future__ import annotations
 
 import abc
+import asyncio
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
+
+from kiro_crew.mcp_server_policy import note_session_servers
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "HarnessAdapter",
@@ -130,6 +136,10 @@ class SpawnContext:
     """The ``agent.env`` snapshot the shared runtime launches with, or ``None`` when
     it reads ``agent.env`` at launch. Read for the same probe."""
 
+    codex_external_sandbox: bool | None = field(default=None, kw_only=True)
+    """``agent.codex_external_sandbox`` as a shared chat placement keyed on it, or
+    ``None`` when the launch reads the setting. Only the codex harness reads it."""
+
 
 @dataclass
 class HarnessReadBack:
@@ -184,9 +194,11 @@ class ProcessSession(Protocol):
     """
 
     _spawn_work_dir: str
+    memory_mode: str
     _extra_env: dict[str, str]
     _session_key: str | None
     _model: str
+    model_pin_scoped_out: str
     _agent_version_read: bool
     _session_harness_deny_rules: tuple[str, ...]
     _session_mcp_unhonoured: frozenset[str]
@@ -201,6 +213,7 @@ class ProcessSession(Protocol):
     _unasked_shell_tripwire: bool
     _copilot_mcp_config_path: str
     _launch_mcp_servers: list[Any] | None
+    _mcp_launch_left_out: tuple[Any, ...]
     _mcp_relaunch_pending: bool
 
     @property
@@ -301,9 +314,8 @@ class SpawnPlan:
     sandbox_mode: str | None = field(default=None, kw_only=True)
     """The tier this plan's process is wrapped at, when the harness sets one.
 
-    ``None``, the default, is the session's own ``sandbox_mode``. KAS sets it only
-    where its engine takes over the confinement kiro-cli's internal sandbox gave
-    the relay (``kas.kiro_cli_confinement_carried_mode``); it never loosens a tier.
+    ``None``, the default, is the session's own ``sandbox_mode``. KAS never sets it:
+    its engine runs at the session's tier, ``"off"`` included.
     """
 
     kiro_cli_internal_sandbox: bool = field(default=False, kw_only=True)
@@ -518,6 +530,16 @@ class SessionExtras:
     when nothing was withheld. On KAS it also carries the line for a ``file://``
     prompt the session runs without (``kas_prompt.prompt_unread_notice``).
     """
+
+    shell_refused_notice: str = ""
+    """The part of that notice saying the agent's own file refuses every shell
+    command (``kas_shell_refused``), for a sub-agent run, which carries no other
+    part. ``""`` on every other host and when no such rule was found."""
+
+    notice_names_refusal: bool = False
+    """Whether a line of ``withheld_credentials_notice`` says a tool, or a setting a
+    tool server needs, was refused or withheld from the agent. The dashboard keeps
+    that row out of a turn's folded steps; a row that only informs folds."""
 
 
 # ── Seam 5: notification aliases ──
@@ -882,6 +904,29 @@ class HarnessAdapter(LaunchAdapter):
         """
         return None
 
+    async def note_mcp_servers(
+        self, handle: Any, agent: str, spec: Any, wire_servers: Any, custom_agents: Any
+    ) -> None:
+        """Record on *handle* what this session runs, for the ``mcp_servers`` scope.
+
+        Called once the host answered the start, load or re-inject, so what an earlier
+        start of the same chat recorded holds until then. *wire_servers* is the array the
+        host took, *spec* the spec of *agent* it was built from and *custom_agents* the
+        batch it registered. A failure is logged and leaves no record: the agent's file answers.
+        """
+        key = handle._session_key or ""
+        try:
+            handle.started_servers = await asyncio.to_thread(
+                note_session_servers,
+                key,
+                agent,
+                wire_servers or (),
+                spec=spec,
+                batch=custom_agents,
+            )
+        except Exception:
+            logger.warning("session %s: its MCP servers were not recorded", key, exc_info=True)
+
     @abc.abstractmethod
     def session_mcp_servers(
         self,
@@ -963,7 +1008,8 @@ class HarnessAdapter(LaunchAdapter):
         """Prepare one session before its ``session/new`` or ``session/load`` goes out.
 
         *options* are the caller's per-session choices this host reads (a permission
-        mode, for one), or None when the caller made none.
+        mode, for one), or None when the caller made none. The runtime adds
+        ``restored`` for a ``session/load``.
 
         Returns the session's state, handed back to every seam below, or None.
         Off-loop work (a settings file this host reads per session) belongs here.
@@ -994,6 +1040,16 @@ class HarnessAdapter(LaunchAdapter):
         harness built-ins the session keeps (``None`` for all of them).
         """
         return None
+
+    def placed_mcp_servers(self, state: Any) -> tuple[str, ...]:
+        """The names of the MCP servers *state*'s session was sent, in its array's order.
+
+        A permission request of the session is read against them: which server the call
+        names, and which of them is a Crew-owned Connection. Asked only where
+        :attr:`per_session_state` is True, and every such host answers from the array
+        :meth:`session_meta` was handed.
+        """
+        return ()
 
     async def after_session_start(
         self,
@@ -1176,12 +1232,18 @@ class HarnessAdapter(LaunchAdapter):
         """
 
     @abc.abstractmethod
-    async def answer_request(self, method: str) -> dict[str, Any]:
+    async def answer_request(
+        self, method: str, *, rejected_digest: str | None = None
+    ) -> dict[str, Any]:
         """Build the result for one of :attr:`host_answered_methods`.
 
         Raise ``HostAuthCallbackError`` (or any exception the runtime maps to a
         JSON-RPC error) rather than returning a partial result: a host left
         hanging on a callback is worse than one told its credential expired.
+
+        *rejected_digest* is the digest of the token this runtime last served,
+        set only when the host said the service refused it, so a credential
+        answer renews that token rather than serving it again.
         """
 
     @property

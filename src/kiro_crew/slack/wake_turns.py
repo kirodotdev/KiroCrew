@@ -1,7 +1,6 @@
 """The turn Kiro Agent (KAS) starts in a native Slack thread when a background job ends.
 
-With the ``kas_background_jobs`` Feature Preview on, a native Slack thread's KAS
-session (``slack:<thread ts>``, ``agent_sdk.background_tasks.CHAT_SLACK_THREAD``)
+A native Slack thread's KAS session (``slack:<thread ts>``, ``agent_sdk.background_tasks.CHAT_SLACK_THREAD``)
 starts with background jobs on. A long call then moves to a job, and when the job
 ends KAS starts a turn of its own on the session. A dashboard chat reads that turn
 on its slot (``dashboard.chat_turn.agent_started``); a native thread has no slot, so
@@ -22,13 +21,20 @@ message that takes the session first reads the turn as its own, and the runner t
 starts nothing. In a review-mode channel the runner starts nothing either: the next
 message reads the turn, so its reply is a draft like any other there.
 
-No person's message opened a wake turn, so every ask it raises is denied, before any
-rung of the approval ladder (no hook auto-approve, auto mode, Trust or YOLO), and the
-reply says so (:func:`deny_unopened_approval`). Admission is checked once, under the
+A wake turn runs its tools as the owner's own message in the thread does: the hook
+verdict, the thread's Trust and a live YOLO answer its asks
+(:func:`follows_thread_settings`; the rule table is in
+``docs/system-specs/modules/security.md``, "What Trust and YOLO ask").
+No person's message opened it, so it never shows a card: an ask none of these answers is
+denied, and so is every ask while a job may be left from a turn someone else opened (a
+shared user, a trusted bot). The reply says so (:func:`deny_unopened_approval`). Admission is checked once, under the
 permit, as a typed turn checks at dispatch: the channel policy and activation, the
 thread's owner and a gateway shutdown.
-At most :data:`WAKE_CAP` wake turns run per thread in :data:`WAKE_WINDOW_SECS`; past
-that a wake turn is cancelled unread and the thread is told once.
+Wake turns count on the dashboard's wake caps (``dashboard.background_tasks``): the
+thread's own, and the gateway-wide one shared with every chat. Past either a wake turn
+is cancelled unread and the thread is told once.
+
+A wake turn that fails is gone on from in the same reply (``slack.failed_wake``).
 
 Every other channel's sessions start with jobs off, so nothing here runs for them.
 """
@@ -39,7 +45,7 @@ import asyncio
 import functools
 import logging
 import time
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -48,17 +54,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Most wake turns one thread may run in :data:`WAKE_WINDOW_SECS` (the dashboard's cap).
-WAKE_CAP = 10
-WAKE_WINDOW_SECS = 3600.0
-
 #: How often a waiting runner asks for the session's permit, and for how long.
 #: shortcut: a poll, not a wait on the session's semaphore, which only the allocation
 #: service may touch; move to a release callback if many threads wake at once.
 _ACQUIRE_POLL_SECS = 0.25
 _ACQUIRE_GIVE_UP_SECS = 600.0
 
-#: Threads remembered for the wake cap; the oldest is forgotten past this.
+#: Threads remembered for a watch or a hand-off; the oldest is forgotten past this.
 _THREADS_MAX = 1024
 
 _WAKE_CAP_NOTICE = (
@@ -66,11 +68,17 @@ _WAKE_CAP_NOTICE = (
     "Kiro Crew allows. For the next {minutes} min a job that ends does not start a "
     "turn here; ask for its result when you need it."
 )
-#: The refusal the transport's gate gives a taken-over job-end turn's ask.
-UNOPENED_REASON = "no message started this turn (a background job's end did)"
+_GATEWAY_CAP_NOTICE = (
+    "⚠ Background jobs on this computer started {cap} turns in the last hour, the most "
+    "Kiro Crew allows across all chats. For the next {minutes} min a job that ends does "
+    "not start a turn here; ask for its result when you need it."
+)
+#: The refusal the transport's gate gives a taken-over job turn's ask (its end or a
+#: check-in on it while it runs).
+UNOPENED_REASON = "no message started this turn (a background job did)"
 _DENIED_NOTICE = (
     "\n🚫 _Tool `{title}` needs an approval, but no message in this thread started this "
-    "turn (a background job's end did), so Kiro Crew denied it. Reply here to ask for "
+    "turn (a background job did), so Kiro Crew denied it. Reply here to ask for "
     "it again._"
 )
 _FAILED_REPLY = "❌ The turn a background job started could not finish. Ask again here."
@@ -100,10 +108,8 @@ class _Thread:
 
 #: Session key -> the provider its runner reads and the runner's task.
 _RUNNERS: dict[str, tuple[Any, asyncio.Task[None]]] = {}
-#: Session key -> the monotonic times of its recent wake turns (the cap's window).
-_WAKES: OrderedDict[str, deque[float]] = OrderedDict()
-#: Session key -> the monotonic time its cap pause ends.
-_PAUSED: dict[str, float] = {}
+#: Session key -> the monotonic time its cap pause ends, and whether the gateway's cap set it.
+_PAUSED: dict[str, tuple[float, bool]] = {}
 #: Session keys whose cap notice a Stop held back: the next capped wake tells it.
 _CAP_NOTICE_OWED: set[str] = set()
 #: Session key -> the provider and its Stop generation when KAS handed off the oldest
@@ -142,8 +148,7 @@ def watch(
     """Read the turns *client*'s KAS session starts for its jobs in this thread.
 
     Registers nothing (False) unless *session_key* is a native thread's and the
-    session started with background jobs on, which the preview being off rules out;
-    nor when *skip* says the typed turn is a pinned answer (it posts for another
+    session started with background jobs on; nor when *skip* says the typed turn is a pinned answer (it posts for another
     conversation). A review-mode channel is watched too, so its wake is kept for the
     next message there (the runner posts nothing while review applies). Never raises.
     """
@@ -285,7 +290,7 @@ async def _run_wakes(thread: _Thread, provider: Any) -> None:
     """
     key = thread.session_key
     try:
-        while not await _hold_now(thread.channel) and await _acquire(thread, provider):
+        while not await hold_now(thread.channel) and await _acquire(thread, provider):
             if not await _run_one(thread, provider, _handoff_gen(thread, provider)):
                 return
     except asyncio.CancelledError:
@@ -310,8 +315,8 @@ def _handoff_seq(key: str, provider: Any) -> int:
     return held[2] if held is not None and held[0] is provider else 0
 
 
-async def _cancel_running(turn: Any, provider: Any) -> None:
-    """Cancel the engine's turn, unless the wake being dropped already ended there.
+async def _cancel_running(turn: Any, provider: Any) -> bool:
+    """Cancel the engine's turn, unless the wake being dropped already ended there (False).
 
     ``session/cancel`` names only the session: once this wake's ``turn_end`` was queued
     the engine may run the next job's wake, which a cancel would end.
@@ -320,11 +325,12 @@ async def _cancel_running(turn: Any, provider: Any) -> None:
 
     seq = getattr(turn, "_wake_seq", 0)
     if seq and bt.provider_job_wake_seq(provider)[1] >= seq:
-        return
+        return False
     try:
         await provider.cancel()
     except Exception:  # noqa: BLE001 -- the turn then ends on its own
         logger.debug("cancelling a dropped wake turn failed", exc_info=True)
+    return True
 
 
 def _handoff_read(key: str, provider: Any) -> None:
@@ -334,7 +340,7 @@ def _handoff_read(key: str, provider: Any) -> None:
         _HANDOFF.pop(key, None)
 
 
-def _pending(thread: _Thread, provider: Any) -> bool:
+def _pending(thread: Any, provider: Any) -> bool:
     """Whether *provider* still serves the thread and holds a turn KAS started, unread."""
     try:
         return (
@@ -366,7 +372,7 @@ async def _acquire(thread: _Thread, provider: Any) -> bool:
     return False
 
 
-async def _hold_now(channel: str) -> bool:
+async def hold_now(channel: str) -> bool:
     """Whether *channel* may not take a wake reply now: the Slack channel policy refuses
     it (as it refuses a typed turn there), review mode (the reply must be a draft) or
     off (the bot answers nothing there). Unreadable reads as held.
@@ -412,44 +418,81 @@ async def _live_slack(fallback: Any) -> Any:
     return getattr(state, "slack_client", None)
 
 
-def _wake_allowed(key: str, *, count: bool) -> tuple[bool, bool]:
+def _wake_allowed(key: str) -> tuple[bool, bool]:
     """Whether a wake turn may run on the thread: ``(allowed, pause_just_began)``.
 
-    *count* spends a slot; the runner counts a wake only once its stream is admitted
-    (a held or refused wake spends none). Past :data:`WAKE_CAP` in the window the
-    thread's wakes pause until the oldest counted one leaves the window; the first
-    refused wake of a pause says so.
+    The dashboard's wake caps check it (``background_tasks.thread_wake_past_cap``); it
+    counts nothing, as a held or refused wake spends no slot. Past a cap the thread's
+    wakes pause until the wakes counted so far leave that cap's window under it; the
+    first refused wake of a pause says so.
     """
+    from kiro_crew.dashboard import background_tasks as dash_bt
+    from kiro_crew.slack import handler as h
+
     now = time.monotonic()
-    paused = _PAUSED.get(key)
-    if paused is not None:
-        if paused > now:
-            return False, False
-        _PAUSED.pop(key, None)
-        _CAP_NOTICE_OWED.discard(key)
-    wakes = _WAKES.pop(key, None) or deque()
-    _WAKES[key] = wakes
-    while len(_WAKES) > _THREADS_MAX:
-        evicted = _WAKES.popitem(last=False)[0]
-        _PAUSED.pop(evicted, None)
-        _CAP_NOTICE_OWED.discard(evicted)
-    while wakes and now - wakes[0] > WAKE_WINDOW_SECS:
-        wakes.popleft()
-    if len(wakes) < WAKE_CAP:
-        if count:
-            wakes.append(now)
+    for ended in [k for k, (until, _gateway) in _PAUSED.items() if until <= now]:
+        del _PAUSED[ended]
+        _CAP_NOTICE_OWED.discard(ended)
+    if key in _PAUSED:
+        return False, False
+    state = h.get_dashboard_state()
+    # None only before the gateway publishes its state, when no thread has watched yet.
+    past = None if state is None else dash_bt.thread_wake_past_cap(state, key)
+    if past is None:
         return True, False
-    _PAUSED[key] = wakes[0] + WAKE_WINDOW_SECS
+    gateway, ends = past
+    _PAUSED[key] = (ends, gateway)
     return False, True
+
+
+def _count_wake(key: str) -> None:
+    """Count the thread's admitted wake turn on the caps :func:`_wake_allowed` checked."""
+    from kiro_crew.dashboard import background_tasks as dash_bt
+    from kiro_crew.slack import handler as h
+
+    state = h.get_dashboard_state()
+    if state is not None:
+        dash_bt.count_thread_wake(state, key)
+
+
+def follows_thread_settings(client: Any, session_key: str) -> bool:
+    """Whether a wake turn on *session_key* takes the thread's Trust, YOLO and hook verdicts.
+
+    Only while every job that may still run there comes from the owner's own messages
+    (``BackgroundTaskStore.note_opener``), no shared user's text may still be in the
+    session, and no dashboard tab on it withholds its grants from a wake
+    (``background_tasks.wake_withholds_grants``). Unreadable reads as no.
+    """
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard.background_tasks import wake_withholds_grants
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.slack import handler as h
+    from kiro_crew.slack.turn_requester import shared_session_marked
+
+    try:
+        if not bt.STORE.owner_opened(bt.provider_session(client)[0]):
+            return False
+        if shared_session_marked(session_key):
+            return False
+        tabs = getattr(h.get_dashboard_state(), "_slots", None) or {}
+        return not any(
+            effective_session_key(tab) == session_key and wake_withholds_grants(tab)
+            for tab in list(tabs.values())
+        )
+    except Exception:  # noqa: BLE001 -- fail closed
+        logger.warning("wake turn's opener unreadable; refusing its asks", exc_info=True)
+        return False
 
 
 async def deny_unopened_approval(turn: Any, client: Any, event: Any) -> bool:
     """Deny the call a wake turn would ask a person about, and say so in the reply.
 
     No message opened the turn, so nobody it answers to is there to approve. The
-    refusal is audited first, as every other refusal is. Returns False: the turn
-    goes on with the call refused, so the model can say what it could not do.
+    refusal is audited first, as every other refusal is, and the model is told it was
+    not the person's. Returns False: the turn goes on with the call refused, so the
+    model can say what it could not do.
     """
+    from kiro_crew.deny_notice import DENY_CAUSE_BOT_WAKE_NO_ASKER, host_reject_kwargs
     from kiro_crew.slack import handler as h
 
     h.sel().log_tool_invocation(
@@ -461,12 +504,21 @@ async def deny_unopened_approval(turn: Any, client: Any, event: Any) -> bool:
         request_id=event.request_id,
         error="wake_turn_unattended",
     )
-    await client.reject_tool(event.request_id)
+    reject_kwargs = host_reject_kwargs(event, UNOPENED_REASON, cause=DENY_CAUSE_BOT_WAKE_NO_ASKER)
+    await h._steer_host_deny(
+        client,
+        event,
+        UNOPENED_REASON,
+        cause=DENY_CAUSE_BOT_WAKE_NO_ASKER,
+        audited=True,
+        reason_sent=bool(reject_kwargs),
+    )
+    await client.reject_tool(event.request_id, **reject_kwargs)
     h.Stats().inc_tool_denial()
     # event.title is model-authored: redacted before it reaches Slack.
     title, _ = h.redact_exfiltration_urls(event.title)
     title, _ = h.redact_credentials(title)
-    turn.answer.accumulated += _DENIED_NOTICE.format(title=title)
+    await turn.answer.on_notice(_DENIED_NOTICE.format(title=title))
     return False
 
 
@@ -583,11 +635,11 @@ async def read_before_prompt(client: Any, session_key: str) -> bool:
     """Read a job-end turn still pending on *client* before a typed prompt opens.
 
     The typed turn holds the session's permit, so the runner cannot. Read here, the
-    wake keeps its own rules (every ask refused) and the typed prompt's drain finds
+    wake keeps its own rules (no card) and the typed prompt's drain finds
     nothing to take over. A wake admission holds (review, a disconnect) stays for that
     prompt, whose reply carries it, unless a Stop since cancels it unposted. A
     job-end frame that lands after this read is still taken over by the prompt, and
-    both Slack ladders refuse that turn's asks (``provider_wake_request``).
+    both Slack ladders give that turn's asks its own rules (``provider_wake_request``).
     Called before the typed message's opener is noted, so the wake never runs as it.
 
     True when the wake ended unfinished (a timeout, a failed compaction, a cancel the
@@ -671,13 +723,7 @@ async def _run_one(
         # The wake's one admission check, under the permit, as a typed turn's at
         # dispatch: the channel policy and activation, the thread's owner, and a
         # gateway shutdown. Held, the wake stays pending for the next message.
-        if (
-            slack is None
-            or await _hold_now(thread.channel)
-            or not owns_thread(thread.sessions, key, thread.reply_ts)
-            or _disconnected(thread.sessions, key)
-            or _closing(thread.sessions, key)
-        ):
+        if slack is None or await hold_now(thread.channel) or not thread_open(thread):
             if _taken_over(thread.sessions, key, thread.reply_ts):
                 # A dashboard chat took the thread over: no message routes to this
                 # session again, so nothing reads its wake and its idle hold ends.
@@ -691,7 +737,7 @@ async def _run_one(
                 # Stopped since KAS handed it off, and the typed prompt opening next
                 # would take it over: cancel it now, its asks refused, nothing posted.
                 # Not stopped, it stays for that prompt, whose reply carries its result
-                # (a draft in review); its asks are refused there one by one
+                # (a draft in review); its asks keep its own rules there one by one
                 # (``background_tasks.provider_wake_request``).
                 held = _wake_turn(thread, provider, slack, f"wake-{time.time():.6f}")
                 held._wake_inline = True
@@ -729,17 +775,20 @@ async def _run_one(
         turn._wake_stop_gen = stop_gen  # read again by delivery (``stop_pressed``)
         turn._wake_seq = seq
         with redaction_seams.output_seam(redaction_seams.CHANNELS):
-            allowed, pause_began = _wake_allowed(thread.session_key, count=False)
+            allowed, pause_began = _wake_allowed(thread.session_key)
             if not allowed:
+                # Read before any await: another thread's check drops a pause that ended.
+                pause = _PAUSED[thread.session_key]
                 if _closing(thread.sessions, key):
                     return False
                 _take_origin(key, provider)
-                await _drain(
+                cut = await _drain(
                     turn,
                     provider,
                     "wake_turn_capped",
-                    tell_cap=pause_began or key in _CAP_NOTICE_OWED,
+                    cap_pause=pause if pause_began or key in _CAP_NOTICE_OWED else None,
                 )
+                await _tell_model_capped(provider, pause[0], cut)
             else:
                 deliver, again = await _stream(turn, provider, stop_gen)
                 if deliver:
@@ -817,7 +866,7 @@ def _release_hold(provider: Any) -> None:
         bt.STORE.release_wake_hold(session_id)
 
 
-def _disconnected(sessions: Any, key: str) -> bool:
+def disconnected(sessions: Any, key: str) -> bool:
     """Whether the dashboard disconnected the session from its Slack thread (a mute).
 
     The thread still routes a new message here, which reconnects it; until then no
@@ -840,6 +889,17 @@ def _closing(sessions: Any, key: str) -> bool:
     return False
 
 
+def thread_open(at: Any) -> bool:
+    """Whether the thread of *at* (a :class:`_Thread` or a wake's turn) takes a wake reply
+    now: its session owns it, no one disconnected it and the gateway is not shutting down.
+    """
+    return (
+        owns_thread(at.sessions, at.session_key, at.reply_ts)
+        and not disconnected(at.sessions, at.session_key)
+        and not _closing(at.sessions, at.session_key)
+    )
+
+
 def stop_pressed(turn: Any) -> bool:
     """Whether a Stop landed since the runner took the wake's session.
 
@@ -852,15 +912,20 @@ def stop_pressed(turn: Any) -> bool:
     return since is not None and h.session_stop_generation(turn.sessions, turn.session_key) != since
 
 
-async def _drain(turn: Any, provider: Any, why: str, *, tell_cap: bool = False) -> None:
+async def _drain(
+    turn: Any, provider: Any, why: str, *, cap_pause: tuple[float, bool] | None = None
+) -> bool:
     """Read a wake turn nothing may post: cancel it at its first event, refuse its asks.
+    Whether that cancel, and no Stop, cut it.
 
-    *why* is the audit reason of each refused ask. *tell_cap* tells the thread once that
-    the wake cap paused its wakes.
+    *why* is the audit reason of each refused ask. *cap_pause*, the pause's
+    ``(ends, gateway)``, tells the thread once that a wake cap paused its wakes.
     """
+    from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
     from kiro_crew.slack import handler as h
 
     first = True
+    cut = False
     from kiro_crew.slack.thread_trust import end_grants_on_turn_event
 
     async for event in provider.stream_unsolicited():
@@ -868,29 +933,32 @@ async def _drain(turn: Any, provider: Any, why: str, *, tell_cap: bool = False) 
         end_grants_on_turn_event(turn.session_key, event)
         if first:
             first = False
-            await _cancel_running(turn, provider)
-            if (
-                tell_cap
-                and not await _hold_now(turn.channel)
-                and owns_thread(turn.sessions, turn.session_key, turn.reply_ts)
-                and not _disconnected(turn.sessions, turn.session_key)
-                and not _closing(turn.sessions, turn.session_key)
-            ):
+            cut = await _cancel_running(turn, provider)
+            if cap_pause is not None and not await hold_now(turn.channel) and thread_open(turn):
                 # Read last, after the one await above, with no await before the post.
                 stopped = stop_pressed(turn)
             else:
                 stopped = None
-            if stopped:
+            if stopped and turn.session_key in _PAUSED:
                 # Held back for a Stop: the next capped wake of the pause tells it.
                 _CAP_NOTICE_OWED.add(turn.session_key)
             elif stopped is False:
+                from kiro_crew.dashboard import background_tasks as dash_bt
+
                 _CAP_NOTICE_OWED.discard(turn.session_key)
-                left = _PAUSED.get(turn.session_key, 0.0) - time.monotonic()
+                ends, gateway = cap_pause or (0.0, False)  # set: stopped is only read with it
+                notice, cap = (
+                    (_GATEWAY_CAP_NOTICE, dash_bt.GATEWAY_WAKE_CAP)
+                    if gateway
+                    else (_WAKE_CAP_NOTICE, dash_bt.WAKE_CAP)
+                )
+                from kiro_crew.dashboard.background_stop_notices import minutes_left
+
                 try:
                     await _post_notice(
                         turn.slack,
                         turn.channel,
-                        _WAKE_CAP_NOTICE.format(cap=WAKE_CAP, minutes=max(1, int(left // 60))),
+                        notice.format(cap=cap, minutes=minutes_left(ends)),
                         turn.reply_ts,
                     )
                 except Exception:  # noqa: BLE001 -- the pause holds either way
@@ -904,7 +972,22 @@ async def _drain(turn: Any, provider: Any, why: str, *, tell_cap: bool = False) 
             turn._wake_compacted = True
         elif event.kind == h.EVENT_COMPLETE:
             await _recover_unacked_cancel(turn, event)
+            # The turn may end or fail by itself while the cancel is on its way.
+            cut = cut and event.stop_reason == TURN_STOP_REASON_CANCELLED
             break
+    return cut and not stop_pressed(turn)
+
+
+async def _tell_model_capped(provider: Any, ends: float, cut: bool) -> None:
+    """Tell the thread's model that the limit, until *ends*, *cut* its turn: once a pause."""
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard import background_stop_notices as notices
+    from kiro_crew.slack import handler as h
+
+    session_id, _backend = bt.provider_session(provider)
+    state = h.get_dashboard_state()
+    if state is not None and session_id:
+        await notices.tell_model_turns_paused(state, provider, session_id, ends, lambda: cut)
 
 
 async def _recover_unacked_cancel(turn: Any, event: Any) -> None:
@@ -954,6 +1037,9 @@ class _SilentAnswer:
     async def on_tool_call(self, _event: Any) -> None:
         return None
 
+    async def on_notice(self, _text: str) -> None:
+        return None
+
 
 async def _audit_tool_call(turn: Any, event: Any) -> None:
     """Audit a tool call of a wake turn that shows nothing, as a shown one is.
@@ -1001,7 +1087,9 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
     wake stays pending for the next message, which meets the same gate.
     """
     from kiro_crew.agent_sdk.capabilities import capabilities_of
+    from kiro_crew.agent_sdk.held_job_notices import STOP_FAILED
     from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
+    from kiro_crew.slack import failed_wake
     from kiro_crew.slack import handler as h
     from kiro_crew.slack.thread_trust import end_grants_on_turn_event
 
@@ -1064,7 +1152,9 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
     completed = False
     stopped = False
     try:
-        async for event in provider.stream_unsolicited():
+        async for event in failed_wake.events(
+            turn, provider, lambda: h.session_stop_generation(sessions, key) != stop_gen
+        ):
             # An in-place agent switch ends a shared user's grant, as in a typed turn.
             end_grants_on_turn_event(key, event)
             if not stopped and h.session_stop_generation(sessions, key) != stop_gen:
@@ -1074,9 +1164,6 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
                 if seen:
                     await seal_stopped(turn)
                 await _cancel_running(turn, provider)
-            if not seen and not stopped:
-                # Admitted: only now does the wake count against the thread's cap.
-                _wake_allowed(key, count=True)
             seen = True
             if event.kind == h.CONTEXT_EVENT_COMPACTION and event.text == "completed":
                 # Recorded whether or not the turn is shown, for the next turn's context.
@@ -1118,13 +1205,18 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
         if not stopped:
             # A stopped reply was sealed where it stood: nothing held is sent after it.
             await answer.release_quoted_hold()
+    except failed_wake.NotSent:
+        # Nothing goes on from the failed turn, so nothing more shows under its reply.
+        await seal_stopped(turn)
+        await turn.clear_working_indicators()
+        return False, True
     except Exception:
         logger.warning("Slack wake turn stream failed for %s", key, exc_info=True)
         if stopped:
             # Stopped before anything was shown: the failure says nothing there.
             await turn.clear_working_indicators()
             return False, True
-        turn.answer.accumulated = turn.answer.accumulated or _FAILED_REPLY
+        await _say(answer, _FAILED_REPLY)
         turn.task.fail("wake_turn_failed")
         await _fail_and_recover(turn, "a failed stream", reset=False)
         return True, True
@@ -1137,22 +1229,27 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
     if stop == h.STOP_REASON_CANCELLED:
         turn.task.complete()
     elif not completed or stop in h._UNFINISHED_STOP_REASONS:
-        answer.accumulated = (
-            f"{answer.accumulated}\n\n{h._TIMEOUT_REPLY}"
-            if answer.accumulated
-            else h._TIMEOUT_REPLY
-        )
+        await _say(answer, h._TIMEOUT_REPLY)
         turn.task.fail("timeout")
         h.Stats().inc_timeout()
         await _fail_and_recover(turn, "timeout")
     elif stop == h.STOP_REASON_COMPACTION_FAILED:
         # The engine abandoned the turn after a failed compaction and still counts it
         # in progress. There is no prompt to replay.
-        answer.accumulated = (
-            f"{answer.accumulated}\n\n{_FAILED_REPLY}" if answer.accumulated else _FAILED_REPLY
-        )
+        await _say(answer, _FAILED_REPLY)
         turn.task.fail("compaction_failed")
         await _fail_and_recover(turn, "a failed compaction")
+    elif stop == STOP_FAILED:
+        turn.task.fail("wake_turn_failed")
+        if getattr(turn, "_wake_inline", False):
+            # The typed prompt opens next and carries the news this turn lost.
+            if not answer.accumulated:
+                await seal_stopped(turn)
+                await turn.clear_working_indicators()
+                return False, True
+        else:
+            await _say(answer, _FAILED_REPLY)
+        await _fail_and_recover(turn, "a failed turn", reset=False)
     else:
         turn.task.complete()
         turn._turn_completed_ok = True
@@ -1163,6 +1260,17 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
         # No in-place compaction check here: the next typed turn makes it before its
         # prompt, consuming and forwarding the re-injection flag as its loop must.
     return True, True
+
+
+async def _say(answer: Any, line: str) -> None:
+    """End the reply with *line*, also below text or tool cards the thread already shows."""
+    await answer.release_quoted_hold()
+    if answer.accumulated:
+        await answer._project_text(f"\n\n{line}", joined=True)
+    elif answer.stream_ts:
+        await answer._project_text(line, joined=True)
+    else:
+        answer.accumulated = line
 
 
 async def _fail_and_recover(turn: Any, what: str, *, reset: bool = True) -> None:
@@ -1214,24 +1322,44 @@ async def seal_stopped(turn: Any) -> None:
     """End a stopped wake's reply where it stands: no unsent text, no final reply.
 
     Stops the answer's background writes and closes a Slack stream it opened, so the
-    partial reply and its tool cards stop streaming. What the thread saw stays.
+    partial reply and its tool cards stop streaming. A reply posted without a stream
+    (Slack refused the stream) keeps the text the thread shows, without its cursor, or
+    goes when it shows only its placeholder; one whose last edit raised is left as it
+    stands. Its reasoning placeholder goes too. What the thread saw stays.
     """
     from kiro_crew.slack import handler as h
 
     answer = turn.answer
     await answer.abandon()
+    if answer.thinking_ts:
+        await _outside_fence(turn.slack.delete_message(turn.channel, answer.thinking_ts))
+        answer.thinking_ts = None
     ts = answer.stream_ts
-    if ts and ts != h._REVIEW_PLACEHOLDER_TS and answer.use_slack_stream:
-        from kiro_crew.slack.agent_sessions.fence import outside_turn
+    if ts == h._REVIEW_PLACEHOLDER_TS:
+        return
+    if answer.use_slack_stream:
+        if ts:
+            await _outside_fence(turn.slack.stop_stream(turn.channel, ts))
+        return
+    if ts and answer.shown:
+        await _outside_fence(h._safe_update(turn.slack, turn.channel, ts, answer.shown))
+    elif ts and answer.shown == "":
+        await _outside_fence(turn.slack.delete_message(turn.channel, ts))
+        answer.stream_ts = answer.shown = None
 
-        try:
-            # Content-free, so outside the turn's Stop fence: a native Stop that
-            # muted this turn without knowing its stream would drop it otherwise.
-            await asyncio.create_task(
-                turn.slack.stop_stream(turn.channel, ts), context=outside_turn()
-            )
-        except Exception:  # noqa: BLE001 -- Slack ends the stream on its own timeout
-            logger.debug("stopped wake stream not closed", exc_info=True)
+
+async def _outside_fence(write: Any) -> None:
+    """Run a stopped wake's write that shows nothing new, best-effort.
+
+    Outside the turn's Stop fence: a native Stop that muted this turn without knowing
+    its messages would drop it otherwise.
+    """
+    from kiro_crew.slack.agent_sessions.fence import outside_turn
+
+    try:
+        await asyncio.create_task(write, context=outside_turn())
+    except Exception:  # noqa: BLE001 -- the message stays as it stands
+        logger.debug("stopped wake reply not sealed", exc_info=True)
 
 
 def _owe_recovery(turn: Any, what: str) -> None:
@@ -1291,9 +1419,8 @@ async def _settle_failure(turn: Any, *, may_reset: bool = True) -> None:
 
 
 __all__ = [
-    "WAKE_CAP",
-    "WAKE_WINDOW_SECS",
     "deny_unopened_approval",
+    "follows_thread_settings",
     "save_wake_reply",
     "thread_kwargs",
     "watch",

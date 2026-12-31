@@ -8,7 +8,8 @@ build that locks the tunnel. ``status`` prints what the setting asks for,
 "can't start" with the reason when config keeps the relay from starting, or
 "no hosting sign-in found" for a personal Crew on only by default when this
 terminal finds no stored sign-in that can host. That line describes the stored
-sign-in only, not what a running relay is connected to.
+sign-in only, not what a running relay is connected to. On an edition that composes
+its own tunnel, ``status`` reads as on a locked build: no restart connects the relay.
 """
 
 from __future__ import annotations
@@ -68,12 +69,15 @@ def _status(as_json: bool) -> int:
 
     requested = setting.requested()
     locked = setting.locked()
+    # An edition with its own tunnel never runs the relay, as on a locked build.
+    edition = not locked and setting.edition_tunnel()
+    managed = locked or edition
     by_default = requested and setting.by_default()
-    problem = setting.start_problem() if requested and not locked else None
+    problem = setting.start_problem() if requested and not managed else None
     # The terminal has no relay to ask, so it reads the stored sign-in itself and
     # reports only what it read there, not whether a running relay is connected.
     no_hosting_sign_in = False
-    if requested and not locked and not problem and setting.personal_by_default():
+    if requested and not managed and not problem and setting.personal_by_default():
         from kiro_crew.relay_client.lease_signin import stored_sign_in_can_host
 
         no_hosting_sign_in = not stored_sign_in_can_host()
@@ -83,9 +87,11 @@ def _status(as_json: bool) -> int:
             state["problem"] = problem
         if no_hosting_sign_in:
             state["hosting_sign_in_found"] = False
+        if edition:
+            state["edition_tunnel"] = True
         print(json.dumps(state))
         return 0
-    if locked:
+    if managed:
         print("Remote Control: off")
         print(LOCKED_NOTICE)
         return 0

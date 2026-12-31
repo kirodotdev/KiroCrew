@@ -64,6 +64,7 @@ _MOUNT_SOURCE_MAX_AGE_SECONDS = 24 * 3600
 # tempfile's alphabet only, which has no "-", so no stand-in carries this text.
 _MOUNT_SOURCE_STAGE_MARK = "stage-"
 
+
 # Pin-scan stabilization budget: a mount-namespace holder can fork a successor
 # and exit between the /proc listing and its own mountinfo read, so a pass
 # that observed a vanish rescans newly appeared pids; past this many passes
@@ -255,7 +256,9 @@ def _mount_source_candidate_roots() -> list[str]:
 
     Mirrors the launcher's own ``_tmpfs_src`` candidate chain —
     ``/run/user/$UID``, ``/dev/shm``, then the system default tempdir (the
-    ``_tmpfs_src=None`` fallback). The tempdir entry is the gateway's own
+    ``_tmpfs_src=None`` fallback), and after those the fixed temp directories
+    it makes its stage directories in (:data:`_STAGE_PARENT_DIRS`), each listed
+    once and only where it exists. The tempdir entry is the gateway's own
     ``tempfile.gettempdir()``, which matches the launcher's fallback only while
     both resolve the same ``TMPDIR``; a launcher spawned with a divergent,
     persistent ``TMPDIR`` stages its fallback entries somewhere this sweep
@@ -270,6 +273,13 @@ def _mount_source_candidate_roots() -> list[str]:
         roots.append(f"/run/user/{getuid()}")
     roots.append("/dev/shm")
     roots.append(tempfile.gettempdir())
+    # The launcher's stage parents, imported here so that importing this module does not
+    # load the launcher program.
+    from kiro_crew.sandbox_launcher_program import _STAGE_PARENT_DIRS
+
+    for parent in _STAGE_PARENT_DIRS:
+        if parent not in roots and os.path.isdir(parent):
+            roots.append(parent)
     return roots
 
 

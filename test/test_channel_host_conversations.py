@@ -90,6 +90,26 @@ class TestListensIn:
         assert spec is not None
         assert spec.bots[0].listens_in(conversation, channel_type) is heard
 
+    @pytest.mark.parametrize(
+        ("conversation", "channel_type", "everyone"),
+        [
+            (LISTED, "slack", True),
+            ("C0OTHER", "slack", False),
+            # A listed one-to-one direct message: "*" never stands for its sender.
+            ("D0DIRECT", "slack", False),
+            # A chat app with no direct-message rule, or an entry naming none
+            # (its type falls back to the server name): no channel counts.
+            (LISTED, "slack-momo", False),
+            ("D0DIRECT", "", False),
+        ],
+    )
+    def test_the_wildcard_stands_only_for_a_listed_channel_that_is_no_direct_message(
+        self, conversation: str, channel_type: str, everyone: bool
+    ) -> None:
+        spec = settings.parse_server("slack-momo", _server([LISTED, "D0DIRECT"]))
+        assert spec is not None
+        assert spec.bots[0].lists_channel(conversation, channel_type) is everyone
+
     def test_an_id_edited_by_hand_with_spaces_around_it_is_heard(self) -> None:
         spec = settings.parse_server("slack-momo", _server([f" {LISTED} ", f"{PRIVATE}\n"]))
         assert spec is not None and spec.bots[0].allow_conversations == (LISTED, PRIVATE)
@@ -284,8 +304,8 @@ async def _running(
     release = asyncio.Event()
 
     class FakeHost:
-        def __init__(self, *args: Any) -> None:
-            captured["args"] = args
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            captured["args"], captured["kwargs"] = args, kwargs
 
         async def run(self) -> None:
             await release.wait()
@@ -323,6 +343,7 @@ async def _running(
         yield SimpleNamespace(
             deliver=captured["args"][2],
             stop=captured["args"][6],
+            may_stop=captured["kwargs"]["may_stop"],
             delivered=delivered,
             stopped=stopped,
         )
@@ -398,6 +419,10 @@ class TestGates:
             await gates.stop("slack-momo", "momo", SESSION, LISTED)
             await gates.stop("slack-momo", "momo", SESSION, "D0DIRECT")
             assert gates.stopped == [SESSION, SESSION]
+            # The same answer for one that would take a waiting message off the queue.
+            asked = ("C0OTHER", "", LISTED, "D0DIRECT")
+            may = [await gates.may_stop("slack-momo", "momo", c) for c in asked]
+            assert may == [False, False, True, True]
 
     @pytest.mark.asyncio
     async def test_a_stop_cannot_borrow_another_bots_channel_permission(

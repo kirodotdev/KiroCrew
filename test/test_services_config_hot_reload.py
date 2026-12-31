@@ -532,7 +532,7 @@ class TestHookManagerWatchConfig:
     ) -> None:
         from kiro_crew.config import loader
 
-        def _unreadable(_path):
+        def _unreadable(_path, **_how):
             raise OSError("permission denied")
 
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
@@ -1158,6 +1158,7 @@ class TestLLMPoolReconfigure:
             "knowledge.pool_idle_ttl_secs",
             "knowledge.extraction_pool_size",
             "knowledge.extraction_backend",
+            "knowledge.extraction_effort",
         )
         assert pool._config_sub is sub
 

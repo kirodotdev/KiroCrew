@@ -114,8 +114,8 @@ def _to_attachment(item: dict[str, Any]) -> Attachment | None:
     name = str(item.get("filename", "") or item.get("name", "") or f"wecom-{kind}")
     size_raw = item.get("filesize", item.get("size", 0))
     try:
-        size = int(size_raw)
-    except (TypeError, ValueError):
+        size = max(0, int(size_raw))
+    except (TypeError, ValueError, OverflowError):
         size = 0
     # A ``file`` item carries no type, and defaulting it to octet-stream made the
     # shared classifier call every document unsupported -- so a PDF was refused

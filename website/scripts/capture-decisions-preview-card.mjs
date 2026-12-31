@@ -27,14 +27,11 @@
  *   decisions-detail-nudge-wake-jev-refused-light.png
  *                                           the judge pinned to Jev with the switch
  *                                           off: the refuse path, no lane named.
- *   decisions-detail-needs-ok-light.png      tool.risk's panel with its scope switch
+ *   decisions-detail-needs-ok-light.png      memory.recall's panel with its scope switch
  *                                           off, and the line naming where the OK goes.
  *   decisions-detail-compaction-needs-ok-light.png
  *                                           the whole-transcript switch, off.
  *   decisions-detail-message-steer-light.png a panel for a point needing no scope.
- *   decisions-detail-voice-addressed-{light,dark}.png
- *                                           voice.addressed's panel with its
- *                                           desktop-speech switch off.
  *   decisions-global-open-light.png          the shared block: address, credential,
  *                                           sampled share and the history ceiling.
  *   decisions-off-light.png                  a keystone reading `enabled: false`.
@@ -114,7 +111,6 @@ const statesEndpoint = (candidates, expected) => {
  */
 const POINTS = [
   { id: 'skills.select', needs_scope: null, config_keys: ['skills.max_triggered'] },
-  { id: 'tool.risk', needs_scope: 'tool_args', config_keys: [] },
   { id: 'message.steer', needs_scope: null, config_keys: [] },
   { id: 'model.route', needs_scope: null, config_keys: [] },
   { id: 'compaction.keep', needs_scope: 'compaction', config_keys: [] },
@@ -124,7 +120,6 @@ const POINTS = [
   // reports it active on that provider whatever the keystone says, exactly as
   // `_points` does.
   { id: 'nudge.wake', needs_scope: null, config_keys: [] },
-  { id: 'voice.addressed', needs_scope: 'desktop_text', config_keys: [] },
 ]
 
 // Status is resolved PER SCOPE, as the gateway resolves it: a row says whether ITS
@@ -143,8 +138,8 @@ const JUDGE_POINT = 'nudge.wake'
  */
 const judgeLane = judgeProvider => (judgeProvider === 'jev' ? 'jev' : 'llm')
 
-const pointRows = ({ enabled, permits, toolArgs, compaction, memoryText, desktopText, judgeProvider }) => {
-  const granted = { tool_args: toolArgs, compaction, memory_text: memoryText, desktop_text: desktopText }
+const pointRows = ({ enabled, permits, compaction, memoryText, judgeProvider }) => {
+  const granted = { compaction, memory_text: memoryText }
   return POINTS.map(p => {
     if (p.id !== JUDGE_POINT) {
       return {
@@ -178,13 +173,11 @@ const pointRows = ({ enabled, permits, toolArgs, compaction, memoryText, desktop
  */
 const POINT_NAMES = {
   'skills.select': 'Automatic skill choice',
-  'tool.risk': 'Risky tool-call notes',
   'message.steer': 'Mid-turn message handling',
   'model.route': "Model for the turn's difficulty",
   'compaction.keep': 'Which tool calls a compaction would keep',
   'memory.recall': 'Which recalled memories reach the prompt',
   'nudge.wake': 'Quiet check-ins: wake or skip',
-  'voice.addressed': 'Voice: speech meant for Kiro Crew',
 }
 
 const STATUS_WORDS = { active: 'Switched on', needs_scope: 'Needs your OK', off: 'Off' }
@@ -211,7 +204,6 @@ const consentPayload = ({
   permits,
   tool_args = false,
   compaction = false,
-  desktop_text = false,
   history_budget_chars = 0,
   points,
   judgeProvider = 'auto',
@@ -226,7 +218,6 @@ const consentPayload = ({
     // The whole-transcript scope, cleared with the switch exactly as the keystone
     // clears it.
     compaction: enabled ? compaction : false,
-    desktop_text: enabled ? desktop_text : false,
     // The reviewed ceiling, which is what the card draws and writes. Cleared with the
     // switch, exactly as the keystone clears it, so an off frame shows 0.
     history_budget_chars: enabled ? history_budget_chars : 0,
@@ -238,9 +229,7 @@ const consentPayload = ({
         points: pointRows({
           enabled,
           permits: allowed,
-          toolArgs: tool_args,
           compaction,
-          desktopText: desktop_text,
           judgeProvider,
         }),
       }),
@@ -254,13 +243,15 @@ const consentPayload = ({
  * untouched config, and the slider shows that share in both switch states. The
  * tier map is EMPTY by default: "keep the session's own model" is what a build
  * ships, and a model id written into a fixture would read as a recommendation.
- * Consent itself is NOT in this config: it is the keystone, answered by the
+ * `model_route_derive` is off by default, as shipped; the sub-agent task switch is
+ * drawn only with it on. Consent itself is NOT in this config: it is the keystone, answered by the
  * `consent` option of `openPage`.
  */
 const withDecisions = ({
   bucket = 100,
   history = 4000,
   modelRoute = {},
+  modelRouteDerive = false,
   judgeProvider = 'auto',
   judgeModel = '',
 } = {}) => ({
@@ -269,6 +260,7 @@ const withDecisions = ({
     bucket,
     history_budget_chars: history,
     model_route: modelRoute,
+    model_route_derive: modelRouteDerive,
     nudge_wake: { provider: judgeProvider, llm_model: judgeModel },
     provider: { endpoint: JEV_ENDPOINT, api_key: 'secret://TYPESAFE_API_KEY' },
   },
@@ -351,7 +343,7 @@ async function main() {
               // `if` per name, so a scope this build adds is carried here too.
               if (typeof state === 'object') {
                 if ('enabled' in sent) state.enabled = sent.enabled === true
-                for (const scope of ['tool_args', 'compaction', 'desktop_text']) {
+                for (const scope of ['tool_args', 'compaction']) {
                   if (scope in sent) state[scope] = sent[scope] === true
                 }
                 if ('history_budget_chars' in sent) {
@@ -513,7 +505,7 @@ async function main() {
   }
 
   /** The four rows as a reader sees them with consent given and the scope granted. */
-  const ALL_RUNNING = expectRows({ enabled: true, permits: true, toolArgs: true })
+  const ALL_RUNNING = expectRows({ enabled: true, permits: true })
 
   /* ── OVERVIEW: the list, in both themes ─────────────────────────────────── */
   for (const theme of ['light']) {
@@ -548,7 +540,7 @@ async function main() {
   /* ── DETAIL: model.route, the panel with the three tier pickers ──────────── */
   {
     const page = await openPage({
-      config: withDecisions(),
+      config: withDecisions({ modelRouteDerive: true }),
       consent: { enabled: true, tool_args: true },
       secrets: ['TYPESAFE_API_KEY'],
     })
@@ -556,6 +548,14 @@ async function main() {
     await settled(page, { enabled: true })
     await requirePointList(page, ALL_RUNNING)
     const panel = await openPoint(page, "Model for the turn's difficulty")
+    // The sub-agent task switch lives on this panel because sub-agent starts are the
+    // only thing it gates. It is drawn only while `decisions.model_route_derive` is on,
+    // which this frame's config sets, and this frame's keystone records it granted.
+    const taskSwitch = panel.getByRole('switch', { name: /sub-agent tasks/i })
+    await taskSwitch.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await taskSwitch.getAttribute('aria-checked')) !== 'true') {
+      throw new Error('the sub-agent task switch is not showing the grant the keystone records')
+    }
     // One picker per tier, every one defaulting to INHERIT: a model id shipped as a
     // default fails on the first prompt for an account not entitled to it.
     //
@@ -726,17 +726,17 @@ async function main() {
     await page.context().close()
   }
 
-  /* ── DETAIL: tool.risk, the only panel with a consent SCOPE switch ───────── */
+  /* ── DETAIL: memory.recall, a panel whose consent SCOPE switch is off ───── */
   {
     const page = await openPage({
       config: withDecisions(),
-      consent: { enabled: true, tool_args: false },
+      consent: { enabled: true },
       secrets: ['TYPESAFE_API_KEY'],
     })
     await page.goto(base + '/settings/developer', { waitUntil: 'domcontentloaded' })
     await settled(page, { enabled: true })
     await requirePointList(page, expectRows({ enabled: true, permits: true }))
-    const panel = await openPoint(page, 'Risky tool-call notes')
+    const panel = await openPoint(page, 'Which recalled memories reach the prompt')
     const scope = panel.getByRole('switch')
     await scope.waitFor({ state: 'visible', timeout: 5000 })
     if ((await scope.getAttribute('aria-checked')) !== 'false') {
@@ -748,36 +748,8 @@ async function main() {
     const where = panel.getByText(/the OK this needs/i)
     await where.waitFor({ state: 'visible', timeout: 5000 })
     await requireFramed(page, where, 'the line naming where the OK is given')
-    await requireFramed(page, panel, "tool.risk's panel, awaiting its OK")
+    await requireFramed(page, panel, "memory.recall's panel, awaiting its OK")
     await save(page, 'decisions-detail-needs-ok-light')
-    await page.context().close()
-  }
-
-  /* ── DETAIL: voice.addressed, its desktop-speech switch off, both themes ── */
-  for (const theme of ['light', 'dark']) {
-    const page = await openPage({
-      theme,
-      config: withDecisions(),
-      consent: { enabled: true, tool_args: true, desktop_text: false },
-      secrets: ['TYPESAFE_API_KEY'],
-    })
-    await page.goto(base + '/settings/developer', { waitUntil: 'domcontentloaded' })
-    await settled(page, { enabled: true })
-    await requirePointList(page, ALL_RUNNING)
-    const voice = await openPoint(page, 'Voice: speech meant for Kiro Crew')
-    // Off until the owner turns it on: what is heard on the desktop may be other
-    // people, so this scope is never granted by the main switch alone.
-    const heard = voice.getByRole('switch', { name: /hears on the desktop/i })
-    await heard.waitFor({ state: 'visible', timeout: 5000 })
-    if ((await heard.getAttribute('aria-checked')) !== 'false') {
-      throw new Error('the desktop-speech switch is showing a grant the keystone does not record')
-    }
-    await voice.getByText(/the OK this needs/i).waitFor({ state: 'visible', timeout: 5000 })
-    // What leaves the machine is on the row; what is kept and the off state are in its tip.
-    await voice.getByText(/other people talking/i).first().waitFor({ state: 'visible', timeout: 5000 })
-    await voice.getByTitle(/never kept/i).first().waitFor({ state: 'visible', timeout: 5000 })
-    await requireFramed(page, voice, "voice.addressed's panel, awaiting its OK")
-    await save(page, `decisions-detail-voice-addressed-${theme}`)
     await page.context().close()
   }
 
@@ -786,7 +758,7 @@ async function main() {
     // The WIDEST consent this card governs, and the panel a reader has to be able to
     // read before deciding about it: the whole-transcript switch lives here rather
     // than beside the main one, so without this frame the control cannot be reviewed
-    // at all. Captured in BOTH states, the way tool.risk is.
+    // at all. Captured in BOTH states.
     const page = await openPage({
       config: withDecisions(),
       consent: { enabled: true, tool_args: true },
@@ -909,7 +881,7 @@ async function main() {
     // running still gets a row, because the card is what explains what it would do.
     const list = await requirePointList(page, expectRows({ enabled: false, permits: false }))
     // Nothing is being sent, so the panel must not offer an egress scope switch.
-    await openPoint(page, 'Risky tool-call notes')
+    await openPoint(page, 'Which recalled memories reach the prompt')
     if ((await pointPanel(page).getByRole('switch').count()) > 0) {
       throw new Error('a scope switch is offered while consent is withheld')
     }

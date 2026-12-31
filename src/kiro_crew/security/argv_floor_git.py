@@ -71,7 +71,10 @@ _GIT_PUBLISH_RE = re.compile(
     # ``(git push`` runs git exactly as ``; git push`` does -- without it the
     # glued subshell form ``(git push origin main)`` matched no branch and the
     # only enforcement for git-publish (this floor) never fired.
-    r"(?:^|[;&|`\n(]|\$\()\s*git\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*push(?=\s|[)`;&|]|$)"
+    # The skip after the opener is whitespace without ``\n`` (``[^\S\n]``): a
+    # newline is itself an opener, so a match across one starts at the last
+    # newline, the verdict is the same, and a newline run is scanned once.
+    r"(?:^|[;&|`\n(]|\$\()[^\S\n]*git\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*push(?=\s|[)`;&|]|$)"
 )
 
 
@@ -93,9 +96,9 @@ _GIT_PUBLISH_GLUE_RE = re.compile(r"git(?:\$\([^)]*\)|`[^`]*`)+push")
 # program token is treated as a publish (FAIL CLOSED); ``_is_push_to_protected_branch``
 # then reads the push target and denies a protected / bare / ambiguous one while
 # still allowing an explicit feature-branch target.  Ported from the upstream
-# project.
+# project.  The skip after the opener leaves out ``\n``, as in ``_GIT_PUBLISH_RE``.
 _GIT_PUBLISH_SUBST_PROGRAM_RE = re.compile(
-    r"(?:^|[;&|`\n])\s*"
+    r"(?:^|[;&|`\n])[^\S\n]*"
     r"(?:\$\([^)]*\)|`[^`]*`|\$\{[^}]*\}|\$[A-Za-z_]\w*)"
     r"\s+push(?=\s|$|[)`;&|])"
 )
@@ -837,7 +840,44 @@ def _normalize_ref(ref: str) -> str:
     return ref.removeprefix("heads/")
 
 
-def _push_segment_targets_protected(arg_tokens: list[str]) -> frozenset[str]:
+#: A PowerShell block comment in a word, or an unterminated one to the word's end.
+_PS_BLOCK_COMMENT_RE = re.compile(r"<#.*?(?:#>|\Z)", re.DOTALL)
+
+
+def _windows_push_word_as_run(word: str) -> str:
+    """*word* as a Windows shell hands it to git (Windows only).
+
+    cmd drops a ``^`` and keeps the character after it; PowerShell drops a ``<# #>``
+    block comment. So ``ma^in`` and ``main<#x#>`` push ``main``.
+
+    shortcut: a cmd ``%X%`` expansion is not read. Its value is not known here, and
+    refusing it would refuse every CI step that pushes ``%BRANCH_NAME%``. Upgrade once
+    the floor can learn the value the shell will expand.
+    """
+    return re.sub(r"\^(.?)", r"\1", _PS_BLOCK_COMMENT_RE.sub("", word), flags=re.DOTALL)
+
+
+def _windows_run_protected_tags(word: str) -> "set[str]":
+    """The protected-branch tag *word* earns as a Windows shell runs it, else none.
+
+    Only a rewritten word whose destination names a protected branch is tagged, so a
+    rewrite never refuses a push that names no protected branch.
+    """
+    run = _windows_push_word_as_run(word)
+    if run == word:
+        return set()
+    target = run.lstrip("+").split(":")[-1]
+    normalized = _normalize_ref(target)
+    if normalized not in _PROTECTED_BRANCHES:
+        return set()
+    if normalized != target:
+        return {"git-publish-push-protected-ref-path"}
+    return {"git-publish-push-protected-branch-name"}
+
+
+def _push_segment_targets_protected(
+    arg_tokens: list[str], posix_shell_only: bool = False
+) -> frozenset[str]:
     """Return the git-publish rule tags a single push's argument tokens trip.
 
     *arg_tokens* are the tokens following the ``push`` subcommand within ONE
@@ -988,6 +1028,9 @@ def _push_segment_targets_protected(arg_tokens: list[str]) -> frozenset[str]:
                 unrecognised_option = True
                 break
 
+    from kiro_crew import platform_compat
+
+    windows = platform_compat.IS_WINDOWS and not posix_shell_only
     pending_redirection_target = False
     for raw, tok, (operator_pieces, _open) in zip(arg_tokens, tokens, shell_reads):
         if tok:
@@ -1014,6 +1057,18 @@ def _push_segment_targets_protected(arg_tokens: list[str]) -> frozenset[str]:
                 # unverifiable as ``$``. Mid-word ``~`` is literal in an argv
                 # word and stays data.
                 tags.add(_GIT_PUBLISH_UNGATED)
+            # PowerShell drops a ``<# #>`` block comment from a word, while ``<`` splits
+            # the word here before the refspec check below sees it whole. A comment that
+            # closes inside the word is judged as run here: ``ma<#x#>in`` is a push of
+            # ``main``, while ``feat/x<#note#>`` names no protected branch and keeps main's
+            # verdict. One that does not close in the word spans a blank or a newline
+            # (``ma<# x #>in``), which this split cannot rejoin: ungated, as ``ma$in``.
+            # Not for an option's value (``skip_next``) or a word only a POSIX guest runs.
+            if windows and "<#" in tok and not skip_next and not tok.startswith("-"):
+                if "#>" in tok[tok.rfind("<#") + 2 :]:
+                    tags.update(_windows_run_protected_tags(tok))
+                else:
+                    tags.add(_GIT_PUBLISH_UNGATED)
             # Extglob patterns (``@( +( !(`` — and ``?( *(``, already covered
             # by their leading glob char) are pathname expansion too when the
             # shell has extglob on, so they take the same wildcard identity:
@@ -1164,6 +1219,13 @@ def _push_segment_targets_protected(arg_tokens: list[str]) -> frozenset[str]:
         # With the repository supplied by a flag there is no positional remote
         # to drop, so the refspecs start at index 0.
         refspecs = non_flags if repo_in_flag else non_flags[1:]
+    # A refspec cmd or PowerShell rewrites before git sees it is also judged as that shell
+    # runs it, when this Windows host's shell runs the push: ``ma^in`` is read as ``main``.
+    # Judged after option values are consumed, so ``-o title=x^2`` is not a refspec.
+    # The rewritten form adds only a protected-branch tag, never any other refspec check,
+    # so a shell rewrite cannot refuse a push that names no protected branch.
+    for word in refspecs if windows else ():
+        tags.update(_windows_run_protected_tags(word))
     if not refspecs and "git-publish-push-mirror-all" not in tags:
         # Bare ``push`` or ``push <remote>`` with no explicit branch — the
         # current branch might be protected.  The two spellings are separate
@@ -1213,7 +1275,9 @@ def _push_segment_targets_protected(arg_tokens: list[str]) -> frozenset[str]:
     return frozenset(tags)
 
 
-def _git_publish_floor_tags(text_lower: str, posix_shell: bool = False) -> frozenset[str]:
+def _git_publish_floor_tags(
+    text_lower: str, posix_shell: bool = False, posix_shell_only: bool = False
+) -> frozenset[str]:
     """Return the git-publish rule tags a command trips, EMPTY if it is allowed.
 
     Same analysis as :func:`_is_push_to_protected_branch` (which is now a thin
@@ -1305,7 +1369,7 @@ def _git_publish_floor_tags(text_lower: str, posix_shell: bool = False) -> froze
         if len(parsed) < sum(anchored for anchored, _ in views):
             tags.add(_GIT_PUBLISH_UNGATED)
         for args in parsed:
-            tags |= _push_segment_targets_protected(args)
+            tags |= _push_segment_targets_protected(args, posix_shell_only)
     if not saw_push:
         # A push was detected upstream (e.g. glue-evasion ``git_push``) but no
         # clean ``push`` segment survived splitting — deny to be safe.

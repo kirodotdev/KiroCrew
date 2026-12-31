@@ -754,3 +754,23 @@ async def test_edit_resend_refuses_the_commit_when_the_reservation_is_displaced(
     finally:
         for pending in usurpers:
             pending.cancel()
+
+
+@pytest.mark.asyncio
+async def test_edit_resend_refuses_a_bool_index(state) -> None:
+    """``true`` is not message 1: a bool index must not select and truncate a row."""
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", "first")
+    slot.append("user", "second")
+    slot.drain()
+
+    with (
+        patch("kiro_crew.dashboard.chat_persistence._save_slot_to_history"),
+        patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=AsyncMock()),
+    ):
+        async with _client(state) as client:
+            resp = await client.post(
+                "/api/chat/slots/s1/edit-resend", json={"index": True, "content": "edited"}
+            )
+            assert resp.status == 400
+    assert [m["content"] for m in slot.messages] == ["first", "second"]

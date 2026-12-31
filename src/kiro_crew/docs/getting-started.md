@@ -53,8 +53,6 @@ umask 022
 cat > kirocrew-uv.toml <<'EOF'
 [[index]]
 url = "https://updates.crew.kiro.dev/feed/stable/simple/"
-# The CDN answers 403 for a package it does not host; this sends uv on to PyPI.
-ignore-error-codes = [403]
 EOF
 uv tool install --config-file kirocrew-uv.toml kirocrew
 ```
@@ -87,7 +85,7 @@ AppArmor profile the agent sandbox needs on hosts that restrict user namespaces.
 
 ```bash
 umask 022                       # see the umask note above
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 cd website && npm install && npm run build && cd ..
 pip install -e ".[voice]"       # [voice] adds the optional speech-to-text extras
@@ -100,7 +98,7 @@ build` does both steps plus a `.venv`.
 ### Agent backend: KAS
 
 The default harness is KAS (`agent.acp_backend: kas`), which runs Kiro Crew's
-own bundled engine; a saved `kiro` runs on it too, so no `kiro-cli` is needed.
+own bundled engine; a saved `kiro` runs on it too.
 Sign in to Kiro on the dashboard's **Kiro account** page, or run:
 
 ```bash
@@ -130,9 +128,31 @@ later, press **Change Kiro profile** on the **Kiro account** tab: no new sign-in
 is needed, and a chat on this sign-in starts a new agent on the new profile
 before its next turn.
 
+**AWS GovCloud (US).** Kiro Crew supports Kiro profiles in `us-gov-west-1` and
+`us-gov-east-1`. On the **Kiro account** tab pick **Company SSO** (IAM Identity Center) and enter:
+
+- **Start URL**: your AWS access portal URL, in either form:
+  `https://start.us-gov-home.awsapps.com/directory/your-directory` or
+  `https://ssoins-your-instance.us-gov-west-1.portal.amazonaws.com`.
+- **AWS Region**: the Region your Identity Center is in, `us-gov-west-1` or
+  `us-gov-east-1`. Left empty, Kiro Crew uses the Region the URL names, or
+  `us-gov-west-1` when it names none.
+
+In a terminal: `kirocrew kas login --provider idc --start-url <url> --region us-gov-west-1`.
+With a **Work account** sign-in the Kiro sign-in page finds the Region. If your
+organization also uses Kiro in a commercial Region, fill in both the GovCloud Region and
+your work e-mail. If the page finds your organization in the other partition than the
+Region you typed, the sign-in stops and says so.
+
+Your GovCloud sign-in is sent only to GovCloud hosts, so these do not work with it:
+Remote Control through the Kiro relay, which runs in commercial Regions only, and
+features that use the Kiro web service at `app.kiro.dev`, such as settings and memory
+synced from your Kiro account and apps that call it.
+Use the sign-in above, not a Kiro API key, for a GovCloud profile.
+
 **Signing in with a Kiro API key.** To set a key up, the machine owner can press
 **Use a Kiro API key** on the **Kiro account** tab instead of signing in. **Save key** writes it as
-`KIRO_API_KEY` to the data home's `.env` and turns on `agent.kas_bundle`,
+`KIRO_API_KEY` to the data home's `.env` and turns on
 `agent.kas_api_key_sign_in` and the Kiro Agent harness; the key is never shown
 again. When the gateway's own environment already sets `KIRO_API_KEY`, the form
 has no key field: its **Use this key** button turns the same settings on for that
@@ -157,6 +177,12 @@ on the old sign-in. A save that leaves your sign-in first changes nothing for th
 running sub-agents of an idle Kiro chat are cancelled, even ones that ran on your
 sign-in and never used the key. A teammate and a
 relayed remote pane do not see the form.
+
+On a host with no dashboard, `kirocrew kas login --api-key-stdin` saves a key the
+same way: it reads one line from standard input (`< keyfile`, or a pipe) and, on a
+terminal, asks for the key without showing it. A remote crew you launch can sign
+in with the key you saved on this computer, with no device code: the launch hands
+it to the new machine sealed, so AWS never stores it.
 
 **Changing the Kiro sign-in while work is running.** Kiro Crew's own sign-in
 holds one Kiro account at a time, and every chat, sub-agent and cron job on the
@@ -206,7 +232,7 @@ an account check runs in between, so prefer **Switch account** when sub-agents
 are running.
 
 Already a kiro-cli user? [Coming from kiro-cli](coming-from-kiro-cli.md) covers
-what carries over (agents, MCP servers, steering, your login), why a Crew chat
+what carries over (agents, MCP servers, steering), why a Crew chat
 behaves differently from `kiro-cli chat`, and how to get CLI-style behaviour.
 Coming from Claude Code? [Coming from Claude Code](coming-from-claude-code.md)
 says what Kiro Crew adds around it and how to run Claude Code as the harness.
@@ -286,7 +312,8 @@ kirocrew chat --list                     # your recent terminal chats
 ```
 
 Lightweight mode: no messaging channels, no dashboard, just a terminal
-conversation.
+conversation. The agent works in a folder of its own, whatever folder you start
+the chat in. The interactive chat names it at the start.
 
 ## Verifying Your Setup
 
@@ -294,8 +321,8 @@ conversation.
 kirocrew doctor
 ```
 
-Reports, among other checks, the resolved platform edition, the `kiro-cli` binary
-and login state, the project directory, the agent config and its MCP entries,
+Reports, among other checks, the resolved platform edition, the KAS engine
+and the Kiro sign-in, the project directory, the agent config and its MCP entries,
 confinement and the sandbox, services, channels and access, workload, Slack
 credentials, gateway status, and the embedding runtime and model. It repairs
 missing MCP entries where it can, and prints a specific fix hint for anything it

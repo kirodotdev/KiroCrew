@@ -245,6 +245,7 @@ OSS-CLEAN: opentelemetry (Apache-2.0) + stdlib + first-party helpers only.
 from __future__ import annotations
 
 import logging
+import math
 import sys
 import threading
 import time
@@ -326,7 +327,7 @@ def bucket_for(elapsed_ms: float) -> str:
         value = float(elapsed_ms)
     except (TypeError, ValueError):
         return BUCKETS[0]
-    if not value == value:  # NaN
+    if math.isnan(value):
         return BUCKETS[0]
     if value < 10.0:
         return BUCKETS[0]

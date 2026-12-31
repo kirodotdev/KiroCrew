@@ -76,7 +76,7 @@ describe('GitReposPanel', () => {
     expect(within(sections[0]).getByText('Project')).toBeInTheDocument()
     expect(within(sections[1]).queryByText('Project')).toBeNull()
     expect(within(sections[1]).getByText('other-repo')).toBeInTheDocument()
-    expect(H.api.projectGitRepos).toHaveBeenCalledWith('chat-1')
+    expect(H.api.projectGitRepos).toHaveBeenCalledWith('chat-1', expect.any(AbortSignal))
     await waitFor(() => expect(H.api.projectGitStatus).toHaveBeenCalledWith(OTHER), REPO_STATUS_CHAIN)
   })
 

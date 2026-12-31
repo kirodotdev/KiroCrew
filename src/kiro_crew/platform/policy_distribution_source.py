@@ -19,6 +19,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import stat
 import threading
 import urllib.error
@@ -359,6 +360,34 @@ def _fetch_http(request: FetchRequest) -> FetchedPolicy:
     return FetchedPolicy(body=raw, etag=etag, last_modified=last_modified)
 
 
+#: A leading ``/<letter><separator>`` where the letter, the separator or both may be
+#: percent-encoded: ``:`` or the legacy ``|``.
+_ENCODED_DRIVE_PREFIX = re.compile(r"\A/([A-Za-z]|%[0-9A-Fa-f]{2})(:|\||%3[Aa]|%7[Cc])(?=/|\Z)")
+
+
+def _windows_drive_prefix(path: str) -> str:
+    """*path* with an encoded drive prefix spelled ``/X:``, the rest untouched."""
+    match = _ENCODED_DRIVE_PREFIX.match(path)
+    if match is None:
+        return path
+    letter = urllib.parse.unquote(match.group(1))
+    if not (len(letter) == 1 and letter.isascii() and letter.isalpha()):
+        return path
+    return f"/{letter}:{path[match.end():]}"
+
+
+def _windows_url_path(url: str, path: str) -> str:
+    """``url2pathname`` of *path*, a conversion failure as the configuration refusal it is."""
+    try:
+        return urllib.request.url2pathname(path)
+    except (OSError, ValueError):
+        # Not the outage path: the URL itself names no path Windows can open.
+        raise PlatformCompositionError(
+            f"policy source {url!r} is not a local file path Windows can read; a "
+            "file:// source must name a drive path such as file:///C:/policies/ceiling.json"
+        ) from None
+
+
 def _fetch_file(request: FetchRequest) -> FetchedPolicy:
     """Read a ``file://`` source — a read-only mount or a management drop point.
 
@@ -395,7 +424,29 @@ def _fetch_file(request: FetchRequest) -> FetchedPolicy:
             f"policy source {request.url!r} names remote host {parts.netloc!r}; a "
             "file:// source must be a local path (mount it and name the mount point)"
         )
-    path = Path(urllib.request.url2pathname(urllib.parse.unquote(parts.path)))
+    # The path is percent-decoded exactly once: a second decode turns ``%255C`` into a
+    # separator after the host screen. POSIX decodes it with ``unquote`` (a newer
+    # ``url2pathname`` reads a ``//srv/x`` path's ``srv`` as a host); Windows converts it
+    # with ``url2pathname``, which decodes too.
+    from kiro_crew import platform_compat
+    from kiro_crew.hooks import is_unc_shape
+
+    if platform_compat.IS_POSIX:
+        raw_path = urllib.parse.unquote(parts.path)
+    else:
+        # An encoded drive letter or separator (``/%43:/x``, ``/C%3A/x``, ``/C%7C/x``,
+        # ``/C|/x``) names the drive as ``/C:/x`` does; that prefix is decoded first, so
+        # the converter reads a drive, and the rest still once.
+        raw_path = _windows_url_path(request.url, _windows_drive_prefix(parts.path))
+    # On Windows a converted path with two leading separators names a share on another
+    # host, the same remote read the netloc screen above refuses. The path is not
+    # quoted: the configured URL is redacted from the detail, a path beside it is not.
+    if not platform_compat.IS_POSIX and is_unc_shape(raw_path):
+        raise PlatformCompositionError(
+            f"policy source {request.url!r} names a remote host; a "
+            "file:// source must be a local path (mount it and name the mount point)"
+        )
+    path = Path(raw_path)
     # O_NONBLOCK so opening a FIFO cannot block before the regular-file check runs;
     # it is harmless on a regular file, where reads are never short for this reason.
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))

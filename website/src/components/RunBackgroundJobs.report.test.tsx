@@ -1,9 +1,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
 import type { BackgroundTask } from '../api/client/backgroundTasks'
 import RunBackgroundJobs from './RunBackgroundJobs'
-import { PREVIEW_KAS_BACKGROUND_JOBS } from '../utils/previewFlags'
 import type { ErrorReport } from '../utils/errorReport'
 
 // The notice's props as the list hands them, so a test can read the report it carries.
@@ -35,9 +34,7 @@ describe('RunBackgroundJobs failure reports', () => {
     seen.length = 0
     vi.mocked(api.runBackgroundJobs).mockReset()
     vi.mocked(api.runBackgroundJobStop).mockReset()
-    localStorage.setItem(PREVIEW_KAS_BACKGROUND_JOBS, '1')
   })
-  afterEach(() => { localStorage.removeItem(PREVIEW_KAS_BACKGROUND_JOBS) })
 
   it('hands a failed read its own request report', async () => {
     vi.mocked(api.runBackgroundJobs).mockRejectedValue(failure('upstream'))

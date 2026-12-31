@@ -849,9 +849,12 @@ _PLACEHOLDER_BODIES = frozenset(
 
 
 def _is_plausible_memory_file(content: str, header: str) -> bool:
-    """Refuse placeholder text before it overwrites a complete memory file."""
+    """Refuse placeholder text, or text the file cannot hold, before it overwrites a memory file."""
+    from kiro_crew.lesson_validation import utf8_encodable
+
     first_line, _, body = content.strip().partition("\n")
-    if first_line.strip() != header:
+    # The file is written as UTF-8, so a lone surrogate (JSON-legal) would raise in the write.
+    if first_line.strip() != header or not utf8_encodable(content):
         return False
     normalized = body.strip().lower().strip(" \t\"'`*_~.,!()[]")
     return normalized not in _PLACEHOLDER_BODIES
@@ -1221,6 +1224,8 @@ def _write_structured_memory(
     # pass and either can arm the latch for the other.
     budget = _EmbedBudget(_EMBED_BUDGET_SECS_PER_PASS, self._logger)
 
+    from kiro_crew.consolidation_fact_age import newer_fact_kept, said_metadata
+    from kiro_crew.consolidation_semantic_shape import read_delete_flags
     from kiro_crew.lesson_events import (
         LESSON_REMOVED,
         LESSON_SOURCE_CONSOLIDATION,
@@ -1233,6 +1238,7 @@ def _write_structured_memory(
         route_consolidation_by_kind,
     )
 
+    result = read_delete_flags(result, self._logger)
     result, withheld = _withhold_unseen_deletes(result, visible_keys, self._logger)
     # What the store held before this pass writes, read for the log only.
     routing = capture_prior(vector_store, route_consolidation_by_kind(result, self._logger))
@@ -1317,6 +1323,10 @@ def _write_structured_memory(
                                 "never a standing rule",
                                 item["key"],
                             )
+                        continue
+                    kept = newer_fact_kept(self, vector_store, item, source, key, commit_state)
+                    if kept.stands:
+                        refused += kept.refused
                         continue
                     with self._publication_hold_checked(key, commit_state) as publication:
                         if private_policy:
@@ -1405,8 +1415,19 @@ def _write_structured_memory(
                 # `consolidation:<key>` the conflict resolution in _write_semantic protects
                 # a genuine user-stated row from a re-summarization (conflict_skip) while
                 # still letting consolidation create new keys and update its own.
-                extra = {}
+                extra: dict[str, Any] = {}
                 metadata = _v1_consolidation_metadata(item, vector_store)
+                if not private_policy:
+                    kept = newer_fact_kept(
+                        self, vector_store, item, source, key, commit_state, conf
+                    )
+                    if kept.stands:
+                        refused += kept.refused
+                        continue
+                    if kept.revision is not None:
+                        # A save that lands while the value embeds below is looked at again.
+                        extra["expected_revision"] = kept.revision
+                    metadata = said_metadata(item, source) if kept.dated else None
                 if metadata is not None:
                     extra["metadata"] = metadata
                 if private_policy and snapshot and messages and item["key"] in snapshot:
@@ -1442,27 +1463,41 @@ def _write_structured_memory(
                             item["key"], previous_value_json
                         )
                     )
-                with (
-                    budget.storage(),
-                    self._publication_hold_checked(key, commit_state) as publication,
-                ):
-                    err = vector_store.set_semantic(
-                        key=item["key"],
-                        value=item["value"],
-                        confidence=conf,
-                        source=source,
-                        facets=facets,
-                        defer_embedding=defer,
-                        embedding=embedding,
-                        embedding_resolved=True,
-                        embedding_generation=embedding_generation,
-                        retirement_embedding=retirement_embedding,
-                        retirement_embedding_resolved=True,
-                        retirement_value_json=previous_value_json,
-                        **extra,
+                for last_try in (False, True):
+                    with (
+                        budget.storage(),
+                        self._publication_hold_checked(key, commit_state) as publication,
+                    ):
+                        err = vector_store.set_semantic(
+                            key=item["key"],
+                            value=item["value"],
+                            confidence=conf,
+                            source=source,
+                            facets=facets,
+                            defer_embedding=defer,
+                            embedding=embedding,
+                            embedding_resolved=True,
+                            embedding_generation=embedding_generation,
+                            retirement_embedding=retirement_embedding,
+                            retirement_embedding_resolved=True,
+                            retirement_value_json=previous_value_json,
+                            **extra,
+                        )
+                        if err is None:
+                            publication.mark_committed()
+                    if (
+                        err is None
+                        or last_try
+                        or private_policy
+                        or "expected_revision" not in extra
+                    ):
+                        break
+                    kept = newer_fact_kept(
+                        self, vector_store, item, source, key, commit_state, conf
                     )
-                    if err is None:
-                        publication.mark_committed()
+                    if kept.stands or kept.revision in (None, extra["expected_revision"]):
+                        break
+                    extra["expected_revision"] = kept.revision
                 if err is None:
                     written += 1
                 else:
@@ -1536,11 +1571,26 @@ def _write_structured_memory(
     # Episodic entries
     episodic_items = result.get("episodic")
     if isinstance(episodic_items, list):
+        from kiro_crew.lesson_validation import utf8_encodable
+
         written = 0
         deferred = 0
         for item in episodic_items[:_MAX_EPISODIC_PER_CONSOLIDATION]:
             if not isinstance(item, dict) or not isinstance(item.get("text"), str):
                 continue
+            text = item["text"]
+            # An unpaired surrogate is JSON-legal but not UTF-8 encodable: the
+            # store binds the text, and the raise would fail the whole pass, so
+            # the item is skipped instead. One the injection screen matches still
+            # goes to the store, unembedded and as encodable text, so the store
+            # refuses it at that screen and keeps its audit event.
+            refuse_only = not utf8_encodable(text)
+            if refuse_only:
+                from kiro_crew.vector_memory import _contains_injection
+
+                text = text.encode("utf-8", "replace").decode("utf-8")
+                if not _contains_injection(text):
+                    continue
             tags = item.get("tags", [])
             if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
                 continue
@@ -1565,16 +1615,16 @@ def _write_structured_memory(
             #
             # Read before the write, so the row that SPENDS the budget is the
             # last one to pay for an embed rather than the first to skip one.
-            defer = budget.tripped
+            defer = budget.tripped or refuse_only
             with budget.measured():
                 embedding_generation = vector_store.space_generation
-                embedding = None if defer else vector_store.embed_episodic(item["text"])
+                embedding = None if defer else vector_store.embed_episodic(text)
                 with (
                     budget.storage(),
                     self._publication_hold_checked(key, commit_state) as publication,
                 ):
                     ep_ok = vector_store.write_episodic(
-                        text=item["text"],
+                        text=text,
                         embedding=embedding,
                         embedding_resolved=True,
                         embedding_generation=embedding_generation,

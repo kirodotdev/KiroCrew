@@ -11,6 +11,7 @@ vi.mock('../../../api/client', () => ({
   api: {
     backgroundTasks: vi.fn(),
     backgroundTaskCancel: vi.fn().mockResolvedValue({ results: [] }),
+    backgroundTaskCancelAll: vi.fn().mockResolvedValue({ results: [] }),
     stopChatSlot: vi.fn().mockResolvedValue({}),
     spawnList: vi.fn().mockResolvedValue({ agents: [] }),
   },
@@ -20,7 +21,7 @@ import { api } from '../../../api/client'
 import { __resetFocusMode, setFocusModeEnabled } from '../../../hooks/useFocusMode'
 import ActivityDock from './ActivityDock'
 import BackgroundTasksPanel from './BackgroundTasksPanel'
-import { BACKGROUND_TASKS_PREVIEW_KEY, applyBackgroundTaskMessage, clearWakeTurn } from './backgroundTasksData'
+import { applyBackgroundTaskMessage, clearWakeTurn } from './backgroundTasksData'
 import { dockHiddenKey } from './dockHidden'
 
 const SLOT = 'chat-1'
@@ -59,8 +60,8 @@ describe('ActivityDock hide', () => {
     vi.setSystemTime(new Date('2026-12-16T10:10:00Z'))
     vi.mocked(api.backgroundTasks).mockReset()
     vi.mocked(api.backgroundTaskCancel).mockReset().mockResolvedValue({ results: [] })
+    vi.mocked(api.backgroundTaskCancelAll).mockReset().mockResolvedValue({ results: [] })
     localStorage.clear()
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
   })
   afterEach(() => {
     vi.useRealTimers()
@@ -100,6 +101,121 @@ describe('ActivityDock hide', () => {
     expect(screen.getByTestId('background-tasks-hide').parentElement!.querySelectorAll('button')).toHaveLength(2)
   })
 
+  it('puts Hide in the header as its icon once nothing is left to stop, so a collapsed bar of ended tasks can be put away', async () => {
+    localStorage.setItem('mc.backgroundTasksDock.collapsed', '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ status: 'completed', ended_at: '2026-12-16T10:09:30Z', exit_code: 0, can_cancel: false })]))
+    mount(SLOT)
+    await flush()
+    expect(screen.getByTestId('background-tasks-collapsed-line')).toBeTruthy()
+    const header = screen.getByTestId('background-tasks-toggle').parentElement as HTMLElement
+    const hide = screen.getByTestId('background-tasks-hide')
+    // The title disclosure and Hide, nothing else; one Hide in the whole bar.
+    expect(header.querySelectorAll('button')).toHaveLength(2)
+    expect(header.contains(hide)).toBe(true)
+    expect(screen.getAllByTestId('background-tasks-hide')).toHaveLength(1)
+    // Its icon alone (the owner's call), still named for screen readers and on hover.
+    expect(hide.textContent).toBe('')
+    expect(hide.querySelector('svg')).not.toBeNull()
+    expect(hide.getAttribute('aria-label')).toBe('Hide the background tasks bar')
+    expect(hide.getAttribute('title')).toContain('stay in the side panel')
+    fireEvent.click(hide)
+    await flush()
+    expect(section()).toBeNull()
+    expect(api.backgroundTaskCancel).not.toHaveBeenCalled()
+    expect(api.backgroundTaskCancelAll).not.toHaveBeenCalled()
+    expect(JSON.parse(localStorage.getItem(dockHiddenKey(SLOT))!)).toEqual(['toolu_1'])
+  })
+
+  it('expanded with every task ended, keeps All tasks on the rows\' line and Hide in the header only', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ status: 'completed', ended_at: '2026-12-16T10:09:30Z', exit_code: 0, can_cancel: false })]))
+    mount(SLOT)
+    await flush()
+    const header = screen.getByTestId('background-tasks-toggle').parentElement as HTMLElement
+    expect(screen.getAllByTestId('background-tasks-hide')).toHaveLength(1)
+    expect(header.contains(screen.getByTestId('background-tasks-hide'))).toBe(true)
+    expect(header.contains(screen.getByTestId('background-tasks-all'))).toBe(false)
+  })
+
+  it('keeps Hide off the header while a task runs that cannot be stopped', async () => {
+    // A Claude shell task: running, no cancel, so no Stop all either.
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ can_cancel: false })]))
+    mount(SLOT)
+    await flush()
+    const header = screen.getByTestId('background-tasks-toggle').parentElement as HTMLElement
+    expect(screen.queryByTestId('background-tasks-stop-all')).toBeNull()
+    expect(header.contains(screen.getByTestId('background-tasks-hide'))).toBe(false)
+  })
+
+  it('keeps focus on Hide when the last task ends and Hide moves to the header', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    const { client } = mount(SLOT)
+    await flush()
+    act(() => { screen.getByTestId('background-tasks-hide').focus() })
+    act(() => { applyBackgroundTaskMessage(client, 'background_task_update', { slot: SLOT, task: rec({ status: 'completed', ended_at: '2026-12-16T10:09:30Z', exit_code: 0, can_cancel: false }) }) })
+    await flush()
+    const header = screen.getByTestId('background-tasks-toggle').parentElement as HTMLElement
+    const hide = screen.getByTestId('background-tasks-hide')
+    expect(header.contains(hide)).toBe(true)
+    expect(document.activeElement).toBe(hide)
+  })
+
+  it('does not take focus when Hide moves while it did not hold it', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    const { client } = mount(SLOT)
+    await flush()
+    act(() => { applyBackgroundTaskMessage(client, 'background_task_update', { slot: SLOT, task: rec({ status: 'completed', ended_at: '2026-12-16T10:09:30Z', exit_code: 0, can_cancel: false }) }) })
+    await flush()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('does not take focus from the composer when the bar comes back after Hide', async () => {
+    const done = rec({ status: 'completed', ended_at: '2026-12-16T10:09:30Z', exit_code: 0, can_cancel: false })
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([done]))
+    const { client } = mount(SLOT)
+    await flush()
+    const composer = document.body.appendChild(document.createElement('textarea'))
+    try {
+      const hide = screen.getByTestId('background-tasks-hide')
+      act(() => { hide.focus() })
+      fireEvent.click(hide)
+      await flush()
+      expect(section()).toBeNull()
+      act(() => { composer.focus() })
+      // A new task brings the bar back with Hide under the rows; it then ends.
+      act(() => { applyBackgroundTaskMessage(client, 'background_task_update', { slot: SLOT, task: rec({ id: 'toolu_2', tool_call_id: 'toolu_2', can_cancel: false }) }) })
+      await flush()
+      expect(section()).not.toBeNull()
+      act(() => { applyBackgroundTaskMessage(client, 'background_task_update', { slot: SLOT, task: rec({ id: 'toolu_2', tool_call_id: 'toolu_2', status: 'completed', ended_at: '2026-12-16T10:09:50Z', exit_code: 0, can_cancel: false }) }) })
+      await flush()
+      expect(document.activeElement).toBe(composer)
+    } finally {
+      composer.remove()
+    }
+  })
+
+  it('does not take focus from the composer when a collapsed bar loses its Hide and gets it back', async () => {
+    localStorage.setItem('mc.backgroundTasksDock.collapsed', '1')
+    const done = rec({ status: 'completed', ended_at: '2026-12-16T10:09:30Z', exit_code: 0, can_cancel: false })
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([done]))
+    const { client } = mount(SLOT)
+    await flush()
+    const composer = document.body.appendChild(document.createElement('textarea'))
+    try {
+      act(() => { screen.getByTestId('background-tasks-hide').focus() })
+      // A new task starts: the collapsed bar draws no Hide at all.
+      act(() => { applyBackgroundTaskMessage(client, 'background_task_update', { slot: SLOT, task: rec({ id: 'toolu_2', tool_call_id: 'toolu_2', can_cancel: false }) }) })
+      await flush()
+      expect(screen.queryByTestId('background-tasks-hide')).toBeNull()
+      act(() => { composer.focus() })
+      act(() => { applyBackgroundTaskMessage(client, 'background_task_update', { slot: SLOT, task: rec({ id: 'toolu_2', tool_call_id: 'toolu_2', status: 'completed', ended_at: '2026-12-16T10:09:50Z', exit_code: 0, can_cancel: false }) }) })
+      await flush()
+      expect(screen.getByTestId('background-tasks-hide')).toBeTruthy()
+      expect(document.activeElement).toBe(composer)
+    } finally {
+      composer.remove()
+    }
+  })
+
   it('Show in chat in the side panel undoes Hide, and shows only while the bar is hidden', async () => {
     vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
     const { store } = mount(SLOT, new QueryClient(), [], true, true)
@@ -118,6 +234,22 @@ describe('ActivityDock hide', () => {
     expect(screen.queryByTestId('background-tasks-show-in-chat')).toBeNull()
     // The panel closes, so the composer shows the bar at once.
     expect(store.getState().chat.activityOpen).toBe(false)
+  })
+
+  it('Show in chat also closes the host\'s own panel, which the store does not reach', async () => {
+    localStorage.setItem(dockHiddenKey(SLOT), JSON.stringify(['toolu_1']))
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    const onClose = vi.fn()
+    const client = new QueryClient()
+    const store = configureStore({ reducer: { chat: chatReducer, dashboard: dashboardReducer, notifications: notificationsReducer }, preloadedState: { chat: chatReducer(undefined, setActiveSlot(SLOT)) } })
+    render(<QueryClientProvider client={client}><Provider store={store}><BackgroundTasksPanel slot={SLOT} onClose={onClose} /></Provider></QueryClientProvider>)
+    await flush()
+    act(() => { store.dispatch(openActivityPanel()) })
+    fireEvent.click(screen.getByTestId('background-tasks-show-in-chat'))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    // The host's close alone: the chat page's own close toggles the store's flag,
+    // so closing it here as well would reopen the panel.
+    expect(store.getState().chat.activityOpen).toBe(true)
   })
 
   it('offers no Show in chat in Focus mode, where it could not bring the bar back, and offers it again after', async () => {
@@ -283,7 +415,10 @@ describe('ActivityDock hide', () => {
 
   it('keeps each chat\'s Stop failure when the other chat\'s Stop fails too', async () => {
     const fails: ((e: Error) => void)[] = []
-    vi.mocked(api.backgroundTaskCancel).mockImplementation(() => new Promise((_, reject) => { fails.push(reject) }) as never)
+    const failing = () => new Promise((_, reject) => { fails.push(reject) }) as never
+    // Stop all is one cancel-all call; a row's Stop is one task's cancel.
+    vi.mocked(api.backgroundTaskCancelAll).mockImplementation(failing)
+    vi.mocked(api.backgroundTaskCancel).mockImplementation(failing)
     vi.mocked(api.backgroundTasks).mockImplementation(async (slot: string) => list([rec({ slot })], slot))
     const { switchTo } = mount(SLOT)
     await flush()
@@ -301,23 +436,25 @@ describe('ActivityDock hide', () => {
     expect(screen.getByTestId('background-tasks-stop-error')).toBeTruthy()
   })
 
-  it('a Stop all queued offline still stops the tasks it was pressed for', async () => {
+  it('a Stop all pressed offline is sent at once, never held to replay after the reconnect', async () => {
+    // `all: true` replayed later would also stop a task that started after the press.
     vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    vi.mocked(api.backgroundTaskCancelAll).mockRejectedValue(new TypeError('Failed to fetch'))
     const { switchTo } = mount(SLOT)
     await flush()
     act(() => { onlineManager.setOnline(false) })
     try {
       fireEvent.click(screen.getByTestId('background-tasks-stop-all'))
       await flush()
-      expect(api.backgroundTaskCancel).not.toHaveBeenCalled()
-      // The side panel opens on Background tasks: the dock lists no task now.
+      expect(api.backgroundTaskCancelAll).toHaveBeenCalledTimes(1)
+      expect(screen.getByTestId('background-tasks-stop-error')).toBeTruthy()
       switchTo(SLOT, false)
       await flush()
     } finally {
       act(() => { onlineManager.setOnline(true) })
     }
     await flush()
-    expect(api.backgroundTaskCancel).toHaveBeenCalledWith(SLOT, 'toolu_1')
+    expect(api.backgroundTaskCancelAll).toHaveBeenCalledTimes(1)
   })
 
   it('is hidden in Focus mode, and shows again when Focus mode ends', async () => {

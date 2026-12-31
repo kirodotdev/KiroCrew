@@ -33,6 +33,7 @@ check (:meth:`FrameOps.coverage`) reach it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -212,6 +213,202 @@ async def enable_auto_attach(relay: Any, session_id: str) -> None:
         await relay.send("Target.setAutoAttach", params, session_id)
 
 
+def _cuts() -> Any:
+    """``credential_cut``, imported on use: every chat's helper server loads this module,
+    and none of them cuts."""
+    from kiro_crew import credential_cut
+
+    return credential_cut
+
+
+class LongText:
+    """A page text over its cap, as the walker sends it (``cut`` in ``snapshot_walker.js``).
+
+    Not a string, so nothing sends it as it is: :func:`cut_text` turns it into what a
+    decision request may hold, :func:`shown_text` into what the agent reads. Its own
+    text is the ellipsis alone, so a rendering that skips both shows nothing of it."""
+
+    __slots__ = ("head", "after")
+
+    def __init__(self, head: Any, after: Any) -> None:
+        self.head = head if isinstance(head, str) else ""
+        #: The text past the cap, or ``None`` when the walker had no room left for it.
+        self.after = after if isinstance(after, str) else None
+
+    def __repr__(self) -> str:
+        return str(_cuts().MARK)
+
+    def cut(self, folded: bool = False) -> str:
+        if self.after is None:
+            return str(self)
+        return str(_cuts().cut_field(self.head, self.after, folded))
+
+    def shown(self) -> str:
+        text, end = _cuts().rejoined(self.head, self.after or "")
+        return str(text[:end] + str(self))
+
+    def whole(self) -> str:
+        return str(_cuts().rejoined(self.head, self.after or "")[0])
+
+
+#: The one field of a walker answer whose keys the agent chose: a ``read`` answer under
+#: each probe's name. No name in it says what its value is.
+READ_FIELD = "read"
+
+
+def _long_texts(value: Any, named: bool = False) -> Any:
+    """A walker answer with each long field as a :class:`LongText`. The answers of a
+    ``read`` (*named*) are decoded one by one, whatever the agent called them."""
+    if isinstance(value, dict):
+        if "cutHead" in value and not named:
+            return LongText(value["cutHead"], value.get("cutAfter"))
+        return {k: _long_texts(v, k == READ_FIELD and not named) for k, v in value.items()}
+    return [_long_texts(v) for v in value] if isinstance(value, list) else value
+
+
+def _each_long(value: Any, turn: Callable[[LongText], str]) -> Any:
+    if isinstance(value, LongText):
+        return turn(value)
+    if isinstance(value, dict):
+        return {k: _each_long(v, turn) for k, v in value.items()}
+    return [_each_long(v, turn) for v in value] if isinstance(value, list) else value
+
+
+def shown_text(value: Any) -> Any:
+    """*value* as the agent reads it: a long field is its first characters, as the page
+    wrote them. That can end inside a credential, so no decision request holds it."""
+    return _each_long(value, LongText.shown)
+
+
+def whole_text(value: Any) -> Any:
+    """*value* with all the walker sent of each long field: to look a text up in this
+    process, never to show or send."""
+    return _each_long(value, LongText.whole)
+
+
+#: The fields whose white space the page or its browser folds to single spaces: an
+#: element's name (``snapshot_walker.js`` ``labelText``), a dropdown's option and what it
+#: holds, the page's title.
+FOLDED_FIELDS = ("name", "label", "value", "title")
+
+
+#: What :func:`cut_text` may spend on one page read: characters the detector is given, each
+#: reading of a text counted. About 0.5 s on a plain machine. A text past it is left out of
+#: the request, never sent unread.
+SCAN_CHARS = 600_000
+
+
+class Scans:
+    """What is left of :data:`SCAN_CHARS` for one page read."""
+
+    def __init__(self) -> None:
+        self.left = SCAN_CHARS
+
+    def take(self, chars: int) -> bool:
+        if chars > self.left:
+            return False
+        self.left -= chars
+        return True
+
+
+async def cut_text(value: Any, scans: Scans | None = None) -> Any:
+    """*value* as a decision request may hold it: a long field is cut where no credential
+    is parted (``credential_cut.cut_field``), and in a folded field a key is replaced
+    that the fold hides (``credential_cut.without_folded_keys``), or that the words and
+    quotes a request puts around a name would (``without_unread_keys``). So whatever
+    carries the name after this carries no key the gate would miss. Off the event loop
+    when there is a text to read. *scans* is shared by the calls for one page read."""
+    folded: list[Any] = []
+    _each_folded(value, folded.append)
+    if folded or _holds_long(value):
+        return await asyncio.to_thread(_request_form, value, folded, scans or Scans())
+    return value
+
+
+def _request_form(value: Any, folded: list[Any], scans: Scans) -> Any:
+    cuts = _cuts()
+    #: The request form of each name, so that one a page repeats is read once.
+    forms: dict[Any, str] = {}
+    short = [t for t in dict.fromkeys(t for t in folded if isinstance(t, str))]
+    # One scan of three readings over all of them; then only those with a hit are read.
+    fits = [t for t in short if scans.take(3 * (len(t) + 2))]
+    held = cuts.texts_with_keys(fits, folded=True)
+    forms.update((t, cuts.well_formed(t)) for t in fits if t not in held)
+
+    def read(text: Any) -> str:
+        long = isinstance(text, LongText)
+        if long:
+            if text.after is None or not scans.take(3 * (len(text.head) + cuts.NEAR)):
+                return str(cuts.MARK)
+            settled = cuts.settled_cut(text.head, text.after)
+            if settled is not None:
+                return str(settled)
+        elif text not in held:
+            return str(cuts.MARK)
+        # The exact work: up to eight readings of the whole text.
+        if not scans.take(8 * len(text.whole() if long else text)):
+            return str(cuts.MARK)
+        text = text.cut(True) if long else cuts.without_folded_keys(cuts.well_formed(text))
+        return str(cuts.without_unread_keys(text, quoted=True))
+
+    def turn(text: Any) -> str:
+        key = (text.head, text.after) if isinstance(text, LongText) else text
+        if key not in forms:
+            forms[key] = read(text)
+        return forms[key]
+
+    return _each_long(_each_folded(value, turn), LongText.cut)
+
+
+def _each_folded(value: Any, turn: Callable[[Any], Any]) -> Any:
+    """*value* with *turn* of each text in one of the :data:`FOLDED_FIELDS`, which is no
+    name the agent gave a ``read``."""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if k in FOLDED_FIELDS and v and isinstance(v, (str, LongText)):
+                v = turn(v)
+            elif k != READ_FIELD:
+                v = _each_folded(v, turn)
+            out[k] = v
+        return out
+    return [_each_folded(v, turn) for v in value] if isinstance(value, list) else value
+
+
+def _holds_long(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(_holds_long(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_holds_long(v) for v in value)
+    return isinstance(value, LongText)
+
+
+async def walker_answer(value: Any, long: bool) -> Any:
+    """What a walker call answers: its long fields cut, or with *long* each one a
+    :class:`LongText`, for a caller that also shows them to the agent. A caller that
+    sends a folded field passes the answer through :func:`cut_text`."""
+    value = _long_texts(value)
+    if long or not _holds_long(value):
+        return value
+    return await asyncio.to_thread(_each_long, value, LongText.cut)
+
+
+#: The element that holds focus in ``this``, a document or a shadow root, as the walker's
+#: ``deepActive`` finds it: down through open shadow roots and same-origin frames, to a frame
+#: that document cannot read. ``null`` for one it reads, whose focus is its own. From a
+#: closed root it is any frame: no walker tells which document holds focus there.
+_FOCUS_JS = (
+    "function(){let a=this.activeElement;for(let i=0;a&&i<32;i++){"
+    "let d=a.shadowRoot;const f=this.nodeType===9&&['iframe','frame'].includes(a.localName);"
+    "if(!d&&f)d=a.contentDocument;"
+    "const next=d&&d.activeElement;if(!next)break;a=next;}"
+    "return a&&this.nodeType===9&&['iframe','frame'].includes(a.localName)&&a.contentDocument"
+    "?null:a;}"
+)
+#: Most closed shadow roots, one in another, followed to the element that holds focus.
+FOCUS_ROOTS_CAP = 32
+
+
 class FrameOps:
     """What ``ops.py`` asks of the cross-origin frames of the stream's tab."""
 
@@ -237,9 +434,13 @@ class FrameOps:
             return None
         return (out.get("result") or {}).get("value")
 
-    async def _walker(self, where: tuple[str, int | None], method: str, *args: Any) -> Any:
+    async def _walker(
+        self, where: tuple[str, int | None], method: str, *args: Any, long: bool = False
+    ) -> Any:
         rendered = ", ".join(json.dumps(a) for a in args)
-        return await self._eval(where, f"{self.walker}.{method}({rendered})")
+        return await walker_answer(
+            await self._eval(where, f"{self.walker}.{method}({rendered})"), long
+        )
 
     async def _children(self) -> dict[str, str]:
         """``{frame id: url}`` of the frames directly under the tab's top frame."""
@@ -281,14 +482,18 @@ class FrameOps:
             if frame_id not in await self._children():
                 self.registry.local.discard(frame_id)
                 return None
-            made = await self._send(
-                "Page.createIsolatedWorld",
-                {"frameId": frame_id, "worldName": WALKER_WORLD, "grantUniveralAccess": False},
-                self.top,
-            )
+            return await self._local_world(frame_id)
         except Exception:  # noqa: BLE001 - mid-navigation: unreadable this time
             return None
-        ctx = made.get("executionContextId")
+
+    async def _local_world(self, frame_id: str) -> tuple[str, int | None] | None:
+        """The walker's isolated world of *frame_id*, a frame in the tab's own process."""
+        if self.registry.session_of(frame_id):
+            return None
+        params = {"frameId": frame_id, "worldName": WALKER_WORLD, "grantUniveralAccess": False}
+        ctx = (await self._send("Page.createIsolatedWorld", params, self.top)).get(
+            "executionContextId"
+        )
         return (self.top, ctx) if isinstance(ctx, int) else None
 
     async def owner_origin_box(
@@ -400,6 +605,62 @@ class FrameOps:
             raise RuntimeError("no isolated world was created")
         return ctx
 
+    async def _node(self, sid: str, obj: Any) -> dict[str, Any]:
+        """The browser's own account of the element *obj* holds, its shadow roots included."""
+        params = {"objectId": obj, "pierce": True}
+        try:
+            return (await self._send("DOM.describeNode", params, sid)).get("node") or {}
+        finally:
+            await self._send("Runtime.releaseObject", {"objectId": obj}, sid)
+
+    async def _frame_id(self, expression: str, where: tuple[str, int | None]) -> str | None:
+        """The frame id of the element *expression* gives *where*: ``None`` for no element,
+        ``""`` for one that is no frame. The browser names it."""
+        params = {"expression": expression, "contextId": where[1]}
+        found = await self._send("Runtime.evaluate", params, where[0])
+        obj = (found.get("result") or {}).get("objectId")
+        return str((await self._node(where[0], obj)).get("frameId") or "") if obj else None
+
+    async def focus_frame(self, where: tuple[str, int | None] | None = None) -> str:
+        """The frame that holds focus in the document *where* (the tab's own), or ``""``
+        when that document does. A closed shadow root, which reads as its host to any
+        script, is followed by the browser's node of it."""
+        sid, ctx = where or (self.top, await self._top_world())
+        params = {"expression": f"({_FOCUS_JS}).call(document)", "contextId": ctx}
+        found = await self._send("Runtime.evaluate", params, sid)
+        for _ in range(FOCUS_ROOTS_CAP):
+            obj = (found.get("result") or {}).get("objectId")
+            if not obj:
+                return ""
+            node = await self._node(sid, obj)
+            if node.get("frameId"):
+                return str(node["frameId"])
+            roots = node.get("shadowRoots") or []
+            closed = [r for r in roots if r.get("shadowRootType") == "closed"]
+            if not closed:
+                return ""
+            at = {"backendNodeId": closed[0].get("backendNodeId"), "executionContextId": ctx}
+            root = (await self._send("DOM.resolveNode", at, sid)).get("object") or {}
+            held = {"objectId": root.get("objectId")}
+            try:
+                call = {**held, "functionDeclaration": _FOCUS_JS}
+                found = await self._send("Runtime.callFunctionOn", call, sid)
+            finally:
+                await self._send("Runtime.releaseObject", held, sid)
+        raise RuntimeError("focus: too many closed roots")
+
+    async def _url_in(self, sid: str, frame_id: str) -> str:
+        """The committed URL of *frame_id*, at any depth of the document of *sid*."""
+        own = next((s for f, s, _p in self.registry.all_sessions() if f == frame_id), "")
+        if own:
+            return await self.frame_url(frame_id, (own, None))
+        trees = [(await self._send("Page.getFrameTree", {}, sid)).get("frameTree") or {}]
+        for tree in trees:
+            if (tree.get("frame") or {}).get("id") == frame_id:
+                return str(tree["frame"].get("url") or "")
+            trees += tree.get("childFrames") or []
+        return ""
+
     async def slot_frames(self, count: int) -> list[str]:
         """The frame id behind each of the walker's ``slot`` nodes ('' when unknown)."""
         out: list[str] = []
@@ -412,21 +673,8 @@ class FrameOps:
             try:
                 if world is None:
                     raise RuntimeError("no walker world")
-                found = await self._send(
-                    "Runtime.evaluate",
-                    {
-                        "expression": f"(window.__kcFrameSlots || [])[{i}] || null",
-                        "contextId": world,
-                    },
-                    self.top,
-                )
-                obj = (found.get("result") or {}).get("objectId")
-                if obj:
-                    try:
-                        desc = await self._send("DOM.describeNode", {"objectId": obj}, self.top)
-                        frame_id = str((desc.get("node") or {}).get("frameId") or "")
-                    finally:
-                        await self._send("Runtime.releaseObject", {"objectId": obj}, self.top)
+                slot = f"(window.__kcFrameSlots || [])[{i}] || null"
+                frame_id = await self._frame_id(slot, (self.top, world)) or ""
             except Exception:  # noqa: BLE001 - one unreadable slot stays unread
                 frame_id = ""
             out.append(frame_id)
@@ -450,8 +698,29 @@ class FrameOps:
         except Exception:  # noqa: BLE001 - unknown URLs fail the caller's gate closed
             return ""
 
+    def frame_of(self, tag: int) -> str:
+        return self.registry.frame_of(tag)
+
     async def url_for_ref(self, tag: int) -> str:
         return await self.url(self.registry.frame_of(tag))
+
+    async def held(self, frame_id: str) -> bool:
+        """Whether *frame_id* is now part of what a secret field of the page around it holds:
+        only that page can tell, so its walker is asked. Unknown is yes."""
+        try:
+            owner = await self._send("DOM.getFrameOwner", {"frameId": frame_id}, self.top)
+            node = {"backendNodeId": owner.get("backendNodeId")}
+            at = {**node, "executionContextId": await self._top_world()}
+            held = (await self._send("DOM.resolveNode", at, self.top))["object"]["objectId"]
+            asks = f"function () {{ return {self.walker}.holdsFrame(this); }}"
+            call = {"objectId": held, "functionDeclaration": asks, "returnByValue": True}
+            try:
+                out = await self._send("Runtime.callFunctionOn", call, self.top)
+            finally:
+                await self._send("Runtime.releaseObject", {"objectId": held}, self.top)
+        except Exception:  # noqa: BLE001 - it could not be told
+            return True
+        return (out.get("result") or {}).get("value") is not False
 
     async def outline(self, frame_id: str, budget: int) -> tuple[int, str, list[Any]] | None:
         """``(tag, url, nodes)`` of one frame, its refs already ``f<tag>``-prefixed."""
@@ -464,7 +733,7 @@ class FrameOps:
             if where is None:
                 return None
             url = await self.frame_url(frame_id, where)
-            data = await self._walker(where, "snapshot", budget)
+            data = await self._walker(where, "snapshot", budget, long=True)
         except Exception:  # noqa: BLE001 - the frame navigated or went away
             return None
         if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
@@ -483,48 +752,38 @@ class FrameOps:
             nodes.append(n)
         return tag, url, nodes
 
-    async def focused(self) -> dict[str, Any] | None:
+    async def focused(self, url_allowed: Callable[[str], Awaitable[bool]]) -> dict[str, Any] | None:
         """The focused field inside the child frame that holds focus, or ``None``.
 
         WHICH frame holds focus is read from the browser, not from any frame's
-        script: the top document's ``activeElement`` in an isolated world (page
+        script: :data:`_FOCUS_JS` in an isolated world of the top document (page
         script cannot patch it there), then ``DOM.describeNode`` for its frame id.
-        Only that frame is asked what its field is; ``None`` when it is not one
-        we read (a child session, or a same-process frame :meth:`adopt` took).
+        Only that frame is asked what its field is; ``None`` when it cannot be read, when
+        focus is in a frame nested in it, or when its committed URL does not pass
+        *url_allowed*, however it was read before: a frame can have moved since. The URL is
+        judged before anything is asked of the frame and again after it answered.
+        ``{"focused": False}`` where all that passed and no field in the frame has focus:
+        its page does.
         """
         try:
-            tree = await self._send("Page.getFrameTree", {}, self.top)
-            top_id = str(((tree.get("frameTree") or {}).get("frame") or {}).get("id") or "")
-            made = await self._send(
-                "Page.createIsolatedWorld",
-                {"frameId": top_id, "worldName": "kirocrew_frames", "grantUniveralAccess": False},
-                self.top,
-            )
-            found = await self._send(
-                "Runtime.evaluate",
-                {
-                    "expression": "document.activeElement",
-                    "contextId": made.get("executionContextId"),
-                },
-                self.top,
-            )
-            obj = (found.get("result") or {}).get("objectId")
-            if not obj:
+            frame_id = await self.focus_frame()
+            if not frame_id or not await url_allowed(await self._url_in(self.top, frame_id)):
                 return None
-            try:
-                desc = await self._send("DOM.describeNode", {"objectId": obj}, self.top)
-            finally:
-                await self._send("Runtime.releaseObject", {"objectId": obj}, self.top)
-            frame_id = str((desc.get("node") or {}).get("frameId") or "")
-            where = await self.where(frame_id) if frame_id else None
+            # One the outline left out, or in the page's own frame, is read here only.
+            where = await self.where(frame_id) or await self._local_world(frame_id)
             if where is None:
                 return None
             active = await self._walker(where, "activeField")
+            # What was inspected still holds focus, itself, and still shows an allowed page.
+            if await self.focus_frame(where) or await self.focus_frame() != frame_id:
+                return None
+            if not await url_allowed(await self._url_in(self.top, frame_id)):
+                return None
         except Exception:  # noqa: BLE001 - unreadable: the caller fails closed
             return None
-        if not isinstance(active, dict) or not active.get("focused") or active.get("frame"):
-            return None  # nothing focused there, or deeper than we read
-        return active
+        if not isinstance(active, dict) or active.get("frame"):
+            return None
+        return {**active, "at": frame_id}
 
     async def _isolated(self, sid: str) -> int | None:
         """An isolated world on the root frame of child session *sid*, or ``None``."""

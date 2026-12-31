@@ -127,11 +127,8 @@ async def _handle_slash_command(
         "!channel": _bang_channel,
         "!title": _bang_title,
         "!trust": _bang_trust,
+        "!jobs": _bang_jobs,
     }.get(cmd)
-    # Behind the preview: while it is off, ``!jobs`` is the unknown command it was. Read
-    # only for ``!jobs``, so no other command reads the config.
-    if handler is None and cmd == "!jobs" and _jobs_command_on():
-        handler = _bang_jobs
     if handler is not None:
         return await handler(
             cmd_text,
@@ -191,7 +188,7 @@ async def _bang_trust(
     return ""
 
 
-# ── !jobs / !jobs stop <id> / !jobs stop all (kas_background_jobs preview) ──
+# ── !jobs / !jobs stop <id> / !jobs stop all ──
 async def _bang_jobs(
     cmd_text: str,
     slack: SlackClientOps,
@@ -1500,6 +1497,13 @@ async def _handle_compact_command(
     session_key: str,
 ) -> None:
     """Trigger in-place ACP ``/compact`` on the current thread's session."""
+    # Read here, not off the handler module: these two belong to the one function
+    # every channel sends a ``/compact`` through.
+    from kiro_crew.messaging.commands import (
+        keeps_session_on_unhelpful_compaction,
+        start_compaction,
+    )
+
     # Atomically take the turn semaphore for the WHOLE compaction, or refuse.
     # Slack dispatches each message as its own task (asyncio.create_task), so a
     # bare get_provider() + compact() would race a normal turn that holds the
@@ -1579,7 +1583,7 @@ async def _handle_compact_command(
             # emitted async after end_turn — it must NOT be nested inside
             # another timeout, or the graceful "timed out" branch is
             # unreachable and a slow-but-healthy session gets destroyed.
-            await asyncio.wait_for(provider.compact(), timeout=120)
+            await start_compaction(provider)
             cr = await provider.wait_for_compaction(timeout=sessions.compact_wait_budget_secs())
             if cr["type"] == "completed":
                 # ``summary`` is model-facing compacted context, not a
@@ -1605,14 +1609,17 @@ async def _handle_compact_command(
             # full ``destroy`` would fork this thread into a fresh session with
             # none of its context. Housekeeping never unlinks (see
             # ``SessionMap.prune`` and ``SessionManager._recycle_held``).
-            try:
-                await sessions.discard_conversation(session_key)
-            except Exception:
-                logger.warning(
-                    "Failed to discard conversation %s after compact failure",
-                    session_key,
-                    exc_info=True,
-                )
+            # Not on a backend that keeps its session: ``start_compaction`` ended
+            # the turn, so nothing is wedged and the conversation stays.
+            if not keeps_session_on_unhelpful_compaction(provider):
+                try:
+                    await sessions.discard_conversation(session_key)
+                except Exception:
+                    logger.warning(
+                        "Failed to discard conversation %s after compact failure",
+                        session_key,
+                        exc_info=True,
+                    )
             sel().log_tool_invocation(
                 session_key=session_key,
                 source="slack",
@@ -1737,17 +1744,10 @@ async def _handle_run_command(
     return await task_command_reply(text, runner, session_key=session_key)
 
 
-def _jobs_command_on() -> bool:
-    """Whether ``!jobs`` is a command: only while the ``kas_background_jobs`` preview is on."""
-    from kiro_crew.agent_sdk import background_tasks as _bt
-
-    return _bt.preview_on()
-
-
 def _is_jobs_command(text: str) -> bool:
-    """Whether *text* is ``!jobs`` (after an optional leading bot mention) while it is on."""
+    """Whether *text* is ``!jobs`` (after an optional leading bot mention)."""
     word = _message_command_text(text).split()[:1]
-    return [w.lower() for w in word] == ["!jobs"] and _jobs_command_on()
+    return [w.lower() for w in word] == ["!jobs"]
 
 
 async def _route_bang_command(
@@ -1774,14 +1774,12 @@ async def _route_bang_command(
     # a code channel's (slack.shared_access). Judged on the key the command acts on
     # and the thread's owner, and dropped if the owner changes while judging.
     _word = cmd_text.split()[:1]
-    # ``!jobs`` stops what the thread's turns started, so it is judged as ``!stop``. The
-    # preview is read only for ``!jobs``, so no other command reads the config.
-    _jobs_on = [w.lower() for w in _word] == ["!jobs"] and _jobs_command_on()
+    # ``!jobs`` stops what the thread's turns started, so it is judged as ``!stop``.
     if is_shared_listed(user_id) and [w.lower() for w in _word] in (
         ["!compact"],
         ["!stop"],
         ["!title"],
-        *([["!jobs"]] if _jobs_on else []),
+        ["!jobs"],
     ):
         _owner = sessions.get_session_for_thread(reply_ts) if sessions is not None else None
         for _key in {session_key, str(_owner or "")}:
@@ -1853,9 +1851,7 @@ async def _route_bang_command(
         from kiro_crew.slack import shared_channel_agent
 
         _cmd_word = cmd_text.split()[0].lower()
-        if _cmd_word in ("!dashboard", "!stop", "!title", "!bot", "!conductor", "!trust") or (
-            _cmd_word == "!jobs" and _jobs_on
-        ):
+        if _cmd_word in ("!dashboard", "!stop", "!title", "!bot", "!conductor", "!trust", "!jobs"):
             if (is_owner(user_id) or is_allowed_user(user_id) or is_shared_user(user_id)) and not (
                 _cmd_word == "!dashboard" and is_shared_listed(user_id)
             ):

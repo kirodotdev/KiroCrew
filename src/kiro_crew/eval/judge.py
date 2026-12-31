@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -50,7 +51,21 @@ Respond with ONLY a JSON object: {{"score": <1-5>, "reason": "<brief explanation
 _JSON_DECODER = json.JSONDecoder()
 
 
-def _verdict_object(raw: str) -> dict[str, Any]:
+def _json_objects(text: str) -> list[dict[str, Any]]:
+    """Every JSON object that starts at a ``{`` in *text*, nested ones included."""
+    objects: list[dict[str, Any]] = []
+    for i, ch in enumerate(text):
+        if ch == "{":
+            try:
+                value, _ = _JSON_DECODER.raw_decode(text, i)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(value, dict):
+                objects.append(value)
+    return objects
+
+
+def _verdict_object(raw: str, quoted: str) -> dict[str, Any]:
     """Return the judge's verdict: the one top-level JSON object in *raw* holding a score.
 
     Prose around the verdict may hold braces of its own (``the {fruit}``, an
@@ -65,8 +80,15 @@ def _verdict_object(raw: str) -> dict[str, Any]:
     ``llm_helpers._extract_json_of_type`` is not used here because it retries at
     every brace and so would take a wrapper's inner object. Raises ``ValueError``
     when no such object exists or two different ones do.
+
+    An object equal to one inside *quoted* (the answer under test) is the
+    judge repeating it, not ruling on it, so it is skipped. A reply holding such a
+    copy next to a different score object is ambiguous (the copy may be the
+    verdict), so it is refused rather than read as the other object.
     """
+    skip = _json_objects(quoted)
     found: list[dict[str, Any]] = []
+    copied = False
     open_prose_braces = 0
     in_string = False
     i = raw.index("{")
@@ -88,11 +110,14 @@ def _verdict_object(raw: str) -> dict[str, Any]:
                 open_prose_braces += 1
             else:
                 if not open_prose_braces and isinstance(value, dict) and "score" in value:
-                    found.append(value)
+                    if value in skip:
+                        copied = True
+                    else:
+                        found.append(value)
                 i = end
                 continue
         i += 1
-    if not found or any(candidate != found[0] for candidate in found[1:]):
+    if not found or copied or any(candidate != found[0] for candidate in found[1:]):
         raise ValueError("no single JSON object holds a score")
     return found[0]
 
@@ -168,12 +193,18 @@ class LLMJudge:
 
         raw = strip_steering_markers("".join(chunks))
         try:
-            data = _verdict_object(raw)
+            data = _verdict_object(raw, assistant_msg)
             reason = data.get("reason")
             # Always text: the caller redacts the reason after recording the
             # verdict, and a null or non-string reason would fail that step.
             reason = "" if reason is None else str(reason)
-            return JudgeVerdict(score=float(data["score"]), reason=reason)
-        except (ValueError, KeyError):
-            logger.warning("Judge returned unparseable response: %s", raw[:200])
+            score = float(data["score"])
+            # The prompt asks for 1-5; a finite score outside it would pass any threshold.
+            if not math.isfinite(score) or not 1 <= score <= 5:
+                raise ValueError("score outside 1-5")
+            return JudgeVerdict(score=score, reason=reason)
+        except (ValueError, KeyError, TypeError, OverflowError):
+            # The reply itself stays out of the log: it can hold scenario text, and
+            # the caller redacts only the verdict's reason.
+            logger.warning("Judge returned an unparseable response (%d chars)", len(raw))
             return JudgeVerdict(score=0, reason=f"parse_error: {raw[:100]}")

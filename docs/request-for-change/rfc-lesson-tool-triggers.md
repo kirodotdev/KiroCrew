@@ -159,7 +159,9 @@ An optional `trigger` object on the lesson value:
   same `match` kinds, applied to the string form of that argument. On an
   argument other than a shell call's `command`, `prefix` also meets text that
   starts with `value`, so `src/generated/` meets the path
-  `src/generated/models.py`.
+  `src/generated/models.py`. A `value` of several commands meets such an
+  argument only that way, since `;` and `&` can be part of a path:
+  `reports/Q1; draft/notes.md` does not meet `reports/Q1 & draft/notes.md`.
 - There is no `action` key: every trigger warns.
 - Validation at every writer (`learn_add`, `learn_update`, the Lessons table, CLI
   `kirocrew learn`): unknown keys refused.

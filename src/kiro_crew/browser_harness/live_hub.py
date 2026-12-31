@@ -17,6 +17,7 @@ built. The hub imports nothing from the dashboard; the dashboard binds itself in
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import math
 import re
@@ -118,6 +119,10 @@ class Step:
     loop: bool = False
 
 
+#: The numbers of :attr:`LiveSession.acts`.
+_ACTS = itertools.count(1)
+
+
 @dataclass
 class LiveSession:
     """Everything the card shows for one session, plus the stream feeding it."""
@@ -144,6 +149,9 @@ class LiveSession:
     #: reloaded tab restores the turn's own times, not the time it reconnected.
     started_ms: int = 0
     ended_ms: int = 0
+    #: Another number once anything used this session's browser: the agent, an app or
+    #: the person (:meth:`LiveHub.page_used`). No two sessions ever share one.
+    acts: int = field(default_factory=lambda: next(_ACTS))
     #: The turn ended while the person held the browser: ``release`` folds the card.
     fold_on_release: bool = False
     #: The turn the person's claim was taken in, and when the card last showed it
@@ -271,6 +279,9 @@ class LiveSession:
     #: Where the cursor drawn over the live view points (:meth:`LiveHub.aim`):
     #: ``{"x", "y", "label", "seq"}`` in viewport CSS px, or ``None`` before any aim.
     aim: dict[str, Any] | None = None
+    #: The chat is a read-only app's own (``permissions.browserReadOnly``): the card
+    #: offers no control that hands the tab to the person (the routes refuse them).
+    read_only: bool = False
 
     @property
     def relay(self) -> Relay | None:
@@ -362,6 +373,7 @@ def live_event(sess: LiveSession) -> dict[str, Any]:
         "ended_at_ms": int(sess.ended_ms),
         # Only once something aimed: older readers see the fields they always had.
         **({"aim": dict(sess.aim)} if sess.aim is not None else {}),
+        **({"read_only": True} if sess.read_only else {}),
     }
 
 
@@ -974,6 +986,23 @@ class LiveHub:
         sess.op_task = task
         sess.op_interrupted = False
 
+    def page_used(self, session_key: str) -> None:
+        """Something is about to run on this session's page. A read counts too: a new
+        document starts its refs over, and a snapshot of it hands them out again."""
+        self._session(session_key).acts = next(_ACTS)
+
+    def page_mark(self, session_key: str) -> str:
+        """Names what this session's browser shows, or ``""`` when it has none or the
+        person drives it now.
+
+        The same while nothing ran there since: under one mark ``e5`` is the element the
+        click was asked on, or, once the page dropped it, none (``ref_stale``).
+        """
+        sess = self._sessions.get(session_key)
+        if sess is None or not sess.target_id or sess.lock.held():
+            return ""
+        return f"{sess.acts}:{sess.target_id}:{sess.url}"
+
     def op_finished(self, session_key: str) -> bool:
         """The route left the fence. Returns whether a claim interrupted the op."""
         sess = self._session(session_key)
@@ -1037,6 +1066,10 @@ class LiveHub:
         sess = self._session(session_key)
         sess.context = context
         sess.bound_relay = relay
+
+    def set_read_only(self, session_key: str, read_only: bool) -> None:
+        """Mark the session as a read-only app's own; the next event carries it."""
+        self._session(session_key).read_only = read_only
 
     def bound_relay(self, session_key: str) -> Any:
         """The relay the session's isolated op is pinned to, or ``None``."""
@@ -1283,6 +1316,7 @@ class LiveHub:
         sess.hold_handed_back = False
         sess.claim_turn = sess.turn_id
         sess.seen_at = self._clock()
+        sess.acts = next(_ACTS)
         sess.run = RunCount()
         sess.released.clear()
         task = sess.op_task

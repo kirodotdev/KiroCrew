@@ -93,6 +93,8 @@ POOL_DECISIONS: frozenset[str] = frozenset(
         "bypass_resume",
         "bypass_stateless",
         "bypass_member",
+        "bypass_desktop_agent",
+        "bypass_one_turn",
         "bypass_app_launch",
         "bypass_restricted_context",
         "bypass_member_context",
@@ -110,6 +112,7 @@ POOL_DECISIONS: frozenset[str] = frozenset(
         "bypass_kas_jobs",
         "bypass_model_at_launch",
         "bypass_required_run",
+        "bypass_sandbox_floor",
         "disabled",
         "other",
     }
@@ -285,11 +288,13 @@ _POST_COMPACT_RESET_PCT = 95.0
 
 
 class _CompactCallback(Protocol):
-    # Mirrors ``session_compaction.CompactCallback`` exactly, including ``outcome``:
-    # this facade re-declares the shape so callers need not import the coordinator,
-    # and a narrower copy here makes the two disagree about what a registration must
-    # accept. ``outcome`` says WHICH arm ran (compacted or recycled): both count as
-    # ``success``, and a surface must not announce a summary after a recycle.
+    # Mirrors ``session_compaction.CompactCallback`` exactly, including ``outcome``
+    # and ``method``: this facade re-declares the shape so callers need not import
+    # the coordinator, and a narrower copy here makes the two disagree about what a
+    # registration must accept. ``outcome`` says WHICH arm ran (compacted or
+    # recycled): both count as ``success``, and a surface must not announce a
+    # summary after a recycle. ``method`` names the compaction method that ran (a
+    # rotation or ``native``), which the notice needs for the same reason.
     async def __call__(  # noqa: E704
         self,
         key: str,
@@ -297,6 +302,7 @@ class _CompactCallback(Protocol):
         *,
         success: bool,
         outcome: str = COMPACT_OUTCOME_COMPACTED,
+        method: str,
     ) -> None: ...
 
 
@@ -337,6 +343,9 @@ def _opt_out_key(key: str) -> str:
 # Background session recycle thresholds (more aggressive than chat compaction)
 _BG_RECYCLE_PCT = 70.0  # recycle at 70% — well before overflow
 _BG_BLIND_RECYCLE_PROMPTS = 40  # unconditional backstop: recycle after 40 prompts
+# A new conversation starts on the live process after this many background prompts:
+# fewer resend less earlier text, more start fewer sessions.
+_BG_NEW_CONVERSATION_PROMPTS = 4
 
 # TTL (seconds) for the per-agent model resolution cache. Bounds how long a
 # stale resolution — especially the "auto" miss for an agent whose JSON is
@@ -344,7 +353,8 @@ _BG_BLIND_RECYCLE_PROMPTS = 40  # unconditional backstop: recycle after 40 promp
 # does not bump the agents-dir mtime.
 _AGENT_MODEL_CACHE_TTL = 30.0
 
-# Persistent session keys — never expired by idle cleanup
+# Persistent session keys: no RSS recycle, and no idle expiry except ``_bg`` where
+# it starts on first use (``session_parts.sweeps._idle_kept_keys``)
 _PERSISTENT_KEYS = frozenset({BACKGROUND_KEY, HEARTBEAT_KEY})
 
 
@@ -366,7 +376,10 @@ def _session_model(
     highest first: the crew's pin, the bound template's model (the user's
     ``templates.<name>.model``, else the template's pin), the app's
     ``apps.<name>.model`` (*app_name*), the global ``agent.model``, the
-    installed agent file. ``""`` and ``"auto"`` inherit at every tier.
+    installed agent file. ``""`` and ``"auto"`` inherit at every tier. A background
+    worker (``BACKGROUND_WORKER_AGENTS``) with no crew and no
+    ``templates.<name>.model`` that starts on ``claude_code`` takes
+    ``background_cc_model`` instead, never the chat model.
 
     ``crew_agent`` carries the allocation's explicit member identity, including
     "" for a literal template. The empty claim excludes a same-named member's
@@ -386,7 +399,13 @@ def _session_model(
 
     Blocking I/O (globs + reads ``~/.kiro/agents/*.json``): call in an executor.
     """
+    from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_CLAUDE_CODE, capabilities_for
     from kiro_crew.config.loader import resolve_effective_model
+    from kiro_crew.config.loader_config import template_model_pin
+    from kiro_crew.config.sections_agent_fields import (
+        BACKGROUND_WORKER_AGENTS,
+        background_cc_model,
+    )
     from kiro_crew.members import (
         is_crewmate_worker_session,
         is_member_session_key,
@@ -415,6 +434,15 @@ def _session_model(
         crew_name = _resolve_allocation_crew_identity(cfg, agent, crew_agent)
         if crew_name and crew_name in cfg.agents:
             model = resolve_effective_model(cfg, crew_name, app_name=app_name, backend=backend)
+        elif (
+            agent in BACKGROUND_WORKER_AGENTS
+            and capabilities_for(backend or cfg.agent.acp_backend).model_id_namespace
+            == MODEL_NAMESPACE_CLAUDE_CODE
+            and not template_model_pin(cfg, agent)
+        ):
+            # Background workers do not inherit the chat model, and Claude Code
+            # cannot resolve their spec's ``auto``: name the Background model.
+            model = background_cc_model(cfg.agent.resolve_model("background"))
         else:
             # No crew: the template tier is the agent this session launches,
             # never a crew that happens to share its name.

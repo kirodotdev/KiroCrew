@@ -89,6 +89,7 @@ class _StubConn:
         "describe_refusal",
         "oversized_server",
         "resource_holder",
+        "writer",
         "bound_agents",
         "attested_pids",
         "control_plane_target",
@@ -145,6 +146,9 @@ class _StubConn:
         #: the Register before an oversized one is dropped, so a holder is
         #: never taken for the session's own stub.
         self.resource_holder = False
+        #: The connection itself, so a holder of a dropped server can be hung up on
+        #: (``session_describe.close_holders``).
+        self.writer: Optional[asyncio.StreamWriter] = None
         #: The agents the owning gateway said this connection's session token
         #: runs stubs for (:func:`_token_agents`). Empty when nothing the gateway
         #: sent names the token, and then the Register's ``agent_name`` is not
@@ -969,16 +973,19 @@ async def _resolve_register_identity(
     #
     # ``peer_host_pids``, NOT ``indexed_pids``: the second factor has to be a
     # fact the registrant cannot author, and ``indexed_pids`` folds in the
-    # stub's self-reported ``ancestor_pids``. Those are fine for the claim INDEX
-    # (a claim only ever narrows to connections carrying its own token or none)
-    # and wrong for authentication.
+    # stub's self-reported ``ancestor_pids``. Those are wrong for authentication.
+    # The claim INDEX still holds them, so a claim re-targets a connection under a
+    # pid that connection only listed (a residual: docs/architecture/mcp.md, "The
+    # token narrows within a runtime").
     #
     # The ONE token ask sits after the last await before ``_conn_index_add``, so
     # a claim cannot bind between the answer and the index that lets it land.
     token_caller = facade._token_caller(stub_session_token, peer_host_pids, pid_start_ids)
     if token_caller is not None:
         caller = token_caller
-        logger.info(
+        # The routine path for every stub the gateway launches: DEBUG, because
+        # the mcp-gateway.connect row records the session this connection serves.
+        logger.debug(
             "stub %s resolved to the session its entry names (session_key=%s)",
             stub_uuid,
             token_caller.session_key,

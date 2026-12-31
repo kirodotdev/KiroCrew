@@ -134,7 +134,7 @@ language takes these edits, all in one commit:
 2. One entry in `SUPPORTED_LANGUAGES` (`src/i18n/languages.ts`).
 3. One line in `AUTHORED_CATALOGS` (`src/i18n/catalogs.ts`, the module that owns
    every static catalog import; `src/i18n/all.ts` is the eager entry that registers
-   them all up front, used by the catalog tests and the crew-companion / Mochi app
+   them all up front, used by the catalog tests and the Mochi app
    windows).
 4. One line in `AUTHORED_LOADERS` (`src/i18n/lazy.ts`, the browser entry `main.tsx`
    boots through, which loads a catalog on demand), and the code in

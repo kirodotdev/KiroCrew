@@ -46,7 +46,6 @@ _APP = AppRef(name="files", pid=7, bundle_id="files.exe", window_id=0x51, window
 _ORIGIN = (100.0, 50.0, 800.0, 600.0)
 _POINT = (150.0, 80.0)
 _E_FAIL = -2147467259
-_LIMIT = 200
 
 
 @dataclass(eq=False)
@@ -240,8 +239,8 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     return frozen
 
 
-def _hit(com: _FakeCom, point: "tuple[float, float]" = _POINT, limit: int = _LIMIT) -> Any:
-    answer = point_hit_windows.hit(_APP, point, origin=_ORIGIN, text_limit=limit)
+def _hit(com: _FakeCom, point: "tuple[float, float]" = _POINT) -> Any:
+    answer = point_hit_windows.hit(_APP, point, origin=_ORIGIN)
     assert com.leaked() == [] and com.faults == []
     return answer
 
@@ -391,11 +390,11 @@ class TestEveryNativeFailureRefusesByName:
 
 
 class TestTheAnswerIsInTheSnapshotsTerms:
-    def test_the_title_is_clipped_as_the_walk_clips_it(self, com: _FakeCom, clock: Any) -> None:
+    def test_the_title_is_the_name_as_the_walk_reads_it(self, com: _FakeCom, clock: Any) -> None:
         com.at = _chain(_Node("Button", "  Save the\r\nfile  "), _Node("Window"))
-        answer = _hit(com, limit=8)
+        answer = _hit(com)
         assert isinstance(answer, PointHit)
-        assert answer.title == S._text("  Save the\r\nfile  ", 8) == "Save the"
+        assert answer.title == S._text("  Save the\r\nfile  ") == "  Save the\r\nfile  "
 
     def test_the_frame_is_window_local(self, com: _FakeCom, clock: Any) -> None:
         com.at = _chain(_Node("Button", "Save", rect=(150.0, 80.0, 296.0, 24.0)), _Node("Window"))
@@ -455,11 +454,12 @@ class TestTheCheckAtThePress:
         self, com: _FakeCom, clock: Any
     ) -> None:
         """Both causes, both controls, and the measured recovery: on a fresh Edge window
-        the first point click was refused here, and the same click again pressed."""
+        the first point click was refused here, and the same click again pressed. The one
+        on top goes by its role: nothing around it was read that would tell a credential."""
         button, link = _Node("Button", "Overlay"), _Node("Hyperlink", "Docs")
         com.at = _chain(_Node("Text", "label"), button, _Node("Window"))
         assert self._confirm(com, com.mint("element", link)) == (
-            "the control under (150, 80) in 'files.exe' is now Button 'Overlay', not "
+            "the control under (150, 80) in 'files.exe' is now Button, not "
             "element 9 (Hyperlink 'Docs') that the point matched a moment ago: the window "
             "changed, or the app's hit test first answered another control, so nothing was "
             "sent. Click the same point again, or address the control by element_index"
@@ -474,7 +474,7 @@ class TestTheCheckAtThePress:
         com.at = _chain(row, _Node("Window"))
         answer = self._confirm(com, com.mint("element", other))
         assert answer != point_click.ERR_POINT_NOT_INDEXED.format(app=_APP.bundle_id, x=150, y=80)
-        assert "is now ListItem 'Row', not element 9" in answer
+        assert "is now ListItem, not element 9" in answer
 
     def test_an_unnamed_control_on_top_is_named_by_its_role(
         self, com: _FakeCom, clock: Any
@@ -527,7 +527,7 @@ class TestAWindowThatDoesNotAnswer:
         com.responds = False
         com.at = _chain(_Node("ListItem", "Row"), _Node("Window"))
         with pytest.raises(stuck_windows.WindowNotResponding) as refused:
-            point_hit_windows.hit(_APP, _POINT, origin=_ORIGIN, text_limit=_LIMIT)
+            point_hit_windows.hit(_APP, _POINT, origin=_ORIGIN)
         assert str(refused.value) == _NOT_RESPONDING
         assert com.calls == [] and com.caches == []
         assert _APP.window_id not in stuck_windows._held
@@ -535,7 +535,7 @@ class TestAWindowThatDoesNotAnswer:
     def test_a_hit_test_that_times_out_is_not_responding(self, com: _FakeCom, clock: Any) -> None:
         com.hit_hr = ffi.UIA_E_TIMEOUT
         with pytest.raises(stuck_windows.WindowNotResponding) as refused:
-            point_hit_windows.hit(_APP, _POINT, origin=_ORIGIN, text_limit=_LIMIT)
+            point_hit_windows.hit(_APP, _POINT, origin=_ORIGIN)
         assert str(refused.value) == _NOT_RESPONDING
         assert com.leaked() == [] and com.faults == []
 
@@ -548,7 +548,7 @@ class TestAWindowThatDoesNotAnswer:
             _Node("Window"),
         )
         with pytest.raises(stuck_windows.WindowNotResponding) as refused:
-            point_hit_windows.hit(_APP, _POINT, origin=_ORIGIN, text_limit=_LIMIT)
+            point_hit_windows.hit(_APP, _POINT, origin=_ORIGIN)
         assert str(refused.value) == _NOT_RESPONDING
         assert com.leaked() == [] and com.faults == []
 

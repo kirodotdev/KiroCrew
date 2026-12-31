@@ -2,7 +2,7 @@
 
 ``background_settle.stop_running(only=...)`` stops the one job a person names, and the
 routes in ``dashboard/handlers/run_background_jobs.py`` list a live run's jobs and stop
-one behind the gates of the run's own stop. With the preview off nothing is shown.
+one behind the gates of the run's own stop.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ KEY = "cron:nightly"
 class _Provider:
     def __init__(self) -> None:
         self.cancels: list[dict[str, Any]] = []
+        self.notes: list[str] = []
 
 
 @pytest.fixture
@@ -35,11 +36,14 @@ def provider(monkeypatch):
     p = _Provider()
 
     async def _job_call(prov, method, params, timeout):
-        assert prov is p and method == bt.METHOD_JOB_CANCEL
+        assert prov is p
+        if method == bt.METHOD_STEER:
+            p.notes.append(params["message"])
+            return {"queued": True}
+        assert method == bt.METHOD_JOB_CANCEL
         p.cancels.append(params)
         return {"results": [{"jobId": params["jobId"], "wasRunning": True, "confirmed": True}]}
 
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(bt, "provider_jobs_on", lambda prov: prov is p)
     monkeypatch.setattr(
         bt, "provider_session", lambda prov: (SID, bt.BACKEND_KAS) if prov is p else ("", "")
@@ -172,18 +176,30 @@ def test_a_jobs_description_and_notice_reach_the_dashboard_redacted(held, cron_o
     assert secret not in (shown["notice"] or "")
 
 
-def test_with_the_preview_off_a_cron_run_lists_nothing_and_stops_nothing(
-    held, cron_open, monkeypatch
-):
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
-    state = _cron_state()
-    body = _json(
-        asyncio.run(routes.api_cron_background_jobs(_request(state, {"job_id": "nightly"})))
+def test_a_crew_api_schedules_run_lists_and_stops_its_sessions_jobs(provider, cron_open):
+    """A Crew API schedule runs as a dashboard turn on its own session: no tracked run
+    holds its key, so the tab reads the live session the key names."""
+    resp_key = "dashboard:resp-0f3a"
+    state = SimpleNamespace(
+        crons=SimpleNamespace(job_session_keys=lambda job_id: [resp_key]),
+        sessions=SimpleNamespace(get_provider=lambda key: provider if key == resp_key else None),
     )
-    assert body == {"enabled": False, "jobs": []}
-    match = {"job_id": "nightly", "task_id": "a"}
+    body = _json(asyncio.run(routes.api_cron_background_jobs(_request(state, {"job_id": "n"}))))
+    assert sorted(j["id"] for j in body["jobs"]) == ["a", "b", "c"]
+    match = {"job_id": "n", "task_id": "a"}
     resp = asyncio.run(routes.api_cron_background_job_stop(_request(state, match, "POST")))
-    assert resp.status == 409 and held.cancels == []
+    assert resp.status == 202 and provider.cancels == [{"jobId": "a"}]
+
+
+def test_an_untracked_cron_key_does_not_read_its_kept_session(provider, cron_open):
+    """An ordinary cron key not yet tracked (registered, not yet started) or a kept
+    session's next run lists nothing from the session: its earlier jobs are not its own."""
+    state = SimpleNamespace(
+        crons=SimpleNamespace(job_session_keys=lambda job_id: [KEY]),
+        sessions=SimpleNamespace(get_provider=lambda key: provider),
+    )
+    body = _json(asyncio.run(routes.api_cron_background_jobs(_request(state, {"job_id": "n"}))))
+    assert body["jobs"] == []
 
 
 @pytest.mark.parametrize(
@@ -211,11 +227,42 @@ def test_a_stop_the_engine_refuses_is_an_error_and_one_it_misses_is_pending(
         assert _json(resp)["code"] == "stop_refused"
 
 
-def test_a_cron_jobs_stop_stops_that_job_only(held, cron_open):
+@pytest.mark.parametrize("person", [True, False])
+def test_a_cron_jobs_stop_stops_that_job_only(held, cron_open, person):
     match = {"job_id": "nightly", "task_id": "a"}
-    resp = asyncio.run(routes.api_cron_background_job_stop(_request(_cron_state(), match, "POST")))
+    request = _request(_cron_state(), match, "POST")
+    request["is_dashboard_user"] = person
+    resp = asyncio.run(routes.api_cron_background_job_stop(request))
     assert resp.status == 202 and _json(resp) == {"task_id": "a", "confirmed": True}
     assert held.cancels == [{"jobId": "a"}]
+    # Only a person's own press is told to the run's agent as one.
+    assert [("(a)" in note, "A person stopped" in note) for note in held.notes] == (
+        [(True, True)] if person else []
+    )
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_stop_the_engine_took_but_did_not_confirm_is_not_said_to_have_failed(
+    held, cron_open, monkeypatch, named
+):
+    real = bt.provider_job_call
+
+    async def _took(prov, method, params, timeout):
+        # The engine waits up to 31 seconds for the job's end before it answers so.
+        assert timeout > 31 or method == bt.METHOD_STEER
+        answer = await real(prov, method, params, timeout)
+        for row in answer.get("results", []):
+            row["confirmed"] = False
+        return answer if named or "results" not in answer else {}
+
+    monkeypatch.setattr(bt, "provider_job_call", _took)
+    request = _request(_cron_state(), {"job_id": "nightly", "task_id": "a"}, "POST")
+    request["is_dashboard_user"] = True
+    resp = asyncio.run(routes.api_cron_background_job_stop(request))
+    assert resp.status == 202 and _json(resp) == {"task_id": "a", "confirmed": False}
+    # An answer that says nothing of the job is no acceptance.
+    assert len(held.notes) == 2 and ("accepted the stop" in held.notes[1]) is named
+    assert ("could not stop" in held.notes[1]) is not named
 
 
 @pytest.mark.parametrize(("task_id", "status"), [("c", 409), ("zz", 404)])
@@ -317,6 +364,33 @@ def test_a_finished_sub_agent_runs_id_reaches_no_later_runs_jobs(spawn_held, mon
     match = {"agent_id": "ab12", "task_id": "b"}
     resp = asyncio.run(routes.api_spawn_background_job_stop(_request(state, match, "POST")))
     assert resp.status == 404 and provider.cancels == []
+
+
+@pytest.mark.asyncio
+async def test_a_sub_agent_on_its_parents_shared_runtime_lists_its_jobs():
+    """A shared-runtime sub-agent runs on a bare ``AcpSessionProvider``, not an
+    ``AcpProvider`` (``subagent_manager.run_start``); its run still holds its jobs."""
+    from kiro_crew.acp.session_handle_agent_turns import KasJobsFrameQueue
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+
+    sid, key = "sid-shared-sub", "subagent:shared1"
+    provider = AcpSessionProvider.__new__(AcpSessionProvider)
+    watched: list[Any] = []
+    provider._handle = SimpleNamespace(
+        session_id=sid, _queue=KasJobsFrameQueue(), watch_agent_turns=watched.append
+    )
+    provider._runtime = SimpleNamespace(acp_backend="kas")
+    bt.STORE.upsert(sid, bt.BACKEND_KAS, "j1", status=bt.STATUS_RUNNING, description="sleep")
+    settle.admit(key)
+    try:
+        assert settle.track(key, provider) is True
+        assert [t.id for t in settle.run_jobs(key)[1]] == ["j1"]
+        # The run reads the turn a job's end starts: its wake watch is on the session.
+        assert len(watched) == 1 and callable(watched[0])
+    finally:
+        # Forgotten first, so the run's end has no running job to stop.
+        bt.STORE.forget(sid)
+        settle.release(key)
 
 
 def test_the_cron_tab_reaches_no_finished_runs_kept_alive_session() -> None:

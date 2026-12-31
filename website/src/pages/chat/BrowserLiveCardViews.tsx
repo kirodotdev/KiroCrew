@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { motion, useReducedMotion } from 'framer-motion'
 import {
-  Check, Copy, ExternalLink, Globe, Hand, History, Lock, LogIn, Maximize2,
+  Check, Copy, ExternalLink, Eye, Globe, Hand, History, Lock, LogIn, Maximize2,
   Monitor, MoreHorizontal, MousePointer2, PanelRight, Play, ShieldCheck, Undo2, X,
 } from 'lucide-react'
 
 import { Btn, IconButton } from '../../components/ui'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import ShownLink from '../../components/ShownLink'
 import { i18nT } from '../../i18n/t'
 import { fmtDuration } from '../../i18n/format'
@@ -22,6 +22,7 @@ import type { FrameSize } from '../../hooks/useBrowserLive.input'
 import { useRecordedThumb } from '../../hooks/useBrowserLive.replay'
 import BrowserLiveCardCanvas, { type BrowserLiveCanvasHandle } from './BrowserLiveCardCanvas'
 import { frameBoxStyle, useFrameMaxHeight } from './browserLiveFit'
+import { LiveBadge } from './liveCardShell'
 import { BrowserLiveHandbackBar } from './BrowserLiveHandback'
 import { BrowserLiveLoopLine } from './BrowserLiveLoop'
 import { QuickAskZoom } from './quickAsk/QuickAskParts'
@@ -71,14 +72,26 @@ function gatewayScreenIsHere(): boolean {
   return isLoopbackHost(window.location.hostname)
 }
 
-/** The window "Open in …" focuses; a headless browser has none, and a dashboard
- *  that cannot see the gateway's screen is offered none. */
+/** The window "Open in …" focuses; a headless browser has none, a dashboard
+ *  that cannot see the gateway's screen is offered none, and nor is a read-only
+ *  app's chat, whose window nobody is handed (the gateway refuses it too). */
 export function openTarget(turn: BrowserLiveTurn): string | null {
-  if (!gatewayScreenIsHere()) return null
+  if (turn.readOnly || !gatewayScreenIsHere()) return null
   if (turn.browser === 'user_chrome') return i18nT('pages.chat.browserLiveCard.chrome')
   if (turn.browser === 'edge') return i18nT('pages.chat.browserLiveCard.edge')
   if (turn.browser === 'kiro_chromium' && !turn.headless) return i18nT('pages.chat.browserLiveCard.kiro_browser_short')
   return null
+}
+
+/** Where Take over would be on a read-only app's chat: what holds, and why. */
+export function ReadOnlyBadge() {
+  return (
+    <span className="flex items-center gap-1 text-[12px] text-muted whitespace-nowrap shrink-0" data-testid="browser-live-read-only">
+      <Eye size={13} aria-hidden="true" />
+      {i18nT('pages.chat.browserLiveCard.read_only')}
+      <InfoTip text={i18nT('pages.chat.browserLiveCard.read_only_hint')} />
+    </span>
+  )
 }
 
 function title(turn: BrowserLiveTurn): string {
@@ -284,7 +297,6 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
   /** A reopened view (the turn is over): fold it back to the done line. */
   onCloseLive?: () => void
 }) {
-  const reduce = useReducedMotion()
   const inControl = turn.state === 'in_control'
   const loginNeeded = turn.state === 'login_needed'
   const target = openTarget(turn)
@@ -298,6 +310,8 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
   const copyUrl = useCopyPageUrl(url)
   const maxHeight = useFrameMaxHeight(rootRef, boxRef)
   const quick = useQuickAsk(turn.sessionKey, turn.ask, 1)
+  // A read-only app's chat: nothing on this card hands the tab to the person.
+  const canClaim = !turn.readOnly
 
   // Two controls per row in either header: the primary (Take over or Hand back),
   // then everything else behind this one menu. Expand lives here in control too,
@@ -354,15 +368,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
           </>
         ) : (
           <>
-            <span className="flex items-center gap-1.5 text-[12px] font-semibold text-ok whitespace-nowrap" role="status">
-              <motion.span
-                aria-hidden="true"
-                className="inline-block size-2 rounded-full bg-ok"
-                animate={reduce ? undefined : { opacity: [1, 0.35, 1] }}
-                transition={reduce ? undefined : { duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
-              />
-              {i18nT('pages.chat.browserLiveCard.live')}
-            </span>
+            <LiveBadge label={i18nT('pages.chat.browserLiveCard.live')} />
             <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-bg px-2.5 py-1 text-[13px]">
               {isHttps(turn.url)
                 ? <Lock size={13} aria-hidden="true" className="text-muted shrink-0" />
@@ -376,11 +382,13 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
                 {browserLabel(turn.browser, turn.headless)}
               </span>
             </div>
-            <Btn primary onClick={onClaim} data-testid="browser-live-take-over">
-              <Hand size={14} aria-hidden="true" />
-              <span className="hidden sm:inline">{i18nT('pages.chat.browserLiveCard.take_over')}</span>
-              <span className="sr-only sm:hidden">{i18nT('pages.chat.browserLiveCard.take_over')}</span>
-            </Btn>
+            {canClaim ? (
+              <Btn primary onClick={onClaim} data-testid="browser-live-take-over">
+                <Hand size={14} aria-hidden="true" />
+                <span className="hidden sm:inline">{i18nT('pages.chat.browserLiveCard.take_over')}</span>
+                <span className="sr-only sm:hidden">{i18nT('pages.chat.browserLiveCard.take_over')}</span>
+              </Btn>
+            ) : <ReadOnlyBadge />}
             {moreMenu}
           </>
         )}
@@ -402,7 +410,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
         </div>
       )}
 
-      {loginNeeded && !inControl && (
+      {loginNeeded && !inControl && canClaim && (
         <div className="flex items-center gap-2 px-3 py-1.5 bg-accent-subtle text-[13px] text-text border-b border-border" role="status">
           <LogIn size={14} aria-hidden="true" className="text-accent shrink-0" />
           <span className="flex-1">{i18nT('pages.chat.browserLiveCard.take_over_to_sign_in')}</span>
@@ -422,7 +430,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
               visible={onScreen}
               interactive={inControl || quick.scoped}
               onHandBack={() => onRelease()}
-              onClaim={inControl || quick.scoped ? undefined : onClaim}
+              onClaim={inControl || quick.scoped || !canClaim ? undefined : onClaim}
               onFrameSize={setFrameSize}
               aria-label={inControl || quick.scoped ? i18nT('pages.chat.browserLiveCard.frame_label_in_control', { host: hostOf(turn.url) }) : frameLabel}
             />
@@ -432,7 +440,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
             {i18nT('pages.chat.browserLiveCard.waiting_for_first_frame')}
           </div>
         )}
-        {!inControl && !quick.scoped && turn.hasFrame && (
+        {!inControl && !quick.scoped && turn.hasFrame && canClaim && (
           // The hover cue. Pointer-events off: the click lands on the canvas.
           <div
             aria-hidden="true"
@@ -498,7 +506,8 @@ export function BrowserLiveDoneRow({ turn, onScreen, canvasRef, onReplay, onOpen
     browserLabel(turn.browser, turn.headless),
   ]
   if (turn.tab === 'closed') parts.push(i18nT('pages.chat.browserLiveCard.tab_closed'))
-  else if (turn.browser === 'user_chrome' || turn.browser === 'edge') parts.push(i18nT('pages.chat.browserLiveCard.tab_kept_open'))
+  // A read-only chat's tab is never handed over, so where it stays is not the person's concern.
+  else if (!turn.readOnly && (turn.browser === 'user_chrome' || turn.browser === 'edge')) parts.push(i18nT('pages.chat.browserLiveCard.tab_kept_open'))
   // The thumbnail is a shortcut to the first button: Open live when the tab is
   // still there, else Replay.
   // No frame in this page's memory (rebuilt after a reload or reconnect, or the
@@ -615,7 +624,6 @@ export function BrowserLiveStagedRow({ turn, replaying, surface, onBringBack }: 
   surface: 'panel' | 'sheet'
   onBringBack: () => void
 }) {
-  const reduce = useReducedMotion()
   const inControl = turn.state === 'in_control'
   const live = !replaying && (turn.state === 'live' || inControl || turn.state === 'login_needed')
   const where = surface === 'panel'
@@ -624,15 +632,7 @@ export function BrowserLiveStagedRow({ turn, replaying, surface, onBringBack }: 
   return (
     <div className="flex items-center gap-2 px-3 py-2 min-h-[44px]" data-testid="browser-live-staged">
       {live ? (
-        <span className="flex items-center gap-1.5 text-[12px] font-semibold text-ok whitespace-nowrap" role="status">
-          <motion.span
-            aria-hidden="true"
-            className="inline-block size-2 rounded-full bg-ok"
-            animate={reduce ? undefined : { opacity: [1, 0.35, 1] }}
-            transition={reduce ? undefined : { duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
-          />
-          {inControl ? i18nT('pages.chat.browserLiveCard.you_are_in_control') : i18nT('pages.chat.browserLiveCard.live')}
-        </span>
+        <LiveBadge label={inControl ? i18nT('pages.chat.browserLiveCard.you_are_in_control') : i18nT('pages.chat.browserLiveCard.live')} />
       ) : (
         <span className="flex items-center gap-1.5 text-[12px] font-semibold text-text whitespace-nowrap">
           <History size={13} aria-hidden="true" className="text-muted" />

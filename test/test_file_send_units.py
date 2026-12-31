@@ -166,3 +166,18 @@ class TestBinaryFileHandling:
         except UnicodeDecodeError:
             blocked = False
         assert blocked is True
+
+
+def test_a_shared_server_sends_only_what_its_chat_handed_over(tmp_path, monkeypatch):
+    """No chat read this file for the server, so the server does not read it either."""
+    from kiro_crew import install_liveness, mcp_core
+    from kiro_crew.mcp_tools import messaging
+
+    monkeypatch.setenv(install_liveness.POOLED_BACKEND_ENV, install_liveness.POOLED_BACKEND_VALUE)
+    monkeypatch.setattr(mcp_core, "_classify_slack_identity", lambda: ("dashboard", None))
+    f = tmp_path / "note.txt"
+    f.write_bytes(b"note")
+    with patch.object(mcp_core, "_post", return_value={"ok": True}):
+        answer = messaging.file_send("file_send", {"path": str(f)})
+    assert answer.startswith("Error: the file could not be copied")
+    assert "Start a new chat" in answer and "disk" not in answer

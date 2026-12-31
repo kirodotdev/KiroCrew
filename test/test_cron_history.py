@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import pytest
 
+from kiro_crew import atomic_write as atomic_write_mod
 from kiro_crew import cron_history as cron_history_mod
 from kiro_crew.cron_history import _SUMMARY_CAP, CronHistoryStore, CronRunRecord
 
@@ -1030,6 +1031,57 @@ async def test_denial_errnos_disable_but_transient_ones_do_not(tmp_path: Path) -
         with patch.object(store, "_append_sync", side_effect=OSError(code, "transient")):
             await store.append(_record(job_id="j", run_id="r"))
         assert store.enabled is True, f"errno {code} is transient and must NOT disable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["of a job", "of all jobs", "of one run", "for a rewrite"])
+@pytest.mark.parametrize(
+    "windows, denied, stays_on",
+    [(True, 1, True), (True, None, False), (False, 1, False)],
+    ids=["a moment", "for good", "not on Windows"],
+)
+async def test_a_read_that_meets_a_replace_on_windows_does_not_turn_history_off(
+    store: CronHistoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+    windows: bool,
+    denied: "int | None",
+    stays_on: bool,
+) -> None:
+    """There a file is denied to a reader for the moment in which it is replaced. A denial
+    that lasts, and any on a system that lets the two overlap, turns history off as ever."""
+    await store.append(_record(job_id="job1", run_id="r1"))
+    real, tries = Path.read_bytes, []
+
+    def _meets(path: Path) -> bytes:
+        tries.append(path.name)
+        if denied is None or len(tries) <= denied:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(atomic_write_mod, "_REPLACE_BACKOFF_SECONDS", 0.0)
+    monkeypatch.setattr(atomic_write_mod.platform_compat, "IS_WINDOWS", windows)
+    monkeypatch.setattr(Path, "read_bytes", _meets)
+    if read == "of a job":
+        found = (await store.get_job_history("job1"))[1] == 1
+    elif read == "of all jobs":
+        found = (await store.get_all_history())[1] == 1
+    elif read == "of one run":
+        found = await store.get_run_detail("job1", "r1") is not None
+    else:
+        monkeypatch.setattr(store, "_lock", lambda: 0)
+        monkeypatch.setattr(store, "_unlock", lambda fd: None)
+
+        def failed(row: CronRunRecord, _lines: list[bytes], at: int) -> int:
+            row.status = "failure"
+            return at
+
+        await store.file_again("job1", "r1", failed)
+        monkeypatch.setattr(Path, "read_bytes", real)
+        (row,), _ = await store.get_job_history("job1") if store.enabled else (({},), 0)
+        found = row.get("status") == "failure"
+    assert (found, store.enabled) == (stays_on, stays_on)
+    assert len(tries) >= 2 if stays_on else tries
 
 
 def test_cron_service_survives_unusable_history_dir(tmp_path: Path) -> None:
