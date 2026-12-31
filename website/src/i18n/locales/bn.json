@@ -2631,6 +2631,8 @@
       "approval_title_more": "আরও দেখাও",
       "approval_title_less": "কম দেখাও",
       "approval_command_more": "পুরো কমান্ড দেখাও",
+      "approval_blank_lines_one": "{{count}}টি ফাঁকা লাইন",
+      "approval_blank_lines_other": "{{count}}টি ফাঁকা লাইন",
       "approval_position": "{{total}}টির মধ্যে {{current}}",
       "approval_input_label": "ইনপুট",
       "approval_cramped": "এই অনুরোধটি পুরোটা দেখানোর জায়গা নেই। অনুমতি দিতে উইন্ডোটি আরও লম্বা করো বা অন-স্ক্রিন কিবোর্ড বন্ধ করো।",

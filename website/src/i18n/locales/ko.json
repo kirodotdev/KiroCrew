@@ -2579,6 +2579,7 @@
       "approval_title_more": "더 보기",
       "approval_title_less": "간략히 보기",
       "approval_command_more": "전체 명령 보기",
+      "approval_blank_lines_other": "빈 줄 {{count}}개",
       "approval_position": "{{total}}개 중 {{current}}번째",
       "approval_input_label": "입력",
       "approval_cramped": "이 요청 전체를 표시할 공간이 부족합니다. 허용하려면 창 높이를 늘리거나 화면 키보드를 닫으세요.",

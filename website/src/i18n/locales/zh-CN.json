@@ -2579,6 +2579,7 @@
       "approval_title_more": "展开更多",
       "approval_title_less": "收起",
       "approval_command_more": "显示完整命令",
+      "approval_blank_lines_other": "{{count}} 个空行",
       "approval_position": "第 {{current}} 个，共 {{total}} 个",
       "approval_input_label": "输入",
       "approval_cramped": "空间不足，无法完整显示此请求。把窗口调高或关闭屏幕键盘后才能允许。",

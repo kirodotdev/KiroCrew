@@ -2069,6 +2069,8 @@
       "approval_title_more": "[Şĥøẁ ɱøŕè ··············]",
       "approval_title_less": "[Şĥøẁ ĺèşş ··············]",
       "approval_command_more": "[Şĥøẁ ƒùĺĺ çøɱɱàñð ···············]",
+      "approval_blank_lines_one": "[{{count}} ƀĺàñķ ĺìñè ··········]",
+      "approval_blank_lines_other": "[{{count}} ƀĺàñķ ĺìñèş ···········]",
       "approval_position": "[{{current}} øƒ {{total}} ······]",
       "approval_input_label": "[Ìñþùţ ········]",
       "approval_cramped": "[Ţøø ĺìţţĺè ŕøøɱ ţø şĥøẁ ţĥìş ŕèǫùèşţ ẁĥøĺè. Ṁàķè ţĥè ẁìñðøẁ ţàĺĺèŕ øŕ çĺøşè ţĥè øñ-şçŕèèñ ķèýƀøàŕð ţø àĺĺøẁ ìţ. ·································]",
