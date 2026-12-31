@@ -2631,6 +2631,8 @@
       "approval_title_more": "আরও দেখাও",
       "approval_title_less": "কম দেখাও",
       "approval_command_more": "পুরো কমান্ড দেখাও",
+      "approval_blank_lines_one": "{{count}}টি ফাঁকা লাইন",
+      "approval_blank_lines_other": "{{count}}টি ফাঁকা লাইন",
       "approval_position": "{{total}}টির মধ্যে {{current}}",
       "approval_input_label": "ইনপুট",
       "approval_cramped": "এই অনুরোধটি পুরোটা দেখানোর জায়গা নেই। অনুমতি দিতে উইন্ডোটি আরও লম্বা করো বা অন-স্ক্রিন কিবোর্ড বন্ধ করো।",
@@ -23768,6 +23770,7 @@
       "mode": "{{provider}} কী করে",
       "reads": "এজেন্টকে বলে লেখাও",
       "talks": "কথা বলো ও কাজ ভাগ করে দাও",
+      "talks_anyone": "মাইকের কাছে থাকা যে কেউ সাধারণ ধাপের অনুমতি দিতে পারে।",
       "talks_listens": "কোনো কাজ চলার সময় এটি শুনতে থাকে, সর্বোচ্চ এক ঘণ্টা।",
       "talks_sends": "চ্যাটের নাম আর উত্তরের শেষ অংশ তোমার AWS অ্যাকাউন্টে যায়।",
       "talks_sends_to": "চ্যাটের নাম আর উত্তরের শেষ অংশ {{provider}}-এ যায়।"

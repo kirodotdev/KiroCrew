@@ -10293,6 +10293,7 @@
       "mode": "What {{provider}} does",
       "reads": "Dictate to the agent",
       "talks": "Talk and hand out work",
+      "talks_anyone": "Anyone near the microphone can allow ordinary steps.",
       "talks_listens": "While a task works it keeps listening, for an hour at most.",
       "talks_sends": "Chat names and the ends of replies go to your AWS account.",
       "talks_sends_to": "Chat names and the ends of replies go to {{provider}}."

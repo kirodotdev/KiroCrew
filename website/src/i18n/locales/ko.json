@@ -2579,6 +2579,7 @@
       "approval_title_more": "더 보기",
       "approval_title_less": "간략히 보기",
       "approval_command_more": "전체 명령 보기",
+      "approval_blank_lines_other": "빈 줄 {{count}}개",
       "approval_position": "{{total}}개 중 {{current}}번째",
       "approval_input_label": "입력",
       "approval_cramped": "이 요청 전체를 표시할 공간이 부족합니다. 허용하려면 창 높이를 늘리거나 화면 키보드를 닫으세요.",
@@ -23227,6 +23228,7 @@
       "mode": "{{provider}}의 역할",
       "reads": "에이전트에게 말로 입력하기",
       "talks": "대화하고 작업 맡기기",
+      "talks_anyone": "마이크 가까이에 있는 사람은 누구나 일반적인 단계를 허용할 수 있습니다.",
       "talks_listens": "작업이 진행되는 동안 계속 듣습니다. 최대 한 시간입니다.",
       "talks_sends": "채팅 이름과 답변의 끝부분이 내 AWS 계정으로 전송됩니다.",
       "talks_sends_to": "채팅 이름과 답변의 끝부분이 {{provider}}(으)로 전송됩니다."

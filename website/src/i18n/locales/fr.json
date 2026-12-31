@@ -2683,6 +2683,9 @@
       "approval_title_more": "Afficher plus",
       "approval_title_less": "Afficher moins",
       "approval_command_more": "Afficher la commande complète",
+      "approval_blank_lines_many": "{{count}} lignes vides",
+      "approval_blank_lines_one": "{{count}} ligne vide",
+      "approval_blank_lines_other": "{{count}} lignes vides",
       "approval_position": "{{current}} sur {{total}}",
       "approval_input_label": "Entrée",
       "approval_cramped": "Pas assez de place pour afficher cette demande en entier. Agrandis la fenêtre en hauteur ou ferme le clavier à l’écran pour l’autoriser.",
@@ -24309,6 +24312,7 @@
       "mode": "Ce que fait {{provider}}",
       "reads": "Dicter à l’agent",
       "talks": "Parler et confier du travail",
+      "talks_anyone": "Toute personne près du micro peut autoriser les étapes ordinaires.",
       "talks_listens": "Tant qu’une tâche est en cours, l’écoute continue, une heure au maximum.",
       "talks_sends": "Les noms des chats et la fin des réponses sont envoyés à ton compte AWS.",
       "talks_sends_to": "Les noms des chats et la fin des réponses sont envoyés à {{provider}}."

@@ -96,6 +96,12 @@ def longest_secs(text: str) -> float:
     return 10.0 + 0.5 * len(text)
 
 
+def as_read(text: str) -> str:
+    """*text* as the read-only session speaks it: with no Markdown, and redacted before and after,
+    since a word can take its marked shape only once the Markdown is gone."""
+    return redact_via_context(strip_markdown(redact_via_context(text)))
+
+
 def _wav(pcm: bytes, rate: int) -> bytes:
     """*pcm* as the WAV piece the page already plays."""
     out = io.BytesIO()
@@ -418,7 +424,7 @@ async def _read_page(
                 return False
             if not isinstance(text, str) or not 0 < len(text) <= MAX_SAY_CHARS:
                 return False
-            await speaker.say(say_id, redact_via_context(strip_markdown(redact_via_context(text))))
+            await speaker.say(say_id, as_read(text))
         else:
             return kind == "stop"
     return False
