@@ -13058,7 +13058,7 @@
         "card_summary_runs_without_asking": "Manche Tools können ohne Rückfrage laufen",
         "missing_agent_summary": "Fehlt ein Agent?",
         "bots_title": "Harness für jeden Bot",
-        "bots_scope": "Wähle den Harness, den jeder Bot in seinem eigenen Chat nutzt. Nachrichten aus Slack und anderen Nachrichtenkanälen nutzen den Standard, außer sie gehen an diesen Chat.",
+        "bots_scope": "Wähle den Harness für jeden Bot. Nachrichten aus Slack und anderen Nachrichtenkanälen nutzen den Standard, außer sie gehen an den eigenen Chat des Bots.",
         "default_title": "Standard-Harness",
         "default_scope": "Wähle den Harness für neue Chats und für Bots ohne eigenen. Gehe zu <0>Harnesses einrichten</0>, um weitere hinzuzufügen.",
         "default_status": "Standard. {{status}}",

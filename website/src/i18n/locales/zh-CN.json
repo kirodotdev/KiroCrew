@@ -12718,7 +12718,7 @@
         "card_summary_runs_without_asking": "部分工具可能不经询问就运行",
         "missing_agent_summary": "找不到某个代理？",
         "bots_title": "Bot 运行框架",
-        "bots_scope": "选择每个 Bot 在自己的聊天中使用的运行框架。来自 Slack 和其他消息渠道的消息使用默认设置，除非它们进入该聊天。",
+        "bots_scope": "为每个 Bot 选择运行框架。来自 Slack 和其他消息渠道的消息使用默认设置，除非它们进入该 Bot 自己的聊天。",
         "default_title": "默认运行框架",
         "default_scope": "为新聊天和没有单独选择的 Bot 选择运行框架。前往<0>设置运行框架</0>可添加更多。",
         "default_status": "默认。{{status}}",

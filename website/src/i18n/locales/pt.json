@@ -13398,7 +13398,7 @@
         "card_summary_runs_without_asking": "Algumas ferramentas podem rodar sem perguntar",
         "missing_agent_summary": "Não encontra um agente?",
         "bots_title": "Harness de cada Bot",
-        "bots_scope": "Escolha o harness que cada Bot usa no próprio chat. As mensagens do Slack e de outros canais de mensagens usam o padrão, a menos que cheguem a esse chat.",
+        "bots_scope": "Escolha o harness de cada Bot. As mensagens do Slack e de outros canais de mensagens usam o padrão, a menos que cheguem ao chat do próprio Bot.",
         "default_title": "Harness padrão",
         "default_scope": "Selecione o harness para novos chats e para Bots que não têm um próprio. Vá para <0>Configurar harnesses</0> para adicionar mais.",
         "default_status": "Padrão. {{status}}",

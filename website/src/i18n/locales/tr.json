@@ -13920,7 +13920,7 @@
         "strands": "Strands",
         "word_not_offered": "Sunulmuyor",
         "bots_title": "Bot altyapıları",
-        "bots_scope": "Her Bot'un kendi sohbetinde kullanacağı altyapıyı seçin. Slack ve diğer mesajlaşma kanallarından gelen iletiler, o sohbete gitmedikçe varsayılanı kullanır.",
+        "bots_scope": "Her Bot için altyapıyı seçin. Slack ve diğer mesajlaşma kanallarından gelen iletiler, Bot'un kendi sohbetine gitmedikçe varsayılanı kullanır.",
         "default_title": "Varsayılan altyapı",
         "default_scope": "Yeni sohbetler ve kendi altyapısı olmayan Bot'lar için altyapıyı seçin. Daha fazla eklemek için <0>Altyapıları kurun</0> bölümüne gidin.",
         "default_status": "Varsayılan. {{status}}",

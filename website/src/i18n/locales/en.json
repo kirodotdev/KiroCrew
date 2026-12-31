@@ -5586,7 +5586,7 @@
         "crewmate_harness_fallback": "Bots can't run on {{settings}} and use {{harness}} instead. To give one bot a different agent, change it in that bot's settings.",
         "crewmate_harness_settings_kept": "Bots use {{harness}} too, except {{bots}}: their own settings keep them on {{kas}}. To give one bot a different agent, change it in that bot's settings.",
         "bots_title": "Bot harnesses",
-        "bots_scope": "Choose the harness each bot uses in its own chat. Messages from Slack and other messaging channels use the default, unless they go to that chat.",
+        "bots_scope": "Choose the harness for each bot. Messages from Slack and other messaging channels use the default, unless they go to the bot's own chat.",
         "default_title": "Default harness",
         "default_scope": "Select the harness for new chats and for bots without one of their own. Jump to <0>Set up harnesses</0> to add more.",
         "default_status": "Default. {{status}}",

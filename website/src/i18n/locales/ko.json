@@ -12718,7 +12718,7 @@
         "card_summary_runs_without_asking": "일부 도구는 묻지 않고 실행될 수 있음",
         "missing_agent_summary": "에이전트가 보이지 않나요?",
         "bots_title": "Bot 하네스",
-        "bots_scope": "각 Bot이 자신의 채팅에서 사용할 하네스를 선택하세요. Slack 및 다른 메시징 채널에서 온 메시지는 그 채팅으로 가는 경우가 아니면 기본값을 사용합니다.",
+        "bots_scope": "각 Bot의 하네스를 선택하세요. Slack 및 다른 메시징 채널에서 온 메시지는 Bot 자신의 채팅으로 가는 경우가 아니면 기본값을 사용합니다.",
         "default_title": "기본 하네스",
         "default_scope": "새 채팅과 자체 하네스가 없는 Bot에 사용할 하네스를 선택하세요. 더 추가하려면 <0>하네스 설정</0>으로 이동하세요.",
         "default_status": "기본값. {{status}}",
