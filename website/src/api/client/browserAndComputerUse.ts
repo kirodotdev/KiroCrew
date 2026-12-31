@@ -314,6 +314,10 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: Clie
     // and answers its slot; the panel then sends the words through the chat
     // send every composer uses. Its 409 is an answer, not a failure.
     getDesktopAgentState: () => get('/api/computer-use/desktop-agent').then(j) as Promise<DesktopAgentState>,
+    /** How often a key or a mouse button went down on this computer until now, or a key such
+     *  as Shift either way: two answers differ by what was pressed in between, wherever that
+     *  was. Null when nobody can tell. */
+    desktopAgentPresses: () => get('/api/computer-use/desktop-agent?presses=1').then(j).then((s: { presses?: unknown }) => (typeof s?.presses === 'number' ? s.presses : null)) as Promise<number | null>,
     summonDesktopAgent: (fresh = false) =>
       post('/api/computer-use/desktop-agent/summon', { new: fresh }).then(j) as Promise<{ front_app: { name: string; bundle_id: string; context?: DesktopAgentContext } | null }>,
     /** Drop what a summon found selected or open: the panel closed with no words. */

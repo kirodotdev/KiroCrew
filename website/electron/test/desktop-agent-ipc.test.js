@@ -29,9 +29,10 @@ const INVOKES = {
   "desktop-agent:panel-size": { args: [{ width: 160, height: 120 }], refusal: false },
   "desktop-agent:state": { args: [{ live: true, listening: false }], refusal: false },
   "desktop-agent:is-panel-shown": { args: [], refusal: false },
+  "desktop-agent:press-again": { args: [], refusal: false },
   "desktop-agent:open-in-app": { args: [{ route: "/chat?sid=login" }], refusal: null },
 };
-const SENDS = ["desktop-agent:hide", "desktop-agent:pass-clicks", "desktop-agent:claim-mic"];
+const SENDS = ["desktop-agent:hide", "desktop-agent:give-keys", "desktop-agent:pass-clicks", "desktop-agent:claim-mic"];
 const STATE = "desktop-agent:state";
 
 const click = (wc, type = "mouseDown") => wc.emit("input-event", {}, { type });

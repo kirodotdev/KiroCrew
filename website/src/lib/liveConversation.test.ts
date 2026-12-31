@@ -1,6 +1,6 @@
 /** The conversation with a voice that talks by itself: what is heard, in which order, and what is not. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BROKEN, installLiveVoiceFakes, machine, reply, said, speaker, speech, task, VoiceSocket } from '../test/liveVoiceFakes'
+import { BROKEN, installLiveVoiceFakes, LATE, machine, reply, said, speaker, speech, task, VoiceSocket } from '../test/liveVoiceFakes'
 import { __resetClientSpeechForTests } from './clientSpeech'
 import { HOLD_AFTER_MS, HOLD_MS, LiveConversation, MAX_FALSE_HOLDS, PLAYING_AGAIN_MS, READER_IDLE_MS, READER_REST_MS, READER_START_MS, readTasks, scriptLanguage, type LiveTalk } from './liveConversation'
 
@@ -393,6 +393,130 @@ describe('a language it cannot speak', () => {
     expect(talk.speaking).toBe(false)
     expect(machine.said).toEqual([])
     expect(lines()).toEqual(['voice: 一。 (cut)', 'voice: 二。 (cut)'])
+  })
+})
+
+describe('tells the gateway which of its sentences was played to the end', () => {
+  const heard = () => ws.sent.filter(f => f.type === 'heard').map(f => f.id)
+  const card = (id: string) => ws.get(reply(id, 'Task 1 wants to run the tests. Say go ahead to allow it.', { sound: false, spoken: 'Task 1 wants to run the tests. Say go ahead to allow it.', confirm: true }))
+
+  it('once the last of its sound was heard, and before it says that it plays no more', async () => {
+    card('1')
+    readers()[0].get({ type: 'ready' }, speech('1', 'a'), speech('1', 'b'), said('1'))
+    await flush()
+    speaker.next()
+    await flush()
+    expect(heard()).toEqual([])
+    speaker.next()
+    await flush()
+    expect(heard()).toEqual(['1'])
+    expect(ws.sent.slice(-2).map(f => f.type)).toEqual(['heard', 'playing'])
+  })
+
+  it('not in a gap before the last piece of its sound is ready', async () => {
+    card('1')
+    readers()[0].get({ type: 'ready' }, speech('1', 'a'), speech('1', LATE), said('1'))
+    await flush()
+    speaker.next()
+    await flush()
+    expect(heard()).toEqual([])
+    speaker.ready()
+    await flush()
+    expect(speaker.playing.map(p => p.of)).toEqual([LATE])
+    speaker.next()
+    await flush()
+    expect(heard()).toEqual(['1'])
+  })
+
+  it('as the next one begins, and never for the voice of the model', async () => {
+    card('1')
+    ws.get(reply('2', 'Two.'), speech('2', 'c'), said('2'))
+    readers()[0].get({ type: 'ready' }, speech('1', 'a'), said('1'))
+    await flush()
+    expect(heard()).toEqual([])
+    speaker.next()
+    await flush()
+    expect(heard()).toEqual(['1'])
+    speaker.all()
+    await flush()
+    expect(heard()).toEqual(['1'])
+  })
+
+  it('not when they spoke over it, or its sound was cut or never came', async () => {
+    card('1')
+    const [reader] = readers()
+    reader.get({ type: 'ready' }, speech('1', 'a'), said('1'))
+    await flush()
+    ws.get(said('1', 'interrupted'))
+    await flush()
+    card('2')
+    reader.get(speech('2', 'a'), said('2', 'failed'))
+    await flush()
+    speaker.all()
+    await flush()
+    card('3')
+    reader.get(said('3'))
+    await flush()
+    expect(talk.speaking).toBe(false)
+    expect(heard()).toEqual([])
+  })
+
+  it('not when a later piece of its sound failed, and from the computer voice when the first did', async () => {
+    card('1')
+    const [reader] = readers()
+    reader.get({ type: 'ready' }, speech('1', 'a'), speech('1', BROKEN), said('1'))
+    await flush()
+    expect(talk.speaking).toBe(false)
+    expect(machine.said).toEqual([])
+    expect(heard()).toEqual([])
+    card('2')
+    reader.get(speech('2', BROKEN), said('2'))
+    await flush()
+    expect(heard()).toEqual([])
+    machine.end()
+    await flush()
+    expect(heard()).toEqual(['2'])
+  })
+
+  it('not when its sound never came and the next one is heard', async () => {
+    card('1')
+    ws.get(reply('2', 'Two.'), speech('2', 'c'), said('2'))
+    readers()[0].get({ type: 'ready' }, said('1'))
+    await flush()
+    expect(speaker.playing.map(p => p.of)).toEqual(['c'])
+    speaker.all()
+    await flush()
+    expect(heard()).toEqual([])
+  })
+
+  it('only when it was asked to', async () => {
+    ws.get(chinese('1', '一。'))
+    readers()[0].get({ type: 'ready' }, speech('1', 'a'), said('1'))
+    await flush()
+    speaker.all()
+    await flush()
+    expect(talk.speaking).toBe(false)
+    expect(heard()).toEqual([])
+  })
+
+  it('from the computer voice only when that read all of it', async () => {
+    card('1')
+    readers()[0].get({ type: 'ready' }, said('1', 'fallback'))
+    await flush()
+    machine.end()
+    await flush()
+    expect(heard()).toEqual(['1'])
+    card('2')
+    readers()[0].get(said('2', 'fallback'))
+    await flush()
+    machine.fail()
+    await flush()
+    card('3')
+    readers()[0].get(said('3', 'fallback'))
+    await flush()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(talk.speaking).toBe(false)
+    expect(heard()).toEqual(['1'])
   })
 })
 
