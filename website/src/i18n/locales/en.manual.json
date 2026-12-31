@@ -10682,7 +10682,8 @@
           "nav_dot": "Settings files changed outside {{productName}}",
           "search_description": "Review edits made to settings files outside {{productName}}, then apply or discard them.",
           "read_failed": "Could not check for settings files changed outside {{productName}}.",
-          "hint_soft_confirm": "Changes which cloud commands that cannot be undone run without asking first."
+          "hint_soft_confirm": "Changes which cloud commands that cannot be undone run without asking first.",
+          "hint_share_kiro_sign_in": "Gives every script and command job your stored Kiro API key."
         },
         "all_allowed": "All allowed",
         "allow_list_rules": "Allow-list · {{rules}}",

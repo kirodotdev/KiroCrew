@@ -101,9 +101,11 @@ compose `.env` and restarting updates the stored copy.
 
 Because `KIRO_API_KEY` is moved too, a script or command cron job that runs
 `kiro-cli` gets no key and its `kiro-cli` is not signed in. To give those jobs
-the stored key, set `cron.share_kiro_api_key` to `true` in `config.json`. It is
-off by default because the key is your model credential, and with it on every
-script and command job gets the key, including one an agent wrote.
+the stored key, run `kirocrew config set cron.share_kiro_sign_in true` in the
+container (for example with `docker exec`). It is off by default because the
+key is your model credential, and with it on every script and command job gets
+the key, including one an agent wrote. A hand edit of `config.json` is held as
+a pending change until you apply it in Settings → Security.
 
 Four channels are unavailable in the stock image. **Microsoft Teams** needs
 `PyJWT[crypto]==2.15.0` (the `teams` extra), **Feishu** needs

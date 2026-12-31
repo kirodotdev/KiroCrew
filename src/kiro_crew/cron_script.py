@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import _facade_mirror, platform_compat
-from kiro_crew.config.loader import config_dir, inject_kiro_cli_api_key
+from kiro_crew.config.loader import config_dir
 from kiro_crew.cron_script_child_env import (
     _SCRATCH_OWNER_ERROR,
     _allocate_cron_scratch,
@@ -191,21 +191,65 @@ def _cancel_recorded(job_id: str | None, run_cancelled: Callable[[], bool] | Non
     return _spawn_cancelled(job_id) or (run_cancelled is not None and run_cancelled())
 
 
-def _share_kiro_api_key(env: dict[str, str]) -> None:
-    """Add the data home's stored ``KIRO_API_KEY`` to a cron child's *env*, if opted in.
+_SHARED_KEY = "KIRO_API_KEY"
+
+
+def _script_stdin(
+    key_line: str | None, payload: str | None, body: bytes | None
+) -> str | bytes | None:
+    """What a script launcher reads on stdin: the shared-key line, then a grant payload
+    (text mode) or the checked body (bytes), in the order the launcher reads them."""
+    if payload is not None:
+        return (key_line + "\n" if key_line else "") + payload + "\n"
+    if key_line:
+        return (key_line + "\n").encode() + (body or b"")
+    return body
+
+
+def _sharing_kiro_sign_in() -> bool:
+    """Whether the owner turned ``cron.share_kiro_sign_in`` on, read fresh at launch.
+
+    Read from the endorsed ``config.json`` and ``config.local.json`` themselves, not the
+    live snapshot, so a job that starts just after the owner turns it off does not get the
+    key from a config poll that has not caught up. Either file unreadable, or a value that
+    is not ``true``, is off: the key is handed over only on a complete read that says so.
+    """
+    from kiro_crew.config.loader import config_local_path, config_path, read_config_for_update
+    from kiro_crew.config.loader_document import ConfigReadError
+
+    value: object = False
+    try:
+        for doc in (
+            read_config_for_update(config_path()),
+            read_config_for_update(config_local_path()),
+        ):
+            cron = doc.get("cron")
+            if isinstance(cron, dict) and "share_kiro_sign_in" in cron:
+                value = cron["share_kiro_sign_in"]
+    except ConfigReadError:
+        return False
+    return value is True
+
+
+def _shared_kiro_api_key(env: dict[str, str]) -> str:
+    """The data home's stored ``KIRO_API_KEY`` to hand a cron child, or ``""``.
 
     A container's entrypoint moves ``KIRO_API_KEY`` out of the gateway's environment into
     the data home's ``.env``, so a script or command job's ``kiro-cli`` is not signed in.
     The key is the owner's model credential and the job may be code an agent wrote, so it
-    is handed over only when the owner turned ``cron.share_kiro_api_key`` on; off, the
-    default, no child gets the stored key. A key already in *env* (a native gateway's own,
-    inherited) is left as it is either way. A job's own env block is applied after this.
+    is handed over only when the owner turned ``cron.share_kiro_sign_in`` on
+    (:func:`_sharing_kiro_sign_in`). A key already in *env*, the gateway's own, is
+    inherited as before and is not read again here. A ``secret://`` value is resolved
+    from the vault; one that does not resolve hands over nothing.
     """
-    from kiro_crew.config import KiroCrewConfig
-    from kiro_crew.config import live as live_config
+    if env.get(_SHARED_KEY) or not _sharing_kiro_sign_in():
+        return ""
+    from kiro_crew.config.loader_credentials import (
+        read_env_file_credential,
+        resolve_env_credential,
+    )
 
-    if (live_config.snapshot() or KiroCrewConfig.load()).cron.share_kiro_api_key:
-        inject_kiro_cli_api_key(env)
+    return resolve_env_credential(_SHARED_KEY, read_env_file_credential(_SHARED_KEY))
 
 
 @_once_more_after_a_config_save
@@ -372,6 +416,12 @@ def run_script_sandboxed(
     body_stdin: bytes | None = (
         base64.b64encode(checked_body) + b"\n" if checked_body is not None else None
     )
+    # The owner-shared model credential travels over stdin, as a grant's secrets do,
+    # so it is never in the launcher's startup environment (/proc/<pid>/environ).
+    shared_key = _shared_kiro_api_key(dict(os.environ))
+    key_line = json.dumps({"kiro_api_key": shared_key}) if shared_key else None
+    # Every exact value this run must scrub from what it reports.
+    scrub_env = {**resolved_secret_env, **({_SHARED_KEY: shared_key} if shared_key else {})}
     stdin_payload: str | None = None
     if resolved_secret_env:
 
@@ -434,6 +484,11 @@ def run_script_sandboxed(
         # answered within ``_local_call_window`` of here, inside the parent's kill.
         "import time\n"
         "_kc_started = time.monotonic()\n"
+        # The owner-shared KIRO_API_KEY, when sent, is the first stdin line.
+        # Read from the byte buffer, which the text and body reads below go on from.
+        f"_kc_key = json.loads(sys.stdin.buffer.readline()) if {bool(key_line)!r} else None\n"
+        "if _kc_key:\n"
+        f"    os.environ[{_SHARED_KEY!r}] = _kc_key['kiro_api_key']\n"
         # A granted run receives {body_b64, secrets} over STDIN, before any
         # other work: the verified bytes are executed directly (no pathname to
         # swap between verification and exec), and the secrets enter
@@ -465,6 +520,10 @@ def run_script_sandboxed(
         "if _payload:\n"
         "    import kiro_crew.cron_script as _kcs\n"
         "    _kcs._GRANTED_ENV_KEYS.update(_payload['secrets'])\n"
+        # The shared key is for this script and the kiro-cli it runs, not its MCP servers.
+        "if _kc_key:\n"
+        "    import kiro_crew.cron_script as _kcs\n"
+        f"    _kcs._GRANTED_ENV_KEYS.add({_SHARED_KEY!r})\n"
         f"{import_path_line}"
         f"mod = types.ModuleType('_cron_script')\n"
         f"mod.__file__ = {file_path_str!r}\n"
@@ -674,7 +733,6 @@ def run_script_sandboxed(
         # Build clean env: secrets (Slack tokens, owner id, internal secret)
         # are never inherited; the internal secret is passed via the 0600 file.
         clean_env = _clean_cron_env()
-        _share_kiro_api_key(clean_env)
         _overlay_job_env(clean_env, job_env, granted=stdin_payload is not None, job_id=job_id)
         if cron_scratch is not None:
             # The whole temp triple, not only the keys the gateway carried, so
@@ -755,7 +813,9 @@ def run_script_sandboxed(
             proc = popen_limited(
                 sandboxed_argv,
                 stdin=(
-                    subprocess.PIPE if stdin_payload is not None or body_stdin is not None else None
+                    subprocess.PIPE
+                    if stdin_payload is not None or body_stdin is not None or key_line
+                    else None
                 ),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -817,8 +877,7 @@ def run_script_sandboxed(
                 return {"status": "error", "error": _SCRATCH_OWNER_ERROR}
             try:
                 raw_stdout, raw_stderr = proc.communicate(
-                    input=(stdin_payload + "\n") if stdin_payload is not None else body_stdin,
-                    timeout=timeout,
+                    input=_script_stdin(key_line, stdin_payload, body_stdin), timeout=timeout
                 )
             except subprocess.TimeoutExpired as timed_out:
                 exited = _output_of_an_exited_child(proc, timed_out, job_id)
@@ -832,7 +891,7 @@ def run_script_sandboxed(
                             _script_text(streams[0]),
                             _script_text(streams[1]),
                             envelope_tag,
-                            resolved_secret_env,
+                            scrub_env,
                         )
                         timed_out_output = {"output": printed} if printed else {}
                     raise
@@ -845,7 +904,7 @@ def run_script_sandboxed(
         if cancelled:
             return {"status": "cancelled", "error": "Cancelled by user"}
         # Kept on every outcome below, so the run's history shows what it printed.
-        printed = _script_output(stdout or "", stderr or "", envelope_tag, resolved_secret_env)
+        printed = _script_output(stdout or "", stderr or "", envelope_tag, scrub_env)
         output = {"output": printed} if printed else {}
 
         # Any non-zero exit is a failure, even with stdout: the launcher's own
@@ -872,7 +931,7 @@ def run_script_sandboxed(
             # recognise it. Pattern ``redact`` is the memory amplifier, so ITS
             # input is a TAIL window reaching ``_REDACT_STRADDLE_MARGIN`` back
             # past the kept region (see ``_REDACT_STRADDLE_MARGIN``).
-            scrubbed = _scrub_grant_values(stderr.rstrip(), resolved_secret_env)
+            scrubbed = _scrub_grant_values(stderr.rstrip(), scrub_env)
             tail = redact(
                 _safe_tail_redaction_window(scrubbed, _MAX_SCRIPT_STDERR_TAIL), escaped_quotes=True
             )
@@ -898,10 +957,10 @@ def run_script_sandboxed(
             # so it can neither carry a secret nor be rendered — while a vault
             # value that happens to equal one of those tokens would otherwise
             # rewrite a successful run into an unrecognised (failed) status.
-            if resolved_secret_env and isinstance(parsed, dict):
+            if scrub_env and isinstance(parsed, dict):
                 for k, v in parsed.items():
                     if k != "status" and isinstance(v, str):
-                        parsed[k] = _scrub_grant_values(v, resolved_secret_env)
+                        parsed[k] = _scrub_grant_values(v, scrub_env)
             if isinstance(parsed, dict):
                 # A started script cannot ask for the rerun, nor claim the launcher's
                 # integrity refusal (which the runner alerts on and never counts).
@@ -919,7 +978,7 @@ def run_script_sandboxed(
             # capture (shapeless values, cheap exact replacement), pattern
             # ``redact`` reads a HEAD window overshooting the kept region by
             # ``_REDACT_STRADDLE_MARGIN``.
-            scrubbed_out = _scrub_grant_values(stdout, resolved_secret_env)
+            scrubbed_out = _scrub_grant_values(stdout, scrub_env)
             return {
                 "status": "error",
                 "error": f"Bad output: {_redacted_head(scrubbed_out, _MAX_BAD_OUTPUT_HEAD)}",
@@ -1432,7 +1491,11 @@ def run_command_sandboxed(
             )
         sandboxed_argv = cgroup_scope_argv(sandboxed_argv)  # cgroup DoS ceiling
         clean_env = _clean_cron_env()
-        _share_kiro_api_key(clean_env)
+        # A command has no launcher to read stdin first, so the shared key is in its
+        # environment; its value is scrubbed from what the run reports below.
+        shared_key = _shared_kiro_api_key(clean_env)
+        if shared_key:
+            clean_env[_SHARED_KEY] = shared_key
         _overlay_job_env(clean_env, job_env, granted=False, job_id=job_id)
         if cron_scratch is not None:
             # The whole temp triple, not only the keys the gateway carried, so
@@ -1520,6 +1583,10 @@ def run_command_sandboxed(
                         "timed_out": True,
                     }
                 output, stderr_out = exited
+            if shared_key:
+                # Before any cut, so a severed value cannot slip past.
+                output = _scrub_grant_values(output, {_SHARED_KEY: shared_key})
+                stderr_out = _scrub_grant_values(stderr_out, {_SHARED_KEY: shared_key})
         finally:
             at_launch.finished()
             if job_id:

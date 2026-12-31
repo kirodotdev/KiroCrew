@@ -170,15 +170,15 @@ class CronConfig:
             "whose tools sign in with the host's credential holds a run.",
         ),
     )
-    share_kiro_api_key: bool = field(
+    share_kiro_sign_in: bool = field(
         default=False,
         metadata=_meta(
-            "Hand KIRO_API_KEY to script and command jobs",
-            "Give every script and command cron job the KIRO_API_KEY stored in the data home's "
-            ".env when the gateway's own environment has none, as in a Docker container, so a "
-            "job that runs kiro-cli is signed in. Off, the default, no such job gets the stored "
-            "key. A gateway started with KIRO_API_KEY in its environment is not changed by "
-            "this: its jobs inherit the key either way.",
+            "Share the Kiro sign-in with script and command jobs",
+            "When the gateway's own environment has no KIRO_API_KEY, as in a Docker container, "
+            "give every script and command cron job the KIRO_API_KEY stored in the data home's "
+            ".env, so a job that runs kiro-cli is signed in. Off, the default, that file is not "
+            "read for any job. Off does not take a key out of the gateway's own environment: a "
+            "native gateway's jobs inherit the key it started with or loaded from .env at start.",
         ),
     )
     max_workers: int = field(

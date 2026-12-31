@@ -17887,7 +17887,8 @@
           "nav_dot": "设置文件在 {{productName}} 之外被修改",
           "search_description": "查看在 {{productName}} 之外对设置文件做的修改，然后应用或放弃。",
           "read_failed": "无法检查在 {{productName}} 之外修改过的设置文件。",
-          "hint_soft_confirm": "更改哪些无法撤销的云命令无需先询问即可运行。"
+          "hint_soft_confirm": "更改哪些无法撤销的云命令无需先询问即可运行。",
+          "hint_share_kiro_sign_in": "将已保存的 Kiro API 密钥提供给每个脚本和命令作业。"
         },
         "add": "添加",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "添加自定义拒绝规则（正则），例如 rm -rf /tmp/mine",

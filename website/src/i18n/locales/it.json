@@ -18811,7 +18811,8 @@
           "nav_dot": "File di impostazioni modificati fuori da {{productName}}",
           "search_description": "Controlla le modifiche fatte ai file di impostazioni fuori da {{productName}}, poi applicale o scartale.",
           "read_failed": "Impossibile controllare i file di impostazioni modificati fuori da {{productName}}.",
-          "hint_soft_confirm": "Cambia quali comandi cloud irreversibili vengono eseguiti senza chiedere prima."
+          "hint_soft_confirm": "Cambia quali comandi cloud irreversibili vengono eseguiti senza chiedere prima.",
+          "hint_share_kiro_sign_in": "Dà a ogni job di script e di comando la chiave API di Kiro salvata."
         },
         "add": "Aggiungi",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "Aggiungi un pattern di blocco personalizzato (regex), ad es. rm -rf /tmp/mine",

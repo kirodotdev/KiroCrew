@@ -18349,7 +18349,8 @@
           "nav_dot": "Einstellungsdateien außerhalb von {{productName}} geändert",
           "search_description": "Prüfe Änderungen, die außerhalb von {{productName}} an Einstellungsdateien gemacht wurden, und übernimm oder verwirf sie.",
           "read_failed": "Außerhalb von {{productName}} geänderte Einstellungsdateien konnten nicht geprüft werden.",
-          "hint_soft_confirm": "Ändert, welche unumkehrbaren Cloud-Befehle ohne vorherige Nachfrage laufen."
+          "hint_soft_confirm": "Ändert, welche unumkehrbaren Cloud-Befehle ohne vorherige Nachfrage laufen.",
+          "hint_share_kiro_sign_in": "Gibt jedem Skript- und Befehlsjob den gespeicherten Kiro-API-Schlüssel."
         },
         "add": "Hinzufügen",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "Benutzerdefiniertes Verbotsmuster (Regex) hinzufügen, z. B. rm -rf /tmp/mine",

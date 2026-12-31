@@ -17887,7 +17887,8 @@
           "nav_dot": "{{productName}} の外で変更された設定ファイル",
           "search_description": "{{productName}} の外で設定ファイルに加えられた変更を確認し、反映または破棄します。",
           "read_failed": "{{productName}} の外で変更された設定ファイルを確認できませんでした。",
-          "hint_soft_confirm": "元に戻せないクラウドコマンドのうち、確認なしで実行されるものを変更します。"
+          "hint_soft_confirm": "元に戻せないクラウドコマンドのうち、確認なしで実行されるものを変更します。",
+          "hint_share_kiro_sign_in": "すべてのスクリプトジョブとコマンドジョブに、保存済みの Kiro API キーを渡します。"
         },
         "add": "追加",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "カスタム拒否パターン(正規表現)を追加します。例: rm -rf /tmp/mine",

@@ -231,7 +231,7 @@ def _build_cron_config(cron_data: dict) -> CronConfig:
     section = SectionReader(CronConfig, cron_data)
     return CronConfig(
         sign_in_notice=section.read("sign_in_notice", _safe_bool),
-        share_kiro_api_key=section.read("share_kiro_api_key", _safe_bool),
+        share_kiro_sign_in=section.read("share_kiro_sign_in", _safe_bool),
         max_workers=section.read(
             "max_workers", _safe_int, CRON_MAX_WORKERS_MIN, CRON_MAX_WORKERS_MAX
         ),
