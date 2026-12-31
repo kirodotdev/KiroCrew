@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from kiro_crew.slack.handler import (
@@ -168,10 +168,6 @@ async def _screen_tool_call(turn: _SlackTurn, event: LLMEvent) -> None:
             # the model's description) — never post it to Slack raw.
             _flagged_title, _ = redact_exfiltration_urls(event.title)
             _flagged_title, _ = redact_credentials(_flagged_title)
-            answer.accumulated += (
-                f"\n⚠️ _Tool `{_flagged_title}` flagged by security "
-                f"hooks (already executing; cannot be stopped here)._"
-            )
             sel().log_tool_invocation(
                 session_key=session_key,
                 source="slack",
@@ -180,6 +176,10 @@ async def _screen_tool_call(turn: _SlackTurn, event: LLMEvent) -> None:
                 outcome="flagged_unenforceable",
                 error="hook_deny",
                 metadata={"rule_id": tool_result.tier} if tool_result.tier else None,
+            )
+            await answer.on_notice(
+                f"\n⚠️ _Tool `{_flagged_title}` flagged by security "
+                f"hooks (already executing; cannot be stopped here)._"
             )
             return
 
@@ -203,6 +203,7 @@ async def _answer_permission_request(
     spec's own PreToolUse hooks where Crew runs them), the hook verdict's auto-approve
     by name, the ``auto_approve_subagent_spawn`` rung, the approval mode, Trust and
     YOLO, then the interactive prompt. A rejected prompt ends the stream (``True``).
+    A background job's end turn runs the same order with no prompt (``slack.wake_turns``).
     """
     slack = turn.slack
     channel = turn.channel
@@ -214,16 +215,18 @@ async def _answer_permission_request(
     answer = turn.answer
     task = turn.task
     from kiro_crew.agent_sdk.background_tasks import provider_wake_request
+    from kiro_crew.slack import wake_turns
 
-    if getattr(turn, "_wake", False) is True or provider_wake_request(
+    # A turn a background job's end started, also each ask of one a typed prompt reads
+    # because its drain took that turn over. In a thread whose jobs are the owner's own it
+    # runs the ladder below as the owner's message does, up to the prompt: no message
+    # opened it, so nobody is asked. Any other one is refused here (``slack.wake_turns``).
+    _wake_ask = getattr(turn, "_wake", False) is True or provider_wake_request(
         client, event.request_id, session_key
+    )
+    if _wake_ask and not await asyncio.to_thread(
+        wake_turns.follows_thread_settings, client, session_key
     ):
-        # A turn a background job's end started: no message opened it, so nobody it
-        # answers to can approve. Every ask is refused (``slack.wake_turns``), also
-        # each one a typed prompt reads because its drain took that turn over; the
-        # prompt's own asks run the ladder below.
-        from kiro_crew.slack import wake_turns
-
         return await wake_turns.deny_unopened_approval(turn, client, event)
     from kiro_crew import mate_held_rules, person_ask
 
@@ -246,8 +249,8 @@ async def _answer_permission_request(
         from kiro_crew.hooks import approver_present
         from kiro_crew.wrapper_chain import effective_agent
 
-        # Every request here can reach the Slack approval prompt below.
-        with approver_present():
+        # Every request but a job-end turn's can reach the Slack approval prompt below.
+        with approver_present(not _wake_ask):
             tool_result = await run_in_tool_gate_pool(
                 context_builder.hooks.on_tool_call,
                 event.title,
@@ -302,7 +305,7 @@ async def _answer_permission_request(
         # event.title is LLM-authored — redact before posting.
         _blocked_title, _ = redact_exfiltration_urls(event.title)
         _blocked_title, _ = redact_credentials(_blocked_title)
-        answer.accumulated += f"\n🚫 _Tool `{_blocked_title}` blocked by hooks._"
+        await answer.on_notice(f"\n🚫 _Tool `{_blocked_title}` blocked by hooks._")
         return False
     if tool_result is not None and tool_result.action == TOOL_AUTO_APPROVE and not _held:
         # The hook granted this by NAME (its `auto_approve_tools`
@@ -394,7 +397,8 @@ async def _answer_permission_request(
         and not is_shared_listed(turn.user_id)
         and (_yolo_now or is_session_trusted(session_key)),
     )
-    if approval_mode == APPROVAL_AUTO and not _trust_held:
+    # A job-end turn takes the thread's own Trust or YOLO below, never the install default.
+    if approval_mode == APPROVAL_AUTO and not _trust_held and not _wake_ask:
         # The dispatcher folds a live YOLO into ``auto``, so ask which one answers.
         person_ask.answered_by_mode(event, "yolo" if _yolo_now else "trust")
         approval_sent = await client.approve_tool(event.request_id)
@@ -466,6 +470,9 @@ async def _answer_permission_request(
         )
         return False
 
+    if _wake_ask:
+        return await wake_turns.deny_unopened_approval(turn, client, event)
+
     # Read before the approval starts, so nothing between it and the post can raise.
     _notice = await person_ask.soft_card_line(_held, event)
     logger.info("Permission request: tool=%s req_id=%s", event.title, event.request_id)
@@ -491,6 +498,7 @@ async def _answer_permission_request(
         is_dm=channel.startswith("D"),
         requester=turn.user_id,
         notice=_notice,
+        stopped=turn.stopped,
     )
     task.resume()
     sel().log_tool_invocation(
@@ -622,24 +630,33 @@ async def _request_approval(
     is_dm: bool = True,
     requester: str = "",
     notice: str = "",
+    stopped: Callable[[], bool] | None = None,
 ) -> str:
     """Post approval buttons, wait for click, return 'approved' or 'rejected'.
 
     *requester* is the Slack user whose turn asked, the one person besides the owner
-    whose click may answer the prompt. *notice* is the card's high-risk line.
+    whose click may answer the prompt. *notice* is the card's high-risk line. *stopped* says a
+    Stop ended the turn, asked while the card waits out a 429.
     """
     blocks = _build_approval_blocks(event, is_dm=is_dm, notice=notice)
     # If posting the approval prompt fails, the ACP permission request would
     # otherwise be left unanswered — the subprocess blocks forever and every
     # later turn wedges behind it. Reject the tool before re-raising so the
-    # turn unblocks and the caller's error path can run.
+    # turn unblocks and the caller's error path can run. A 429 posted nothing and waits.
+    from kiro_crew.slack.retry import post_card
+
     try:
-        approval_ts = await slack.post_blocks(
-            channel, blocks, "Manual approval required", thread_ts
+        approval_ts = await post_card(
+            lambda: slack.post_blocks(channel, blocks, "Manual approval required", thread_ts),
+            unwanted=stopped,
         )
     except Exception:
         await _reject_orphaned_tool(provider, event.request_id)
         raise
+    if approval_ts is None:
+        # Stopped during that wait: no buttons go up in a turn that is ending.
+        await _reject_orphaned_tool(provider, event.request_id, audit=False)
+        return _OUTCOME_REJECTED
 
     key = f"{channel}:{approval_ts}"
     pending = _PendingApproval(provider, event.request_id, session_key, requester=requester)

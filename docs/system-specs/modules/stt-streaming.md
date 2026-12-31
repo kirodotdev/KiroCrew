@@ -537,6 +537,9 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
 - `{"type":"partial","text":"..."}`: an in-progress hypothesis that replaces the
   previous one.
 - `{"type":"final","text":"..."}`: the committed transcript for the utterance. An empty final explicitly retracts the previous partial, including a hypothesis removed by hallucination filtering or redaction. It contributes no text to semantic endpointing. The client clears that live hypothesis so disconnect recovery cannot restore it.
+- `{"type":"stop","code":...}`: `local` only. The recogniser is slower than the
+  speaker and the server is about to run out of room for audio. The client ends its
+  capture, says why from `code` (`_CODE_MAX_DURATION`), and sends its own `stop`.
 - `{"type":"endpoint","complete":true}`: the utterance ended. On a stream opened
   with `?endpoint=vad`, silence alone ended it, whatever `stt.endpointing` says;
   on any other stream the semantic endpointer judged it a finished request, so the
@@ -731,9 +734,19 @@ Transcribe bills per second of audio, so the socket is refused before the client
 is constructed and before any audio is read, and the refusal is reported over the
 same `error` frame as every other setup failure so the audit pair stays balanced.
 The grant is recorded per profile, per region and per resolved account in
-`aws_service_consent.json` under the data home, which sits on the read and write
-keystone floor, so the agent can neither read the record nor grant itself
-permission to spend. The authenticated dashboard is the only writer: there is
+`aws_service_consent.json` under the data home. The leaf is on the file tools'
+read and write floor (`security._CREW_SECRET_LEAVES`) and is a `READONLY` leaf of
+the OS sandbox (`sandbox._CREW_READONLY_LEAVES`), not a hidden one: a first-class
+harness's sandboxed shell can read the record and cannot write it through that
+mount, and the credential mask keeps it from an enforced harness's child
+(`sandbox._CREW_CHILD_WITHHELD_LEAVES`). The store has no endorsed copy
+(`loosening_provenance.PROTECTED_LEAVES` does not list it), and a shell command
+is not path-matched, so where no Kiro Crew sandbox wraps the shell (native
+Windows for a harness that runs unconfined there, KAS, the default, among them,
+and `agent.sandbox` `off`) the shell can write the file, and `is_granted` and
+`authorize` accept a row that names the profile, the region and the account the
+profile resolves to. There the tool approval of the writing command is what
+stands before the grant. The authenticated dashboard is the only writer: there is
 deliberately no CLI verb, because a terminal command that records a grant on
 request is a grant an automated caller can take.
 
@@ -754,6 +767,18 @@ A configured SOCKS or other unsupported scheme fails closed through the streamin
 path's existing safe error contract; it never routes the audio around that proxy.
 `.netrc` is never read, and the credential lookups the SDK's default chain makes itself are not routed. `test/test_transcribe_proxy.py`
 pins each value and both paths.
+
+### A body that waits (`transcribe` only)
+
+`awscrt` asks a request that stays open for more to send without a pause, on its network thread, and
+the SDK's own body answers "nothing yet" at once. A live stream took a whole processor core that way,
+and each step of the event loop waited for that thread. So the live socket calls
+`transcribe.use_waiting_body` after the proxy: that one client's requests get `transcribe.waiting_body`,
+which waits up to 10 ms when it has nothing to send and stops waiting as sound comes in. The SDK's
+classes stay as they are. Amazon Nova Sonic sends through the same body. A voice note
+(`transcribe._transcribe_aws`) does not need it: all its sound is there at once, and then the body
+ends. An SDK that writes its requests another way works as before, with a warning in the log.
+Pinned by `test/test_transcribe_waiting_body.py`.
 
 ### Custom vocabulary (`transcribe` only)
 
@@ -890,8 +915,10 @@ phrase-commit decodes. This prevents a slow model from repeatedly transcribing
 stale frames while the speaker's latest audio waits unread. A stop preserves
 the entire queued tail for final recognition and signals the session's abort
 predicate to stop an in-flight cosmetic decode. Phrase commits are cosmetic too;
-the final never honors that predicate. Overflow reports a coded error;
-audio is never silently dropped to meet the memory budget. The receiver and
+the final never honors that predicate. A backlog over `_STOP_LOCAL_BUFFER_BYTES`
+asks the client once to stop (`{"type":"stop"}`), and the queued speech is then
+drained as after its own `stop`. Overflow, from a client that goes on, reports a
+coded error; audio is never silently dropped to meet the memory budget. The receiver and
 deadline tasks are joined on teardown.
 
 When an endpointer runs (semantic endpointing enabled, or a stream opened with
@@ -935,10 +962,30 @@ in both storage and recognition. The picker offers `auto` for the local provider
 language means there is that provider's to decide, so the response serves the stored
 `auto` rather than a locale nobody chose (`core_stt_settings._offers_auto`).
 
-**The final.** One decode of the entire buffer, so the text that reaches the
-message box has the full context the model would have had if it had never been
+**The final.** One decode of the entire buffer but a long quiet ahead of the speech, so
+the text that reaches the message box has the full context the model would have had if it had never been
 streamed, followed by `filter_hallucinations`. Partials are fast and approximate
 on purpose; the final is the accurate one.
+
+**Quiet ahead of the speech.** An utterance's buffer starts where the last one ended, so
+in a session that stays open it can begin with a minute of a quiet room. With `auto`,
+whisper picks the language from the start of the buffer (after a sized preview it hears
+about the first 10 s of it, `PREVIEW_AUDIO_CTX_FLOOR`), and it invents words for quiet:
+a Chinese or English sentence said 20 s into the buffer came out in another language or
+made up. So once the detector hears speech, `stt.session._leading_quiet` leaves the audio
+up to `LEAD_IN_SECS` before it (`Endpointer.speech_start_sample`) out of the final and of
+the utterance's first phrase, which live text decodes. It leaves out all of that part or
+none, and none under `MIN_LEADING_QUIET_SECS`, so a dictation after a pause is decoded as
+recorded. A lost word is worse than a wrong language, so nothing is left out when the
+part holds either evidence of speech described below, with
+the room measured on that part alone and exact zeros counted as quiet: a soft first word
+is kept whatever is louder after it, also between the zeros of a noise gate. Nothing is
+left out either when the detector heard no speech, or in the batch path. Audio positions
+(`audio_end_sample`) count every sample, the quiet included.
+`test/test_stt_session_leading_quiet.py` pins this. The accepted residual is a knock or
+another sound in the quiet, or a microphone that gives exact zeros for a tenth of it:
+the whole buffer is then decoded, and the language can still come out wrong. A voice that
+never rises `SUSTAINED_RISE_DB` above the room counts as quiet, as it does below.
 
 Room tone left after a pause clears the digital-silence floor, so it is decoded, and
 whisper turns it into a lone "you" or "Thank you". So a later utterance (one after a
@@ -1139,7 +1186,13 @@ harm than good:
   `asyncio.to_thread` for the import, exactly as the idle sweep does it.
 - It does not run when memory is short: `subagent._gateway_available_memory_gb` must report at
   least twice the model's size, and a reading that could not be taken is treated as
-  "do not speculate". `large-v3-turbo` measured 1861 MB resident on a reviewer's Mac,
+  "do not speculate". Even when the model fits, the boot prewarm skips loading
+  if available memory is at or below the tight line from `resource_status.resolve_memory_lines`.
+  When the tight line is disabled, the critical line applies instead. These lines
+  include percentage scaling for default thresholds. Disabling both lines leaves
+  the model-size and unreadable-memory checks in place.
+
+  `large-v3-turbo` measured 1861 MB resident on a reviewer's Mac,
   and a desktop install restarts the gateway with the app -- so without this an 8 GB
   machine pays that per launch for `idle_evict_secs` whether or not its owner dictates.
   The pointer-down prewarm still covers the case.
@@ -1875,12 +1928,14 @@ restated here, because a copied constant goes stale silently.
 | `_MAX_WS_MSG_SIZE` | `dashboard/stt_stream_wire.py` | One inbound audio frame |
 | `_MAX_TEXT_FRAME_BYTES` | `dashboard/stt_stream_wire.py` | One inbound control frame |
 | `_MAX_LOCAL_BUFFER_BYTES`, `_MAX_LOCAL_BUFFER_FRAMES` | `dashboard/stt_stream_local.py` | PCM awaiting local inference, by bytes and frame count |
+| `_STOP_LOCAL_BUFFER_BYTES` | `dashboard/stt_stream_local.py` | PCM awaiting local inference before the client is asked to stop |
 | `_MAX_MODEL_PREPARE_SECS` | `dashboard/stt_stream_local.py` | The one-time model fetch a first-ever `local` session waits on |
 | `_CAP_READER_GRACE_SECS` | `dashboard/stt_stream_wire.py` | After the cap, how long an `apple` or `transcribe` reader may stay inside the frame it is forwarding before it is cancelled |
 | `heartbeat` on `WebSocketResponse` | `dashboard/stt_stream.py` | Idle liveness ping interval |
 | `MAX_SESSION_SECS` | `stt/session.py` | Audio one local session buffers |
 | `MAX_PHRASE_SECS` | `stt/session.py` | Phrase length before a commit is forced |
 | `PHRASE_SILENCE_MS` | `stt/session.py` | Sustained quiet needed to commit a phrase |
+| `LEAD_IN_SECS`, `MIN_LEADING_QUIET_SECS` | `stt/session.py` | Quiet kept ahead of the speech when the rest is left out, and the shortest quiet left out |
 | `MIN_DECODE_SECS`, `MIN_COMMIT_SECS` | `stt/session.py` | Floors below which a decode or a commit is not worth doing |
 | `THREAD_CEILING` | `stt/limits.py` | Ceiling on the auto (derived) thread count; an explicit `stt.threads` is not bounded by it |
 | `MAX_THREADS` | `stt/limits.py` | A stored `stt.threads`; the engine lowers an explicit count to the cores this process may run on |

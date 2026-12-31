@@ -76,7 +76,7 @@ describe('PromptAsSent', () => {
   it('says the prompt was too long to keep, not that it left the kept turns', async () => {
     promptMock.mockRejectedValue(refusal(404, 'too_long'))
     open()
-    expect((await screen.findByTestId('prompt-as-sent-unavailable')).textContent).toBe("This turn's prompt was too long to keep, so it can't be shown.")
+    expect((await screen.findByTestId('prompt-as-sent-unavailable')).textContent).toBe("This turn's prompt was too long to keep.")
   })
 
   it('names the prompt, not the context breakdown, while it loads', async () => {

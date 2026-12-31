@@ -12,6 +12,10 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard.gateway_notice import (
+    GATEWAY_NOTICE_DECISION_CARD_SAVE_FAILED,
+    GATEWAY_NOTICE_META_KEY,
+)
 from kiro_crew.dashboard.system_notices import (
     is_gateway_subagent_card,
     is_harness_advisory_row,
@@ -238,8 +242,10 @@ def chat_message_note(slot_key: str, msg: dict, *, workspace: str | None = None)
     direct_meta = msg.get("meta")
     if direct_meta and isinstance(direct_meta, dict):
         from kiro_crew.dashboard.crew_tool_data import without_tool_data
+        from kiro_crew.dashboard.decision_card_face import without_held_page
 
-        payload["meta"] = {**(payload.get("meta") or {}), **without_tool_data(direct_meta)}
+        sent = without_held_page(without_tool_data(direct_meta))
+        payload["meta"] = {**(payload.get("meta") or {}), **sent}
     # The blocked-link records of the text this frame sends, under the same
     # allowed-host scope as _prepare_messages, so the live frame and the history
     # agree on which links render as a Blocked link card. A value the row's meta
@@ -526,6 +532,13 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
             # user, inject or assistant row returns above first.
             if is_model_unavailable_row(m) and not saw_later_opener:
                 return False
+            # A decision card's news is an error row (a Bot's chat draws no
+            # notice row), but no turn ended in it.
+            if (
+                isinstance(meta, dict)
+                and meta.get(GATEWAY_NOTICE_META_KEY) == GATEWAY_NOTICE_DECISION_CARD_SAVE_FAILED
+            ):
+                continue
             saw_trailing_error = True
     # The walk ran off the start of the window without meeting a conversational
     # row: a long turn can push its own opener and reply into the frozen prefix,
@@ -535,36 +548,63 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     return saw_trailing_error
 
 
+def holds_spoken_row(messages: list[dict]) -> bool:
+    """True when *messages* hold a user or assistant row with content; a system notice
+    such as a compaction notice is scaffolding."""
+    return any(
+        m.get("role") in ("user", "assistant")
+        and bool(m.get("content"))
+        and not is_system_notice(m.get("role"), m.get("meta"))
+        for m in messages
+    )
+
+
+def unspoken_request_rows(rows: list[dict]) -> list[dict]:
+    """The rows of the turn at the end of *rows*, from the message that opened it, when no
+    person typed that message (a webhook's, a cron delivery's); else none.
+
+    Not for a heartbeat's prompt, which is the owner's own text.
+    """
+    for i in range(len(rows) - 1, -1, -1):
+        row = rows[i]
+        meta = row.get("meta")
+        kind = meta.get("injectKind") if isinstance(meta, dict) else None
+        if row.get("role") == "inject" and kind in TURN_OPENING_INJECT_KINDS:
+            return [] if kind == "heartbeat" else rows[i:]
+        if row.get("role") in ("user", "nudge", "subagent"):
+            return []
+    return []
+
+
 def holds_conversation(messages: list[dict], *, older_rows: bool) -> bool:
     """True when *messages*, a slot's window, hold a real turn to continue FROM.
 
     The conversation's floor qualifies: a user or assistant row with content
-    (a system notice such as a compaction notice is scaffolding), or a heartbeat
-    prompt's ``inject`` row, which delivered to an unused chat is the only
-    request there. Rows are walked with the same skip rules as
-    ``is_turn_interrupted``, so the two cannot disagree about what the floor is.
+    (:func:`holds_spoken_row`), or an ``inject`` row that opened a turn of its own
+    (:data:`TURN_OPENING_INJECT_KINDS`: a webhook's message, a heartbeat's prompt),
+    which delivered to an unused chat is the only request there. A recovery or a
+    replay goes on with the rows above it, so alone it is no request. Rows are walked
+    with the same skip rules as ``is_turn_interrupted``, so the two cannot disagree
+    about what the floor is.
 
     With *older_rows* (rows older than the window are on disk), a ``tool`` row
     qualifies too: a long turn pushes its own opener and reply out of the window
     and leaves its tool rows here. An error row or notices alone are no turn of
     their own and never qualify.
     """
+    if holds_spoken_row(messages):
+        return True
     saw_tool = False
     for m in messages:
-        role = m.get("role")
         meta = m.get("meta")
-        if is_system_notice(role, meta):
-            continue
-        if role in ("user", "assistant") and m.get("content"):
-            return True
         if (
-            role == "inject"
+            m.get("role") == "inject"
             and m.get("content")
             and isinstance(meta, dict)
-            and meta.get("injectKind") == "heartbeat"
+            and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS
         ):
             return True
-        saw_tool = saw_tool or role == "tool"
+        saw_tool = saw_tool or m.get("role") == "tool"
     return older_rows and saw_tool
 
 

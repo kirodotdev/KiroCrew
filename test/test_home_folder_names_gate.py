@@ -22,15 +22,15 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SCRIPTS = ("check_home_folder_names.py", "ratchet_scope.py")
 _BASE_ENV = "HOME_FOLDER_BASE_REF"
-_PROFILE = (
+_GATE_MAP = (
     _REPO_ROOT
     / "src"
     / "kiro_crew"
     / "builtin_skills"
     / "kirocrew-dev"
     / "kirocrew-prepare-pr"
-    / "profiles"
-    / "kirocrew.json"
+    / "scripts"
+    / "gate_map.json"
 )
 
 #: Built from parts so this file's own added lines name no one's home folder.
@@ -47,17 +47,15 @@ def _load_gate():
     return module
 
 
-def test_the_floor_runs_the_self_test_then_the_diff_scoped_check() -> None:
-    """A diff-scoped gate without its base ref passes everything, so the floor resolves
-    the base first and stops when it cannot, and the self-test runs ahead of the scan."""
-    gates = json.loads(_PROFILE.read_text(encoding="utf-8"))["gates"]
-    self_test = "python3 scripts/check_home_folder_names.py --test"
-    scans = [gate for gate in gates if f"{_BASE_ENV}=" in gate]
+def test_the_floor_runs_the_self_test_and_the_diff_scoped_check() -> None:
+    """A diff-scoped gate without its base ref passes everything, so the gate names the
+    variable the runner fills, and the self-test runs ahead of the scan."""
+    gates = json.loads(_GATE_MAP.read_text(encoding="utf-8"))["gates"]
+    (gate,) = [g for g in gates if "scripts/check_home_folder_names.py" in g["cmd"]]
 
-    assert self_test in gates
-    assert len(scans) == 1, scans
-    assert scans[0].startswith('BASE="$(git merge-base HEAD refs/remotes/origin/main)" &&')
-    assert gates.index(self_test) < gates.index(scans[0])
+    assert gate["base_env"] == _BASE_ENV
+    assert gate["self_test"] is True
+    assert "paths" not in gate
 
 
 def test_every_probe_in_the_self_test_agrees(capsys) -> None:

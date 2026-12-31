@@ -264,10 +264,11 @@ async def _promote_pending_grant(
         # can attest to having read the code that would run. Not approvable.
         return web.json_response(
             {
-                "error": "parts of this script cannot be shown as written (masked "
-                "credential-like text or undecodable bytes), so what the reviewer "
-                "sees is not exactly what would run — rewrite the script so its "
-                "source displays verbatim, then ask the agent to re-request",
+                "error": (
+                    "Part of this script shows masked text or bytes that cannot be decoded,"
+                    " and what you review is not exactly what would run. Rewrite the script"
+                    " to display exactly as written, then ask the agent to request again."
+                ),
                 "code": "source_not_reviewable",
             },
             status=409,

@@ -64,6 +64,7 @@ class TestAcpPromptStats:
         stats = AcpPromptStats()
         assert stats.event_count == 0
         assert stats.text_chunks == 0
+        assert stats.thinking_chunks == 0
         assert stats.tool_calls == []
         assert stats.context_pct == 0.0
         # Raw token counts default to 0 (unknown) until a usage_update arrives.
@@ -77,6 +78,7 @@ class TestAcpPromptStats:
         stats = AcpPromptStats(
             event_count=7,
             text_chunks=3,
+            thinking_chunks=5,
             tool_calls=[("execute", "ls")],
             context_pct=88.5,
             context_used_tokens=177_000,
@@ -92,6 +94,7 @@ class TestAcpPromptStats:
         # Per-turn counters do NOT carry.
         assert carried.event_count == 0
         assert carried.text_chunks == 0
+        assert carried.thinking_chunks == 0
         assert carried.tool_calls == []
 
     def test_reset_context_state_drops_session_scoped_fields(self):

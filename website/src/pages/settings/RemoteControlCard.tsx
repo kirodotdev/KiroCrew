@@ -111,7 +111,11 @@ export function RemoteControlCard() {
   const shown = data?.requested || data?.running
   // Read-only here: a teammate, or the owner on a page the relay delivered.
   const relayed = Boolean(data?.relayed)
-  const canTurnOff = !notOwner && !relayed
+  // An edition with its own tunnel never runs the relay, so the setting does nothing
+  // there: no restart and no Turn off. The card reads as on a locked build.
+  const editionTunnel = Boolean(data?.edition_tunnel)
+  const managed = Boolean(data?.locked) || editionTunnel
+  const canTurnOff = !notOwner && !relayed && !editionTunnel
   if (!data || (!shown && !turnedOff)) {
     if (!readError) return null
     return (
@@ -121,19 +125,20 @@ export function RemoteControlCard() {
     )
   }
   // Only a restart connects it: offered where Turn off is, to the owner on this machine.
-  const restartHere = canTurnOff && Boolean(data.restart_needed) && !data.connecting
+  // Never where the build manages it: no restart starts the relay there.
+  const restartHere = canTurnOff && !managed && Boolean(data.restart_needed) && !data.connecting
   return (
     <SettingsSection title={i18nT('pages.settings.remoteControlCard.title')}>
       <SettingsCard>
         <div className="space-y-3" data-testid="remote-control-card" data-setting-id="instances.remote-control">
           {readError}
           {/* This build ignores the setting, so a restart would never connect. */}
-          {shown && data.locked && (
+          {shown && managed && (
             <p className="m-0 text-[13px]" role="status">
               {i18nT('pages.settings.remoteControlCard.locked')}
             </p>
           )}
-          {shown && !data.locked && data.running && (
+          {shown && !managed && data.running && (
             <p className="m-0 text-[13px]">
               {notOwner
                 ? i18nT('pages.settings.remoteControlCard.on_teammate')
@@ -142,7 +147,7 @@ export function RemoteControlCard() {
           )}
           {/* The relay's id for this endpoint: a relay admin maps a Slack channel to it. */}
           {/* Hidden on any failed read, a 403 included: the cached id may be stale. */}
-          {shown && !data.locked && data.running && data.endpoint_id && !loadError && (
+          {shown && !managed && data.running && data.endpoint_id && !loadError && (
             <p className="m-0 text-[13px]" data-testid="remote-control-endpoint-id">
               {i18nT('pages.settings.remoteControlCard.endpoint_id')}{' '}
               {/* Wraps the id inside the card on a narrow screen; the button keeps its size. */}
@@ -155,7 +160,7 @@ export function RemoteControlCard() {
               </span>
             </p>
           )}
-          {shown && !data.locked && !data.running && !data.problem && (
+          {shown && !managed && !data.running && !data.problem && (
             <p className="m-0 text-[13px]" role="status">
               {/* A personal Crew on only by default that cannot host yet: one plain
                   line, not the restart and sign-in hints of a Crew someone turned on. */}
@@ -191,13 +196,13 @@ export function RemoteControlCard() {
           {/* Why config keeps the relay from starting (a restart would not help), or
               why the relay stopped, until a changed lease setting waits for the restart.
               No hand-off: same reason as the read failure above. */}
-          {shown && !data.locked && !data.running && (
+          {shown && !managed && !data.running && (
             <ErrorNotice message={data.problem || (data.restart_needed ? undefined : data.stop_reason)} />
           )}
           {!shown && (
             <p className="m-0 text-[13px]" role="status">
               {/* Locked: `remote-control on` is refused here, so no turn-on hint. */}
-              {data.locked ? (
+              {managed ? (
                 i18nT('pages.settings.remoteControlCard.off_saved_locked')
               ) : (
                 <Trans
@@ -238,7 +243,7 @@ export function RemoteControlCard() {
           {/* Says what the click costs: open relayed connections close, and undoing it
               needs the terminal (guard.stop_after_drain drains, then stops the relay). */}
           {/* Locked: `remote-control on` is refused here, so no turn-on hint. */}
-          {shown && !data.locked && canTurnOff && (
+          {shown && !managed && canTurnOff && (
             <p className="m-0 text-[12px] text-muted" data-testid="remote-control-off-effect">
               {data.running && (
                 <>{i18nT('pages.settings.remoteControlCard.turn_off_disconnects')} </>

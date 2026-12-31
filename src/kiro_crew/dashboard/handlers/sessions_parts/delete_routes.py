@@ -18,6 +18,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable
+from kiro_crew.dashboard import decision_cards_kept
 from kiro_crew.dashboard.handlers._shared import guard_owner_surface_routes
 from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
     _NOT_TRANSCRIPT_OWNER,
@@ -173,11 +174,7 @@ async def _delete_claimed_session(
         # delete, so a refusal leaves the row intact.
         return web.json_response(
             {
-                "error": (
-                    "This session's ledger exclusions could not be recorded, so it was "
-                    "not deleted. Deleting it now would leave its work state readable by "
-                    "the next session in the same slot."
-                ),
+                "error": ("This session's ledger exclusions could not be recorded. Try again."),
                 "code": LEDGER_EXCLUSION_UNWRITABLE_CODE,
             },
             status=409,
@@ -235,6 +232,7 @@ async def _delete_claimed_session(
             logger.warning("cleanup failed for session %s", key, exc_info=True)
         state.release_deleted_slot_keys(_history_delete_candidate_keys(key))
         await _forget_saved_copies(state, (key,))
+        await decision_cards_kept.chat_deleted(state, _history_delete_candidate_keys(key))
         state.push_slots_update()
         state.push_refresh("history")
     return web.json_response({"ok": ok})
@@ -394,12 +392,14 @@ async def _clear_history_rows(
             for cleanup_key, delete_claim in cleanup_claims
         ]
         await asyncio.gather(*cleanup_tasks, return_exceptions=True)
-        state.release_deleted_slot_keys(
+        gone = [
             candidate
             for cleanup_key, _claim in cleanup_claims
             for candidate in _history_delete_candidate_keys(cleanup_key)
-        )
+        ]
+        state.release_deleted_slot_keys(gone)
         await _forget_saved_copies(state, [cleanup_key for cleanup_key, _claim in cleanup_claims])
+        await decision_cards_kept.chat_deleted(state, gone)
     if count:
         state.push_slots_update()
         state.push_refresh("history")
@@ -456,8 +456,10 @@ async def _release_work_binding(
         if shared is None:
             return web.json_response(
                 {
-                    "error": "Whether another chat shares this chat's work-board binding "
-                    "could not be read, so it was not deleted. Try again.",
+                    "error": (
+                        "Could not read whether another chat shares this chat's work-board "
+                        "binding. Try again."
+                    ),
                     "code": WORKER_RELEASE_UNRECORDED_CODE,
                 },
                 status=409,
@@ -474,8 +476,7 @@ async def _release_work_binding(
                 return None
             return web.json_response(
                 {
-                    "error": "Which transcript owns this chat could not be resolved, so it "
-                    "was not deleted. Try again.",
+                    "error": "Could not find which transcript owns this chat. Try again.",
                     "code": WORKER_RELEASE_UNRECORDED_CODE,
                 },
                 status=409,

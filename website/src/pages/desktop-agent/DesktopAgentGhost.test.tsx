@@ -59,10 +59,19 @@ describe('SurfaceGhost', () => {
     const life = () => screen.getByTestId('desktop-agent-ghost-body').dataset.desktopAgentLife
     const view = render(<SurfaceGhost mood="working" still={false} life="work" />)
     expect(life()).toBe('work')
-    view.rerender(<SurfaceGhost mood="waiting" still={false} life="call" />)
-    expect(life()).toBe('call')
-    view.rerender(<SurfaceGhost mood="waiting" still life="call" />)
+    view.rerender(<SurfaceGhost mood="working" still life="work" />)
     expect(life()).toBe('none')
+  })
+
+  it('loops nothing while something waits for the person', () => {
+    const loops = () => played.filter(p => p.repeat)
+    played.length = 0
+    const view = render(<SurfaceGhost mood="working" still={false} life="work" ring="working" />)
+    expect(loops()).not.toEqual([])
+    played.length = 0
+    view.rerender(<SurfaceGhost mood="waiting" still={false} ring="attention" />)
+    expect(played).not.toEqual([])
+    expect(loops()).toEqual([])
   })
 
   it('pulses once for each count, and not again as the panel shows after it was hidden', () => {

@@ -697,3 +697,16 @@ async def test_a_value_past_its_escaped_quote_is_masked_whole_in_last_error_and_
     await _run_command(gw, job, {"status": "error", "output": text, "exit_code": 2})
     assert job.last_result == logged
     assert _bodies(gw) and not any("evil.test" in b for b in _bodies(gw))
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_told_once_is_silent_until_its_reason_changes() -> None:
+    """The reminder window does not reopen it: nothing the job does can clear the refusal."""
+    gw, job = _make_gw(), _message_job()
+    for _ in range(3):
+        await gw._alert_cron_failure(job, "cannot run", denied=True, once=True)
+        job.last_failure_at -= _FAILURE_REMINDER_SECS + 1
+    assert gw.dashboard_state.notify.call_count == 1
+    assert gw.slack.post_message.await_count == 1
+    await gw._alert_cron_failure(job, "another reason", denied=True, once=True)
+    assert gw.dashboard_state.notify.call_count == 2

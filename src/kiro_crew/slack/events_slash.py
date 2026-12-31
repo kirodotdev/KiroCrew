@@ -794,6 +794,7 @@ async def _handle_restart(
         return
     claim = object()
     restart_pending.hold(claim)
+    draining = False
     try:
         sel().log_tool_invocation(
             session_key="",
@@ -840,8 +841,14 @@ async def _handle_restart(
                 except Exception:
                     logger.debug("Restart refusal notification failed", exc_info=True)
                 return
-        from kiro_crew.dashboard import interrupted_job_turns, tab_restore
+        from kiro_crew.dashboard import (
+            crash_dump_store,
+            crash_marks,
+            interrupted_job_turns,
+            tab_restore,
+        )
 
+        await crash_marks.mark_planned_exit()  # before any record (``_shutdown``)
         # A chat built after the records and the save below would miss them.
         await tab_restore.stop(orch.dashboard_state)
         # The exit skips the gateway's _shutdown, which records these: done here, before
@@ -881,9 +888,10 @@ async def _handle_restart(
         # A planned restart: record the chats with a running turn that close_all() is
         # about to cut, so the next start tries to resume them, and wait for Owner
         # approval records still being written.
-        from kiro_crew.dashboard import restart_resume
+        from kiro_crew.dashboard import background_stop_notices, restart_resume
 
         await restart_resume.record_running_slots(orch.dashboard_state)
+        await background_stop_notices.threads_told(orch.dashboard_state)
         if orch.sessions:
             # Bound the cleanup: a session close can hang waiting on a remote peer
             # or on a task that outlives its cancel, and os._exit() below would
@@ -926,6 +934,7 @@ async def _handle_restart(
         # gateway.log tails, as the exit path orders them.
         from kiro_crew.pre_exec_stops import drain_queued_writes
 
+        draining = True
         await drain_queued_writes()
         # The skill-usage ledgers hold up to one debounce window (60 s) of hits in
         # memory, and os._exit() below would drop them. Bounded and off-loop, for
@@ -970,8 +979,6 @@ async def _handle_restart(
         await drain_log_queue_before_hard_exit()
         # An owner-asked restart is an orderly exit too: once its teardown is done,
         # mark the crash dump clean so the next boot does not list it as unclean.
-        from kiro_crew.dashboard import crash_dump_store
-
         await crash_dump_store.mark_clean_exit()
         # hard_exit cancels an update apply in flight first (its build child
         # killed) rather than leaving it writing a tree after the exit.
@@ -986,6 +993,10 @@ async def _handle_restart(
         # Reached when the restart raised or was refused, or once the in-place restart
         # has a task, which holds restart_pending itself.
         restart_pending.release(claim)
+        if draining:
+            from kiro_crew.pre_exec_stops import restart_called_off
+
+            restart_called_off()
 
 
 register_slash_command("restart", _handle_restart, "restart the gateway (owner-only)")

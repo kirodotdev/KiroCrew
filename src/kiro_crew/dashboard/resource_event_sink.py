@@ -242,6 +242,7 @@ async def bind_for_call(
     server: str,
     uri: str,
     instruction: str,
+    steer: bool | None = None,
 ) -> "tuple[Callable[[str], Awaitable[tuple[str, str]]] | None, str]":
     """What the calling *turn*'s subscribe stores with the subscription, and a refusal.
 
@@ -291,7 +292,9 @@ async def bind_for_call(
     inbox = chat.inbox
     # The open call must be this turn's own call, all of it: the arguments the grant
     # signs. Its frame may come a moment after the request, and only while it runs.
-    asked = {"server": server, "uri": uri, "instruction": instruction}
+    asked: dict[str, Any] = {"server": server, "uri": uri, "instruction": instruction}
+    if steer is not None:
+        asked["steer"] = steer
     if follows and not await _is_its_call(state, session_key, _CALL, asked, alive=alone):
         follows = False
 

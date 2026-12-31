@@ -258,7 +258,8 @@ async def awake_bounded(aw: Any, secs: float) -> Any:
     return box[0]
 
 
-def _pending(provider: Any) -> bool:
+def turn_pending(provider: Any) -> bool:
+    """Whether a turn the engine started waits to be read."""
     probe = getattr(provider, "agent_turn_pending", None)
     try:
         return callable(probe) and probe() is True
@@ -330,7 +331,7 @@ async def next_wake(session_key: str, provider: Any, until: float) -> str:
         bt.STORE.bind(session_id, session_key, None)
     idle_since: float | None = None
     while True:
-        if _pending(provider):
+        if turn_pending(provider):
             return WAKE
         now = awake()
         if bt.STORE.running(session_id):
@@ -366,10 +367,11 @@ async def stop_running(
 
     *only*: the one job id a person's Stop names; every other job runs on.
     *results*: when given, gets each asked job's id with how its stop ended:
-    ``confirmed``, ``left_running``, ``refused`` (the engine itself answered with an
-    error) or ``unanswered``, so a person's Stop can say which, job by job. A stop KAS
-    confirmed that left a process running in a session of its own, or whose check
-    could not run, is ``left_running`` and not confirmed (``agent_sdk.job_leftovers``):
+    ``confirmed``, ``left_running``, ``unconfirmed`` (the engine took the stop and did not
+    say that the job ended), ``refused`` (the engine itself answered with an error) or
+    ``unanswered``, so a person's Stop can say which, job by job. A stop KAS confirmed that
+    left a process running in a session of its own, or whose check could not run, is
+    ``left_running`` and not confirmed (``agent_sdk.job_leftovers``):
     *left*, when given, gets that job's id with what an answer's row says of it
     (``left_running`` or ``left_unchecked``).
 
@@ -392,6 +394,7 @@ async def stop_running(
         if reason is not None and task.id in owned:
             bt.STORE.mark_crew_stop(session_id, task.id, reason, notice)
     confirmed: set[str] = set()
+    unconfirmed: set[str] = set()
     refused: set[str] = set()
 
     async def stop(task: bt.BackgroundTask) -> None:
@@ -406,8 +409,8 @@ async def stop_running(
             logger.warning("background job %s: the run's stop failed", task.id, exc_info=True)
         if answer is None:
             unanswered.add(task.id)
-        elif _confirmed(answer, task.id):
-            confirmed.add(task.id)
+        elif (said := _confirmed(answer, task.id)) is not None:
+            (confirmed if said else unconfirmed).add(task.id)
 
     deadline = time.monotonic() + timeout
     unanswered = {t.id for t in running} if timeout <= 0 else set()
@@ -433,6 +436,8 @@ async def stop_running(
                 results[t.id] = "left_running"
             elif t.id in refused:
                 results[t.id] = "refused"
+            elif t.id in unconfirmed:
+                results[t.id] = "unconfirmed"
             else:
                 results[t.id] = "unanswered"
     names = [(t.id in confirmed or t.id in demoted, t.description or t.id) for t in running]
@@ -556,13 +561,16 @@ def stopped_note(
     return " ".join(parts)
 
 
-def _confirmed(answer: dict[str, Any], task_id: str) -> bool:
-    """Whether KAS's ``_kiro/job/cancel`` *answer* says *task_id*'s work ended."""
+def _confirmed(answer: dict[str, Any], task_id: str) -> bool | None:
+    """Whether KAS's ``_kiro/job/cancel`` *answer* says *task_id*'s work ended, ``None``
+    when it says nothing of the job."""
     rows = answer.get("results") if isinstance(answer.get("results"), list) else answer.get("jobs")
-    return any(
-        isinstance(row, dict) and row.get("jobId") == task_id and row.get("confirmed") is True
+    said = [
+        row.get("confirmed") is True
         for row in (rows if isinstance(rows, list) else ())
-    )
+        if isinstance(row, dict) and row.get("jobId") == task_id
+    ]
+    return any(said) if said else None
 
 
 def has_work(session_key: str, provider: Any) -> bool:
@@ -572,7 +580,7 @@ def has_work(session_key: str, provider: Any) -> bool:
         return False
     return (
         bool(bt.STORE.running(session_id))
-        or _pending(provider)
+        or turn_pending(provider)
         or _unread_end(session_key, session_id)
     )
 
@@ -769,4 +777,5 @@ __all__ = [
     "stop_after_run",
     "stopped_note",
     "track",
+    "turn_pending",
 ]

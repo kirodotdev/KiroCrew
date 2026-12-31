@@ -662,11 +662,11 @@ class CronService:
         # under the store lock (_drain_pending_removals_locked), so a completed
         # one-shot is eventually removed and never re-fires meanwhile.
         self._pending_removals: set[str] = set()
-        # The schedule that fired, for each queued ``delete_after_run`` consume
-        # (the drain keeps a row given a new schedule since), and ``None`` for a
+        # The run that fired, for each queued ``delete_after_run`` consume
+        # (the drain keeps a row changed since), and ``None`` for a
         # queued Done(), which removes the job whatever its schedule. An entry lives
         # until the drain resolves its id, independently of the held run records.
-        self._fired_schedules: dict[str, CronSchedule | None] = {}
+        self._fired_runs: dict[str, CronJob | None] = {}
         # Completed runs whose result merge has not been saved yet, the newest
         # run per job id (see _hold_run_record). The guard covers the dict and
         # every apply of a held record: the loop holds, worker threads re-apply
@@ -711,6 +711,8 @@ class CronService:
         self.folder_creator: Callable[[str], Awaitable[tuple[str, str | None]]] | None = None
         # What starts the app that owns a job, before its run begins (set_app_starter).
         self._app_starter: Callable[[str], Awaitable[bool] | None] | None = None
+        # What runs a hook job's app hook (set_app_hook_runner): the gateway's alone.
+        self._app_hook_runner: Callable[[CronJob, dict[str, str]], Awaitable[None]] | None = None
         # The gateway's failure alert for a run its deadline ended (set_timeout_alert),
         # and the alerts in flight: the loop keeps only weak references to tasks.
         self._timeout_alert: Callable[[CronJob, str], Coroutine[Any, Any, None]] | None = None
@@ -854,6 +856,7 @@ class CronService:
     run_teardown = _run_registry.run_teardown
     set_refresh_callback = _run_registry.set_refresh_callback
     set_app_starter = _run_registry.set_app_starter
+    set_app_hook_runner = _run_registry.set_app_hook_runner
     set_timeout_alert = _run_registry.set_timeout_alert
     set_changed_script_alert = _run_registry.set_changed_script_alert
     set_run_ending_alert = _run_registry.set_run_ending_alert
@@ -989,6 +992,11 @@ class CronService:
                     for name, value in staged.__dict__.items()
                     if name not in prior or prior[name] is not value
                 }
+                if job.works_in_apps and not staged.works_in_apps:
+                    self._save_ended_routine(job, staged)
+                    staged.audit_auto_pause_limit_change(previous_limit, audit_actor)
+                    logger.info("Updated cron job %s", job_id)
+                    return staged
                 for name, value in edits.items():
                     setattr(job, name, value)
                 try:
@@ -1006,6 +1014,21 @@ class CronService:
                 logger.info("Updated cron job %s", job_id)
                 return job
         return None
+
+    def _save_ended_routine(self, job: CronJob, changed: CronJob) -> None:
+        """Save *changed*, what a change makes of the routine *job*, and list it in its place.
+
+        MUST hold the store lock. A run of the routine that goes on keeps *job*, as it does when
+        another process makes the change: what it writes on it is not the changed job's, and a
+        change that could not be saved never showed.
+        """
+        carry_unchecked(self._dir, job, changed)  # unchecked if job is (auto_vouch)
+        jobs = [changed if held is job else held for held in self._jobs]
+        self._save(jobs)
+        with self._held_run_records_guard:
+            # A run that ended during the save told *job*, not *changed*.
+            self._apply_held_run_records_to(jobs)
+            self._jobs = jobs
 
     def _delete_history_of(self, job_ids: list[str]) -> None:
         """Delete the run history of removed jobs. WORKER-THREAD or loop-less only.
@@ -1218,6 +1241,8 @@ class CronService:
                     record.user_paused = not enabled
                     record.user_pause_requested = not enabled
                     record.enabled = enabled
+                    if enabled:
+                        record.routine_ended = False
                     # Re-enabling clears an execution auto-pause; without this a
                     # job auto-paused after failures would be re-derived as
                     # disabled on the next reload despite the explicit resume.
@@ -1234,6 +1259,9 @@ class CronService:
                     try:
                         if record is job:
                             self._save()
+                        elif job.works_in_apps and not record.works_in_apps:
+                            self._save_ended_routine(job, record)
+                            job = record
                         else:
                             self._save([record if held is job else held for held in self._jobs])
                     except BaseException:

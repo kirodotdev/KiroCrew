@@ -396,8 +396,12 @@ marked command that is the harness's only child is still a root.
 when one is seen to grow.` Many small `rg`, each under the floor, stop
 nothing: on this host about 360 of them would be needed to exhaust memory.
 
-**Ranking.** Within a tier, by tree RSS
-(`_rss_tree_mb_for_pids`, `runtime_process_tree.py`). A tree under
+**Ranking.** Within a tier, by the memory the tree holds. On Linux that is the
+sum of its members' proportional set size (`smaps_rollup`, `_linux_pss_mb`):
+resident pages count a page the members share once in each of them, so a forked
+tree would read several times what stopping it frees. A member whose
+`smaps_rollup` cannot be read counts by its resident pages. macOS sums
+footprints. A tree under
 **512 MB** is never picked in any tier: stopping it frees too little to be
 worth the lost work. On Linux, the trees of a runtime whose scope uses more
 than its own `memory.high` (`memory.current` over it, which Crew sets at 99%
@@ -666,14 +670,14 @@ so losing the engine loses every one of them (`dashboard/background_job_relief.p
 
 KAS gives no pid for a job, so a job is matched to its processes by start time
 (`job_sizes`). A job KAS moved to the background after 60 s names the moment of the move,
-so its process may have started 60 s earlier. On macOS a job a person moved is matched
-by its command's own start, and a group no job matched one to one counts for no job in
-`job_sizes` too, so the per-engine memory limit never counts a foreground command against
-a job. On Linux and Windows every job is matched by the start KAS names. The engine of a
-job's session is the runtime pid the guard itself reads for the live sessions and for the
-runtimes no session entry holds, such as a sub-agent's companion runtime
-(`session_memory_guard_hold.session_engines`). A cron run's or a sub-agent's session is
-found by the engine it runs on.
+so its process may have started 60 s earlier. A job a person moved is matched by its
+command's own start on every platform, and a command no job matched one to one counts for
+no job, so the per-engine memory limit never counts a foreground command against a job.
+On Linux too a command is its process group with the groups its processes started
+(`_job_trees`). The engine of a job's session is the runtime pid the guard itself reads
+for the live sessions and for the runtimes no session entry holds, such as a sub-agent's
+companion runtime (`session_memory_guard_hold.session_engines`). A cron run's or a
+sub-agent's session is found by the engine it runs on.
 
 ### 4.7 The loop watchdog through a host memory stall
 

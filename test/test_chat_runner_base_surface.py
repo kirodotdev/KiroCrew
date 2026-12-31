@@ -499,7 +499,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_reject_hook_blocked",
             "async function",
-            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None, refusal_causes: 'dict[tuple[str, str], str] | None' = None) -> 'None'",
+            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None, refusal_causes: 'dict[tuple[str, str], str] | None' = None, turn: 'Any' = None) -> 'None'",
         ),
         (
             "_reject_invalid_tool",
@@ -715,7 +715,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_slot_binding",
             "function",
-            "(slot: \"'_ChatSlot'\") -> 'tuple[str, str, str, str, str, str]'",
+            "(slot: \"'_ChatSlot'\") -> 'tuple[str, str, str, str, str, str, int]'",
         ),
         (
             "_eager_spawn",
@@ -805,9 +805,9 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_segment_row_meta",
             "function",
-            # text: keyword-only and defaulted, so every old caller keeps its shape.
+            # text and answered: keyword-only and defaulted, so every old caller keeps its shape.
             "(slot: '_ChatSlot', redactions: 'list[dict] | None' = None,"
-            " *, text: 'str | None' = None) -> 'dict | None'",
+            " *, text: 'str | None' = None, answered: 'bool' = False) -> 'dict | None'",
         ),
         ("_SEGMENT_RAW_MAX_CHARS", "value", "int"),
         (
@@ -832,7 +832,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_flush_segment",
             "function",
-            "(state: 'DashboardState', slot: '_ChatSlot', assistant_text: 'str', *, broadcast: 'bool' = True, quiet_persist: 'bool' = False, interrupted: 'bool' = False, strip_provider_banner: 'bool' = False) -> 'dict[str, Any] | None'",
+            "(state: 'DashboardState', slot: '_ChatSlot', assistant_text: 'str', *, broadcast: 'bool' = True, quiet_persist: 'bool' = False, interrupted: 'bool' = False, answered: 'bool' = False, strip_provider_banner: 'bool' = False) -> 'dict[str, Any] | None'",
         ),
         (
             "_schedule_widget_registration",
@@ -953,6 +953,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(slot: '_ChatSlot', turn_exit: '_TurnExit') -> 'None'",
         ),
     ),
+    "turn_end_row": (("_mark_turn_end", "function", "(slot: '_ChatSlot') -> 'None'"),),
     "queue_drain": (
         (
             "_arm_queued_delivery_settlement",
@@ -983,7 +984,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async function",
             "(state: 'DashboardState', parent_session_key: 'str') -> 'None'",
         ),
-        ("_mark_turn_end", "function", "(slot: '_ChatSlot') -> 'None'"),
         ("_RECOVERY_TURN_META_KEY", "value", "str"),
         (
             "_is_own_recovery",

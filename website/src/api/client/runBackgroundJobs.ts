@@ -26,9 +26,10 @@ const base = (source: RunJobsSource, id: string) =>
 /** Longest one list read may take, its body included: a stalled read fails (journaled,
  *  with this endpoint) and the list's next read starts. */
 export const RUN_JOBS_READ_DEADLINE_MS = 15_000
-/** Longest a Stop may take, its answer included: past the 30 s the server waits on the
- *  engine, so a slow engine still answers; a stalled answer frees the row for a retry. */
-export const RUN_JOB_STOP_DEADLINE_MS = 45_000
+/** Longest a Stop may take, its answer included: past the 60 s the server waits on the
+ *  engine and its notes to the agent, so a slow engine still answers; a stalled answer
+ *  frees the row for a retry. */
+export const RUN_JOB_STOP_DEADLINE_MS = 80_000
 
 export function createRunBackgroundJobsEndpoints({ get, jfetch, jAccepted, jRunBackgroundJobs, sessionKeyHeader, withJournaledDeadline }: ClientTransport) {
   const runBackgroundJobs = {

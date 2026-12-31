@@ -91,7 +91,9 @@ async def discard_unanswered_prompt(self: AcpSessionHandle) -> bool:
     For a caller about to re-send a prompt that failed before any output:
     without it KAS keeps the failed copy and the model reads both. Raises
     :class:`AcpError` when that prompt's recorded row stays: the engine refused
-    the rewind, did not announce checkpoints, or still runs the turn. Sends
+    the rewind, did not announce checkpoints, or still runs the turn, or it started
+    a turn of its own since (a background job ended), which a rewind to before the
+    prompt would take out of the history too. Sends
     nothing (False) when no row was recorded (only the KAS update branch
     records one, so every other harness stops here), when a later turn started
     on this handle since that prompt, so another prompt's row is never the one
@@ -108,6 +110,7 @@ async def discard_unanswered_prompt(self: AcpSessionHandle) -> bool:
         return False
     if not (
         self._turn_done.is_set()
+        and self._agent_turn_start is None
         and isinstance(kiro, dict)
         and kiro.get(kas_wire.CAPABILITY_CHECKPOINTS) is True
     ):
@@ -576,10 +579,16 @@ def _handle_kas_session_info(self: AcpSessionHandle, update: dict) -> list[AcpEv
             EVENT_STEER_CONSUMED if kind == kas_wire.KIND_STEERING_INJECTED else EVENT_STEER_QUEUED
         )
         # Only the read is new input: a queued notice has not reached the model yet.
-        job_notice = steer_kind == EVENT_STEER_CONSUMED and kas_background_jobs.is_job_notice(
-            kiro.get("messageId")
-        )
-        return [AcpEvent(kind=steer_kind, text=text, job_notice=job_notice)]
+        read = steer_kind == EVENT_STEER_CONSUMED
+        notice_id = kiro.get("messageId")
+        return [
+            AcpEvent(
+                kind=steer_kind,
+                text=text,
+                job_notice=read and kas_background_jobs.is_job_notice(notice_id),
+                side_notice=read and kas_background_jobs.is_side_notice(notice_id),
+            )
+        ]
     if kind == kas_wire.KIND_QUEUED:
         # The engine parked this prompt behind another session's turn (its one
         # active model slot). Counted only: nothing renders it.

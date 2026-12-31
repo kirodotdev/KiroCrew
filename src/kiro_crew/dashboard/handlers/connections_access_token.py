@@ -228,15 +228,30 @@ async def api_connections_access_token_post(request: web.Request) -> web.Respons
     return web.json_response({"ok": True, "slug": slug, "agent_spec_rewritten": rewritten})
 
 
-async def _remove(slug: str) -> tuple[bool, bool]:
-    """Remove the entry, then the token: ``(token removed, agent spec followed)``."""
+async def _remove(slug: str) -> tuple[bool, bool, bool]:
+    """Remove the entry, then the token: ``(token removed, agent spec followed, any change)``."""
     async with tokens.MUTATION:
         async with _mcp._get_mcp_lock():
             removed_entry = await _mcp._offload_config_write(_remove_token_entry, slug)
         removed = await tokens.forget_access_token(slug)
         if not removed_entry and not removed:
-            return False, True
-        return removed, await _rebuild("an access token removal")
+            return False, True, False
+        return removed, await _rebuild("an access token removal"), True
+
+
+async def drop_from_open_chats(request: web.Request) -> None:
+    """After a card's token entry is gone, no open chat goes on with it past its running turn.
+
+    A chat that takes a server change at its next message is told of it. One whose
+    engine cannot (Claude Code) restarts for its next message, conversation kept, as
+    after an MCP page change. Best effort: the removal already landed.
+    """
+    from kiro_crew.dashboard.handlers.template_server_request import _reach_sessions
+
+    try:
+        await _reach_sessions(request)
+    except Exception:  # noqa: BLE001 -- the removal itself already landed
+        logger.warning("open chats did not get a token entry's removal", exc_info=True)
 
 
 async def api_connections_access_token_delete(request: web.Request) -> web.Response:
@@ -256,12 +271,12 @@ async def api_connections_access_token_delete(request: web.Request) -> web.Respo
         return provider
     slug = str(provider["slug"])
     try:
-        removed, rewritten = await asyncio.shield(_remove(slug))
+        removed, rewritten, changed = await asyncio.shield(_remove(slug))
     except (OSError, ValueError):
         logger.warning("the PAT for %s could not be removed", slug, exc_info=True)
         _audit(request, "delete", "error", f"provider:{slug}")
         return _refused("the token could not be removed", "save_failed", 500)
-    # A chat that is open must not keep the signed-in server past this answer.
-    _mcp._mark_live_sessions(request)
+    if changed:
+        await drop_from_open_chats(request)
     _audit(request, "delete", "ok", f"provider:{slug} removed={removed}")
     return web.json_response({"ok": True, "slug": slug, "agent_spec_rewritten": rewritten})
