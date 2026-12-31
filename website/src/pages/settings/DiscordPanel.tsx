@@ -42,17 +42,7 @@ function discordSpec(): BotChannelSpec {
     logo: <DiscordIcon size={20} />,
     host: 'discord.com',
     setupGuide: SETUP_GUIDE,
-    // One key for the whole passage rather than a key per clause: `Bot`,
-    // `Message Content Intent` and `bot` are Discord's own Developer Portal
-    // names (never translated), and splitting the sentence around them pinned
-    // every locale to English word order and left the connectives as
-    // untranslatable fragments. `<mono>` maps to the code-style span.
-    guideBody: (
-      <Trans
-        i18nKey="pages.settings.discordPanel.guide_body"
-        components={{ mono: <span className="font-mono" /> }}
-      />
-    ),
+    guideBody: i18nT('pages.settings.discordPanel.guide_body'),
     guideLink: {
       label: i18nT('pages.settings.discordPanel.open_developer_portal'),
       href: 'https://discord.com/developers/applications',
@@ -62,6 +52,13 @@ function discordSpec(): BotChannelSpec {
     tokenPlaceholder: i18nT('pages.settings.discordPanel.token_placeholder'),
     allowlistDescription: i18nT('pages.settings.discordPanel.allowlist_description'),
     allowlistPlaceholder: '123456789012345678',
+    // One key, for the same reason as `thread_help` below.
+    allowlistHelp: (
+      <Trans
+        i18nKey="pages.settings.discordPanel.allowlist_help"
+        components={{ mono: <span className="font-mono" /> }}
+      />
+    ),
     thresholdDescription: i18nT('pages.settings.discordPanel.threshold_description'),
     emptyAllowlistHint: i18nT('pages.settings.discordPanel.empty_allowlist_hint'),
     threadAllowlist: {

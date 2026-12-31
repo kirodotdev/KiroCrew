@@ -62,7 +62,6 @@ export function ChannelsSetting() {
       <SettingsToggle
         configKey="dashboard.channels_enabled"
         label={i18nT('pages.settings.displayPanel.channels')}
-        hint={i18nT('pages.settings.displayPanel.channels_hint')}
         checked={on}
         onChange={change}
         disabled={mut.isPending}
