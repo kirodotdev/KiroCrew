@@ -1277,10 +1277,14 @@ def _windows_bash_prefix() -> str | None:
 #: The second line of every Windows spec hook command. PowerShell ``-Command``
 #: (kiro-cli v2) exits 1 for any failing program, so a deny hook's 2 would read
 #: as a warning; this line exits with the hook's own code. cmd.exe runs only the
-#: first line of a ``/c`` command, so the other two readers never run it. When no
-#: program started (the hook file is gone), ``$LASTEXITCODE`` is unset and the line
-#: exits 1, as PowerShell does without it, so kiro-cli still shows the warning.
-_WINDOWS_EXIT_CODE_LINE = "\nexit $(if ($null -eq $LASTEXITCODE) { 1 } else { $LASTEXITCODE })"
+#: first line of a ``/c`` command, so the other two readers never run it. It reads
+#: ``$?`` first, before the ``if`` resets it. When no native program ran, ``$LASTEXITCODE``
+#: is unset: a ``.ps1`` hook that ran without error exits 0, and a hook file that is gone
+#: exits 1, as PowerShell does without the line, so kiro-cli still shows the warning.
+_WINDOWS_EXIT_CODE_LINE = (
+    "\n$ok = $?; exit $(if ($null -ne $LASTEXITCODE) { $LASTEXITCODE }"
+    " elseif ($ok) { 0 } else { 1 })"
+)
 
 
 def _spec_hook_command(path: str) -> str:

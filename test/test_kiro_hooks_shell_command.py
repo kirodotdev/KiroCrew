@@ -223,6 +223,52 @@ def test_a_missing_hook_still_fails_under_powershell(tmp_path: Path) -> None:
         assert done.returncode == 1, (name, done)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell")
+@pytest.mark.parametrize("body", ["Write-Output 'hook ran'", "Write-Error 'hook failed'"])
+def test_a_powershell_hook_that_runs_no_program_exits_by_its_own_result(
+    body: str, tmp_path: Path
+) -> None:
+    """A ``.ps1`` hook with no ``exit`` runs inside PowerShell and starts no native
+    program, so ``$LASTEXITCODE`` stays unset: the exit line reads ``$?`` instead,
+    so a hook that ran without error exits 0 (as on main) and one that wrote an
+    error exits 1. Only PowerShell runs a ``.ps1``, so only its runs are checked."""
+    hook = tmp_path.resolve() / "hook.ps1"
+    hook.write_text(body + "\r\n", newline="")
+    want = 1 if "Error" in body else 0
+    for name, args, shell in _windows_runs(_written(hook)):
+        if not isinstance(args, list):
+            continue
+        done = subprocess.run(
+            args,
+            shell=shell,
+            cwd=tmp_path,
+            capture_output=True,
+            timeout=default_timeout(),
+            stdin=subprocess.DEVNULL,
+        )
+        assert done.returncode == want, (name, done)
+
+
+def test_the_overlong_notice_measures_the_line_cmd_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The startup notice measures what :func:`spec_hooks._hook` runs: a command
+    at the cmd.exe limit is not named just because the writer added the exit line."""
+    from kiro_crew.agent_sdk import spec_hooks
+
+    limit = 100
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(spec_hooks, "_windows_command_limit", lambda: limit)
+    at_limit = "C:\\h\\" + "x" * (limit - 5)
+    assert len(at_limit) == limit
+    written = at_limit + kiro_hooks._WINDOWS_EXIT_CODE_LINE
+    spec = {"hooks": {"preToolUse": [{"command": written}]}}
+    assert spec_hooks._overlong_commands(spec) == []
+    spec = {
+        "hooks": {"preToolUse": [{"command": at_limit + "x" + kiro_hooks._WINDOWS_EXIT_CODE_LINE}]}
+    }
+    (found,) = spec_hooks._overlong_commands(spec)
+    assert (found.length, found.limit, found.windows) == (limit + 1, limit, True)
+
+
 def test_crew_reads_a_windows_spec_hook_as_the_line_cmd_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

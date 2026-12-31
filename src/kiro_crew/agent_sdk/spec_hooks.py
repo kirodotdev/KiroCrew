@@ -524,6 +524,7 @@ def _overlong_commands(spec: dict[str, Any]) -> list[OverlongHookCommand]:
         _MAX_HOOK_PAYLOAD_LEN,
         _MAX_SPEC_HOOK_DOCUMENTS,
         _event_for_hook_trigger,
+        _spec_hook_line,
     )
 
     value = spec.get("hooks")
@@ -540,6 +541,8 @@ def _overlong_commands(spec: dict[str, Any]) -> list[OverlongHookCommand]:
                 command = entry.get("command")
                 if not isinstance(command, str):
                     continue
+                # Measure the line :func:`_hook` runs, without the Windows exit line.
+                command = _spec_hook_line(command)
                 matcher = entry.get("matcher") if event in _TOOL_EVENTS else None
                 shown = matcher if isinstance(matcher, str) else ""
                 if len(command) > _MAX_COMMAND_LEN:
