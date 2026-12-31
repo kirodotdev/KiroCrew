@@ -8675,6 +8675,7 @@
         "off_note": "Off: no one below can use this Crew from Slack.",
         "on_note": "On: the people below that Slack verified can use this Crew from Slack.",
         "warning_title": "Everyone you add acts as you",
+        "warning_short": "They can use your files, Git and cloud credentials, connected tools, other conversations, saved memory and what this Crew remembers.",
         "warning_acts_as_you": "They can drive work on this Crew as you, with your files, your Git and cloud credentials, and your connected tools.",
         "warning_threads": "They can see and act in any Slack thread they are part of.",
         "warning_memory": "They can also read your other conversations and this Crew's saved memory, and change what this Crew remembers.",

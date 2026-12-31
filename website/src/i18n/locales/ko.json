@@ -18447,6 +18447,7 @@
         "off_note": "꺼짐: 아래 사람은 아무도 Slack에서 이 Crew를 사용할 수 없습니다.",
         "on_note": "켜짐: 아래 사람 중 Slack이 검증한 사람은 Slack에서 이 Crew를 사용할 수 있습니다.",
         "warning_title": "추가한 사람은 모두 내 권한으로 작업합니다",
+        "warning_short": "내 파일, Git 및 클라우드 자격 증명, 연결된 도구, 다른 대화, 저장된 메모리, 이 Crew가 기억하는 내용을 사용할 수 있습니다.",
         "warning_acts_as_you": "내 파일, Git 및 클라우드 자격 증명, 연결된 도구를 사용해 내 권한으로 이 Crew에서 작업을 실행할 수 있습니다.",
         "warning_threads": "참여한 모든 Slack 스레드를 보고 그 안에서 작업할 수 있습니다.",
         "warning_memory": "내 다른 대화와 이 Crew에 저장된 메모리를 읽고 이 Crew가 기억하는 내용을 바꿀 수도 있습니다.",

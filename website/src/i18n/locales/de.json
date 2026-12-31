@@ -18914,6 +18914,7 @@
         "off_note": "Aus: Niemand unten kann diese Crew über Slack nutzen.",
         "on_note": "An: Wen Slack unten verifiziert hat, kann diese Crew über Slack nutzen.",
         "warning_title": "Alle, die du hinzufügst, handeln als du",
+        "warning_short": "Diese Personen können deine Dateien, Git- und Cloud-Zugangsdaten, verbundenen Tools, anderen Unterhaltungen, gespeicherten Erinnerungen und das nutzen, was sich diese Crew merkt.",
         "warning_acts_as_you": "Diese Personen können in dieser Crew Arbeit als du anstoßen – mit deinen Dateien, deinen Git- und Cloud-Zugangsdaten und deinen verbundenen Tools.",
         "warning_threads": "Diese Personen sehen jeden Slack-Thread, an dem sie beteiligt sind, und können darin handeln.",
         "warning_memory": "Diese Personen können auch deine anderen Unterhaltungen und die gespeicherten Erinnerungen dieser Crew lesen und ändern, was sich diese Crew merkt.",

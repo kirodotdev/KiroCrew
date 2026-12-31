@@ -19381,6 +19381,7 @@
         "off_note": "Désactivé : personne ci-dessous ne peut utiliser cette Crew depuis Slack.",
         "on_note": "Activé : les personnes ci-dessous vérifiées par Slack peuvent utiliser cette Crew depuis Slack.",
         "warning_title": "Toute personne ajoutée agit en ton nom",
+        "warning_short": "Elle peut utiliser tes fichiers, tes identifiants Git et cloud, tes outils connectés, tes autres conversations, ta mémoire enregistrée et ce dont cette Crew se souvient.",
         "warning_acts_as_you": "Elle peut lancer du travail sur cette Crew en ton nom, avec tes fichiers, tes identifiants Git et cloud et tes outils connectés.",
         "warning_threads": "Elle peut voir et agir dans tout fil Slack auquel elle participe.",
         "warning_memory": "Elle peut aussi lire tes autres conversations et la mémoire enregistrée de cette Crew, et modifier ce dont cette Crew se souvient.",

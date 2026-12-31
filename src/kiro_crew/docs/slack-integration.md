@@ -388,8 +388,10 @@ this Crew remembers (lessons and memories feed the owner's later sessions too). 
 own cron, task and spawn tools also still run as the owner in their turns, even
 though the `run` and cron keywords are refused to them, and a schedule they set
 up that way keeps running as the owner after they are removed: to stop one, open
-**Schedule** in the dashboard and delete it. Only add people you trust. The page
-shows this warning, and turning the switch on needs an explicit confirm. With
+**Schedule** in the dashboard and delete it. Only add people you trust. While
+sharing is off, the page shows a short form of this warning. Turning the switch on
+needs an explicit confirm that shows all of it, and it stays on the page while
+sharing is on. With
 `verify_with_slack` on, the page doesn't turn it on while anyone on the list isn't
 confirmed by Slack: remove them, or fix what their row says, first.
 

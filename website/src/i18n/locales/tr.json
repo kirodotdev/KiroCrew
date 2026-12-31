@@ -21309,6 +21309,7 @@
         "warning_not_checked": "Slack, eklediğiniz kimlikleri denetlemez. Bu listedeki bir bot, devre dışı bir hesap veya başka bir Slack çalışma alanından biri de sizin adınıza işlem yapabilir. Slack'in her kimliği denetlemesi için config.json dosyasında {{key}} değerini true olarak ayarlayın; bunun için {{scope}} kapsamı gerekir.",
         "warning_threads": "Parçası oldukları tüm Slack ileti dizilerini görebilir ve bunlarda işlem yapabilirler.",
         "warning_title": "Eklediğiniz herkes sizin adınıza işlem yapar",
+        "warning_short": "Dosyalarınızı, Git ve bulut kimlik bilgilerinizi, bağlı araçlarınızı, diğer sohbetlerinizi, kayıtlı belleğinizi ve bu ekibin hatırladıklarını kullanabilirler.",
         "warning_tools": "Komut yazarak çalıştırma veya zamanlama başlatamazlar. Ancak ajan onların mesajları üzerinde çalışırken yine de sizin adınıza zamanlama oluşturabilir ve görev başlatabilir; oluşturduğu bir zamanlama, o kişiyi kaldırdıktan sonra da sizin adınıza çalışmayı sürdürür. Birini durdurmak için {{page}} sayfasını açıp silin.",
         "warning_trust": "Yalnızca güvendiğiniz kişileri ekleyin."
       },

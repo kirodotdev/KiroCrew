@@ -19381,6 +19381,7 @@
         "off_note": "Desactivado: nadie de abajo puede usar esta Crew desde Slack.",
         "on_note": "Activado: las personas de abajo que Slack verificó pueden usar esta Crew desde Slack.",
         "warning_title": "Cualquiera que añadas actúa como tú",
+        "warning_short": "Pueden usar tus archivos, credenciales de Git y de la nube, herramientas conectadas, otras conversaciones, memoria guardada y lo que esta Crew recuerda.",
         "warning_acts_as_you": "Pueden poner a trabajar esta Crew como tú, con tus archivos, tus credenciales de Git y de la nube y tus herramientas conectadas.",
         "warning_threads": "Pueden ver y actuar en cualquier hilo de Slack en el que participen.",
         "warning_memory": "También pueden leer tus otras conversaciones y la memoria guardada de esta Crew, y cambiar lo que esta Crew recuerda.",
