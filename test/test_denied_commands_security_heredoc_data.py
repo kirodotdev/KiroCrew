@@ -68,9 +68,6 @@ def _floor(cmd: str) -> "str | None":
         # The codec decodes the body as submitted, not the floor's lower-cased copy
         # (a capital letter whose lower case cp1252 cannot decode).
         f"python3 - <<'EOF'\n# coding: cp1252\n# \u010cesky\nprint('`{_CLOUD}`')\nEOF",
-        # Lines end where Python's tokenizer ends them: a ``\\r`` puts this cookie on
-        # line 3, where Python reads none.
-        f"python3 - <<'EOF'\n# note\n# note\r# coding: ascii\nprint('`{_CLOUD}` \u2014')\nEOF",
         f"python3 - <<'EOF'\n# -*- coding: latin-1 -*-\nprint('`{_CLOUD}`')\nEOF",
         # A codec that reads the body as other text that is inert too (Python runs
         # that text, and it only prints).
@@ -98,6 +95,30 @@ def _floor(cmd: str) -> "str | None":
 )
 def test_data_heredoc_body_is_allowed(cmd):
     assert _floor(cmd) is None
+
+
+# Lines end where Python's tokenizer ends them: a ``\r`` puts this cookie on line 3,
+# where Python reads none.
+_LONE_CR_COOKIE = (
+    f"python3 - <<'EOF'\n# note\n# note\r# coding: ascii\nprint('`{_CLOUD}` \u2014')\nEOF"
+)
+
+
+def test_a_lone_cr_cookie_body_is_data_off_windows(monkeypatch):
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    assert _floor(_LONE_CR_COOKIE) is None
+
+
+def test_a_lone_cr_cookie_body_is_refused_on_windows(monkeypatch):
+    # Accepted over-refusal: on Windows the floor also reads each PowerShell statement,
+    # and PowerShell ends one at a lone carriage return, so the line after it is read
+    # outside its heredoc. See "PowerShell statement ends (Windows)" in security.md.
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert _floor(_LONE_CR_COOKIE) == _RULE
 
 
 @pytest.mark.parametrize(
