@@ -60,9 +60,11 @@ def _app(
     from kiro_crew.dashboard.chat import (
         api_chat,
         api_chat_slot_agent,
+        api_chat_slot_context,
         api_chat_slot_delete,
         api_chat_slot_fork,
         api_chat_slot_interrupt,
+        api_chat_slot_note,
         api_chat_slot_project,
         api_chat_slot_stop,
         api_chat_slot_workspace,
@@ -98,6 +100,8 @@ def _app(
     app.router.add_post("/api/chat/slots/{slot}/stop", api_chat_slot_stop)
     app.router.add_post("/api/chat/slots/{slot}/interrupt", api_chat_slot_interrupt)
     app.router.add_post("/api/chat/slots/{slot}/side/stop", api_side_stop)
+    app.router.add_post("/api/chat/slots/{slot}/context", api_chat_slot_context)
+    app.router.add_post("/api/chat/slots/{slot}/note", api_chat_slot_note)
     app.router.add_delete("/api/chat/slots/{slot}", api_chat_slot_delete)
     app.router.add_post(f"/api/chat/slots/{{{link_param}}}/slack-link", api_chat_slot_slack_link)
     app.router.add_post(f"/api/chat/slots/{{{link_param}}}/mirror-link", api_chat_slot_mirror_link)
@@ -453,6 +457,8 @@ _ROUTES = [
     ("POST", "/api/chat/slots/{k}/stop", {}),
     ("POST", "/api/chat/slots/{k}/interrupt", {}),
     ("POST", "/api/chat/slots/{k}/side/stop", {}),
+    ("POST", "/api/chat/slots/{k}/context", {"content": "a line", "source": "board-sync"}),
+    ("POST", "/api/chat/slots/{k}/note", {"content": "a line", "source": "board-sync"}),
     ("DELETE", "/api/chat/slots/{k}", None),
     ("POST", "/api/chat/slots/{k}/slack-link", {"channel": "C1"}),
     ("POST", "/api/chat/slots/{k}/mirror-link", {}),
@@ -736,6 +742,255 @@ async def test_a_stop_on_a_missing_slot_answers_like_a_foreign_one(tmp_path, ver
             {"X-Session-Key": "dashboard:mine"},
         )
     assert (status, data.get("code")) == (403, "owner_only")
+
+
+# ── note and context: a line the target's next turn reads ──
+
+_WRITES = ["note", "context"]
+_LINE = {"content": "the build is green", "source": "board-sync"}
+
+
+def _written(slot) -> tuple[list[str], list[str], int]:
+    """What *slot* holds of posted lines: queued context, visible note rows, held notes."""
+    return (
+        [entry["content"] for entry in slot._pending_context],
+        [row["content"] for row in slot.messages if row.get("role") == "inject"],
+        len(slot._deferred_notes),
+    )
+
+
+def _expected(verb: str) -> tuple[list[str], list[str], int]:
+    line = _LINE["content"]
+    return ([line], [line] if verb == "note" else [], 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", _WRITES)
+@pytest.mark.parametrize("running", [False, True], ids=["idle", "turn-running"])
+@pytest.mark.parametrize(
+    ("headers", "attested", "code"),
+    [
+        ({"X-Session-Key": "dashboard:mine"}, True, "owner_only"),
+        ({}, True, "session_required"),
+        ({"X-Session-Key": "dashboard:mine"}, False, "session_required"),
+        ({"X-Session-Key": "cron:job1"}, True, "owner_only"),
+    ],
+    ids=["another-session", "no-session", "unattested-key", "cron-on-the-owners-slot"],
+)
+async def test_a_sandboxed_caller_cannot_write_a_line_into_another_chat(
+    tmp_path, verb, running, headers, attested, code
+):
+    state, victim = _state_with_slots(tmp_path)
+    if running:
+        victim.task = MagicMock(done=MagicMock(return_value=False))
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal", attested=attested),
+            "POST",
+            f"/api/chat/slots/victim/{verb}",
+            _LINE,
+            headers,
+        )
+    assert (status, data.get("code")) == (403, code)
+    # Nothing waits for the chat's next turn, shows in it, or is held for its turn's end.
+    assert _written(victim) == ([], [], 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", _WRITES)
+@pytest.mark.parametrize(
+    ("slot_name", "key"),
+    [("mine", "dashboard:mine"), ("cron-own", "cron:job1")],
+    ids=["its-own-chat", "a-cron-on-a-slot-it-opened"],
+)
+async def test_a_sandboxed_caller_still_writes_a_line_into_its_own_chat(
+    tmp_path, verb, slot_name, key
+):
+    state, _ = _state_with_slots(tmp_path)
+    state.get_or_create_slot("cron-own")._created_by = "cron:job1"
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            f"/api/chat/slots/{slot_name}/{verb}",
+            _LINE,
+            {"X-Session-Key": key},
+        )
+    assert (status, data.get("ok")) == (200, True)
+    assert _written(state._slots[slot_name]) == _expected(verb)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", _WRITES)
+@pytest.mark.parametrize("who", ["owner", "host", "host-cron", "app", "windows"])
+async def test_callers_this_rule_does_not_judge_still_write_a_line_into_another_chat(
+    tmp_path, _floor_monkeypatch, verb, who
+):
+    """The owner's cookie, a host caller, an app on its own slot and a caller on
+    Windows."""
+    state, victim = _state_with_slots(tmp_path)
+    if who == "app":
+        victim._app = "someapp"
+    if who == "windows":
+        _floor_monkeypatch.setattr(
+            "kiro_crew.dashboard.token_auth_sessionless.sys.platform", "win32"
+        )
+    mode = who if who in ("owner", "app") else "internal"
+    headers = {
+        "host-cron": {"X-Session-Key": "cron:job1"},
+        "windows": {"X-Session-Key": "dashboard:mine"},
+    }.get(who, {})
+    with _placed(who != "windows"):
+        status, data = await _call(
+            _app(state, mode=mode), "POST", f"/api/chat/slots/victim/{verb}", _LINE, headers
+        )
+    assert (status, data.get("ok")) == (200, True)
+    assert _written(victim) == _expected(verb)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", _WRITES)
+async def test_a_line_for_a_missing_slot_answers_like_a_foreign_one(tmp_path, verb):
+    state, _ = _state_with_slots(tmp_path)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            f"/api/chat/slots/nope/{verb}",
+            _LINE,
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", _WRITES)
+@pytest.mark.parametrize(
+    ("slot_name", "key"),
+    [("mine", "dashboard:mine"), ("cron-own", "cron:job1")],
+    ids=["its-own-chat", "a-cron-on-a-slot-it-opened"],
+)
+async def test_a_line_is_refused_once_the_callers_slot_is_rebound_while_its_body_is_read(
+    tmp_path, verb, slot_name, key
+):
+    """The checkpoint admitted the caller on its own session; the slot routes to another
+    one by the time the body is in, so the line is not written. The owner's line on the
+    same slot still lands."""
+    from kiro_crew.dashboard import chat_handlers
+
+    state, _ = _state_with_slots(tmp_path)
+    state.get_or_create_slot("cron-own")._created_by = "cron:job1"
+    slot = state._slots[slot_name]
+    real = chat_handlers.read_bounded_json
+
+    async def read_then_rebind(request, **kwargs):
+        got = await real(request, **kwargs)
+        slot.linked_session_key = "slack:999"  # a reconcile lands during the read
+        return got
+
+    path = f"/api/chat/slots/{slot_name}/{verb}"
+    with patch("kiro_crew.dashboard.chat_handlers.read_bounded_json", read_then_rebind):
+        with _placed(False):
+            refused = await _call(
+                _app(state, mode="internal"), "POST", path, _LINE, {"X-Session-Key": key}
+            )
+        assert (refused[0], refused[1].get("code")) == (403, "owner_only")
+        assert _written(slot) == ([], [], 0)
+        status, data = await _call(_app(state, mode="owner"), "POST", path, _LINE, {})
+    assert (status, data.get("ok")) == (200, True)
+    assert _written(slot) == _expected(verb)
+
+
+class _RecordedHold(list):
+    """A slot's held notes that names its first write in *events*."""
+
+    def __init__(self, events: list[str]) -> None:
+        super().__init__()
+        self._events = events
+
+    def append(self, item) -> None:
+        self._events.append("write")
+        super().append(item)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running", [False, True], ids=["idle", "turn-running"])
+async def test_a_note_is_written_before_the_loop_runs_anything_after_the_session_check(
+    tmp_path, running
+):
+    """The note handler checks the slot's session and then awaits its way to the write.
+    The check holds only while nothing else runs in between, so a callback queued the
+    moment the check returns must not run before the first write (the visible row when
+    the chat is idle, the hold when a turn is running)."""
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    state, _ = _state_with_slots(tmp_path)
+    slot = state._slots["mine"]
+    events: list[str] = []
+    if running:
+        slot.task = MagicMock(done=MagicMock(return_value=False))
+    slot._deferred_notes = _RecordedHold(events)
+    real_check, real_append = sic.rebound_refusal, _ChatSlot.append
+
+    def check(request, target_key, slot_=None):
+        refusal = real_check(request, target_key, slot_)
+        events.append("check")
+        asyncio.get_running_loop().call_soon(events.append, "loop")
+        return refusal
+
+    def append(self, *args, **kwargs):
+        events.append("write")
+        return real_append(self, *args, **kwargs)
+
+    with (
+        _placed(False),
+        patch.object(sic, "rebound_refusal", check),
+        patch.object(_ChatSlot, "append", append),
+    ):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            "/api/chat/slots/mine/note",
+            _LINE,
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert (status, data.get("ok")) == (200, True)
+    assert events[:2] == ["check", "write"], events
+    assert "loop" in events[2:]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", _WRITES)
+async def test_the_note_tool_still_reaches_a_worker_the_slot_routes_refuse(
+    tmp_path, _floor_monkeypatch, verb
+):
+    """With no restart between, a sandboxed session's ``session_set_note`` reaches a
+    worker it created, by the tool's own route and gate; the slot routes refuse the
+    same pair, as own-slot routes do
+    (``test_a_sandboxed_non_cron_creator_is_not_admitted_by_created_by``)."""
+    from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard.handlers import session_control as handlers_sc
+
+    _floor_monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    state, _ = _state_with_slots(tmp_path)
+    worker = state.get_or_create_slot("worker")
+    worker._created_by = "mine"
+    app = _app(state, mode="internal")
+    app.router.add_post("/api/session-control/set-note", handlers_sc.api_session_control_set_note)
+    headers = {"X-Session-Key": "dashboard:mine"}
+    with _placed(False):
+        by_route = await _call(app, "POST", f"/api/chat/slots/worker/{verb}", _LINE, headers)
+        assert (by_route[0], by_route[1].get("code")) == (403, "owner_only")
+        assert _written(worker) == ([], [], 0)
+        status, data = await _call(
+            app,
+            "POST",
+            "/api/session-control/set-note",
+            {"target": "worker", "note": _LINE["content"]},
+            headers,
+        )
+    assert (status, data.get("ok")) == (200, True)
+    assert _written(worker) == _expected("note")
 
 
 def _state_with_cron_slots(tmp_path):

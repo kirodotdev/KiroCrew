@@ -1172,6 +1172,8 @@ _OWN_SLOT_ROUTES = [
     ("POST", "/interrupt", {}, (200, None)),
     # No side panel is open on the cron's slot: the handler's own answer.
     ("POST", "/side/stop", {}, (409, "side_not_open")),
+    ("POST", "/context", {"content": "Shift report filed."}, (200, None)),
+    ("POST", "/note", {"content": "Shift report filed."}, (200, None)),
     ("DELETE", "", None, (200, None)),
 ]
 
@@ -1180,7 +1182,18 @@ _OWN_SLOT_ROUTES = [
 @pytest.mark.parametrize(
     ("method", "suffix", "body", "answer"),
     _OWN_SLOT_ROUTES,
-    ids=["project", "workspace", "agent", "fork", "stop", "interrupt", "side-stop", "close"],
+    ids=[
+        "project",
+        "workspace",
+        "agent",
+        "fork",
+        "stop",
+        "interrupt",
+        "side-stop",
+        "context",
+        "note",
+        "close",
+    ],
 )
 async def test_a_switched_off_gateway_still_admits_a_sandboxed_cron_on_its_own_slot(
     gateway_boot,
@@ -1293,6 +1306,48 @@ async def test_a_sandboxed_cron_stops_a_turn_on_its_own_slot_and_not_on_the_owne
             resp = await gw.post(f"/api/chat/slots/{key}/stop?force=true", {})
             assert resp.status == 200, await resp.text()
         await async_wait_until(owners_turn.done, describe=lambda: "the owner's turn ran on")
+
+
+def _posted_lines(slot) -> tuple[list[str], list[str]]:
+    """What *slot* holds of posted lines: its queued context and its visible note rows."""
+    return (
+        [entry["content"] for entry in slot._pending_context],
+        [row["content"] for row in slot.messages if row.get("role") == "inject"],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["note", "context"])
+async def test_a_sandboxed_cron_writes_a_line_into_its_own_slot_and_not_into_the_owners(
+    gateway_boot, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    """A note or a context line from a script's sandbox: refused on the owner's chat,
+    which holds nothing of it, and taken on a slot the job opened. The owner's own
+    line still lands in both."""
+    _place_cron_calls(monkeypatch, "sandbox")
+    line = "Shift report filed."
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        resp = await gw.post("/api/chat/slots", {"name": "Owner chat"})
+        text = await resp.text()
+        assert resp.status == 200, text
+        owners = gw.state._slots[json.loads(text)["key"]]
+        own = gw.state._slots[await _cron_opens(gw, "On-shift check")]
+
+        refused = await _cron_post(gw, f"/api/chat/slots/{owners.key}/{verb}", {"content": line})
+        text = await refused.text()
+        assert (refused.status, json.loads(text).get("code")) == (403, "owner_only"), text
+        assert _posted_lines(owners) == ([], [])
+        taken = await _cron_post(gw, f"/api/chat/slots/{own.key}/{verb}", {"content": line})
+        text = await taken.text()
+        assert (taken.status, json.loads(text).get("ok")) == (200, True), text
+        expected = ([line], [line] if verb == "note" else [])
+        assert _posted_lines(own) == expected
+
+        for slot, held in ((owners, expected), (own, tuple(lines * 2 for lines in expected))):
+            resp = await gw.post(f"/api/chat/slots/{slot.key}/{verb}", {"content": line})
+            assert resp.status == 200, await resp.text()
+            assert _posted_lines(slot) == held
 
 
 #: A second job, with the shape of a minted id, and the tab the gateway names for it.
