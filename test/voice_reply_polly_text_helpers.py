@@ -108,13 +108,16 @@ def _read_as(found: os.stat_result, *, uid: int | None = None, mode: int | None 
 
 
 @pytest.fixture(autouse=True)
-def _folders_above_the_run_s_own_temp_roots(monkeypatch, tmp_path_factory):
+def _folders_above_the_run_s_own_temp_roots(_floor_monkeypatch, tmp_path_factory):
     """Stand-in: ``os.lstat`` of a folder above the run's temp roots answers uid 0, mode 0755.
 
     The module reads every folder of the text file's name up to the root. A test
     is to read the folders the run made, not the host's above them: there the
     owner and the mode differ from host to host (a sticky ``/tmp``, a root that a
     user namespace shows under the overflow uid, a ``TMPDIR`` of mode 0777).
+
+    Set through the floor's own ``MonkeyPatch``, not the test's: a test that
+    calls ``monkeypatch.undo()`` keeps this stand-in.
     """
     above: set[str] = set()
     for root in (str(tmp_path_factory.getbasetemp()), tempfile.gettempdir()):
@@ -130,7 +133,7 @@ def _folders_above_the_run_s_own_temp_roots(monkeypatch, tmp_path_factory):
             return _read_as(found, uid=0, mode=0o755)
         return found
 
-    monkeypatch.setattr(os, "lstat", stand_in)
+    _floor_monkeypatch.setattr(os, "lstat", stand_in)
 
 
 def _watched(m):

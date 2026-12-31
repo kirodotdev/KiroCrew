@@ -7,6 +7,7 @@ The CLI opens the file by name, so ``polly_text_args`` hands it over only when
 from __future__ import annotations
 
 import os
+import stat
 import sys
 import tempfile
 
@@ -213,7 +214,11 @@ class TestPosixFolderCheck:
         chain = self._chain(tmp_path, 0o700, 0o700, 0o700)
         shared = tmp_path / "shared"
         shared.mkdir()
-        os.chmod(shared, 0o777)
+        # The subject of the test: a folder any account can write and that is
+        # not sticky, so another account can replace the symlink in it. The
+        # folder lives under the test's own tmp_path.
+        os.chmod(shared, 0o777)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501  # fmt: skip
+        assert stat.S_IMODE(os.stat(shared).st_mode) == 0o777
         link = shared / "link"
         target = chain[len(chain) - 1 - linked]
         link.symlink_to(target, target_is_directory=True)
