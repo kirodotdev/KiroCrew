@@ -26,6 +26,7 @@ const LSOF_CANDIDATES = ["/usr/sbin/lsof", "/usr/bin/lsof"];
 // loopback bind, so loopback answers the question the respawn will ask.
 const GATEWAY_BIND_HOST = "127.0.0.1";
 const APP_RUN_AS_NODE = /\.app\/Contents\/MacOS\/[^/]+ -e /;
+const PYTHON_IMAGE = /(^|\/)python[0-9.]*$/i;
 
 /**
  * Whether a listener could bind `port` on the gateway's loopback address right
@@ -343,9 +344,22 @@ function createPortHolders({
   function isLaunchdAgent(pid) {
     return psCommand(pid).then((command) => {
       if (!command.trim()) return null;
-      if (!APP_RUN_AS_NODE.test(command)) return false;
-      return launchdJobPids({ agentsOnly: true }).then((jobs) => (jobs ? jobs.has(Number(pid)) : null));
+      if (APP_RUN_AS_NODE.test(command)) return isAgentJob(pid);
+      if (PYTHON_IMAGE.test(command.trim().split(/\s+/)[0])) return false;
+      return psPpid(pid).then((raw) => {
+        const parent = parseInt(String(raw).trim(), 10);
+        if (!Number.isInteger(parent)) return null;
+        if (parent <= 1) return false;
+        return psCommand(parent).then((above) => {
+          if (!above.trim()) return null;
+          return APP_RUN_AS_NODE.test(above) ? isAgentJob(parent) : false;
+        });
+      });
     });
+  }
+
+  function isAgentJob(pid) {
+    return launchdJobPids({ agentsOnly: true }).then((jobs) => (jobs ? jobs.has(Number(pid)) : null));
   }
 
   // Every live descendant of `pid`, deepest first. Empty when ps cannot run

@@ -18893,7 +18893,10 @@ pointer on every platform. What differs is whether the gateway can also bounce i
   gateway's interpreter, which is the venv `bin` of the checkout the cutover replaces, is
   left out too, so each cutover adds no entry. On macOS the launcher that the cutover
   writes for the LaunchAgent gets its `PATH` the same way (`gateway_backends.cutover_path`),
-  so the agent's own entries stay on it.
+  so the agent's own entries stay on it. That launcher starts the target directly, never
+  through an app, so a target of another release family or one without the app step runs
+  a job it recognizes; a target that has the step adds its own family's app at its first
+  start (`macos.adopt_app_launch`), and that applies from the start after.
 - **Foreground last resort**: when the manager probe reports one of `no_systemd` /
   `no_user_unit` / `no_launchd` / `no_agent` (nothing to drive at all, e.g. a
   terminal-launched gateway on a host whose per-user systemd cannot be used),

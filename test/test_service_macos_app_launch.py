@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import plistlib
 import selectors
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -36,6 +38,7 @@ def _app(
     body: str | None = None,
     electron: bool = True,
     name: str = "KiroCrew.app",
+    shim: object = True,
 ) -> Path:
     bundle = tmp_path / "Applications" / name
     (bundle / "Contents").mkdir(parents=True, exist_ok=True)
@@ -44,7 +47,13 @@ def _app(
             parents=True, exist_ok=True
         )
     (bundle / "Contents" / "Info.plist").write_bytes(
-        plistlib.dumps({"CFBundleIdentifier": bundle_id, "CFBundleExecutable": bundle.stem})
+        plistlib.dumps(
+            {
+                "CFBundleIdentifier": bundle_id,
+                "CFBundleExecutable": bundle.stem,
+                **({} if shim is None else {svc.APP_SERVICE_SHIM_KEY: shim}),
+            }
+        )
     )
     if body is None:
         return _exe(bundle / "Contents" / "MacOS" / bundle.stem)
@@ -136,9 +145,41 @@ class TestAppDetection:
         _with_app(monkeypatch, tmp_path, electron=False)
         assert svc.service_app_executable() is None
 
+    @pytest.mark.parametrize("shim", [None, False, 1, "true"])
+    def test_ignores_an_app_that_does_not_know_the_service_shim(self, monkeypatch, tmp_path, shim):
+        _with_app(monkeypatch, tmp_path, shim=shim)
+        assert svc.service_app_executable() is None
+
     def test_no_bundle_is_no_app(self, monkeypatch, tmp_path):
         monkeypatch.setattr(svc, "APP_BUNDLES", (tmp_path / "missing" / "KiroCrew.app",))
         assert svc.service_app_executable() is None
+
+    @pytest.mark.parametrize(
+        ("machine", "header", "found"),
+        [
+            ("arm64", struct.pack("<Ii", 0xFEEDFACF, 0x0100000C), True),
+            ("x86_64", struct.pack("<Ii", 0xFEEDFACF, 0x0100000C), False),
+            ("x86_64", struct.pack("<Ii", 0xFEEDFACF, 0x01000007), True),
+            ("x86_64", struct.pack(">II", 0xCAFEBABE, 1) + struct.pack(">i16x", 0x0100000C), False),
+            (
+                "x86_64",
+                struct.pack(">II", 0xCAFEBABE, 2)
+                + struct.pack(">i16x", 0x0100000C)
+                + struct.pack(">i16x", 0x01000007),
+                True,
+            ),
+            ("arm64", struct.pack(">II", 0xCAFEBABF, 1) + struct.pack(">i28x", 0x0100000C), True),
+            ("arm64", struct.pack("<I", 0xFEEDFACF) + b"\x0c", False),
+            ("arm64", struct.pack(">I", 0xCAFEBABE), False),
+        ],
+    )
+    def test_ignores_an_app_built_for_another_processor(
+        self, monkeypatch, tmp_path, machine, header, found
+    ):
+        exe = Path(_with_app(monkeypatch, tmp_path))
+        exe.write_bytes(header)
+        monkeypatch.setattr(platform, "machine", lambda: machine)
+        assert (svc.service_app_executable() == str(exe)) is found
 
 
 _FAMILIES = {
@@ -298,6 +339,30 @@ class TestAdoptAppLaunch:
         assert svc.adopt_app_launch() is False
         assert launcher.read_text() == contents
 
+    @pytest.mark.parametrize("job_exe", ["/opt/toolbox/bin/toolbox-exec", "APP"])
+    def test_a_gateway_a_toolbox_launcher_runs_for_the_job_moves_onto_the_app(
+        self, monkeypatch, tmp_path, job_exe
+    ):
+        from kiro_crew import platform_compat
+        from kiro_crew.service import gateway_identity
+
+        app = _with_app(monkeypatch, tmp_path)
+        job = max(os.getpid(), os.getppid()) + 1
+        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda selected: [job])
+        exe = app if job_exe == "APP" else job_exe
+        monkeypatch.setattr(platform_compat, "process_executable_path", {job: exe}.get)
+        monkeypatch.setattr(platform_compat, "process_argv", lambda pid: [exe, "-e", "shim"])
+        monkeypatch.setattr(
+            platform_compat, "is_exec_supervisor_of_this_process", lambda pid: pid == job
+        )
+        before = svc.render_live_program(
+            "/opt/kirocrew", app_executable=app if job_exe == "APP" else None
+        )
+        launcher = self._launcher(monkeypatch, tmp_path, before.replace(app, "/old/KiroCrew"))
+
+        assert svc.adopt_app_launch() is True
+        assert launcher.read_text() == svc.render_live_program("/opt/kirocrew", app_executable=app)
+
     def test_the_child_of_the_app_shim_corrects_the_hop(self, monkeypatch, tmp_path):
         from kiro_crew.service import gateway_identity
 
@@ -339,6 +404,24 @@ class TestAdoptAppLaunch:
 
         assert svc.adopt_app_launch() is False
         assert launcher.read_text() == contents
+
+    @pytest.mark.parametrize("disqualified", ["shim", "cpu"])
+    def test_drops_its_own_familys_hop_when_the_app_no_longer_qualifies(
+        self, monkeypatch, tmp_path, disqualified
+    ):
+        from kiro_crew.service import gateway_identity
+
+        app = _with_app(monkeypatch, tmp_path, shim=None if disqualified == "shim" else True)
+        if disqualified == "cpu":
+            Path(app).write_bytes(struct.pack("<Ii", 0xFEEDFACF, 0x01000007))
+            monkeypatch.setattr(platform, "machine", lambda: "arm64")
+        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda selected: [os.getppid()])
+        launcher = self._launcher(
+            monkeypatch, tmp_path, svc.render_live_program("/opt/kirocrew", app_executable=app)
+        )
+
+        assert svc.adopt_app_launch() is True
+        assert launcher.read_text() == svc.render_live_program("/opt/kirocrew")
 
     def test_is_a_noop_without_a_launcher(self, monkeypatch, tmp_path):
         _with_app(monkeypatch, tmp_path)
@@ -657,3 +740,23 @@ class TestShimHelpers:
         monkeypatch.setattr(os, "killpg", _refuse)
         _reap(_Proc())
         assert calls == [("wait", default_timeout()), "close"]
+
+
+@pytest.mark.parametrize(("supervises", "runs"), [(True, True), (False, False)])
+def test_a_job_two_supervisors_up_runs_the_gateway(monkeypatch, supervises, runs):
+    from kiro_crew import platform_compat
+
+    gateway, toolbox, job = 4001, 4002, 4003
+    monkeypatch.setattr(svc, "_legacy_domains", lambda: ["gui/501"])
+    monkeypatch.setattr(
+        svc,
+        "_launchctl",
+        lambda *args: subprocess.CompletedProcess(args, 0, stdout=f"\tpid = {job}\n", stderr=""),
+    )
+    monkeypatch.setattr(platform_compat, "get_ppid", {gateway: toolbox, toolbox: job}.get)
+    monkeypatch.setattr(
+        platform_compat,
+        "is_exec_supervisor_of",
+        lambda pid, descendant: supervises and (pid, descendant) == (job, gateway),
+    )
+    assert svc._agent_runs(gateway) is runs

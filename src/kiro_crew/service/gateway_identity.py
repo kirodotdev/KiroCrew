@@ -92,7 +92,8 @@ def _is_app_shim(pid: int, exe: str) -> bool:
     from kiro_crew.service import macos
 
     if not exe or not any(
-        Path(exe).is_relative_to(bundle / "Contents" / "MacOS") for bundle in macos.APP_BUNDLES
+        Path(exe).resolve().is_relative_to((bundle / "Contents" / "MacOS").resolve())
+        for bundle in macos.APP_BUNDLES
     ):
         return False
     return (platform_compat.process_argv(pid) or [])[1:2] == ["-e"]

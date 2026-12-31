@@ -322,6 +322,14 @@ def test_an_installer_launcher_through_the_app_is_the_installers(host, tmp_path)
     assert installer_launcher.is_installers(through_app) is True
 
 
+def test_an_installer_launcher_through_the_app_is_recorded_as_the_direct_launch(host, tmp_path):
+    app = f"{tmp_path}/Applications/KiroCrew.app/Contents/MacOS/KiroCrew"
+    through_app = render_live_program(str(host["installed"]), app_executable=app)
+    assert installer_launcher.record_first_cutover(host["launcher"], through_app) is True
+    assert json.loads(host["record"].read_text())["content"] == host["installer"]
+    assert installer_launcher.record_first_cutover(host["launcher"], through_app) is False
+
+
 def test_a_make_live_launcher_through_the_app_is_not_the_installers(host, tmp_path):
     app = f"{tmp_path}/Applications/KiroCrew.app/Contents/MacOS/KiroCrew"
     make_live = render_live_program(

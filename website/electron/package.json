@@ -66,6 +66,7 @@
       ],
       "extendInfo": {
         "CFBundleDisplayName": "Kiro Crew",
+        "KiroCrewServiceShim": true,
         "NSMicrophoneUsageDescription": "Kiro Crew uses the microphone for voice input and dictation in chat. Audio is captured only while you hold or toggle the mic button or the Ask Kiro Crew shortcut.",
         "NSLocalNetworkUsageDescription": "Kiro Crew connects to devices on your local network so agent commands can reach your own servers, NAS, containers, and dev machines. Only the addresses a command names are contacted.",
         "NSAppleMusicUsageDescription": "Kiro Crew asks for this when you open, browse or search files in your music or media library, or when a command an agent runs in one of your sessions reads or writes them. If you choose Don't Allow, Kiro Crew keeps running but cannot read or save files in your music or media library until you allow it in System Settings > Privacy & Security.",

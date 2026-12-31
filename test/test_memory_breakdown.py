@@ -176,6 +176,58 @@ def test_the_installed_app_launching_a_toolbox_gateway_as_node_is_the_gateway(
     assert groups["desktop"] == []
 
 
+@pytest.mark.parametrize(
+    ("between", "gateway"),
+    [
+        ("/Users/me/.toolbox/tools/toolbox/1.1.0/toolbox-exec", [90, 100]),
+        ("/bin/sh", [100]),
+    ],
+)
+def test_the_installed_app_counts_through_a_toolbox_supervisor_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, between: str, gateway: list[int]
+) -> None:
+    app = str(_installed_apps(monkeypatch, tmp_path)[0] / "Contents" / "MacOS" / "Crew")
+    children = {1: [90], 90: [95], 95: [100], 100: [200, 500]}
+    exes = {**_EXES, 90: app, 95: between}
+
+    groups = mb.attribute(
+        _roots(),
+        children,
+        gateway_pid=100,
+        executable=exes.get,
+        desktop=None,
+        argv=lambda pid: [app, "-e", "shim"] if pid == 90 else None,
+    )
+
+    assert groups["gateway"] == gateway
+    assert groups["gateway_helpers"] == [500]
+
+
+def test_the_installed_app_counts_when_its_bundle_is_a_symlink(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    real = tmp_path / "Volume" / "Crew.app"
+    (real / "Contents" / "MacOS").mkdir(parents=True)
+    bundle = tmp_path / "user" / "Crew.app"
+    bundle.parent.mkdir()
+    bundle.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(mb.service_macos, "APP_BUNDLES", (bundle,))
+    app = str(real.resolve() / "Contents" / "MacOS" / "Crew")
+    children = {1: [90], 90: [100], 100: [200]}
+    exes = {**_EXES, 90: app}
+
+    groups = mb.attribute(
+        _roots(),
+        children,
+        gateway_pid=100,
+        executable=exes.get,
+        desktop=None,
+        argv=lambda pid: [app, "-e", "shim"] if pid == 90 else None,
+    )
+
+    assert groups["gateway"] == [90, 100]
+
+
 @pytest.mark.parametrize("inside", ["Contents/Frameworks/Crew Helper", "Contents/MacOSX/Crew"])
 def test_a_dash_e_parent_beside_the_installed_app_executables_is_not_the_gateway(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, inside: str

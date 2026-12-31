@@ -137,7 +137,7 @@ def test_cutover_path_drops_the_venv_bin_of_the_checkout_it_replaces(monkeypatch
 
 
 @_POSIX_ONLY
-def test_launchd_launcher_starts_the_gateway_through_the_app(monkeypatch, tmp_path):
+def test_launchd_cutover_starts_the_target_directly_beside_a_usable_app(monkeypatch, tmp_path):
     from kiro_crew.service import macos as svc_macos
 
     bundle = tmp_path / "Applications" / "KiroCrew.app"
@@ -147,6 +147,7 @@ def test_launchd_launcher_starts_the_gateway_through_the_app(monkeypatch, tmp_pa
             {
                 "CFBundleIdentifier": f"example{svc_macos.APP_BUNDLE_ID_SUFFIX}",
                 "CFBundleExecutable": bundle.stem,
+                svc_macos.APP_SERVICE_SHIM_KEY: True,
             }
         )
     )
@@ -155,6 +156,7 @@ def test_launchd_launcher_starts_the_gateway_through_the_app(monkeypatch, tmp_pa
     app.write_text("#!/bin/sh\nexit 0\n")
     app.chmod(0o755)
     monkeypatch.setattr(svc_macos, "APP_BUNDLES", (bundle,))
+    assert svc_macos.service_app_executable() == str(app)
     backend = cutover_mod.gateway_service.LaunchdBackend(
         AsyncMock(), lambda: "dev.kirocrew.gateway", platform="darwin", which=lambda _n: None
     )
@@ -164,29 +166,8 @@ def test_launchd_launcher_starts_the_gateway_through_the_app(monkeypatch, tmp_pa
         str(kcbin),
         working_dir=str(wt),
         path_prefix=cutover_mod.gateway_service.cutover_path(wt / ".venv" / "bin"),
-        app_executable=str(app),
     )
-    assert f"if [ -x '{app}' ]; then" in backend.plan(wt, kcbin)["live_program_content"]
-
-
-@pytest.mark.asyncio
-@_POSIX_ONLY
-async def test_launchd_stage_looks_up_the_app_off_the_event_loop(monkeypatch, tmp_path):
-    from kiro_crew.service import gateway_backends
-
-    loop_thread = threading.get_ident()
-    lookups: list[int] = []
-    monkeypatch.setattr(
-        gateway_backends, "service_app_executable", lambda: lookups.append(threading.get_ident())
-    )
-    monkeypatch.setattr(gateway_backends, "write_live_program", lambda *_a: None)
-    backend = gateway_backends.LaunchdBackend(
-        AsyncMock(), lambda: "dev.kirocrew.gateway", platform="darwin", which=lambda _n: None
-    )
-    wt = tmp_path / "wt"
-    assert await backend.stage(wt, wt / ".venv" / "bin" / "kirocrew") == (True, "", "")
-    assert len(lookups) == 1
-    assert lookups[0] != loop_thread
+    assert str(app) not in backend.plan(wt, kcbin)["live_program_content"]
 
 
 @pytest.mark.asyncio
@@ -1372,6 +1353,28 @@ async def test_the_app_shim_counts_only_for_the_gateway_it_runs(
     )
     svc = MagicMock(main_pid=AsyncMock(return_value=max(programs)))
     assert await cutover_mod._service_runs_this_process(svc) is runs_it
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_the_shim_of_a_symlinked_app_counts_for_the_gateway_it_runs(monkeypatch, tmp_path):
+    from kiro_crew.service import macos as svc_macos
+
+    real = tmp_path / "Volume" / "Family.app"
+    (real / "Contents" / "MacOS").mkdir(parents=True)
+    (real / "Contents" / "MacOS" / "Family").write_text("")
+    bundle = tmp_path / "Applications" / "Family.app"
+    bundle.parent.mkdir()
+    bundle.symlink_to(real, target_is_directory=True)
+    app = str((real / "Contents" / "MacOS" / "Family").resolve())
+    monkeypatch.setattr(svc_macos, "APP_BUNDLES", (bundle,))
+    shim = os.getpid() + 1
+    monkeypatch.setattr(os, "getppid", lambda: shim)
+    monkeypatch.setattr(platform_compat, "get_ppid", lambda pid: pid + 1)
+    monkeypatch.setattr(platform_compat, "process_executable_path", {shim: app}.get)
+    monkeypatch.setattr(platform_compat, "process_argv", lambda pid: [app, "-e", "shim"])
+    svc = MagicMock(main_pid=AsyncMock(return_value=shim))
+    assert await cutover_mod._service_runs_this_process(svc) is True
 
 
 @pytest.mark.asyncio

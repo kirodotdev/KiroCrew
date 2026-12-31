@@ -62,6 +62,7 @@ def family_app_bundles(roots: tuple[Path, ...] = APP_ROOTS) -> tuple[Path, ...]:
 
 APP_BUNDLES = family_app_bundles()
 APP_BUNDLE_ID_SUFFIX = ".kiro.crew"
+APP_SERVICE_SHIM_KEY = "KiroCrewServiceShim"
 APP_GATEWAY_SHIM = (
     'const { spawn } = require("child_process");'
     " const env = { ...process.env };"
@@ -248,15 +249,47 @@ def service_app_executable() -> str | None:
         identifier = info.get("CFBundleIdentifier")
         if not isinstance(identifier, str) or not identifier.endswith(APP_BUNDLE_ID_SUFFIX):
             continue
+        if info.get(APP_SERVICE_SHIM_KEY) is not True:
+            continue
         if not (bundle / "Contents" / "Frameworks" / "Electron Framework.framework").is_dir():
             continue
         name = info.get("CFBundleExecutable")
         if not isinstance(name, str) or not name or "/" in name:
             continue
         executable = bundle / "Contents" / "MacOS" / name
-        if _is_executable_file(executable):
+        if _is_executable_file(executable) and _runs_on_this_mac(executable):
             return str(executable)
     return None
+
+
+_MACHO_CPU_TYPES = {"arm64": 0x0100000C, "x86_64": 0x01000007}
+
+
+def _runs_on_this_mac(executable: Path) -> bool:
+    import platform
+    import struct
+
+    try:
+        with executable.open("rb") as handle:
+            head = handle.read(8)
+            magic = head[:4]
+            if magic == b"\xcf\xfa\xed\xfe" and len(head) == 8:
+                cpu_types = [struct.unpack("<i", head[4:8])[0]]
+            elif magic in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf") and len(head) == 8:
+                size = 20 if magic == b"\xca\xfe\xba\xbe" else 32
+                count = struct.unpack(">I", head[4:8])[0]
+                table = handle.read(size * min(count, 32))
+                cpu_types = [
+                    struct.unpack(">i", table[i : i + 4])[0]
+                    for i in range(0, len(table) - size + 1, size)
+                ]
+            elif magic in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+                return False
+            else:
+                return True
+    except OSError:
+        return False
+    return _MACHO_CPU_TYPES.get(platform.machine()) in cpu_types
 
 
 def render_live_program(target_bin: str, *, working_dir: str | None = None,
@@ -372,8 +405,13 @@ def adopt_app_launch() -> bool:
     if app == parsed.app_executable:
         return False
     current = parsed.app_executable
-    if app is None and current is not None and any(
-        Path(current).is_relative_to(bundle) for bundle in APP_BUNDLES
+    if (
+        app is None
+        and current is not None
+        and any(
+            Path(current).is_relative_to(bundle) and not _bundle_fully_read(bundle, current)
+            for bundle in APP_BUNDLES
+        )
     ):
         return False
     write_live_program(
@@ -386,9 +424,9 @@ def adopt_app_launch() -> bool:
     )
     if app is None:
         log.warning(
-            "Pointed the launchd launcher at %s directly instead of through %s, which "
-            "is outside this install's release family: no usable app of this "
-            "install's family was found. Applies from the next start of %s.",
+            "Pointed the launchd launcher at %s directly instead of through %s: no "
+            "usable app of this install's family was found. Applies from the next "
+            "start of %s.",
             target, parsed.app_executable, LAUNCHD_LABEL,
         )
         return True
@@ -400,11 +438,18 @@ def adopt_app_launch() -> bool:
     return True
 
 
+def _bundle_fully_read(bundle: Path, executable: str) -> bool:
+    info = _plist_payload(bundle / "Contents" / "Info.plist")
+    return info is not None and Path(executable).is_file()
+
+
 def _runs_as_launchd_job(*, via_app: bool) -> bool:
     from kiro_crew.service import gateway_identity
 
     pids = gateway_identity._launchd_pids(selected=False)
-    return os.getpid() in pids or (via_app and os.getppid() in pids)
+    if os.getpid() in pids or (via_app and os.getppid() in pids):
+        return True
+    return any(pid > 1 and gateway_identity.is_this_gateway(pid) for pid in pids)
 
 
 def write_live_program(contents: str, path: Path | None = None) -> None:
@@ -692,7 +737,7 @@ def _bootout(*, wait: bool) -> bool:
 
 
 def _agent_runs(pid: int) -> bool:
-    """Whether *pid*, or the launcher that spawned it, is the loaded agent's process.
+    """Whether *pid*, or a non-Python launcher above it, is the loaded agent's process.
 
     Asked of launchd whether or not the plist is there, as :func:`install` boots
     out a job without one. Also True when launchd gives no clear answer, so that
@@ -703,6 +748,8 @@ def _agent_runs(pid: int) -> bool:
         if res.returncode == 0:
             job = _launchctl_print_value(res.stdout or "", "pid")
             if job in (str(pid), str(platform_compat.get_ppid(pid))):
+                return True
+            if job and job.isdigit() and platform_compat.is_exec_supervisor_of(int(job), pid):
                 return True
         elif not (_pod_launchd._service_absent(res) or _domain_unavailable(res)):
             return True

@@ -200,7 +200,10 @@ def _is_service_app(exe: str) -> bool:
         candidate.startswith(
             _dir_prefix((*PurePosixPath(_posix_path(str(bundle))).parts, "Contents", "MacOS"))
         )
-        for bundle in service_macos.APP_BUNDLES
+        for bundle in (
+            *service_macos.APP_BUNDLES,
+            *(Path(bundle).resolve() for bundle in service_macos.APP_BUNDLES),
+        )
     )
 
 
@@ -211,14 +214,17 @@ def _app_launcher(
     desktop: Optional[Callable[[str], bool]],
     argv: Callable[[int], Optional[list[str]]],
 ) -> tuple[int, ...]:
-    for pid, kids in children.items():
-        if gateway_pid in kids:
-            exe = executable(pid)
-            if exe and (_is_service_app(exe) or (desktop is not None and desktop(exe))):
-                args = argv(pid)
-                if args is not None and args[1:2] == ["-e"]:
-                    return (pid,)
-            return ()
+    parents = {kid: pid for pid, kids in children.items() for kid in kids}
+    pid = parents.get(gateway_pid)
+    if pid is not None and PurePosixPath(_posix_path(executable(pid) or "")).name == "toolbox-exec":
+        pid = parents.get(pid)
+    if pid is None:
+        return ()
+    exe = executable(pid)
+    if exe and (_is_service_app(exe) or (desktop is not None and desktop(exe))):
+        args = argv(pid)
+        if args is not None and args[1:2] == ["-e"]:
+            return (pid,)
     return ()
 
 

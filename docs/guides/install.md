@@ -955,8 +955,12 @@ as the gateway's responsible process, so the access you gave the app to folders
 such as Documents and Desktop also covers the gateway and the agents it starts.
 A stable or insider install uses `KiroCrew.app`, a nightly install
 `KiroCrew Nightly.app` and an LTS install `KiroCrew LTS.app`. The lookup never
-falls back to another family's app. Without the app, the agent starts the
-gateway directly, as before. An agent installed before this change switches
+falls back to another family's app. An app whose `Info.plist` does not set
+`KiroCrewServiceShim` to true (a build too old to recognize a gateway
+started through it), or one built only for another processor, is skipped.
+Without a usable app, the agent starts the gateway directly, as before, and
+an agent already starting through an app that stops qualifying goes back to
+the direct start by itself. An agent installed before this change switches
 over by itself: its next gateway start rewrites the launcher, and the start
 after that runs through the app.
 
