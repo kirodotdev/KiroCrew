@@ -233,7 +233,9 @@ def _wait(paths: list[Path], limit: float) -> list[dict[str, Any]]:
     raise TimeoutError(f"no result after {limit:.0f} s: {missing}")
 
 
-def _round(client, slots, tool, shape, level, work: Path, tag: str, mix=None) -> list[dict[str, Any]]:
+def _round(
+    client, slots, tool, shape, level, work: Path, tag: str, mix=None
+) -> list[dict[str, Any]]:
     """One round: *level* calls of *tool* at once, in *shape*. Returns the call rows."""
     callers = slots[:level] if shape == "per-session" else slots[:1]
     if mix:
@@ -305,7 +307,9 @@ def _round(client, slots, tool, shape, level, work: Path, tag: str, mix=None) ->
             _SEEN_COMMANDS.add(command)
             print(json.dumps({"mcp_server_command": json.loads(command)}), flush=True)
     if mix:
-        return [dict(row, tool=mix[i]) for i, result in enumerate(results) for row in result["rows"]]
+        return [
+            dict(row, tool=mix[i]) for i, result in enumerate(results) for row in result["rows"]
+        ]
     return [row for result in results for row in result["rows"]]
 
 
@@ -365,6 +369,8 @@ def main() -> int:
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--min-single", type=int, default=20)
     parser.add_argument("--recall-during", type=int, default=0)
+    # Throwaway recall-only A/B: more rounds of memory_recall x20, with per-call samples.
+    parser.add_argument("--recall-x20-rounds", type=int, default=0)
     parser.add_argument("--index-mode", default="off")
     parser.add_argument("--history-sessions", type=int, default=1000)
     parser.add_argument("--history-messages", type=int, default=40)
@@ -443,7 +449,10 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
         timeout=180,  # flake-ok: bench script, gateway start budget
     ) as gateway:
         client = Client(gateway.port, gateway.token)
-        slots = [_new_slot(client, index, args.member) for index in range(max(levels) + args.recall_during)]
+        slots = [
+            _new_slot(client, index, args.member)
+            for index in range(max(levels) + args.recall_during)
+        ]
         if args.list:
             spec, out = work / "list.spec.json", work / "list.json"
             spec.write_text(json.dumps({"list": True, "out": str(out)}), encoding="utf-8")
@@ -510,9 +519,15 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
             # At least 20 single calls, so the single-call p95 the ratios divide by
             # is not the maximum of a handful.
             rounds = max(args.rounds, -(-args.min_single // level)) if level == 1 else args.rounds
+            sampled = tool == "memory_recall" and level == 20 and args.recall_x20_rounds > 0
+            if sampled:
+                rounds = args.recall_x20_rounds
             for number in range(rounds):
                 tag = f"{tool}-{shape}-{level}-{number}"
-                rows.extend(_round(client, slots, tool, shape, level, work, tag))
+                got = _round(client, slots, tool, shape, level, work, tag)
+                if sampled:
+                    got = [dict(row, round=number) for row in got]
+                rows.extend(got)
             ms = [row["ms"] for row in rows]
             line = {
                 "tool": tool,
@@ -536,6 +551,11 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
                 line["recall_gateway_fallbacks"] = (
                     _gateway_answered(gateway.home / "gateway.log") - fallbacks_before
                 )
+                if sampled:
+                    line["samples"] = [
+                        [row["round"], round(row["ms"], 1), row["ok"], round(row["wall"], 3)]
+                        for row in rows
+                    ]
             report["rows"].append(line)
             print(json.dumps(line), flush=True)
 

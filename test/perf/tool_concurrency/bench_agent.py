@@ -351,12 +351,17 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
         elif key:
             arguments[key] = f"{arguments[key]} {session_id} {index} {time.time_ns()}"
         late = (time.time() - go_at) * 1000
-        begun = time.perf_counter()
+        begun, wall = time.perf_counter(), time.time()
         sent.append(
-            (begun, late, server.send("tools/call", {"name": spec["tool"], "arguments": arguments}))
+            (
+                begun,
+                late,
+                wall,
+                server.send("tools/call", {"name": spec["tool"], "arguments": arguments}),
+            )
         )
     rows = []
-    for begun, late, waiter in sent:
+    for begun, late, wall, waiter in sent:
         remaining = max(0.0, begun + CALL_LIMIT_SECS - time.perf_counter())
         try:
             arrived, answer = waiter.get(timeout=remaining)  # flake-ok: bounds a real answer
@@ -367,7 +372,15 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
         if arrived - begun > CALL_LIMIT_SECS:
             answer = {"error": {"message": f"no answer within {CALL_LIMIT_SECS:.0f} s"}}
         ok, reason = _outcome(answer)
-        rows.append({"ms": (arrived - begun) * 1000, "ok": ok, "reason": reason, "late_ms": late})
+        rows.append(
+            {
+                "ms": (arrived - begun) * 1000,
+                "ok": ok,
+                "reason": reason,
+                "late_ms": late,
+                "wall": wall,
+            }
+        )
     temp = out.with_suffix(".tmp")
     temp.write_text(
         json.dumps({"session": session_id, "rows": rows, "command": server.argv}), encoding="utf-8"
