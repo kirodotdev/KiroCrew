@@ -32,7 +32,8 @@ ROGUE = "e2e-rogue"
 TOOL = tool_of(SERVER)
 PROMPT = "KAS-E2E registry: call the e2e_reg_ping tool."
 REPLY = "The registry tool answered."
-PROFILE_ARN = "arn:aws:codewhisperer:us-east-1:000000000000:profile/KASE2E"
+#: The profile the sign-in names; the engine passes it to the fake as it is.
+PROFILE_ID = "kas-e2e-profile"
 #: Crew's own servers a bare session sends, which the catalog must list for it to start.
 CREW_SERVERS = ("kirocrew-core", "kirocrew-cron", "kirocrew-guide")
 LOAD_ID = "e2e-reg-load-1"
@@ -44,7 +45,7 @@ def profile_answer(catalog_url: str) -> dict[str, Any]:
     configuration = {"toggle": "ON", "mcpRegistryUrl": catalog_url}
     return {
         "profile": {
-            "arn": PROFILE_ARN,
+            "arn": PROFILE_ID,
             "profileName": "kas-e2e",
             "optInFeatures": {"mcpConfiguration": configuration},
         }
@@ -67,7 +68,7 @@ def seed_organization_sign_in(home: Path) -> None:
             expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
             provider="Enterprise",
             identity="identity_center",
-            profile_arn=PROFILE_ARN,
+            profile_arn=PROFILE_ID,
             region="us-east-1",
         )
     )
