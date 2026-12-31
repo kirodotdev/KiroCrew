@@ -851,9 +851,11 @@ change. The profiles left out are counted as `hidden_profiles`, only when above 
 on the `choose_profile` and profile-change answers, and none of them can be picked by
 its ARN. When one remains, sign-in finishes without a choice and includes the count on
 its `authorized` answer. The terminal says how many were hidden with its existing line.
-The dashboard keeps that count only for the landed sign-in and shows the existing hidden
-profiles sentence as muted status text. The shared sign-in dialog stays open so it can
-be read; a reload or a new sign-in does not repeat it.
+The dashboard keeps that count in memory for the landed sign-in and shows the existing
+hidden profiles sentence in one dismissible notice in its notification region, including
+popout and embed frames. Sign-in completion and dialog closing proceed as usual; the
+notice survives the sign-in screen and stays until dismissed, replaced by another
+sign-in, or cleared by a new attempt or sign-out. A reload forgets it.
 With none left the poll ends as `device_code_sign_in_off` and stores nothing, or as a failed
 lookup when a control plane failed, since that one may hold a profile; a profile change
 answers the same code as a `409` and keeps the profile in use. The words suggest

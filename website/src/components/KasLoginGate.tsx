@@ -1242,7 +1242,7 @@ export interface KasLoginFlowSlots {
    */
   renderAuthenticated?: (
     status: KasLoginStatus,
-    actions: { reauth: () => void; replaceWarning: boolean; hiddenProfiles: number },
+    actions: { reauth: () => void; replaceWarning: boolean },
   ) => ReactNode
   /**
    * Shown under the chooser while a signed-in identity is being replaced, so
@@ -1419,12 +1419,7 @@ function KasLoginFlow({
             testId="kas-login-cancel-unsettled"
           />
         ) : null}
-        {renderAuthenticated ? renderAuthenticated(status, { reauth: flow.startReauth, replaceWarning: flow.replaceWarning, hiddenProfiles: flow.hiddenProfiles }) : children}
-        {flow.hiddenProfiles > 0 ? (
-          <p role="status" className="mt-2 text-center text-[13px] text-muted" data-testid="kas-login-hidden-profiles">
-            {i18nT('components.kasLogin.choose_profile_hidden', { hidden: flow.hiddenProfiles })}
-          </p>
-        ) : null}
+        {renderAuthenticated ? renderAuthenticated(status, { reauth: flow.startReauth, replaceWarning: flow.replaceWarning }) : children}
       </>
     )
   }

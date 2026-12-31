@@ -20,6 +20,7 @@ import AskAgentButton from '../../components/AskAgentButton'
 import { useFeedFocusOnDetailClose } from '../../components/notifications/feedFocus'
 import { inboxRowToggle } from '../../components/notifications/inboxRow'
 import NotificationBanner from '../../components/notifications/NotificationBanner'
+import HiddenProfilesNotice from '../../components/notifications/HiddenProfilesNotice'
 import FileMenuResultToast from '../../components/notifications/FileMenuResultToast'
 import GuideLinkNotice from '../../guide/guideLinkNotice'
 import MilestoneNoticeToast from '../../components/milestones/MilestoneNoticeToast'
@@ -704,7 +705,7 @@ export function NotificationSheet({ sheet, inbox = null }: {
         bellRef={bellRef}
         popoverOpen={phase !== 'closed'}
         onOpenNote={openPanelOn}
-        after={<><FileMenuResultToast /><GuideLinkNotice />{explore && <MilestoneNoticeToast />}</>}
+        after={<><FileMenuResultToast /><HiddenProfilesNotice /><GuideLinkNotice />{explore && <MilestoneNoticeToast />}</>}
       />,
       document.body
     )}

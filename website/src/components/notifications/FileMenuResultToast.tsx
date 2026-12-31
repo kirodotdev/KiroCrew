@@ -5,6 +5,7 @@ import { IconButton } from '../ui'
 import { i18nT } from '../../i18n/t'
 import { safeHttpUrl } from '../../lib/safeUrl'
 import { BANNER_AUTO_HIDE_MS } from '../../hooks/notificationBanner'
+import HiddenProfilesNotice from './HiddenProfilesNotice'
 
 type ResultNotice = { source: 'file-menu'; message: string; url?: string }
 
@@ -69,6 +70,7 @@ export function FileMenuResultToastFrame() {
     <div data-testid="file-menu-result-toast-frame"
       className="fixed z-[59] pointer-events-none top-safe-offset-1 right-safe-offset-3 left-safe-offset-3 sm:left-auto sm:w-[340px]">
       <FileMenuResultToast />
+      <HiddenProfilesNotice />
     </div>
   )
 }

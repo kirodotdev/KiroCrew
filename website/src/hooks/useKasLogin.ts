@@ -13,6 +13,7 @@ import { clearCachedModels } from '../providers/adapters/acp'
 import { RELAY_VIEWER_CREWS_KEY, closeRelayCrews } from './useRelayViewerCrews'
 import type { KasLoginProvider } from '../components/kasProviderLabel'
 import { i18nT } from '../i18n/t'
+import { clearHiddenProfilesNotice, setHiddenProfilesNotice } from '../lib/hiddenProfilesNotice'
 import { isUntaggedPodLinkHost } from '../lib/loopbackHost'
 import { BrowserNotLocalError, browserReaches } from '../utils/browserReach'
 import { forgetCompanySignIn, rememberCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
@@ -225,7 +226,6 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
   // be removed (`previous_identity_not_removed`): the old account still takes
   // precedence, and the signed-in view must say so until the user acts.
   const [replaceWarning, setReplaceWarning] = useState(false)
-  const [hiddenProfiles, setHiddenProfiles] = useState(0)
   // True from the moment the user abandons a login until the gateway has
   // acknowledged the cancel and the status has been re-read. The waiting screen
   // stays up with its transition buttons disabled, so no second login can be
@@ -362,6 +362,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
   sessionRef.current = session
 
   const authorized = pollQuery.data?.status === 'authorized'
+  const authorizedProvider = pollQuery.data?.provider
   const authorizedCode = pollQuery.data?.code
   const authorizedHiddenProfiles = pollQuery.data?.hidden_profiles ?? 0
   useEffect(() => {
@@ -381,11 +382,13 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     // over the signed-in view rather than dropped with the session, and cleared
     // only by the user or by the next sign-in attempt.
     setReplaceWarning(authorizedCode === 'previous_identity_not_removed')
-    setHiddenProfiles(authorizedHiddenProfiles)
+    if (authorizedHiddenProfiles > 0) {
+      setHiddenProfilesNotice({ hidden: authorizedHiddenProfiles, provider: authorizedProvider ?? sessionRef.current?.provider ?? '' })
+    } else clearHiddenProfilesNotice()
     setSession(null)
     setFellBack(false)
     setReauth(false)
-  }, [authorized, authorizedCode, authorizedHiddenProfiles, invalidateSignInCaches, queryClient])
+  }, [authorized, authorizedCode, authorizedHiddenProfiles, authorizedProvider, invalidateSignInCaches, queryClient])
 
   // Loopback degradation: a listener nobody reached (timeout — the browser is
   // not on this machine) or that failed before persisting a token restarts the
@@ -558,7 +561,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     beginLoopback.reset()
     setFellBack(false)
     setReplaceWarning(false)
-    setHiddenProfiles(0)
+    clearHiddenProfilesNotice()
     // Every sign-in has a loopback flow with the device flow as fallback, except the
     // organization sign-in: it is loopback only, and the chooser offers it only when
     // `loopbackOk`.
@@ -609,10 +612,9 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     session,
     fellBack,
     reauth,
-    startReauth: () => { setHiddenProfiles(0); setReauth(true) },
+    startReauth: () => setReauth(true),
     cancelReauth,
     replaceWarning,
-    hiddenProfiles,
     dismissReplaceWarning: () => setReplaceWarning(false),
     settling,
     settleError,

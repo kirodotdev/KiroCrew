@@ -12,7 +12,6 @@ import { KasLoginEmbedded, SignInBackContext, SignInOwnerOnly, type SignInBack, 
 import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from './ui/dialog'
 import ErrorNotice from './ErrorNotice'
-import { providerLabelFromWire } from './kasProviderLabel'
 import { Btn, Card, IconButton } from './ui'
 
 /** Closes the dialog once the flow reports a working sign-in. */
@@ -30,7 +29,7 @@ function CloseWhenSignedIn({ onDone }: { onDone: () => void }) {
  * sign-in lands and its landed result settles; there the card draws the device
  * screen's heading and back control itself (`SignInBackContext`, `ownsHeading`).
  * *onSignedIn* runs once a sign-in lands, except a switch whose old account could
- * not be removed, or a sign-in that hid profiles: those stay open to be read.
+ * not be removed: that stays on its warning, so the person reads it.
  * Unmounting it mid-sign-in cancels the pending login (`useKasLoginFlow`).
  */
 export function KiroSignInFlow({
@@ -47,15 +46,12 @@ export function KiroSignInFlow({
       bare
       startInReauth={reauth}
       renderPending={() => null}
-      renderAuthenticated={(status, { replaceWarning, hiddenProfiles }) =>
+      renderAuthenticated={(status, { replaceWarning }) =>
         renderSignedIn
           ? renderSignedIn(status)
           : replaceWarning || !onSignedIn
             ? null
-            : hiddenProfiles > 0
-              // The hidden line follows this one, so it reads as a sign-in that worked.
-              ? <p className="text-center text-sm font-semibold text-text-strong">{i18nT('app.signed_in_with', { provider: providerLabelFromWire(status.provider) })}</p>
-              : <CloseWhenSignedIn onDone={onSignedIn} />
+            : <CloseWhenSignedIn onDone={onSignedIn} />
       }
     />
   )
