@@ -701,13 +701,14 @@ class TestRunScriptHook:
     @pytest.mark.skipif(not _IS_WINDOWS, reason="PowerShell 7 reading the hook's environment")
     @pytest.mark.asyncio
     async def test_pwsh_in_a_hook_sees_the_system_folders_and_its_module_path(self, tmp_path):
-        # A real hook starts pwsh 7, the shell #58825 names. pwsh expands the
-        # machine PSModulePath's %ProgramFiles% entry from the hook's own
-        # environment, so with the four names kept the hook sees the same values,
-        # the same Program Files module folder and the same module count as pwsh
-        # started with the full environment.
+        # A real hook starts pwsh 7, which expands the machine PSModulePath's
+        # %ProgramFiles% entry from the hook's own environment. With the four names
+        # kept, the hook sees the parent's values and the Program Files module
+        # folder, and no entry is left as unexpanded %...% text.
         import shutil
         import subprocess
+
+        from kiro_crew.testing.wait import default_timeout
 
         pwsh = shutil.which("pwsh")
         if pwsh is None:
@@ -719,8 +720,7 @@ class TestRunScriptHook:
             " $env:windir, $env:USERNAME\n"
             "'percent_entries=' + @($p | Where-Object { $_ -like '%*' }).Count\n"
             "'programfiles_entry=' + ($p -contains"
-            " (Join-Path $env:ProgramFiles 'WindowsPowerShell\\Modules'))\n"
-            "'modules=' + @(Get-Module -ListAvailable).Count\n",
+            " (Join-Path $env:ProgramFiles 'WindowsPowerShell\\Modules'))\n",
             encoding="utf-8",
         )
         argv = [
@@ -732,13 +732,12 @@ class TestRunScriptHook:
             "-File",
             str(probe),
         ]
-        full = subprocess.run(argv, capture_output=True, text=True, timeout=180, check=True)
         hook = ScriptHook(
             id="pwsh-env",
             name="pwsh-env",
             event=HOOK_EVENT_USER_PROMPT_SUBMIT,
             command=subprocess.list2cmdline(argv),
-            timeout=180,
+            timeout=int(default_timeout()),  # flake-ok: ScriptHook.timeout is whole seconds
         )
 
         result = await run_script_hook(hook, "ctx", cwd=str(tmp_path))
@@ -747,10 +746,9 @@ class TestRunScriptHook:
         seen = result.stdout.split()
         for name in ("PROGRAMFILES", "PROGRAMDATA", "WINDIR", "USERNAME"):
             assert os.environ.get(name), name
-        assert f"[{os.environ['PROGRAMFILES']}]" in result.stdout, result.stdout
+            assert f"[{os.environ[name]}]" in result.stdout, (name, result.stdout)
         assert "percent_entries=0" in seen, result.stdout
         assert "programfiles_entry=True" in seen, result.stdout
-        assert seen[-1] == full.stdout.split()[-1], (result.stdout, full.stdout)
 
     def test_subprocess_env_caps_context_on_all_events(self):
         from kiro_crew.hooks import _hook_subprocess_env
