@@ -288,10 +288,12 @@ describe('Start now on the queued line', () => {
     mount()
     const button = await findQueueState('start-now')
     const reason = "Two messages already started early. Try again when one ends. Until then, Start now is refused."
-    await waitFor(() => expect(screen.getByTestId('queued-send-start-now-cost')).toHaveTextContent(reason))
+    // The capability read enables the capacity query, so this waits as long as a queue read.
+    await waitFor(() => expect(screen.getByTestId('queued-send-start-now-cost')).toHaveTextContent(reason), QUEUE_READ_TIMEOUT)
     expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent(reason)
     expect(document.body).not.toHaveTextContent('Runs your message now')
-    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'))
+    // The capability read enables the capacity query, so this waits as long as a queue read.
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'), QUEUE_READ_TIMEOUT)
     expect(button).toHaveClass('opacity-60')
     expect(button).toBeEnabled()
     fireEvent.click(button)
@@ -420,6 +422,54 @@ describe('Start now on the queued line', () => {
   })
 
   it.each([
+    ['a memory refusal', () => startNow.mockResolvedValue({ ok: false, code: 'memory_floor' }), 'start-now-refusal'],
+    ['a failed press', () => startNow.mockRejectedValue(new Error('network down')), 'start-now-error'],
+  ] as const)('keeps the limit line beside %s, since that notice does not say it', async (_name, arrange, noticeId) => {
+    vi.mocked(api.sharedCrewCapacity).mockResolvedValue(capacity({ start_now: { in_use: 2, max: 2 } }))
+    arrange()
+    mount()
+    const reason = 'Two messages already started early. Try again when one ends. Until then, Start now is refused.'
+    // The capability read enables the capacity query, so this waits as long as a queue read.
+    await waitFor(() => expect(screen.getByTestId('queued-send-start-now-cost')).toHaveTextContent(reason), QUEUE_READ_TIMEOUT)
+    fireEvent.click(screen.getByTestId('start-now'))
+    expect(await findQueueState(noticeId)).not.toHaveTextContent(reason)
+    expect(screen.getByTestId('queued-send-start-now-cost')).toHaveTextContent(reason)
+  })
+
+  it('stops dimming Start now once a capacity refresh fails, and says the count is unknown instead of a free start', async () => {
+    vi.mocked(api.sharedCrewCapacity).mockResolvedValue(capacity({ start_now: { in_use: 2, max: 2 } }))
+    startNow.mockResolvedValue({ ok: false, code: 'not_queued' })
+    mount()
+    const button = await findQueueState('start-now')
+    // The capability read enables the capacity query, so this waits as long as a queue read.
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'), QUEUE_READ_TIMEOUT)
+    vi.mocked(api.sharedCrewCapacity).mockRejectedValue(new Error('capacity read failed'))
+    fireEvent.click(button)
+    await findQueueState('queued-send-capacity-error')
+    expect(screen.getByTestId('start-now')).not.toHaveAttribute('aria-disabled')
+    expect(screen.getByTestId('start-now')).not.toHaveClass('opacity-60')
+    const line = screen.getByTestId('queued-send-start-now-cost')
+    expect(line).toHaveTextContent('Start now may still be refused')
+    expect(line).not.toHaveTextContent('Runs your message now')
+    expect(document.getElementById(screen.getByTestId('start-now').getAttribute('aria-describedby') ?? '')).toHaveTextContent('Start now may still be refused')
+  })
+
+  it('says nothing about a free start beside a limit refusal when the refresh then fails', async () => {
+    vi.mocked(api.sharedCrewCapacity).mockResolvedValue(capacity({ start_now: { in_use: 2, max: 2 } }))
+    startNow.mockResolvedValue({ ok: false, code: 'start_now_limit' })
+    mount()
+    const button = await findQueueState('start-now')
+    // The capability read enables the capacity query, so this waits as long as a queue read.
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'), QUEUE_READ_TIMEOUT)
+    vi.mocked(api.sharedCrewCapacity).mockRejectedValue(new Error('capacity read failed'))
+    fireEvent.click(button)
+    await findQueueState('queued-send-capacity-error')
+    expect(screen.getByTestId('start-now-refusal')).toHaveTextContent('Until then, Start now is refused.')
+    expect(screen.queryByTestId('queued-send-start-now-cost')).toBeNull()
+    expect(screen.getByTestId('start-now')).not.toHaveAttribute('aria-disabled')
+  })
+
+  it.each([
     ['start_now_limit', 'Two messages already started early. Try again when one ends. Until then, Start now is refused.'],
     ['memory_floor', 'The host cannot confirm enough memory is available. Try again soon.'],
   ] as const)('a %s refusal offers a hand-off and keeps the button', async (code, line) => {
@@ -430,6 +480,15 @@ describe('Start now on the queued line', () => {
     expect(notice).toHaveTextContent(line)
     expect(within(notice).getByRole('button', { name: 'Ask the agent' })).toBeTruthy()
     expect(screen.getByTestId('start-now')).not.toBeDisabled()
+  })
+
+  it('puts Ask the agent under a refusal, so the sentence keeps the row width', async () => {
+    startNow.mockResolvedValue({ ok: false, code: 'memory_floor' })
+    mount()
+    fireEvent.click(await findQueueState('start-now'))
+    const notice = await findQueueState('start-now-refusal')
+    expect(notice).toHaveClass('flex-wrap')
+    expect(within(notice).getByText('The host cannot confirm enough memory is available. Try again soon.')).toHaveClass('grow', 'basis-[calc(100%-2rem)]')
   })
 
   it('shows a refusal below the Queued line, so Start now stays beside Cancel', async () => {
