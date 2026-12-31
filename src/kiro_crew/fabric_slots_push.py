@@ -9,7 +9,8 @@ frame is still sent in one step by ``slots_push.broadcast(state, rows, ...)``. T
 slot-patch or a sub-agent patch re-states while a pass runs are noted here, so the
 pass builds those rows again (:func:`note_restated`, :func:`note_subagent_rows`).
 The window after a pass is stretched by the pass's own time
-(:func:`pass_interval`).
+(:func:`pass_interval`). A chat-list comparison a patch asks for waits out such a window
+too, and the next broadcast makes it where one comes first (:func:`compare_later`).
 
 Instance fields of ``DashboardState`` this module reads and writes:
 ``_slots_last_pass_secs``, ``_slots_pass_owed``, ``_slots_pass_patched``,
@@ -21,7 +22,9 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
-from collections.abc import Iterable
+import weakref
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.cpu_lane import person_frame_wait
@@ -226,6 +229,67 @@ def slots_broadcast_interval_for(frame_bytes: int, pass_secs: float = 0.0) -> fl
 def pass_interval(
     self: DashboardState, frame_len: int, pass_started: float, bare_secs: float
 ) -> float:
-    """Record how long this pass held the loop; the window that follows it."""
+    """Record how long this pass held the loop; the window that follows it. The broadcast
+    that asks compares the chat list next, so no comparison is owed any more."""
+    if (owed := _COMPARES.get(self)) is not None:
+        owed.asked, owed.broadcasts = False, owed.broadcasts + 1
     self._slots_last_pass_secs = _slots_push._pass_clock() - pass_started + bare_secs
     return slots_broadcast_interval_for(frame_len, self._slots_last_pass_secs)
+
+
+@dataclass
+class _Compare:
+    """The chat-list comparison one state owes for edits no broadcast has compared."""
+
+    asked: bool = False
+    #: Broadcasts so far: one during a pass of ours compared newer rows than it built.
+    broadcasts: int = 0
+    task: asyncio.Task[None] | None = None
+
+
+_COMPARES: weakref.WeakKeyDictionary[Any, _Compare] = weakref.WeakKeyDictionary()
+
+
+def compare_later(self: DashboardState, compare: Callable[[Any, list[dict]], None]) -> bool:
+    """Take over a comparison an edit asked for (``crew_api_chat_list_events.observe_soon``).
+
+    A worker's title, parent and close each ask for one, and each rebuilds every row on
+    the loop: at 700 chats that was a quarter of it. So over a long list it waits one
+    window (:func:`slots_broadcast_interval_for`), a broadcast meanwhile makes it, and else
+    ``compare(self, rows)`` gets the rows of one sliced pass. ``False``: the list is
+    short, and the caller compares on the next loop step.
+    """
+    if len(self._slots) < _SLICED_PASS_MIN_ROWS:
+        return False
+    owed = _COMPARES.setdefault(self, _Compare())
+    owed.asked = True
+    if owed.task is None or owed.task.done():
+        owed.task = asyncio.get_running_loop().create_task(_compare_owed(self, owed, compare))
+    return True
+
+
+async def _compare_owed(
+    self: DashboardState, owed: _Compare, compare: Callable[[Any, list[dict]], None]
+) -> None:
+    while owed.asked:
+        await asyncio.sleep(slots_broadcast_interval_for(0, self._slots_last_pass_secs))
+        if not owed.asked:
+            return
+        if self._slots_pass_task is not None:  # its broadcast compares; one that fails does not
+            continue
+        owed.asked, broadcasts = False, owed.broadcasts  # an edit from here on asks again
+        restated = self._slots_pass_patched = set()
+        try:
+            rows, _busy = await _sliced_rows(self)
+        except Exception as exc:  # noqa: BLE001 - a list event never fails its caller
+            logger.warning("Crew API chat list not read: %s", type(exc).__name__)
+            continue
+        finally:
+            if self._slots_pass_patched is restated:
+                self._slots_pass_patched = None
+        if owed.broadcasts != broadcasts:
+            continue  # it compared newer rows
+        if self._slots_pass_task is None:
+            compare(self, rows)
+        else:  # that pass took the notes of what was re-stated: these rows may be old
+            owed.asked = True

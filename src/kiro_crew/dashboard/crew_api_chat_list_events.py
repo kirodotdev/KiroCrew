@@ -101,6 +101,7 @@ from kiro_crew.dashboard.crew_api_instance_events import (
     CHAT_UPDATED,
 )
 from kiro_crew.dashboard.crew_api_stream_pool import stream_write
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -364,6 +365,11 @@ def observe_soon(state: Any) -> None:
         loop = _loop()
         if state not in _SERVED or loop is None or state in _SOON:
             return
+        if runtime_fabric_on():
+            from kiro_crew.fabric_slots_push import compare_later  # noqa: PLC0415 -- on only
+
+            if compare_later(state, observe):
+                return
         _SOON.add(state)
 
         def run() -> None:

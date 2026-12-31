@@ -26,6 +26,7 @@ import pytest
 from runtime_fabric_fakes import Clock
 
 from kiro_crew import fabric_slots_push as slots_push_fabric
+from kiro_crew.dashboard import crew_api_chat_list_events as list_events
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.state_parts import slots_frame, slots_push
 from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_WS_FLAG
@@ -1046,3 +1047,126 @@ async def test_a_push_in_an_owed_rounds_yields_is_sent_in_that_rounds_list(
         "round's (every round yields, not only the first)"
     )
     assert "pushed in the owed yields" in json.dumps(lists[-1]["data"])
+
+
+# A patch reaches its sockets without a pass, so it asks for a chat-list comparison
+# (``crew_api_chat_list_events.observe_soon``). Over a long list that waits its turn.
+
+
+@pytest.fixture
+def compared(monkeypatch) -> list[list[str]]:
+    """The keys of each chat list compared, in order; no window between two."""
+    lists: list[list[str]] = []
+    monkeypatch.setattr(
+        list_events, "observe", lambda _state, rows: lists.append([row["key"] for row in rows])
+    )
+    monkeypatch.setattr(slots_push_fabric, "_SLOTS_BROADCAST_INTERVAL_S", 0.0)
+    return lists
+
+
+def _served(monkeypatch, built, clock, compared) -> DashboardState:
+    state = _state(monkeypatch, built, clock)
+    list_events.serve(state)
+    compared.clear()  # the broadcast of the chats it was built with
+    return state
+
+
+async def _no_more_owed(state: DashboardState) -> None:
+    owed = slots_push_fabric._COMPARES[state]
+    assert owed.task is not None
+    await finished(owed.task, "the owed comparison ends")
+    assert not owed.asked
+
+
+@pytest.mark.asyncio
+async def test_edits_of_a_long_list_share_one_comparison_built_in_slices(
+    monkeypatch, built, clock, compared
+):
+    state = _served(monkeypatch, built, clock, compared)
+    most_in_a_step, before = 0, 0
+
+    for _ in range(10):  # ten workers named, bound or closed at once
+        list_events.observe_soon(state)
+    assert built == []
+    task = slots_push_fabric._COMPARES[state].task
+    while not task.done():
+        await asyncio.sleep(0)
+        most_in_a_step, before = max(most_in_a_step, len(built) - before), len(built)
+    await _no_more_owed(state)
+
+    assert compared == [list(state._slots)] and len(built) == SLOTS
+    # A slice ends once it has held the loop for its time, so with the row that took it there.
+    assert most_in_a_step <= ROWS_PER_SLICE + 1, "the loop ran nothing while the list was built"
+
+
+@pytest.mark.asyncio
+async def test_a_broadcast_makes_the_comparison_an_edit_asked_for(
+    monkeypatch, built, clock, compared
+):
+    state = _served(monkeypatch, built, clock, compared)
+    list_events.observe_soon(state)
+    state._do_slots_broadcast()
+    await _no_more_owed(state)
+    assert compared == [list(state._slots)] and len(built) == SLOTS
+
+
+@pytest.mark.asyncio
+async def test_a_chat_opened_while_the_list_is_built_is_in_the_comparison(
+    monkeypatch, built, clock, compared
+):
+    """Compared without it, the list would report a chat just opened as closed."""
+    state = _served(monkeypatch, built, clock, compared)
+    list_events.observe_soon(state)
+    await _step_until(lambda: bool(built), "the comparison's first slice")
+    assert len(built) < SLOTS
+    with state.suspend_slots_push():
+        state.get_or_create_slot("chat-new")
+        state._slots_push_pending = False  # its broadcast is another test's
+    list_events.observe_soon(state)
+    await _no_more_owed(state)
+    assert [keys[-1] for keys in compared] == ["chat-new", "chat-new"]
+
+
+@pytest.mark.asyncio
+async def test_a_broadcast_started_meanwhile_compares_and_the_older_rows_do_not(
+    monkeypatch, built, clock, compared
+):
+    state = _served(monkeypatch, built, clock, compared)
+    list_events.observe_soon(state)
+    await _step_until(lambda: bool(built), "the comparison's first slice")
+    _sliced(state)
+    slots_push_fabric.run_slots_pass(state)
+    await _settle(state)
+    await _no_more_owed(state)
+    assert compared == [list(state._slots)]
+
+
+@pytest.mark.asyncio
+async def test_a_list_that_cannot_be_read_is_logged_and_the_next_edit_compares(
+    monkeypatch, built, clock, compared, caplog
+):
+    state = _served(monkeypatch, built, clock, compared)
+    good = state.serialize_slot
+
+    def failing(slot, **kwargs):
+        raise RuntimeError("no row")
+
+    monkeypatch.setattr(state, "serialize_slot", failing)
+    list_events.observe_soon(state)
+    await _no_more_owed(state)
+    assert compared == [] and "chat list not read: RuntimeError" in caplog.text
+
+    monkeypatch.setattr(state, "serialize_slot", good)
+    list_events.observe_soon(state)
+    await _no_more_owed(state)
+    assert compared == [list(state._slots)]
+
+
+@pytest.mark.asyncio
+async def test_a_short_list_is_compared_on_the_next_loop_step(monkeypatch, built, clock, compared):
+    monkeypatch.setattr(slots_push_fabric, "_SLICED_PASS_MIN_ROWS", SLOTS + 1)
+    state = _served(monkeypatch, built, clock, compared)
+    list_events.observe_soon(state)
+    list_events.observe_soon(state)
+    await asyncio.sleep(0)
+    assert compared == [list(state._slots)] and state not in slots_push_fabric._COMPARES
