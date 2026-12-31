@@ -227,14 +227,17 @@ describe('KiroProfileChange', () => {
     expect(within(choice).getByTestId('kas-profile-choice-hidden')).toHaveTextContent('are hidden (1).')
   })
 
-  it('says a sign-in made with a code has no profile left to change to', async () => {
+  it.each([
+    ['takes only codes', 'device' as const, "You can't change your Kiro profile because your organization turned off sign-in with a code. Ask your admin to turn it on."],
+    ['was opened from another computer', 'loopback' as const, "You can't change your Kiro profile because your organization turned off sign-in with a code. If Kiro Crew runs on a computer with a browser, open it there and sign in again. Otherwise, ask your admin to turn it on."],
+  ])('says a sign-in made with a code has no profile left to change to: Kiro Crew %s', async (_label, transport, sentence) => {
     beginProfileChoice.mockRejectedValue(
       new ApiError(409, 'gateway sentence', JSON.stringify({ code: 'device_code_sign_in_off' })),
     )
-    await card(COMPANY)
+    await card({ ...COMPANY, transport })
     fireEvent.click(screen.getByTestId('kiro-profile-change'))
     const error = await screen.findByTestId('kiro-profile-change-error')
-    expect(error).toHaveTextContent("You can't change your Kiro profile because your organization turned off sign-in with a code.")
+    expect(error).toHaveTextContent(sentence)
     expect(error).not.toHaveTextContent('gateway sentence')
   })
 

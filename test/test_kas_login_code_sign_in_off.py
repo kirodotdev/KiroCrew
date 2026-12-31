@@ -321,6 +321,11 @@ def test_the_terminal_says_how_many_are_hidden(capsys):
     assert capsys.readouterr().out == ""
 
 
-def test_the_terminal_says_why():
-    text = cli_kas_login._FAILURE_TEXT["device_code_sign_in_off"]
-    assert "turned off sign-in with a code" in text
+@pytest.mark.parametrize("transport, there", [("device", False), ("loopback", True)])
+def test_the_terminal_says_why_and_names_a_browser_only_where_one_can_work(
+    monkeypatch, transport, there
+):
+    monkeypatch.setenv("KIRO_AUTH_TRANSPORT", transport)
+    text = cli_kas_login._failure_text("device_code_sign_in_off")
+    assert "turned off sign-in with a code" in text and "ask your admin" in text.lower()
+    assert ("open its dashboard there" in text) is there

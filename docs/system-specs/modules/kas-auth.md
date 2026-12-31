@@ -847,7 +847,10 @@ profile-change answers, and none of them can be picked by its ARN. When some are
 and one remains, it is still offered as a choice of one, so the person sees both. With
 none left the poll ends as `device_code_sign_in_off` and stores nothing, or as a failed
 lookup when a control plane failed, since that one may hold a profile; a profile change
-answers the same code as a `409` and keeps the profile in use. A profile already in use
+answers the same code as a `409` and keeps the profile in use. The words suggest
+a browser sign-in on the gateway's own computer only where `transport` is `loopback`:
+elsewhere (a container, a gateway started over SSH) that computer would ask for a code
+too. The terminal reads its own shell for this. A profile already in use
 is not checked again, so nobody is signed out. Browser sign-ins are never filtered, and
 neither is a sign-in stored before the mark existed. A start URL with a pinned
 `profile_arn` lists no profiles and is not checked.

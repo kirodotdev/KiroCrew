@@ -90,6 +90,9 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
   const failure = begin.error ?? pick.error
   // The gateway's sentence for this code is English; the card's is translated.
   const beginCode = apiErrorCode(begin.error)
+  // Observed only: the sign-in's own status read. Kiro Crew may itself take only codes
+  // (a container, started over SSH), and then opening it on its own computer does not help.
+  const { data: signIn } = useQuery({ queryKey: KAS_LOGIN_STATUS_KEY, queryFn: api.kasLoginStatus, enabled: false })
   const noProfile = beginCode === 'no_kiro_profile'
   const blocked = beginCode === 'organization_blocked'
   const failureText = noProfile
@@ -97,7 +100,9 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
     : blocked
       ? i18nT('pages.chat.gatewayNotice.organization_blocked')
       : beginCode === 'device_code_sign_in_off'
-      ? i18nT('pages.developer.kiroSignInCard.change_profile_code_sign_in_off')
+      ? i18nT(signIn?.transport === 'loopback'
+        ? 'pages.developer.kiroSignInCard.change_profile_code_sign_in_off'
+        : 'pages.developer.kiroSignInCard.change_profile_code_sign_in_off_code_only')
       : failure ? signInErrorText(failure) : ''
   const cannotChatOnKas = noProfile || blocked || beginCode === 'sign_in_expired'
   // Same config read (and key) as the card: on KAS every agent runs as this sign-in.

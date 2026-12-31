@@ -1400,9 +1400,14 @@ describe('KasLoginGate', () => {
     ).toBeInTheDocument()
   })
 
-  it('tells a company sign-in with a code that the organization turned codes off', async () => {
+  it.each([
+    ['takes only codes', 'device', "You couldn't sign in because your organization turned off sign-in with a code. Ask your admin to turn it on."],
+    ['was opened from another computer', 'loopback', "You couldn't sign in because your organization turned off sign-in with a code. If Kiro Crew runs on a computer with a browser, open it there and sign in. Otherwise, ask your admin to turn it on."],
+  ])('says the organization turned codes off, and where to sign in only if that can work: Kiro Crew %s', async (_label, transport, sentence) => {
+    if (transport === 'loopback') loopbackShape()
+    if (transport === 'loopback') kasLoginBeginLoopback.mockRejectedValueOnce(new ApiError(409, 'busy', JSON.stringify({ code: 'loopback_unavailable' })))
     await companySsoPollAnswers('device_code_sign_in_off')
-    await expectCodedProblem("You couldn't sign in because your organization turned off sign-in with a code. If Kiro Crew runs on a computer with a browser, open it there and sign in. Otherwise, ask your admin to turn it on.")
+    await expectCodedProblem(sentence)
   })
 
   it('tells a company sign-in its organization blocks to ask the admin to allow Kiro', async () => {

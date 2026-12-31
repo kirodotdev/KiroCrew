@@ -32,8 +32,7 @@ CODE_SIGN_IN_OFF_CODE = "device_code_sign_in_off"
 #: The gateway's own words for a profile change, which the dashboard translates.
 CODE_SIGN_IN_OFF_CHANGE_TEXT = (
     "You can't change your Kiro profile because your organization turned off sign-in with a "
-    "code. If Kiro Crew runs on a computer with a browser, open it there and sign in again. "
-    "Otherwise, ask your admin to turn it on."
+    "code. Ask your admin to turn it on."
 )
 
 _SETTING = "device_code_sign_in.enabled"

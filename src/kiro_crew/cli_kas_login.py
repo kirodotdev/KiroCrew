@@ -98,6 +98,25 @@ _FAILURE_TEXT = {
     ),
 }
 
+#: The same where Kiro Crew takes only codes (a container, an SSH or Session Manager shell):
+#: a browser on that computer would not help. Read from this shell; the gateway may have been
+#: started in another one.
+_CODE_ONLY_FAILURE_TEXT = {
+    "device_code_sign_in_off": (
+        "Your organization turned off sign-in with a code. Ask your admin to turn it on."
+    ),
+}
+
+
+def _failure_text(code: str) -> str | None:
+    """The words for a coded sign-in failure on this computer, or None for a code with none."""
+    from kiro_crew.auth.shape import Transport, select_transport
+
+    if code in _CODE_ONLY_FAILURE_TEXT and select_transport() is Transport.DEVICE:
+        return _CODE_ONLY_FAILURE_TEXT[code]
+    return _FAILURE_TEXT.get(code)
+
+
 #: The whole line for a rate-limited profile lookup, with no "sign-in failed"
 #: around it: the browser approval worked and only a later step was refused.
 #: ``{detail}`` is what Kiro answered, as on the other lookup lines.
@@ -550,7 +569,7 @@ async def _run_device_login(
                 line = _throttled_line(result.get("refusal"))
             elif code == "profile_lookup_failed":
                 line = _refusal_line(result.get("refusal"))
-            plain = _FAILURE_TEXT.get(code)
+            plain = _failure_text(code)
             if code == ORGANIZATION_BLOCKED_CODE:
                 plain = ORGANIZATION_BLOCKED_TEXT
             if line:
