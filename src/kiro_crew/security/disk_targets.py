@@ -22,6 +22,10 @@ class ReadGateDiskTargets(NamedTuple):
     targets: tuple[str, ...]
     #: Directories whose direct ``.tmp`` / ``.lock`` children are refused.
     artifact_parents: tuple[str, ...]
+    #: Refused as themselves only: compared by identity, never walked.
+    file_targets: tuple[str, ...] = ()
+    #: Directories whose direct ``.tmp`` children (and no ``.lock``) are refused.
+    temp_parents: tuple[str, ...] = ()
 
 
 def read_gate_disk_targets() -> ReadGateDiskTargets:
@@ -77,10 +81,10 @@ def read_gate_disk_targets() -> ReadGateDiskTargets:
 
     targets = anchored(leaves, list(_paths._SENSITIVE_HOME_DIRS))
     artifact_parents = anchored(parents, list(_paths._KEYSTONE_ARTIFACT_PARENTS))
-    targets.update(_machine_token_targets_on_disk())
+    files = set(_machine_token_targets_on_disk())
+    temp_parents: tuple[str, ...] = ()
     # The scratch root an override moves: its tree index and owners files are refused,
-    # and so are its ``.tmp`` children, listed here because the gate refuses no ``.lock``
-    # there (an artifact parent would compare both).
+    # and so are its direct ``.tmp`` children (the gate refuses no ``.lock`` there).
     from kiro_crew.config.paths import scratch_root_override_path_hint
 
     scratch = scratch_root_override_path_hint()
@@ -88,25 +92,22 @@ def read_gate_disk_targets() -> ReadGateDiskTargets:
         from kiro_crew.agent_scratch_trees import OWNERS_FILENAME, TREE_INDEX_FILENAME
 
         root = os.path.expanduser(str(scratch))
-        targets.update(os.path.join(root, name) for name in (TREE_INDEX_FILENAME, OWNERS_FILENAME))
-        try:
-            names = os.listdir(root)
-        except (FileNotFoundError, NotADirectoryError):
-            names = []
-        for name in names:
-            child = os.path.join(root, name)
-            # Only the child itself is refused, so a ``.tmp`` folder is not walked.
-            if name.casefold().endswith(".tmp") and _is_file_or_gone(child):
-                targets.add(child)
-    return ReadGateDiskTargets(tuple(sorted(targets)), tuple(sorted(artifact_parents)))
+        files.update(os.path.join(root, name) for name in (TREE_INDEX_FILENAME, OWNERS_FILENAME))
+        temp_parents = (root,)
+    return ReadGateDiskTargets(
+        tuple(sorted(targets)),
+        tuple(sorted(artifact_parents)),
+        tuple(sorted(files)),
+        temp_parents,
+    )
 
 
 def _refuse_unlisted_fixed_users_folder() -> None:
-    """Raise when the fixed WSL users folder is there but cannot be listed.
+    """Raise when the newest listing of the fixed WSL users folder did not read every profile.
 
-    The profile listing answers such a folder with no profiles and does not fence it, so
-    the targets under its profiles would be missing without a refusal. Off WSL, or with
-    no such folder, nothing is checked.
+    The profile listing answers a failed listing with the one before it and does not fence
+    the folder, so the profiles it could not read would be missing without a refusal. Off
+    WSL nothing is checked.
     """
     from kiro_crew.sandbox_probe import is_wsl  # call time: patched by tests
 
@@ -115,22 +116,8 @@ def _refuse_unlisted_fixed_users_folder() -> None:
     from kiro_crew.security import paths_wsl_profiles
 
     users = paths_wsl_profiles._WSL_WINDOWS_USERS
-    try:
-        os.listdir(users)
-    except (FileNotFoundError, NotADirectoryError):
-        return
-    except OSError as exc:
-        raise OSError(f"the Windows profiles under {users} could not be listed") from exc
-
-
-def _is_file_or_gone(path: str) -> bool:
-    """Whether *path* is not a folder: a file, a link to one, or gone. Other errors raise."""
-    import stat as _stat
-
-    try:
-        return not _stat.S_ISDIR(os.stat(path).st_mode)
-    except (FileNotFoundError, NotADirectoryError):
-        return True
+    if users in paths_wsl_profiles._wsl_unread:
+        raise OSError(f"the Windows profiles under {users} could not all be listed")
 
 
 def _machine_token_targets_on_disk() -> tuple[str, ...]:

@@ -82,6 +82,10 @@ _WSL_LOST_LISTINGS_MAX = 2
 _wsl_fixed: list[tuple[Future[Any], float, bool] | None] = [None]
 #: Each lost /mnt/c/Users listing still running.
 _wsl_lost: list[Future[Any]] = []
+#: Each users folder whose newest finished listing failed (read no name, or a type it could
+#: not read): the gate answers it with an older listing, a reader that needs every profile
+#: cannot (``security.read_gate_disk_targets``).
+_wsl_unread: set[str] = set()
 
 
 def _wsl_windows_profiles(
@@ -277,11 +281,17 @@ def _listed(users: str, devs: frozenset[int] | None) -> _Profiles:
     try:
         found = _profiles_under(users, devs)
     except (FileNotFoundError, NotADirectoryError):  # no users folder, as :func:`_folded` answers
+        _wsl_unread.discard(users)
         _recorded(users, seq, (), began)
         raise
     except OSError:
+        _wsl_unread.add(users)
         _recorded(users, seq, None, began)
         raise
+    if any(real is None for _p, real in found):
+        _wsl_unread.add(users)
+    else:
+        _wsl_unread.discard(users)
     return _recorded(users, seq, found, began)
 
 

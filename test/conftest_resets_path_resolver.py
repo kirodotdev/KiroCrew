@@ -69,6 +69,9 @@ def _forget_wsl_listing() -> None:
     listed, fixed, lost = (getattr(profiles, n, None) for n in names)
     if listed is not None:  # a tree without it keeps no listing
         listed.clear()
+    unread = getattr(profiles, "_wsl_unread", None)
+    if unread is not None:
+        unread.clear()
     if fixed is not None and lost is not None:
         fixed[0] = None
         lost.clear()

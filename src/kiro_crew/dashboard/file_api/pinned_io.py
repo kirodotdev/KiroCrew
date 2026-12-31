@@ -403,12 +403,12 @@ def _open_checked_file(
     size = info.st_size
     # A hard link gives a credential leaf an ordinary name the path check cannot see,
     # so the opened file's identity is compared with every file the name check refuses.
-    # The file judged before the open needs no second scan; another file at the path
-    # (replaced in between) is judged here. shortcut: refusing that one closes its
-    # descriptor, the residual of a swap race; a per-process open broker would close it.
-    judged = before is not None and os.path.samestat(before, info)
+    # Judged again on the descriptor: a name can be added between the two, and the
+    # descriptor's verdict is the one that decides what is served. shortcut: a refusal
+    # here closes the descriptor, the residual of a race on the path; an open broker
+    # in a separate process would close that gap.
     try:
-        aliased = not judged and credential_alias_refused(info, path)
+        aliased = credential_alias_refused(info, path)
     except AliasCheckUnavailable:
         # Retryable, as a file another program holds is: the check had no time to answer.
         fobj.close()

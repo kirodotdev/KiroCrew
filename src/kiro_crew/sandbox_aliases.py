@@ -15,7 +15,6 @@ import os
 import shlex
 import stat
 import threading
-import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1110,8 +1109,11 @@ def masked_credential_leaf_aliases() -> list[tuple[str, int, str, bool]]:
     return found
 
 
-def _name_check_targets() -> tuple[list[str], list[str]]:
-    """Every path a dashboard read refuses by name, in on-disk case: targets and artifact parents.
+def _name_check_targets() -> tuple[list[str], list[str], list[str], list[str]]:
+    """Every path a dashboard read refuses by name, in on-disk case.
+
+    ``(targets, artifact parents, file targets, temp parents)``, as
+    :class:`kiro_crew.security.disk_targets.ReadGateDiskTargets` names them.
 
     Two sources, neither restated here: the read gate's own
     (:func:`kiro_crew.security.read_gate_disk_targets`), and the leaves the spawn-time
@@ -1128,7 +1130,7 @@ def _name_check_targets() -> tuple[list[str], list[str]]:
         for leaf in _hardlink_refused_leaves()
     ]
     targets.extend(gate.targets)
-    return targets, list(gate.artifact_parents)
+    return targets, list(gate.artifact_parents), list(gate.file_targets), list(gate.temp_parents)
 
 
 def _may_have_another_name(info: os.stat_result, path: str) -> bool:
@@ -1229,53 +1231,121 @@ def _bounded_alias_scan(wanted: tuple[int, int], path: str) -> bool:
 def _alias_scan(wanted: tuple[int, int], path: str, stop: threading.Event | None = None) -> bool:
     """The comparison :func:`credential_alias_refused` describes, for the file *wanted*.
 
-    Once *stop* is set the caller has stopped waiting: the scan returns at its next step.
+    Each refused path is taken in every spelling the name gate's case-folded match covers
+    (:func:`_spellings_on_disk`). Once *stop* is set the caller has stopped waiting: the
+    scan returns at its next step.
     """
     stop = stop or threading.Event()
     if stop.is_set():
         return True
     try:
-        targets, parents = _name_check_targets()
+        targets, parents, files, temps = _name_check_targets()
     except Exception:
         logger.warning("could not list the refused files; refusing %s", path, exc_info=True)
         return True
+    spelled: dict[str, list[str]] = {}
     walked: set[tuple[int, int]] = set()
-    spelled: dict = {}
-    for target in targets:
-        for spelling in _spellings_on_disk(target, spelled):
-            if stop.is_set():
-                return True
-            try:
-                found = os.stat(spelling)
-            except (FileNotFoundError, NotADirectoryError, ValueError):
-                continue
-            except OSError:
-                return True
-            if stat.S_ISREG(found.st_mode):
-                if (found.st_dev, found.st_ino) == wanted:
-                    return True
-                continue
-            if stat.S_ISDIR(found.st_mode) and _tree_holds(spelling, found, wanted, walked, stop):
-                return True
-    from kiro_crew.security.paths_lists import _KEYSTONE_ARTIFACT_SUFFIXES as suffixes
+    from kiro_crew.security.paths_lists import _KEYSTONE_ARTIFACT_SUFFIXES
 
-    for parent in parents:
+    try:
+        for target in targets:
+            for spelling in _spellings_on_disk(target, spelled, stop):
+                if stop.is_set():
+                    return True
+                try:
+                    found = os.stat(spelling)
+                except (FileNotFoundError, NotADirectoryError, ValueError):
+                    continue
+                except OSError:
+                    return True
+                if stat.S_ISREG(found.st_mode):
+                    if (found.st_dev, found.st_ino) == wanted:
+                        return True
+                    continue
+                if stat.S_ISDIR(found.st_mode) and _tree_holds(
+                    spelling, found, wanted, walked, stop
+                ):
+                    return True
+        for target in files:
+            for spelling in _spellings_on_disk(target, spelled, stop):
+                if _same_entry(spelling, wanted):
+                    return True
+        for folders, suffixes in ((parents, _KEYSTONE_ARTIFACT_SUFFIXES), (temps, (".tmp",))):
+            for parent in folders:
+                for spelling in _spellings_on_disk(parent, spelled, stop):
+                    if _children_hold(spelling, suffixes, wanted, stop):
+                        return True
+    except _SpellingsUnknown:
+        logger.warning("the hard-link alias check stopped; refusing %s", path)
+        return True
+    return False
+
+
+def _children_hold(
+    parent: str, suffixes: tuple[str, ...], wanted: tuple[int, int], stop: threading.Event
+) -> bool:
+    """Whether a direct child of *parent* ending in one of *suffixes* is *wanted*.
+
+    The children are compared by identity and never walked. A folder that cannot be listed
+    answers yes; one that is not there, no.
+    """
+    if stop.is_set():
+        return True
+    try:
+        names = os.listdir(parent)
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False
+    except OSError:
+        return True
+    for name in names:
         if stop.is_set():
             return True
-        try:
-            names = os.listdir(parent)
-        except (FileNotFoundError, NotADirectoryError, ValueError):
-            continue
-        except OSError:
+        if name.casefold().endswith(suffixes) and _same_entry(os.path.join(parent, name), wanted):
             return True
-        for name in names:
-            if stop.is_set():
-                return True
-            if name.casefold().endswith(suffixes) and _same_entry(
-                os.path.join(parent, name), wanted
-            ):
-                return True
     return False
+
+
+class _SpellingsUnknown(Exception):
+    """The spellings of a refused path were not all found: the scan was told to stop."""
+
+
+def _spellings_on_disk(target: str, memo: dict[str, list[str]], stop: threading.Event) -> list[str]:
+    """Every existing spelling of *target* that the name gate's folded match covers.
+
+    The gate compares paths folded by ``_match_fold`` (case, and Unicode composition where
+    names open in either form), so on a case-sensitive volume ``~/.NPMRC`` is refused as
+    ``~/.npmrc`` is. Each component is matched against its folder's entries the same way;
+    the literal spelling is always kept. A folder that cannot be listed keeps only the
+    literal name. Raises :class:`_SpellingsUnknown` once *stop* is set, so the scan refuses.
+    *memo* holds the answer for each prefix within one scan.
+    """
+    if target in memo:
+        return memo[target]
+    parent, name = os.path.split(target)
+    if not name or parent == target:
+        memo[target] = [target]
+        return memo[target]
+    from kiro_crew.security.paths_targets import _match_fold
+
+    wanted = _match_fold(name)
+    found: list[str] = []
+    for folder in _spellings_on_disk(parent, memo, stop):
+        if stop.is_set():
+            raise _SpellingsUnknown(folder)
+        found.append(os.path.join(folder, name))
+        try:
+            names = os.listdir(folder)
+        except (OSError, ValueError):
+            # shortcut: a folder that cannot be listed keeps the literal name only; refusing
+            # there would refuse every multi-linked file on a host whose /home is 0711.
+            continue
+        found.extend(
+            os.path.join(folder, entry)
+            for entry in names
+            if entry != name and _match_fold(entry) == wanted
+        )
+    memo[target] = found
+    return found
 
 
 def _tree_holds(
@@ -1291,8 +1361,9 @@ def _tree_holds(
     (:func:`_same_entry`), and a symlinked subdirectory is followed, so a dotfile-managed
     ``~/.ssh/id_ed25519`` or ``~/.ssh/keys -> ~/dotfiles/keys`` is judged by the file it
     names. *walked* holds each directory's ``(st_dev, st_ino)``, which ends a symlink cycle
-    and visits a directory reached twice once. One directory is listed at a time. Once
-    *stop* is set the walk answers yes at its next step: nobody waits for it any more.
+    and visits a directory reached twice once. One directory is listed at a time, afresh on
+    every read: a kept listing would have to be proved current, and a slow walk refuses
+    with a busy answer instead. Once *stop* is set the walk answers yes at its next step.
     """
     pending = [(top, top_info)]
     while pending:
@@ -1304,18 +1375,16 @@ def _tree_holds(
             continue
         walked.add(identity)
         try:
-            listing = _listed_members(folder, folder_info)
+            names = os.listdir(folder)
         except (FileNotFoundError, NotADirectoryError):
             continue
         except (OSError, ValueError):
             return True
-        if wanted in listing.identities:
-            return True
-        for name, live in listing.follow:
+        for name in names:
             if stop is not None and stop.is_set():
                 return True
             entry = os.path.join(folder, name)
-            if live and _same_entry(entry, wanted):
+            if _same_entry(entry, wanted):
                 return True
             try:
                 referent = os.stat(entry)
@@ -1328,131 +1397,11 @@ def _tree_holds(
     return False
 
 
-class _Listing(NamedTuple):
-    """One folder's entries, as a refused-tree walk needs them."""
-
-    #: ``(st_dev, st_ino)`` of every entry that is not a symlink.
-    identities: frozenset[tuple[int, int]]
-    #: ``(name, live)`` for each subfolder (``live`` False) and each symlink or entry that
-    #: could not be stat'ed (``live`` True: judged afresh with :func:`_same_entry`).
-    follow: tuple[tuple[str, bool], ...]
-
-
-#: Listings of refused folders, by folder identity: ``(st_mtime_ns, st_ctime_ns, members)``.
-#: A folder's mtime and ctime change whenever an entry is added, removed or renamed, so a
-#: listing whose folder still shows both is still the folder's set of names and inodes. A
-#: symlink is never kept (``None``): its referent can change without the folder changing.
-_LISTINGS: dict[tuple[int, int], tuple[int, int, _Listing]] = {}
-#: Entry names of the folders a refused path runs through, by case fold, kept the same way.
-_NAME_LISTINGS: dict[tuple[int, int], tuple[int, int, dict[str, list[str]]]] = {}
-_LISTINGS_LOCK = threading.Lock()
-#: Folders kept at most; past it the table starts again empty.
-_LISTINGS_MAX = 8192
-#: A folder changed this recently is listed afresh each time: a change inside the same
-#: timestamp tick as the listing would leave mtime and ctime as they were.
-_LISTING_SETTLED_SECS = 2.0
-
-
-def _listed_members(folder: str, info: os.stat_result) -> _Listing:
-    """*folder*'s entries (stat *info*): their identities, and what a walk must follow.
-
-    Reuses the last listing while the folder's mtime and ctime are unchanged, so a read
-    beside a large refused tree (``crew-log``) stats one folder per folder, not every file.
-    Raises what ``os.listdir`` raises.
-    """
-    key = (info.st_dev, info.st_ino)
-    kept = _LISTINGS.get(key)
-    if kept is not None and kept[:2] == (info.st_mtime_ns, info.st_ctime_ns):
-        return kept[2]
-    identities: set[tuple[int, int]] = set()
-    follow: list[tuple[str, bool]] = []
-    complete = True
-    for name in os.listdir(folder):
-        try:
-            found = os.lstat(os.path.join(folder, name))
-        except FileNotFoundError:
-            continue  # removed since the listing
-        except (OSError, ValueError):
-            follow.append((name, True))  # judged live, where an error refuses
-            complete = False
-            continue
-        if stat.S_ISLNK(found.st_mode):
-            follow.append((name, True))
-            continue
-        identities.add((found.st_dev, found.st_ino))
-        if stat.S_ISDIR(found.st_mode):
-            follow.append((name, False))
-    listing = _Listing(frozenset(identities), tuple(follow))
-    if complete and _settled(info):
-        _keep(_LISTINGS, key, info, listing)
-    return listing
-
-
-def _spellings_on_disk(target: str, memo: dict) -> list[str]:
-    """Every existing spelling of *target* that the name gate's case-folded match covers.
-
-    The gate compares case-folded paths, so on a case-sensitive volume ``~/.NPMRC`` is
-    refused as ``~/.npmrc`` is. Each component is matched against its folder's listing;
-    the literal spelling is always kept. A folder that cannot be listed keeps only the
-    literal component there. *memo* holds the answer for each prefix within one scan.
-    """
-    if target in memo:
-        return memo[target]
-    parent, name = os.path.split(target)
-    if not name or parent == target:
-        memo[target] = [target]
-        return memo[target]
-    found: list[str] = []
-    wanted = name.casefold()
-    for folder in _spellings_on_disk(parent, memo):
-        found.append(os.path.join(folder, name))
-        names = _folded_names(folder, memo)
-        found.extend(
-            os.path.join(folder, entry) for entry in names.get(wanted, ()) if entry != name
-        )
-    memo[target] = found
-    return found
-
-
-def _folded_names(folder: str, memo: dict) -> dict[str, list[str]]:
-    """*folder*'s entry names by their case fold, listed once per scan (in *memo*)."""
-    key = ("names", folder)
-    if key not in memo:
-        folded: dict[str, list[str]] = {}
-        try:
-            info = os.stat(folder)
-            kept = _NAME_LISTINGS.get((info.st_dev, info.st_ino))
-            if kept is not None and kept[:2] == (info.st_mtime_ns, info.st_ctime_ns):
-                folded = kept[2]
-            else:
-                for entry in os.listdir(folder):
-                    folded.setdefault(entry.casefold(), []).append(entry)
-                if _settled(info):
-                    _keep(_NAME_LISTINGS, (info.st_dev, info.st_ino), info, folded)
-        except (OSError, ValueError):
-            pass  # shortcut: an unlistable folder keeps the literal name only
-        memo[key] = folded
-    return memo[key]
-
-
-def _settled(info: os.stat_result) -> bool:
-    """Whether the folder *info* last changed long enough ago for its listing to be kept."""
-    return time.time() - info.st_mtime_ns / 1e9 > _LISTING_SETTLED_SECS
-
-
-def _keep(table: dict, key: tuple[int, int], info: os.stat_result, value: object) -> None:
-    """Keep *value* for the folder *info* in *table*, emptying a full table first."""
-    with _LISTINGS_LOCK:
-        if len(table) >= _LISTINGS_MAX:
-            table.clear()
-        table[key] = (info.st_mtime_ns, info.st_ctime_ns, value)
-
-
 def _same_entry(entry: str, wanted: tuple[int, int]) -> bool:
     """Whether *entry*, or the file it links to, is *wanted*; an unreadable entry is."""
     try:
         member = os.lstat(entry)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return False  # removed since the listing, so not a name in the directory
     except (OSError, ValueError):
         return True
