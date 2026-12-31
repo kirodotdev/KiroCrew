@@ -2,7 +2,8 @@
 
 Every commit appends to the WAL, so with the full check tied to the WAL's stamp each
 save made the next store lookup read every page again. Now, while ``memory.db``
-itself stamps the same and the WAL is the same file and no smaller, a lookup reads
+itself stamps the same and the WAL is the same file, no smaller and with the same
+header salts, a lookup reads
 only the identity row and the table probes. Any other change runs the full check,
 and a caller that judges a copy, a backup, a restore or an adoption asks for it.
 """
@@ -166,7 +167,7 @@ def test_a_pass_whose_wal_grew_during_the_check_is_kept(store, checks):
     assert checks["checks"] == 1, "a WAL that grew during the check voided the pass"
 
 
-def test_a_checkpoint_checks_again_and_a_wal_reused_from_its_start_does_not(store, checks):
+def test_a_checkpoint_and_a_wal_reused_from_its_start_each_check_again(store, checks):
     path, writer = store
     for n in range(3):
         _commit(writer, f"a{n}")
@@ -178,10 +179,87 @@ def test_a_checkpoint_checks_again_and_a_wal_reused_from_its_start_does_not(stor
     assert read_member_database_identity(path) == _IDENTITY
     assert checks["checks"] == 2, "a checkpoint wrote memory.db but ran no full check"
 
-    # With every frame copied, the next commit restarts the WAL from its start.
+    # With every frame copied, the next commit restarts the WAL with new salts.
     _commit(writer, "b")
     _bump(_wal(path))  # a later clock tick, so the reuse moves the WAL's stamp
     assert _wal(path).stat().st_size == size, "the WAL was not reused in place"
+    assert read_member_database_identity(path) == _IDENTITY
+    assert checks["checks"] == 3, "a WAL started over ran no full check"
+
+
+def test_a_same_tick_checkpoint_then_a_reused_wal_runs_the_full_check(store, checks, monkeypatch):
+    path, writer = store
+    for n in range(3):
+        _commit(writer, f"a{n}")
+    real = member_db._file_stamp
+    frozen = real(path)[0]
+    # The checkpoint lands in the clock tick of the last write: memory.db stamps the same.
+    monkeypatch.setattr(member_db, "_file_stamp", lambda p: (frozen,) + real(p)[1:])
+    read_member_database_identity(path)
+    size = _wal(path).stat().st_size
+
+    writer.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+    _commit(writer, "b")
+    _bump(_wal(path))
+    assert _wal(path).stat().st_size == size, "the WAL was not reused in place"
+
+    assert read_member_database_identity(path) == _IDENTITY
+    assert checks["checks"] == 2, "a checkpoint missed by the stamp, then a reused WAL"
+
+
+def _other_salts(path: Path) -> None:
+    """Rewrite the WAL header's salts in place: same file, same size."""
+    with open(_wal(path), "r+b") as handle:
+        handle.seek(16)
+        salts = handle.read(8)
+        handle.seek(16)
+        handle.write(bytes(b ^ 0xFF for b in salts))
+
+
+def _wal_of_another_generation(path: Path) -> None:
+    """Write a larger WAL from another store over this one, like ``cp``: same inode."""
+    other = path.with_name("other.db")
+    create_member_database(other, member_id=_IDENTITY[0], store_id=_IDENTITY[1])
+    peer = sqlite3.connect(other)
+    try:
+        peer.execute("PRAGMA journal_mode=WAL")
+        peer.execute("PRAGMA wal_autocheckpoint=0")
+        for n in range(8):
+            _commit(peer, f"o{n}")
+        data = _wal(other).read_bytes()
+    finally:
+        peer.close()
+    assert len(data) >= _wal(path).stat().st_size
+    with open(_wal(path), "wb") as handle:
+        handle.write(data)
+
+
+@pytest.mark.parametrize("overwrite", [_other_salts, _wal_of_another_generation])
+def test_a_wal_overwritten_in_place_with_other_salts_runs_the_full_check(store, checks, overwrite):
+    path, writer = store
+    _commit(writer, "a")
+    read_member_database_identity(path)
+    ino = _wal(path).stat().st_ino
+
+    overwrite(path)
+    _bump(_wal(path))
+    assert _wal(path).stat().st_ino == ino
+
+    # Whatever the full check finds in the foreign WAL, it runs.
+    try:
+        read_member_database_identity(path)
+    except (ValueError, sqlite3.DatabaseError):
+        pass
+    assert checks["checks"] == 2, "a WAL with other salts reused the cheap pass"
+
+
+def test_a_wal_whose_header_cannot_be_read_runs_the_full_check(store, checks, monkeypatch):
+    path, writer = store
+    _commit(writer, "a")
+    read_member_database_identity(path)
+    _commit(writer, "b")
+    monkeypatch.setattr(member_db, "_wal_salts", lambda wal: None)  # a Windows sharing error
+
     assert read_member_database_identity(path) == _IDENTITY
     assert checks["checks"] == 2
 
