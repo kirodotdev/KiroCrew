@@ -189,6 +189,48 @@ from kiro_crew.metrics.recorder import MetricsRecorder
             },
         ),
         (
+            "kirocrew.app.active",
+            {"app": "private", "entity_version": "private", "use": "first"},
+            {
+                "Feature": "app",
+                "Activity": "active",
+                "Entity": "private",
+                "entity_version": "private",
+                "use": "first",
+            },
+        ),
+        (
+            "kirocrew.app.viewer_active",
+            {"app": "private", "entity_version": "private"},
+            {
+                "Feature": "app",
+                "Activity": "viewer_active",
+                "Entity": "private",
+                "entity_version": "private",
+            },
+        ),
+        (
+            "kirocrew.app.active_week",
+            {"app": "private", "entity_version": "private"},
+            {
+                "Feature": "app",
+                "Activity": "active_week",
+                "Entity": "private",
+                "entity_version": "private",
+            },
+        ),
+        (
+            "kirocrew.app.turns",
+            {"app": "private", "entity_version": "private", "outcome": "ok"},
+            {
+                "Feature": "app",
+                "Activity": "turns",
+                "Entity": "private",
+                "entity_version": "private",
+                "outcome": "ok",
+            },
+        ),
+        (
             "kirocrew.app.foreground_time",
             {
                 "app": "private",

@@ -153,10 +153,14 @@ describe('CollapsibleToolGroup batch multi-select (Req 4.1-4.4)', () => {
     expect(screen.getByText('cmd-charlie')).toBeInTheDocument()
   })
 
-  it('never batches a first-use AWS card: the row shows one input whole and decides that one request', async () => {
+  it.each([
+    ['aws_first_use', {}, []],
+    ['safety_flagged', {}, ["Kiro's safety check flagged this step."]],
+    ['safety_flagged', { safety_flag_reason: 'It sends a message.' }, ['Flagged: It sends a message.']],
+  ])('never batches a card marked %s %o: the row shows one input whole and decides that one request', async (mark, more, says) => {
     const onApprove = vi.fn(() => Promise.resolve())
     const onApproveBatch = vi.fn(() => Promise.resolve())
-    const aws = { tool_input: 'Account: 000000000000\nRole: MadeUpVerifyRole', aws_first_use: '1' }
+    const aws = { tool_input: 'Account: 000000000000\nRole: MadeUpVerifyRole', [mark]: '1', ...more }
     renderWithProviders(
       <CollapsibleToolGroup count={2} hasPermission autoExpand isRunning pendingPermCount={2}
         permissionMeta={aws} permissionMetas={[{ tool_input: 'cmd-alpha' }, aws]}
@@ -166,6 +170,8 @@ describe('CollapsibleToolGroup batch multi-select (Req 4.1-4.4)', () => {
     )
     expect(screen.queryByText(T('approve_all', { count: 2 }))).not.toBeInTheDocument()
     expect(screen.getByText(/Account: 000000000000/)).toHaveTextContent('Role: MadeUpVerifyRole')
+    // A crew's window and an app's embedded chat have these buttons and no other card.
+    expect(screen.queryAllByTestId('safety-flag').map(line => line.textContent)).toEqual(says)
     fireEvent.click(screen.getByText(T('approve')))
     await waitFor(() => expect(onApprove).toHaveBeenCalled())
     expect(onApproveBatch).not.toHaveBeenCalled()

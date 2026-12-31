@@ -12,6 +12,8 @@ import pytest
 from slack_gateway_helpers import _mock_context_builder  # noqa: F401
 from slack_gateway_helpers import _restore_update_check_cache  # noqa: F401
 from slack_gateway_helpers import _make_orchestrator, _mock_dashboard_state, _mock_sessions
+from test_gateway_exit_path import seams  # noqa: F401
+from test_gateway_exit_path import _bare_orchestrator, _graceful_exit_seams
 
 from kiro_crew.config.sections_agent import AgentConfig
 
@@ -69,6 +71,82 @@ async def test_a_stop_before_the_desktop_relaunch_records_a_planned_restart(monk
 
     assert "boot record ['cut']" in order, order
     assert not [step for step in order if step.startswith("record ")], order
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("restart", "overnight", "kept"),
+    [(True, True, True), (True, False, False), (False, False, False)],
+    ids=["overnight-relaunch", "desktop-relaunch", "quit"],
+)
+async def test_only_the_desktops_overnight_relaunch_copies_the_yeses_before_sessions_close(
+    monkeypatch, restart, overnight, kept
+):
+    """The desktop app's overnight relaunch keeps the session yeses, as the in-place
+    overnight restart does; its other relaunches and Quit keep none."""
+    from kiro_crew.dashboard import crew_api_approvals, kept_session_yeses, restart_resume
+
+    order: list[str] = []
+    copied = {"at": 0, "chats": {"cut": {"session": "s", "kinds": ["k"]}}, "aws_mode": []}
+
+    def _capture(state, *, overnight=False):
+        assert overnight is True
+        order.append("yeses captured")
+        return copied
+
+    monkeypatch.setattr(kept_session_yeses, "capture", _capture)
+    monkeypatch.setattr(restart_resume, "write_intent", lambda names: None)
+    monkeypatch.setattr(restart_resume, "write_last_stop", lambda names, **_kw: None)
+    monkeypatch.setattr(crew_api_approvals, "finish_writes_before_restart", AsyncMock())
+    orch = _make_orchestrator()
+    orch.dashboard_state = _mock_dashboard_state()
+    orch.dashboard_state._shutdown_is_restart = restart
+    orch.dashboard_state._shutdown_is_overnight = overnight
+    orch.sessions = _mock_sessions()
+    orch.sessions.close_all = AsyncMock(side_effect=lambda *_a, **_k: order.append("close"))
+
+    await orch._shutdown()
+
+    if kept:
+        assert order.index("yeses captured") < order.index("close"), order
+        assert orch._overnight_yeses is copied
+    else:
+        assert "yeses captured" not in order, order
+        assert getattr(orch, "_overnight_yeses", None) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kept", [True, False], ids=["overnight-relaunch", "other-stop"])
+async def test_the_exit_writes_the_overnight_yeses_right_before_the_wake_marks(
+    monkeypatch, seams, kept  # noqa: F811
+):
+    """Among the last steps, as the in-place restart writes them; a stop that copied
+    none writes none."""
+    from kiro_crew.dashboard import kept_session_yeses, kept_wake_marks
+
+    order: list[str] = []
+    no_exit = _graceful_exit_seams(monkeypatch)
+    no_exit._exit.side_effect = lambda _code: order.append("exit")
+    orch = _bare_orchestrator()
+    orch.dashboard_state = SimpleNamespace(_bind_refused_stop=False)
+    copied = {"at": 0, "chats": {"cut": {"session": "s", "kinds": ["k"]}}, "aws_mode": []}
+    if kept:
+        orch._overnight_yeses = copied
+
+    async def _save(state, captured) -> None:
+        assert state is orch.dashboard_state and captured is copied
+        order.append("yeses saved")
+
+    async def _marks(_state) -> None:
+        order.append("marks saved")
+
+    monkeypatch.setattr(kept_session_yeses, "save_before_restart", _save)
+    monkeypatch.setattr(kept_wake_marks, "save_at_exit", _marks)
+
+    await orch._shutdown_and_exit()
+
+    expected = ["yeses saved", "marks saved", "exit"] if kept else ["marks saved", "exit"]
+    assert order == expected
 
 
 @pytest.mark.asyncio

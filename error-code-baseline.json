@@ -262,7 +262,10 @@
     },
     "dashboard/handlers/themes.py": {
       "dynamic_status": 4,
-      "missing_code": 18
+      "missing_code": 16
+    },
+    "dashboard/handlers/themes_gates.py": {
+      "missing_code": 2
     },
     "dashboard/handlers/updates_apply.py": {
       "missing_code": 1

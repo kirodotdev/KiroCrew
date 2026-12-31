@@ -299,8 +299,9 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         # Pinned to the tested major: the unpinned name installs the latest
         # release, which an operator following this advice after a 2.x release
         # would then have every launch refuse (the version gate in
-        # acp/harness/opencode.py names the line it measured).
-        install_command="npm i -g opencode-ai@1",
+        # acp/harness/opencode.py names the line it measured). npm 12 blocks a package's
+        # install script unless it is named, and OpenCode's puts the program in place.
+        install_command="npm i -g --allow-scripts=opencode-ai opencode-ai@1",
         protocol_version=1,
         missing_hint="No adapter package is needed: this harness serves ACP itself.",
         # The folder OpenCode's own installer (opencode.ai/install) uses.

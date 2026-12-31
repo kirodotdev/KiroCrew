@@ -798,11 +798,12 @@ async def test_a_late_save_of_a_closed_linked_slot_keeps_the_close_time(tmp_path
     resp = await handlers.api_chat_slot_delete(_Req(state, NAME))
     assert resp.status == 200
     path = state.conversation_log._path(linked)
-    os.utime(path, (1000.0, 1000.0))
+    archived_at = 1_600_000_000.0
+    os.utime(path, (archived_at, archived_at))
 
     slot.append("assistant", "LATE-3")
     slot.drain()
     assert await handlers.save_slot_off_loop(state, slot, best_effort=False)
 
     assert state.conversation_log.get_metadata(linked).get("closed") is True
-    assert path.stat().st_mtime == 1000.0, "the late save read as activity after the close"
+    assert path.stat().st_mtime == archived_at, "the late save read as activity after the close"
