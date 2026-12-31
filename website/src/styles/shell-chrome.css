@@ -103,22 +103,6 @@
    the header's own overflow would otherwise square it off. */
 .topbar.topbar-phone.topbar-single{grid-template-columns:auto minmax(0,1fr) auto;gap:0}
 .topbar.topbar-phone.topbar-single .tb-trail{padding:6px 6px 0 0;margin:-6px -6px 0 0}
-/* A Bot's thread on a phone's Bots page (#63366): the Bot's identity stack is
-   centred on the screen, and the update pill in the row pushed the search and
-   panel openers in under its name chip, at every phone width. So while the
-   stack is in the bar (`data-bar-stack`) the pill hangs under the bar at its
-   trailing edge, beside the hanging name chip and as deep, over the page, and
-   the row keeps only the bell. While a sheet or drawer opens under the bar
-   (`data-covered`), the pill steps out and leaves the tab order; the stack
-   stays focusable. */
-.topbar.topbar-single:has([data-bar-stack]) .tb-update-slot{position:absolute;top:calc(100% + 6px);right:6px}
-.topbar.topbar-single:has([data-bar-stack]) .tb-update-slot [data-testid='update-pill']{box-shadow:var(--shadow-float);background:linear-gradient(var(--accent-subtle),var(--accent-subtle)) var(--bg)}
-.topbar.topbar-single:has([data-bar-stack][data-covered]) .tb-update-slot{visibility:hidden}
-/* Hanging, the pill is icon-only: no word fits whole beside the chip in
-   every locale, and a lone "Update" read as an install button. Its name
-   stays "Open update settings"; its hover tip says "Update available". */
-.topbar.topbar-single:has([data-bar-stack]) .tb-update-slot .tb-update-label{display:none}
-.topbar.topbar-single:has([data-bar-stack]) .tb-update-slot [data-testid='update-pill']{width:28px;padding:0;justify-content:center}
 
 /* Each side group is a size-query container. Inline-size containment also stops
    the group contributing its content width to the track it sits in, which is

@@ -45,6 +45,7 @@ import { isEmbeddedPane } from '../../lib/embedded'
 import { useAppSelector } from '../../store'
 import { relayHeaderInFront } from '../../store/instancesSlice'
 import { DecisionBarSlot } from '../../decisionCards/tray/barSlot'
+import { useUpdateLineHosted } from '../../components/updateLineHost'
 import { TOPBAR_BOX_H } from '../../utils/topbarBox'
 
 // Lazy, like App.tsx's update-found popup: the pill renders nothing without an update,
@@ -246,6 +247,8 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
     requestFeature, toggleNav, mobileSingle, membersRoute, membersBarPending, mobileNavOpen, topbarSearch,
     relayPaneHeader,
   } = shell
+  // A Bot's header in the bar shows the update itself, as a line (#63366).
+  const updateLineHosted = useUpdateLineHosted()
   // The two forms a relay Crew tab gives this bar (#42922). Each is decided
   // here and read below, so what either row holds changes in one place.
   //
@@ -918,14 +921,15 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             {/* The Crewmates page has no overflow menu to carry the update,
                 and this cell holds only the bell there, so the pill itself
                 goes first: still two controls. It keeps its text on the
-                phone, since a bare download glyph does not say "update". */}
-            {membersRoute && updatePillShown && (
-              // With a Bot's identity stack in the bar the pill hangs under it (`tb-update-slot`, shell-chrome.css).
-              <span className="tb-update-slot flex items-center">
-                <Suspense fallback={null}>
-                  <UpdatePill showLabel />
-                </Suspense>
-              </span>
+                phone, since a bare download glyph does not say "update".
+                While a Bot's identity stack is in the bar, the Bot's header
+                shows the update as a line below it instead (#63366,
+                `updateLineHost.ts`): beside the stack the pill pushed the
+                search and panel openers under the name chip. */}
+            {membersRoute && updatePillShown && !updateLineHosted && (
+              <Suspense fallback={null}>
+                <UpdatePill showLabel />
+              </Suspense>
             )}
             <NotificationsBellButton hidden={tabStripOnly} dndBadge={false} />
             <div id="mobile-topbar-trail-slot" data-testid="mobile-topbar-trail-slot" className="flex items-center empty:hidden" style={tabStripOnly ? { display: 'none' } : undefined} />

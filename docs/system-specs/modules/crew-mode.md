@@ -2886,11 +2886,13 @@ control, counted at its 44px touch target, sets the room on both sides, less
 the drawer toggle, and the trail holds the search and panel openers. The cap
 never goes below the chip's 7rem floor. The shell's update pill does not sit in that row
 while the stack is in the bar: it pushed the search and panel openers in under
-the chip at every phone width (#63366). It hangs under the bar at its trailing
-edge instead (`tb-update-slot`, keyed on the stack's `data-bar-stack`), as deep
-as the chip, and steps out with the stack (`data-covered`). There it is
-icon-only: no word fits whole beside the chip in every locale. Its name stays
-"Open update settings", and its hover tip says the status. The lead gives way to that floor
+the chip at every phone width (#63366). The Bot's header shows the update as a
+line of its own instead (`UpdatePill variant="line"`, hosted through
+`updateLineHost.ts`, so the shell leaves its pill out): as wide as the bar,
+8px below the stack, with its whole label in every step (available,
+downloading, installing, ready), and the same Settings › About link. The
+transcript's top inset grows by the line while it shows, and the line steps
+out with the stack while a sheet is open under the bar. The lead gives way to that floor
 instead: the same measurement publishes a budget for the crew switcher's pinned
 chips, which keep only the whole chips that leave the drawer toggle's touch
 target 4px short of the floor, and list the rest in the switcher menu as

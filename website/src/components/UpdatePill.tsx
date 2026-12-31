@@ -56,13 +56,18 @@ export function selectUpdateInstalling(s: RootState): boolean {
  * pill — the phone chat page's single top bar holds two controls on its right
  * and the update lands as the first item of its overflow menu. Same label
  * source, same destination (Settings › About), so the two forms cannot drift.
+ *
+ * `variant="line"`: the same control as a full-width line, for the phone Bots
+ * page while a Bot's identity stack is in the bar (`updateLineHost.ts`). No
+ * pill fits beside the stack's name chip there, so the status gets a line of
+ * its own below it, with its whole label in every state.
  */
 /**
  * `showLabel`: keep the text at every width. The phone Crewmates bar sets it:
  * there the pill sits alone beside the bell, and a bare download glyph did not
  * say it was an update.
  */
-export default function UpdatePill({ variant = 'pill', showLabel = false }: { variant?: 'pill' | 'menu-item'; showLabel?: boolean } = {}) {
+export default function UpdatePill({ variant = 'pill', showLabel = false }: { variant?: 'pill' | 'menu-item' | 'line'; showLabel?: boolean } = {}) {
   const navigate = useNavigate()
   // Settings › About unmounts the page on screen, so ask it first: a tap on
   // the pill must not drop an unsaved draft (a New crewmate card, a Schedules
@@ -169,6 +174,26 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
     )
   }
 
+  if (variant === 'line') {
+    // The whole label, wrapping rather than cut: the line is as wide as the
+    // phone bar, and its height is part of the transcript's top inset. An
+    // opaque ground, since it lies over the thread's top edge.
+    return (
+      <>
+      {failure && <span role="alert" className="sr-only">{failure}</span>}
+      <button
+        type="button"
+        data-testid="update-pill"
+        className="flex w-full items-center justify-center gap-1.5 min-h-8 px-2.5 py-1 rounded-xl cursor-pointer text-[12px] text-center border border-accent/30 bg-[linear-gradient(var(--accent-subtle),var(--accent-subtle))] bg-bg text-accent shadow-[var(--shadow-float,var(--shadow-lg))] hover:opacity-90 transition-opacity"
+        onClick={openAbout}
+        aria-label={i18nT('components.updatePill.open_update_settings')}
+      >
+        {status('min-w-0', 13)}
+      </button>
+      </>
+    )
+  }
+
   return (
     <>
     {/* An alert, not a status: it is inserted with its text, since the pill is
@@ -191,10 +216,8 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
           the meaning) so the pill cannot push the notification control out of
           a 320px top bar. On desktop the actions group's last collapse rung
           hides it for the same reason (`tb-drop-update-label`, index.css).
-          With `showLabel` it stays, truncated to the capped pill, except where
-          the pill hangs under the phone Bots page's bar: there it is icon-only
-          (`tb-update-label`, shell-chrome.css), and the hover tip says it. */}
-      {status(showLabel ? 'min-w-0 truncate tb-update-label' : 'tb-drop-update-label hidden sm:inline', 13)}
+          With `showLabel` it stays, truncated to the capped pill. */}
+      {status(showLabel ? 'min-w-0 truncate' : 'tb-drop-update-label hidden sm:inline', 13)}
     </button>
     </HoverTip>
     </>

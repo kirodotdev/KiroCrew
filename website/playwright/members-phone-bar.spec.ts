@@ -82,9 +82,10 @@ async function stubInstances(page: Page, crews: (typeof CREW)[]) {
 
 /** The gateway's status, saying a newer release is on offer: the shell shows the
  *  update pill. Both carriers: the `/api/status` read and the socket's
- *  `dashboard` frames, which replace the status every few seconds. */
-async function offerUpdate(page: Page) {
-  const offer = (status: Record<string, unknown>) => ({ ...status, update_available: true, update_latest_version: '999.0.0' })
+ *  `dashboard` frames, which replace the status every few seconds. `extra`
+ *  adds a later step of the update (installing, ready). */
+async function offerUpdate(page: Page, extra: Record<string, unknown> = {}) {
+  const offer = (status: Record<string, unknown>) => ({ ...status, update_available: true, update_latest_version: '999.0.0', ...extra })
   await page.route(url => url.pathname === '/api/status', async route => {
     const response = await route.fetch()
     await route.fulfill({ response, json: offer(await response.json()) })
@@ -119,8 +120,9 @@ async function barBoxes(page: Page) {
     }
     const chip = document.querySelector('[data-testid="member-pill-name"]')!.closest('.glass-shadow')!
     // `topbar-lead` is the shell's cell before the page's own: the crew switcher.
-    // `.tb-trail` is the shell's cell after the page's own: the update pill and the bell.
-    const cells = ['[data-testid="topbar-lead"]', '[data-testid="member-thread-header-lead"]', '[data-testid="member-thread-header-trail"]', '.topbar-single .tb-trail']
+    // `.tb-trail` is the shell's cell after the page's own: the bell. The update
+    // line hangs under the stack while it is in the bar.
+    const cells = ['[data-testid="topbar-lead"]', '[data-testid="member-thread-header-lead"]', '[data-testid="member-thread-header-trail"]', '.topbar-single .tb-trail', '[data-testid="member-update-line"]']
     const controls = cells.flatMap(cell => [...document.querySelectorAll(`${cell} button`)])
       // A pinned chip the row had no room for is clipped out of sight, not removed.
       .filter(el => {
@@ -175,15 +177,9 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
           await expect(page.getByTestId('member-panel-toggle')).toBeVisible()
           if (remote) await expect(page.locator('.tb-crew-active-chip')).toBeVisible()
           if (update) {
-            // Hanging beside the chip the pill is icon-only (no word fits whole in every
-            // locale), still named for assistive tech, and big enough to tap.
-            const pill = page.getByTestId('update-pill')
-            await expect(pill).toBeVisible()
-            await expect(pill).toHaveAccessibleName(/\S/)
-            await expect(pill.locator('.tb-update-label')).toBeHidden()
-            const size = await pill.boundingBox()
-            expect(size!.width).toBeGreaterThanOrEqual(24)
-            expect(size!.height).toBeGreaterThanOrEqual(24)
+            // A line of its own under the stack, with its whole label; the bar row keeps only the bell.
+            await expect(page.getByTestId('member-update-line').getByTestId('update-pill')).toHaveText('Update available')
+            await expect(page.locator('.tb-trail').getByTestId('update-pill')).toHaveCount(0)
           }
           // The pinned chip is in the row even when it has no room on screen.
           if (crews === 'pinned') await expect(page.getByTestId('crew-chip-row').locator('button')).toHaveCount(1)
@@ -197,7 +193,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
               ...controls.filter(c => overlap(chip, c.box) > 0).map(c => `${c.id} overlaps the name chip by ${overlap(chip, c.box).toFixed(0)}px²`),
               ...controls.filter(c => !c.onScreen).map(c => `${c.id} is off screen`),
               ...controls.filter(c => !c.own).map(c => `${c.id} does not take its own tap`),
-              // The hanging pill draws over no other control in the bar.
+              // The update line draws over no other control in the bar.
               ...controls.filter(c => c.id === 'update-pill').flatMap(p => controls
                 .filter(c => c !== p && overlap(p.drawn, c.drawn) > 0)
                 .map(c => `update-pill overlaps ${c.id}`)),
@@ -225,6 +221,95 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
     }
   })
 }
+
+// #63366: while the Bot's identity stack is in the phone bar, the update status
+// is a line of its own under it, with its whole label in every step of the
+// update. The transcript's inset grows by the line, so it covers no message,
+// and it steps out with the stack while a sheet is open under the bar.
+const UPDATE_STEPS = [
+  { step: 'available', label: 'Update available', status: {} },
+  // The desktop app's updater reports the download; a browser has no
+  // `window.updateAPI`, so the test gives it one that reports 42%.
+  { step: 'downloading', label: 'Downloading 42%', status: {}, desktop: { state: 'downloading', percent: 42 } },
+  { step: 'installing', label: 'Installing update…', status: { update_progress: { step: 'install', detail: '' } } },
+  { step: 'ready', label: 'Update ready', status: { update_restart_ready: true } },
+] as const
+
+for (const width of [320, 390]) {
+  test.describe(`update line in the phone bar at ${width}px`, () => {
+    test.use({ viewport: { width, height: 740 }, isMobile: true, hasTouch: true })
+    for (const s of UPDATE_STEPS) {
+      test(`shows "${s.label}" whole under the stack and clears every control`, async ({ page, request }) => {
+        const name = await bot(request, `phone-bar-long-bot-name-${randomUUID().slice(0, 6)}`)
+        await stubInstances(page, [])
+        await offerUpdate(page, s.status)
+        if ('desktop' in s) {
+          await page.addInitScript(state => {
+            (window as unknown as { updateAPI: unknown }).updateAPI = {
+              onState: (cb: (x: unknown) => void) => { setTimeout(() => cb(state), 0); return () => {} },
+              getInfo: async () => null,
+            }
+          }, s.desktop)
+        }
+        await page.goto(`/members?member=${encodeURIComponent(name)}`)
+        await expect(page.getByTestId('member-identity-pill')).toBeVisible({ timeout: 20_000 })
+        await expect(page.getByTestId('member-header-search')).toBeVisible()
+        await expect(page.getByTestId('member-panel-toggle')).toBeVisible()
+        const line = page.getByTestId('member-update-line')
+        const pill = line.getByTestId('update-pill')
+        await expect(pill).toHaveText(s.label)
+        await expect(page.getByTestId('update-pill')).toHaveCount(1)
+        // Whole: no text inside the line is cut.
+        expect(await pill.evaluate(el => [el, ...el.querySelectorAll('*')].filter(n => n.scrollWidth > n.clientWidth + 1).length)).toBe(0)
+        await expect.poll(async () => {
+          const { chip, controls } = await barBoxes(page)
+          const own = controls.find(c => c.id === 'update-pill')
+          if (!own) return ['update-pill not measured']
+          // Below 330px the chip's 7rem floor already reaches the search opener's
+          // touch target with no update (see the 320px case above), so the chip
+          // is checked against the bar's own controls only where it clears them.
+          const sides = width < 330 ? [own] : controls
+          return [
+            ...sides.filter(c => overlap(chip, c.box) > 0).map(c => `${c.id} overlaps the name chip`),
+            ...controls.filter(c => !c.onScreen).map(c => `${c.id} is off screen`),
+            ...controls.filter(c => !c.own).map(c => `${c.id} does not take its own tap`),
+            ...controls.filter(c => c !== own && overlap(own.drawn, c.drawn) > 0).map(c => `update-pill overlaps ${c.id}`),
+          ]
+        }).toEqual([])
+        // The transcript starts below the line: the inset the page publishes
+        // (`--bar-hang`, below the bar) reaches its bottom edge.
+        await expect.poll(() => page.evaluate(() => {
+          const bar = document.querySelector('header.topbar')!.getBoundingClientRect().bottom
+          const hang = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bar-hang')) || 0
+          const lineBottom = document.querySelector('[data-testid="member-update-line"]')!.getBoundingClientRect().bottom
+          return bar + hang >= lineBottom
+        })).toBe(true)
+        // A sheet opens under the bar: the line steps out with the stack, then comes back.
+        await page.getByTestId('member-panel-toggle').click()
+        await expect(line).toHaveCSS('visibility', 'hidden')
+        await page.getByTestId('member-panel-toggle').click()
+        await expect(line).toHaveCSS('visibility', 'visible')
+        // The same destination as the pill: Settings › About.
+        await pill.click()
+        await expect(page).toHaveURL(/\/settings\/about/)
+      })
+    }
+  })
+}
+
+// With no update on offer, the bar has no update line and the transcript no extra inset.
+test.describe('no update in the phone bar', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  test('shows no update line', async ({ page, request }) => {
+    const name = await bot(request, `Ivy${randomUUID().slice(0, 6)}`)
+    await stubInstances(page, [])
+    await page.goto(`/members?member=${encodeURIComponent(name)}`)
+    await expect(page.getByTestId('member-identity-pill')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('member-header-search')).toBeVisible()
+    await expect(page.getByTestId('update-pill')).toHaveCount(0)
+    await expect(page.getByTestId('member-update-line')).toBeHidden()
+  })
+})
 
 // "Keep tab order fixed" puts the crew on screen (Local, the crew the local Bots
 // page runs under) first in the row. Below 330px the row has no room even for its
