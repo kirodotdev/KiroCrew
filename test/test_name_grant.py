@@ -20,7 +20,9 @@ import pytest
 from denied_builtins_on import manager_with_builtins_on
 from test_gate_tiers import gate_world  # noqa: F401
 
+import kiro_crew.env_own_kirocrew_posix as own_mod
 from kiro_crew import name_grant, platform_compat
+from kiro_crew.env_own_kirocrew_posix import posix_forwarder
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, HookManager, HooksConfig
 from kiro_crew.testing.wait import wait_until
 
@@ -459,6 +461,71 @@ class TestAgentWritableTrees:
         assert refusal is not None
         assert refusal.code == name_grant.AGENT_TREE
         assert planted in refusal.detail
+
+    @pytest.mark.skipif(os.name == "nt", reason="the POSIX kirocrew forwarder")
+    @pytest.mark.parametrize("by_path", [False, True], ids=["bare-name", "path-form"])
+    def test_a_kirocrew_forwarder_is_judged_by_the_launcher_it_runs(
+        self, world, tmp_path, monkeypatch, by_path
+    ):
+        system_dir, _ = world
+        checkout = tmp_path / "checkout"
+        launcher = _program(checkout / ".venv" / "bin", "kirocrew")
+        own_dir = tmp_path / "crew" / "kirocrew-bin"
+        own_dir.mkdir(parents=True)
+        (own_dir / "kirocrew").write_bytes(posix_forwarder(str(launcher)))
+        (own_dir / "kirocrew").chmod(0o755)
+        monkeypatch.setattr(own_mod, "peek_data_home", lambda: tmp_path / "crew")
+        monkeypatch.setattr(
+            name_grant,
+            "_agent_search_path",
+            lambda: os.pathsep.join([str(own_dir), str(system_dir)]),
+        )
+        monkeypatch.setattr(
+            name_grant, "_agent_writable_roots", lambda: (os.path.normcase(str(checkout)),)
+        )
+        program = shlex.quote(str(own_dir / "kirocrew")) if by_path else "kirocrew"
+        refusal = name_grant.name_grant_refusal(f"{program} --version")
+        assert refusal is not None
+        assert refusal.code == name_grant.AGENT_TREE
+
+    @pytest.mark.skipif(os.name == "nt", reason="the POSIX kirocrew forwarder")
+    def test_a_forwarder_outside_the_crew_home_is_judged_as_itself(
+        self, world, tmp_path, monkeypatch
+    ):
+        """Only the sealed entry is read, so one an agent writes cannot name a vouched file."""
+        system_dir, _ = world
+        trusted = _program(system_dir, "head")
+        checkout = tmp_path / "checkout"
+        planted = checkout / "kirocrew"
+        checkout.mkdir()
+        planted.write_bytes(posix_forwarder(trusted))
+        planted.chmod(0o755)
+        on_path = tmp_path / "on-path"
+        on_path.mkdir()
+        (on_path / "kirocrew").symlink_to(planted)
+        monkeypatch.setattr(own_mod, "peek_data_home", lambda: tmp_path / "crew")
+        monkeypatch.setattr(
+            name_grant,
+            "_agent_search_path",
+            lambda: os.pathsep.join([str(on_path), str(system_dir)]),
+        )
+        monkeypatch.setattr(
+            name_grant, "_agent_writable_roots", lambda: (os.path.normcase(str(checkout)),)
+        )
+        refusal = name_grant.name_grant_refusal("kirocrew --version")
+        assert refusal is not None
+        assert refusal.code == name_grant.AGENT_TREE
+
+    @pytest.mark.skipif(os.name == "nt", reason="a POSIX FIFO")
+    @pytest.mark.timeout(30)
+    def test_a_fifo_named_like_a_batch_forwarder_answers_without_a_writer(
+        self, world, tmp_path, monkeypatch
+    ):
+        fifo = tmp_path / "kirocrew.cmd"
+        os.mkfifo(fifo)
+        monkeypatch.setattr(name_grant, "_agent_writable_roots", lambda: ())
+
+        assert name_grant.name_grant_refusal(f"{shlex.quote(str(fifo))} --version") is not None
 
     def test_project_local_tool_directory_is_refused(self, world, tmp_path, monkeypatch):
         system_dir, _ = world

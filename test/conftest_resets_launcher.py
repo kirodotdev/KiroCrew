@@ -64,10 +64,17 @@ def _no_background_launcher_check(_floor_monkeypatch):
     with ``--version`` into a temporary file, which the launcher's own child
     can still hold open when the session's temp root is removed. A test of the
     launcher path patches ``windows_exe_stub`` itself and so overrides this.
+
+    On POSIX a refresh that writes a new link queues
+    ``replace_link_with_forwarder``, which runs the launcher with ``--version``
+    the same way; a test of that check patches it back.
     """
-    from kiro_crew import env_own_kirocrew
+    from kiro_crew import env_own_kirocrew, env_own_kirocrew_posix
 
     _floor_monkeypatch.setattr(env_own_kirocrew, "windows_exe_stub", lambda: None)
+    _floor_monkeypatch.setattr(
+        env_own_kirocrew_posix, "replace_link_with_forwarder", lambda *_a: None
+    )
 
 
 @per_test_guard

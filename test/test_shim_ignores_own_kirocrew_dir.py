@@ -18,6 +18,7 @@ import pytest
 
 import kiro_crew.agent as agent_mod
 from kiro_crew.env_own_kirocrew import OWN_KIROCREW_DIR
+from kiro_crew.env_own_kirocrew_posix import posix_forwarder
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="the ~/.local/bin shim is POSIX only (Windows returns early)"
@@ -150,3 +151,20 @@ def test_a_working_launcher_elsewhere_on_path_is_still_left_alone(
     # The crew home's own link is never touched by this step.
     own_link = Path(os.environ["KIROCREW_HOME"]) / OWN_KIROCREW_DIR / "kirocrew"
     assert os.path.realpath(own_link) == os.path.realpath(host["this_install"])
+
+
+def test_setup_from_an_agent_path_reads_a_forwarder_entry_as_this_install(
+    started_from_an_agent_shell,
+) -> None:
+    """Where the link check wrote a forwarder, setup still finds this install first."""
+    host = started_from_an_agent_shell
+    own_link = Path(os.environ["KIROCREW_HOME"]) / OWN_KIROCREW_DIR / "kirocrew"
+    own_link.unlink()
+    own_link.write_bytes(posix_forwarder(str(host["this_install"])))
+    own_link.chmod(0o755)
+    link = host["local_bin"] / "kirocrew"
+    foreign = _executable(host["tmp"] / "other-install" / "bin" / "kirocrew")
+    link.symlink_to(foreign)
+
+    assert agent_mod.ensure_kirocrew_on_path(bin_dir=host["local_bin"], claim_existing=True) is None
+    assert os.readlink(link) == str(foreign)

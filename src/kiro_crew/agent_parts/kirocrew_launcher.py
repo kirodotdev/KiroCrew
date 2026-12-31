@@ -343,7 +343,17 @@ def _resolve_kirocrew_bin() -> str:
     #    appended extension as ``PATHEXT`` does (``kirocrew.EXE``); the on-disk
     #    spelling keeps this step equal to steps 1-3 (``kirocrew.exe``) and to
     #    what the rewriter's absolute-command check hands gatewayd.
+    from kiro_crew.env_own_kirocrew import OWN_KIROCREW_DIR  # noqa: PLC0415  import cycle
+
     found = resolved_command_casing(shutil.which("kirocrew"))
+    if (
+        found
+        and not platform_compat.IS_WINDOWS
+        and os.path.basename(os.path.realpath(os.path.dirname(found))) == OWN_KIROCREW_DIR
+    ):
+        from kiro_crew.env_own_kirocrew_posix import path_launcher  # noqa: PLC0415  off MCP start
+
+        found = path_launcher(_usable)
     if found and _usable(found):
         _KIROCREW_BIN = found
         return _KIROCREW_BIN
@@ -625,8 +635,13 @@ def ensure_kirocrew_on_path(
                 if not entry or os.path.normcase(os.path.realpath(entry)) not in own_dirs
             )
             existing = shutil.which("kirocrew", path=user_path)
-    if existing and os.path.realpath(existing) == os.path.realpath(target):
-        return None
+    if existing:
+        from kiro_crew.env_own_kirocrew_posix import (  # noqa: PLC0415  off MCP start
+            own_entry_target,
+        )
+
+        if os.path.realpath(own_entry_target(existing) or existing) == os.path.realpath(target):
+            return None
 
     # Ownership, checked on PATH before the target path: a working `kirocrew`
     # ANYWHERE on PATH already belongs to some install — a pipx bin dir, a distro
@@ -699,6 +714,11 @@ def refresh_own_kirocrew_link() -> str | None:
     it. A link already naming the target is left alone. The link is replaced
     atomically, so a concurrent lookup sees the old link or the new one.
 
+    A link no check has judged for this launcher and version is checked off the
+    start path (:func:`~kiro_crew.env_own_kirocrew_posix.replace_link_with_forwarder`):
+    where the launcher fails when run through it, the link becomes a forwarder
+    script, which later starts keep while it names the target and can run.
+
     The link names the running tree's launcher, not the managed venv's stable
     link: an update promotes the stable link before this gateway restarts, and
     an agent's ``kirocrew`` must run the version its gateway runs. The running
@@ -713,6 +733,12 @@ def refresh_own_kirocrew_link() -> str | None:
     """
     from kiro_crew.config.paths import data_home  # noqa: PLC0415  import cycle
     from kiro_crew.env_own_kirocrew import OWN_KIROCREW_DIR  # noqa: PLC0415  import cycle
+    from kiro_crew.env_own_kirocrew_posix import (  # noqa: PLC0415  off MCP start
+        link_checked,
+        own_entry_target,
+        replace_link_with_forwarder,
+    )
+    from kiro_crew.executors import subprocess_executor  # noqa: PLC0415  kept with the call
 
     target = _resolve_kirocrew_bin()
     resolved = os.path.isabs(target) and os.path.isfile(target) and os.access(target, os.X_OK)
@@ -729,17 +755,27 @@ def refresh_own_kirocrew_link() -> str | None:
             return None
         mkdirs_owner_only(directory)
         link = directory / "kirocrew"
-        if link.is_symlink() and os.readlink(link) == target:
+        # A forwarder an earlier check wrote is kept while it can still run.
+        if own_entry_target(str(link)) == target and os.access(link, os.X_OK):
             return None
-        staged = directory / f".kirocrew.{os.getpid()}.tmp"
-        staged.unlink(missing_ok=True)
-        staged.symlink_to(target)
-        os.replace(staged, link)
+        written = not (link.is_symlink() and os.readlink(link) == target)
+        if written:
+            staged = directory / f".kirocrew.{os.getpid()}.tmp"
+            staged.unlink(missing_ok=True)
+            staged.symlink_to(target)
+            os.replace(staged, link)
+        elif link_checked(link, target):
+            return None
     except OSError as exc:
         logger.warning("Could not link this install's kirocrew into the crew home: %s", exc)
         return None
-    logger.info("Linked this install's kirocrew for agent shells: %s -> %s", link, target)
-    return str(link)
+    if written:
+        logger.info("Linked this install's kirocrew for agent shells: %s -> %s", link, target)
+    try:
+        subprocess_executor().submit(replace_link_with_forwarder, link, target)
+    except RuntimeError as exc:  # no worker thread could start; the link serves
+        logger.warning("Could not start the kirocrew link check: %s", exc)
+    return str(link) if written else None
 
 
 def _refresh_windows_forwarder(directory: Path, target: str | None) -> str | None:

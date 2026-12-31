@@ -4,7 +4,9 @@
 every agent PATH. The gateway refreshes the one entry inside it on every start
 (``agent.refresh_own_kirocrew_link``) and the sandbox seals the directory
 read-only (``sandbox_leaves``, ``sandbox_precreate``, ``security.paths_lists``).
-The entry is a ``kirocrew`` symlink on POSIX. On Windows it is a ``kirocrew.exe``
+The entry is a ``kirocrew`` symlink on POSIX, or a forwarder script where the
+launcher cannot run through a link (:mod:`kiro_crew.env_own_kirocrew_posix`). On
+Windows it is a ``kirocrew.exe``
 console launcher (:func:`windows_exe`), so an agent's arguments reach Python
 without cmd.exe parsing them, or the ``kirocrew.cmd`` forwarder
 (:func:`windows_forwarder`) while a new launcher is proved off the start path,
