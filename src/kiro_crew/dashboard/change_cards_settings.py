@@ -377,6 +377,17 @@ def find_settings(query: str) -> list[dict[str, Any]]:
                 # Most settings apply live; only a schema-marked one waits for a
                 # restart, so the agent names a restart only when this says so.
                 row["restart_required"] = True
+            from kiro_crew.config.component_restart import restarts_part
+
+            part = (
+                restarts_part(str(target.get("key") or ""))
+                if target.get("store") == catalog.STORE_KIROCREW
+                else None
+            )
+            if part is not None:
+                # Restarts its part alone; the card names it and what it interrupts.
+                row["restarts_part"] = part.label
+                row["interrupts"] = part.interrupts
             if target.get("allowed") is not None:
                 row["allowed_values"] = target["allowed"]
             if target.get("list"):

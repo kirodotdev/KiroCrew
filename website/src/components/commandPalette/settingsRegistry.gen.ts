@@ -3394,7 +3394,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.tell-a-chat-when-a-file-or-page-it-follows-changes",
     "label": "Tell a chat when a file or page it follows changes",
     "labelKey": "pages.settings.devSwitchesSection.resource_subscriptions",
-    "description": "On, a chat finds out as soon as a file or page it follows changes, without you checking. It then acts on it with no one watching. Off, nothing new is followed, and current follows stop at the next restart.",
+    "description": "On, a chat finds out as soon as a file or page it follows changes, without you checking. It then acts on it with no one watching. Off, nothing new is followed, and current follows stop.",
     "hint": "A chat's agent can follow a file or a page and hear when it changes. What chats follow is kept, and it starts again when you turn this back on.",
     "tab": "developer",
     "type": "toggle",

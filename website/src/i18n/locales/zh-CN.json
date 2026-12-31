@@ -6542,7 +6542,30 @@
     "restartRequiredBadge": {
       "label": "重启后生效",
       "tooltip": "{{productName}} 运行期间无法更改此设置。已保存的值会保留，并在 {{productName}} 下次重启后应用（设置 → 关于，或启动它的终端）。",
-      "schema_unavailable": "无法检查此设置是否需要重启。"
+      "schema_unavailable": "无法检查此设置是否需要重启。",
+      "parts": {
+        "cron_pool": {
+          "interrupts": "不会停止任何定时任务。正在运行和排队的脚本与命令定时任务在当前池子里跑完；下一个在新大小的池子里运行。",
+          "label": "更改会重启定时任务工作池",
+          "consequence": "不会停止任何定时任务；下一个在新池子里运行。"
+        },
+        "kas_engines": {
+          "interrupts": "正在进行的回复会先完成。每个聊天下一次回复时，代理已按新设置重启，并接着原对话继续。新聊天、子代理和后台任务也在重启后的代理上开始。",
+          "label": "更改会重启每个聊天的代理",
+          "consequence": "正在进行的回复会先完成，每个聊天接着之前的位置继续。"
+        },
+        "mcp_broker": {
+          "interrupts": "共享 MCP 服务器上未完成的工具调用会失败，可以重试。每个聊天的代理在回复结束后重启，对话保留。资源订阅会继续。只保存在内存中的登录会要求重新登录。",
+          "label": "更改会重启共享 MCP 服务器",
+          "consequence": "共享 MCP 服务器上未完成的工具调用会失败；只在内存中保存登录的服务器会要求重新登录。"
+        },
+        "mcp_subscriptions": {
+          "interrupts": "不会打断任何聊天。每个资源订阅重新连接，并从保存的位置继续。仍在等待唤醒聊天的更新会被丢弃；下一条更新会唤醒聊天。",
+          "label": "更改会重启资源订阅",
+          "consequence": "不会打断任何聊天；每个订阅会重新连接。"
+        }
+      },
+      "gateway_wide": "这会影响此网关上的每个聊天，而不只是这个 Bot。"
     },
     "lockedByPolicyBadge": {
       "label": "已被策略锁定",
@@ -13097,7 +13120,7 @@
         "signed_in_body_no_refresh": "代理以此 Kiro 账户运行。此登录无法自动续期。请在过期前重新登录。",
         "search_label": "登出或切换 Kiro 账号",
         "search_description": "登出 agent 使用的 Kiro 登录，或换一个账号登录。",
-        "api_key_ignored": "已设置 KIRO_API_KEY，但 Kiro Agent 没有使用它。要使用该密钥登录，请将 <settingRef/> 设为 true，然后重启 {{productName}}。",
+        "api_key_ignored": "已设置 KIRO_API_KEY，但 Kiro Agent 没有使用它。要使用该密钥登录，请将 <settingRef/> 设为 true。",
         "api_key_sign_in_wins": "当前使用的是你的 Kiro 登录，而不是 KIRO_API_KEY。",
         "api_key_in_use_title": "正在使用 KIRO_API_KEY 运行",
         "api_key_in_use_body": "Kiro Agent 使用这台机器上设置的 KIRO_API_KEY 登录。你不需要在这里登录。如果你在下面登录，Kiro Agent 会改用那个账号。",
@@ -14402,7 +14425,7 @@
         "embedding": "嵌入",
         "embedding_provider": "嵌入提供方",
         "enable_dynamic_mcp_tool_discovery_via_kiro_cli_t": "启用动态 MCP 工具发现。下次 Kiro Agent 会话生效。",
-        "immediate_auto_approves_all_tools_interactive_as": "重启网关后生效。“auto”批准所有工具；“interactive”每次询问。",
+        "immediate_auto_approves_all_tools_interactive_as": "“auto”批准所有工具；“interactive”每次询问。",
         "inherited_provider": "继承 ({{provider}})",
         "kirocrew_agents": "Bot",
         "max_age_for_pooled_processes_0_disables_expiry": "等待中的代理在这么多秒后重启。0 表示一直保留，直到有对话使用。",
@@ -17092,16 +17115,15 @@
         "turns_off_at_restart": "重启后关闭",
         "event_subscriptions": "让本机工具主动给聊天发消息",
         "event_subscriptions_hint": "这条消息来自本机上一个工具，聊天中的代理请它回报结果。关闭后，聊天提出的请求会保留，等你重新开启时使用。",
-        "event_subscriptions_effect": "开启后，工具一有回报，聊天就会立刻知道，无需你去查看。随后它会在无人看着时自行处理。关闭后，从下次重启起，任何工具都无法给聊天发消息。",
+        "event_subscriptions_effect": "开启后，工具一有回报，聊天就会立刻知道，无需你去查看。随后它会在无人看着时自行处理。关闭后，任何工具都无法给聊天发消息。",
         "resource_subscriptions": "聊天关注的文件或网页变化时告诉它",
         "resource_subscriptions_hint": "聊天中的代理可以关注一个文件或网页，并在它变化时收到消息。聊天关注的内容会保留，等你重新开启后会再次开始。",
-        "resource_subscriptions_effect": "开启后，聊天关注的文件或网页一有变化，它就会立刻知道，无需你去查看。随后它会在无人看着时自行处理。关闭后，不会开始新的关注，已有的关注会在下次重启时停止。",
+        "resource_subscriptions_effect": "开启后，聊天关注的文件或网页一有变化，它就会立刻知道，无需你去查看。随后它会在无人看着时自行处理。关闭后，不会开始新的关注，已有的关注会停止。",
         "event_service": "文件和网页更新会安全地等待忙碌的聊天",
         "event_service_effect": "开启后，重启不会丢失等待忙碌聊天的文件或网页更新。随后聊天会在无人看着时自行处理。关闭后，重启会丢失等待忙碌聊天的文件和网页更新。",
         "event_service_hint": "发给忙碌聊天的文件或网页更新会一直等到聊天能处理它，无论此项开启还是关闭。",
         "needs_resource_subscriptions": "需要上方开关：仅在该开关开启时有效。",
         "needs_resource_subscriptions_saved_on": "暂时关闭：已保存为开启，但仅在上方开关开启时有效。",
-        "needs_resource_subscriptions_saved_on_running": "已保存为开启：仅在上方开关开启时有效。",
         "needs_setup": "需要设置：完成一次性设置前无法使用。<docs>告诉我怎么做</docs>",
         "webhook_inbox": "其他程序的消息会安全地等待忙碌的聊天",
         "webhook_inbox_effect": "开启后，构建服务器或其他程序发来、正在等待忙碌聊天的消息在重启后仍会保留。随后聊天会在无人看着时自行处理。关闭后，重启会丢失等待忙碌聊天的消息。",
@@ -18114,7 +18136,6 @@
         "tailnet_origin_label": "仪表板来源",
         "tailnet_pin_caveat_tracking_link": "在 tailscale serve 后面无法绑定每设备会话固定，仪表板链接可以从你 tailnet 上的任何设备打开。请把链接当作密码对待。<link/>",
         "tailnet_pin_caveat_link": "跟踪问题 #1762",
-        "tailnet_restart_note": "{{productName}} 重启后生效。",
         "tailnet_section": "Tailnet 来源",
         "tailnet_state_active": "已生效",
         "tailnet_state_off": "已关闭",
@@ -18235,7 +18256,6 @@
           "protect_terminal_note": "在 {{productName}} 沙箱之外运行的命令（沙箱关闭时、macOS 会话交由 kiro-cli 自身沙箱处理时、Windows 上）仍可修改这些规则；开启此项前智能体就已启动的聊天中，命令同样可以修改。",
           "ask_label": "运行在工具服务器设置中设为自动批准的工具前先询问我",
           "ask_desc": "你在审批卡片上或在“MCP 服务器”中设为“始终允许”的工具，仍会直接运行，不询问你。",
-          "restart_note": "重启 {{productName}} 后生效。",
           "saved_on": "已保存：开启",
           "saved_off": "已保存：关闭",
           "in_force_on": "暂时为开启，因为 {{productName}} 无法完整读取其设置。在能读取之前，点击也不会将其关闭。",

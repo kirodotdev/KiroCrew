@@ -145,7 +145,7 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
     ): INTERNAL,  # noqa: E501
     ("session_lifecycle_parts/turn_stop.py", "_eager_respawn", "get_or_create"): INTERNAL,
     ("session_lifecycle_parts/turn_stop.py", "_respawn_as", "get_or_create"): INTERNAL,
-    ("mcp_gateway/gatewayd.py", "_acquire_backend", "get_or_create"): INTERNAL,
+    ("mcp_gateway/daemon/spawn.py", "_acquire_backend", "get_or_create"): INTERNAL,
     # A chat, channel, cron, app, hook or task-runner turn: not a delegated run.
     ("apps/agent_turn_sdk.py", "AgentTurnSDK._gated_turn", "get_or_create"): OUTSIDE,
     ("apps/agent_turn_sdk.py", "AgentTurnSDK.run_member_turn", "get_or_create"): OUTSIDE,
