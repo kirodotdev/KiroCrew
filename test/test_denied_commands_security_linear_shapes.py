@@ -422,6 +422,15 @@ def test_a_brace_reader_gives_its_prior_match_on_every_short_text(reader):
                 assert (was and was.span()) == (now and now.span()), repr(text)
 
 
+@pytest.fixture
+def _off_windows(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pins ``platform_compat.IS_WINDOWS`` to False, on every host: the read-only
+    classifier's Windows arm does not judge a line that holds a ``{`` with no ``$`` right
+    before it."""
+    _floor_monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", False)
+
+
+@pytest.mark.usefixtures("_off_windows")
 @pytest.mark.parametrize("unit", [",", "."])
 def test_the_read_only_classifier_is_linear_on_a_brace_that_never_closes(unit):
     def reject(text: str) -> None:
@@ -438,6 +447,7 @@ def test_the_git_publish_floor_is_linear_on_a_brace_that_never_closes(unit):
     assert_rejected_without_backtracking(reject, lambda n: "git push origin {" + unit * n)
 
 
+@pytest.mark.usefixtures("_off_windows")
 @pytest.mark.parametrize(
     ("inside", "expands"),
     [
