@@ -5680,7 +5680,7 @@ A braced variable (`${"}`, `${a`}}`) is a name, so a quote in it opens no string
 A carriage return inside a string cuts nothing, so a commit message, `--body` or
 `-Pattern` value that holds one stays allowed. A backslash is text, so
 `echo "a\"` + CR and `echo hi\` + CR are cut. A quote in a `#` or `<# #>` comment
-opens nothing, a `#` is read as a comment wherever it stands in code except inside a plain word that starts a token with a letter, digit, `_`, `.`, `/` or `\` (`fix#12`, `core.commentChar=#`), where PowerShell starts none; after an operator (`$a =#`) it is a comment, a carriage
+opens nothing, a `#` is read as a comment wherever it stands in code except inside a plain word that starts a token with a letter (`fix#12`, `core.commentChar=#`), which PowerShell reads whole as a command-mode word; after a digit, `.` or an operator (`$a = 1+#`, `$a =#`) it is a comment, a carriage
 return inside a `<# #>` comment is cut, and a backtick does not hide one: each of
 those readings can only add a cut. A string left open cuts at every lone carriage
 return. A CRLF pair splits nothing, and a call judged for a POSIX shell (`posix_shell`) or off Windows

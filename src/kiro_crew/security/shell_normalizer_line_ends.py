@@ -25,13 +25,11 @@ def _mid_bareword(text: str, at: int) -> bool:
     j = at - 1
     while j >= 0 and text[j] in _BAREWORD:
         j -= 1
-    # The word must start like an argument word: ``=``, ``+`` or ``-`` there is an
-    # operator (``$a =#``, ``+=#``), after which PowerShell does start a comment.
-    return (
-        j < at - 1
-        and (j < 0 or text[j] in _TOKEN_START)
-        and (text[j + 1].isalnum() or text[j + 1] in "_./\\")
-    )
+    # The word must start with a letter, as a command-mode word does: PowerShell reads
+    # one whole to the next blank, ``#`` included. One led by a digit, ``.`` or an
+    # operator can be an expression (``$a = 1+#``, ``$a =#``), where ``#`` does start
+    # a comment, so it stays one.
+    return j < at - 1 and (j < 0 or text[j] in _TOKEN_START) and text[j + 1].isalpha()
 
 
 def _here_opens(text: str, at: int) -> bool:

@@ -116,6 +116,8 @@ def test_a_carriage_return_inside_a_powershell_string_stays_data_on_windows(
         f'$a =#"\r{_PRODUCT} stop # "',
         f'$a +=#"\r{_PRODUCT} stop # "',
         f'echo -#"\r{_PRODUCT} stop # "',
+        f'$a = 1+#"\r({_PRODUCT} stop) # "',
+        f'$a = .5+#"\r({_PRODUCT} stop) # "',
     ],
     ids=[
         "subexpression",
@@ -130,6 +132,8 @@ def test_a_carriage_return_inside_a_powershell_string_stays_data_on_windows(
         "hash-after-assignment",
         "hash-after-compound-assignment",
         "hash-after-a-dash",
+        "hash-after-a-number-and-operator",
+        "hash-after-a-decimal-and-operator",
     ],
 )
 def test_a_carriage_return_powershell_runs_past_is_a_statement_end_on_windows(
