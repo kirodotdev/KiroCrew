@@ -1,5 +1,4 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
-import { X } from 'lucide-react'
 import { createTranscriptRenderers, type CrewmateRowActions, type TranscriptRendererOptions } from '../pages/chat/transcriptRenderers'
 import { useChatPins } from '../hooks/useChatPins'
 import { useReplyUnreadMark } from '../pages/chat/page/replyUnreadMark'
@@ -63,7 +62,7 @@ function useCrewmateRowActions(slot: string | undefined, onShowPins?: () => void
     isPinned: (mid: string) => pinnedMids.split('\n').includes(mid),
     onTogglePin: (mid: string, ts: string, role: 'user' | 'assistant', content: string) => {
       const l = live.current
-      // A failure lands in the pins hook's `error`, drawn by PinFailureNotice.
+      // A failure lands in the pins hook's `error`, which the pane draws (PinNotices).
       if (l.isPinned(mid)) { void l.unpinMessage(mid).catch(() => {}); return }
       void l.pinMessage({ mid, message_ts: ts, role, preview: content }).catch(() => {})
       // A chat's first pin opens the Pins tab, as on the Sessions chat, so the
@@ -78,27 +77,6 @@ function useCrewmateRowActions(slot: string | undefined, onShowPins?: () => void
 }
 
 type PinError = ReturnType<typeof useChatPins>['error']
-
-/** A pin or unpin that failed in a Bot's chat, or the pin limit, worded and
- *  drawn as on the Sessions chat (ChatPaneNotices). No hand-off: the pane's
- *  composer below holds an unsent draft. */
-export function PinFailureNotice({ error, onDismiss }: { error: PinError; onDismiss: () => void }) {
-  if (!error) return null
-  if (error === 'pin_limit') return (
-    <div role="status" className="mx-4 mt-2 mb-0 bg-bg-elevated border rounded-lg pl-rail-offset-3 pr-rail-offset-3 py-3 flex items-center gap-3 animate-rise" style={{ borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}>
-      <span className="text-sm text-text flex-1">{i18nT('pages.chat.pins.pin_limit_reached')}</span>
-      <button onClick={onDismiss} aria-label={i18nT('app.dismiss')} className="text-muted hover:text-text leading-none p-0.5"><X className="w-4 h-4" /></button>
-    </div>
-  )
-  return (
-    <ErrorNotice
-      message={i18nT(error === 'pin' ? 'pages.chat.pins.pin_failed' : 'pages.chat.pins.unpin_failed')}
-      onDismiss={onDismiss}
-      className="mx-4 mt-2 mb-0 animate-rise"
-      testId="pin-error"
-    />
-  )
-}
 
 export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, admissionRows, admission = NO_ADMISSION, foldBefore, noSignIn = false, revealActions = false, linkPreviews = false, onSwitchProject, onOpenProjectPicker, onShowPins, resume: { continuable, interrupted, continuing, onContinue } }: {
   slotKey: string
@@ -175,7 +153,7 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
     () => (queuedTs ? { ts: queuedTs, admissionQueued: admission.queued, workId: queuedLabel.workId } : undefined),
     [queuedTs, admission.queued, queuedLabel.workId],
   )
-  const { rowActions, pinError, clearPinError } = useCrewmateRowActions(crewmate ? slotKey : undefined, onShowPins)
+  const { rowActions, pinError, clearPinError } = useCrewmateRowActions(crewmate && onShowPins ? slotKey : undefined, onShowPins)
   const baseRenderers = useMemo(
     () => createTranscriptRenderers({
       rowActions,

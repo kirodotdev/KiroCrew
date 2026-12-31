@@ -9,7 +9,8 @@ import { render, screen, cleanup, fireEvent } from '@testing-library/react'
 import type { ChatMessage } from '../types'
 import { mergeRenderers, resolveRenderer, type MessageRenderContext } from '../app-sdk/messageRenderers'
 import { createTranscriptRenderers, type CrewmateRowActions } from '../pages/chat/transcriptRenderers'
-import { PinFailureNotice } from '../components/ChatPaneTranscript'
+import { PinNotices } from '../pages/chat/page/ChatPaneNotices'
+import { pinNoticeText } from '../pages/chat/page/transcriptPins'
 import { i18nT } from '../i18n/t'
 
 vi.mock('../components/MarkdownRenderer', () => ({
@@ -80,15 +81,15 @@ describe("a finished reply in a Bot's chat", () => {
 })
 
 describe("a pin that fails in a Bot's chat", () => {
-  it('is reported with the Sessions chat words, and the pin limit as a status', () => {
+  it("is reported through the Sessions chat's own pin notices", () => {
     const onDismiss = vi.fn()
-    const { rerender } = render(<PinFailureNotice error="pin" onDismiss={onDismiss} />)
+    const { rerender } = render(<PinNotices {...pinNoticeText('pin')} onDismiss={onDismiss} />)
     expect(screen.getByTestId('pin-error')).toHaveTextContent(i18nT('pages.chat.pins.pin_failed'))
-    rerender(<PinFailureNotice error="pin_limit" onDismiss={onDismiss} />)
+    rerender(<PinNotices {...pinNoticeText('pin_limit')} onDismiss={onDismiss} />)
     expect(screen.getByRole('status')).toHaveTextContent(i18nT('pages.chat.pins.pin_limit_reached'))
     fireEvent.click(screen.getByRole('button', { name: i18nT('app.dismiss') }))
     expect(onDismiss).toHaveBeenCalled()
-    rerender(<PinFailureNotice error={null} onDismiss={onDismiss} />)
+    rerender(<PinNotices {...pinNoticeText(null)} onDismiss={onDismiss} />)
     expect(screen.queryByRole('status')).toBeNull()
   })
 })

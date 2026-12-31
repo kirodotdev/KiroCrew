@@ -109,7 +109,9 @@ export interface ChatPaneProps {
    *  in its detail drawer. Capability by omission, like `onOpenFull`. */
   openSideChat?: (slot: string) => boolean | void | Promise<boolean | void>
   /** A Bot's chat: open the host's Pins tab, from a pinned message's mark and
-   *  on the chat's first pin. Read only with `crewmate`. */
+   *  on the chat's first pin. Read only with `crewmate`. Its presence also
+   *  offers Pin and Mark unread on the rows, so a host passes it only while
+   *  `slotKey` is the slot the gateway confirmed. */
   onShowPins?: () => void
   /** A Bot's chat: an unpin from the host's Pins tab that failed, shown with
    *  this pane's own pin notices. */

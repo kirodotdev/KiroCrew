@@ -21,6 +21,17 @@ import { mayEdit } from '../../../api/editRule'
 import { answersDecisionCard } from '../../../utils/decisionCardAnswer'
 import { useEditRuleViewer } from '../../../hooks/sharedCrew/useSharedCrew'
 
+/** The words for `useChatPins`' `error`, split by kind: `pinError` is a pin or
+ *  unpin request that FAILED, `pinStatus` an answer (the pin limit is reached). */
+export function pinNoticeText(error: 'pin' | 'pin_limit' | 'unpin' | null): { pinError: string | null; pinStatus: string | null } {
+  return {
+    pinError: error && error !== 'pin_limit'
+      ? i18nT(error === 'pin' ? 'pages.chat.pins.pin_failed' : 'pages.chat.pins.unpin_failed')
+      : null,
+    pinStatus: error === 'pin_limit' ? i18nT('pages.chat.pins.pin_limit_reached') : null,
+  }
+}
+
 /**
  * The row a jump to `messages[idx]` should land on. A superseded steer is not
  * drawn; the server names the row that ran in its place (`meta.supersededBy`,
@@ -486,10 +497,9 @@ export function useTranscriptPins({
   // a pin/unpin request the server rejected (useChatPins keeps that state, so
   // the `.catch(() => {})` at the call sites is not a swallow). `pinStatus` is
   // an answer — the message is not in this history, the pin limit is reached.
-  const pinError = pinLoadError ?? (chatPinsError && chatPinsError !== 'pin_limit'
-    ? i18nT(chatPinsError === 'pin' ? 'pages.chat.pins.pin_failed' : 'pages.chat.pins.unpin_failed')
-    : null)
-  const pinStatus = pinNotice ?? (chatPinsError === 'pin_limit' ? i18nT('pages.chat.pins.pin_limit_reached') : null)
+  const pinText = pinNoticeText(chatPinsError)
+  const pinError = pinLoadError ?? pinText.pinError
+  const pinStatus = pinNotice ?? pinText.pinStatus
   // While any jump (the pinned card, a search hit, a quote, a link, a pin)
   // waits for older messages and their rows (a far one can take many pages),
   // the transcript's older-messages spinner shows; the reader's own

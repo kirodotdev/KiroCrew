@@ -126,7 +126,9 @@ import { ChatPaneAgentMenu, ChatPaneModelMenu, ChatPaneProjectMenu } from './Cha
 import { useChatPaneSend } from './useChatPaneSend'
 import { useChatPaneStop, useChatPaneRunSync } from './useChatPaneTurnControl'
 import { useChatPaneContinue } from './useChatPaneContinue'
-import { useChatPaneRenderers, useCrewmateMessageJump, ChatPaneAboveRows, PinFailureNotice } from './ChatPaneTranscript'
+import { useChatPaneRenderers, useCrewmateMessageJump, ChatPaneAboveRows } from './ChatPaneTranscript'
+import { PinNotices } from '../pages/chat/page/ChatPaneNotices'
+import { pinNoticeText } from '../pages/chat/page/transcriptPins'
 import { admissionFields } from '../pages/chat/shared-crew/useQueuedLabel'
 import { useQuoteJump } from '../pages/chat/useQuoteJump'
 import { useSearchHitWalk } from '../pages/chat/useSearchHitWalk'
@@ -1557,7 +1559,8 @@ export default function ChatPane({
 
         {/* The composer's notices are kept clear like the composer itself. */}
         <div data-testid="chat-pane-composer-notices" {...GUIDE_KEEP_CLEAR}>
-        <PinFailureNotice error={pinError ?? hostPinError?.error ?? null} onDismiss={() => { clearPinError(); hostPinError?.onDismiss() }} />
+        {/* A Bot's chat: its pins' failures, from a reply's menu or the host's Pins tab. */}
+        <PinNotices {...pinNoticeText(pinError ?? hostPinError?.error ?? null)} onDismiss={() => { clearPinError(); hostPinError?.onDismiss() }} />
         {/* Opaque under the warn tint, as the main chat's jump notice is: it
             floats over the transcript rows passing under the dock. */}
         {quoteJump.notice && (

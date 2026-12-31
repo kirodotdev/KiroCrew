@@ -1315,7 +1315,9 @@ export function MembersPageThreadColumn({
                         // reads as no, so a first open stays as it is.
                         historyKnown={active?.has_dm_message === true}
                         openSideChat={openMemberSideChat}
-                        onShowPins={openMemberPins}
+                        // Pin and Mark unread only on the slot the gateway confirmed
+                        // for this Bot: a cached key kept through a refusal is shown, never written.
+                        onShowPins={thread.confirmedSlot === activeSlot ? openMemberPins : undefined}
                         hostPinError={hostPinError}
                         threads={threadHooks}
                         onFileOpen={openFileGuarded}

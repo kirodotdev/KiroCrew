@@ -71,6 +71,7 @@ import { useAppDispatch, type RootState } from '../../store'
 import { stageDashboardDraft } from './crewDashboardStage'
 import { useChatPins } from '../../hooks/useChatPins'
 import { requestMessageJump } from '../../lib/pendingMessageJump'
+import { selectSlotMessages, stageToMainComposer } from '../../store/chatSlice'
 
 /** The chat side panel's right-dock mount preset — module-pure, so one
  *  constant serves every render. */
@@ -229,24 +230,6 @@ export function useMembersPageSidePanel({
     else setOverlayOpen(true)
     return true
   }, [confirmedSlot, tabsCtl, beside, setDockedOpen, setOverlayOpen])
-  // The Pins tab of the bot's chat, fed by the same pins query its messages
-  // pin through. A pin's jump lands in the thread (`useCrewmateMessageJump`).
-  const { pins, loading: pinsLoading, unpinById, error: pinsError, clearError: clearPinsError } = useChatPins(confirmedSlot || undefined)
-  // A failed unpin from the tab shows in the thread's pin notices (`hostPinError`).
-  const hostPinError = useMemo(() => ({ error: pinsError, onDismiss: clearPinsError }), [pinsError, clearPinsError])
-  const openMemberPins = useCallback(() => {
-    if (!confirmedSlot) return
-    tabsCtl.openView('pins')
-    if (beside) setDockedOpen(true)
-    else setOverlayOpen(true)
-  }, [confirmedSlot, tabsCtl, beside, setDockedOpen, setOverlayOpen])
-  const jumpToPin = useCallback((messageTs: string, mid?: string) => {
-    if (!confirmedSlot) return
-    // As an overlay the panel covers the thread the jump lands in.
-    if (!beside) setOverlayOpen(false)
-    requestMessageJump({ slotKey: confirmedSlot, ts: messageTs, mid })
-  }, [confirmedSlot, beside, setOverlayOpen])
-  const unpin = useCallback((id: string) => { void unpinById(id).catch(() => {}) }, [unpinById])
   // Legacy-named ChatPane seam: the quiet-chat link opens Profile on Sessions,
   // where the sessions this crewmate is driving now live. Changing the card tab
   // remounts its pushed page, so a schedule draft takes the same guard as every
@@ -441,6 +424,36 @@ export function useMembersPageSidePanel({
     if (besideRef.current) setDockedOpen(true)
     else setOverlayOpen(true)
   }, [closeReplyThread, setDockedOpen, setOverlayOpen])
+  // The Pins tab of the bot's chat, fed by the same pins query its messages
+  // pin through. A pin's jump lands in the thread (`useCrewmateMessageJump`).
+  const { pins, loading: pinsLoading, unpinById, error: pinsError, clearError: clearPinsError } = useChatPins(confirmedSlot || undefined)
+  // A failed unpin from the tab shows in the thread's pin notices (`hostPinError`).
+  const hostPinError = useMemo(() => ({ error: pinsError, onDismiss: clearPinsError }), [pinsError, clearPinsError])
+  const openMemberPins = useCallback(() => {
+    if (!confirmedSlot) return
+    tabsCtl.openView('pins')
+    revealPanelAfterOpen()
+  }, [confirmedSlot, tabsCtl, revealPanelAfterOpen])
+  const jumpToPin = useCallback((messageTs: string, mid?: string) => {
+    if (!confirmedSlot) return
+    // As an overlay the panel covers the thread the jump lands in.
+    if (!besideRef.current) setOverlayOpen(false)
+    requestMessageJump({ slotKey: confirmedSlot, ts: messageTs, mid })
+  }, [confirmedSlot, setOverlayOpen])
+  // Put in composer on a pinned message the person wrote: its full text joins
+  // the thread's draft (never sent) through the pane's own hand-off seam, and
+  // the thread lands on it. True only when the text was found now.
+  const pinStore = useStore<RootState>()
+  const putPinInComposer = useCallback((messageTs: string, mid?: string): boolean => {
+    if (!confirmedSlot) return false
+    const row = selectSlotMessages(pinStore.getState(), confirmedSlot)
+      .find(m => m.role === 'user' && (mid && typeof m.meta?.mid === 'string' ? m.meta.mid === mid : m.ts === messageTs))
+    jumpToPin(messageTs, mid)
+    if (!row?.content) return false
+    pinStore.dispatch(stageToMainComposer({ slot: confirmedSlot, text: row.content }))
+    return true
+  }, [confirmedSlot, pinStore, jumpToPin])
+  const unpin = useCallback((id: string) => { void unpinById(id).catch(() => {}) }, [unpinById])
   // A Sessions row's Live shows that worker's browser big in this panel's
   // Preview tab, as on the chat page. Expand or Replay on the Bot's own browser
   // card in its thread keeps the full-screen sheet that card hosts: the host
@@ -696,7 +709,7 @@ export function useMembersPageSidePanel({
 
   return {
     panelDefaultW, profileCardW, activeMemberKey, tabsCtl, projectDir, hiddenViews, openMemberSideChat, openMemberPins, hostPinError,
-    pins, pinsLoading, jumpToPin, unpin,
+    pins, pinsLoading, jumpToPin, putPinInComposer, unpin,
     activeThreadRunning: activeLiveSlot?.running === true,
     openCrewWorkLog, openBotCapabilities, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
     threadsOn, openThreadMid, threadsQuery, closeReplyThread, threadHooks, setShownTabId,
@@ -751,7 +764,7 @@ export function MembersPageSidePanel({
     requestCloseOverlay, drivingSessions, openPanelSession, setOpenPanelSession, openSessionGuarded, slotsLoaded,
     setPanelSessionFocused, historySearchOpen, historySearchOnScreen, setHistorySearchHost, openHistorySearch, closeHistorySearch,
     browserFollowKeys, browserFollowTitles, watchSessionBrowser, sessionLinkKey, settleSessionLink, openBotCapabilities,
-    pins, pinsLoading, jumpToPin, unpin,
+    pins, pinsLoading, jumpToPin, putPinInComposer, unpin,
   } = sidePanel
   const { reduceMotion } = profileFlight
   const { openArtifactInPanel } = navigation
@@ -935,6 +948,7 @@ export function MembersPageSidePanel({
     pins,
     pinsLoading,
     onJumpToPin: jumpToPin,
+    onPutPinInComposer: putPinInComposer,
     onUnpin: unpin,
     projectDir,
     onFileOpen: openFile,
