@@ -14,6 +14,7 @@ Every provider here is a stand-in; the driver, ``prompt_segments``,
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import Any
 
@@ -301,6 +302,98 @@ class TestTheSendersWordsAreNotInjectedContext:
         ]
 
 
+class TestTheSlicesDoNotGrowWithTheTypedLines:
+    """``SegmentedPrompt`` joins two neighbours of one source by copying the text so far."""
+
+    @pytest.mark.parametrize("staged_lines", [0, 1, 3])
+    def test_the_slices_handed_over_are_two_a_staged_line_and_one_more(
+        self, monkeypatch, staged, staged_lines
+    ):
+        handed: list[int] = []
+
+        class Counting(SegmentedPrompt):
+            def __new__(cls, segments):
+                segments = list(segments)
+                handed.append(len(segments))
+                return SegmentedPrompt.__new__(cls, segments)
+
+        monkeypatch.setattr(prompt_segments, "SegmentedPrompt", Counting)
+        rows = "".join(f"row {i}\n" for i in range(2000))
+        text = rows + f"{staged}\n{rows}" * staged_lines
+        message = Counting(
+            [(SOURCE_INJECTED, "[ctx]\n"), (SOURCE_USER, text), (SOURCE_INJECTED, "\n")]
+        )
+        del handed[:]
+        out = prompt_segments.text_only_except(message, (staged,))
+        assert str(out) == str(message)
+        assert handed == [
+            2 + 2 * staged_lines + 1
+        ], "the two injected ones, two a staged line, one more"
+
+    @pytest.mark.parametrize(
+        ("text", "want"),
+        [
+            (
+                "a\r\n{s}\r\nb\r\n",
+                [("user_text", "a\r\n"), ("user", "{s}"), ("user_text", "\r\nb\r\n")],
+            ),
+            ("a\n{s}", [("user_text", "a\n"), ("user", "{s}")]),
+            ("{s}\n", [("user", "{s}"), ("user_text", "\n")]),
+            (
+                "{s}\n{s}\n",
+                [("user", "{s}"), ("user_text", "\n"), ("user", "{s}"), ("user_text", "\n")],
+            ),
+            ("{s}\r{s}", [("user", "{s}"), ("user_text", "\r"), ("user", "{s}")]),
+            ("a\n\n{s}\n\nb", [("user_text", "a\n\n"), ("user", "{s}"), ("user_text", "\n\nb")]),
+            ("a\nb\n", [("user_text", "a\nb\n")]),
+            (
+                "x" * 200_000 + "\n{s}\n",
+                [("user_text", "x" * 200_000 + "\n"), ("user", "{s}"), ("user_text", "\n")],
+            ),
+        ],
+        ids=[
+            "crlf",
+            "no-line-end-last",
+            "only-staged",
+            "two-staged-in-a-row",
+            "cr-between",
+            "blank-lines",
+            "none-staged-in-text",
+            "one-long-row",
+        ],
+    )
+    def test_each_run_of_typed_lines_is_one_slice_between_the_staged_ones(self, staged, text, want):
+        out = prompt_segments.text_only_except(text.replace("{s}", staged), (staged,))
+        assert [tuple(s) for s in segments_of(out)] == [
+            (src, t.replace("{s}", staged)) for src, t in want
+        ]
+
+    def test_each_user_segment_is_cut_on_its_own(self, staged):
+        message = SegmentedPrompt(
+            [
+                (SOURCE_USER, f"a\n{staged}\nb\n"),
+                (SOURCE_INJECTED, "[ctx]\n"),
+                (SOURCE_USER, "c\nd\n"),
+            ]
+        )
+        out = prompt_segments.text_only_except(message, (staged,))
+        assert [tuple(s) for s in segments_of(out)] == [
+            ("user_text", "a\n"),
+            ("user", staged),
+            ("user_text", "\nb\n"),
+            ("injected", "[ctx]\n"),
+            ("user_text", "c\nd\n"),
+        ]
+
+    def test_nothing_staged_is_one_slice_of_typed_text(self):
+        out = prompt_segments.text_only_except("a\r\nb\nc", ())
+        assert [tuple(s) for s in segments_of(out)] == [("user_text", "a\r\nb\nc")]
+
+    def test_an_empty_text_comes_back_as_the_same_object(self, staged):
+        empty = ""
+        assert prompt_segments.text_only_except(empty, (staged,)) is empty
+
+
 class TestATurnWithToolsIsAsBefore:
     @pytest.mark.parametrize("segmented", [False, True], ids=["plain", "segmented"])
     def test_the_provider_gets_the_very_object_and_the_typed_picture(self, host, segmented):
@@ -392,11 +485,11 @@ class TestThroughTheSessionProvider:
 
 class TestDriveTurnHandsTheStagedListToTheDriver:
     @pytest.fixture(autouse=True)
-    def _guest_spec_reads_tool_less(self, monkeypatch, tmp_path) -> None:
+    def _guest_spec_reads_tool_less(self, _floor_monkeypatch, tmp_path) -> None:
         import kiro_crew.messaging.dispatch as dispatch
 
-        monkeypatch.setattr(dispatch, "_toolless_spec_before_spawn", lambda _key: True)
-        monkeypatch.setenv("KIROCREW_WORKSPACE", str(tmp_path / "ws"))
+        _floor_monkeypatch.setattr(dispatch, "_toolless_spec_before_spawn", lambda _key: True)
+        _floor_monkeypatch.setenv("KIROCREW_WORKSPACE", str(tmp_path / "ws"))
 
     def _run(self, text: str, **kw: Any) -> tuple[ScriptedProvider, list[tuple]]:
         provider = ScriptedProvider(answer())
@@ -416,6 +509,9 @@ class TestDriveTurnHandsTheStagedListToTheDriver:
             drive_turn(turn, sessions=FakeSessions(provider), ctx_builder=RecordingCtxBuilder())
         )
         return provider, persisted
+
+    def test_the_turns_of_this_class_run_in_the_tests_own_workspace(self, tmp_path):
+        assert os.environ["KIROCREW_WORKSPACE"] == str(tmp_path / "ws")
 
     def test_a_guest_turn_keeps_its_staged_picture_and_drops_the_typed_one(self, host, staged):
         text = append_attachment_context(f"compare with {host}", IngestResult(image_paths=[staged]))

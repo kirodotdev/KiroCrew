@@ -105,12 +105,18 @@ def text_only_except(message: str, staged: Collection[object] | None) -> str:
         if source != SOURCE_USER:
             out.append((source, text))
             continue
+        # The lines since the last staged one, joined once: ``SegmentedPrompt`` merges
+        # two neighbours of one source by copying, so a slice per line costs the
+        # square of the line count.
+        typed: list[str] = []
         for line in text.splitlines(keepends=True):
             body = line.rstrip("\r\n")
             if body in staged:
-                out += [(SOURCE_USER, body), (SOURCE_USER_TEXT, line[len(body) :])]
+                out += [(SOURCE_USER_TEXT, "".join(typed)), (SOURCE_USER, body)]
+                typed = [line[len(body) :]]
             else:
-                out.append((SOURCE_USER_TEXT, line))
+                typed.append(line)
+        out.append((SOURCE_USER_TEXT, "".join(typed)))
     return SegmentedPrompt(out)
 
 
