@@ -1,0 +1,242 @@
+"""A member database whose WAL only grew keeps its identity check without ``quick_check``.
+
+Every commit appends to the WAL, so with the full check tied to the WAL's stamp each
+save made the next store lookup read every page again. Now, while ``memory.db``
+itself stamps the same and the WAL is the same file and no smaller, a lookup reads
+only the identity row and the table probes. Any other change runs the full check,
+and a caller that judges a copy, a backup, a restore or an adoption asks for it.
+"""
+
+from __future__ import annotations
+
+import ast
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from kiro_crew import vector_memory_member as member_db
+from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.vector_memory import create_member_database, read_member_database_identity
+
+_IDENTITY = ("m-1", "member-a")
+
+
+@pytest.fixture
+def checks(monkeypatch):
+    """How many full checks (``quick_check`` included) ran since the fixture started."""
+    seen = {"checks": 0, "during": None}
+    real = member_db._member_identity
+
+    def counting(db):
+        seen["checks"] += 1
+        if seen["during"] is not None:
+            seen["during"]()
+        return real(db)
+
+    monkeypatch.setattr(member_db, "_member_identity", counting)
+    monkeypatch.setattr(member_db, "_IDENTITY_CACHE", {})
+    return seen
+
+
+@pytest.fixture
+def store(tmp_path):
+    """A member database in WAL mode, with a writer that keeps its WAL from checkpointing."""
+    path = tmp_path / "memory.db"
+    create_member_database(path, member_id=_IDENTITY[0], store_id=_IDENTITY[1])
+    writer = sqlite3.connect(path)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("PRAGMA wal_autocheckpoint=0")
+    try:
+        yield path, writer
+    finally:
+        writer.close()
+
+
+def _commit(writer, key: str) -> None:
+    writer.execute("INSERT INTO memory_meta (key,value,updated_at) VALUES (?, '1', 'now')", (key,))
+    writer.commit()
+
+
+def _wal(path: Path) -> Path:
+    return path.with_name(path.name + "-wal")
+
+
+def _bump(path: Path) -> None:
+    """Move *path*'s mtime two seconds, as a write in the same clock tick would not."""
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+
+
+def test_a_commit_that_only_grows_the_wal_runs_no_quick_check(store, checks):
+    path, writer = store
+    _commit(writer, "a")
+    assert read_member_database_identity(path) == _IDENTITY
+    assert checks["checks"] == 1
+
+    for n in range(5):
+        _commit(writer, f"b{n}")
+        assert read_member_database_identity(path) == _IDENTITY
+
+    assert checks["checks"] == 1, "a commit that only grew the WAL re-ran quick_check"
+
+
+def test_a_caller_that_asks_for_the_full_check_gets_it_after_wal_growth(store, checks):
+    path, writer = store
+    _commit(writer, "a")
+    read_member_database_identity(path)
+    _commit(writer, "b")
+
+    assert read_member_database_identity(path, full=True) == _IDENTITY
+    assert checks["checks"] == 2
+
+
+def test_a_wal_that_appears_runs_the_full_check(tmp_path, checks):
+    path = tmp_path / "memory.db"
+    create_member_database(path, member_id=_IDENTITY[0], store_id=_IDENTITY[1])
+    read_member_database_identity(path)
+    assert not _wal(path).exists() or _wal(path).stat().st_size == 0
+
+    writer = sqlite3.connect(path)
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        _commit(writer, "a")
+        assert _wal(path).stat().st_size > 0
+        assert read_member_database_identity(path) == _IDENTITY
+    finally:
+        writer.close()
+    assert checks["checks"] == 2
+
+
+def test_a_replaced_wal_runs_the_full_check(store, checks):
+    path, writer = store
+    _commit(writer, "a")
+    read_member_database_identity(path)
+    copy = path.with_name("copy-wal")
+    shutil.copyfile(_wal(path), copy)
+    with open(copy, "ab") as handle:
+        handle.write(b"\0" * 4096)
+    os.replace(copy, _wal(path))
+
+    read_member_database_identity(path)
+
+    assert checks["checks"] == 2
+
+
+def test_a_shrunk_wal_runs_the_full_check(store, checks):
+    path, writer = store
+    for n in range(3):
+        _commit(writer, f"a{n}")
+    read_member_database_identity(path)
+    os.truncate(_wal(path), _wal(path).stat().st_size - 1024)
+
+    # Whatever the full check finds in the cut WAL, it runs.
+    try:
+        read_member_database_identity(path)
+    except (ValueError, sqlite3.DatabaseError):
+        pass
+
+    assert checks["checks"] == 2
+
+
+def test_a_pass_whose_wal_grew_during_the_check_is_kept(store, checks):
+    path, writer = store
+    _commit(writer, "a")
+    checks["during"] = lambda: _commit(writer, "during")
+    read_member_database_identity(path)
+    checks["during"] = None
+
+    assert read_member_database_identity(path) == _IDENTITY
+    assert checks["checks"] == 1, "a WAL that grew during the check voided the pass"
+
+
+def test_a_checkpoint_checks_again_and_a_wal_reused_from_its_start_does_not(store, checks):
+    path, writer = store
+    for n in range(3):
+        _commit(writer, f"a{n}")
+    read_member_database_identity(path)
+    size = _wal(path).stat().st_size
+
+    writer.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+    _bump(path)  # a checkpoint in the same clock tick as the last write keeps the mtime
+    assert read_member_database_identity(path) == _IDENTITY
+    assert checks["checks"] == 2, "a checkpoint wrote memory.db but ran no full check"
+
+    # With every frame copied, the next commit restarts the WAL from its start.
+    _commit(writer, "b")
+    _bump(_wal(path))  # a later clock tick, so the reuse moves the WAL's stamp
+    assert _wal(path).stat().st_size == size, "the WAL was not reused in place"
+    assert read_member_database_identity(path) == _IDENTITY
+    assert checks["checks"] == 2
+
+
+def test_a_damaged_database_still_fails_after_wal_growth(store, checks):
+    path, writer = store
+    _commit(writer, "a")
+    read_member_database_identity(path)
+    writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    size = path.stat().st_size
+    with open(path, "r+b") as handle:
+        handle.seek(size - 4096)
+        handle.write(b"\xff" * 4096)
+
+    for _ in range(2):
+        with pytest.raises((ValueError, sqlite3.DatabaseError)):
+            read_member_database_identity(path)
+
+
+# Every caller of read_member_database_identity, and whether it judges a copy, a
+# backup, a restore or an adoption (so it must ask for the full check).
+_CALLERS = {
+    ("memory_stores.py", "require_memory_store"): False,
+    ("execution_context.py", "validate_execution"): False,
+    ("memory_stores.py", "_is_stripped_member_declaration"): True,
+    ("memory_stores.py", "complete_legacy_member_directory"): True,
+    ("member_memory_adopt.py", "_adopt_member_store"): True,
+    ("member_memory_backup.py", "_check_database"): True,
+    ("member_memory_backup.py", "cancel_pending_restore"): True,
+}
+
+
+def _calls() -> dict[tuple[str, str], list[bool]]:
+    src = Path(member_db.__file__).parent
+    found: dict[tuple[str, str], list[bool]] = {}
+    for path in src.rglob("*.py"):
+        if path.name in {"vector_memory_member.py", "vector_memory.py"}:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if "read_member_database_identity(" not in text:
+            continue
+        tree = ast.parse(text)
+        for func in ast.walk(tree):
+            if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(func):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+                if name != "read_member_database_identity":
+                    continue
+                full = any(
+                    k.arg == "full" and isinstance(k.value, ast.Constant) and k.value.value is True
+                    for k in node.keywords
+                )
+                found.setdefault((path.name, func.name), []).append(full)
+    return found
+
+
+def test_every_caller_is_listed() -> None:
+    assert set(_calls()) == set(_CALLERS)
+
+
+@pytest.mark.parametrize(
+    ("caller", "needs_full"),
+    sorted(_CALLERS.items()),
+    ids=[f"{f}:{n}" for f, n in sorted(_CALLERS)],
+)
+def test_a_caller_that_judges_a_copy_backup_restore_or_adoption_asks_for_the_full_check(
+    caller, needs_full
+) -> None:
+    assert _calls()[caller] == [needs_full] * len(_calls()[caller])
