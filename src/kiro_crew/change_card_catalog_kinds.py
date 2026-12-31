@@ -30,6 +30,7 @@ from kiro_crew import change_card_memory as _memory_kind
 from kiro_crew import change_card_memory_send as _memory_send_kind
 from kiro_crew import change_card_owner_kinds as _owner_kinds
 from kiro_crew import change_card_project_mcp as _project_mcp_kind
+from kiro_crew import change_card_restart as _restart_kind
 from kiro_crew import mate_capability_catalog as _mate_catalog
 from kiro_crew import member_goals as _goals
 from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES
@@ -40,7 +41,8 @@ from kiro_crew.config.sections import (
     MEMBER_APPROVAL_MODES,
     TASK_KINDS,
 )
-from kiro_crew.terminal_safe import _is_invisible
+from kiro_crew.config.sections_computer_use import DESKTOP_AGENT_START_MODES
+from kiro_crew.terminal_safe import _is_invisible, escape_hidden_characters  # noqa: F401
 
 KIND_SETTING_CHANGE = "setting.change"
 KIND_SCHEDULE_CREATE = "schedule.create"
@@ -72,6 +74,8 @@ KIND_MCP_SERVER = _mcp_server_kind.KIND_MCP_SERVER
 KIND_HOOK_CREATE = _hook_kind.KIND_HOOK_CREATE
 #: Start one server of a folder's own MCP file (:mod:`kiro_crew.change_card_project_mcp`).
 KIND_PROJECT_MCP_SERVER = _project_mcp_kind.KIND_PROJECT_MCP_SERVER
+#: Write settings that need a restart, then restart (:mod:`kiro_crew.change_card_restart`).
+KIND_RESTART_GATEWAY = _restart_kind.KIND_RESTART_GATEWAY
 #: Owner action cards, all in :mod:`kiro_crew.change_card_owner_kinds`.
 KIND_OWNER_ACTION = _owner_kinds.KIND_OWNER_ACTION
 KIND_OWNER_ACTION_GRANT = _owner_kinds.KIND_GRANT
@@ -108,13 +112,15 @@ SELF_ONLY_KINDS = frozenset({KIND_CREWMATE_DASHBOARD_PAGE, KIND_CREWMATE_MEMORY}
 #: for the same refusal: an agent asks to change an MCP registry only through
 #: ``request_server``, which raises ``mcp.server``; ``mcp.add_custom`` cards already
 #: raised still render and apply.
-#: ``mcp.project_server`` is raised by the chat at session start, never by an agent.
+#: ``mcp.project_server`` is raised by the chat at session start, never by an agent,
+#: and ``restart.gateway`` by a setting change that needs a restart.
 GATEWAY_RESOLVED_KINDS = frozenset(
     {
         KIND_TEMPLATE_MCP_SERVER,
         KIND_MCP_SERVER,
         KIND_MCP_ADD_CUSTOM,
         KIND_PROJECT_MCP_SERVER,
+        KIND_RESTART_GATEWAY,
         *_owner_kinds.GATEWAY_ONLY,
         # The scope it offers is the gateway's, from the asking chat.
         KIND_HOOK_CREATE,
@@ -286,6 +292,8 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     # How many live sessions one creator may hold: a higher number lets an agent
     # that opens sessions hold more of them without asking.
     "session.max_per_creator": tuple(range(MAX_PER_CREATOR_MIN, MAX_PER_CREATOR_MAX + 1)),
+    # What a new Ask Kiro Crew chat runs without asking.
+    "computer_use.desktop_agent.start_mode": DESKTOP_AGENT_START_MODES,
     # On, a new KAS session reuses a stored remote MCP sign-in without asking.
     "agent.kas_persist_mcp_sign_in": (False, True),
 }
@@ -322,11 +330,13 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.provider",
         "agent.reasoning_effort",
         "agent.refusal_fallback_model",
+        "agent.role_efforts.ask_panel",
         "agent.role_efforts.background",
         "agent.role_efforts.bot_background",
         "agent.role_efforts.optimizer",
         "agent.role_efforts.subagent",
         "agent.role_efforts.subagent_light",
+        "agent.role_models.ask_panel",
         "agent.role_models.background",
         "agent.role_models.optimizer",
         "agent.role_models.subagent",
@@ -802,7 +812,9 @@ KINDS: dict[str, KindDef] = {
         ),
         KindDef(
             KIND_MCP_INSTALL,
-            "Install an MCP server from a discovery provider (runs third-party code).",
+            "Install an MCP server from a discovery provider (runs third-party code). Unless "
+            "that is 'capability', it is installed switched off; after Apply, send the user to "
+            "the MCP Servers page to review its launch and turn it on there.",
             _obj({"provider": _STR, "id": _STR}, ["provider", "id"]),
             (),
         ),
@@ -850,6 +862,12 @@ KINDS: dict[str, KindDef] = {
             KIND_PROJECT_MCP_SERVER,
             "Start one server a folder's own MCP file names. Raised by the chat only.",
             _project_mcp_kind.params_schema(),
+            (),
+        ),
+        KindDef(
+            KIND_RESTART_GATEWAY,
+            "Write settings that need a restart, then restart once. Raised by the gateway only.",
+            _restart_kind.params_schema(),
             (),
         ),
         *(KindDef(*row) for row in _owner_kinds.rows()),
@@ -1148,30 +1166,6 @@ def _clean_at(params: dict[str, Any]) -> str:
     except ValueError:
         raise _fail("invalid_at", "'at' is not a real date and time") from None
     return parsed.isoformat(timespec="minutes" if parsed.second == 0 else "seconds")
-
-
-def escape_hidden_characters(text: str) -> str:
-    """*text* with every character that draws as nothing, or out of place, spelled out.
-
-    Format characters (``Cf``: bidi controls, zero-width characters), line and
-    paragraph separators (``Zl``/``Zp``), control characters but tab (``Cc``,
-    U+0085 among them) and Default_Ignorable_Code_Points read as ``\\uXXXX``
-    (``\\UXXXXXXXX`` past U+FFFF). A card shows a removed diff line this way: that
-    line comes from a revision saved earlier, which never passed the card's own
-    character checks, and drawn raw it could split in two or reorder.
-    """
-
-    def spelled(ch: str) -> str:
-        if (
-            unicodedata.category(ch) in ("Cf", "Zl", "Zp")
-            or (unicodedata.category(ch) == "Cc" and ch != "\t")
-            or _is_invisible(ch)
-        ):
-            cp = ord(ch)
-            return f"\\u{cp:04X}" if cp <= 0xFFFF else f"\\U{cp:08X}"
-        return ch
-
-    return "".join(spelled(ch) for ch in text)
 
 
 #: Longest source line a card accepts, in characters. A longer line scrolls past
@@ -1866,6 +1860,8 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
         return _hook_kind.clean_params(p)
     if kind == KIND_PROJECT_MCP_SERVER:
         return _project_mcp_kind.clean_params(p)
+    if kind == KIND_RESTART_GATEWAY:
+        return _restart_kind.clean_params(p)
     if kind in _owner_kinds.KINDS:
         return _owner_kinds.clean(kind, p)
     if kind == KIND_CREWMATE_MEMORY:

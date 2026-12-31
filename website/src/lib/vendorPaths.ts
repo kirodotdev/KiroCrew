@@ -39,3 +39,16 @@ export const MERMAID_RUNTIME_PATH = '/vendor/mermaid.min.js'
  * npm dependency (already a direct dependency for chat markdown rendering, so
  * this adds no new supply-chain surface). vite.config.ts only. */
 export const MERMAID_RUNTIME_SRC = './node_modules/mermaid/dist/mermaid.min.js'
+
+/** Public URL paths the dashboard serves d3 and Observable Plot from, for the
+ * widget kit's charts (lib/widgetKit.ts). Same three-site contract as the
+ * Tailwind runtime above, and the same reason: the `<mcwidget>` frame is
+ * null-origin with `connect-src 'none'`, so its charts load from our own origin,
+ * never a CDN. Plot's UMD build reads the `d3` global, so d3 loads first. */
+export const D3_RUNTIME_PATH = '/vendor/d3.min.js'
+export const PLOT_RUNTIME_PATH = '/vendor/plot.umd.min.js'
+
+/** Build-time sources, copied from the tracked `d3` and `@observablehq/plot` npm
+ * dependencies (one d3 copy: Plot shares the app's). vite.config.ts only. */
+export const D3_RUNTIME_SRC = './node_modules/d3/dist/d3.min.js'
+export const PLOT_RUNTIME_SRC = './node_modules/@observablehq/plot/dist/plot.umd.min.js'

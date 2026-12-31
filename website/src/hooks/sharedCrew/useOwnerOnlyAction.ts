@@ -15,16 +15,17 @@ import { sharedCrewKeys } from './sharedCrewSocket'
  * failed to, and for a teammate until the list leaves the action out. The app
  * shell reads the same answer on boot, so an owner opening a page has it.
  * `client` names the cache for a caller that may render outside the provider.
+ * Not `enabled`, it asks nothing and holds nothing: there is nothing to hold.
  */
-export function useOwnerOnlyAction(action: string, client?: QueryClient): boolean {
-  const { notOwner, owner, unsaid } = useViewerIsNotOwner(client)
+export function useOwnerOnlyAction(action: string, client?: QueryClient, enabled = true): boolean {
+  const { notOwner, owner, unsaid } = useViewerIsNotOwner(client, enabled)
   const { data } = useQuery({
     queryKey: [...sharedCrewKeys.viewer, 'owner-only-actions'],
     queryFn: () => api.viewerOwnerOnlyActions(),
-    enabled: notOwner,
+    enabled: enabled && notOwner,
     staleTime: 60_000,
     retry: false,
   }, client)
-  if (owner || unsaid) return false
+  if (!enabled || owner || unsaid) return false
   return !notOwner || (data?.includes(action) ?? true)
 }

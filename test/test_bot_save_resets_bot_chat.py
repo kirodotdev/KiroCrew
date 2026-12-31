@@ -319,10 +319,17 @@ def watcher(bot):
     follow = subs.get("bot_chat.follow")
     apply = follow.callback() if follow is not None else (lambda change: None)
 
-    async def observe(old: KiroCrewConfig, degraded: frozenset[str] = frozenset()) -> None:
-        # What one watcher cycle hands the applier for the write on disk now.
+    async def observe(
+        old: KiroCrewConfig,
+        degraded: frozenset[str] = frozenset(),
+        *,
+        this_read: frozenset[str] = frozenset(),
+    ) -> None:
+        # What one watcher cycle hands the applier for the write on disk now: the
+        # sections *this_read* discarded, and the ones the loader remembers since.
         new = KiroCrewConfig.load()
-        new._degraded_sections = new.degraded_sections | degraded
+        new._degraded_sections = new.degraded_sections | degraded | this_read
+        new._read_degraded_sections = (new._read_degraded_sections or frozenset()) | this_read
         changed = diff_config_docs(watch_document(old), watch_document(new))
         apply(ConfigChange(old=old, new=new, changed=changed))
         # The applier hands the clear to a tracked task; wait for exactly those.
@@ -406,7 +413,7 @@ class TestAnEditOutsideTheDashboard:
         from kiro_crew.config.live import ConfigDeferred
 
         with pytest.raises(ConfigDeferred):
-            await watcher(_edit(model=NEW_MODEL), degraded=frozenset({"agents"}))
+            await watcher(_edit(model=NEW_MODEL), this_read=frozenset({"agents"}))
 
         assert bot.chat.model == OLD_MODEL
 
@@ -418,7 +425,9 @@ class TestAnEditOutsideTheDashboard:
         # The session manager defers on it too, so its factory still holds the old
         # values, and the loader drops the flag once the table reads again.
         with pytest.raises(ConfigDeferred):
-            await watcher(_edit(reasoning_effort="high"), degraded=frozenset({DEGRADED_WORKSPACES}))
+            await watcher(
+                _edit(reasoning_effort="high"), this_read=frozenset({DEGRADED_WORKSPACES})
+            )
 
         assert (bot.chat.model, bot.chat.reasoning_effort) == (OLD_MODEL, "max")
         assert bot.chat._pending_reset_history_key != f"dashboard:{KEY}"

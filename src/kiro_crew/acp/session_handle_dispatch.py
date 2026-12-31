@@ -11,8 +11,9 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_awaiting_permission``, ``_cancel_unacked``,
 ``_codex_bare_failure``, ``_codex_compaction_pending``, ``_compaction_failed_at``, ``_drained_child_events``,
 ``_input_wait_emitted``, ``_last_stop_reason``, ``_mcp_sign_in_completed``,
-``_oauth_emitted_servers``, ``_prompt_or_tool_seen``, ``_stale_eligible``, ``_stale_probe``,
-``_tool_dispatched``, ``active_agent``, ``last_compaction_transient``.
+``_oauth_emitted_servers``, ``_permission_gate_events``, ``_permission_options``,
+``_prompt_or_tool_seen``, ``_stale_eligible``, ``_stale_probe``, ``_tool_dispatched``,
+``active_agent``, ``last_compaction_transient``.
 
 Instance fields read: ``_awaited_responses``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``chat_shared``, ``_engine_fallback``, ``_ingress_seq``, ``_kas_compact_turn``,
@@ -34,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import (
+    kas_folder_round,
     kas_wait_notices,
     kas_wire,
     raw_sdk_tasks,
@@ -1110,6 +1112,19 @@ async def _dispatch_events(
                     continue
                 if await self._refuse_unretained_provenance(msg, _perm_event):
                     continue
+                # KAS's folder round of a shell call this turn approved is a listing
+                # of that call's folder, not the command again: the consumer judges
+                # it as one. Only a request under such a call is checked; the check
+                # runs off the loop, so a Stop that landed meanwhile answers it as
+                # any late one.
+                if self._runtime.acp_backend == ACP_BACKEND_KAS and kas_folder_round.follows_a_yes(
+                    self, _perm_event
+                ):
+                    _perm_event = await kas_folder_round.corrected(self, msg.params, _perm_event)
+                    if await answer_late_permission_on_handle(self, msg):
+                        self._permission_gate_events.pop(_perm_event.request_id, None)
+                        self._permission_options.pop(_perm_event.request_id, None)
+                        continue
                 if _perm_event.child_low_fidelity and not self.child_fidelity_aware:
                     # This consumer never opted into the child-fidelity
                     # contract: it would run its ordinary hook/trust

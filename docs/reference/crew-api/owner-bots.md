@@ -701,7 +701,99 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 404 | `not_found` | 404 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: not_found. No quota headers. |
 | 409 | `ambiguous_slug`, `bot_file_required`, `invalid_spec` | 409 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: ambiguous_slug, bot_file_required, invalid_spec. No quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
-| 503 | `instance_unavailable`, `prune_in_progress`, `audit_unavailable`, `capabilities_unavailable` | 503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, audit_unavailable (the audit log cannot start), capabilities_unavailable (a file could not be read, or not in time). No quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress`, `capabilities_unavailable` | 503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, capabilities_unavailable (a file could not be read, or not in time). No quota headers. |
+
+## POST /v1/crew/owner/bots/{slug}/mcp-servers
+
+Add an MCP server to a Bot (Owner view).
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Owner |
+| Stability | experimental |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. Adds a server to the Bot's own agent file and selects it, through the save behind the Capabilities page. The server is a command this machine then runs, or a URL. The Bot's idle workers are reloaded before the answer, and pending_workers counts the busy ones. 409 name_taken when the Bot, the workers' own agent or an enabled app has a server of that name. 409 stale_revision when the file changed since the read. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `slug` | string | yes | The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots. |
+
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | no | The Bot's exact name. Needed only when several Bots share the slug. |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+| `Idempotency-Key` | string | no | Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back. |
+
+Request body fields (`application/json`), [OwnerBotMcpServerCreate](schemas.md#ownerbotmcpservercreate):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes | Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox. |
+| `revision` | string | yes |  |
+| `command` | string or null | no |  |
+| `args` | array or null | no |  |
+| `env` | object or null | no | Write only. No answer carries a value. |
+| `url` | string or null | no |  |
+| `headers` | object or null | no | Write only. No answer carries a value. |
+| `disabled` | boolean or null | no |  |
+| `disabledTools` | array or null | no |  |
+| `timeout` | number or null | no |  |
+| `autoApprove` | array or null | no | The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays. |
+
+Response `201`: The server as written.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerBotMcpServerWritten](schemas.md#ownerbotmcpserverwritten):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `revision` | string | yes | The agent file's revision; a write sends it back. |
+| `command` | string | no | Only on a command server. |
+| `args` | array of string | no | Only on a command server. |
+| `env` | object | no | Only on a command server. |
+| `url` | string | no | Only on a URL server. |
+| `headers` | object | no | Only on a URL server. |
+| `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+| `newly_auto_approved` | array of string | yes | Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it. |
+| `withheld_approvals` | array of string | yes | Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
+| `gateway_restart_required` | boolean | yes | Whether a server the MCP gateway shares changes only when the gateway restarts. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
+| 404 | `not_found` | 404 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: not_found. No quota headers. |
+| 409 | `ambiguous_slug`, `bot_file_required`, `invalid_spec`, `stale_revision`, `name_taken`, `idempotency_key_in_use` | 409 of POST on /v1/crew/owner/bots/{slug}/mcp-servers: ambiguous_slug, bot_file_required, invalid_spec, stale_revision, name_taken, idempotency_key_in_use. No quota headers. |
+| 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
+| 415 | `unsupported_media_type` | 415: unsupported_media_type. The body is not declared application/json. No quota headers. |
+| 422 | `capability_unavailable`, `idempotency_key_reused` | 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress`, `audit_unavailable`, `capabilities_unavailable` | 503 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: instance_unavailable, prune_in_progress, audit_unavailable (an add or a change could not be recorded; a removal never answers this), capabilities_unavailable (a file could not be read or saved; the message says what was written). No quota headers. |
 
 ## GET /v1/crew/owner/bots/{slug}/mcp-servers/{server}
 
@@ -768,7 +860,183 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 404 | `not_found` | 404 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: not_found. No quota headers. |
 | 409 | `ambiguous_slug`, `bot_file_required`, `invalid_spec` | 409 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: ambiguous_slug, bot_file_required, invalid_spec. No quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
-| 503 | `instance_unavailable`, `prune_in_progress`, `audit_unavailable`, `capabilities_unavailable` | 503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, audit_unavailable (the audit log cannot start), capabilities_unavailable (a file could not be read, or not in time). No quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress`, `capabilities_unavailable` | 503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, capabilities_unavailable (a file could not be read, or not in time). No quota headers. |
+
+## PATCH /v1/crew/owner/bots/{slug}/mcp-servers/{server}
+
+Change one of a Bot's MCP servers (Owner view).
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Owner |
+| Stability | experimental |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. An absent field stays and null removes it; env and headers merge by name, and null removes that name. autoApprove replaces every approval of this server; a pattern that can cover other servers too stays. A server cannot be renamed. Of a server an enabled app starts, only disabled, disabledTools and autoApprove can be changed. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `slug` | string | yes | The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots. |
+| `server` | string | yes | The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers. |
+
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | no | The Bot's exact name. Needed only when several Bots share the slug. |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+
+Request body fields (`application/json`), [OwnerBotMcpServerUpdate](schemas.md#ownerbotmcpserverupdate):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `revision` | string | yes |  |
+| `command` | string or null | no |  |
+| `args` | array or null | no |  |
+| `env` | object or null | no | Write only. No answer carries a value. |
+| `url` | string or null | no |  |
+| `headers` | object or null | no | Write only. No answer carries a value. |
+| `disabled` | boolean or null | no |  |
+| `disabledTools` | array or null | no |  |
+| `timeout` | number or null | no |  |
+| `autoApprove` | array or null | no | The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays. |
+
+Response `200`: The server as written.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerBotMcpServerWritten](schemas.md#ownerbotmcpserverwritten):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `revision` | string | yes | The agent file's revision; a write sends it back. |
+| `command` | string | no | Only on a command server. |
+| `args` | array of string | no | Only on a command server. |
+| `env` | object | no | Only on a command server. |
+| `url` | string | no | Only on a URL server. |
+| `headers` | object | no | Only on a URL server. |
+| `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+| `newly_auto_approved` | array of string | yes | Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it. |
+| `withheld_approvals` | array of string | yes | Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
+| `gateway_restart_required` | boolean | yes | Whether a server the MCP gateway shares changes only when the gateway restarts. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
+| 404 | `not_found` | 404 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: not_found. No quota headers. |
+| 409 | `ambiguous_slug`, `bot_file_required`, `invalid_spec`, `stale_revision` | 409 of PATCH and DELETE on /v1/crew/owner/bots/{slug}/mcp-servers/{server}: ambiguous_slug, bot_file_required, invalid_spec, stale_revision. No quota headers. |
+| 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
+| 415 | `unsupported_media_type` | 415: unsupported_media_type. The body is not declared application/json. No quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress`, `audit_unavailable`, `capabilities_unavailable` | 503 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: instance_unavailable, prune_in_progress, audit_unavailable (an add or a change could not be recorded; a removal never answers this), capabilities_unavailable (a file could not be read or saved; the message says what was written). No quota headers. |
+
+## DELETE /v1/crew/owner/bots/{slug}/mcp-servers/{server}
+
+Remove one of a Bot's MCP servers (Owner view).
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Owner |
+| Stability | experimental |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. Removes the server and what selects or approves its tools. 200 when every worker that ran at the removal is known to have ended. 202 when it has left the file and may still be running: in a busy worker, until its turn ends, in a worker that is starting or closing, or in the shared MCP gateway, until it has been unused for mcp_gateway.idle_timeout_secs. The answer can take 20 seconds or more while idle workers close. A removal is made also while the audit log cannot be written. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `slug` | string | yes | The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots. |
+| `server` | string | yes | The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers. |
+
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | no | The Bot's exact name. Needed only when several Bots share the slug. |
+| `revision` | string | yes | The revision the last read gave. |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+
+Response `200`: The server was removed.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerBotMcpServerDeleted](schemas.md#ownerbotmcpserverdeleted):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `deleted` | `true` | yes |  |
+| `revision` | string | yes |  |
+| `stopped` | boolean | yes | Whether nothing runs the server any more. True exactly when the status is 200. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
+
+Response `202`: The server has left the file and may still be running.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerBotMcpServerDeleted](schemas.md#ownerbotmcpserverdeleted):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `deleted` | `true` | yes |  |
+| `revision` | string | yes |  |
+| `stopped` | boolean | yes | Whether nothing runs the server any more. True exactly when the status is 200. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
+| 404 | `not_found` | 404 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: not_found. No quota headers. |
+| 409 | `ambiguous_slug`, `bot_file_required`, `invalid_spec`, `stale_revision` | 409 of PATCH and DELETE on /v1/crew/owner/bots/{slug}/mcp-servers/{server}: ambiguous_slug, bot_file_required, invalid_spec, stale_revision. No quota headers. |
+| 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress`, `audit_unavailable`, `capabilities_unavailable` | 503 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: instance_unavailable, prune_in_progress, audit_unavailable (an add or a change could not be recorded; a removal never answers this), capabilities_unavailable (a file could not be read or saved; the message says what was written). No quota headers. |
 
 ## GET /v1/crew/owner/bots/{slug}/goals
 

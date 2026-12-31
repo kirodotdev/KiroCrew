@@ -1,6 +1,7 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { i18next } from '../../i18n/all'
 import { SETTINGS_REGISTRY } from './settingsRegistry.gen'
-import { SETTINGS_KEYWORDS } from './settingsKeywords'
+import { FORMER_NAME_KEYS, SETTINGS_KEYWORDS } from './settingsKeywords'
 import { createSettingsProvider } from './providers/settingsProvider'
 import { GATEWAY_AUTO_UPDATE_SETTING_ID, scoreSettingEntry } from './settingsSearchCore'
 import { settingRowMatch } from '../commandBar/commandBarOverlayModel'
@@ -76,6 +77,28 @@ describe('the About update switches are found by the words people use', () => {
 
   it('does not offer it for update notifications, which it does not control', () => {
     expect(hits('update notifications')).not.toContain(GATEWAY_AUTO_UPDATE_SETTING_ID)
+  })
+})
+
+describe('a renamed row is found by its earlier name, in the reader\'s language too', () => {
+  afterEach(async () => { await i18next.changeLanguage('en') })
+
+  it.each([
+    ['en', 'Enable computer use', 'computer-use.enable-computer-use'],
+    ['en', 'Let Kiro Crew click and type in your apps', 'computer-use.enable-computer-use'],
+    ['zh-CN', '允许 Kiro Crew 在应用中点击和输入', 'computer-use.enable-computer-use'],
+    ['zh-CN', '附带截图', 'computer-use.automatic-screenshots-in-chats'],
+    ['zh-CN', '流式', 'voice.show-words-while-i-speak'],
+    ['zh-CN', '听写面板', 'voice.animation-while-recording'],
+    ['de', 'Nach oben rechts wischen', 'voice.slide-to-send-on-the-phone'],
+  ])('%s: finds %j', async (lang, query, id) => {
+    await i18next.changeLanguage(lang)
+    expect(SETTINGS_REGISTRY.filter(e => scoreSettingEntry(query, e) !== null).map(e => e.id)).toContain(id)
+  })
+
+  it('names only rows that exist', () => {
+    const ids = new Set(SETTINGS_REGISTRY.map(e => e.id))
+    expect(Object.keys(FORMER_NAME_KEYS).filter(id => !ids.has(id))).toEqual([])
   })
 })
 

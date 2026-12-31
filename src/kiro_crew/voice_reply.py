@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
@@ -65,6 +66,7 @@ from kiro_crew.speech_providers import (  # noqa: F401
     VALID_PROVIDERS,
 )
 from kiro_crew.url_token_end import url_runs
+from kiro_crew.voice_reply_language import languages_for, system_language, voice_for
 from kiro_crew.voice_reply_registered import (  # noqa: F401 - re-exported
     _synthesize_registered,
     iter_registered_chunks,
@@ -851,7 +853,8 @@ async def _synthesize_system(
     # possible, and every engine here would break on it — SAPI's `_spill_text`
     # raises TypeError, and so do the two argv engines inside the spawn. An
     # unusable name degrades to the engine's own default.
-    voice = voice if isinstance(voice, str) else ""
+    chosen = voice if isinstance(voice, str) else ""
+    voice = await _voice_that_reads(text, chosen)
 
     path = await asyncio.to_thread(_new_wav_path)
     text_file = ""
@@ -906,6 +909,10 @@ async def _synthesize_system(
             # because the carve-out is inert wherever a backend exists.
             first_party_fixed_argv=engine == SYSTEM_ENGINE_SAPI,
         )
+        if not succeeded and voice != chosen:
+            _forget_system_voices()  # the voice picked for the text may be gone from the host
+            if await _voice_that_reads(text, chosen) != voice:
+                return await _synthesize_system(text, chosen, rate)
         return path if succeeded else None
     finally:
         # Invariant, not per-exit cleanup: EVERY unsuccessful exit — including
@@ -922,6 +929,18 @@ async def _synthesize_system(
                     os.unlink(scratch)
                 except OSError:
                     pass
+
+
+async def _voice_that_reads(text: str, voice: str) -> str:
+    """*voice*, or for a Chinese, Japanese or Korean text one of the host's that reads it."""
+    languages = languages_for(text)
+    if not languages or (not _voices_are_fresh() and _listing_failed_lately()):
+        return voice
+    try:
+        voices = await system_voices()
+        return voice_for(languages, voice, voices, _system_language)
+    except SystemVoiceProbeError:
+        return voice
 
 
 def _sapi_encoded_command(out_path: str, text_path: str, voice_path: str, rate: int) -> str:
@@ -963,14 +982,6 @@ def _sapi_encoded_command(out_path: str, text_path: str, voice_path: str, rate: 
     return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
 
 
-# macOS `say -v '?'` pads the voice name with at least two spaces before the
-# locale, and names themselves contain spaces and parentheses ("Grandma
-# (Deutsch)"), so the run of spaces is the only reliable field separator.
-# The locale tail excludes the separators it is delimited by (`[A-Za-z0-9]`, not
-# `\w`, which contains `_`): with `\w` there are many ways to partition a run
-# like `0_0_0_`, and the resulting backtracking is exponential in its length.
-_SAY_VOICE_RE = re.compile(r"^(?P<name>\S.*?)\s{2,}(?P<locale>[A-Za-z]{2}(?:[-_][A-Za-z0-9]+)*)\s")
-
 # Windows PowerShell 5.1 writes piped stdout in the console's OEM code page, so
 # a voice name outside ASCII would not survive the UTF-8 decode below and its
 # id would not select the voice again. Pin UTF-8 (no BOM) before any output.
@@ -997,7 +1008,8 @@ async def list_system_voices() -> list[dict[str, str]]:
 
     The engine's default voice is deliberately not synthesized into an entry: it
     speaks whatever language the OS is set to, which is the right answer often
-    enough that naming a specific voice must stay optional.
+    enough that naming a specific voice must stay optional. A Chinese,
+    Japanese or Korean text names one all the same (:func:`_voice_that_reads`).
 
     A voice's ``id`` is what the synthesis path passes back to the engine, so it
     is the engine's own selector — a name for ``say`` and SAPI, a language code
@@ -1058,6 +1070,70 @@ async def list_system_voices() -> list[dict[str, str]]:
     return _parse_system_voices(engine, stdout.decode(errors="replace"))
 
 
+#: A listing takes most of a second, and a reply is read one sentence at a time.
+_SYSTEM_VOICES_TTL_SECS = 3600
+_system_voices_cache: list[dict[str, str]] | None = None
+_system_voices_cache_ts = 0.0
+#: Read with each listing.
+_system_language = ""
+#: A listing that stalls takes 15 s to fail. For this long after one no synthesis asks for
+#: another, so a reply waits for it once, not at every sentence. Settings still can.
+_LISTING_COOLDOWN_SECS = 300
+_system_voices_failed_at: float | None = None
+
+
+async def system_voices() -> list[dict[str, str]]:
+    """:func:`list_system_voices`, kept for an hour, for Settings and for each synthesis. Empty is
+    kept too. A failed listing is raised, and noted for :data:`_LISTING_COOLDOWN_SECS`."""
+    global _system_voices_cache, _system_voices_cache_ts, _system_voices_failed_at
+    global _system_language
+    now = time.monotonic()
+    if not _voices_are_fresh():
+        _system_language = await asyncio.to_thread(system_language)
+        try:
+            _system_voices_cache, _system_voices_cache_ts = await list_system_voices(), now
+        except SystemVoiceProbeError:
+            _system_voices_failed_at = time.monotonic()  # from its end: it may have stalled
+            raise
+        _system_voices_failed_at = None
+    return _system_voices_cache or []
+
+
+def _voices_are_fresh() -> bool:
+    age = time.monotonic() - _system_voices_cache_ts
+    return _system_voices_cache is not None and age < _SYSTEM_VOICES_TTL_SECS
+
+
+def _listing_failed_lately() -> bool:
+    at = _system_voices_failed_at
+    return at is not None and time.monotonic() - at < _LISTING_COOLDOWN_SECS
+
+
+def _forget_system_voices() -> None:
+    global _system_voices_cache
+    _system_voices_cache = None
+
+
+def _say_row(line: str) -> tuple[str, str]:
+    """The name and language of "Name  zh_CN    # sample", or two empty strings.
+
+    A name can hold spaces, brackets and " #", as a sample can, and one space is left after a long
+    name or a long locale. So the sample starts at the first " #" with a locale before it.
+    """
+    at = 0
+    while (at := line.find(" #", at + 1)) > 0:
+        head = line[:at].rstrip()
+        name, _, locale = head.rpartition(" ")
+        language, *rest = locale.replace("_", "-").split("-")
+        is_locale = len(language) in (2, 3) and all(
+            part.isascii() and part.isalnum() for part in (language, *rest)
+        )
+        # A language alone can be a word of the text, so it must stand in its own column.
+        if is_locale and language.isalpha() and name.strip() and (rest or name.endswith(" ")):
+            return name.strip(), "-".join((language, *rest))
+    return "", ""
+
+
 def _parse_system_voices(engine: str, out: str) -> list[dict[str, str]]:
     """Turn one engine's voice listing into sorted ``{id, name, language}`` rows."""
     voices: list[dict[str, str]] = []
@@ -1067,11 +1143,10 @@ def _parse_system_voices(engine: str, out: str) -> list[dict[str, str]]:
         if not line.strip():
             continue
         if engine == SYSTEM_ENGINE_SAY:
-            match = _SAY_VOICE_RE.match(line)
-            if not match:
+            name, language = _say_row(line)
+            if not name:
                 continue
-            name = match.group("name").strip()
-            entry = {"id": name, "name": name, "language": match.group("locale").replace("_", "-")}
+            entry = {"id": name, "name": name, "language": language}
         elif engine == SYSTEM_ENGINE_ESPEAK:
             fields = line.split()
             # The listing starts with a header row whose first column is the
@@ -1128,8 +1203,9 @@ async def synthesize_speech(
     if url_warns:
         logger.warning("voice_reply: masked %d URL credential(s) before TTS", len(url_warns))
 
-    # ``language_code`` is unused by both built-ins: Polly and the built-in engine
-    # each speak the language of the voice the user picked.
+    # ``language_code`` is unused by both built-ins: Polly speaks the language of the voice the
+    # user picked, and so does the built-in engine unless the text is Chinese, Japanese or
+    # Korean and that voice does not speak it (``_voice_that_reads``).
     if provider == PROVIDER_POLLY:
         ssml = text_to_ssml(text, rate=rate, pitch=pitch, engine=engine)
         if not ssml:

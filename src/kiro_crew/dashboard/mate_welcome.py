@@ -100,9 +100,9 @@ FIRST_WELCOME_WITH_CREW_NO_TOOLS = (
 #: question about its goal. The user just picked its name and look on the
 #: card, so the hello stays short and the question carries the message. A name
 #: that points at work is read for two or three goal guesses the user may pick
-#: from or pass over for a goal of their own; a plain name gets none. The
-#: answer becomes a ``set_goal`` card, and the goal's follow-up comes from the
-#: check-ins proposed once it is saved (``dashboard/goal_setup.py``,
+#: from or pass over for a goal of their own; a plain name gets none. An
+#: answer naming a goal not saved yet becomes a ``set_goal`` card, and the
+#: goal's follow-up comes from the check-ins proposed once it is saved (``dashboard/goal_setup.py``,
 #: ``set_check_ins``), so the kickoff offers no schedule of its own.
 _GOAL_HELLO = _KICKOFF_PREAMBLE + crewmate_prompts.text("welcome.goal_hello")
 
@@ -119,6 +119,17 @@ GOAL_WELCOME_NO_TOOLS = _GOAL_HELLO + crewmate_prompts.text("welcome.goal_no_too
 _GOAL_DRAFT = crewmate_prompts.text("welcome.goal_draft")
 _GOAL_KNOWN = _GOAL_DRAFT + crewmate_prompts.text("welcome.goal_known_tools")
 _GOAL_KNOWN_NO_TOOLS = _GOAL_DRAFT + crewmate_prompts.text("welcome.goal_known_no_tools")
+#: :data:`_GOAL_KNOWN` when the draft is the goal record itself, appended to
+#: :data:`_GOAL_HELLO` in place of :data:`GOAL_WELCOME`: the Bot restates it in its
+#: own words, so no exact-match check can tell a confirmation from a new goal, and
+#: a ``set_goal`` card for the recorded goal is refused ``no_change``. The hello
+#: already ends in a space, so the draft's leading one is dropped.
+_GOAL_RECORDED = _GOAL_DRAFT.lstrip() + crewmate_prompts.text("welcome.goal_recorded_tools")
+#: :data:`_GOAL_RECORDED` for a crewmate without the tools: the goal is already on
+#: its Goals tab, so it is never called unsaved.
+_GOAL_RECORDED_NO_TOOLS = _GOAL_DRAFT.lstrip() + crewmate_prompts.text(
+    "welcome.goal_recorded_no_tools"
+)
 
 
 #: The one language sentence ``welcome.preamble`` and ``wake.preamble`` carry.
@@ -185,7 +196,9 @@ def with_language(prompt: str, language: str, *, in_thread: bool = False) -> str
 def _recorded_goal(slug: str, member: str) -> str:
     """*member*'s goals from its goal record, one per line, or ``""``.
 
-    Total: an unreadable record only means the kickoff asks for the goal.
+    Each goal goes through ``member_goals.scrub_text``, as every goal string
+    that leaves the record does. Total: an unreadable record only means the
+    kickoff asks for the goal.
     """
     if not slug:
         return ""
@@ -197,7 +210,9 @@ def _recorded_goal(slug: str, member: str) -> str:
         logger.debug("goal record unreadable for %r; asking for the goal", slug, exc_info=True)
         return ""
     return "\n".join(
-        g["text"].strip() for g in goals if isinstance(g.get("text"), str) and g["text"].strip()
+        member_goals.scrub_text(g["text"].strip())
+        for g in goals
+        if isinstance(g.get("text"), str) and g["text"].strip()
     )
 
 
@@ -205,19 +220,25 @@ def goal_kickoff(entry: object, member: str, slug: str = "", *, has_mate_tools: 
     """The hidden kickoff for crewmate *member*'s first turn; *entry* is its row.
 
     Names the crewmate by its label (its key when unlabelled) and, when the
-    create carried a description or the crewmate's goal record (under *slug*)
-    already holds goals, asks it to confirm them. *has_mate_tools* picks the
-    wording: ``set_goal`` with the tools, the Goals tab without them.
+    crewmate's goal record (under *slug*) already holds goals or, failing that,
+    the create carried a description, asks it to confirm them. *has_mate_tools*
+    picks the wording: ``set_goal`` with the tools, the Goals tab without them. A
+    recorded goal is confirmed as saved; only a change to it goes to ``set_goal``
+    (or, without the tools, to the Goals tab).
     """
     label = getattr(entry, "display_name", "") or ""
     label = label.strip() if isinstance(label, str) else ""
-    welcome = GOAL_WELCOME if has_mate_tools else GOAL_WELCOME_NO_TOOLS
-    known = _GOAL_KNOWN if has_mate_tools else _GOAL_KNOWN_NO_TOOLS
+    description = _recorded_goal(slug, member)
+    if description:
+        # welcome.goal_tools and goal_no_tools treat an agreement as a goal not saved yet.
+        welcome = _GOAL_HELLO
+        known = _GOAL_RECORDED if has_mate_tools else _GOAL_RECORDED_NO_TOOLS
+    else:
+        welcome = GOAL_WELCOME if has_mate_tools else GOAL_WELCOME_NO_TOOLS
+        known = _GOAL_KNOWN if has_mate_tools else _GOAL_KNOWN_NO_TOOLS
+        description = getattr(entry, "description", "") or ""
+        description = description.strip() if isinstance(description, str) else ""
     text = welcome.format(name=label or member)
-    description = getattr(entry, "description", "") or ""
-    description = description.strip() if isinstance(description, str) else ""
-    if not description:
-        description = _recorded_goal(slug, member)
     return text + known.format(description=description) if description else text
 
 

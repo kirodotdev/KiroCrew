@@ -38,8 +38,8 @@ def _reset_ssm_invite_store():
 def _forget_shared_crew_access_set():
     """Start each test with no Shared Crew access set and no owner login.
 
-    ``kiro_crew.shared_crew.access_set`` keeps the loaded set in ``_STATE``, its seed limit in
-    ``_SEED_LIMIT`` and this machine's Tailscale login in ``_OWNER``, and
+    ``kiro_crew.shared_crew.access_set`` keeps the loaded set in ``_STATE``, its seed limits in
+    ``_SEED_LIMIT`` and ``_LIVE_LIMIT`` and this machine's Tailscale login in ``_OWNER``, and
     ``owner.owner_principal_ids`` counts that login as the owner. A listener test of
     ``test_shared_crew_tailnet_direct.py`` sets it to ``owner@example.com``, and
     ``test_teammate_restart_paths.py`` on the same worker then read a stranger under that
@@ -49,6 +49,27 @@ def _forget_shared_crew_access_set():
     if module is not None:
         module.reset_for_tests()
     yield
+
+
+@per_test_guard
+def _restore_tailnet_access_answer():
+    """Put back the tailnet answer ``kiro_crew.shared_crew.access`` held before each test.
+
+    ``access._tailnet_answer`` and ``access._proof_gap`` hold what a gateway's start
+    recorded of the tailnet path, and a settings change while it runs records it again
+    from them (``access.renote_tailnet``). One a test recorded would be the next test's
+    start. Nothing is imported: a module first imported during the test is put back to
+    nothing recorded.
+    """
+    before = sys.modules.get("kiro_crew.shared_crew.access")
+    saved = (None, None) if before is None else (before._tailnet_answer, before._proof_gap)
+    try:
+        yield
+    finally:
+        module = sys.modules.get("kiro_crew.shared_crew.access")
+        if module is not None:
+            with module._LOCK:
+                module._tailnet_answer, module._proof_gap = saved
 
 
 @per_test_guard

@@ -274,12 +274,6 @@ export function TailnetOriginCard() {
         </p>
       )}
 
-      {!pinned && (
-        <div className="text-[11px] text-muted mt-2 leading-relaxed">
-          {i18nT('pages.settings.securityPanel.tailnet_restart_note')}
-        </div>
-      )}
-
       {/* Switch-only card: nothing to lose on either notice. The origin is
           `select-all` above, so a failed copy still has a manual path. */}
       {copyFailed && (

@@ -367,7 +367,11 @@ class Asker:
     ends silently (the turn-ceiling and member-memory refusals still render).
     ``model`` reaches a session only at creation. ``agent`` is this
     conversation's own ``/agent`` pick; ``None`` runs the pipeline's agent.
-    ``still_admitted`` is :attr:`ChannelTurn.still_admitted`.
+    ``still_admitted`` is :attr:`ChannelTurn.still_admitted`. ``admitted`` runs once
+    the turn is accepted: inside the pre-stream gate, after the channel's own check
+    and the turn ceiling admit it, after the stopped turn was restored and the prompt
+    built, before the prompt is registered. It must not raise or await. A wake's gate
+    never runs it, and a prompt sent again for the same turn does not run it again.
     """
 
     session_key: str
@@ -385,6 +389,7 @@ class Asker:
     model: str | None = None
     agent: str | None = None
     still_admitted: Callable[[], bool] | None = None
+    admitted: Callable[[], None] | None = None
 
     @property
     def can_prompt(self) -> bool:

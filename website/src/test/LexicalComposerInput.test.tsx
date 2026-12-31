@@ -95,12 +95,13 @@ function ControlledHost({
 }) {
   const [value, setValue] = useState(initial)
   const [blocks, setBlocks] = useState(initialBlocks)
+  const [own, setOwn] = useState<boolean>()
   return (
     <>
       <LexicalComposerInput
         value={value}
         blocks={blocks}
-        onChange={setValue}
+        onChange={(next, byPerson) => { setValue(next); setOwn(byPerson) }}
         onBlocksChange={setBlocks}
         showFullPastes={showFullPastes}
         readOnly={readOnly}
@@ -118,7 +119,7 @@ function ControlledHost({
         onMentionKey={onMentionKey}
         onEndUndoBurst={onEndUndoBurst}
       />
-      <output data-testid="value">{value}</output>
+      <output data-testid="value" data-own={own}>{value}</output>
       <output data-testid="blocks">{JSON.stringify(blocks)}</output>
     </>
   )
@@ -148,6 +149,7 @@ describe('LexicalComposerInput', () => {
     await waitFor(() => expect(editorRef.current).not.toBeNull())
     await dispatchAtEnd(editorRef.current!, CONTROLLED_TEXT_INSERTION_COMMAND, 'hello')
     await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('hello'))
+    expect(screen.getByTestId('value')).toHaveAttribute('data-own', 'true')
   })
 
   it('collapses a large paste into the canonical marker and PasteBlock sidecar', async () => {
@@ -1096,6 +1098,8 @@ describe('LexicalComposerInput', () => {
     })
     await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('second'))
     await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: 6, end: 6 }))
+    // It can be an option the person clicked, so it does not count as their own words.
+    expect(screen.getByTestId('value')).not.toHaveAttribute('data-own')
     act(() => {
       editorRef.current!.dispatchCommand(
         KEY_ARROW_DOWN_COMMAND,

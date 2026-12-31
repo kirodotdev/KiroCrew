@@ -57,11 +57,12 @@ function AgentButton({ a, active, isDefault, memoryTag, showSource, activeRef, o
   onSelect: (name: string, kind?: AgentItemKind) => void
   filter?: string
 }) {
+  const needle = filter?.trim() ?? ''
   const highlight = (text: string) => {
-    if (!filter || !text) return text
-    const idx = text.toLowerCase().indexOf(filter.toLowerCase())
+    if (!needle || !text) return text
+    const idx = text.toLowerCase().indexOf(needle.toLowerCase())
     if (idx === -1) return text
-    return <>{text.slice(0, idx)}<mark className="bg-warn/30 text-text rounded-sm">{text.slice(idx, idx + filter.length)}</mark>{text.slice(idx + filter.length)}</>
+    return <>{text.slice(0, idx)}<mark className="bg-warn/30 text-text rounded-sm">{text.slice(idx, idx + needle.length)}</mark>{text.slice(idx + needle.length)}</>
   }
   const label = agentRowLabel(a)
 

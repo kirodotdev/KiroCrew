@@ -96,8 +96,9 @@ async def widen_start_gates_as_memory_frees(
     """Re-read the host every :data:`HOST_REREAD_INTERVAL_SECS` until the cores set the width.
 
     Returns at once when ``agent.session_start_concurrency`` is an explicit
-    integer: that setting is ``restart=True`` and the cold-start widths follow
-    it. *sleep* is the wait between re-reads.
+    integer at boot: the widths then follow the setting alone, and a later
+    switch to ``"auto"`` is sized from the host reading cached by then, with no
+    further re-read. *sleep* is the wait between re-reads.
     """
     if not is_auto(agent.session_start_concurrency):
         return

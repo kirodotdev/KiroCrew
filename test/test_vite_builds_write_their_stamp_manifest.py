@@ -24,8 +24,8 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
 from skill_script_helpers import prepare_pr_floor
+from yaml_helpers import load_yaml_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_JSON = REPO_ROOT / "website" / "package.json"
@@ -78,7 +78,7 @@ def _entry_points() -> list[tuple[str, bool]]:
         # This runs at import, on every worker: parse only a workflow that can hold a build.
         if not _VITE_BUILD.search(text):
             continue
-        jobs = (yaml.safe_load(text) or {}).get("jobs") or {}
+        jobs = (load_yaml_text(text) or {}).get("jobs") or {}
         for job_id, job in jobs.items():
             written = False
             for index, step in enumerate((job or {}).get("steps") or []):

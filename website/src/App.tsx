@@ -30,6 +30,7 @@ import AppPopoutFrame, { AppPopoutHardExit } from './pages/AppPopoutFrame'
 import { PermissionGuideHardExit } from './pages/desktop-agent/permissionGuideHandoff'
 
 import ErrorBoundary from './components/ErrorBoundary'
+import DecisionTrayMount from './decisionCards/tray/DecisionTrayMount'
 import { KeptAppPagesProvider } from './components/KeptAppPages'
 import { Lightbox } from './components/MarkdownRenderer'
 const GoLinkPage = lazy(() => import('./guide/GoLinkPage'))
@@ -123,6 +124,7 @@ import { useAppShell } from './shell/appShell'
 import { DESKTOP_AGENT_PANEL_PATH, PERMISSION_GUIDE_PATH } from './lib/framedWindow'
 import { ShellHeader } from './shell/topbar/shellHeader'
 import { hiddenChromeProps } from './shell/focus/focusChrome'
+import { SIDEBAR_TRANSITION } from './utils/sidebarMotion'
 import { RelayReconnectingView } from './shell/RelayReconnectingView'
 import { OfflineWatcher } from './components/OfflineReading'
 import { ShellNavRail } from './shell/nav/navRail'
@@ -158,6 +160,8 @@ const FilePopoutFrame = lazyPage(() => import('./pages/FilePopoutFrame'))
 const DesktopAgentRoute = lazyPage(() => import('./pages/desktop-agent/DesktopAgentRoute'))
 const PermissionGuidePage = lazyPage(() => import('./pages/desktop-agent/PermissionGuidePage'))
 const NotificationsPage = lazyPage(() => import('./pages/NotificationsPage'))
+// The one-field page a channel's change card links to for a secret's value.
+const CardSecretPage = lazyPage(() => import('./pages/CardSecretPage'))
 const WebhooksPage = lazyPage(() => import('./pages/WebhooksPage'))
 const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage'))
 const ChannelPage = lazyPage(() => import('./pages/ChannelPage'))
@@ -216,6 +220,7 @@ const MainRoutes = memo(function MainRoutes() {
       <Route path="/orchestrated/:slug?" element={<OrchestratedRedirect />} />
       <Route path="/share" element={<ShareTargetRedirect />} />
       <Route path="/notifications" element={<ErrorBoundary><NotificationsPage /></ErrorBoundary>} />
+      <Route path="/cards/:cardId/secret" element={<ErrorBoundary><CardSecretPage /></ErrorBoundary>} />
       {/* Bookmarkable session chooser: neutral list, no auto-select; rows
           open the full /chat/<key> experience inside this same shell. */}
       <Route path="/sessions" element={<ErrorBoundary><Suspense fallback={null}><SessionsPage /></Suspense></ErrorBoundary>} />
@@ -657,7 +662,7 @@ export default function App() {
           // collapse toggle) — content-driven resizes of the auto track (e.g.
           // the Activity panel opening) don't alter the value, so keeping this
           // unconditional is safe and avoids the gated-pulse snap regression.
-          transition: 'grid-template-columns 150ms cubic-bezier(0.2, 0, 0, 1)',
+          transition: `grid-template-columns ${SIDEBAR_TRANSITION}`,
         }),
         // Focus mode collapses the chrome tracks. Inline so it beats the Tailwind
         // `grid-rows-[42px_...]` class rather than having to fight it there, and
@@ -824,7 +829,7 @@ export default function App() {
           ? {
             gridArea: 'content',
             paddingLeft: FOCUS_INSET,
-            transition: 'padding-left 150ms cubic-bezier(0.2, 0, 0, 1)',
+            transition: `padding-left ${SIDEBAR_TRANSITION}`,
           }
           : { gridArea: 'content' }}
       >
@@ -917,6 +922,10 @@ export default function App() {
           </MobileNavRailContext.Provider>
           </OffScreenOverlayScope>
         </main>
+        {/* The owner's waiting decision cards from every Bot (the decision_cards preview). */}
+        <div className="contents" {...hiddenChromeProps(contentCovered || relayActive !== null)}>
+          <DecisionTrayMount />
+        </div>
         </div>
         {/* App-wide docked terminal panel — renders beside <main> (right) or
             below it (bottom). The detached bar (popped-out state) always renders

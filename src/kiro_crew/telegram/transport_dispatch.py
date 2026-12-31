@@ -55,6 +55,7 @@ from kiro_crew import runtime_death  # noqa: F401
 from kiro_crew.agent_discovery import AgentInfo, list_agents  # noqa: F401
 from kiro_crew.agent_sdk.drivers.acp_vocab import is_user_worded_failure
 from kiro_crew.agent_switch_command import ChannelAgentPicks, LiveDefaultAgent
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.loader import ACTIVATION_MENTION, ACTIVATION_OFF  # noqa: F401
 from kiro_crew.config.sections import _clamp_pct
@@ -345,6 +346,8 @@ class TelegramDispatcher:
     proven).
     """
 
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         *,
@@ -354,7 +357,7 @@ class TelegramDispatcher:
         allowed_user_ids: set[int],
         agent: str | None = None,
         conv_log: "ConversationLog | None" = None,
-        approval_mode: str = APPROVAL_INTERACTIVE,
+        approval_mode: ApprovalModeSource = APPROVAL_INTERACTIVE,
         cron_service: "CronService | None" = None,
         subagent_manager: "SubagentManager | None" = None,
         task_runner: "TaskRunner | None" = None,

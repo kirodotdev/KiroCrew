@@ -42,6 +42,7 @@ def _register_config_watch(
     from kiro_crew.dashboard.handlers.terminal import apply_terminal_enabled
     from kiro_crew.dashboard.handlers.updates import apply_log_level_from_config
 
+    state.boot_config = initial
     # Wiring only: optional producer import/construction belongs after bind.
     live.bind("dashboard.dynamic_dashboard_cards", state.set_dynamic_cards_enabled)
     # The declared served windows are the model registry's own state, so no holder owns the
@@ -269,6 +270,70 @@ def _register_config_watch(
                 except Exception:
                     logger.debug("default-model failure notification failed", exc_info=True)
             raise
+
+    async def _apply_channel_surfacing(change: ConfigChange) -> None:
+        if not change.touched("dashboard.surface_channel_sessions"):
+            return
+        from kiro_crew.dashboard.channel_surfacing import apply_channel_surfacing
+
+        apply_channel_surfacing(state, change.new.dashboard)
+
+    async def _apply_relay_labels(change: ConfigChange) -> None:
+        # Display labels for relayed people with no name; never identity or access.
+        if not change.touched("tunnel.relay_handle_email_domains"):
+            return
+        from kiro_crew.dashboard.kiro_relay.ingress import RELAY_INGRESS_APP_KEY
+
+        ingress = app.get(RELAY_INGRESS_APP_KEY)
+        if ingress is not None:
+            ingress.set_handle_email_domains(change.new.tunnel.relay_handle_email_domains)
+
+    async def _apply_typing_idle(change: ConfigChange) -> None:
+        if not change.touched("dashboard.shared_crew.typing_idle_seconds"):
+            return
+        from kiro_crew.shared_crew.typing_lease import apply_configured_idle_seconds
+
+        await apply_configured_idle_seconds(state)
+
+    tool_grant_keys = ("hooks.confirm_tools", "mcp.honour_auto_approve")
+
+    async def _apply_tool_grants(change: ConfigChange) -> None:
+        # The gate reads both keys live, but the static grants the agent specs carry
+        # (an ``allowedTools`` entry a confirm pattern withholds, an ``autoApprove``
+        # verb the opt-in keeps) are written at a spec rebuild, and a kept verb
+        # never reaches the gate at all. Rebuilt here; then, as the MCP writers do,
+        # the open chats are marked, and reset unless every one applies a spec change
+        # at its next turn, so a withdrawn grant reaches every chat.
+        # The reset runs off the applier, which the watcher cancels after 10 s.
+        # Raised when the rebuild did not write, so the watcher retries it.
+        if not change.touched(*tool_grant_keys):
+            return
+        hooks = change.new.hooks if isinstance(change.new.hooks, dict) else {}
+        value = (hooks.get("confirm_tools"), change.new.mcp.honour_auto_approve)
+        if not await _rebuild_specs("agent.tool_grants", value):
+            raise RuntimeError(
+                "agent spec rebuild for the tool grants did not write (shared agent "
+                "home refused, or the existing spec could not be read)"
+            )
+        logger.info("tool grant settings changed -- agent specs rebuilt")
+        sessions = getattr(state, "sessions", None)
+        if sessions is None:
+            return
+        from kiro_crew.mcp_hot_reload import sessions_apply_mcp_live
+
+        if sessions_apply_mcp_live(sessions):
+            return
+        from kiro_crew.dashboard.handlers.sessions import reset_sessions
+
+        async def _reset() -> None:
+            try:
+                await reset_sessions(state)
+            except Exception:  # noqa: BLE001 -- the specs are written; a new chat takes them
+                logger.warning("open chats not reset for the tool grant change", exc_info=True)
+
+        task = asyncio.create_task(_reset(), name="tool-grants-reset")
+        state._background_tasks.add(task)
+        task.add_done_callback(state._background_tasks.discard)
 
     async def _apply_crew_mode_agent(change: Any) -> None:
         # One switch for every Crew Mode chat: a new ``agent.crew_mode_agent`` moves
@@ -621,6 +686,22 @@ def _register_config_watch(
             name="agent.role_models.background",
         ),
         live.subscribe("agent.model", callback=_apply_default_model, name="agent.model"),
+        live.subscribe(*tool_grant_keys, callback=_apply_tool_grants, name="agent.tool_grants"),
+        live.subscribe(
+            "dashboard.surface_channel_sessions",
+            callback=_apply_channel_surfacing,
+            name="dashboard.chat_list_surfacing",
+        ),
+        live.subscribe(
+            "tunnel.relay_handle_email_domains",
+            callback=_apply_relay_labels,
+            name="tunnel.relay_labels",
+        ),
+        live.subscribe(
+            "dashboard.shared_crew.typing_idle_seconds",
+            callback=_apply_typing_idle,
+            name="dashboard.shared_crew.typing_idle_seconds",
+        ),
         live.subscribe(
             "agent.log_level", callback=apply_log_level_from_config, name="agent.log_level"
         ),

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -19,9 +18,11 @@ if TYPE_CHECKING:
         _sel,
         _ws_dir_in_use,
         coerce_dict_section,
+        copy_workspace_tree,
         data_home,
         drained_to_thread,
         is_sensitive_path,
+        left_out_line,
         logger,
         materialize_workspace_dir,
         platform_compat,
@@ -316,7 +317,8 @@ async def api_workspaces_create(request: web.Request) -> web.Response:
         staging = dst_path.parent / f".{dst_path.name}.staging-{uuid.uuid4().hex[:8]}"
 
         def _copy_staged() -> None:
-            shutil.copytree(src_path, staging, symlinks=True, ignore=_ignore_sensitive)
+            for relative, kind in copy_workspace_tree(src_path, staging, ignore=_ignore_sensitive):
+                logger.warning("workspace create %s: %s", name, left_out_line(relative, kind))
 
         def _drop_staging() -> None:
             if not platform_compat.rmtree_force(staging):

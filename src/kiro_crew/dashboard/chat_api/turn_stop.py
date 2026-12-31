@@ -1230,6 +1230,15 @@ async def api_chat_slot_stop(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     force = request.query.get("force", "").lower() == "true"
+    if not request_app and request.get("internal_auth") is not True:
+        from kiro_crew.computer_use import desktop_agent
+        from kiro_crew.dashboard.handlers.computer_use_desktop_agent import bound_agent
+
+        desktop_agent.end_drawings("the person pressed Stop", f"dashboard:{slot.key}")
+        if (agent := bound_agent(state)) is not None:
+            agent.person_stopped(slot)  # no routine that waits starts right behind it
+    from kiro_crew.dashboard.stop_retry import ONCE_KEY
+
     # The audit has to name who asked: ``stop_slot_turn`` defaults its
     # ``source`` to ``dashboard`` and logs it as the SEL line's ``via``, so the
     # default would audit an app's stop — soft, force or the escalated second
@@ -1243,6 +1252,7 @@ async def api_chat_slot_stop(request: web.Request) -> web.Response:
         by_agent=request.get("internal_auth") is True,
         cron_cancel_of=lambda: _may_cancel_cron_run(request, state, cancel_key),
         force=force,
+        escalate=request.get(ONCE_KEY) is not True,
         cancel_key=cancel_key,
         source=f"app:{request_app}" if request_app else "dashboard",
     )
@@ -1268,7 +1278,12 @@ async def stop_slot_turn_for_person(
     *cron_cancel_of*, awaited between the two holds, decides ``cron_cancel``.
     """
     from kiro_crew import crew_pause
-    from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold, terminal_run_wake
+    from kiro_crew.dashboard import (
+        kept_pause,
+        mate_thread_wakes,
+        stop_report_hold,
+        terminal_run_wake,
+    )
     from kiro_crew.undelivered_call_watch import person_stops
 
     if person:
@@ -1281,6 +1296,8 @@ async def stop_slot_turn_for_person(
     held = stop_report_hold.hold(state, slot) if person else None
     # So do the terminal commands the person ran: their ends start no turn.
     runs_held = terminal_run_wake.hold(state, slot) if person else []
+    # What the stopped turn, or one before it, put off with `wait` is called off too.
+    pauses = kept_pause.hold(state, slot) if person else None
     before_stop = (slot._stop_generation, slot._stop_state)
     stop = stop_slot_turn(state, slot, **stop_kwargs)
     try:
@@ -1295,15 +1312,21 @@ async def stop_slot_turn_for_person(
             if held is not None:
                 stop_report_hold.undo(slot, held)
             terminal_run_wake.undo(runs_held)
+            kept_pause.undo(state, pauses)
+        else:
+            kept_pause.drop(state, slot, pauses)
         raise
     if answer.get("compacting"):
         # The compaction declined the stop, with no await, and the turn goes on.
         if held is not None:
             stop_report_hold.undo(slot, held)
         terminal_run_wake.undo(runs_held)
+        kept_pause.undo(state, pauses)
+        pauses = None
     if held is not None and len(slot._queue) < len(held):
         # An open dashboard still shows the reports the Stop set aside as queued.
         state.push_slots_update()
+    await kept_pause.dropped(state, slot, pauses)
     return answer
 
 

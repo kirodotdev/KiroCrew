@@ -11,7 +11,7 @@ from kiro_crew.approval_mode_policy import session_mode_permitted
 from kiro_crew.dashboard import deferred_steer
 from kiro_crew.dashboard import run_clock as _run_clock
 from kiro_crew.dashboard.bot_worker_jobs import note_trust_lost
-from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
+from kiro_crew.dashboard.chat_trust_restart import clear_own_mode, note_trust_changed
 from kiro_crew.dashboard.recovery_replays import RecoveryReplays
 from kiro_crew.dashboard.side_state import SideState
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
@@ -104,6 +104,7 @@ class _ChatSlot:
         "_turn_admission_reserved",
         "_desktop_stopping",
         "_desktop_ask",
+        "_named_origins",
         "_turn_generation",
         "_run_started_at",
         "_run_started_wall",
@@ -147,6 +148,7 @@ class _ChatSlot:
         "_trust_card_scoped",
         "_trust_owner_set",
         "_mode_own_pick",
+        "_own_mode",
         "_trust_scope",
         "_trust_reads_held",
         "_posture_inherited",
@@ -204,6 +206,7 @@ class _ChatSlot:
         "_todo_recovery_pending",
         "_todo_rebuild_expected",
         "_mcp_report",
+        "_mcp_report_panel",
         "_mcp_report_session_id",
         "_tool_row_sessions",
         "_mcp_banner_shown",
@@ -318,6 +321,7 @@ class _ChatSlot:
         "_last_turn_structural_terminal_loop_gen",
         "_last_turn_model_refused_loop_id",
         "_last_turn_model_refused_loop_gen",
+        "_last_turn_cause",
         "_prestream_exhausted_cycles",
         "_poisoned_reset_used",
         "_overflow_images_stripped",
@@ -618,6 +622,7 @@ class _ChatSlot:
     _work_aggregate: dict[str, Any] | None
     _revived_by: str
     _mcp_report: dict[str, Any] | None
+    _mcp_report_panel: dict[str, Any] | None
     _mcp_report_session_id: str
     _tool_row_sessions: dict[str, str]
     _mcp_banner_shown: dict[str, tuple[str, int, str]]
@@ -699,6 +704,9 @@ class _ChatSlot:
     _desktop_stopping: bool
     #: The desktop panel's newest ask of this chat, until its words' turn (``desktop_run.Ask``).
     _desktop_ask: Any
+    #: The local ``host:port`` the owner named here, each after the session key that the chat
+    #: had then (``named_addresses``).
+    _named_origins: tuple[tuple[str, str], ...]
     _turn_generation: int
     # ``run_clock.now()`` when the first turn of the running run started, or
     # None between runs; the run's final ``chat_done`` reads and clears it.
@@ -754,6 +762,7 @@ class _ChatSlot:
     _trust_card_scoped: bool
     _trust_owner_set: bool
     _mode_own_pick: bool
+    _own_mode: str
     _trust_scope: str
     _trust_reads_held: bool
     _posture_inherited: bool
@@ -887,6 +896,7 @@ class _ChatSlot:
     _last_turn_structural_terminal_loop_gen: int
     _last_turn_model_refused_loop_id: str
     _last_turn_model_refused_loop_gen: int
+    _last_turn_cause: str
     _prestream_exhausted_cycles: float
     _poisoned_reset_used: bool
     _overflow_images_stripped: bool
@@ -1408,6 +1418,7 @@ class _ChatSlot:
     # mode right away, so a grant ended just before a crash is not kept by the next boot.
     @_trust.setter
     def _trust(self, value: bool) -> None:
+        clear_own_mode(self, "trust", value)
         was = getattr(self, "_trust_held", False)
         self._trust_held = bool(value) and session_mode_permitted("trust")
         if self._trust_held != was:
@@ -1421,6 +1432,7 @@ class _ChatSlot:
 
     @_trust_reads.setter
     def _trust_reads(self, value: bool) -> None:
+        clear_own_mode(self, "trust_reads", value)
         was = getattr(self, "_trust_reads_held", False)
         self._trust_reads_held = bool(value) and session_mode_permitted("trust_reads")
         if self._trust_reads_held != was:
@@ -1755,6 +1767,7 @@ class _ChatSlot:
     set_mcp_report = _slot_session.set_mcp_report
     clear_mcp_report = _slot_session.clear_mcp_report
     mcp_report_payload = _slot_session.mcp_report_payload
+    mcp_report_panel_payload = _slot_session.mcp_report_panel_payload
     record_model_withheld = _slot_session.record_model_withheld
     record_served_model = _slot_session.record_served_model
     latch_crew_log_previous = _slot_session.latch_crew_log_previous
