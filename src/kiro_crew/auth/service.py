@@ -994,7 +994,7 @@ class KasLoginService:
                 )
                 await self._forget(login_id)
                 return {"status": "error", "code": "no_kiro_profile"}
-            profiles = await usable_profiles(token, profiles, session=session)
+            profiles = await usable_profiles(token, listing, session=session)
             if not profiles:
                 await self._forget(login_id)
                 if listing.incomplete:
@@ -1004,11 +1004,13 @@ class KasLoginService:
                     return {"status": "error", "code": "profile_lookup_failed"}
                 return {"status": "error", "code": CODE_SIGN_IN_OFF_CODE}
             pending.hidden = len(listing.profiles) - len(profiles)
-            # With one left the person still sees which, and that others are hidden.
-            if len(profiles) > 1 or pending.hidden:
+            if len(profiles) > 1:
                 return await self._wait_for_pick(login_id, pending, token, profiles, signin_gen)
             token.profile_arn = profiles[0].arn
-        return await self._persist_and_finish(login_id, token, signin_gen=signin_gen)
+        answer = await self._persist_and_finish(login_id, token, signin_gen=signin_gen)
+        if answer["status"] == "authorized" and pending.hidden:
+            answer["hidden_profiles"] = pending.hidden
+        return answer
 
     async def _wait_for_pick(
         self,
@@ -1128,9 +1130,14 @@ class KasLoginService:
             raise ProfileChoiceUnavailable(
                 "profile_lookup_failed", "Could not look up your Kiro profiles. Try again."
             ) from None
-        profiles = await usable_profiles(token, listing.profiles, session=session)
-        if len(profiles) < 2 and listing.incomplete:
-            # A control plane failed, so another profile may only be unlisted.
+        profiles = await usable_profiles(token, listing, session=session)
+        hidden = len(listing.profiles) - len(profiles)
+        if (
+            len(profiles) < 2
+            and listing.incomplete
+            and not (hidden and profiles and profiles[0].arn != token.profile_arn)
+        ):
+            # A control plane failed, and no different usable profile survived filtering.
             if listing.blocked:
                 raise ProfileChoiceUnavailable(*ORGANIZATION_BLOCKED)
             raise ProfileChoiceUnavailable(
@@ -1148,7 +1155,7 @@ class KasLoginService:
             selected=current if current in arns else arns[0],
             choice_deadline=datetime.now(timezone.utc) + PROFILE_CHOICE_WAIT,
             signin_gen=signin_gen,
-            hidden=len(listing.profiles) - len(profiles),
+            hidden=hidden,
         )
         begun = await self._register_pending(
             pending,

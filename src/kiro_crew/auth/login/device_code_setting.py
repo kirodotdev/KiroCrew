@@ -1,11 +1,11 @@
 """Whether a Kiro profile's organization turned off sign-in with a code.
 
-Nothing after the sign-in refuses such a profile, so a sign-in made with a code is kept
-off it here: before the only profile is taken, before a choice is offered, and when the
-stored sign-in's profile is changed. A browser sign-in is never filtered.
+A company sign-in made with a code is kept off such a profile here: before the only
+profile is taken, before a choice is offered, and when the stored sign-in's profile is
+changed. A browser sign-in is never filtered.
 
 Two settings can say it. The profile's own effective setting, read per profile from the
-control plane of that profile's Region, wins when it is set. When it is missing or cannot
+control plane that listed it, wins when it is set. When it is missing or cannot
 be read, the mark the profile list carried (``KiroProfile.code_sign_in_off``) stands.
 """
 
@@ -44,17 +44,20 @@ _MAX_ANSWER_BYTES = 2 * 1024 * 1024
 
 async def usable_profiles(
     token: KasToken,
-    profiles: list[control_plane.KiroProfile],
+    listing: control_plane.ProfileListing,
     *,
     session: aiohttp.ClientSession,
 ) -> list[control_plane.KiroProfile]:
-    """*profiles* without those *token* may not use because it was made with a code.
+    """Listed profiles without those *token* may not use because it was made with a code.
 
     All of them for any other sign-in. Never raises.
     """
+    profiles = listing.profiles
     if token.extra.get(CODE_SIGN_IN_EXTRA_KEY) is not True:
         return profiles
-    settings = await asyncio.gather(*(_setting(token, p.arn, session) for p in profiles))
+    settings = await asyncio.gather(
+        *(_setting(token, p.arn, session, listing.viewer_cps_url) for p in profiles)
+    )
     kept = [
         profile
         for profile, enabled in zip(profiles, settings)
@@ -69,18 +72,24 @@ async def usable_profiles(
     return kept
 
 
-async def _setting(token: KasToken, arn: str, session: aiohttp.ClientSession) -> bool | None:
+async def _setting(
+    token: KasToken, arn: str, session: aiohttp.ClientSession, viewer_cps_url: str
+) -> bool | None:
     """The effective setting of the profile *arn*, or ``None`` when unset or unreadable."""
     try:
-        return await asyncio.wait_for(_read_setting(token, arn, session), READ_TIMEOUT_SECS)
+        return await asyncio.wait_for(
+            _read_setting(token, arn, session, viewer_cps_url), READ_TIMEOUT_SECS
+        )
     except Exception as err:  # noqa: BLE001 - unreadable, whatever failed: the list's mark stands
         # Type only: the message can carry the answer or the resolver's text.
         logger.warning("could not read a profile's sign-in setting (%s)", type(err).__name__)
         return None
 
 
-async def _read_setting(token: KasToken, arn: str, session: aiohttp.ClientSession) -> bool | None:
-    url = control_plane.control_plane_url(control_plane.profile_region(arn))
+async def _read_setting(
+    token: KasToken, arn: str, session: aiohttp.ClientSession, viewer_cps_url: str
+) -> bool | None:
+    url = viewer_cps_url or control_plane.control_plane_url(control_plane.profile_region(arn))
     body, headers = control_plane.effective_settings_call(
         token.access_token,
         arn,

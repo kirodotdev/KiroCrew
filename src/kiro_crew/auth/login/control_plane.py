@@ -143,6 +143,8 @@ class ProfileListing:
     pages: int
     incomplete: bool = False
     blocked: bool = False
+    # Set only when the validated viewer host supplied the returned profiles.
+    viewer_cps_url: str = ""
 
 
 def control_plane_url(region: str) -> str:
@@ -390,7 +392,9 @@ async def _profiles_of_every_host(
             )
         else:
             if listing.profiles:
-                return _deduped(listing.profiles, [listing])
+                result = _deduped(listing.profiles, [listing])
+                result.viewer_cps_url = viewer_cps_url
+                return result
             empty.append(listing)
     found: list[KiroProfile] = []
     listed: list[ProfileListing] = []

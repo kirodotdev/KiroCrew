@@ -544,6 +544,7 @@ async def _run_device_login(
                 )
                 continue
             if status == "authorized":
+                _say_hidden(result)
                 stored = result.get("provider") or provider
                 method = _PROVIDER_LABELS.get(stored, stored)
                 if provider == "idc":

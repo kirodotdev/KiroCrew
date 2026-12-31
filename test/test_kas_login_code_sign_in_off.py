@@ -1,4 +1,4 @@
-"""A sign-in made with a code never lands on a profile whose organization turned codes off.
+"""A sign-in made with a code filters profiles whose organization turned codes off.
 
 The control plane is a fake that answers by request target, so a profile list and each
 profile's own setting are told apart whatever order they are asked in.
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import aiohttp
 import pytest
@@ -111,17 +111,64 @@ async def test_one_of_two_profiles_with_codes_off_is_never_taken_or_offered(
     settings = {_US: setting} if setting else {}
     plane = _ControlPlane([_p(_US, "US", flag), _p(_FRA, "Frankfurt")], settings)
     service, login_id, result = await _approved(tmp_path, monkeypatch, plane)
-    # The one left is shown, with the count, before it is taken.
-    assert [p["arn"] for p in result["profiles"]] == [_FRA]
-    assert (result["status"], result["hidden_profiles"]) == ("choose_profile", 1)
-    assert _stored(tmp_path) is None
-    assert (await service.poll_device(login_id, _FRA))["status"] == "authorized"
+    assert (result["status"], result["hidden_profiles"]) == ("authorized", 1)
+    assert login_id not in service._pending
     assert _stored(tmp_path).profile_arn == _FRA
     # Each profile is asked about in its own Region.
     assert sorted(url for url, _, _ in plane.setting_calls) == [
         "https://management.eu-central-1.kiro.dev/",
         "https://management.us-east-1.kiro.dev/",
     ]
+
+
+@pytest.mark.parametrize("changing", [False, True])
+@pytest.mark.parametrize("viewer", ["listed", "empty", "down", "wrong-partition"])
+@pytest.mark.asyncio
+async def test_settings_use_only_the_viewer_that_supplied_the_listing(
+    tmp_path, monkeypatch, changing, viewer
+):
+    from kiro_crew.auth import service as service_module
+
+    viewer_url = (
+        "https://management.us-gov-west-1.kiro.dev/"
+        if viewer == "wrong-partition"
+        else "https://viewer.example/"
+    )
+
+    async def _viewer():
+        return viewer_url
+
+    monkeypatch.setattr(service_module, "_relay_viewer_cps_url", _viewer)
+    listed_urls = []
+
+    class _ViewerPlane(_ControlPlane):
+        def post(self, url, **kwargs):
+            headers = kwargs.get("headers") or {}
+            if headers.get("X-Amz-Target", "").endswith("ListAvailableProfiles"):
+                listed_urls.append(url)
+                if url == viewer_url:
+                    assert viewer != "wrong-partition"
+                    if viewer == "down":
+                        return _Resp(500, {})
+                    return _Resp(200, {"profiles": self.profiles if viewer == "listed" else []})
+            return super().post(url, **kwargs)
+
+    plane = _ViewerPlane([_p(_US, "US"), _p(_FRA, "Frankfurt")])
+    if changing:
+        _sign_in(tmp_path, with_code=True)
+        await KasLoginService(TokenStore(tmp_path), session=plane).begin_profile_choice()
+    else:
+        await _approved(tmp_path, monkeypatch, plane)
+    expected = (
+        [viewer_url, viewer_url]
+        if viewer == "listed"
+        else [
+            control_plane.control_plane_url("us-east-1"),
+            control_plane.control_plane_url("eu-central-1"),
+        ]
+    )
+    assert sorted(url for url, _, _ in plane.setting_calls) == sorted(expected)
+    assert all(url in listed_urls for url, _, _ in plane.setting_calls)
 
 
 @pytest.mark.parametrize("flag, setting", [(_OFF, _UNSET), (None, _setting(False))])
@@ -156,6 +203,7 @@ async def test_the_profiles_own_setting_wins_over_the_lists_mark(tmp_path, monke
     plane = _ControlPlane([_p(_US, "US", _OFF)], {_US: _setting(True)})
     _, _, result = await _approved(tmp_path, monkeypatch, plane)
     assert result["status"] == "authorized"
+    assert "hidden_profiles" not in result
 
 
 @pytest.mark.parametrize(
@@ -232,7 +280,7 @@ async def test_a_browser_sign_in_keeps_a_profile_with_codes_off():
     plane = _ControlPlane([_p(_US, "US", _OFF)], {_US: _setting(False)})
     token = KasToken(
         access_token="at",
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
         provider="Enterprise",
         identity="identity_center",
     )
@@ -249,7 +297,7 @@ def _sign_in(tmp_path, *, with_code: bool, identity="identity_center") -> None:
     TokenStore(tmp_path).save(
         KasToken(
             access_token="at-stored",
-            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
             provider="Enterprise" if company else "ExternalIdp",
             identity=identity,
             refresh_token="rt",
@@ -292,6 +340,47 @@ async def test_a_profile_change_does_not_blame_the_setting_while_a_host_is_down(
     assert refused.value.code == "profile_lookup_failed"
 
 
+@pytest.mark.parametrize("remaining", ["other", "current", "none"])
+@pytest.mark.parametrize("with_code", [True, False])
+@pytest.mark.asyncio
+async def test_partial_lookup_offers_a_different_profile_after_filtering(
+    tmp_path, with_code, remaining
+):
+    _sign_in(tmp_path, with_code=with_code)
+    other = _US.replace("USUSUSUSUSUS", "OTHEROTHEROT")
+    plane = _ControlPlane(
+        [
+            _p(_US, "Current", None if remaining == "current" else _OFF),
+            _p(other, "Other", None if remaining == "other" else _OFF),
+        ]
+    )
+    plane.list_down = "eu-central-1"
+    service = KasLoginService(TokenStore(tmp_path), session=plane)
+    if with_code and remaining != "other":
+        with pytest.raises(ProfileChoiceUnavailable) as refused:
+            await service.begin_profile_choice()
+        assert refused.value.code == "profile_lookup_failed"
+    else:
+        choice = await service.begin_profile_choice()
+        assert [p["arn"] for p in choice["profiles"]] == ([other] if with_code else [_US, other])
+        assert choice["current"] == ("" if with_code else _US)
+        if with_code:
+            assert choice["hidden_profiles"] == 1
+            assert (await service.poll_device(choice["login_id"], other))["status"] == "authorized"
+            assert _stored(tmp_path).profile_arn == other
+
+
+@pytest.mark.asyncio
+async def test_unfiltered_partial_lookup_with_one_other_profile_still_fails(tmp_path):
+    _sign_in(tmp_path, with_code=False)
+    other = _US.replace("USUSUSUSUSUS", "OTHEROTHEROT")
+    plane = _ControlPlane([_p(other, "Other")])
+    plane.list_down = "eu-central-1"
+    with pytest.raises(ProfileChoiceUnavailable) as refused:
+        await KasLoginService(TokenStore(tmp_path), session=plane).begin_profile_choice()
+    assert refused.value.code == "profile_lookup_failed"
+
+
 @pytest.mark.asyncio
 async def test_a_browser_sign_ins_profile_change_offers_every_profile(tmp_path):
     _sign_in(tmp_path, with_code=False)
@@ -315,6 +404,31 @@ async def test_the_mark_is_stored_and_outlives_a_renewal(tmp_path, monkeypatch):
         TokenStore(tmp_path), stored, session=plane, rejected_access_token=stored.access_token
     )
     assert renewed.extra[CODE_SIGN_IN_EXTRA_KEY] is True
+
+
+@pytest.mark.asyncio
+async def test_the_terminal_says_how_many_were_hidden_when_sign_in_finishes(
+    tmp_path, monkeypatch, capsys
+):
+    from test_cli_kas_login import _FakeService
+
+    from kiro_crew.auth import service
+
+    monkeypatch.setattr(_FakeService, "polls", [{"status": "authorized", "hidden_profiles": 1}])
+    monkeypatch.setattr(_FakeService, "begun", [])
+    monkeypatch.setattr(_FakeService, "picks", [])
+    monkeypatch.setattr(_FakeService, "closed", 0)
+    monkeypatch.setattr(service, "KasLoginService", _FakeService)
+    monkeypatch.setattr(cli_kas_login, "POLL_INTERVAL_SECS", 0)
+    assert (
+        await cli_kas_login._run_device_login(
+            TokenStore(tmp_path), provider="idc", start_url=_START, region="us-east-1"
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert "don't allow sign-in with a code are hidden (1)" in output
+    assert "Signed in to Kiro Crew" in output
 
 
 def test_the_terminal_says_how_many_are_hidden(capsys):

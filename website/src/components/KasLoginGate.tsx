@@ -1242,7 +1242,7 @@ export interface KasLoginFlowSlots {
    */
   renderAuthenticated?: (
     status: KasLoginStatus,
-    actions: { reauth: () => void; replaceWarning: boolean },
+    actions: { reauth: () => void; replaceWarning: boolean; hiddenProfiles: number },
   ) => ReactNode
   /**
    * Shown under the chooser while a signed-in identity is being replaced, so
@@ -1389,6 +1389,11 @@ function KasLoginFlow({
     const unsettledLoginId = flow.unsettledLoginId
     return (
       <>
+        {flow.hiddenProfiles > 0 ? (
+          <p role="status" className="mb-3 text-[13px] text-muted" data-testid="kas-login-hidden-profiles">
+            {i18nT('components.kasLogin.choose_profile_hidden', { hidden: flow.hiddenProfiles })}
+          </p>
+        ) : null}
         {flow.replaceWarning ? (
           // askAgent on: nothing here is a draft, and a vault entry that could
           // not be deleted is a store/permissions fault the agent can diagnose.
@@ -1419,7 +1424,7 @@ function KasLoginFlow({
             testId="kas-login-cancel-unsettled"
           />
         ) : null}
-        {renderAuthenticated ? renderAuthenticated(status, { reauth: flow.startReauth, replaceWarning: flow.replaceWarning }) : children}
+        {renderAuthenticated ? renderAuthenticated(status, { reauth: flow.startReauth, replaceWarning: flow.replaceWarning, hiddenProfiles: flow.hiddenProfiles }) : children}
       </>
     )
   }

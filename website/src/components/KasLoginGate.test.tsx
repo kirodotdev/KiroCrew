@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { onTestFinished } from 'vitest'
 import { renderWithProviders } from '../test/helpers'
 import KasLoginGate, { KasLoginEmbedded, SignInBackContext } from './KasLoginGate'
+import { KiroSignInFlow } from './KiroSignInDialog'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { browserReaches } from '../utils/browserReach'
@@ -615,6 +616,55 @@ describe('KasLoginGate', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(await screen.findByTestId('kas-login-user-code')).toBeInTheDocument()
     expect(kasLoginBeginDevice).toHaveBeenCalledWith('idc', { start_url })
+  })
+
+  it.each([undefined, 1])('shows the landed hidden count once and keeps the dialog open only for it: %s', async hidden => {
+    const signedIn = { authenticated: true, provider: 'Enterprise', identity: 'identity_center', transport: 'device' as const }
+    kasLoginPoll.mockImplementation(async () => {
+      kasLoginStatus.mockResolvedValue(signedIn)
+      return { status: 'authorized', ...(hidden ? { hidden_profiles: hidden } : {}) }
+    })
+    const onSignedIn = vi.fn()
+    const first = renderWithProviders(<KiroSignInFlow onSignedIn={onSignedIn} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with AWS Builder ID' }))
+    if (hidden) {
+      const notice = await screen.findByTestId('kas-login-hidden-profiles')
+      expect(notice).toHaveAttribute('role', 'status')
+      expect(notice).toHaveTextContent("Kiro profiles that don't allow sign-in with a code are hidden (1).")
+      expect(screen.getAllByTestId('kas-login-hidden-profiles')).toHaveLength(1)
+      expect(onSignedIn).not.toHaveBeenCalled()
+    } else {
+      await waitFor(() => expect(onSignedIn).toHaveBeenCalled())
+      expect(screen.queryByTestId('kas-login-hidden-profiles')).toBeNull()
+    }
+    first.unmount()
+    onSignedIn.mockClear()
+    renderWithProviders(<KiroSignInFlow onSignedIn={onSignedIn} />)
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalled())
+    expect(screen.queryByTestId('kas-login-hidden-profiles')).toBeNull()
+  })
+
+  it('does not repeat a previous hidden count after the next sign-in', async () => {
+    const signedIn = { authenticated: true, provider: 'Enterprise', identity: 'identity_center', transport: 'device' as const }
+    kasLoginPoll.mockImplementationOnce(async () => {
+      kasLoginStatus.mockResolvedValue(signedIn)
+      return { status: 'authorized', hidden_profiles: 1 }
+    })
+    renderWithProviders(
+      <KasLoginEmbedded renderAuthenticated={(_status, { reauth }) => <button onClick={reauth}>Switch account</button>} />,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with AWS Builder ID' }))
+    await screen.findByTestId('kas-login-hidden-profiles')
+    fireEvent.click(screen.getByRole('button', { name: 'Switch account' }))
+    kasLoginBeginDevice.mockResolvedValueOnce({
+      login_id: 'login-next', user_code: 'NEXT-CODE',
+      verification_uri_complete: 'https://app.kiro.dev/account/device',
+      expires_at: '2099-01-01T00:00:00Z',
+    })
+    kasLoginPoll.mockResolvedValue({ status: 'authorized' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with AWS Builder ID' }))
+    await screen.findByRole('button', { name: 'Switch account' })
+    expect(screen.queryByTestId('kas-login-hidden-profiles')).toBeNull()
   })
 
   it('company SSO form remembers the URL and region of a sign-in that succeeded', async () => {

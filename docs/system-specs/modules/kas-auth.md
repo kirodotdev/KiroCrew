@@ -837,28 +837,30 @@ shows the profiles as a step of the sign-in (`components/KasProfileChoice.tsx`);
 profile it used. On an LTS build, picking a profile other than the one a running
 gateway started with is an account change and gets the existing account-changed answer.
 
-**Profiles whose organization turned off sign-in with a code.** Nothing after the
-sign-in refuses such a profile, so Crew keeps a sign-in made with a code off it
-(`auth/login/device_code_setting.py`). A company sign-in made with a code is marked in
+**Profiles whose organization turned off sign-in with a code.** A company sign-in made
+with a code is kept off them (`auth/login/device_code_setting.py`). It is marked in
 `KasToken.extra["signed_in_with_code"]`, which a renewal keeps. For a marked sign-in
 `usable_profiles` asks each listed profile's own effective setting
-(`device_code_sign_in.enabled`) at the control plane of that profile's Region, all at
+(`device_code_sign_in.enabled`) at the control plane that listed it (the relay viewer's
+own when that one answered, else the one of its Region), all at
 once, no redirect followed, 10 s at most. When that setting is missing or cannot be
 read, the list's own mark (`optInFeatures.deviceCodeSignIn`) decides, and a profile with
 neither is allowed; the failure is logged by HTTP status or error type only. The check
 runs before the only profile is taken, before a choice is offered, and on a profile
-change. The profiles left out are counted as `hidden_profiles` on the `choose_profile` and
-profile-change answers, and none of them can be picked by its ARN. When some are left out
-and one remains, it is still offered as a choice of one, so the person sees both. With
-none left the poll ends as `device_code_sign_in_off` and stores nothing, or as a failed
+change. The profiles left out are counted as `hidden_profiles`, only when above zero,
+on the `choose_profile` and profile-change answers, and none of them can be picked by
+its ARN. When one remains, sign-in finishes without a choice and includes the count on
+its `authorized` answer. The terminal says how many were hidden with its existing line.
+The dashboard keeps that count only for the landed sign-in and shows the existing hidden
+profiles sentence as muted status text. The shared sign-in dialog stays open so it can
+be read; a reload or a new sign-in does not repeat it.
+With none left the poll ends as `device_code_sign_in_off` and stores nothing, or as a failed
 lookup when a control plane failed, since that one may hold a profile; a profile change
 answers the same code as a `409` and keeps the profile in use. The words suggest
 a browser sign-in on the gateway's own computer only where `transport` is `loopback`:
 elsewhere (a container, a gateway started over SSH) that computer would ask for a code
-too. The terminal reads its own shell for this. A profile already in use
-is not checked again, so nobody is signed out. Browser sign-ins are never filtered, and
-neither is a sign-in stored before the mark existed. A start URL with a pinned
-`profile_arn` lists no profiles and is not checked.
+too. The terminal reads its own shell for this. The filter runs only for sign-ins
+marked as made with a code.
 
 **Changing the profile after sign-in.** `POST /api/kas-login/profiles`
 (`begin_profile_choice`) puts a stored company sign-in (IAM Identity Center or External
@@ -888,7 +890,9 @@ build is LTS, where the account lock holds the profile the gateway started with
 the card offers it); when the sign-in can no longer be renewed (`sign_in_expired`);
 when the lookup is refused, or lists fewer than two profiles while a control plane
 failed or stopped early, since that one may hold the other profile
-(`profile_lookup_failed`); and when no control plane failed and none is listed
+(`profile_lookup_failed`), except when filtering removed profiles and the sole usable
+one differs from the profile in use, which is offered; and when no control plane failed
+and none is listed
 (`no_kiro_profile`); and when every listed one turned off sign-in with a code and this
 sign-in was made with one (`device_code_sign_in_off`). One listed profile is offered as a list of one. A control plane that cannot be reached is the `502`
 a begin gives. The wait lasts `PROFILE_CHOICE_WAIT` and holds no device code.
@@ -1161,7 +1165,10 @@ same, ends the turn with `KIRO_PROFILE_GONE_TEXT`, tagged `kiro_profile_gone`
 beside `signed_in_refused` (notice `kiro_profile_gone`). Any other answer proves nothing and
 the turn goes on below. The dashboard opens Settings > Kiro account's own chooser over that
 row by itself, once, for whoever may change the profile (`KiroProfileGoneChooser`); Resume
-then sends the message again on the new profile. A profile an edition pins, a social sign-in
+then sends the message again on the new profile. If this automatic chooser answers
+`device_code_sign_in_off`, it offers no agent hand-off on the Kiro Agent engine: that
+chat would still use the deleted profile. A manually opened change keeps the hand-off.
+A profile an edition pins, a social sign-in
 and an LTS build are not checked: nothing can be chosen there.
 
 | After the one renewal | The turn |

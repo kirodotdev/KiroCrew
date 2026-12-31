@@ -225,6 +225,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
   // be removed (`previous_identity_not_removed`): the old account still takes
   // precedence, and the signed-in view must say so until the user acts.
   const [replaceWarning, setReplaceWarning] = useState(false)
+  const [hiddenProfiles, setHiddenProfiles] = useState(0)
   // True from the moment the user abandons a login until the gateway has
   // acknowledged the cancel and the status has been re-read. The waiting screen
   // stays up with its transition buttons disabled, so no second login can be
@@ -362,6 +363,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
 
   const authorized = pollQuery.data?.status === 'authorized'
   const authorizedCode = pollQuery.data?.code
+  const authorizedHiddenProfiles = pollQuery.data?.hidden_profiles ?? 0
   useEffect(() => {
     if (!authorized) return
     rememberLandedCompanySignIn(sessionRef.current)
@@ -379,10 +381,11 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     // over the signed-in view rather than dropped with the session, and cleared
     // only by the user or by the next sign-in attempt.
     setReplaceWarning(authorizedCode === 'previous_identity_not_removed')
+    setHiddenProfiles(authorizedHiddenProfiles)
     setSession(null)
     setFellBack(false)
     setReauth(false)
-  }, [authorized, authorizedCode, invalidateSignInCaches, queryClient])
+  }, [authorized, authorizedCode, authorizedHiddenProfiles, invalidateSignInCaches, queryClient])
 
   // Loopback degradation: a listener nobody reached (timeout — the browser is
   // not on this machine) or that failed before persisting a token restarts the
@@ -555,6 +558,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     beginLoopback.reset()
     setFellBack(false)
     setReplaceWarning(false)
+    setHiddenProfiles(0)
     // Every sign-in has a loopback flow with the device flow as fallback, except the
     // organization sign-in: it is loopback only, and the chooser offers it only when
     // `loopbackOk`.
@@ -605,9 +609,10 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     session,
     fellBack,
     reauth,
-    startReauth: () => setReauth(true),
+    startReauth: () => { setHiddenProfiles(0); setReauth(true) },
     cancelReauth,
     replaceWarning,
+    hiddenProfiles,
     dismissReplaceWarning: () => setReplaceWarning(false),
     settling,
     settleError,

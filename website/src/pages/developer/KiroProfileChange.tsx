@@ -104,7 +104,8 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
         ? 'pages.developer.kiroSignInCard.change_profile_code_sign_in_off'
         : 'pages.developer.kiroSignInCard.change_profile_code_sign_in_off_code_only')
       : failure ? signInErrorText(failure) : ''
-  const cannotChatOnKas = noProfile || blocked || beginCode === 'sign_in_expired'
+  const deletedWithCodesOff = auto && beginCode === 'device_code_sign_in_off'
+  const cannotChatOnKas = noProfile || blocked || beginCode === 'sign_in_expired' || deletedWithCodesOff
   // Same config read (and key) as the card: on KAS every agent runs as this sign-in.
   const cfgQuery = useQuery<AcpBackendConfig>({ queryKey: ['kirocrewConfig'], queryFn: () => api.kirocrewConfig() })
   const mainOnKas = cfgQuery.data !== undefined && configuredAcpBackend(cfgQuery.data) === ACP_BACKEND_KAS
@@ -123,7 +124,9 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
           ? 'on KAS every agent runs as this stored sign-in, which has no Kiro profile, so the chat the hand-off would open cannot run'
           : blocked
             ? "on KAS every agent runs as this stored sign-in, which the organization's own rule blocks, so the chat the hand-off would open cannot run"
-            : 'on KAS every agent runs as this stored sign-in, which has expired, so the chat the hand-off would open fails on the same credential'}
+            : deletedWithCodesOff
+              ? 'on KAS every agent runs as this stored sign-in, whose profile was deleted, so the chat the hand-off would open cannot run'
+              : 'on KAS every agent runs as this stored sign-in, which has expired, so the chat the hand-off would open fails on the same credential'}
       />
     ) : (
       // askAgent on: the dialog holds no draft, and the hand-off closes it.

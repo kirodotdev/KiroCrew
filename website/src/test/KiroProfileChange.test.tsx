@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
+import { KiroProfileChange } from '../pages/developer/KiroProfileChange'
 import { KiroSignInCard } from '../pages/developer/KiroSignInCard'
 import { api, type KasLoginProfileChoice, type KasLoginStatus } from '../api/client'
 import { ApiError } from '../api/apiError'
@@ -239,6 +240,24 @@ describe('KiroProfileChange', () => {
     const error = await screen.findByTestId('kiro-profile-change-error')
     expect(error).toHaveTextContent(sentence)
     expect(error).not.toHaveTextContent('gateway sentence')
+  })
+
+  it.each([
+    [true, 'kas', false],
+    [false, 'kas', true],
+    [true, 'kiro', true],
+  ])('gates the code-disabled hand-off for auto=%s on %s', async (auto, backend, handoff) => {
+    kirocrewConfig.mockResolvedValue({ agent: { acp_backend: backend } } as never)
+    beginProfileChoice.mockRejectedValue(
+      new ApiError(409, 'gateway sentence', JSON.stringify({ code: 'device_code_sign_in_off' })),
+    )
+    renderWithProviders(<KiroProfileChange auto={auto} />)
+    if (!auto) fireEvent.click(screen.getByTestId('kiro-profile-change'))
+    const error = await screen.findByTestId('kiro-profile-change-error')
+    expect(error).toHaveTextContent('turned off sign-in with a code')
+    const askAgent = within(error).queryByRole('button', { name: /Ask the agent/ })
+    if (handoff) expect(askAgent).toBeInTheDocument()
+    else expect(askAgent).toBeNull()
   })
 
   it('offers the change to a sole listed profile that is not the one in use', async () => {

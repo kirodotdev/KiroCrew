@@ -29,7 +29,7 @@ function CloseWhenSignedIn({ onDone }: { onDone: () => void }) {
  * sign-in lands and its landed result settles; there the card draws the device
  * screen's heading and back control itself (`SignInBackContext`, `ownsHeading`).
  * *onSignedIn* runs once a sign-in lands, except a switch whose old account could
- * not be removed: that stays on its warning, so the person reads it.
+ * not be removed, or a sign-in that hid profiles: those stay open to be read.
  * Unmounting it mid-sign-in cancels the pending login (`useKasLoginFlow`).
  */
 export function KiroSignInFlow({
@@ -46,10 +46,10 @@ export function KiroSignInFlow({
       bare
       startInReauth={reauth}
       renderPending={() => null}
-      renderAuthenticated={(status, { replaceWarning }) =>
+      renderAuthenticated={(status, { replaceWarning, hiddenProfiles }) =>
         renderSignedIn
           ? renderSignedIn(status)
-          : replaceWarning || !onSignedIn
+          : replaceWarning || hiddenProfiles > 0 || !onSignedIn
             ? null
             : <CloseWhenSignedIn onDone={onSignedIn} />
       }
